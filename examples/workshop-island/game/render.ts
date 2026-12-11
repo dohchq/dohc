@@ -318,7 +318,11 @@ export function draw(art: CanvasRenderingContext2D, over: CanvasRenderingContext
         const bob = v.crossing ? -stride : -Math.round(Math.sin(Math.PI * t) * 1.5);
         const heavy = game.moving && held !== undefined && island.is(held, "heavy");
         const sway = heavy ? Math.round(Math.sin(Math.PI * t)) * (stride ? 1 : -1) : 0;
-        const squash = frame.reducedMotion ? 1 : bodySquash(game.shown, now);
+        // Standing still a moment, the visitor breathes: a row taller every other 900 ms, feet planted.
+        const rest = walking ? 0 : now - v.moveEnd - 1200;
+        const breathe =
+          !frame.reducedMotion && rest > 0 && Math.floor(rest / 900) % 2 ? 17 / 16 : 1;
+        const squash = (frame.reducedMotion ? 1 : bodySquash(game.shown, now)) * breathe;
         if (v.swimming) {
           art.globalAlpha = 0.85;
           blit(art, visitor(v.facing, 0, light), you.x, you.y + 4, 0.6);
@@ -329,7 +333,7 @@ export function draw(art: CanvasRenderingContext2D, over: CanvasRenderingContext
           kind.name === "visitor"
             ? visitor(v.facing, stride as 0 | 1, light)
             : sprite(kind.art, light);
-        blit(art, body, you.x + sway, you.y - 4 + bob, squash, 2 - squash);
+        blit(art, body, you.x + sway, you.y - 4 + bob, squash, 2 - squash / breathe);
         for (const shown of game.shown)
           if (shown.where === "pack")
             thing({

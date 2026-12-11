@@ -14,6 +14,7 @@ import { bakeAhead } from "./game/art.ts";
 import {
   createIslandAudio,
   prewarmIslandAudio,
+  stepSound,
   voiceOf,
   type IslandAudio,
   type Sfx,
@@ -127,7 +128,7 @@ import {
 } from "./game/render.ts";
 import { openingScene } from "./game/opening.ts";
 import { Pace } from "./game/pace.ts";
-import type { Motion } from "./game/scene.ts";
+import { walk as walkKeeper, walkerAt, type Motion } from "./game/scene.ts";
 import { nextReaction } from "./game/laws.ts";
 import { ON_LAND, applyWrite, type Thing, type Write } from "./game/types.ts";
 import {
@@ -172,19 +173,6 @@ const KEYS: Readonly<Record<string, Facing>> = {
   KeyS: "down",
   KeyA: "left",
   KeyD: "right",
-};
-
-const SOUND_OF: Partial<Record<Motion, Sfx>> = {
-  hop: "pickup",
-  toss: "putdown",
-  sink: "plop",
-  rise: "rise",
-  fall: "splash",
-  carried: "gull-swoop",
-  blown: "gust",
-  morph: "morph",
-  burn: "burn",
-  break: "putdown",
 };
 
 // Laws heavy enough to earn a beat of stillness: a nest breaking, a fire taking, the gull's snatch.
@@ -377,7 +365,15 @@ function App() {
     inset: 0,
     insetAt: 0,
     barrelBurst: false,
-    keeper: { x: 0, y: 0, path: [] as Tile[], next: 0, alpha: 1, facing: "down" as Facing },
+    keeper: {
+      x: 0,
+      y: 0,
+      from: { x: 0, y: 0 },
+      path: [] as Tile[],
+      next: 0,
+      alpha: 1,
+      facing: "down" as Facing,
+    },
     camera: { x: 0, y: 0 },
     // The camera's lead, the shake left from a heavy moment, and when a weighty law's stillness ends.
     lead: { x: 0, y: 0 },
@@ -478,6 +474,23 @@ function App() {
     [],
   );
 
+  // The keeper's next line, on its tick or straight after Next.
+  const stepCaption = useCallback(() => {
+    const now = performance.now();
+    setCaption((current) => {
+      const shown = nextCaption(current, ui.current, now);
+      ui.current.showing = shown?.text ?? null;
+      ui.current.shownBeat = shown?.beat ?? null;
+      return shown;
+    });
+  }, []);
+
+  // Each new line the keeper says starts with a soft blip of its voice.
+  const captionStart = caption?.start;
+  useEffect(() => {
+    if (captionStart !== undefined) audio.current?.sfx("blip");
+  }, [captionStart]);
+
   useEffect(() => {
     // Out of sight, as under a phone's Things, the keeper waits, and a line on screen keeps its time.
     let hiddenAt = 0;
@@ -494,20 +507,13 @@ function App() {
     };
     document.addEventListener("visibilitychange", seen);
     const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      const now = performance.now();
-      setCaption((current) => {
-        const shown = nextCaption(current, ui.current, now);
-        ui.current.showing = shown?.text ?? null;
-        ui.current.shownBeat = shown?.beat ?? null;
-        return shown;
-      });
+      if (!document.hidden) stepCaption();
     }, 120);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", seen);
     };
-  }, []);
+  }, [stepCaption]);
 
   const openThings = useCallback(
     async (input: { history?: boolean; record?: number }) => {
@@ -793,7 +799,7 @@ function App() {
             trauma: heavy ? 0.25 : 0,
           });
         } else {
-          const sound = SOUND_OF[step.motion];
+          const sound = stepSound(step.motion, write.law);
           if (sound) audio.current?.sfx(sound, { pan });
         }
         // A weighty law takes a beat of stillness before it moves, so you see the island act.
@@ -804,7 +810,8 @@ function App() {
         if (weighty && real > state.stillUntil + 250) state.stillUntil = real + 80;
         if (step.motion === "break") shake(0.45);
         if (step.motion === "rise" && heavy) shake(0.4);
-        if (write.kind === "rewrite") {
+        // A fire going out isn't a new word coming in: its hiss plays alone.
+        if (write.kind === "rewrite" && write.law !== "doused" && write.law !== "out") {
           audio.current?.chime(write.line);
           const kind = kindOf(WORLD, write.word);
           audio.current?.voice(voiceOf(kind.name, kind.flags));
@@ -1080,15 +1087,16 @@ function App() {
             y: state.camera.y + jolt * Math.sin(time / 31 + 1),
           }
         : state.camera;
-      moveKeeper(g, island, now);
+      moveKeeper(g, now, dt);
       state.effects = state.effects.filter((effect) => effect.end > now);
       const k = state.keeper;
       const beat = island.current;
+      const keeperAt = walkerAt(k, now);
       const keeperView: KeeperView = {
-        x: k.x,
-        y: k.y,
+        x: Math.round(keeperAt.x),
+        y: Math.round(keeperAt.y),
         facing: k.facing,
-        step: k.path.length && Math.floor(now / 160) % 2 ? 1 : 0,
+        step: now < k.next && Math.floor(now / 160) % 2 ? 1 : 0,
         pose:
           beat === 7
             ? "look-up"
@@ -1349,7 +1357,10 @@ function App() {
     }
     const step = stepOf(BEATS[current]!, settled, state.opened);
     // The player is ahead of the keeper: the story goes on at reading pace instead of waiting for Next.
-    if (state.step >= 0 && step > state.step) state.release += step - state.step;
+    if (state.step >= 0 && step > state.step) {
+      state.release += step - state.step;
+      audio.current?.sfx("tick", { gain: 0.8 });
+    }
     state.step = step;
     const done = doneSteps(BEATS[current]!, settled);
     setGuide((was) =>
@@ -1363,24 +1374,17 @@ function App() {
     if (state.hintWanted) hintLater.current();
   }
 
-  function moveKeeper(g: Game, island: Island, now: number) {
+  function moveKeeper(g: Game, now: number, dt: number) {
     const k = ui.current.keeper;
-    if (k.alpha < 1) k.alpha = Math.min(1, k.alpha + 0.03);
-    if (k.path.length && now >= k.next) {
-      const next = k.path.shift()!;
-      k.facing =
-        next.x > k.x / TILE - 0.5 ? (next.x * TILE + 8 > k.x ? "right" : k.facing) : "left";
-      k.next = now + 170;
-      k.x = next.x * TILE + 8;
-      k.y = next.y * TILE + 8;
-    }
-    if (!k.path.length) {
+    if (k.alpha < 1) k.alpha = Math.min(1, k.alpha + dt / 550);
+    walkKeeper(k, now);
+    // Done walking, the keeper turns to face you.
+    if (!k.path.length && now >= k.next) {
       const you = g.visitorPoint(now);
       const dx = you.x - k.x;
       const dy = you.y - k.y;
       k.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "down" : "up";
     }
-    void island;
   }
 
   function tileOf(point: { x: number; y: number }): Tile {
@@ -1521,6 +1525,9 @@ function App() {
         // The lid comes off with a pop, and the pieces wash out where they land.
         audio.current?.sfx("burst");
         shake(0.2);
+        const lid = game.current?.shown.find((shown) => shown.line === out.line);
+        if (lid)
+          state.effects.push({ kind: "burst", x: lid.x, y: lid.y, start: time, end: time + 600 });
         const note = CRATE_LINES[out.crate - 1]!.read;
         const read = typeof note === "string" ? note : note(settled);
         // Said as the beat's own line, so a reaction to something picked up as it lands doesn't replace it.
@@ -1877,7 +1884,10 @@ function App() {
         case "Enter":
         case "NumpadEnter":
           event.preventDefault();
-          if (!skipToMorning()) ui.current.next = true;
+          if (!skipToMorning()) {
+            ui.current.next = true;
+            stepCaption();
+          }
           break;
         case "KeyR":
           rewrite();
@@ -2087,6 +2097,10 @@ function App() {
             : "Workshop Island. Arrow keys or WASD to walk, E to pick up or put down, R to rewrite, H for a hint."
         }
         onPointerMove={onMove}
+        // Off the island, the pointer no longer picks what E takes.
+        onPointerLeave={() => {
+          if (game.current) game.current.hover = null;
+        }}
         // A finger acts as it lifts, when the tap counts as the person's: sound starts, and Things can open.
         onPointerDown={(event) => event.pointerType === "mouse" && onClick(event)}
         onPointerUp={(event) => event.pointerType !== "mouse" && onClick(event)}
@@ -2142,7 +2156,13 @@ function App() {
               </button>
             ) : (
               !AWAY && (
-                <button type="button" onClick={() => void copy(teachWordRequest(parcel.word))}>
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    handBack(event);
+                    void copy(teachWordRequest(parcel.word));
+                  }}
+                >
                   {copied ? "Copied!" : "Copy request for your agent"}
                 </button>
               )
@@ -2199,25 +2219,30 @@ function App() {
           </div>
         </div>
       )}
-      {caption && (
-        // A story line waits for Next: a click on it, or Enter.
-        <p
-          key={caption.start}
-          className={caption.wait ? "island-caption island-caption-wait" : "island-caption"}
-          aria-live="polite"
-          onClick={() => {
-            if (!skipToMorning()) ui.current.next = true;
-            canvas.current?.focus();
-          }}
-        >
-          {caption.text}
-          {caption.wait && (
-            <button type="button" className="island-next">
-              Next{!TOUCH && <kbd>Enter</kbd>}
-            </button>
-          )}
-        </p>
-      )}
+      {/* One live region for every line, so a screen reader hears each one as it comes. */}
+      <div aria-live="polite">
+        {caption && (
+          // A story line waits for Next: a click on it, or Enter.
+          <p
+            key={caption.start}
+            className={caption.wait ? "island-caption island-caption-wait" : "island-caption"}
+            onClick={() => {
+              if (!skipToMorning()) {
+                ui.current.next = true;
+                stepCaption();
+              }
+              canvas.current?.focus();
+            }}
+          >
+            {caption.text}
+            {caption.wait && (
+              <button type="button" className="island-next">
+                Next{!TOUCH && <kbd>Enter</kbd>}
+              </button>
+            )}
+          </p>
+        )}
+      </div>
       {title && (
         <div className="island-title" aria-hidden="true">
           <h1>Workshop Island</h1>
@@ -2384,14 +2409,37 @@ function App() {
               </button>
             </>
           )}
-          <button type="button" aria-pressed={muted} onClick={toggleSound}>
+          <button
+            type="button"
+            aria-pressed={muted}
+            onClick={(event) => {
+              handBack(event);
+              toggleSound();
+            }}
+          >
             {muted ? "Sound off" : "Sound on"}
           </button>
         </nav>
       ) : (
-        <button type="button" className="island-mute" aria-pressed={muted} onClick={toggleSound}>
-          {muted ? "Sound off" : "Sound on"}
-        </button>
+        <>
+          {!showStart && (
+            // The keys a player can't see on the island, in the corner across from Sound.
+            <p className="island-keys" aria-hidden="true">
+              <kbd>H</kbd> hint <kbd>Q</kbd> lines <kbd>R</kbd> rewrite <kbd>M</kbd> sound
+            </p>
+          )}
+          <button
+            type="button"
+            className="island-mute"
+            aria-pressed={muted}
+            onClick={(event) => {
+              handBack(event);
+              toggleSound();
+            }}
+          >
+            {muted ? "Sound off" : "Sound on"}
+          </button>
+        </>
       )}
     </main>
   );
@@ -2542,7 +2590,7 @@ function GoalPanel(props: {
                   )}
                   {step.answer && answer !== step.answer && (
                     <button type="button" className="quiet" onClick={() => setAnswer(step.answer!)}>
-                      Hint
+                      Show answer
                     </button>
                   )}
                 </span>

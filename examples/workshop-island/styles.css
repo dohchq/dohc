@@ -125,8 +125,8 @@ body {
   pointer-events: none;
 }
 
-/* A narrow pane: the caption, with Next, reaches the sound button, so it sits above it. */
-@media (max-width: 720px) {
+/* A narrower pane: the caption, with Next, reaches the keys and the sound button, so it sits above them. */
+@media (max-width: 1180px) {
   .island-caption {
     bottom: 48px;
   }
@@ -292,6 +292,14 @@ body {
   content: "✓";
   display: inline-block;
   width: 20px;
+  animation: wi-tick 260ms cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+@keyframes wi-tick {
+  from {
+    scale: 0.2;
+    opacity: 0;
+  }
 }
 
 .island-goal li .island-card-actions {
@@ -522,6 +530,35 @@ body {
   color: #f6efdf;
   font-size: 12px;
   font-weight: 500;
+}
+
+.island-keys {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  margin: 0;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(10, 16, 28, 0.6);
+  color: rgba(246, 239, 223, 0.78);
+  font: 500 12px/1.4 var(--wi-font);
+  pointer-events: none;
+}
+
+.island-keys kbd {
+  display: inline-block;
+  min-width: 16px;
+  margin: 0 3px 0 6px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(246, 239, 223, 0.16);
+  color: #f6efdf;
+  font: 600 11px/16px var(--wi-mono);
+  text-align: center;
+}
+
+.island-keys kbd:first-child {
+  margin-left: 0;
 }
 
 @keyframes wi-rise {
