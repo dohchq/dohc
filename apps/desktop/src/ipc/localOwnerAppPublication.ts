@@ -767,6 +767,7 @@ export function createLocalOwnerAppPublicationHandler<
         ...(candidate.external ? { external: candidate.external } : {}),
         ...(candidate.workSummary ? { workSummary: true } : {}),
         ...(candidate.agent ? { agent: true } : {}),
+        ...(candidate.signIn ? { signIn: true } : {}),
         externalNetwork: true,
         local: true,
       });

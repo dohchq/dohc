@@ -372,8 +372,9 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       );
       if (prepared.sourceRevision !== revision || !deps.synced(workspace))
         return later(workspaceId);
-      // Agent messages and the work summary stay on the owner's computer: the phone gets the app without them.
-      const candidate = stripAppGrants("ownerPhone", prepared);
+      // Agent messages and the work summary stay on the owner's computer, and no one signs in on the phone: the phone
+      // gets the app without them.
+      const { signIn: _, ...candidate } = stripAppGrants("ownerPhone", prepared);
       await admit();
       for (const file of files) {
         signal.throwIfAborted();

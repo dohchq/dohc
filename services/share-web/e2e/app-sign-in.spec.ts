@@ -131,6 +131,7 @@ async function fixture(pool: Pool) {
   const datasetFile = Buffer.from(JSON.stringify(definition));
   const manifest = {
     version: APP_PUBLISH_VERSION,
+    signIn: true,
     entryPath: "app.tsx",
     inputs: ["app.tsx"],
     packageMap: {},

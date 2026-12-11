@@ -195,6 +195,7 @@ export function parseAppPublicationDeclaration(
         "external",
         "workSummary",
         "agent",
+        "signIn",
       ].includes(key),
   );
   if (unknownKey !== undefined) {
@@ -331,6 +332,8 @@ export function parseAppPublicationDeclaration(
     throw new Error(`${manifestPath} workSummary must be true.`);
   if (Object.hasOwn(row, "agent") && row.agent !== true)
     throw new Error(`${manifestPath} agent must be true.`);
+  if (Object.hasOwn(row, "signIn") && row.signIn !== true)
+    throw new Error(`${manifestPath} signIn must be true.`);
   return {
     entryPath,
     inputs,
@@ -341,6 +344,7 @@ export function parseAppPublicationDeclaration(
     external,
     workSummary: row.workSummary === true,
     agent: row.agent === true,
+    signIn: row.signIn === true,
   };
 }
 
@@ -374,6 +378,7 @@ function staticDeclaration(
     external: undefined,
     workSummary: false,
     agent: false,
+    signIn: false,
   };
 }
 
@@ -840,6 +845,7 @@ async function prepareAppSources(
       ...(declared.external ? { external: declared.external } : {}),
       ...(declared.workSummary ? { workSummary: true } : {}),
       ...(declared.agent ? { agent: true } : {}),
+      ...(declared.signIn ? { signIn: true } : {}),
     },
     APP_PUBLICATION_LIMITS,
   );

@@ -23,7 +23,8 @@ function fixture(
   appDomain = config.appDomain,
   exchangeKey?: string,
 ) {
-  let signIn: ((step: string, request: Request) => Promise<Response>) | undefined;
+  let signIn: ((step: string, request: Request) => Promise<Response>) | undefined,
+    plain = false;
   let now = 1000000,
     revision = 1,
     active = true,
@@ -77,7 +78,12 @@ function fixture(
         return u.search === `?authorityRevision=${revision}`
           ? new Response(bytes, { headers: { "content-type": file.contentType } })
           : new Response(null, { status: 404 });
-      return Response.json({ publicationId, authorityRevision: revision, files: [file] });
+      return Response.json({
+        publicationId,
+        authorityRevision: revision,
+        files: [file],
+        ...(signIn && !plain ? { signIn: true } : {}),
+      });
     },
   });
   const request = (url: string, body: string, headers: Record<string, string> = {}) =>
@@ -121,6 +127,10 @@ function fixture(
     },
     onSignIn(answer: (step: string, request: Request) => Promise<Response>) {
       signIn = answer;
+    },
+    // The app doesn't let the link's visitors sign in.
+    plainApp() {
+      plain = true;
     },
   };
 }
@@ -665,6 +675,42 @@ it("binds the visitor's sign-in to their launch, and sends it only with the app'
   );
   expect(others.length).toBeGreaterThan(0);
   for (const r of others) expect(r.headers.get("x-dohc-app-user-session")).toBeNull();
+});
+
+it("leaves the link's sign-in alone for an app that doesn't sign visitors in, and offers it none", async () => {
+  const f = signInFixture();
+  f.plainApp();
+  const issued = await f.issue(`viewer=session; ${userCookie}`);
+  expect(issued.status).toBe(200);
+  expect(issued.headers.get("set-cookie")).toBeNull();
+  expect(f.calls).toEqual([]);
+  const app = await launch(f, `viewer=session; ${userCookie}`);
+  expect(app.html).not.toContain("appUser:()=>");
+  expect(app.html).not.toContain('sign-in")');
+  const invoke = await f.handler.handle(
+    f.request(
+      app.origin + "/backend",
+      JSON.stringify({
+        id: "mine",
+        op: "backend.invoke",
+        operation: "mine",
+        idempotencyKey: "attempt-1",
+        input: {},
+      }),
+      {
+        origin: app.origin,
+        cookie: app.cookie,
+        "x-dohc-app-proof": app.proof,
+        "content-type": "application/json",
+      },
+    ),
+  );
+  expect(await invoke.json()).toEqual({
+    code: "sign_in_required",
+    message: "Sign in to use this.",
+  });
+  expect(f.requests.at(-1)!.headers.get("x-dohc-app-user-session")).toBeNull();
+  expect(f.calls).toEqual([]);
 });
 
 it("launches signed out when the visitor's sign-in ended, and the app hears that it needs one", async () => {

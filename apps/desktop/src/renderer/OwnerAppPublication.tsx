@@ -32,6 +32,7 @@ import {
   DatasetPermissionCard,
   ExternalCallsCard,
   ExternalNetworkCard,
+  SignInRow,
   type AppCapability,
   type LinkReadChoice,
   type ReportPermissionError,
@@ -1587,6 +1588,11 @@ function PublicationDialog(
     : !needsCandidate && approval
       ? !!approval.agent
       : !!localCandidate?.agent;
+  const boxSignIn = staged
+    ? !!staged.signIn
+    : !needsCandidate && approval
+      ? !!approval.signIn
+      : !!localCandidate?.signIn;
   // The approved build keeps its access while changed source waits, so its switch stays too.
   const shownSummary = versionId === "main" ? approval?.workSummary : undefined;
   // Turning it on grants access, so the switch moves only once main confirms.
@@ -2022,6 +2028,8 @@ function PublicationDialog(
                 workSummarySwitch={workSummarySwitch}
                 agent={!!staged.agent}
                 approvedAgent={approval ? !!approval.agent : null}
+                signIn={!!staged.signIn}
+                approvedSignIn={approval ? !!approval.signIn : null}
                 failed={false}
                 onRetry={() => setLocalReload((value) => value + 1)}
               />
@@ -2140,6 +2148,8 @@ function PublicationDialog(
                 workSummarySwitch={workSummarySwitch}
                 agent={boxAgent}
                 approvedAgent={changed && approval ? !!approval.agent : null}
+                signIn={boxSignIn}
+                approvedSignIn={changed && approval ? !!approval.signIn : null}
                 failed={localReview.status === "failed" || candidateState === "failed"}
                 failure={localFailure}
                 onRetry={() =>
@@ -2397,6 +2407,8 @@ function PublicationDialog(
                 approvedWorkSummary={approval ? !!approval.workSummary : null}
                 agent={!!prepared.agent}
                 approvedAgent={approval ? !!approval.agent : null}
+                signIn={!!prepared.signIn}
+                approvedSignIn={approval ? !!approval.signIn : null}
                 failed={false}
                 onRetry={() => undefined}
               />
@@ -2508,6 +2520,11 @@ function PublicationDialog(
                   )
                 )}
                 {prepared.external ? <ExternalCallsCard operations={prepared.external} /> : null}
+                {prepared.signIn ? (
+                  <div className="rounded-lg border border-line bg-bg py-3">
+                    <SignInRow />
+                  </div>
+                ) : null}
                 <ExternalNetworkCard
                   sharedCollectionFiles={prepared.capabilities.some(
                     (capability) => capability.kind === "collection-create",

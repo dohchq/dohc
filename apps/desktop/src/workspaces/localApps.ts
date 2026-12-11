@@ -207,6 +207,7 @@ export function createLocalApps(
             ? { workSummary: { on: value.active && !!workSummary?.isOn(value.appRoot) } }
             : {}),
           ...(value.candidate.agent ? { agent: true as const } : {}),
+          ...(value.candidate.signIn ? { signIn: true as const } : {}),
           versionId,
         })),
     /** Only the window turns the switch. */

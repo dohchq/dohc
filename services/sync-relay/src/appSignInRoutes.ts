@@ -91,12 +91,14 @@ export function createAppSignIn(options: {
       const { workspaceId, appScopeId, owner } = scopeOf(app.shareId);
       const scope = { workspaceId, appScopeId };
       // Only once the link may open the app, so a stranger learns nothing about this server.
-      if (!appAuth || (route.step === "code" && !options.emails))
+      const unavailable = !app.descriptor.signIn
+        ? "This app doesn't sign people in."
+        : !appAuth || (route.step === "code" && !options.emails)
+          ? "This dohc server can't sign people in to apps."
+          : null;
+      if (unavailable !== null || !appAuth)
         return Response.json(
-          {
-            code: "app_sign_in_unavailable",
-            message: "This dohc server can't sign people in to apps.",
-          },
+          { code: "app_sign_in_unavailable", message: unavailable },
           { status: 409 },
         );
       if (route.step === "session" || route.step === "sign-out") {

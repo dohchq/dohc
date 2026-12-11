@@ -149,6 +149,8 @@ export interface LinkAppPublicationDescriptor {
   publicationId: string;
   authorityRevision: number;
   files: AppPublicationCandidate["files"];
+  /** Present when the app lets the link's visitors sign in. */
+  signIn?: true;
 }
 export interface LinkAppPublicationAuthority {
   descriptor: LinkAppPublicationDescriptor;
@@ -1344,6 +1346,7 @@ function currentLinkAppPublication(
       publicationId: publication.publicationId,
       authorityRevision: publication.authorityRevision,
       files: candidate.files,
+      ...(candidate.signIn ? { signIn: true } : {}),
     },
     workspaceId: authorized.share.workspaceId,
     datasetIds: candidate.capabilities.flatMap((value) =>

@@ -270,6 +270,21 @@ describe("owner app publication", () => {
     });
   });
 
+  it("says the link's visitors can sign in before the owner publishes an app that asks", async () => {
+    render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
+    await review();
+    expect(screen.queryByTestId("app-access-sign-in")).toBeNull();
+    cleanup();
+    api.publishOwnerApp.mockImplementation(async (request) =>
+      request.action === "prepare" ? { ...prepared, signIn: true } : answer(request),
+    );
+    render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
+    await review();
+    expect(screen.getByTestId("app-access-sign-in").textContent).toContain(
+      "People who open a share link can sign in with their email address.",
+    );
+  });
+
   it("warns about each file that holds a likely secret token, and still publishes", async () => {
     api.publishOwnerApp.mockImplementation(async (request) =>
       request.action === "prepare"

@@ -521,6 +521,7 @@ export function createOwnerAppPublicationHandler<
           likelySecrets: prepared.likelySecrets,
           capabilities,
           ...(candidate.external ? { external: candidate.external } : {}),
+          ...(candidate.signIn && audience !== "workspace" ? { signIn: true } : {}),
           externalNetwork: true,
           ...(audience === "workspace"
             ? { audience }

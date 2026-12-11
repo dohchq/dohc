@@ -363,7 +363,7 @@ async function httpFixture(
       },
       headers,
     );
-  function publish(sourceRevision?: string) {
+  function publish(sourceRevision?: string, signIn = false) {
     const previous = f.storage.readAppPublication({
       workspaceId: "w",
       publicationId: f.publicationId,
@@ -386,6 +386,7 @@ async function httpFixture(
       ...(sourceRevision ? { sourceRevision, appRoot: `${previous.candidate.appRoot}/other` } : {}),
       files: previous.candidate.files.filter((file) => file.path === "bundle.js"),
       capabilities: [capability],
+      ...(signIn ? { signIn: true as const } : {}),
     };
     const digest = (domain: string, value: unknown) =>
       createHash("sha256")
@@ -2720,7 +2721,7 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
       ruledArtifacts,
     );
     expect((await f.activate()).status).toBe(200);
-    const publicationId = f.publish();
+    const publicationId = f.publish(undefined, true);
     expect((await f.http(`${f.path}/binding`, { publicationId, enabled: true })).status).toBe(200);
     const shareWeb = {
       ...f.publicHeaders,
@@ -2827,6 +2828,67 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
     expect((await step("session", {}, withSession(bob.sessionToken))).status).toBe(503);
   });
 
+  it("gives an app that doesn't sign visitors in no one's sign-in, and signs no one in through it", async () => {
+    const own = connect();
+    const sent: EmailMessage[] = [];
+    const appAuth = createAppAuth({
+      pool: own,
+      secret: "relay-app-sign-in-test-secret-0123456789",
+      siteOrigin: SHARE_WEB,
+      sendEmail: async (message) => void sent.push(message),
+    });
+    const f = await httpFixture(
+      undefined,
+      true,
+      limits,
+      ruled,
+      { appAuth, shareWebOrigin: SHARE_WEB, relayExchangeKey: EXCHANGE_KEY },
+      undefined,
+      ruledArtifacts,
+    );
+    expect((await f.activate()).status).toBe(200);
+    const publicationId = f.publish();
+    expect((await f.http(`${f.path}/binding`, { publicationId, enabled: true })).status).toBe(200);
+    // A visitor signed in to the share's apps through another app.
+    const scope = { workspaceId: "w", appScopeId: "s", clientAddress: "203.0.113.7" };
+    await appAuth.sendCode({ ...scope, ownerUserId: "owner", email: "ada@example.test" });
+    const ada = await appAuth.verifyCode({
+      ...scope,
+      email: "ada@example.test",
+      code: /^\d{6}$/m.exec(sent.at(-1)!.text)![0],
+    });
+    if (!ada.ok) throw new Error(ada.message);
+    const shareWeb = {
+      ...f.publicHeaders,
+      origin: SHARE_WEB,
+      "x-dohc-relay-exchange-key": EXCHANGE_KEY,
+      "x-dohc-relay-client-ip": "203.0.113.7",
+    };
+    const read = await f.http(
+      `link/app-publications/${publicationId}/backend/invoke`,
+      { authorityRevision: 1, operation: "read", input: {}, idempotencyKey: crypto.randomUUID() },
+      { ...shareWeb, "x-dohc-app-user-session": ada.sessionToken },
+    );
+    expect(await read.json()).toMatchObject({ code: "sign_in_required" });
+    for (const [step, body] of [
+      ["code", { email: "eve@example.test" }],
+      ["session", {}],
+    ] as const) {
+      const refused = await f.http(
+        `link/app-publications/${publicationId}/sign-in/${step}`,
+        body,
+        { ...shareWeb, "x-dohc-app-user-session": ada.sessionToken },
+      );
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({
+        code: "app_sign_in_unavailable",
+        message: "This app doesn't sign people in.",
+      });
+    }
+    expect(sent).toHaveLength(1);
+    await own.end();
+  });
+
   it("tells a link visitor when this relay can't sign anyone in, and tells no one else", async () => {
     const f = await httpFixture(
       undefined,
@@ -2838,7 +2900,7 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
       ruledArtifacts,
     );
     expect((await f.activate()).status).toBe(200);
-    const publicationId = f.publish();
+    const publicationId = f.publish(undefined, true);
     expect((await f.http(`${f.path}/binding`, { publicationId, enabled: true })).status).toBe(200);
     const code = (headers: Record<string, string>) =>
       f.http(
