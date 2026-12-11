@@ -20,9 +20,11 @@ import {
   PanelsTopLeft,
   Plus,
   SlidersHorizontal,
+  Undo2,
   Zap,
 } from "lucide-react";
 import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
+import { onEditHistory } from "./editHistory";
 import { MoveInboxDialog } from "./MoveInboxDialog";
 import {
   BoardView,
@@ -79,6 +81,7 @@ import {
   currentCollectionWriteLineage,
   EDITS_PAUSED_MESSAGE,
   enqueueCollectionFieldWrite,
+  type CollectionFieldUndo,
   retainUnsavedCollectionRecord,
   retainUnsavedFieldText,
   useCollectionWriteLineage,
@@ -713,6 +716,15 @@ export function CollectionPage({
     [store, state.status, state.nextCursor],
   );
 
+  // The last edit that landed, as the write that puts its field back, or takes it out of a record that had
+  // none: Undo last edit, ⌘Z and Edit > Undo send it, and it changes nothing once the field holds another value.
+  const [undo, setUndo] = useState<{
+    change: CollectionCellChange;
+    undoing: CollectionFieldUndo;
+  } | null>(null);
+  const undoRef = useRef(undo);
+  undoRef.current = undo;
+
   // The global host finishes accepted edits after this page unmounts.
   const lineage = useCollectionWriteLineage(workspaceId);
   const enqueueCellChange = useCallback(
@@ -722,17 +734,31 @@ export function CollectionPage({
       createOption?: string,
       settled?: () => void,
       opensNewRecord = false,
+      undoing?: CollectionFieldUndo,
     ) => {
       const editId = ++nextEditId.current;
       const key = JSON.stringify([change.recordId, change.recordPath, change.field]);
+      // Undo waits for the newest edit to land, and then puts back that edit's field.
+      setUndo(null);
       enqueueCollectionFieldWrite(
         workspaceId,
         collectionPath,
         change,
         createOption,
         lineage,
-        () => {
+        (before) => {
           completedEdits.current.set(key, Math.max(completedEdits.current.get(key) ?? 0, editId));
+          if (!undoing && !opensNewRecord && before !== undefined && editId === nextEditId.current)
+            setUndo({
+              change: {
+                recordId: change.recordId,
+                recordPath: change.recordPath,
+                field: change.field,
+                value: before.value ?? null,
+                previousValues: [change.value],
+              },
+              undoing: before.value === undefined ? "remove-field" : "put-back",
+            });
           settled?.();
         },
         () => {
@@ -740,6 +766,7 @@ export function CollectionPage({
         },
         settled,
         opensNewRecord,
+        undoing,
       );
       return editId;
     },
@@ -748,6 +775,22 @@ export function CollectionPage({
   // File and version operations disable new edits until their paths settle.
   const writesPaused = useCollectionWritesPaused(workspaceId);
   const onCellChange = writesPaused ? undefined : enqueueCellChange;
+  const undoLast = () => {
+    const offer = undoRef.current;
+    if (!offer) return;
+    setUndo(null);
+    enqueueCellChange(offer.change, undefined, undefined, false, offer.undoing);
+  };
+  const undoByKey = useRef((): boolean => false);
+  const stopUndoKeys = useRef<(() => void) | null>(null);
+  // The frame holds the record panel too, where an edit can leave focus.
+  const setPageAnchor = useCallback((node: HTMLDivElement | null) => {
+    stopUndoKeys.current?.();
+    const frame = node?.closest("section");
+    stopUndoKeys.current = frame
+      ? onEditHistory(frame, (command) => command === "undo" && undoByKey.current())
+      : null;
+  }, []);
   const writeStatus = useCollectionWriteStatus(workspaceId, collectionPath);
   const writeError = writeStatus.error;
   // Settled writes can precede activity events; both share one refresh burst.
@@ -1936,6 +1979,13 @@ export function CollectionPage({
     );
   })();
 
+  const canUndo = undo !== null && !readOnly && !writesPaused;
+  undoByKey.current = () => {
+    if (!canUndo) return false;
+    undoLast();
+    return true;
+  };
+
   return (
     <CollectionFrame
       name={name}
@@ -1997,8 +2047,19 @@ export function CollectionPage({
       }}
       views={frameViews}
       activeQuery={activeQuery}
-      actions={
-        isInboxCollection && !readOnly && onQuickCapture
+      actions={[
+        ...(undo && !readOnly
+          ? [
+              {
+                id: "undo",
+                label: "Undo last edit",
+                icon: <Undo2 size={14} strokeWidth={1.9} aria-hidden />,
+                onClick: undoLast,
+                disabled: writesPaused,
+              },
+            ]
+          : []),
+        ...(isInboxCollection && !readOnly && onQuickCapture
           ? [
               {
                 id: "inbox-capture",
@@ -2008,8 +2069,8 @@ export function CollectionPage({
                 disabled: writesPaused,
               },
             ]
-          : undefined
-      }
+          : []),
+      ]}
       automations={{
         open: automationsOpen,
         count: automationCount(automations.file),
@@ -2114,6 +2175,7 @@ export function CollectionPage({
         </div>
       ) : null}
       <div
+        ref={setPageAnchor}
         className={`relative min-h-0 min-w-0 flex-1 overflow-auto transition-shadow ${
           inboxDragOver ? "ring-2 ring-inset ring-accent/60" : ""
         }`}

@@ -186,6 +186,33 @@ describe("retained failures", () => {
     ).toBeTruthy();
   });
 
+  it("retries an undo of a field the record never had by taking the field out again", async () => {
+    docMock.current = engineDocState({ available: false });
+    render(<CollectionFieldWriteHost />);
+    const undo = { ...CHANGE, value: null, previousValues: ["done"] };
+    act(() => {
+      enqueueCollectionFieldWrite(
+        "ws-1",
+        "tasks",
+        undo,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        "remove-field",
+      );
+    });
+    await waitFor(() => expect(collectionWriteFailures()).toHaveLength(1));
+    const doc = new Y.Doc();
+    doc.getMap("frontmatter").set("id", "rec-1");
+    doc.getMap("frontmatter").set("status", "done");
+    docMock.current = engineDocState({ available: true, doc });
+    act(() => retryCollectionFieldWrite(collectionWriteFailures()[0]!.id));
+    await waitFor(() => expect(doc.getMap("frontmatter").has("status")).toBe(false));
+  });
+
   it("keeps the original value when the session cannot open, and shows it with no page mounted", async () => {
     docMock.current = engineDocState({ available: false });
     render(<CollectionFieldWriteHost />);
