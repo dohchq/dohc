@@ -176,6 +176,8 @@ const styles = StyleSheet.create({
   linkClip: { borderRadius: 10, overflow: "hidden", maxWidth: "100%" },
   link: {
     minHeight: TOUCH,
+    minWidth: TOUCH,
+    alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 12,
     borderRadius: 10,

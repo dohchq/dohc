@@ -289,20 +289,26 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     expect(recBody.result.records[1]?.values["__proto__"]).toBe("safe-val");
     expect(recBody.result.records[1]?.title.length).toBeLessThanOrEqual(256);
     expect(recBody.result.relationLabels).toEqual({ [projectRecId]: "Launch" });
-    expect(recBody.result).toMatchObject({ relationPaths: { [projectRecId]: "Projects/Launch.md" } });
+    expect(recBody.result).toMatchObject({
+      relationPaths: { [projectRecId]: "Projects/Launch.md" },
+    });
     expect(recBody.result).not.toHaveProperty("truncated");
 
     const linksResp = await h(
       postOp("ws", "documentRecordLinks", "ana", {
-        ids: [projectRecId, "rec_zzzzzzzzzzzzzzzzzzzzzzzzzz"],
+        ids: [projectRecId, "rec_zzzzzzzzzzzzzzzzzzzzzzzzzz", "Acme"],
       }),
     );
     expect(linksResp.status).toBe(200);
-    expect(PHONE_READS.documentRecordLinks.parse(((await linksResp.json()) as { result: unknown }).result)).toEqual({
+    expect(
+      PHONE_READS.documentRecordLinks.parse(
+        ((await linksResp.json()) as { result: unknown }).result,
+      ),
+    ).toEqual({
       ok: true,
       links: { [projectRecId]: { path: "Projects/Launch.md", title: "Launch" } },
     });
-    for (const ids of [["not-a-record-id"], "rec_x", Array.from({ length: 101 }, () => projectRecId)])
+    for (const ids of [[7], "rec_x", Array.from({ length: 101 }, () => projectRecId)])
       expect((await h(postOp("ws", "documentRecordLinks", "ana", { ids }))).status).toBe(400);
   });
 
@@ -318,9 +324,15 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
       })),
     ]);
     const searched = async (search: string) =>
-      ((await (await h(postOp("big", "documentCollectionRecords", "ana", { collectionPath: "Notes", search }))).json()) as {
-        result: { records: unknown[]; nextPath: string | null; truncated?: boolean };
-      }).result;
+      (
+        (await (
+          await h(
+            postOp("big", "documentCollectionRecords", "ana", { collectionPath: "Notes", search }),
+          )
+        ).json()) as {
+          result: { records: unknown[]; nextPath: string | null; truncated?: boolean };
+        }
+      ).result;
     expect(await searched("early")).toMatchObject({ nextPath: null, truncated: true });
     expect((await searched("early")).records).toHaveLength(200);
     expect(await searched("last")).toMatchObject({ records: [], truncated: true });

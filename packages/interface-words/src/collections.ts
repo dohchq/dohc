@@ -62,8 +62,7 @@ export const collectionWords = {
   list: "List",
   board: "Board",
   calendar: "Calendar",
-  views: "Views",
-  /** A board's lane for records without a value. BoardView.tsx. */
+  /** A board's lane for records without a value. */
   noValueFor: (field: string) => `No ${field}`,
   noDate: "No date",
   todayOn: (day: string) => `Today, ${day}`,
@@ -74,6 +73,8 @@ export const collectionWords = {
   noFilterMatches: "No records match this filter.",
   /** Under records the phone sorted, filtered or grouped after reading only the first of them. */
   firstRecords: (count: number) => `Showing the first ${count} records.`,
+  /** Under a filter that read only the first records. */
+  filteredFirst: (count: number) => `Filtered the first ${count} records.`,
   /** Under a search that read only the first records. */
   searchedFirst: (count: number) => `Searched the first ${count} records.`,
   openRecord: (name: string) => `Open ${name}`,

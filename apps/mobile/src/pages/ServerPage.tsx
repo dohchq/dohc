@@ -414,7 +414,10 @@ function PageScreen(props: {
   }, [painted, propertyFields, relationLabels, relationPaths]);
   // A joined workspace's records aren't looked up: its owner's server answers only the owner.
   useEffect(() => {
-    if (!data || data.joined || relationIds.length === 0) return;
+    if (!data || data.joined || relationIds.length === 0) {
+      setRelationPaths({});
+      return;
+    }
     const active = data;
     const abort = new AbortController();
     readDocumentRecordLinks(
@@ -430,11 +433,16 @@ function PageScreen(props: {
           ...cur,
           ...Object.fromEntries(found.map(([id, link]) => [id, link.title])),
         }));
-        setRelationPaths(Object.fromEntries(found.map(([id, link]) => [id, link.path])));
+        // A link to this page itself opens nothing, so its row stays as it is.
+        setRelationPaths(
+          Object.fromEntries(
+            found.flatMap(([id, link]) => (link.path === path ? [] : [[id, link.path]])),
+          ),
+        );
       })
       .catch(() => {});
     return () => abort.abort();
-  }, [data, relationIds, signIn]);
+  }, [data, path, relationIds, signIn]);
   useEffect(() => {
     if (!liveProps && pendingPropReq.current !== null) {
       pendingPropReq.current = null;
@@ -653,13 +661,12 @@ function PageScreen(props: {
   // A relation's row opens the record it links to, or offers each record and Edit; any other row edits.
   const tapProperty = (key: string, val: RecordValue, editable: boolean) => {
     const relation = propertyFields.find((f) => f.name === key)?.type === "relation";
-    const links = (relation ? (Array.isArray(val) ? val : [val]) : []).flatMap((id) => {
-      if (typeof id !== "string") return [];
-      const linkPath = relationPaths[id];
-      return linkPath && linkPath !== path
-        ? [{ path: linkPath, title: relationLabels[id] ?? id }]
-        : [];
-    });
+    const ids = new Set(relation ? (Array.isArray(val) ? val : [val]) : []);
+    const links = [...ids].flatMap((id) =>
+      typeof id === "string" && Object.hasOwn(relationPaths, id)
+        ? [{ path: relationPaths[id]!, title: relationLabels[id] ?? id }]
+        : [],
+    );
     const open = (linkPath: string) =>
       router.push({ pathname: "/page", params: { path: linkPath, t0: String(Date.now()) } });
     if (links.length === 0) {

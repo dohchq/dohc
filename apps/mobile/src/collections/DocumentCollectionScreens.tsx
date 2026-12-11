@@ -58,6 +58,7 @@ import {
   phoneViews,
   shownType,
   sortRecords,
+  toJsonKeyLabels,
   viewKeyOf,
   viewReadsAll,
   type PhoneView,
@@ -96,11 +97,6 @@ const SORTABLE: ReadonlySet<FieldDefinition["type"]> = new Set([
 ]);
 /** At most this many linked records show under a row. */
 const ROW_LINKS = 3;
-
-const toJsonKeyLabels = (raw?: Readonly<Record<string, string>>) =>
-  raw
-    ? Object.fromEntries(Object.entries(raw).map(([id, label]) => [JSON.stringify(id), label]))
-    : {};
 
 function useMounted() {
   const ref = useRef(true);
@@ -336,8 +332,32 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     const { sections: list, todayIndex } = calendarSections(shownRecords, view.field, new Date());
     return { list, todayIndex };
   }, [view, shownRecords, relationLabels]);
+  // A calendar opens at today: once its days are laid out and read, and again each time it's picked.
+  const sectionListRef = useRef<SectionList<DocumentCollectionRecord, RecordSection>>(null);
+  const scrollsToToday = useRef(true);
+  const laidOut = useRef(false);
+  const scrollToToday = () => {
+    if (
+      !scrollsToToday.current ||
+      !laidOut.current ||
+      reading !== null ||
+      view?.kind !== "calendar" ||
+      !sections?.list.length
+    )
+      return;
+    scrollsToToday.current = false;
+    if (sections.todayIndex > 0)
+      sectionListRef.current?.scrollToLocation({
+        sectionIndex: sections.todayIndex,
+        itemIndex: 0,
+        animated: false,
+      });
+  };
+  useEffect(scrollToToday);
   const pickView = useCallback(
     (next: PhoneView) => {
+      scrollsToToday.current = true;
+      laidOut.current = false;
       viewKeyRef.current = viewKeyOf(next);
       setViewKey(viewKeyRef.current);
       if (viewReadsAll(next)) readRest();
@@ -451,6 +471,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         .map((f) => ({ name: f.name, type: fieldSpec(f).type, relation: f.type === "relation" })),
     [collection, grouped],
   );
+  const jsonLabels = useMemo(() => toJsonKeyLabels(relationLabels), [relationLabels]);
   const deletingPath = lifecycle.deletingPath;
   const renderItem = useCallback(
     ({ item }: { item: DocumentCollectionRecord }) => (
@@ -458,6 +479,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         record={item}
         fields={rowFields}
         labels={relationLabels}
+        jsonLabels={jsonLabels}
         paths={relationPaths}
         canEdit={canEdit}
         deleting={deletingPath === item.path}
@@ -470,6 +492,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       canEdit,
       deletingPath,
       relationLabels,
+      jsonLabels,
       relationPaths,
       openRecord,
       openPath,
@@ -492,29 +515,6 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     ),
     [theme],
   );
-  const sectionListRef = useRef<SectionList<DocumentCollectionRecord, RecordSection>>(null);
-  // A calendar opens at today, once its days are laid out.
-  const scrollsToToday = useRef(true);
-  useEffect(() => {
-    scrollsToToday.current = true;
-  }, [viewKey]);
-  const scrollToToday = () => {
-    if (
-      !scrollsToToday.current ||
-      reading !== null ||
-      view?.kind !== "calendar" ||
-      !sections?.list.length
-    )
-      return;
-    scrollsToToday.current = false;
-    if (sections.todayIndex > 0)
-      sectionListRef.current?.scrollToLocation({
-        sectionIndex: sections.todayIndex,
-        itemIndex: 0,
-        animated: false,
-      });
-  };
-
   const sorted = sort !== null;
   const capped = reading === null && (truncated || (readsAll && nextPath !== null));
   const listProps = {
@@ -545,7 +545,9 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           <Text style={[styles.sortCapText, { color: theme.subtle }]}>
             {truncated
               ? collectionWords.searchedFirst(SORT_SCAN_LIMIT)
-              : collectionWords.firstRecords(records.length)}
+              : filter
+                ? collectionWords.filteredFirst(records.length)
+                : collectionWords.firstRecords(records.length)}
           </Text>
           {filter ? (
             <CapAction label={collectionWords.clearFilter} onPress={() => setShownFilter(null)} />
@@ -669,9 +671,14 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           sections={sections.list}
           renderSectionHeader={renderSectionHeader}
           stickySectionHeadersEnabled
-          // Every row renders, at most SORT_SCAN_LIMIT, so a calendar can open at any day.
-          initialNumToRender={shownRecords.length + sections.list.length * 2}
-          onContentSizeChange={scrollToToday}
+          // A calendar renders every row, at most SORT_SCAN_LIMIT, so it can open at any day.
+          {...(view?.kind === "calendar"
+            ? { initialNumToRender: shownRecords.length + sections.list.length * 2 }
+            : {})}
+          onContentSizeChange={() => {
+            laidOut.current = true;
+            scrollToToday();
+          }}
           onScrollToIndexFailed={() => undefined}
           {...listProps}
         />
@@ -749,6 +756,7 @@ const DocumentRecordRow = memo(function DocumentRecordRow(props: {
   record: DocumentCollectionRecord;
   fields: readonly RowField[];
   labels: Readonly<Record<string, string>>;
+  jsonLabels: Readonly<Record<string, string>>;
   paths: Readonly<Record<string, string>>;
   canEdit: boolean;
   deleting: boolean;
@@ -762,22 +770,23 @@ const DocumentRecordRow = memo(function DocumentRecordRow(props: {
   const details: string[] = [];
   const links: Array<{ id: string; label: string; path: string }> = [];
   for (const field of fields) {
-    const value = record.values[field.name];
+    let value = record.values[field.name];
     if (field.relation) {
+      // A record the server placed shows as a link; any other value stays in the row's text.
+      const unlinked: RecordValue[] = [];
       for (const id of Array.isArray(value) ? value : [value]) {
-        const path = typeof id === "string" ? paths[id] : undefined;
-        if (
-          links.length < ROW_LINKS &&
-          path &&
-          typeof id === "string" &&
-          !links.some((l) => l.id === id)
-        )
-          links.push({ id, label: labels[id] ?? id, path });
+        if (typeof id !== "string" || !Object.hasOwn(paths, id)) {
+          if (id !== undefined) unlinked.push(id);
+        } else if (links.length < ROW_LINKS && !links.some((link) => link.id === id))
+          links.push({ id, label: labels[id] ?? id, path: paths[id]! });
       }
-      continue;
+      value = unlinked;
     }
     if (details.length === 2) continue;
-    const text = rowText(shownValue({ type: field.type }, value, {}), field.name);
+    const text = rowText(
+      shownValue({ type: field.type }, value, {}, field.relation ? props.jsonLabels : undefined),
+      field.name,
+    );
     if (text !== null) details.push(text);
   }
   return (
@@ -1155,7 +1164,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  sectionTitle: { flex: 1, fontSize: 15, fontWeight: "600" },
+  sectionTitle: { flex: 1, fontSize: 15, fontWeight: "600", fontVariant: ["tabular-nums"] },
   sectionCount: { fontSize: 15, fontVariant: ["tabular-nums"] },
   recordRow: {
     flex: 1,

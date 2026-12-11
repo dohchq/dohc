@@ -316,13 +316,14 @@ export function runPhoneDocumentCollectionRead(
     if (
       !Array.isArray(ids) ||
       ids.length > MAX_LINK_IDS ||
-      !ids.every((id) => typeof id === "string" && isRecordId(id))
+      !ids.every((id) => typeof id === "string")
     )
       throw badRequest("Invalid record IDs.");
+    // A relation's value written by hand may be no record ID: it links to nothing, as in the records read.
     return {
       result: phoneWire("documentRecordLinks", {
         ok: true,
-        links: recordLinks(ctx, workspaceId, new Set(ids as string[])),
+        links: recordLinks(ctx, workspaceId, new Set((ids as string[]).filter(isRecordId))),
       }),
       cursor: currentAccountFeedCursor(storage, workspaceId, null),
     };

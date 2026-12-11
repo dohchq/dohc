@@ -61,6 +61,12 @@ export function phoneViews(collection: DocumentCollectionSummary): readonly Phon
   return views;
 }
 
+/** Relation labels keyed as `shownValue` reads them: by each ID's JSON. */
+export const toJsonKeyLabels = (raw?: Readonly<Record<string, string>>) =>
+  raw
+    ? Object.fromEntries(Object.entries(raw).map(([id, label]) => [JSON.stringify(id), label]))
+    : {};
+
 export const viewKeyOf = (view: PhoneView) => `${view.kind}:${view.name}`;
 
 /** The view whose key is `key`, or the first when none is. */
@@ -200,9 +206,7 @@ export function boardSections(
     lane("true", () => collectionWords.checked);
     lane("false", () => collectionWords.notChecked);
   }
-  const labels = Object.fromEntries(
-    Object.entries(relationLabels).map(([id, label]) => [JSON.stringify(id), label]),
-  );
+  const labels = toJsonKeyLabels(relationLabels);
   for (const record of records) {
     const value = record.values[field.name];
     lane(
@@ -216,16 +220,6 @@ export function boardSections(
     data.length ? [{ key, title, data }] : [],
   );
 }
-
-let headerFormat: Intl.DateTimeFormat | null = null;
-/** A day as a calendar's header writes it, such as "Fri, Dec 11, 2026" in the phone's locale. */
-const dayTitle = (date: Date) =>
-  (headerFormat ??= new Intl.DateTimeFormat(undefined, {
-    weekday: "short",
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  })).format(date);
 
 /**
  * A calendar's days, earliest first, each with its records in the order given; records whose date is missing or not
@@ -249,6 +243,14 @@ export function calendarSections(
       else days.set(day, [record]);
     }
   }
+  // A day as a header writes it, such as "Fri, Dec 11, 2026", in the phone's locale and time zone now.
+  const header = new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+  const dayTitle = (date: Date) => header.format(date);
   const todayKey = dayOf(today);
   const sorted = [...days].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const sections: RecordSection[] = sorted.map(([day, data]) => ({
