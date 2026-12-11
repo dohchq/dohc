@@ -147,12 +147,6 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     expect(stored.rows[0].token_hash).not.toContain(signedIn.sessionToken);
   });
 
-  it("names the app's owner by account email, and no app text", async () => {
-    await send({ email: "cy@example.test", ownerEmail: "owner@example.test" });
-    expect(sent[0]!.text).toContain("to sign in to an app shared by owner@example.test.");
-    expect(sent[0]!.html).toContain("an app shared by owner@example.test");
-  });
-
   it("signs out a session only within its app", async () => {
     const signedIn = await signIn("di@example.test");
     const token = signedIn.sessionToken;

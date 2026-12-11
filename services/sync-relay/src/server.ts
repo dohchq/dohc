@@ -1547,7 +1547,6 @@ export function createSyncRelayHandler({
     requireLinkRead,
     capabilityLimiter: linkReadRateLimiter,
     grantLimiter: linkGrantReadRateLimiter,
-    lookupUserEmail,
   });
   const callers = createRelayCallers({
     storage,

@@ -1996,13 +1996,15 @@ describe("App", () => {
           ? jsonResponse({ ok: true })
           : body.code === "123456"
             ? jsonResponse({ email: body.email })
-            : jsonResponse(
-                {
-                  code: "APP_SIGN_IN_CODE_WRONG",
-                  message: "That code is wrong or has expired. Ask for a new code.",
-                },
-                400,
-              ),
+            : body.code === "999999"
+              ? new Response(null, { status: 429 })
+              : jsonResponse(
+                  {
+                    code: "APP_SIGN_IN_CODE_WRONG",
+                    message: "That code is wrong or has expired. Ask for a new code.",
+                  },
+                  400,
+                ),
       );
       await renderApp();
       await settle(() => container.querySelector("form.app-sign-in") !== null);
@@ -2021,6 +2023,11 @@ describe("App", () => {
         "That code is wrong or has expired. Ask for a new code.",
       );
       expect(trip.opened).toEqual([]);
+      // A busy link refuses with no words of its own.
+      await send("999999");
+      expect(document.getElementById(input.getAttribute("aria-describedby")!)?.textContent).toBe(
+        "Too many attempts. Wait a minute, then try again.",
+      );
 
       await send("123456");
       await settle(() => trip.opened.length === 1);
@@ -2037,6 +2044,13 @@ describe("App", () => {
           step: "verify",
           email: "ada@example.test",
           code: "000000",
+        },
+        {
+          discriminator: SESSION,
+          publicationId: PUBLICATION_ID,
+          step: "verify",
+          email: "ada@example.test",
+          code: "999999",
         },
         {
           discriminator: SESSION,

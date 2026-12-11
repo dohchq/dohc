@@ -632,8 +632,10 @@ network, the email address, and the app's owner.
 The session lives in a `__Host-` cookie on the viewer origin, one for each
 link. It is HttpOnly and SameSite=Strict. A launch reads it once, asks the
 relay whose it is, and binds the answer to that launch alone. The session goes
-only with the app's backend calls. Files, the app's document, and outside
-services never carry it. The app learns only `{ appUserId, email }`.
+only with the app's backend calls and its Collection file reads. The app's own
+document and outside services never carry it. The app learns only
+`{ appUserId, email }`. The code email names no one, so a visitor never learns
+the owner's address from it.
 
 The relay resolves the session on every backend call, inside the link's share.
 A session from another share resolves to nobody. A malformed session, or one

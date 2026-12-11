@@ -148,12 +148,7 @@ export function createAppAuth(options: {
   return {
     /** Emails a new code. The answer is the same whether or not the address signed in before. */
     async sendCode(
-      input: AppScope & {
-        ownerUserId: string;
-        ownerEmail?: string;
-        email: string;
-        clientAddress: string;
-      },
+      input: AppScope & { ownerUserId: string; email: string; clientAddress: string },
     ) {
       const scope = checkedScope(input);
       const email = checkedEmail(input.email);
@@ -170,13 +165,7 @@ export function createAppAuth(options: {
       if (refused) return refused;
       const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
       await options.sendEmail(
-        appSignInCodeEmail({
-          to: email,
-          code,
-          siteOrigin,
-          minutes: APP_SIGN_IN_CODE_MINUTES,
-          ...(input.ownerEmail ? { sharedBy: input.ownerEmail } : {}),
-        }),
+        appSignInCodeEmail({ to: email, code, siteOrigin, minutes: APP_SIGN_IN_CODE_MINUTES }),
       );
       // Stored once the email is sent, so a failed send leaves the last code working.
       await pool.query(

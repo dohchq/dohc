@@ -2715,7 +2715,6 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
         shareWebOrigin: SHARE_WEB,
         relayExchangeKey: EXCHANGE_KEY,
         sendShareInvitationEmail: async () => {},
-        lookupUserEmail: (userId) => (userId === "owner" ? "owner@example.test" : null),
       },
       undefined,
       ruledArtifacts,
@@ -2758,8 +2757,8 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
     expect(anonymous.status).toBe(409);
     expect(await anonymous.json()).toMatchObject({ code: "sign_in_required" });
     const ada = await signIn("ada@example.test");
-    // The email names whose app this is, by an address the app can't choose.
-    expect(sent.at(-1)!.text).toContain("to sign in to an app shared by owner@example.test.");
+    // The email names no one, so a link visitor never learns the owner's address from it.
+    expect(sent.at(-1)!.text).toContain("to sign in to an app. It works for");
     const bob = await signIn("bob@example.test");
     expect((await order("Ada's order", withSession(ada.sessionToken))).status).toBe(200);
     expect((await order("Bob's order", withSession(bob.sessionToken))).status).toBe(200);
@@ -2826,5 +2825,39 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
     await own.end();
     expect((await order("Down", withSession(bob.sessionToken))).status).toBe(503);
     expect((await step("session", {}, withSession(bob.sessionToken))).status).toBe(503);
+  });
+
+  it("tells a link visitor when this relay can't sign anyone in, and tells no one else", async () => {
+    const f = await httpFixture(
+      undefined,
+      true,
+      limits,
+      ruled,
+      { shareWebOrigin: SHARE_WEB, relayExchangeKey: EXCHANGE_KEY },
+      undefined,
+      ruledArtifacts,
+    );
+    expect((await f.activate()).status).toBe(200);
+    const publicationId = f.publish();
+    expect((await f.http(`${f.path}/binding`, { publicationId, enabled: true })).status).toBe(200);
+    const code = (headers: Record<string, string>) =>
+      f.http(
+        `link/app-publications/${publicationId}/sign-in/code`,
+        { email: "ada@example.test" },
+        headers,
+      );
+    const shareWeb = {
+      ...f.publicHeaders,
+      origin: SHARE_WEB,
+      "x-dohc-relay-exchange-key": EXCHANGE_KEY,
+      "x-dohc-relay-client-ip": "203.0.113.7",
+    };
+    const refused = await code(shareWeb);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      code: "app_sign_in_unavailable",
+      message: "This dohc server can't sign people in to apps.",
+    });
+    expect((await code(f.publicHeaders)).status).toBe(404);
   });
 });

@@ -789,7 +789,10 @@ export function createAppLaunchHandler(options: {
               if (session) {
                 const ended = await signInStep(app, step, {}, session, address, signal);
                 await ended.body?.cancel().catch(() => {});
+                // The cookie stays until the relay ends the session, so other open apps never act signed in after it.
+                if (ended.status === 429) return rateLimited();
                 if (ended.status >= 500) return unavailable();
+                if (ended.status !== 204) return refusal();
               }
               return new Response(null, {
                 status: 204,
@@ -844,7 +847,7 @@ export function createAppLaunchHandler(options: {
                   { code: refused.code, message: refused.message },
                   { status: response.status, headers },
                 );
-              return refusal();
+              return response.status === 429 ? rateLimited() : refusal();
             } finally {
               await response.body?.cancel().catch(() => {});
             }
@@ -982,6 +985,8 @@ export function createAppLaunchHandler(options: {
                 signal,
               );
               try {
+                // A busy link keeps the sign-in, so the visitor tries again rather than signs in again.
+                if (response.status === 429) throw new RelayRateLimited();
                 if (response.status >= 500) throw new RelayUnavailable();
                 const data =
                   response.status === 200 ? await readBoundedJson(response, 2048, signal) : null;

@@ -39,7 +39,6 @@ export function createAppSignIn(options: {
   ): { capability: ValidatedLinkCapability };
   capabilityLimiter: TokenBucketLimiter;
   grantLimiter: TokenBucketLimiter;
-  lookupUserEmail?: (userId: string) => Promise<string | null> | string | null;
 }) {
   const { storage, appAuth } = options;
   const sessionToken = (request: Request) => {
@@ -71,7 +70,7 @@ export function createAppSignIn(options: {
     },
 
     async respond(request: Request, route: LinkAppSignInRoute): Promise<Response> {
-      if (!appAuth || !options.limits || !options.fromShareWeb(request)) throw notFound();
+      if (!options.limits || !options.fromShareWeb(request)) throw notFound();
       if (request.method !== "POST") throw relayError("method_not_allowed");
       const { capability } = options.requireLinkRead(
         request,
@@ -91,6 +90,15 @@ export function createAppSignIn(options: {
       });
       const { workspaceId, appScopeId, owner } = scopeOf(app.shareId);
       const scope = { workspaceId, appScopeId };
+      // Only once the link may open the app, so a stranger learns nothing about this server.
+      if (!appAuth || (route.step === "code" && !options.emails))
+        return Response.json(
+          {
+            code: "app_sign_in_unavailable",
+            message: "This dohc server can't sign people in to apps.",
+          },
+          { status: 409 },
+        );
       if (route.step === "session" || route.step === "sign-out") {
         const token = sessionToken(request);
         if (token === null) throw notFound();
@@ -107,16 +115,9 @@ export function createAppSignIn(options: {
       const clientAddress = request.headers.get("x-dohc-relay-client-ip") ?? "";
       try {
         if (route.step === "code") {
-          if (!options.emails)
-            return Response.json(
-              { code: "app_sign_in_unavailable", message: "This dohc server can't email codes." },
-              { status: 409 },
-            );
-          const ownerEmail = (await options.lookupUserEmail?.(owner)) ?? undefined;
           const sent = await appAuth.sendCode({
             ...scope,
             ownerUserId: owner,
-            ...(ownerEmail ? { ownerEmail } : {}),
             email: String(body!.email),
             clientAddress,
           });

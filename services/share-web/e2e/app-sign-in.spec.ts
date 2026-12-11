@@ -263,7 +263,6 @@ async function fixture(pool: Pool) {
       sendEmail: async (message) => void sent.push(message),
     }),
     sendShareInvitationEmail: async () => {},
-    lookupUserEmail: (userId) => (userId === "owner" ? "owner@example.test" : null),
     resolveActor(request, workspaceId) {
       if (request.headers.get("authorization") === "Bearer owner")
         return { workspaceId, userId: "owner" };
@@ -387,7 +386,7 @@ test("a link visitor signs in on the link's page, and row rules keep each visito
       await expect(page.getByText(`dohc sent a 6-digit code to ${email}.`)).toBeVisible();
       const message = f.sent.at(-1)!;
       expect(message.to).toBe(email);
-      expect(message.text).toContain("to sign in to an app shared by owner@example.test.");
+      expect(message.text).toContain("to sign in to an app. It works for");
       await page.getByLabel("Code").fill("000000");
       await page.getByRole("button", { name: "Sign in" }).click();
       await expect(page.getByRole("alert")).toHaveText(

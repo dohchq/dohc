@@ -443,12 +443,19 @@ function signInFixture(key: string | undefined = exchangeKey) {
   const f = fixture(undefined, undefined, key),
     calls: Array<{ step: string; body: string; headers: Headers }> = [];
   let user: typeof ada | null = ada,
-    down = false;
+    down = false,
+    busy = false;
   f.onSignIn(async (step, r) => {
     const body = await r.text();
     calls.push({ step, body, headers: r.headers });
     const email = body ? JSON.parse(body).email : undefined;
     if (down || email === "down@example.test") return new Response(null, { status: 500 });
+    // The relay's own read limit for the link, which answers before any sign-in step runs.
+    if (busy)
+      return Response.json(
+        { ok: false, code: "link_read_rate_limited", error: "This link is busy." },
+        { status: 429 },
+      );
     if (step === "code")
       return email === "busy@example.test"
         ? Response.json(
@@ -496,6 +503,9 @@ function signInFixture(key: string | undefined = exchangeKey) {
     },
     breakRelay() {
       down = true;
+    },
+    busyRelay() {
+      busy = true;
     },
   };
 }
@@ -702,4 +712,24 @@ it("launches signed out when the visitor's sign-in ended, and the app hears that
   const failed = await f.issue(`viewer=session; ${userCookie}`);
   expect(failed.status).toBe(404);
   expect(failed.headers.get("set-cookie")).toBeNull();
+});
+
+it("keeps the visitor's sign-in while the link is busy, and says it is busy", async () => {
+  const f = signInFixture();
+  f.busyRelay();
+  const launched = await f.issue(`viewer=session; ${userCookie}`);
+  expect(launched.status).toBe(429);
+  expect(launched.headers.get("set-cookie")).toBeNull();
+  const signedOut = await f.signIn(
+    { step: "sign-out" },
+    { cookie: `viewer=session; ${userCookie}` },
+  );
+  expect(signedOut.status).toBe(429);
+  expect(signedOut.headers.get("set-cookie")).toBeNull();
+  expect((await f.signIn({ step: "code", email: ada.email })).status).toBe(429);
+  expect(
+    (await f.signIn({ step: "verify", email: ada.email, code: "123456" })).headers.get(
+      "set-cookie",
+    ),
+  ).toBeNull();
 });

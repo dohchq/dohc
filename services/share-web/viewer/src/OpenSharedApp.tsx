@@ -96,6 +96,7 @@ async function signInStep(
   const value = (await response.json().catch(() => null)) as { message?: unknown } | null;
   if ([400, 409, 429].includes(response.status) && typeof value?.message === "string")
     return value.message;
+  if (response.status === 429) return "Too many attempts. Wait a minute, then try again.";
   return response.status === 404 ? SIGN_IN_REFUSED : SIGN_IN_UNREACHABLE;
 }
 
