@@ -63,17 +63,19 @@ describe("useShellDialogs", () => {
     expect(hook.result.current.settingsScrim).toBe(true);
   });
 
-  it("keeps only the account's dialogs on a stop, and opens no others while stopped", () => {
+  it("keeps Settings, Cloud sign-in and Open a share on a stop, and opens no others while stopped", () => {
     const { hook, stopped, openAll } = renderDialogs();
+    const survivors = ["cloud", "openShare", "settings"];
     // Settings closes Live documents as it opens; Cloud opens after it, on top.
     openAll();
     expect(Object.keys(hook.result.current.shown)).toHaveLength(Object.keys(EVERY).length - 1);
     stopped.current = true;
     act(() => hook.result.current.stop());
-    expect(Object.keys(hook.result.current.shown).sort()).toEqual(["cloud", "settings"]);
+    expect(Object.keys(hook.result.current.shown).sort()).toEqual(survivors);
 
+    act(() => hook.result.current.set("openShare", null));
     openAll();
-    expect(Object.keys(hook.result.current.shown).sort()).toEqual(["cloud", "settings"]);
+    expect(Object.keys(hook.result.current.shown).sort()).toEqual(survivors);
     stopped.current = false;
     act(() => hook.result.current.set("quickCapture", true));
     expect(hook.result.current.shown.quickCapture).toBe(true);

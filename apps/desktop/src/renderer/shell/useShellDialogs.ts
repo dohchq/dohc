@@ -60,9 +60,10 @@ type Next<K extends ShellDialog> = ShellDialogPayloads[K] | null | Update<K>;
 // anywhere else takes their place, so the dialog on top holds the keyboard,
 // and while one is open Settings leaves the dimming to it.
 const ABOVE_SETTINGS: readonly ShellDialog[] = ["cloud", "liveDocuments"];
-// Settings and Cloud sign-in belong to the account, not the workspace, so they
-// stay open when the workspace stops. Every other kind closes.
-const SURVIVES_STOP: readonly ShellDialog[] = ["settings", "cloud"];
+// Settings and Cloud sign-in belong to the account, not the workspace, and a
+// stopped window's Open a share only opens the share as its own workspace. So
+// they stay open when the workspace stops. Every other kind closes.
+const SURVIVES_STOP: readonly ShellDialog[] = ["settings", "cloud", "openShare"];
 
 function without(shown: ShownDialogs, kinds: readonly ShellDialog[]): ShownDialogs {
   if (!kinds.some((kind) => shown[kind] !== undefined)) return shown;
@@ -72,8 +73,8 @@ function without(shown: ShownDialogs, kinds: readonly ShellDialog[]): ShownDialo
 }
 
 // `stopped` is read when a dialog is asked for: while the workspace is stopped
-// only the account's dialogs open, so a Notice or menu can't reopen one that
-// could write to it.
+// only those dialogs open, so a Notice or menu can't reopen one that could
+// write to it.
 export function useShellDialogs(stopped: { readonly current: boolean }) {
   const [shown, setShown] = useState<ShownDialogs>({});
   const set = useCallback(

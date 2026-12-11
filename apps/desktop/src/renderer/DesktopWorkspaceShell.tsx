@@ -3173,7 +3173,7 @@ function WorkspaceShell(props: {
   // A refused note's chip opens Live documents at its row.
   const openLiveDocumentsAt = useCallback(
     (path: string) => openLiveDocuments(path),
-    [workspaceId, openLiveDocuments],
+    [openLiveDocuments],
   );
   // Sign in again, from Notices or Settings: the Cloud dialog starts the same
   // sign-in as Connect server at the session's server, with no Disconnect.
@@ -4642,7 +4642,7 @@ function WorkspaceShell(props: {
       liveCopies.current.set(key, copying);
       return copying;
     },
-    [cancelPendingShare, closeSettings, openFile, reportShellError],
+    [setDialog, cancelPendingShare, closeSettings, openFile, reportShellError],
   );
   const reportKeptCopyFailure = useCallback(
     (message: string, retry: () => void) => reportShellFailure({ message, retry }),
@@ -5438,10 +5438,10 @@ function WorkspaceShell(props: {
   }, [loadMoreDatasets, reportCollectionsRead]);
   const onRestoreCollection = useCallback(() => {
     setDialog("collectionRecovery", true);
-  }, [workspaceId]);
+  }, [setDialog]);
   const onShowConnections = useCallback(() => {
     setDialog("collectionConnections", true);
-  }, [workspaceId]);
+  }, [setDialog]);
   const openGraphTab = useCallback(() => {
     openVirtualTab(GRAPH_TAB_PATH, false, openTabOnce);
   }, [openVirtualTab]);
@@ -5832,7 +5832,7 @@ function WorkspaceShell(props: {
       reportShellError("dohc could not refresh History.", error),
     );
   }, [refreshFiles, refreshHistory, reportShellError, workspaceId]);
-  const openConflictReview = useCallback(() => setDialog("conflictReview", true), []);
+  const openConflictReview = useCallback(() => setDialog("conflictReview", true), [setDialog]);
   const versionMerges = useVersionMergeNotices({
     workspaceId,
     captureOn: captureAvailable,
@@ -5845,7 +5845,7 @@ function WorkspaceShell(props: {
   const closeConflictReview = useCallback(() => {
     setDialog("conflictReview", null);
     settleVersionMerges();
-  }, [settleVersionMerges]);
+  }, [setDialog, settleVersionMerges]);
   // Open History shows the timeline beside the recovery change.
   const openCaptureRecovery = useCallback(
     (momentId: string, path: string) => {
@@ -7917,7 +7917,7 @@ function WorkspaceShell(props: {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [commandContext, runCommand, openSettings, reportShellError, undoForEditor]);
+  }, [setDialog, commandContext, runCommand, openSettings, reportShellError, undoForEditor]);
 
   // Edit > Undo that no surface took undoes a History restore, as ⌘Z does.
   useEffect(() => {
@@ -7956,7 +7956,7 @@ function WorkspaceShell(props: {
       } else if (command === "command-palette") setDialog("palette", true);
       else if (isCommandAvailable(command, commandContext)) runCommand(command);
     });
-  }, [commandContext, runCommand]);
+  }, [setDialog, commandContext, runCommand]);
 
   // Received workspaces refresh on open and on demand; ended copies stay local.
   // The relay-derived generic chat fact selects the Comment banner's next
@@ -8543,6 +8543,7 @@ function WorkspaceShell(props: {
       }
     },
     [
+      setDialog,
       hasCommittedListing,
       refreshFiles,
       openAgentSettings,
@@ -9380,7 +9381,7 @@ function WorkspaceShell(props: {
         return ipcErrorMessage(cause, "dohc could not create this Group.");
       }
     },
-    [onChatsGroupAccessChanged, openChatsNavFromSidebar, workspaceId],
+    [setDialog, onChatsGroupAccessChanged, openChatsNavFromSidebar, workspaceId],
   );
   const explorerChatsEnabled =
     openingSettled &&
@@ -9418,6 +9419,7 @@ function WorkspaceShell(props: {
     [
       reportChatsError,
       chatsNavigatorNotice,
+      setDialog,
       explorerChatsEnabled,
       captureDecided,
       chatsAvailable,

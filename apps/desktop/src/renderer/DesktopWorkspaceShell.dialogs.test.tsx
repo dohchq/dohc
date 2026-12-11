@@ -65,4 +65,30 @@ describe("the shell's dialogs", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(settings()).toBeNull());
   });
+
+  it("keeps Open a share through a stop and opens it there, but only as its own workspace", async () => {
+    const bridge = makeBridge(Promise.resolve(null));
+    const user = userEvent.setup();
+    const show = renderShell(bridge);
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    const openShare = async () => {
+      await user.click(screen.getByTestId("workspace-switcher"));
+      await user.click(await screen.findByTestId("workspace-switcher-open-share"));
+      return screen.findByTestId("open-shared-view");
+    };
+    // The choice between adding the share to this workspace and opening it separately.
+    const howToOpen = () => screen.queryByRole("radiogroup", { name: "How to open it" });
+
+    await openShare();
+    expect(howToOpen()).not.toBeNull();
+    show({ openElsewhere: true });
+    await screen.findByTestId("workspace-old-window");
+    await waitFor(() => expect(howToOpen()).toBeNull());
+    const view = screen.getByTestId("open-shared-view");
+
+    await user.click(within(view).getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.queryByTestId("open-shared-view")).toBeNull());
+    await openShare();
+    expect(howToOpen()).toBeNull();
+  });
 });
