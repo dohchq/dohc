@@ -1190,25 +1190,6 @@ function WorkspaceShell(props: {
   }, [openSettings]);
 
   const workspaceId = props.workspace.workspaceId;
-  // A hidden tab keeps its page's undo history only in a workspace on this
-  // computer alone, where an open page costs no relay connection.
-  const localOnly =
-    props.workspace.kind === "personal" &&
-    props.workspace.mode === "local-first" &&
-    props.workspace.sync === undefined &&
-    !props.workspace.shareView;
-  const openPageKeys = localOnly
-    ? JSON.stringify(
-        allTabs(wb)
-          .map((tab) => parseTab(tab.path))
-          .filter((tab) => tab.kind === "file")
-          .map((tab) => documentKey(workspaceId, tab.path)),
-      )
-    : "[]";
-  useEffect(() => {
-    keepEngineDocHistories(new Set(JSON.parse(openPageKeys) as string[]));
-  }, [openPageKeys]);
-  useEffect(() => () => keepEngineDocHistories(new Set()), []);
   const focusRoot = useRef<HTMLDivElement>(null);
   useFocusReturn(true, focusRoot, () =>
     document.querySelector<HTMLElement>('[data-focus-surface="workspace"]'),
@@ -1903,6 +1884,30 @@ function WorkspaceShell(props: {
     cloudStatus,
     cloudStatusUnreadable,
   } = useCloudPresence(workspaceId, reportCloudStatusUnavailable, workspaceIsReady);
+  // A hidden tab keeps its page's undo history only in a workspace on this
+  // computer alone. Sync turned on here shows in the cloud status first.
+  const localOnly =
+    props.workspace.kind === "personal" &&
+    props.workspace.mode === "local-first" &&
+    props.workspace.sync === undefined &&
+    !props.workspace.shareView &&
+    !workspaceSynced;
+  const pageKeys = (paths: readonly (string | null)[]) =>
+    JSON.stringify(
+      paths
+        .map((path) => (path === null ? null : parseTab(path)))
+        .filter((tab) => tab?.kind === "file")
+        .map((tab) => documentKey(workspaceId, tab!.path)),
+    );
+  const openPageKeys = localOnly ? pageKeys(allTabs(wb).map((tab) => tab.path)) : "[]";
+  const shownPageKeys = pageKeys(wb.editorGroups.map((group) => group.activeTab));
+  useEffect(() => {
+    keepEngineDocHistories(
+      new Set(JSON.parse(openPageKeys) as string[]),
+      new Set(JSON.parse(shownPageKeys) as string[]),
+    );
+  }, [openPageKeys, shownPageKeys]);
+  useEffect(() => () => keepEngineDocHistories(new Set(), new Set()), []);
   const {
     start: startAccountDeletion,
     reviewing: reviewingAccountDeletion,

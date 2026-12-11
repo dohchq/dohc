@@ -305,7 +305,7 @@ async function editAndLeave(id: string, path: string) {
 }
 
 it("keeps an edited page's history when its tab is hidden and shows it again", async () => {
-  keepEngineDocHistories(new Set([page("notes/a.md")]));
+  keepEngineDocHistories(new Set([page("notes/a.md")]), new Set());
   const doc = await editAndLeave("first", "notes/a.md");
   expect(harness.api.closeEngineYDocSession).not.toHaveBeenCalled();
 
@@ -316,12 +316,12 @@ it("keeps an edited page's history when its tab is hidden and shows it again", a
   expect(doc.getText("plainText").toString()).toBe("seed");
 
   view.unmount();
-  keepEngineDocHistories(new Set());
+  keepEngineDocHistories(new Set(), new Set());
   await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(1));
 });
 
 it("closes a hidden page with nothing to undo, or whose tab is not open", async () => {
-  keepEngineDocHistories(new Set([page("notes/a.md")]));
+  keepEngineDocHistories(new Set([page("notes/a.md")]), new Set());
   const view = await openPage("unedited", "notes/a.md");
   view.unmount();
   await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(1));
@@ -332,7 +332,7 @@ it("closes a hidden page with nothing to undo, or whose tab is not open", async 
 
 it("keeps only the three pages left most recently, and drops one when its tab closes", async () => {
   const paths = ["notes/1.md", "notes/2.md", "notes/3.md", "notes/4.md"];
-  keepEngineDocHistories(new Set(paths.map(page)));
+  keepEngineDocHistories(new Set(paths.map(page)), new Set());
   for (const [index, path] of paths.entries()) await editAndLeave("p" + index, path);
 
   await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(1));
@@ -340,7 +340,7 @@ it("keeps only the three pages left most recently, and drops one when its tab cl
     sessionId: harness.openedSessionIds[0],
   });
 
-  keepEngineDocHistories(new Set(paths.slice(2).map(page)));
+  keepEngineDocHistories(new Set(paths.slice(2).map(page)), new Set());
   await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(2));
   expect(harness.api.closeEngineYDocSession).toHaveBeenLastCalledWith({
     sessionId: harness.openedSessionIds[1],
@@ -348,7 +348,7 @@ it("keeps only the three pages left most recently, and drops one when its tab cl
 });
 
 it("closes a hidden page for good before a restore changes it", async () => {
-  keepEngineDocHistories(new Set([page("notes/a.md")]));
+  keepEngineDocHistories(new Set([page("notes/a.md")]), new Set());
   await editAndLeave("first", "notes/a.md");
 
   let closedBeforeRestore = false;
@@ -360,7 +360,7 @@ it("closes a hidden page for good before a restore changes it", async () => {
 });
 
 it("closes the workspace's hidden pages before a History restore, and keeps shown ones open", async () => {
-  keepEngineDocHistories(new Set([page("notes/a.md"), page("notes/b.md")]));
+  keepEngineDocHistories(new Set([page("notes/a.md"), page("notes/b.md")]), new Set());
   await editAndLeave("hidden", "notes/a.md");
   const shown = await openPage("shown", "notes/b.md");
 
@@ -371,4 +371,31 @@ it("closes the workspace's hidden pages before a History restore, and keeps show
   });
   expect(screen.getByTestId("available-shown").textContent).toBe("true");
   shown.unmount();
+});
+
+it("keeps the page being shown again while it reads its file, however many pages are hidden", async () => {
+  const paths = ["notes/1.md", "notes/2.md", "notes/3.md", "notes/4.md"];
+  keepEngineDocHistories(new Set(paths.map(page)), new Set());
+  const first = await editAndLeave("p0", paths[0]!);
+  await editAndLeave("p1", paths[1]!);
+  await editAndLeave("p2", paths[2]!);
+  // The first page's tab shows again as the fourth page leaves.
+  keepEngineDocHistories(new Set(paths.map(page)), new Set([page(paths[0]!)]));
+  await editAndLeave("p3", paths[3]!);
+  expect(harness.api.closeEngineYDocSession).not.toHaveBeenCalled();
+
+  const view = await openPage("back", paths[0]!);
+  expect(renderedDocs.get("back")).toBe(first);
+  view.unmount();
+});
+
+it("opens a hidden page afresh when its file was deleted while it was hidden", async () => {
+  keepEngineDocHistories(new Set([page("notes/a.md")]), new Set());
+  const doc = await editAndLeave("first", "notes/a.md");
+  harness.emit("deleted", 1);
+
+  const view = await openPage("again", "notes/a.md");
+  expect(renderedDocs.get("again")).not.toBe(doc);
+  expect(harness.api.openEngineYDocSession).toHaveBeenCalledTimes(2);
+  view.unmount();
 });

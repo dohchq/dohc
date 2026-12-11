@@ -395,13 +395,27 @@ let engineDocLeaseCounter = 0;
 // recently with something to undo stay, each like a pane in a hidden group.
 const KEPT_PAGE_HISTORIES = 3;
 let keepableDocumentKeys: ReadonlySet<string> = new Set();
+let shownDocumentKeys: ReadonlySet<string> = new Set();
 const keptLeases: EngineDocLease[] = [];
 
-/** The documents of the open tabs whose released pages may stay open. */
-export function keepEngineDocHistories(documentKeys: ReadonlySet<string>): void {
+/**
+ * The documents of the open tabs whose released pages may stay open, and of
+ * the tabs on show, whose pages are about to open again and never count.
+ */
+export function keepEngineDocHistories(
+  documentKeys: ReadonlySet<string>,
+  shownKeys: ReadonlySet<string>,
+): void {
   keepableDocumentKeys = new Set(documentKeys);
+  shownDocumentKeys = new Set(shownKeys);
   for (const lease of [...keptLeases])
     if (!keepableDocumentKeys.has(lease.documentKey)) lease.disposeIfReleased();
+  trimKeptLeases();
+}
+
+function trimKeptLeases(): void {
+  const hidden = keptLeases.filter((lease) => !shownDocumentKeys.has(lease.documentKey));
+  for (const oldest of hidden.slice(KEPT_PAGE_HISTORIES)) oldest.disposeIfReleased();
 }
 
 /** Closes the pages no pane shows, before a restore or version change rewrites them. */
@@ -1701,7 +1715,7 @@ function createEngineDocLease(
         if (engineDocLeases.get(versionKey) !== lease || !keepsHistory(lease))
           return disposeReleasedLease();
         keptLeases.unshift(lease);
-        for (const oldest of keptLeases.slice(KEPT_PAGE_HISTORIES)) oldest.disposeIfReleased();
+        trimKeptLeases();
       });
     },
     disposeIfReleased() {
@@ -1802,6 +1816,7 @@ export async function disposeEngineDocLeasesForTests(): Promise<void> {
   engineDocLeases.clear();
   keptLeases.length = 0;
   keepableDocumentKeys = new Set();
+  shownDocumentKeys = new Set();
   // Test bridges can deliberately leave an open request unanswered forever.
   // Clear its close barrier with the registry; ordinary disposal still marks
   // the session disposed so a late answer closes instead of binding.
@@ -1889,6 +1904,11 @@ export function retainEngineDocLease(
 ): EngineDocLease {
   const versionKey = documentVersionKey(input.workspaceId, input.path, input.reopenKey);
   let lease = engineDocLeases.get(versionKey);
+  // A hidden page whose file went away or failed meanwhile opens afresh.
+  if (lease && keptLeases.includes(lease) && !keepsHistory(lease)) {
+    lease.disposeIfReleased();
+    lease = undefined;
+  }
   if (!lease) {
     const stableDocumentKey = documentKey(input.workspaceId, input.path);
     for (const candidate of engineDocLeases.values()) {
