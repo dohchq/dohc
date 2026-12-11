@@ -43,10 +43,6 @@ export function useDatasetAutomations(props: {
   suppressRightPanel?: boolean;
   /** A person opened the panel, or showed it again: the host gives the right of the page back. */
   onOpenRightPanel?: () => void;
-  /** An ask from a notice to open the panel on one automation. The page takes it once. */
-  focus?: AutomationFocus | null;
-  /** The page took `focus`; the asker clears it. */
-  onFocused?: () => void;
 }): {
   /**
    * What the page's Automations button and menu row show and do. `close` asks
@@ -58,6 +54,8 @@ export function useDatasetAutomations(props: {
   fieldMarks: FieldMarks;
   /** Opens the panel's builder on a new automation, such as one a button starts. */
   start: (automation: Automation) => void;
+  /** Opens the panel on one automation, as a notice asks. */
+  focus: (ask: AutomationFocus) => void;
   // The folder that holds the dataset's automations.yaml, once dohc finds it.
   collectionPath: string | null;
   // False once dohc knows automations.yaml does not exist yet.
@@ -112,12 +110,10 @@ export function useDatasetAutomations(props: {
   }, []);
   const started = useCallback(() => setStart(null), []);
   const [panelFocus, setPanelFocus] = useState<AutomationFocus | null>(null);
-  useEffect(() => {
-    if (!props.focus) return;
-    setPanelFocus(props.focus);
+  const focus = useCallback((ask: AutomationFocus) => {
+    setPanelFocus(ask);
     show();
-    props.onFocused?.();
-  }, [props.focus?.seq]);
+  }, []);
   const [closeAsk, setCloseAsk] = useState(0);
   const { reload } = automations;
   // Opening the panel reads the list again for its last-run marks. The open
@@ -216,6 +212,7 @@ export function useDatasetAutomations(props: {
     panel,
     fieldMarks: useDatasetFieldMarks(datasetId, tableName ?? null),
     start: startWith,
+    focus,
     collectionPath,
     fileMade: automationsFileMade(automations.file),
   };

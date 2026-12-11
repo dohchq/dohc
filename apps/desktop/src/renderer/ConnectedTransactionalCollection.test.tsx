@@ -1274,6 +1274,45 @@ describe("a dataset table's ⚡ panel", () => {
     expect(await screen.findByTestId("collection-automations-panel")).toBeTruthy();
     expect(onAutomationFocused).toHaveBeenCalledOnce();
   });
+
+  it("leaves a notice's ask unseen while a new-record draft holds the panel, as History does", async () => {
+    backend.dataset.mockResolvedValue({ kind: "description", dataset });
+    backend.findDatasetCollection.mockResolvedValue({ status: "found", collectionPath: "Fundraiser" });
+    backend.listCollectionAutomations.mockResolvedValue({ status: "missing" });
+    const onAutomationFocused = vi.fn();
+    const page = (seq: number) => (
+      <ConnectedTransactionalCollection
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        onError={vi.fn()}
+        onFormCreated={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+        automationFocus={
+          seq === 0
+            ? null
+            : {
+                automationId: `collection:${id(1)}#close-paid`,
+                run: null,
+                controls: false,
+                name: "Close paid",
+                seq,
+              }
+        }
+        onAutomationFocused={onAutomationFocused}
+      />
+    );
+    const view = render(page(0));
+    fireEvent.click(await screen.findByRole("button", { name: "Start draft record" }));
+    view.rerender(page(1));
+    await waitFor(() => expect(onAutomationFocused).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: "End draft record" }));
+    expect(screen.getByTestId("collection-automations-button").getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    expect(screen.queryByTestId("collection-automations-panel")).toBeNull();
+  });
 });
 
 describe("a Collection this computer cannot use", () => {

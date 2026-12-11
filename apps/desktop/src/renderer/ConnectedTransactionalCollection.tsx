@@ -625,8 +625,6 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     onOpenScheduleSettings,
     suppressRightPanel,
     onOpenRightPanel,
-    focus: automationFocus,
-    onFocused: onAutomationFocused,
     onOpenFields: governs
       ? () => {
           setHistory(null);
@@ -651,6 +649,12 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   useLayoutEffect(() => {
     if (automations.toggle.open) setHistory(null);
   }, [automations.toggle.open]);
+  // A notice's ask opens the ⚡ panel on its automation, unless a new-record draft holds the panel, as for History.
+  useEffect(() => {
+    if (!automationFocus) return;
+    onAutomationFocused?.();
+    if (!newRecordDraftOpen.current) automations.focus(automationFocus);
+  }, [automationFocus?.seq]);
   // An ask from outside the page waits for the Collection's read, and opens History only on the Collection it names.
   useEffect(() => {
     if (!historyRequest || !dataset) return;
