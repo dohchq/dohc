@@ -447,7 +447,15 @@ export async function createFile(
   rootPath: string,
   relativePath: string,
   initialText: string | Uint8Array,
-  options: { exclusive?: boolean } = {},
+  options: {
+    exclusive?: boolean;
+    /**
+     * Creates the file with a recorded author. Resolves false when History
+     * can't record the path, so the file is written plainly. Rejects with code
+     * EEXIST when the file exists.
+     */
+    createAuthored?: (target: string, path: string) => Promise<boolean>;
+  } = {},
 ): Promise<string> {
   const validated = validateUserMaterializePath(relativePath, { platform: process.platform });
   if (validated.ok || validated.reason === "unsupported-name")
@@ -460,6 +468,14 @@ export async function createFile(
     throw new Error(workspaceTextLimitReason(observedBytes));
   }
   const target = await newFileTarget(rootPath, relativePath, validated.normalized);
+  if (options.createAuthored) {
+    try {
+      if (await options.createAuthored(target, validated.normalized)) return validated.normalized;
+    } catch (error) {
+      if (options.exclusive || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      return validated.normalized;
+    }
+  }
   const handle = await open(target, "wx").catch((error: unknown) => {
     if (options.exclusive || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     return null;

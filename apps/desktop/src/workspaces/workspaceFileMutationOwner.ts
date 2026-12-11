@@ -37,7 +37,10 @@ import {
   writeWorkspaceAssetInLease,
   writeWorkspaceTextInLease,
 } from "./workspaceAssets";
-import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
+import { requirePublishedWrite, type WorkspaceEngineCapture } from "./workspaceEngineCapture";
+import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
+import { EMPTY_EXCALIDRAW_DOCUMENT } from "@dohc/excalidraw-scene/agent";
+import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
 import type { LocalPersonAuthor } from "./desktopRecordEdits";
 import {
   readWorkspaceHistoryOperation,
@@ -105,7 +108,39 @@ export interface WorkspaceFileMutationAuthority<Workspace extends WorkspaceFileM
   assertCurrent(): void;
 }
 
-type MutationCapture = Pick<WorkspaceEngineCapture, "changePathsAs" | "beginFileRename">;
+type MutationCapture = Pick<
+  WorkspaceEngineCapture,
+  "changePathsAs" | "beginFileRename" | "writeAuthoredFile"
+>;
+
+// A file made with dohc's own controls is recorded as the person's create, the
+// way an agent's create is, instead of reaching History as an outside edit.
+// History records an empty drawing as the empty scene, as `dohc drawing create` writes it.
+async function createAuthoredFile(
+  capture: Pick<WorkspaceEngineCapture, "writeAuthoredFile">,
+  person: LocalPersonAuthor,
+  rootPath: string,
+  target: string,
+  path: string,
+  text: string,
+): Promise<boolean> {
+  if (!historyPathAdmission(await readWorkspaceEnginePolicy(rootPath))(path)) return false;
+  const content =
+    text === "" && liveDocumentKindForPath(path) === "scene" ? EMPTY_EXCALIDRAW_DOCUMENT : text;
+  try {
+    requirePublishedWrite(
+      path,
+      await capture.writeAuthoredFile(target, content, person, { createOnly: true }),
+    );
+  } catch (error) {
+    if (error instanceof VersionedTextStoreError && error.code === "target-path-exists")
+      throw Object.assign(new Error(`${path} already exists.`, { cause: error }), {
+        code: "EEXIST",
+      });
+    throw error;
+  }
+  return true;
+}
 
 function assertWritableWorkspace(workspace: WorkspaceFileMutationWorkspace): void {
   const refusal = workspaceWriteRefusal(workspace.shareView);
@@ -269,17 +304,32 @@ export function createWorkspaceFileMutationOwner<
     },
 
     createFile: async (event, payload) => {
-      return await runMutation(
+      const request = admitMutation(event, payload, CreateWorkspaceFilePayload.parse);
+      // History credits whoever asked, read before the create waits for its workspace.
+      const person = await dependencies.localPerson();
+      return await runAdmittedMutation(
         event,
-        payload,
-        CreateWorkspaceFilePayload.parse,
-        async ({ input, workspace, receivedShare }) => {
+        request,
+        async ({ input, workspace, receivedShare, capture }) => {
           if (!receivedShare) assertWritableWorkspace(workspace);
           return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async (lease) => {
             const path = receivedShare
               ? await createShareViewFile(lease, workspace, input.relativePath, input.initialText)
               : await createFile(workspace.rootPath, input.relativePath, input.initialText, {
                   exclusive: input.exclusive,
+                  ...(capture
+                    ? {
+                        createAuthored: (target: string, path: string) =>
+                          createAuthoredFile(
+                            capture,
+                            person,
+                            workspace.rootPath,
+                            target,
+                            path,
+                            input.initialText,
+                          ),
+                      }
+                    : {}),
                 });
             if (typeof path !== "string") {
               throw new Error("Shared file create returned an invalid result.");

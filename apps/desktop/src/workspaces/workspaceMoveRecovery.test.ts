@@ -77,8 +77,14 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
     placed = false,
     restoring = false;
   const capture: PathChangeOptions["capture"] &
-    Pick<import("./workspaceEngineCapture").WorkspaceEngineCapture, "beginFileRename"> = {
+    Pick<
+      import("./workspaceEngineCapture").WorkspaceEngineCapture,
+      "beginFileRename" | "writeAuthoredFile"
+    > = {
     beginFileRename: async () => async () => undefined,
+    writeAuthoredFile: async () => {
+      throw new Error("Unexpected create");
+    },
     changePathsAs: async (_paths, authored, work) => {
       activeOperationId = authored.operationId;
       return work({

@@ -8833,7 +8833,7 @@ export function createWorkspaceEngineCapture(
         const versionId = writeOptions.versionId ?? (await activeVersionIdOf(engine));
         const metadata: ActorNeutralWriteMetadata = {
           origin: localFileOrApi(author),
-          summary: `Updated ${pathBasename(path)}`,
+          summary: `${writeOptions.createOnly ? "Created" : "Updated"} ${pathBasename(path)}`,
           correlationId:
             writeOptions.correlationId ?? `authored-write-${writeOptions.requestId ?? createId()}`,
         };
