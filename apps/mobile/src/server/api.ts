@@ -214,24 +214,44 @@ export async function endSession(client: ServerClient, sessionId: string): Promi
 }
 
 export type PersonalAgentStatus = "active" | "signed_out" | "removed";
+export type ReachLevel = "view" | "comment" | "edit";
+const REACH_LEVELS: readonly unknown[] = ["view", "comment", "edit"] satisfies ReachLevel[];
+
+export interface ReachEntry {
+  readonly workspaceId: string;
+  readonly level: ReachLevel;
+}
 
 export interface PersonalAgent {
   readonly agentId: string;
   readonly name: string;
   readonly hue: AgentHue;
   readonly status: PersonalAgentStatus;
-  /** The workspaces it can reach. */
-  readonly reach: readonly string[];
+  /** The workspaces it can reach, each at its level. */
+  readonly reach: readonly ReachEntry[];
+}
+
+/**
+ * A workspace a reach can name: one the account owns, one it joined as admin or member, or, last, one an agent still
+ * reaches whose membership ended, which a reach can only drop.
+ */
+export interface RosterWorkspace {
+  readonly workspaceId: string;
+  readonly name: string | null;
+  readonly role: WorkspaceRole | "ended";
 }
 
 export interface PersonalRoster {
+  /** The revision a reach change names, so a change chosen from an older roster fails. */
+  readonly revision: number;
   readonly agents: readonly PersonalAgent[];
-  /** Names for the workspaces a reach can name. */
-  readonly workspaceNames: ReadonlyMap<string, string | null>;
+  readonly workspaces: readonly RosterWorkspace[];
 }
 
 const isStatus = (value: unknown): value is PersonalAgentStatus =>
   value === "active" || value === "signed_out" || value === "removed";
+const isRevision = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 function readAgent(item: unknown): PersonalAgent | null {
   if (
@@ -244,7 +264,9 @@ function readAgent(item: unknown): PersonalAgent | null {
   )
     return null;
   const reach = each(item.reach, (entry) =>
-    isFields(entry) && text(entry.workspaceId, 256) ? entry.workspaceId : null,
+    isFields(entry) && text(entry.workspaceId, 256) && REACH_LEVELS.includes(entry.level)
+      ? { workspaceId: entry.workspaceId, level: entry.level as ReachLevel }
+      : null,
   );
   return (
     reach && { agentId: item.agentId, name: item.name, hue: item.hue, status: item.status, reach }
@@ -255,23 +277,60 @@ export function listAgents(client: ServerClient): Promise<PersonalRoster> {
   return client.send("GET", "/sync/personal-agents", (body) => {
     const answer = okAnswer(body);
     const agents = each(answer?.agents, readAgent);
-    const workspaces = each(answer?.workspaces, (item) =>
-      isFields(item) && text(item.workspaceId, 256) && textOrNull(item.name)
-        ? ([item.workspaceId, item.name] as const)
+    const workspaces = each(answer?.workspaces, (item): RosterWorkspace | null =>
+      isFields(item) &&
+      text(item.workspaceId, 256) &&
+      textOrNull(item.name) &&
+      (isRole(item.role) || item.role === "ended")
+        ? { workspaceId: item.workspaceId, name: item.name, role: item.role }
         : null,
     );
-    return agents && workspaces && { agents, workspaceNames: new Map(workspaces) };
+    return agents && workspaces && isRevision(answer?.revision)
+      ? { revision: answer.revision, agents, workspaces }
+      : null;
   });
 }
 
-/** Signs an agent out, removes a signed-out one, or restores a removed one. Resolves its status after. */
+/** The agent after a change, and the roster's revision with it. */
+export interface AgentChanged {
+  readonly revision: number;
+  readonly agent: PersonalAgent;
+}
+
+const readChanged = (body: unknown): AgentChanged | null => {
+  const answer = okAnswer(body);
+  const agent = readAgent(answer?.agent);
+  return agent && isRevision(answer?.revision) ? { revision: answer.revision, agent } : null;
+};
+
+export type AgentChange =
+  | { readonly kind: "sign-out" | "remove" | "restore" }
+  | { readonly kind: "name"; readonly name: string }
+  | { readonly kind: "hue"; readonly hue: AgentHue }
+  /** `revision` is the roster's the person chose from; the server refuses it with `conflict` once it moved on. */
+  | { readonly kind: "reach"; readonly reach: readonly ReachEntry[]; readonly revision: number };
+
+/**
+ * Signs an agent out, removes a signed-out one, restores a removed one, or renames, recolors, or replaces what it
+ * reaches. Resolves the agent as the server stored it.
+ */
 export async function changeAgent(
   client: ServerClient,
   agentId: string,
-  change: "sign-out" | "remove" | "restore",
-): Promise<PersonalAgentStatus> {
-  return client.send("POST", `/sync/personal-agents/${segment(agentId)}/${change}`, (body) => {
-    const agent = okAnswer(body)?.agent;
-    return isFields(agent) && isStatus(agent.status) ? agent.status : null;
-  });
+  change: AgentChange,
+): Promise<AgentChanged> {
+  const path = `/sync/personal-agents/${segment(agentId)}/${change.kind}`;
+  switch (change.kind) {
+    case "name":
+      return client.send("PUT", path, readChanged, { name: change.name });
+    case "hue":
+      return client.send("PUT", path, readChanged, { hue: change.hue });
+    case "reach":
+      return client.send("PUT", path, readChanged, {
+        reach: change.reach.map(({ workspaceId, level }) => ({ workspaceId, level })),
+        revision: change.revision,
+      });
+    default:
+      return client.send("POST", path, readChanged);
+  }
 }

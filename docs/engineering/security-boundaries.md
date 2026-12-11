@@ -436,6 +436,17 @@ Delivery rechecks the phone session, block status, read mark, and alert preferen
 See the [phone session tests](../../services/sync-relay/src/phoneSessions.test.ts) and the
 [direct message tests](../../services/sync-relay/src/directMessages.test.ts).
 
+## A phone changes its account's personal agents
+
+`/sync/personal-agents` and `/sync/personal-agents/:agentId/:action` take a cookie-less Bearer
+account session from the account's computer or phone (`resolvePhoneCapableAccountSession`). A
+cookie, or a Bearer beside one, answers 404. A phone may rename and recolor an agent, change what it
+reaches, and sign it out, remove, or restore it, with the same checks as the computer: the agent is
+the account's own, a reach names only workspaces the account owns or joined (never Edit in a joined
+one), and a reach change names the roster revision it was chosen from. A phone can already turn
+`Show on phone` on for any of its account's workspaces, so the reach rules don't depend on it.
+See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
+
 ## Dataset hosts commit authority
 
 A transactional dataset's checkpoint and committed journal are authoritative.

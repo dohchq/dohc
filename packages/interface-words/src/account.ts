@@ -184,4 +184,30 @@ export const accountWords = {
   signOutAgentBody: "It stops reaching your workspaces until it signs in again.",
   removeAgent: "Remove",
   restoreAgent: "Restore",
+  // PersonalAgentPage.tsx
+  agentNameEmpty: "Enter an agent name.",
+  agentNameTooLong: (limit: number) => `Use ${limit} characters or fewer.`,
+  agentNameTaken: "Another agent has this name.",
+  agentReachLevels: { none: "None", view: "View", comment: "Comment", edit: "Edit" },
+  agentReachMeanings:
+    "View reads files and chats. Comment also posts in chats and Comments. " +
+    "Edit also changes Collections, and pages you have opened in dohc where the server hosts them, but no other files.",
+  agentOutsideDohc: (agent: string) =>
+    `${agent} runs outside dohc. dohc limits what it reaches here, not what it does elsewhere.`,
+  agentReachChanged: (agent: string) => `What ${agent} can reach changed. Check it and save again.`,
+  agentReachLimit: (limit: number) => `Choose up to ${limit} workspaces.`,
+  agentNoReachable: (server: string, agent: string) =>
+    `Sync a workspace to ${server} to let ${agent} reach it.`,
+  agentEndedReach: "Reaches nothing here. If you rejoin, choose its reach again.",
+  agentMembershipEnded: "Membership ended",
+  agentColorLabel: (agent: string) => `Color of ${agent}`,
+  agentLevelIn: (agent: string, workspace: string) => `What ${agent} can do in ${workspace}`,
+  removeFromReach: (workspace: string, agent: string) =>
+    `Remove ${workspace} from what ${agent} can reach`,
+  // The phone's
+  agentName: "Name",
+  agentColor: "Color",
+  agentOwnedReach: "Your workspaces",
+  agentJoinedReach: "Workspaces you joined",
+  editAgentLabel: (agent: string) => `Edit ${agent}`,
 } as const;

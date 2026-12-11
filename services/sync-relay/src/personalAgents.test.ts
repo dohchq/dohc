@@ -794,6 +794,88 @@ describe("the owner's controls", () => {
     await ok(await setReach([{ workspaceId: WS_A, level: "edit" }]));
     expect((await roster(f)).agents[0]?.reach).toEqual([{ workspaceId: WS_A, level: "edit" }]);
   });
+
+  it("lets the account's phone rename, recolor, and change reach, by its Bearer sign-in alone", async () => {
+    const f = await fixture();
+    const agent = await signIn(f);
+    const phone = (
+      userId: string,
+      action: string,
+      body: unknown,
+      headers: Record<string, string> = {},
+    ) =>
+      f.h(
+        new Request(`http://relay.test/sync/personal-agents/${agent.agentId}/${action}`, {
+          method: "PUT",
+          headers: {
+            authorization: `Bearer phone:${userId}`,
+            "content-type": "application/json",
+            ...headers,
+          },
+          body: JSON.stringify(body),
+        }),
+      );
+    const before = await roster(f);
+
+    // Another account's phone, and the owner's phone beside a cookie, find no agent to change.
+    await expectRefused(await phone(OTHER, "name", { name: "Taken" }));
+    await expectRefused(await phone(OWNER, "name", { name: "Taken" }, cookie("owner-session")));
+    await expectRefused(
+      await phone(OTHER, "reach", {
+        reach: [{ workspaceId: OTHER_WS, level: "edit" }],
+        revision: (await roster(f, OTHER)).revision,
+      }),
+    );
+    expect(await roster(f)).toEqual(before);
+
+    const renamed = await ok(await phone(OWNER, "name", { name: "Field notes" }));
+    expect(renamed.agent).toMatchObject({ name: "Field notes" });
+    const recolored = await ok(await phone(OWNER, "hue", { hue: "teal" }));
+    expect(recolored.agent).toMatchObject({ hue: "teal" });
+    expect(recolored.revision).toBe((await roster(f)).revision);
+
+    // The same rules as the computer: only the account's own workspaces, at the roster it read.
+    const revision = (await roster(f)).revision;
+    expect(
+      (
+        await phone(OWNER, "reach", {
+          reach: [{ workspaceId: OTHER_WS, level: "view" }],
+          revision,
+        })
+      ).status,
+    ).toBe(400);
+    await expectCode(
+      await phone(OWNER, "reach", {
+        reach: [{ workspaceId: WS_B, level: "view" }],
+        revision: revision - 1,
+      }),
+      409,
+      "conflict",
+    );
+    const reached = await ok(
+      await phone(OWNER, "reach", {
+        reach: [
+          { workspaceId: WS_A, level: "comment" },
+          { workspaceId: WS_B, level: "edit" },
+        ],
+        revision,
+      }),
+    );
+    expect(reached.agent).toMatchObject({
+      reach: [
+        { workspaceId: WS_A, level: "comment" },
+        { workspaceId: WS_B, level: "edit" },
+      ],
+    });
+    expect((await roster(f)).agents[0]).toMatchObject({
+      name: "Field notes",
+      hue: "teal",
+      reach: [
+        { workspaceId: WS_A, level: "comment" },
+        { workspaceId: WS_B, level: "edit" },
+      ],
+    });
+  });
 });
 
 type WaitCursor = { v: 1; agentId: string; seqs: Record<string, number>; turn: string | null };

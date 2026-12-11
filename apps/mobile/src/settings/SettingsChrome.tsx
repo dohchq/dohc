@@ -145,6 +145,9 @@ type RowProps = {
   detail?: string;
   secondDetail?: string;
   trailing?: ReactNode;
+  /** Opens the row's own page or sheet from its lead and words, apart from its trailing control. */
+  onPress?(): void;
+  pressLabel?: string;
 };
 
 export function SettingsRow(props: RowProps) {
@@ -152,7 +155,19 @@ export function SettingsRow(props: RowProps) {
   const roomy = useAccessibilityTextSize();
   return (
     <View style={[styles.row, roomy && styles.roomyRow]}>
-      <View style={[styles.rowMain, roomy ? styles.stretch : styles.fill]}>
+      <Pressable
+        disabled={!props.onPress}
+        onPress={props.onPress}
+        accessibilityRole={props.onPress ? "button" : undefined}
+        accessibilityLabel={props.onPress ? props.pressLabel : undefined}
+        android_ripple={props.onPress ? ripple(theme) : undefined}
+        style={({ pressed }) => [
+          styles.rowMain,
+          roomy ? styles.stretch : styles.fill,
+          props.onPress ? styles.pressMain : null,
+          pressFill(theme, pressed),
+        ]}
+      >
         {props.lead}
         <View style={styles.rowText}>
           <Text style={[styles.title, { color: theme.ink }]}>{props.title}</Text>
@@ -163,7 +178,7 @@ export function SettingsRow(props: RowProps) {
             <Text style={[styles.secondDetail, { color: theme.muted }]}>{props.secondDetail}</Text>
           ) : null}
         </View>
-      </View>
+      </Pressable>
       {props.trailing}
     </View>
   );
@@ -278,6 +293,7 @@ const styles = StyleSheet.create({
   },
   roomyRow: { flexDirection: "column", alignItems: "flex-start" },
   rowMain: { flexDirection: "row", alignItems: "center", gap: 12 },
+  pressMain: { minHeight: TOUCH, borderRadius: 8, overflow: "hidden" },
   linkTextRow: {
     flex: 1,
     flexDirection: "row",

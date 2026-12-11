@@ -1,4 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
+import { useState } from "react";
 import { ScrollView } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSignIn } from "../src/account/AccountProvider";
@@ -9,9 +10,11 @@ import { signedInOnly } from "../src/sampleOnly";
 import {
   changeAgent,
   listAgents,
+  type AgentChange,
   type PersonalAgent,
   type PersonalRoster,
 } from "../src/server/api";
+import { AgentEditor } from "../src/settings/AgentEditor";
 import { serverName } from "../src/server/origin";
 import {
   SettingsGroup,
@@ -32,7 +35,9 @@ const AGENT_ACTIONS = {
 const reachOf = (agent: PersonalAgent, roster: PersonalRoster) =>
   accountWords.agentReach(
     agent.reach.map(
-      (workspaceId) => roster.workspaceNames.get(workspaceId) ?? accountWords.unnamedWorkspace,
+      ({ workspaceId }) =>
+        roster.workspaces.find((workspace) => workspace.workspaceId === workspaceId)?.name ??
+        accountWords.unnamedWorkspace,
     ),
   );
 
@@ -43,6 +48,17 @@ function AgentsScreen() {
   const server = serverName(signIn.origin);
   const agents = useServerList(signIn, listAgents);
   const { pending, act } = useRowPending(signIn);
+  const [editing, setEditing] = useState<string | null>(null);
+
+  // Applies the server's answer: the agent as it stored it, and the roster's revision after.
+  const apply = async (agentId: string, change: AgentChange) => {
+    const changed = await changeAgent(signIn.client, agentId, change);
+    agents.update((roster) => ({
+      ...roster,
+      revision: changed.revision,
+      agents: roster.agents.map((entry) => (entry.agentId === agentId ? changed.agent : entry)),
+    }));
+  };
 
   const changeStatus = (agent: PersonalAgent, change: "sign-out" | "remove" | "restore") =>
     act(agent.agentId, async () => {
@@ -57,16 +73,7 @@ function AgentsScreen() {
           !signIn.isCurrent())
       )
         return;
-      await changeAgent(signIn.client, agent.agentId, change).then(
-        (status) =>
-          agents.update((roster) => ({
-            ...roster,
-            agents: roster.agents.map((entry) =>
-              entry.agentId === agent.agentId ? { ...entry, status } : entry,
-            ),
-          })),
-        agents.fail,
-      );
+      await apply(agent.agentId, { kind: change }).catch(agents.fail);
     });
 
   return (
@@ -76,41 +83,67 @@ function AgentsScreen() {
       contentContainerStyle={[settingsStyles.page, { paddingBottom: 48 + insets.bottom }]}
     >
       <SettingsLoaded load={agents.load} server={server} onRetry={agents.reload}>
-        {(roster) => (
-          <SettingsGroup inset={64}>
-            {roster.agents.length === 0 ? (
-              <EmptyLine text={accountWords.noAgents} />
-            ) : (
-              roster.agents.map((agent) => {
-                const status =
-                  accountWords.agentStatus[
-                    agent.status === "signed_out" ? "signedOut" : agent.status
-                  ];
-                const action = AGENT_ACTIONS[agent.status];
-                return (
-                  <SettingsRow
-                    key={agent.agentId}
-                    lead={
-                      <AgentMark hue={agent.hue === "olive" ? undefined : agent.hue} size={36} />
-                    }
-                    title={agent.name}
-                    detail={status}
-                    secondDetail={reachOf(agent, roster)}
-                    trailing={
-                      <ActionPill
-                        label={action.label}
-                        destructive={action.destructive}
-                        busy={pending.has(agent.agentId)}
-                        accessibilityLabel={`${action.label}: ${agent.name}`}
-                        onPress={() => void changeStatus(agent, action.change)}
+        {(roster) => {
+          const edited = roster.agents.find((agent) => agent.agentId === editing);
+          return (
+            <>
+              <SettingsGroup inset={64}>
+                {roster.agents.length === 0 ? (
+                  <EmptyLine text={accountWords.noAgents} />
+                ) : (
+                  roster.agents.map((agent) => {
+                    const status =
+                      accountWords.agentStatus[
+                        agent.status === "signed_out" ? "signedOut" : agent.status
+                      ];
+                    const action = AGENT_ACTIONS[agent.status];
+                    return (
+                      <SettingsRow
+                        key={agent.agentId}
+                        lead={
+                          <AgentMark
+                            hue={agent.hue === "olive" ? undefined : agent.hue}
+                            size={36}
+                          />
+                        }
+                        title={agent.name}
+                        detail={status}
+                        secondDetail={reachOf(agent, roster)}
+                        // A removed agent takes no change but Restore.
+                        {...(agent.status === "removed"
+                          ? {}
+                          : {
+                              onPress: () => setEditing(agent.agentId),
+                              pressLabel: accountWords.editAgentLabel(agent.name),
+                            })}
+                        trailing={
+                          <ActionPill
+                            label={action.label}
+                            destructive={action.destructive}
+                            busy={pending.has(agent.agentId)}
+                            accessibilityLabel={`${action.label}: ${agent.name}`}
+                            onPress={() => void changeStatus(agent, action.change)}
+                          />
+                        }
                       />
-                    }
-                  />
-                );
-              })
-            )}
-          </SettingsGroup>
-        )}
+                    );
+                  })
+                )}
+              </SettingsGroup>
+              {edited && edited.status !== "removed" ? (
+                <AgentEditor
+                  key={edited.agentId}
+                  agent={edited}
+                  roster={roster}
+                  server={server}
+                  apply={apply}
+                  reload={agents.reload}
+                  onClose={() => setEditing(null)}
+                />
+              ) : null}
+            </>
+          );
+        }}
       </SettingsLoaded>
     </ScrollView>
   );

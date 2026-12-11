@@ -1857,8 +1857,7 @@ export function createSyncRelayHandler({
       );
       return actor.userId;
     });
-  // The account's own Bearer sign-in, never ambient browser cookies. A phone may list,
-  // sign out, remove and restore agents, but never change what one reaches or how it shows.
+  // The account's own Bearer sign-in, from its computer or its phone, never ambient browser cookies.
   const respondToPersonalAgents:
     | RelayRouteHandler<"personal-agents" | "personal-agent">
     | undefined = resolvePhoneCapableAccountSession
@@ -1868,12 +1867,6 @@ export function createSyncRelayHandler({
           resolvePhoneCapableAccountSession,
           request,
         );
-        if (
-          session.clientKind === "phone" &&
-          route.route === "personal-agent" &&
-          (route.action === "reach" || route.action === "name" || route.action === "hue")
-        )
-          throw notFound();
         return await personalAgents.respondToOwner(request, route, session.userId);
       }
     : undefined;
