@@ -8,7 +8,7 @@ import { useOutsideChangeNotices } from "./shell/useOutsideChangeNotices";
 import { pathAllows, type ShareWindow } from "./shell/pathAllows";
 import { isRefusalNoticeKind } from "../notices/refusalNoticeKind";
 import { useFolderAppOffers } from "./offers/useFolderAppOffers";
-import { withClosedEngineDocSession } from "./collab/engineDocLease";
+import { keepEngineDocHistories, withClosedEngineDocSession } from "./collab/engineDocLease";
 import { CreationPartialError, creationPartialNotice } from "@dohc/cli/creation";
 import { shareSenderLabel } from "@dohc/security-contract/share-labels";
 import { AgentSettingsProvider } from "./workbench/AgentBadge";
@@ -318,6 +318,7 @@ import {
 } from "./collections/recordFieldWrites";
 import {
   advanceReopenKey,
+  documentKey,
   observeLiveSessions,
   useReopenKey,
   watchLiveSessions,
@@ -1189,6 +1190,25 @@ function WorkspaceShell(props: {
   }, [openSettings]);
 
   const workspaceId = props.workspace.workspaceId;
+  // A hidden tab keeps its page's undo history only in a workspace on this
+  // computer alone, where an open page costs no relay connection.
+  const localOnly =
+    props.workspace.kind === "personal" &&
+    props.workspace.mode === "local-first" &&
+    props.workspace.sync === undefined &&
+    !props.workspace.shareView;
+  const openPageKeys = localOnly
+    ? JSON.stringify(
+        allTabs(wb)
+          .map((tab) => parseTab(tab.path))
+          .filter((tab) => tab.kind === "file")
+          .map((tab) => documentKey(workspaceId, tab.path)),
+      )
+    : "[]";
+  useEffect(() => {
+    keepEngineDocHistories(new Set(JSON.parse(openPageKeys) as string[]));
+  }, [openPageKeys]);
+  useEffect(() => () => keepEngineDocHistories(new Set()), []);
   const focusRoot = useRef<HTMLDivElement>(null);
   useFocusReturn(true, focusRoot, () =>
     document.querySelector<HTMLElement>('[data-focus-surface="workspace"]'),

@@ -1,6 +1,7 @@
 import type { SaveState } from "@dohc/workspace-contracts/save-state";
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { DraftFlush, DraftFlushOptions } from "../useAutosavedTextDraft";
+import { closeHiddenEngineDocs } from "../collab/engineDocLease";
 import { beginCollectionLineageOperation } from "../collections/collectionLineageGate";
 import type { ActiveUndoHandler } from "../workbench/EngineMomentDiffPage";
 import type { TreeChangeOperation } from "../workbench/Explorer";
@@ -150,11 +151,12 @@ export function useEditorRegistry(workspaceId: string, openTabs: readonly Workbe
   // Version switches, merges, and moment restores are workspace-wide lineage
   // changes: every mounted draft and queued collection write must settle
   // first, and no cell edit may be accepted while the change is in flight.
-  // The caller holds the returned release across its IPCs.
-  const beginLineageOperation = useCallback(
-    () => beginCollectionLineageOperation(workspaceId, flushStableDrafts),
-    [flushStableDrafts, workspaceId],
-  );
+  // The caller holds the returned release across its IPCs. A page no pane
+  // shows closes first, so the change never lands under its undo history.
+  const beginLineageOperation = useCallback(async () => {
+    await closeHiddenEngineDocs(workspaceId);
+    return beginCollectionLineageOperation(workspaceId, flushStableDrafts);
+  }, [flushStableDrafts, workspaceId]);
   const beginDraftOperation = useCallback(async (): Promise<TreeChangeOperation> => {
     const scope = { flushes: new Set<DraftFlush>() };
     for (const registration of mountedEditorsRef.current.values()) {

@@ -5,7 +5,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { EngineYDocSaveStateEvent } from "../../ipc/bridgeContract";
 import { resetOrphanedDrafts } from "../orphanedDrafts";
-import { disposeEngineDocLeasesForTests } from "./engineDocLease";
+import { documentKey } from "../documentVersionKey";
+import { sharedBodySequenceHistory } from "../editor/sharedCollaborationHistory";
+import {
+  closeHiddenEngineDocs,
+  disposeEngineDocLeasesForTests,
+  keepEngineDocHistories,
+  withClosedEngineDocSession,
+} from "./engineDocLease";
 import { useEngineDoc } from "./useEngineDoc";
 
 type SaveStateListener = (event: EngineYDocSaveStateEvent) => void;
@@ -124,10 +131,14 @@ function sharedBridge() {
 
 const renderedDocs = new Map<string, Y.Doc | null>();
 
-function Consumer(props: { id: string; reopenKey: number; retryKey: number }) {
+function pageHistory(doc: Y.Doc): Y.UndoManager {
+  return sharedBodySequenceHistory(doc, (page) => new Y.UndoManager(page.getText("plainText")));
+}
+
+function Consumer(props: { id: string; reopenKey: number; retryKey: number; path?: string }) {
   const engine = useEngineDoc({
     workspaceId: "ws-1",
-    path: "notes/a.md",
+    path: props.path ?? "notes/a.md",
     enabled: true,
     reopenKey: props.reopenKey,
     retryKey: props.retryKey,
@@ -148,6 +159,17 @@ function Consumer(props: { id: string; reopenKey: number; retryKey: number }) {
         }}
       >
         type
+      </button>
+      <button
+        data-testid={"edit-" + props.id}
+        type="button"
+        onClick={() => {
+          if (!engine.doc) return;
+          pageHistory(engine.doc);
+          engine.doc.getText("plainText").insert(0, "typed ");
+        }}
+      >
+        edit
       </button>
     </div>
   );
@@ -263,4 +285,90 @@ it("does not reuse a retained lease from another active version", async () => {
 
   view.unmount();
   await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(2));
+});
+
+const page = (path: string) => documentKey("ws-1", path);
+
+async function openPage(id: string, path: string) {
+  const view = render(<Consumer id={id} reopenKey={0} retryKey={0} path={path} />);
+  await waitFor(() => expect(screen.getByTestId("available-" + id).textContent).toBe("true"));
+  return view;
+}
+
+async function editAndLeave(id: string, path: string) {
+  const view = await openPage(id, path);
+  fireEvent.click(screen.getByTestId("edit-" + id));
+  const doc = renderedDocs.get(id)!;
+  view.unmount();
+  await Promise.resolve();
+  return doc;
+}
+
+it("keeps an edited page's history when its tab is hidden and shows it again", async () => {
+  keepEngineDocHistories(new Set([page("notes/a.md")]));
+  const doc = await editAndLeave("first", "notes/a.md");
+  expect(harness.api.closeEngineYDocSession).not.toHaveBeenCalled();
+
+  const view = await openPage("again", "notes/a.md");
+  expect(renderedDocs.get("again")).toBe(doc);
+  expect(harness.api.openEngineYDocSession).toHaveBeenCalledTimes(1);
+  pageHistory(doc).undo();
+  expect(doc.getText("plainText").toString()).toBe("seed");
+
+  view.unmount();
+  keepEngineDocHistories(new Set());
+  await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(1));
+});
+
+it("closes a hidden page with nothing to undo, or whose tab is not open", async () => {
+  keepEngineDocHistories(new Set([page("notes/a.md")]));
+  const view = await openPage("unedited", "notes/a.md");
+  view.unmount();
+  await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(1));
+
+  await editAndLeave("other", "notes/b.md");
+  await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(2));
+});
+
+it("keeps only the three pages left most recently, and drops one when its tab closes", async () => {
+  const paths = ["notes/1.md", "notes/2.md", "notes/3.md", "notes/4.md"];
+  keepEngineDocHistories(new Set(paths.map(page)));
+  for (const [index, path] of paths.entries()) await editAndLeave("p" + index, path);
+
+  await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(1));
+  expect(harness.api.closeEngineYDocSession).toHaveBeenLastCalledWith({
+    sessionId: harness.openedSessionIds[0],
+  });
+
+  keepEngineDocHistories(new Set(paths.slice(2).map(page)));
+  await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(2));
+  expect(harness.api.closeEngineYDocSession).toHaveBeenLastCalledWith({
+    sessionId: harness.openedSessionIds[1],
+  });
+});
+
+it("closes a hidden page for good before a restore changes it", async () => {
+  keepEngineDocHistories(new Set([page("notes/a.md")]));
+  await editAndLeave("first", "notes/a.md");
+
+  let closedBeforeRestore = false;
+  await withClosedEngineDocSession("ws-1", { path: "notes/a.md" }, async () => {
+    closedBeforeRestore = harness.api.closeEngineYDocSession.mock.calls.length === 1;
+  });
+  expect(closedBeforeRestore).toBe(true);
+  expect(harness.api.openEngineYDocSession).toHaveBeenCalledTimes(1);
+});
+
+it("closes the workspace's hidden pages before a History restore, and keeps shown ones open", async () => {
+  keepEngineDocHistories(new Set([page("notes/a.md"), page("notes/b.md")]));
+  await editAndLeave("hidden", "notes/a.md");
+  const shown = await openPage("shown", "notes/b.md");
+
+  await closeHiddenEngineDocs("ws-1");
+  expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(1);
+  expect(harness.api.closeEngineYDocSession).toHaveBeenLastCalledWith({
+    sessionId: harness.openedSessionIds[0],
+  });
+  expect(screen.getByTestId("available-shown").textContent).toBe("true");
+  shown.unmount();
 });

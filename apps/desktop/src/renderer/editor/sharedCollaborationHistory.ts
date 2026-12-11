@@ -17,3 +17,7 @@ export function sharedBodySequenceHistory(
   }
   return history;
 }
+
+export function hasUndoHistory(doc: Y.Doc): boolean {
+  return (bodySequenceHistories.get(doc)?.undoStack.length ?? 0) > 0;
+}
