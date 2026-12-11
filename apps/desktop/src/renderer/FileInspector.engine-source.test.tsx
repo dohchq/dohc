@@ -547,7 +547,11 @@ describe("engine markdown source view", () => {
     expect(firstEditor.classList.contains("dohc-code-editor")).toBe(false);
 
     view.rerender(
-      <FileInspector workspaceId="ws-1" path="a.md" refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }} />,
+      <FileInspector
+        workspaceId="ws-1"
+        path="a.md"
+        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
+      />,
     );
     await waitFor(() => expect(reads).toBe(2));
     await waitFor(() => expect(bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(2));
@@ -666,7 +670,9 @@ describe("engine markdown source view", () => {
         }),
       });
 
-      const view = render(<FileInspector workspaceId="ws-1" path="a.md" refreshCauses={NO_REFRESH_CAUSES} />);
+      const view = render(
+        <FileInspector workspaceId="ws-1" path="a.md" refreshCauses={NO_REFRESH_CAUSES} />,
+      );
       await screen.findByTestId("view-markdown");
       // Same draft, no pointer: this test's typed click reached prosemirror's
       // mousedown and threw after it passed, which failed the whole run with
@@ -674,7 +680,13 @@ describe("engine markdown source view", () => {
       await typeIntoSourceEditor(`${DOC_MARKDOWN}phantom`);
       expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
 
-      view.rerender(<FileInspector workspaceId="ws-1" path="a.md" refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }} />);
+      view.rerender(
+        <FileInspector
+          workspaceId="ws-1"
+          path="a.md"
+          refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
+        />,
+      );
       await act(async () => {
         refuse();
         await refused;

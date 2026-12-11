@@ -211,7 +211,12 @@ describe("markdown document opening state", () => {
     extraProps: Partial<Parameters<typeof FileInspector>[0]> = {},
   ) {
     const view = render(
-      <FileInspector workspaceId="ws-1" path="a.md" refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }} {...extraProps} />,
+      <FileInspector
+        workspaceId="ws-1"
+        path="a.md"
+        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
+        {...extraProps}
+      />,
     );
     await waitFor(() => expect(bridge.bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(1));
     bridge.answerNotEngineBacked();
@@ -241,7 +246,13 @@ describe("markdown document opening state", () => {
     bridge.answerNotEngineBacked();
     await waitFor(() => expect(screen.queryByTestId("markdown-open-state")).toBeNull());
     await typeInMarkdownEditor(user, screen.getByTestId("markdown-editor"), "More!");
-    view.rerender(<FileInspector workspaceId="ws-1" path="a.md" refreshCauses={{ ...NO_REFRESH_CAUSES, version: 3 }} />);
+    view.rerender(
+      <FileInspector
+        workspaceId="ws-1"
+        path="a.md"
+        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 3 }}
+      />,
+    );
 
     await waitFor(() =>
       expect(
@@ -391,7 +402,13 @@ describe("markdown document opening state", () => {
         : Promise.resolve({ status: "written" as const, contentHash: TEST_CONTENT_HASH });
     });
     vi.stubGlobal("dohcDesktop", bridge.bridgeMock);
-    render(<FileInspector workspaceId="ws-1" path="a.md" refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }} />);
+    render(
+      <FileInspector
+        workspaceId="ws-1"
+        path="a.md"
+        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
+      />,
+    );
     await waitFor(() => expect(bridge.bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(1));
     bridge.answerNotEngineBacked();
     await waitFor(() => expect(screen.queryByTestId("markdown-open-state")).toBeNull());

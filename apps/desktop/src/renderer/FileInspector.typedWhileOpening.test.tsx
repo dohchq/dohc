@@ -75,7 +75,11 @@ async function openHeld(engineVersionKey = 1) {
   const held = heldOpenBridge();
   vi.stubGlobal("dohcDesktop", held.bridge);
   const view = render(
-    <FileInspector workspaceId="ws-1" path="a.md" refreshCauses={{ ...NO_REFRESH_CAUSES, version: engineVersionKey }} />,
+    <FileInspector
+      workspaceId="ws-1"
+      path="a.md"
+      refreshCauses={{ ...NO_REFRESH_CAUSES, version: engineVersionKey }}
+    />,
   );
   await waitFor(() => expect(held.bridge.openEngineYDocSession).toHaveBeenCalledTimes(1));
   expect(screen.getByTestId("markdown-open-state").textContent).toBe("Opening…");
@@ -118,7 +122,13 @@ describe("keys typed while a note opens", () => {
     const { bridge, bind, view } = await openHeld(1);
     typeOnPage(["B", "u", "y"]);
 
-    view.rerender(<FileInspector workspaceId="ws-1" path="a.md" refreshCauses={{ ...NO_REFRESH_CAUSES, version: 2 }} />);
+    view.rerender(
+      <FileInspector
+        workspaceId="ws-1"
+        path="a.md"
+        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 2 }}
+      />,
+    );
     typeOnPage(["T", "e", "n", "t"]);
     bind();
     await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(2));

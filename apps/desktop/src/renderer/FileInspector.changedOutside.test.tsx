@@ -248,7 +248,9 @@ describe("FileInspector when an open note changed outside dohc", () => {
     engine.closedWhenDisabled = true;
     engine.sharedLease = true;
     engine.state = engineState(seededFrom(versionA, "a".repeat(64)), null, "a".repeat(64));
-    const view = render(<FileInspector workspaceId="ws-1" path="a.md" refreshCauses={NO_REFRESH_CAUSES} />);
+    const view = render(
+      <FileInspector workspaceId="ws-1" path="a.md" refreshCauses={NO_REFRESH_CAUSES} />,
+    );
     fireEvent.click(await screen.findByTestId("lossy-note-edit-anyway"));
     fireEvent.click(screen.getByTestId("lossy-note-edit-anyway-confirm"));
     await waitFor(() =>
