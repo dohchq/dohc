@@ -26,8 +26,7 @@ describe("ui-state merge-on-load", () => {
     bridge.getWorkspaceUiState
       .mockImplementationOnce(() => first.promise)
       .mockResolvedValueOnce(storedStateWithTabs(["b.md"], "b.md"));
-    // One mounted shell changes workspace, so A's answer can only be dropped
-    // by the response guard, not by an unmount.
+    // The shell remounts for B, so A's answer lands in a closed shell.
     const shell = (workspace: Workspace) => (
       <DesktopWorkspaceShell
         workspace={workspace}
@@ -55,7 +54,7 @@ describe("ui-state merge-on-load", () => {
 
     expect(
       screen.getByTestId("tab-b.md"),
-      "omit the response guard's cleanup invalidation. The first workspace's late answer replaces b.md with a.md here.",
+      "The first workspace's late answer replaces b.md with a.md here.",
     ).toBeTruthy();
     expect(screen.queryByTestId("tab-a.md")).toBeNull();
   });

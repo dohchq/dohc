@@ -686,9 +686,6 @@ export function DesktopRoot() {
           ) : (
             <>
               <DesktopWorkspaceShell
-                // Remount on switch: file list and selection are workspace-local and
-                // must never leak from workspace A into workspace B.
-                key={workspace.workspaceId}
                 workspace={workspace}
                 workspaces={workspaces}
                 userSettings={userSettings}

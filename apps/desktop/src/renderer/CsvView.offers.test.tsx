@@ -184,7 +184,7 @@ describe("the CSV offer on the preview's bound", () => {
   });
 
   // Why main's refusal after a switch offers no retry: the shell remounts for
-  // each workspace (DesktopRoot keys it), and its Notices go with it.
+  // each workspace (it keys itself), and its Notices go with it.
   it("loses the import's Undo row when the window switches workspaces", async () => {
     const user = userEvent.setup();
     importToDatabase.mockResolvedValue(IMPORTED);

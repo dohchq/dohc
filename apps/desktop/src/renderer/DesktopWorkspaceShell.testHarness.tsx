@@ -114,7 +114,7 @@ import { useAccountDeletion } from "./shell/useAccountDeletion";
 import { draftFilesForTests } from "./orphanedDraftFiles.testHarness";
 
 // The shell under the session's reaction owner and account deletion, as
-// DesktopRoot mounts it. A key on this element remounts both owners too.
+// DesktopRoot mounts it. The shell remounts on a switch; these owners stay.
 export function DesktopWorkspaceShell(
   props: Omit<ComponentProps<typeof ProductionDesktopWorkspaceShell>, "accountDeletion">,
 ) {

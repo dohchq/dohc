@@ -96,7 +96,6 @@ function versionsShell() {
     <>
       <CollectionFieldWriteHost />
       <DesktopWorkspaceShell
-        key={workspace.workspaceId}
         workspace={workspace}
         workspaces={[WORKSPACE, OTHER_WORKSPACE]}
         {...shellBootstrapProps(bridge)}
@@ -111,7 +110,6 @@ function versionsShell() {
     held,
     calls,
     answered,
-    // As DesktopRoot switches: the shell remounts for the other workspace.
     switchTo: (workspace: Workspace) => rendered.rerender(view(workspace)),
   };
 }

@@ -47,7 +47,7 @@ describe("history page", () => {
     );
   }
 
-  // DesktopRoot keys the shell by workspace, so a switch remounts it. A history
+  // The shell keys itself by workspace, so a switch remounts it. A history
   // answer A asked for before the switch can land after B is on screen, and it
   // must never paint there. The E2E switch spec covers this only as a smoke
   // test against the real app; here A's answer is held until B has painted.
@@ -67,7 +67,6 @@ describe("history page", () => {
     });
     const shell = (workspace: Workspace) => (
       <DesktopWorkspaceShell
-        key={workspace.workspaceId}
         workspace={workspace}
         workspaces={[WORKSPACE, OTHER_WORKSPACE]}
         {...shellBootstrapProps(bridge)}

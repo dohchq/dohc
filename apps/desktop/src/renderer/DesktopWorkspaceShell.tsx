@@ -906,9 +906,14 @@ function recoverLiveDrafts(
   recover();
 }
 
+// One mount per workspace visit: file list, selection, dialogs and late answers
+// are workspace-local and must never leak from workspace A into workspace B.
 export function DesktopWorkspaceShell(props: Parameters<typeof WorkspaceShell>[0]) {
   return (
-    <WorkspaceSessionProvider workspaceId={props.workspace.workspaceId}>
+    <WorkspaceSessionProvider
+      key={props.workspace.workspaceId}
+      workspaceId={props.workspace.workspaceId}
+    >
       <WorkspaceShell {...props} />
     </WorkspaceSessionProvider>
   );
@@ -1189,10 +1194,6 @@ function WorkspaceShell(props: {
     document.querySelector<HTMLElement>('[data-focus-surface="workspace"]'),
   );
   useFocusSurface(focusRoot, () => null);
-  // Read by callbacks that outlive a render: the global key handler and a
-  // slow update check must not act for a workspace this window has left.
-  const workspaceIdRef = useRef(workspaceId);
-  workspaceIdRef.current = workspaceId;
   const workspaceStoppedRef = useRef(false);
   const openTabs = useMemo(() => allTabs(wb), [wb.editorGroups]);
   const {
@@ -1217,59 +1218,28 @@ function WorkspaceShell(props: {
   // `openWorkspace` installs main's exact renderer session before it waits
   // for watcher readiness. Its response is the renderer's existing proof that
   // both happened; there is no separate admission IPC. Exact-session bootstrap
-  // reads wait for that proof before they reach main. The local
-  // generation also keeps an A -> B -> A prop sequence from reusing A's earlier
-  // proof (DesktopRoot normally gives each workspace a fresh keyed shell).
-  const workspaceSelection = useRef({ workspaceId, generation: 0 });
-  if (workspaceSelection.current.workspaceId !== workspaceId) {
-    workspaceSelection.current = {
-      workspaceId,
-      generation: workspaceSelection.current.generation + 1,
-    };
-  }
-  const workspaceSelectionGeneration = workspaceSelection.current.generation;
+  // reads wait for that proof before they reach main. The shell mounts once
+  // per workspace visit (DesktopWorkspaceShell keys it), so the proof and
+  // `superseded` belong to this visit: an answer that lands after the shell
+  // unmounts checks `superseded` and repaints nothing.
   const switchTimelineToken = useRef<ReturnType<typeof rendererMarks.startSwitch> | null>(null);
   // Passive effects run after the new keyed shell commits. Starting here
   // excludes abandoned renders while still preceding every async readiness
   // effect declared below.
   useEffect(() => {
-    switchTimelineToken.current = rendererMarks.startSwitch(workspaceSelectionGeneration);
-  }, [workspaceSelectionGeneration]);
+    switchTimelineToken.current = rendererMarks.startSwitch();
+  }, []);
   const markCurrentSwitchPhase = useCallback(
     (phase: SwitchCompletionPhase, details?: SwitchPhaseDetails) => {
       const token = switchTimelineToken.current;
-      if (token === null || token.selectionGeneration !== workspaceSelectionGeneration) {
-        return false;
-      }
-      return rendererMarks.markSwitchPhase(token, phase, details);
+      return token !== null && rendererMarks.markSwitchPhase(token, phase, details);
     },
-    [workspaceSelectionGeneration],
+    [],
   );
-  const workspaceReadyGate = useRef<{
-    workspaceId: string;
-    selectionGeneration: number;
-    promise: Promise<void>;
-    resolve: () => void;
-    superseded: boolean;
-  } | null>(null);
-  if (
-    workspaceReadyGate.current?.workspaceId !== workspaceId ||
-    workspaceReadyGate.current.selectionGeneration !== workspaceSelectionGeneration
-  ) {
-    if (workspaceReadyGate.current) {
-      workspaceReadyGate.current.superseded = true;
-      workspaceReadyGate.current.resolve();
-    }
+  const [workspaceAdmission] = useState(() => {
     const { promise, resolve } = Promise.withResolvers<void>();
-    workspaceReadyGate.current = {
-      workspaceId,
-      selectionGeneration: workspaceSelectionGeneration,
-      promise,
-      resolve,
-      superseded: false,
-    };
-  }
-  const workspaceAdmission = workspaceReadyGate.current!;
+    return { promise, resolve, superseded: false };
+  });
   useEffect(
     () => () => {
       workspaceAdmission.superseded = true;
@@ -1277,13 +1247,7 @@ function WorkspaceShell(props: {
     },
     [workspaceAdmission],
   );
-  const [workspaceReadyFor, setWorkspaceReadyFor] = useState<{
-    workspaceId: string;
-    selectionGeneration: number;
-  } | null>(null);
-  const workspaceIsReady =
-    workspaceReadyFor?.workspaceId === workspaceId &&
-    workspaceReadyFor.selectionGeneration === workspaceSelectionGeneration;
+  const [workspaceIsReady, setWorkspaceIsReady] = useState(false);
   const { agentSetup } = useAgentSetup(
     workspaceId,
     props.userSettings,
@@ -1291,9 +1255,7 @@ function WorkspaceShell(props: {
     workspaceIsReady,
   );
 
-  const [workspaceOpenFailedFor, setWorkspaceOpenFailedFor] = useState<{
-    workspaceId: string;
-    selectionGeneration: number;
+  const [workspaceOpenFailure, setWorkspaceOpenFailure] = useState<{
     message: string;
     // The error as it arrived, for Copy details.
     cause?: string;
@@ -1305,13 +1267,8 @@ function WorkspaceShell(props: {
     blockedOnCollectionWrites?: boolean;
   } | null>(null);
   const [workspaceOpenAttempt, setWorkspaceOpenAttempt] = useState(0);
-  const workspaceOpenFailure =
-    workspaceOpenFailedFor?.workspaceId === workspaceId &&
-    workspaceOpenFailedFor.selectionGeneration === workspaceSelectionGeneration
-      ? workspaceOpenFailedFor
-      : null;
   const retryWorkspaceOpen = () => {
-    setWorkspaceOpenFailedFor(null);
+    setWorkspaceOpenFailure(null);
     setWorkspaceOpenAttempt((attempt) => attempt + 1);
   };
   // Admission must wait for ANOTHER workspace's accepted writes: they still
@@ -1322,7 +1279,7 @@ function WorkspaceShell(props: {
     if (!workspaceOpenFailure?.blockedOnCollectionWrites) return;
     if (admissionBlockedOnWrites) return;
     // Pending saves, schema mutations, and retained failures have all cleared.
-    setWorkspaceOpenFailedFor(null);
+    setWorkspaceOpenFailure(null);
     setWorkspaceOpenAttempt((attempt) => attempt + 1);
   }, [admissionBlockedOnWrites, workspaceOpenFailure]);
   // Set-aside recovery markers: every path holding a draft marks its
@@ -1533,7 +1490,6 @@ function WorkspaceShell(props: {
   );
   const confirming = useRef<"idle" | "asking" | "again">("idle");
   const confirmFailedMoves = useCallback(async () => {
-    const id = workspaceId;
     // A listing that lands during the await can set the ref, so a call reads it.
     const askedAgain = () => confirming.current === "again";
     do {
@@ -1541,7 +1497,7 @@ function WorkspaceShell(props: {
       const asked = new Map(failedMoves.current);
       // A failed listing keeps the rows, and the next activity asks again.
       const answer = await refreshFiles().catch(() => null);
-      if (!answer || workspaceIdRef.current !== id) continue;
+      if (!answer) continue;
       for (const [identity, failed] of asked) {
         if (failedMoves.current.get(identity) !== failed) continue;
         const now = failed.map((one) => failedMoveNow(one, answer.files, answer.folders ?? []));
@@ -1560,7 +1516,7 @@ function WorkspaceShell(props: {
       )
     );
     confirming.current = "idle";
-  }, [workspaceId, refreshFiles, clearFailedMove]);
+  }, [refreshFiles, clearFailedMove]);
   useEffect(() => {
     if (!fileListingCommit) return;
     if (confirming.current !== "idle") confirming.current = "again";
@@ -1635,7 +1591,7 @@ function WorkspaceShell(props: {
         action: {
           label: "Open Live documents",
           run: () => {
-            if (workspaceIdRef.current === id) openLiveDocuments(id, reveal);
+            openLiveDocuments(id, reveal);
           },
         },
         target: { to: "live-documents", ...(reveal === null ? {} : { reveal }) },
@@ -1667,7 +1623,7 @@ function WorkspaceShell(props: {
         action: {
           label: "Open Live documents",
           run: () => {
-            if (workspaceIdRef.current === id) openLiveDocuments(id, refusedPage ?? null);
+            openLiveDocuments(id, refusedPage ?? null);
           },
         },
         target: {
@@ -1722,7 +1678,7 @@ function WorkspaceShell(props: {
   // again replaces it, even when no dialog is left to report the wait.
   const stopLiveDocument = useCallback(
     async (id: string, path: string, objectId: string, again?: LiveDocumentStopAgain) => {
-      const current = () => id === workspaceIdRef.current && !workspaceAdmission.superseded;
+      const current = () => !workspaceAdmission.superseded;
       if (current()) clearIdentity(`live-stop-edits-pending:${objectId}`);
       let result: LiveDocumentStopResult = { keptEdits: "none" };
       await withClosedEngineDocSession(
@@ -1759,7 +1715,7 @@ function WorkspaceShell(props: {
   );
   const reportPendingLiveStop = useCallback(
     (id: string, path: string, objectId: string, refusal: LiveStopRefusal, listPath = path) => {
-      const current = () => workspaceIdRef.current === id && !workspaceAdmission.superseded;
+      const current = () => !workspaceAdmission.superseded;
       const identity = `live-stop-edits-pending:${objectId}`;
       const report = () => {
         if (!current()) return;
@@ -1872,19 +1828,16 @@ function WorkspaceShell(props: {
   );
   // A refused read or action becomes the shell's own notice, which outlives
   // the dialog. Its Try again runs the dialog's retry while the dialog is
-  // open, and reopens the dialog once it is not — but only for the workspace
-  // the failure belonged to. A waiting Stop's notice is one per document,
+  // open, and reopens the dialog once it is not. A waiting Stop's notice is one per document,
   // apart from that document's recovery row.
   const reportLiveDocumentsError = useCallback(
     (message: string, error: unknown, retry: () => boolean, waiting?: LiveStopWaitingNotice) => {
-      const failedFor = workspaceIdRef.current;
       const again = () => {
-        if (workspaceIdRef.current !== failedFor) return;
         if (retry()) return;
-        openLiveDocuments(failedFor);
+        openLiveDocuments(workspaceId);
       };
       if (waiting) {
-        if (stoppingRowStands(failedFor, waiting.objectId)) return;
+        if (stoppingRowStands(workspaceId, waiting.objectId)) return;
         // Copy details keeps what the error said. A plain relay error has words and no cause.
         const { cause, words } = readError(error);
         const said = cause ?? words;
@@ -1893,11 +1846,11 @@ function WorkspaceShell(props: {
           message,
           retry: again,
           details: said ? [["Cause", said] as const] : [],
-          identity: `live-stop-waiting:${failedFor}:${waiting.objectId}`,
+          identity: `live-stop-waiting:${workspaceId}:${waiting.objectId}`,
         });
       } else reportShellError(message, error, again);
     },
-    [reportShellError, reportShellFailure, openLiveDocuments],
+    [reportShellError, reportShellFailure, openLiveDocuments, workspaceId],
   );
   // Save recovery copy, from a notice or the Live documents dialog, of the
   // kept edits the row's incident names. Set once the shell can open the copy it wrote.
@@ -2022,22 +1975,17 @@ function WorkspaceShell(props: {
   useInstallationNotices(reportConnectionError);
   const hasReceivedShares = workspaceShareMounts.length > 0;
   const cloudSettings = useMemo<CloudSettings>(() => {
-    // The page answers after it closed too. Only this workspace's answers
-    // reach its status and its notices.
-    const forWorkspace = workspaceId;
-    const current = () => workspaceIdRef.current === forWorkspace;
     return {
       status: cloudStatus,
       unreadable: cloudStatusUnreadable,
       onChanged: () => {
-        if (current()) void refreshCloudStatus();
+        void refreshCloudStatus();
       },
       // Settings stays open under the dialog, so closing it returns there.
       onConnect: () => setCloudOpen(true),
       // An enable or a pause. The page holds the switch, signed in or out,
       // so a retry it can no longer run opens the page again.
       onError: (error) => {
-        if (!current()) return;
         reportShellFailure({
           message: error.message,
           cause: error.cause,
@@ -2066,16 +2014,13 @@ function WorkspaceShell(props: {
   // enable that Settings' Try again runs. A failure it can't fix here, such as
   // a passphrase, retries from Settings.
   const confirmSyncAccount = useCallback(() => {
-    const forWorkspace = workspaceId;
-    const current = () => workspaceIdRef.current === forWorkspace;
     void bridge()
-      .cloudEnableSync({ workspaceId: forWorkspace })
+      .cloudEnableSync({ workspaceId })
       .then(
         () => {
-          if (current()) void refreshCloudStatus();
+          void refreshCloudStatus();
         },
         (cause: unknown) => {
-          if (!current()) return;
           reportShellFailure({
             message: ipcErrorMessage(cause, "dohc could not enable sync for this workspace."),
             cause,
@@ -2363,19 +2308,13 @@ function WorkspaceShell(props: {
   const uiStateLoaded = useRef(false);
   // The first restored view showed, so the workspace finished opening.
   const [openingSettled, setOpeningSettled] = useState(false);
-  const restoredActiveFileSurface = useRef<{
-    selectionGeneration: number;
-    groupId: string;
-    path: string;
-  } | null>(null);
+  const restoredActiveFileSurface = useRef<{ groupId: string; path: string } | null>(null);
   const [restoredSurfaceCommit, setRestoredSurfaceCommit] = useState<{
-    selectionGeneration: number;
     waitsForFile: boolean;
   } | null>(null);
   // Lift the opening cover in the same commit as the saved layout or defaults.
   // Admission and the saved-layout read never wait on this state.
-  const workbenchRestored =
-    restoredSurfaceCommit?.selectionGeneration === workspaceSelectionGeneration;
+  const workbenchRestored = restoredSurfaceCommit !== null;
   const workbenchRestoredRef = useRef(false);
   const heldFileOpens = useRef<[string, HeadingTarget?, Omit<ScrollTarget, "path">?][]>([]);
   const heldCommands = useRef<CommandId[]>([]);
@@ -2483,14 +2422,12 @@ function WorkspaceShell(props: {
   // tab would close one of the person's tabs, so it waits for a launch with
   // room.
   const openUnseenWhatsNew = async () => {
-    const id = workspaceIdRef.current;
     const canOpen = () => {
-      if (workspaceIdRef.current !== id) return false;
       const tabs = allTabs(wbRef.current);
       return tabs.length < MAX_OPEN_TABS || tabs.some((tab) => tab.path === WHATS_NEW_TAB_PATH);
     };
     const open = () => openVirtualTab(WHATS_NEW_TAB_PATH, false, openTabOnce);
-    if (!(await openUnseenWhatsNewOnce(canOpen, open)) || workspaceIdRef.current !== id) return;
+    if (!(await openUnseenWhatsNewOnce(canOpen, open))) return;
     // A restored file it covers no longer holds back the restored-surface
     // phase. A file in another group still shows and reports itself.
     const surface = restoredActiveFileSurface.current;
@@ -2532,7 +2469,6 @@ function WorkspaceShell(props: {
             !TAB_KINDS[parseTab(restoredGroup.activeTab).kind].virtual
           ) {
             restoredFileSurface = {
-              selectionGeneration: workspaceSelectionGeneration,
               groupId: restoredGroup.id,
               path: restoredGroup.activeTab,
             };
@@ -2544,19 +2480,13 @@ function WorkspaceShell(props: {
           setRestoredTabPaths(new Set(allTabs(parsed).map((tab) => tab.path)));
         }
         restoredActiveFileSurface.current = restoredFileSurface;
-        setRestoredSurfaceCommit({
-          selectionGeneration: workspaceSelectionGeneration,
-          waitsForFile: restoredFileSurface !== null,
-        });
+        setRestoredSurfaceCommit({ waitsForFile: restoredFileSurface !== null });
         uiStateLoaded.current = true;
         void openUnseenWhatsNew();
       },
       onError: (error) => {
         restoredActiveFileSurface.current = null;
-        setRestoredSurfaceCommit({
-          selectionGeneration: workspaceSelectionGeneration,
-          waitsForFile: false,
-        });
+        setRestoredSurfaceCommit({ waitsForFile: false });
         // The window's stop message says why. Nothing reads the tabs again
         // until the workspace opens again, so nothing waits for them either.
         if (isStoppedWorkspaceRead(error)) return;
@@ -2566,7 +2496,7 @@ function WorkspaceShell(props: {
         });
       },
     },
-    [workspaceAdmission, workspaceId, workspaceSelectionGeneration],
+    [workspaceAdmission, workspaceId],
   );
   // The saved layout replaces the defaults, and tabs opened since stay open
   // beside the saved ones, the one in view still in view. A file open in both
@@ -2611,31 +2541,20 @@ function WorkspaceShell(props: {
     return () => clearTimeout(timer);
   }, [arrival, arrivalShown, workbenchRestored]);
   useEffect(() => {
-    if (
-      restoredSurfaceCommit?.selectionGeneration !== workspaceSelectionGeneration ||
-      restoredSurfaceCommit.waitsForFile
-    ) {
-      return;
-    }
+    if (restoredSurfaceCommit === null || restoredSurfaceCommit.waitsForFile) return;
     markCurrentSwitchPhase("restored-active-surface-ready");
     setOpeningSettled(true);
-  }, [markCurrentSwitchPhase, restoredSurfaceCommit, workspaceSelectionGeneration]);
+  }, [markCurrentSwitchPhase, restoredSurfaceCommit]);
   const onRestoredFileSurfaceReady = useCallback(
     (path: string, groupId: string) => {
       const target = restoredActiveFileSurface.current;
-      if (
-        target?.selectionGeneration !== workspaceSelectionGeneration ||
-        target.groupId !== groupId ||
-        target.path !== path
-      ) {
-        return;
-      }
+      if (target === null || target.groupId !== groupId || target.path !== path) return;
       setOpeningSettled(true);
       if (markCurrentSwitchPhase("restored-active-surface-ready")) {
         restoredActiveFileSurface.current = null;
       }
     },
-    [markCurrentSwitchPhase, workspaceSelectionGeneration],
+    [markCurrentSwitchPhase],
   );
   // A restored file that another tab replaced before it showed never reports ready.
   useEffect(() => {
@@ -3333,11 +3252,11 @@ function WorkspaceShell(props: {
             objectId: failure.objectId,
           });
         }).catch(async (error) => {
-          if (workspaceIdRef.current !== workspaceId || workspaceAdmission.superseded) return;
+          if (workspaceAdmission.superseded) return;
           const refusal = readLiveStopRefusal(error);
           if (refusal) {
             const answer = await readLiveStopRefusalForRow(workspaceId, failure.objectId, refusal);
-            if (workspaceIdRef.current !== workspaceId || workspaceAdmission.superseded) return;
+            if (workspaceAdmission.superseded) return;
             clearIdentity(identity);
             reportPendingLiveStop(
               workspaceId,
@@ -3430,7 +3349,7 @@ function WorkspaceShell(props: {
               incident: row.incident,
             })
             .catch((error: unknown) => {
-              if (workspaceIdRef.current !== workspaceId || workspaceAdmission.superseded) return;
+              if (workspaceAdmission.superseded) return;
               reportShellError(
                 `dohc could not read the edits it kept for ${row.path}.`,
                 error,
@@ -3480,7 +3399,6 @@ function WorkspaceShell(props: {
           : undefined;
       const stopAgain = (): false => {
         if (
-          workspaceIdRef.current !== workspaceId ||
           workspaceAdmission.superseded ||
           runningQuarantineStops.current.has(identity) ||
           !setShellRetryBusy(identity, true)
@@ -3501,16 +3419,16 @@ function WorkspaceShell(props: {
         )
           .then(
             () => {
-              if (workspaceIdRef.current !== workspaceId || workspaceAdmission.superseded) return;
+              if (workspaceAdmission.superseded) return;
               clearIdentity(`live-stop-edits-pending:${row.objectId}`);
               if (result.keptEdits === "recovered") liveDocumentStopped(row.path, "recovered");
             },
             async (error: unknown) => {
-              if (workspaceIdRef.current !== workspaceId || workspaceAdmission.superseded) return;
+              if (workspaceAdmission.superseded) return;
               const refusal = readLiveStopRefusal(error);
               if (refusal) {
                 const answer = await readLiveStopRefusalForRow(workspaceId, row.objectId, refusal);
-                if (workspaceIdRef.current !== workspaceId || workspaceAdmission.superseded) return;
+                if (workspaceAdmission.superseded) return;
                 reportPendingLiveStop(
                   workspaceId,
                   row.path,
@@ -3532,8 +3450,7 @@ function WorkspaceShell(props: {
           )
           .finally(() => {
             runningQuarantineStops.current.delete(identity);
-            if (workspaceIdRef.current === workspaceId && !workspaceAdmission.superseded)
-              setShellRetryBusy(identity, false);
+            if (!workspaceAdmission.superseded) setShellRetryBusy(identity, false);
           });
         // The snapshot keeps the recovery row until the engine releases these edits.
         return false;
@@ -3612,7 +3529,7 @@ function WorkspaceShell(props: {
           .retryOwnerLiveQuarantine({ workspaceId, objectId: row.objectId, incident: row.incident })
           .catch((error: unknown) => {
             // A slow answer for a workspace this window left repaints nothing.
-            if (workspaceIdRef.current !== workspaceId || workspaceAdmission.superseded) return;
+            if (workspaceAdmission.superseded) return;
             reportShellError(
               `dohc could not retry sending your edits to ${row.path}.`,
               error,
@@ -3872,7 +3789,7 @@ function WorkspaceShell(props: {
       details?: ReadonlyArray<ErrorDetailField>,
       identity?: string,
     ) => {
-      if (workspaceAdmission.superseded || workspaceIdRef.current !== workspaceId) return;
+      if (workspaceAdmission.superseded) return;
       reportShellFailure({
         message,
         cause,
@@ -3880,7 +3797,7 @@ function WorkspaceShell(props: {
         ...(identity !== undefined ? { identity } : {}),
         retry: retry
           ? () => {
-              if (workspaceAdmission.superseded || workspaceIdRef.current !== workspaceId) return;
+              if (workspaceAdmission.superseded) return;
               void retry();
             }
           : null,
@@ -3902,7 +3819,7 @@ function WorkspaceShell(props: {
   );
   const showSettingsNotice = useCallback(
     (message: string, undo?: () => void) => {
-      if (workspaceAdmission.superseded || workspaceIdRef.current !== workspaceId) return;
+      if (workspaceAdmission.superseded) return;
       return showSuccessNotice(message, undo);
     },
     [workspaceAdmission, workspaceId, showSuccessNotice],
@@ -4214,8 +4131,7 @@ function WorkspaceShell(props: {
           else void refreshCollections();
           await refreshFiles();
         })().catch((error) => {
-          if (workspaceIdRef.current === workspaceId)
-            reportShellError("dohc could not refresh workspace files.", error);
+          reportShellError("dohc could not refresh workspace files.", error);
         });
       }
       const secretSkips = outcome.skippedSources.filter((entry) => entry.reason === "secret-file");
@@ -4426,12 +4342,7 @@ function WorkspaceShell(props: {
         reportShellError("Files imported, but dohc could not refresh the file list.", error);
         return;
       }
-      if (
-        from !== "explorer" ||
-        workspaceIdRef.current !== workspaceId ||
-        revealRequest.current !== reveal
-      )
-        return;
+      if (from !== "explorer" || revealRequest.current !== reveal) return;
       // The target folder opens, and what landed in it is selected: each new
       // file, and each new folder that holds the rest.
       mutateWb((state) =>
@@ -4602,7 +4513,6 @@ function WorkspaceShell(props: {
         })
         .then(
           (saved) => {
-            if (workspaceIdRef.current !== id) return;
             const kept =
               saved.keptEdits === "copied"
                 ? " The server can now release your kept edits."
@@ -4637,14 +4547,13 @@ function WorkspaceShell(props: {
               {
                 label: "Open",
                 run: () => {
-                  if (workspaceIdRef.current === id) openFile(copy);
+                  openFile(copy);
                 },
               },
               { to: "file", path: copy },
             );
           },
           (error: unknown) => {
-            if (workspaceIdRef.current !== id) return;
             reportShellError(`dohc could not save a recovery copy of ${path}.`, error, () => {
               void saveLiveRecoveryCopyRef.current(id, path, incident);
             });
@@ -4671,7 +4580,6 @@ function WorkspaceShell(props: {
       shown.delete(identity);
       clearIdentity(identity);
     }
-    const current = () => workspaceIdRef.current === workspaceId;
     for (const row of rows) {
       const identity = identityOf(row.pauseId);
       if (shown.has(identity)) continue;
@@ -4686,14 +4594,12 @@ function WorkspaceShell(props: {
           // A note whose file is gone from its path has nothing there to resume: Done ends the pause.
           label: row.cause === "ended" ? "Done" : "Resume",
           run: () => {
-            if (!current()) return;
             void resumeLiveDocument(workspaceId, row.path).then(
               () => {
-                if (current() && row.cause !== "ended") showSuccessNotice("Live editing resumed.");
+                if (row.cause !== "ended") showSuccessNotice("Live editing resumed.");
               },
               (error: unknown) => {
-                if (current())
-                  reportShellError(`dohc could not resume live editing of ${row.path}.`, error);
+                reportShellError(`dohc could not resume live editing of ${row.path}.`, error);
               },
             );
           },
@@ -4702,7 +4608,7 @@ function WorkspaceShell(props: {
                 {
                   label: "Open copy",
                   run: () => {
-                    if (current()) openFile(copyPath);
+                    openFile(copyPath);
                   },
                 },
               ]
@@ -4736,7 +4642,6 @@ function WorkspaceShell(props: {
         .duplicateWorkspaceFile({ workspaceId: id, relativePath: path })
         .then(
           (copy) => {
-            if (workspaceIdRef.current !== id) return;
             // History has the copy but its file isn't written yet; Duplicate again finishes it.
             if (!copy.materialized) {
               reportShellError(
@@ -4753,7 +4658,6 @@ function WorkspaceShell(props: {
             openFile(copy.path);
           },
           (error: unknown) => {
-            if (workspaceIdRef.current !== id) return;
             reportShellError(`dohc could not make a copy of ${path}.`, error, retry);
           },
         )
@@ -5081,12 +4985,7 @@ function WorkspaceShell(props: {
       const owner = workspaceId;
       const request = ++automationOpens.current;
       const found = await bridge().findAutomationCollection({ workspaceId: owner, automationId });
-      if (
-        workspaceIdRef.current !== owner ||
-        automationOpens.current !== request ||
-        signal?.aborted
-      )
-        return null;
+      if (automationOpens.current !== request || signal?.aborted) return null;
       if (found.status !== "found") return AUTOMATION_NOT_HERE_NOTE;
       if (found.dataset === null) openCollectionTab(found.collectionPath);
       else
@@ -5124,12 +5023,7 @@ function WorkspaceShell(props: {
       const found = await bridge()
         .resolveAutomationControls({ workspaceId: owner, path: sharedFile, automationId })
         .catch((): ResolveAutomationControlsResult => ({ status: "missing" }));
-      if (
-        workspaceIdRef.current !== owner ||
-        automationOpens.current !== request ||
-        signal?.aborted
-      )
-        return null;
+      if (automationOpens.current !== request || signal?.aborted) return null;
       const shown =
         found.status === "found" &&
         (shareView ? shareViewWritable : collectionFoldersRef.current.has(found.collectionPath));
@@ -5449,12 +5343,10 @@ function WorkspaceShell(props: {
     clearKind,
     openAutomationRun: openAutomation,
   });
-  // A Collection page's errors and notices, which can answer after this
-  // window has left their workspace. Those are dropped, never shown in the
-  // next workspace.
-  const collectionReports = useMemo(() => {
-    const owner = workspaceId;
-    return {
+  // A Collection page's errors and notices. One that answers after this
+  // window left the workspace lands in an unmounted shell and shows nowhere.
+  const collectionReports = useMemo(
+    () => ({
       onError: (
         fallback: string,
         error: unknown,
@@ -5463,17 +5355,17 @@ function WorkspaceShell(props: {
         quiet?: boolean,
         onDismiss?: () => void,
       ) => {
-        if (workspaceIdRef.current === owner)
-          reportShellError(fallback, error, retry ?? null, undefined, identity, quiet, onDismiss);
+        reportShellError(fallback, error, retry ?? null, undefined, identity, quiet, onDismiss);
       },
       onSettled: (identity: string) => {
-        if (workspaceIdRef.current === owner) clearIdentity(identity);
+        clearIdentity(identity);
       },
       onNotice: (message: string, undo?: () => void) => {
-        if (workspaceIdRef.current === owner) showSuccessNotice(message, undo);
+        showSuccessNotice(message, undo);
       },
-    };
-  }, [workspaceId, reportShellError, clearIdentity, showSuccessNotice]);
+    }),
+    [reportShellError, clearIdentity, showSuccessNotice],
+  );
   // A Collection's changes report here once their page has closed. A layout
   // effect, so that on a switch the shell closes before its pages do, and
   // nothing is sent as they close.
@@ -5496,34 +5388,19 @@ function WorkspaceShell(props: {
     () => (workspaceIsReady ? admitCollectionChanges(workspaceId) : undefined),
     [workspaceId, workspaceIsReady],
   );
-  const documentReports = useMemo(() => {
-    const owner = workspaceId;
-    const current = () => workspaceIdRef.current === owner;
-    const whileCurrent = (run?: (() => void) | null) =>
-      run &&
-      (() => {
-        if (current()) run();
-      });
-    return {
+  const documentReports = useMemo(
+    () => ({
       onError: (message: string, error: unknown, retry: (() => void) | null, identity?: string) => {
-        if (current()) reportButtonError(message, error, whileCurrent(retry) ?? null, identity);
+        reportButtonError(message, error, retry, identity);
       },
-      onNotice: (message: string, undo?: () => void) =>
-        current() ? showSuccessNotice(message, whileCurrent(undo) ?? undefined) : undefined,
-    };
-  }, [workspaceId, reportButtonError, showSuccessNotice]);
-  // The Explorer's notices and failures, held to their workspace rather than
-  // to the Explorer, which the side panel unmounts while the workspace stays
-  // open. Undo and Try again run only while that workspace is open here.
-  const explorerReports = useMemo(() => {
-    const owner = workspaceId;
-    const current = () => workspaceIdRef.current === owner;
-    const whileCurrent = (run?: () => void) =>
-      run &&
-      (() => {
-        if (current()) run();
-      });
-    return {
+      onNotice: (message: string, undo?: () => void) => showSuccessNotice(message, undo),
+    }),
+    [reportButtonError, showSuccessNotice],
+  );
+  // The Explorer's notices and failures, held to the shell rather than to the
+  // Explorer, which the side panel unmounts while the workspace stays open.
+  const explorerReports = useMemo(
+    () => ({
       onError: (
         message: string,
         cause?: unknown,
@@ -5531,24 +5408,17 @@ function WorkspaceShell(props: {
         change?: PendingTreeChange | PendingTreeChange[],
         livePage?: LivePageRefused,
       ) => {
-        if (current()) reportExplorerError(message, cause, whileCurrent(retry), change, livePage);
+        reportExplorerError(message, cause, retry, change, livePage);
       },
-      onNotice: (message: string, undo?: () => void) =>
-        current() ? showSuccessNotice(message, whileCurrent(undo)) : undefined,
-    };
-  }, [workspaceId, reportExplorerError, showSuccessNotice]);
-  // The Chats sidebar's notices, held to their workspace like the Explorer's:
-  // an Undo pressed after the window moved on does nothing.
+      onNotice: (message: string, undo?: () => void) => {
+        showSuccessNotice(message, undo);
+      },
+    }),
+    [reportExplorerError, showSuccessNotice],
+  );
   const chatsNavigatorNotice = useCallback(
     (message: string, undo?: () => void) => {
-      const owner = workspaceIdRef.current;
-      showSuccessNotice(
-        message,
-        undo &&
-          (() => {
-            if (workspaceIdRef.current === owner) undo();
-          }),
-      );
+      showSuccessNotice(message, undo);
     },
     [showSuccessNotice],
   );
@@ -6081,7 +5951,7 @@ function WorkspaceShell(props: {
           action: {
             label: "Open Live documents",
             run: () => {
-              if (workspaceIdRef.current === id) openLiveDocuments(id, path);
+              openLiveDocuments(id, path);
             },
           },
           target: { to: "live-documents", reveal: path },
@@ -6308,7 +6178,6 @@ function WorkspaceShell(props: {
       const pending = newPageDrafts.current.get(tabPath);
       if (page.kind !== "newPage" || !pending) return Promise.resolve(null);
       if (pending.writing) return pending.writing;
-      const selection = workspaceSelection.current;
       const title = displayFrontmatterValue(parseFrontmatter(pending.draft).meta.title);
       const stem = pageFileStem(title, bridge().platform);
       const occupied = new Set(
@@ -6335,7 +6204,6 @@ function WorkspaceShell(props: {
       };
       pending.writing = create().then(
         (path) => {
-          if (workspaceSelection.current !== selection) return null;
           newPageDrafts.current.delete(tabPath);
           if (open) {
             bornDrafts.current.set(path, {
@@ -6357,7 +6225,6 @@ function WorkspaceShell(props: {
         },
         (error: unknown) => {
           pending.writing = null;
-          if (workspaceSelection.current !== selection) return null;
           reportShellError(
             "dohc could not create the page.",
             error,
@@ -6858,7 +6725,6 @@ function WorkspaceShell(props: {
   const openPathBeside = useCallback(
     (tabPath: string, explicitSourceGroupId?: string) => {
       const current = wbRef.current;
-      const openWorkspaceId = workspaceId;
       const sourceGroupId = explicitSourceGroupId ?? current.activeEditorGroup;
       const sourceIndex = current.editorGroups.findIndex((group) => group.id === sourceGroupId);
       if (sourceIndex === -1) return;
@@ -6868,8 +6734,7 @@ function WorkspaceShell(props: {
       const targetGroupId = targetGroup?.id ?? newGroupId;
       const requestSequencesAtIssue = new Map(fileOpenRequests.current.sequenceByGroup);
       const parsed = parseTab(tabPath);
-      const isCurrent = () =>
-        workspaceIdRef.current === openWorkspaceId && !workspaceStoppedRef.current;
+      const isCurrent = () => !workspaceStoppedRef.current;
       const commitOpenBeside = () => {
         if (!isCurrent()) return;
         const live = wbRef.current;
@@ -6931,7 +6796,6 @@ function WorkspaceShell(props: {
       mutateWb,
       reportShellError,
       showTabLimitError,
-      workspaceId,
     ],
   );
   const collapseExplorerFolders = useCallback(() => {
@@ -6963,7 +6827,6 @@ function WorkspaceShell(props: {
       created?: (record: { path: string; recordId: string }) => void,
       options: NewRecordOptions = {},
     ) => {
-      const selection = workspaceSelection.current;
       // The file takes its name from the record's name, as a new page's does from its title. A record with none is Untitled.
       const occupied = new Set(
         [...files.map((file) => file.path), ...folders, ...pendingRecordPaths.current].map((path) =>
@@ -6977,8 +6840,8 @@ function WorkspaceShell(props: {
       pendingRecordPaths.current.add(reservedPath);
       // A name no file took is free again once the creation ends. One a file took stays held until a listing shows the file.
       let made = false;
-      // The window shows another workspace by now: this shell closed, or took another workspace. It paints nothing more.
-      const moved = () => workspaceSelection.current !== selection || !shellOpen.current;
+      // The window shows another workspace by now: this shell closed. It paints nothing more.
+      const moved = () => !shellOpen.current;
       /**
        * One attempt on one record. With `recordId` it finishes a record that exists in part, and every way it
        * can end without finishing is still that record's: reported as part way, with this same resume as its one
@@ -7435,9 +7298,7 @@ function WorkspaceShell(props: {
         const retainedFailures = collectionWriteFailures().filter(
           (failure) => failure.workspaceId !== workspaceId,
         ).length;
-        setWorkspaceOpenFailedFor({
-          workspaceId,
-          selectionGeneration: workspaceSelectionGeneration,
+        setWorkspaceOpenFailure({
           message:
             retainedFailures === 0
               ? "dohc has not confirmed this save yet. Keep dohc open until saving finishes."
@@ -7454,9 +7315,7 @@ function WorkspaceShell(props: {
       } catch (error) {
         if (!cancelled) {
           const { words, cause, refusal } = readError(error);
-          setWorkspaceOpenFailedFor({
-            workspaceId,
-            selectionGeneration: workspaceSelectionGeneration,
+          setWorkspaceOpenFailure({
             message: words ?? "dohc could not open this workspace.",
             ...(cause ? { cause } : {}),
             ...(refusal === "not-a-workspace" ? { notAWorkspace: true } : {}),
@@ -7477,11 +7336,8 @@ function WorkspaceShell(props: {
       syncStatusLane.commit(token, status);
       setCaptureDecidedFor(workspaceId);
       workspaceAdmission.resolve();
-      setWorkspaceReadyFor({
-        workspaceId,
-        selectionGeneration: workspaceSelectionGeneration,
-      });
-      setWorkspaceOpenFailedFor(null);
+      setWorkspaceIsReady(true);
+      setWorkspaceOpenFailure(null);
 
       const refreshInitialFiles = async () => {
         const paintedCachedListing = (await refreshFiles({ allowCached: true })).cached === true;
@@ -7509,7 +7365,6 @@ function WorkspaceShell(props: {
     };
   }, [
     workspaceId,
-    workspaceSelectionGeneration,
     workspaceOpenAttempt,
     markCurrentSwitchPhase,
     refreshFiles,
@@ -7604,7 +7459,6 @@ function WorkspaceShell(props: {
       if (
         event.liveDocumentStopped &&
         event.workspaceId === workspaceId &&
-        workspaceIdRef.current === workspaceId &&
         !workspaceAdmission.superseded
       ) {
         clearIdentity(`live-stop-edits-pending:${event.liveDocumentStopped}`);
@@ -8387,21 +8241,18 @@ function WorkspaceShell(props: {
   );
   refreshShareViewRef.current = refreshShareView;
   const refreshAfterLiveReadOnly = useCallback(() => {
-    const targetWorkspaceId = workspaceIdRef.current;
-    pendingLiveReadOnlyCheckRef.current = targetWorkspaceId;
+    pendingLiveReadOnlyCheckRef.current = workspaceId;
     void refreshShareViewRef.current().then(async (pulled) => {
-      if (workspaceIdRef.current !== targetWorkspaceId) return;
       if (pulled === "ended") {
-        if (pendingLiveReadOnlyCheckRef.current === targetWorkspaceId)
+        if (pendingLiveReadOnlyCheckRef.current === workspaceId)
           pendingLiveReadOnlyCheckRef.current = null;
         return;
       }
       if (pulled !== "current" && pulled !== "changed") return;
       const checked = await checkShareAccessRef.current();
-      if (workspaceIdRef.current !== targetWorkspaceId) return;
       if (checked.relayStatesMore) void refreshShareViewRef.current("manual");
     });
-  }, []);
+  }, [workspaceId]);
 
   // ---- The recipient's own submitted changes ----
   // A submission exists only from Send changes: there is no draft at the
@@ -8570,10 +8421,6 @@ function WorkspaceShell(props: {
     if (token !== shareProposalsToken.current) return;
     setShareProposals(result.proposals);
   }, [workspaceId]);
-  useEffect(() => {
-    setShareProposals([]);
-    setReviewProposalId(null);
-  }, [workspaceId]);
 
   // Relay-side share state follows its shares while the workspace is open:
   // one pull on open, then a slow poll. Manual refresh stays available in the
@@ -8620,7 +8467,7 @@ function WorkspaceShell(props: {
           // file arrived would say so wrongly, so a miss reads it again.
           if (hasCommittedListing() && !presentPathsRef.current.has(target.path)) {
             const fresh = await refreshFiles().catch(() => null);
-            if (signal.aborted || workspaceIdRef.current !== owner) return null;
+            if (signal.aborted) return null;
             if (fresh && !fresh.files.some((file) => file.path === target.path))
               return FILE_NOT_FOUND_NOTE;
           }
@@ -8632,7 +8479,7 @@ function WorkspaceShell(props: {
           return null;
         case "chat": {
           const place = await findNoticeChat(owner, target);
-          if (signal.aborted || workspaceIdRef.current !== owner) return null;
+          if (signal.aborted) return null;
           if (place === null) return CHAT_NOT_FOUND_NOTE;
           if (place.open === "file") openFileChatInPanel(place.thread, place.focusMessageId);
           else openChatsNavInTab(place.nav);
@@ -8640,7 +8487,7 @@ function WorkspaceShell(props: {
         }
         case "chat-channel": {
           const place = await findNoticeChannel(owner, target.channel);
-          if (signal.aborted || workspaceIdRef.current !== owner) return null;
+          if (signal.aborted) return null;
           if (place === null) return CHAT_NOT_FOUND_NOTE;
           if (place.open === "chats") openChatsNavInTab(place.nav);
           return null;
@@ -8720,19 +8567,15 @@ function WorkspaceShell(props: {
   const openNoticeRowTarget = useCallback(
     (target: NoticeTarget, signal: AbortSignal): Promise<string | null> =>
       openNoticeTarget(target, signal).catch((error: unknown) => {
-        const owner = workspaceId;
         const retry = () => {
-          if (workspaceIdRef.current !== owner) return;
           void openNoticeRowTarget(target, new AbortController().signal).then((note) => {
-            if (note !== null && workspaceIdRef.current === owner)
-              reportShellError(note, new Error(note), null);
+            if (note !== null) reportShellError(note, new Error(note), null);
           });
         };
-        if (!signal.aborted && workspaceIdRef.current === owner)
-          reportShellError(targetLookupFailedNote(target), error, retry);
+        if (!signal.aborted) reportShellError(targetLookupFailedNote(target), error, retry);
         return null;
       }),
-    [openNoticeTarget, reportShellError, workspaceId],
+    [openNoticeTarget, reportShellError],
   );
   // What a notice's Open asked of this workspace when it switched here, once
   // the saved layout applied, so the layout cannot replace it. A newer open
@@ -8788,21 +8631,18 @@ function WorkspaceShell(props: {
     kind: "agent-run" | "restore-batch";
     agentName: string | null;
   } | null>(null);
-  useEffect(() => {
-    setAgentRunUndoTarget(null);
-  }, [workspaceId]);
   const canUndoAgentRun =
     !shareView && !historyPaused && !props.oldWindow && !syncStatus?.engineStoreRefused;
   const openAgentRunUndo = useCallback(
     (agentRunId: string, agentName: string | null) => {
-      if (workspaceAdmission.superseded || workspaceIdRef.current !== workspaceId) return;
+      if (workspaceAdmission.superseded) return;
       setAgentRunUndoTarget({ workspaceId, agentRunId, kind: "agent-run", agentName });
     },
     [workspaceAdmission, workspaceId],
   );
   const openRestoreBatchUndo = useCallback(
     (correlationId: string) => {
-      if (workspaceAdmission.superseded || workspaceIdRef.current !== workspaceId) return;
+      if (workspaceAdmission.superseded) return;
       setAgentRunUndoTarget({
         workspaceId,
         agentRunId: correlationId,
@@ -9512,9 +9352,6 @@ function WorkspaceShell(props: {
     workspaceId,
   ]);
   const [creatingSidebarGroup, setCreatingSidebarGroup] = useState<string | null>(null);
-  if (creatingSidebarGroup !== null && creatingSidebarGroup !== workspaceId) {
-    setCreatingSidebarGroup(null);
-  }
   const canCreateSidebarGroup = !membershipView || (!shareViewEnded && membershipRole === "admin");
   const loadSidebarNewGroupAccess = useCallback(async (): Promise<NewGroupAccess> => {
     try {
@@ -9540,7 +9377,6 @@ function WorkspaceShell(props: {
           ...(input.purpose ? { purpose: input.purpose } : {}),
           ...(input.level ? { level: input.level } : {}),
         });
-        if (workspaceIdRef.current !== workspaceId) return null;
         if (input.level) onChatsGroupAccessChanged();
         setCreatingSidebarGroup(null);
         openChatsNavFromSidebar({ level: "channel", channel: result.channel });
@@ -9814,19 +9650,6 @@ function WorkspaceShell(props: {
   // they are about to paste. One string for both, so they never differ.
   const [storeDetailsOpen, setStoreDetailsOpen] = useState(false);
   useEffect(() => {
-    setStoreDetailsOpen(false);
-    setSidePaneChatState(null);
-    setFileCommentRequestNonce(0);
-    cancelPendingShare();
-    openAppReviewRef.current = null;
-    pausedAppReviewRef.current = null;
-    setOpenAppReview(null);
-    setPausedAppReview(null);
-    setLocalAppApprovals({});
-    setAppShareUrls({});
-    setFailedAppShareKeys(new Set());
-  }, [cancelPendingShare, workspaceId]);
-  useEffect(() => {
     setAppShareUrls({});
     setFailedAppShareKeys(new Set());
   }, [sharesRevision, appsRevision, cloudSession.epoch]);
@@ -9898,11 +9721,8 @@ function WorkspaceShell(props: {
   const handledVersionCheckRef = useRef<string | null>(null);
   useEffect(() => {
     if (!pendingShareVersionCheck || resumeVersionQuery.pending) return;
-    const { token, owner, target } = pendingShareVersionCheck;
-    const stillCurrent =
-      pendingShareTokenRef.current === token &&
-      workspaceIdRef.current === owner &&
-      !workspaceStoppedRef.current;
+    const { token, target } = pendingShareVersionCheck;
+    const stillCurrent = pendingShareTokenRef.current === token && !workspaceStoppedRef.current;
     if (!stillCurrent) {
       setPendingShareVersionCheck(null);
       return;
@@ -9915,7 +9735,7 @@ function WorkspaceShell(props: {
         "dohc could not check the version to resume sharing.",
         resumeVersionQuery.error,
         () => {
-          if (pendingShareTokenRef.current !== token || workspaceIdRef.current !== owner) return;
+          if (pendingShareTokenRef.current !== token) return;
           handledVersionCheckRef.current = null;
           void resumeVersionQuery.retry();
         },
@@ -9933,9 +9753,7 @@ function WorkspaceShell(props: {
   const resumePendingShare = useCallback(
     async (target: RelayShareTarget, owner: string, token: number) => {
       const stillCurrent = () =>
-        pendingShareTokenRef.current === token &&
-        workspaceIdRef.current === owner &&
-        !workspaceStoppedRef.current;
+        pendingShareTokenRef.current === token && !workspaceStoppedRef.current;
       if (!stillCurrent()) return;
       if (target.kind === "paths") {
         let fresh: Awaited<ReturnType<typeof refreshFiles>>;
@@ -9984,12 +9802,7 @@ function WorkspaceShell(props: {
     setPendingShareResume(null);
     if (workspaceStoppedRef.current || isShareView) return;
     void statusPromise.then(() => {
-      if (
-        pendingShareTokenRef.current !== token ||
-        workspaceIdRef.current !== owner ||
-        workspaceStoppedRef.current
-      )
-        return;
+      if (pendingShareTokenRef.current !== token || workspaceStoppedRef.current) return;
       void resumePendingShare(target, owner, token);
     });
   };
@@ -10022,20 +9835,17 @@ function WorkspaceShell(props: {
   // The live-delivery retry is main's own command, not a repaint: nothing
   // here decides that delivery recovered. Main reports that by pushing a new
   // status, so an accepted command needs no follow-up read. A refusal becomes
-  // a notice offering the same command again — for the workspace that asked.
+  // a notice offering the same command again.
   const retryLiveDeliveryRef = useRef<() => void>(() => undefined);
   const retryLiveDelivery = useCallback(() => {
-    const askedFor = workspaceIdRef.current;
     void bridge()
-      .retryOwnerLiveDelivery({ workspaceId: askedFor })
+      .retryOwnerLiveDelivery({ workspaceId })
       .catch((error: unknown) => {
-        if (workspaceIdRef.current !== askedFor) return;
         reportShellError("dohc could not retry live editing for this workspace.", error, () => {
-          if (workspaceIdRef.current !== askedFor) return;
           retryLiveDeliveryRef.current();
         });
       });
-  }, [reportShellError]);
+  }, [reportShellError, workspaceId]);
   retryLiveDeliveryRef.current = retryLiveDelivery;
   const retryCloudSyncCommand = useCallback(
     (askedFor: string, reason: "person" | "reconnect") =>
@@ -10091,12 +9901,11 @@ function WorkspaceShell(props: {
   const observationFailure = syncStatus?.fileObservationFailure;
   const retryFileObservationRef = useRef<() => void>(() => {});
   const retryFileObservation = useCallback(() => {
-    const askedFor = workspaceIdRef.current;
     void bridge()
-      .retryFileObservation({ workspaceId: askedFor })
+      .retryFileObservation({ workspaceId })
       .then(
         (status) => {
-          if (workspaceAdmission.superseded || workspaceIdRef.current !== askedFor) return;
+          if (workspaceAdmission.superseded) return;
           if (status.fileObservationFailure) {
             reportShellFailure({
               message: fileObservationFailureCopy(status.fileObservationFailure),
@@ -10108,7 +9917,7 @@ function WorkspaceShell(props: {
           }
         },
         (error) => {
-          if (workspaceAdmission.superseded || workspaceIdRef.current !== askedFor) return;
+          if (workspaceAdmission.superseded) return;
           reportShellFailure({
             message: fileObservationFailureCopy(observationFailure ?? "read-failed"),
             cause: error,
@@ -10117,7 +9926,7 @@ function WorkspaceShell(props: {
           });
         },
       );
-  }, [workspaceAdmission, observationFailure, reportShellFailure, clearIdentity]);
+  }, [workspaceAdmission, workspaceId, observationFailure, reportShellFailure, clearIdentity]);
   retryFileObservationRef.current = retryFileObservation;
   useEffect(() => {
     if (syncStatus === null) return;
@@ -10143,29 +9952,27 @@ function WorkspaceShell(props: {
         (notice) => notice.noticeId === id && isRefusalNoticeKind(notice.kind),
       );
       if (!sent || !refusal) return undefined;
-      const askedFor = workspaceId;
       const identity = `notice-read:${id}`;
       const attempt = (): Promise<boolean> =>
         sent.read([refusal]).then(
           () => {
-            if (workspaceIdRef.current === askedFor) clearIdentity(identity);
+            clearIdentity(identity);
             return true;
           },
           (error) => {
-            if (workspaceIdRef.current === askedFor)
-              reportShellError(
-                "dohc could not mark this Notice read.",
-                error,
-                () => void attempt(),
-                undefined,
-                identity,
-              );
+            reportShellError(
+              "dohc could not mark this Notice read.",
+              error,
+              () => void attempt(),
+              undefined,
+              identity,
+            );
             return false;
           },
         );
       return attempt();
     },
-    [props.sentNotices, workspaceId, reportShellError, clearIdentity],
+    [props.sentNotices, reportShellError, clearIdentity],
   );
   useEffect(() => {
     showSyncRefusals(
@@ -10209,21 +10016,17 @@ function WorkspaceShell(props: {
     void bridge()
       .revealWorkspaceFolder({ workspaceId: askedFor, recoveryCopies: true })
       .catch((error) => {
-        if (workspaceIdRef.current !== askedFor) return;
         reportShellError("dohc could not show the recovery folder.", error);
       });
   }, [workspaceId, reportShellError]);
   const retryFileRecovery = useCallback(() => {
     const askedFor = workspaceId;
-    if (workspaceIdRef.current !== askedFor) return;
     void bridge()
       .retryFileRecovery({ workspaceId: askedFor })
       .then(() => {
-        if (workspaceIdRef.current !== askedFor) return;
         reportRecoveryUnavailable(false, () => undefined, revealRecoveryWorkspace);
       })
       .catch((error) => {
-        if (workspaceIdRef.current !== askedFor) return;
         reportShellError(
           "dohc could not retry file recovery.",
           error,
@@ -10251,18 +10054,16 @@ function WorkspaceShell(props: {
   // Try again removes the row, so a retry that fails files it again.
   const retrySecretKey = useCallback(() => {
     const askedFor = workspaceId;
-    if (workspaceIdRef.current !== askedFor) return;
     void bridge()
       .retrySecretKey({ workspaceId: askedFor })
       .then(
         () => {
-          if (workspaceIdRef.current !== askedFor) return;
           reportSecretKeyUnavailable(null, retrySecretKey);
         },
         () => {
           // A healthy status that arrived first already cleared the row.
           const reason = secretKeyUnavailableRef.current;
-          if (workspaceIdRef.current !== askedFor || reason === null) return;
+          if (reason === null) return;
           reportSecretKeyUnavailable(reason, retrySecretKey);
         },
       );
@@ -10282,21 +10083,16 @@ function WorkspaceShell(props: {
   // it again with its toast.
   const retryHistoryCapture = useCallback((): false => {
     const askedFor = workspaceId;
-    if (
-      workspaceIdRef.current !== askedFor ||
-      !setShellRetryBusy(`history-capture:${askedFor}`, true)
-    )
-      return false;
+    if (!setShellRetryBusy(`history-capture:${askedFor}`, true)) return false;
     void bridge()
       .retryHistoryCapture({ workspaceId: askedFor })
       .then(
         () => {
-          if (workspaceIdRef.current !== askedFor) return;
           showHistoryPaused(null);
         },
         (error: unknown) => {
           // A healthy status that arrived first already cleared the row.
-          if (workspaceIdRef.current !== askedFor || !historyPausedRef.current) return;
+          if (!historyPausedRef.current) return;
           const { cause } = readError(error);
           const paths = liveEditingStoppedPaths(error);
           showHistoryPaused({
@@ -10395,17 +10191,15 @@ function WorkspaceShell(props: {
         notice?.identity?.startsWith("stop-and-restore:") &&
         !notice.identity.startsWith("stop-and-restore:recovery:")
       ) {
-        const askedFor = workspaceId;
         void stopAndRestore
           .dismiss(notice.identity)
           .then((dismissed) => {
-            if (dismissed && workspaceIdRef.current === askedFor) dismissShellError(id);
+            if (dismissed) dismissShellError(id);
           })
           .catch((error) => {
-            if (workspaceIdRef.current === askedFor)
-              reportShellError("dohc could not dismiss this Notice.", error, () =>
-                dismissWorkspaceError(id),
-              );
+            reportShellError("dohc could not dismiss this Notice.", error, () =>
+              dismissWorkspaceError(id),
+            );
           });
         return;
       }
@@ -10426,14 +10220,13 @@ function WorkspaceShell(props: {
             key: state.key,
           })
           .then(() => {
-            if (workspaceIdRef.current === askedFor) dismissShellError(id);
+            dismissShellError(id);
           })
           .catch((error) => {
-            if (workspaceIdRef.current === askedFor)
-              reportShellError(
-                "dohc could not dismiss this Notice. Try dismissing it again in Notices.",
-                error,
-              );
+            reportShellError(
+              "dohc could not dismiss this Notice. Try dismissing it again in Notices.",
+              error,
+            );
           });
         return;
       }
@@ -10441,10 +10234,8 @@ function WorkspaceShell(props: {
         (notice) => notice.noticeId === id && isRefusalNoticeKind(notice.kind),
       );
       if (refusal) {
-        const askedFor = workspaceId;
         void props.sentNotices!.dismiss([refusal]).catch((error) => {
-          if (workspaceIdRef.current === askedFor)
-            reportShellError("dohc could not dismiss this Notice.", error);
+          reportShellError("dohc could not dismiss this Notice.", error);
         });
       } else dismissShellError(id);
     },
@@ -10603,7 +10394,6 @@ function WorkspaceShell(props: {
     const identity = `app-share-url:${nextUncachedAppShareKey}`;
     if (activeAppShareUrlQuery.error !== null) {
       const failedKey = nextUncachedAppShareKey;
-      const failedWorkspaceId = workspaceId;
       setFailedAppShareKeys((current) => {
         if (current.has(failedKey)) return current;
         const next = new Set(current);
@@ -10615,7 +10405,6 @@ function WorkspaceShell(props: {
         cause: activeAppShareUrlQuery.error,
         identity,
         retry: () => {
-          if (workspaceIdRef.current !== failedWorkspaceId) return;
           setFailedAppShareKeys((current) => {
             if (!current.has(failedKey)) return current;
             const next = new Set(current);
@@ -10642,12 +10431,10 @@ function WorkspaceShell(props: {
     clearIdentity,
     nextUncachedAppShareKey,
     reportShellFailure,
-    workspaceId,
   ]);
   // What an app opens on its press goes in the group to its right. True when the tab shows there.
   const openBesideApp = (groupId: string, appPath: string, path: string): boolean => {
     if (
-      workspaceIdRef.current !== workspaceId ||
       !workspaceIsReady ||
       workspaceStopped ||
       shareView ||
@@ -10726,11 +10513,7 @@ function WorkspaceShell(props: {
   }, [validPausedAppReview, wb.editorGroups]);
   const reopenAppReview = useCallback(
     (review: AppReviewSession) => {
-      if (
-        workspaceIdRef.current !== review.workspaceId ||
-        workspaceStoppedRef.current ||
-        isShareView
-      ) {
+      if (workspaceStoppedRef.current || isShareView) {
         return;
       }
       const path = siteTabPath(review.appRoot);
@@ -12877,19 +12660,13 @@ function WorkspaceShell(props: {
                             onError={reportShellError}
                             onClose={() => setRecoveryWorkspaceId(null)}
                             onRestored={(datasetPath, tableId) => {
-                              if (workspaceIdRef.current !== workspaceId) return;
                               openVirtualTab(transactionalCollectionTabPath(datasetPath, tableId));
                               showSuccessNotice("Restored the Collection. Sharing stays off.");
                               void refreshDatasets().catch((error) => {
-                                if (workspaceIdRef.current === workspaceId)
-                                  reportShellError("dohc could not refresh Collections.", error);
+                                reportShellError("dohc could not refresh Collections.", error);
                               });
                               void refreshFiles().catch((error) => {
-                                if (workspaceIdRef.current === workspaceId)
-                                  reportShellError(
-                                    "dohc could not refresh workspace files.",
-                                    error,
-                                  );
+                                reportShellError("dohc could not refresh workspace files.", error);
                               });
                             }}
                           />
@@ -12980,11 +12757,7 @@ function WorkspaceShell(props: {
                                 message,
                                 undo
                                   ? () => {
-                                      if (
-                                        workspaceAdmission.superseded ||
-                                        workspaceIdRef.current !== workspaceId
-                                      )
-                                        return;
+                                      if (workspaceAdmission.superseded) return;
                                       undo();
                                     }
                                   : undefined,

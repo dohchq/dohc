@@ -59,9 +59,9 @@ function savingEditors() {
 
 describe("workspace switch admission", () => {
   describe("after the selection moves on", () => {
-    // One mounted shell changes workspace, so only the admission gate can stop
-    // an obsolete read. Each open waits for the test; GET answers with a tab
-    // named for its workspace.
+    // A workspace change remounts the shell, so an obsolete read lands in the
+    // old visit, whose admission gate is superseded. Each open waits for the
+    // test; GET answers with a tab named for its workspace.
     function heldOpens() {
       const opens: Array<{ workspaceId: string; status: Deferred<typeof SYNC_STATUS> }> = [];
       const bridge = Object.assign(makeBridge(Promise.resolve(null)), {
@@ -242,7 +242,6 @@ describe("workspace admission over collection writes", () => {
       <>
         <CollectionFieldWriteHost />
         <DesktopWorkspaceShell
-          key={workspace.workspaceId}
           workspace={workspace}
           workspaces={[WORKSPACE, OTHER_WORKSPACE]}
           {...shellBootstrapProps(bridge)}
