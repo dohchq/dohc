@@ -39,12 +39,14 @@ describe("the sample's packing list", () => {
     await vi.waitFor(() => expect(first.live.state().facts?.status).toBe("live"));
     expect(yDocToMarkdown(first.provider().doc)).toBe(written);
 
+    // Saving while the edit is out, then saved once the relay acknowledges it.
+    const marks: string[] = [];
+    first.live.subscribe(() => marks.push(liveMark(first.live.state())));
     const sequence = first.provider().doc.getText("sequence");
     sequence.insert(sequence.length, "Typed on the phone.", {});
     await vi.waitFor(() =>
-      expect(first.live.state().facts).toMatchObject({ pendingUpdates: 0, unsent: false }),
+      expect([marks.includes("saving"), liveMark(first.live.state())]).toEqual([true, "saved"]),
     );
-    expect(liveMark(first.live.state())).toBe("saved");
     const edited = yDocToMarkdown(first.provider().doc);
     expect(edited).not.toBe(written);
     await first.live.end();
