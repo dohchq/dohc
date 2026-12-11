@@ -274,6 +274,9 @@ export function createLocalDatasetApps(options: {
   }
   const api = {
     current,
+    async checkBrowserPublication(publicationId: string, authorityRevision: number) {
+      current(publicationId, authorityRevision);
+    },
     async collectionForTable(
       publicationId: string,
       authorityRevision: number,
@@ -580,6 +583,12 @@ export function createLocalDatasetApps(options: {
     owns: (context: object) => contexts.has(context as LocalDatasetAppContext),
   };
 }
+
+/** A Dataset app's kind, wherever its Collections are. Only the local engine resolves an app's authority itself. */
+export type DatasetAppKind = Omit<
+  ReturnType<typeof createLocalDatasetApps>,
+  "resolveAuthority" | "owns"
+>;
 
 export function localDatasetAppStorage(db: JournalDb): LocalAppStorage {
   return {

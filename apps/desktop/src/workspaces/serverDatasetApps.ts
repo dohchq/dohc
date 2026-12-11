@@ -37,9 +37,9 @@ import { PREVIEW_READ_ONLY } from "./localPreviewStore";
 import type { AppDatasetCapability } from "@dohc/security-contract/app-publication";
 import type { LocalDatasetAgent } from "./localDatasetHost";
 import {
-  createLocalDatasetApps,
   datasetCapabilitiesOf,
   selectDatasetCapability,
+  type DatasetAppKind,
 } from "./localDatasetApps";
 
 const serverCapabilities = (candidate: AppPublicationCandidate) =>
@@ -238,7 +238,7 @@ export function createServerDatasetApps(options: {
   subscribeDatasets?(datasetIds: readonly string[], onWake: () => void): () => void;
   onDatasetRevision?(datasetId: string, revision: number): void;
   ownerCopy?(): ServerOwnerDatasetCopy | null;
-}): ReturnType<typeof createLocalDatasetApps> & {
+}): DatasetAppKind & {
   close(): Promise<void>;
   external(
     publicationId: string,
@@ -606,6 +606,9 @@ export function createServerDatasetApps(options: {
   };
   return {
     current,
+    async checkBrowserPublication(publicationId: string, authorityRevision: number) {
+      current(publicationId, authorityRevision);
+    },
     /** The app's Collection, when one of its operations uses the table in the rules the server approved, and the app was approved over those rules. */
     async collectionForTable(
       publicationId: string,
@@ -631,10 +634,6 @@ export function createServerDatasetApps(options: {
         ? cap.datasetId
         : null;
     },
-    resolveAuthority() {
-      throw new Error("App access is not permitted.");
-    },
-    owns: () => false,
     async activate(
       prepared: LocalAppPrepared,
       signal: AbortSignal,
