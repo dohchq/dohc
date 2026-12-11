@@ -50,6 +50,13 @@ describe("documentMarkdown", () => {
     expect(markdownOf(markdownToYDoc(""))).toBe("");
   });
 
+  test("reads a tight list that mixes plain and task items as its file does", () => {
+    const doc = markdownToYDoc("- a\n- b\n- [ ] c\n- [ ] d\n");
+    expect(markdownOf(doc)).toBe("- a\n- b\n- [ ] c\n- [ ] d\n");
+    edited(doc, { find: "- b\n- [ ] c", replacement: "- beta\n- [x] c" });
+    expect(yDocToMarkdown(doc)).toBe("- a\n- beta\n- [x] c\n- [ ] d\n");
+  });
+
   test("refuses settled Markdown with inline code under a link", () => {
     expect(() => settledDocumentMarkdown("[`code`](/reference)")).toThrow(
       "formatting together that a note can't hold",

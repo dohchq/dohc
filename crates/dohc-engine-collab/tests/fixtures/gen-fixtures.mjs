@@ -1175,6 +1175,18 @@ const RICHDOC_PROJECTION_CASES = [
             ]),
           ]),
         ]),
+        // In an item of a loose list, a tight list that mixes plain and task
+        // items stays one tight list.
+        xmlElement("bulletList", { loose: true }, [
+          xmlElement("listItem", {}, [
+            paragraph("a"),
+            xmlElement("bulletList", {}, [xmlElement("listItem", {}, [paragraph("b")])]),
+            xmlElement("taskList", {}, [
+              xmlElement("taskItem", { checked: false }, [paragraph("c")]),
+            ]),
+            paragraph("d"),
+          ]),
+        ]),
         // In a cell, a piece is written in the cell's form, which has no
         // unescaped pipe and no line break.
         table([

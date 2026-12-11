@@ -1488,8 +1488,17 @@ function renderItemBlocks(
         previous?.type ?? "",
       ) &&
         !interrupts);
+    const lists = [previous, child].map((block) =>
+      ["bulletList", "taskList"].includes(block?.type ?? "") ? block : undefined,
+    );
+    // The two halves of a tight list that mixes plain and task items stay one list.
+    const tightMixedParts =
+      lists[0] !== undefined &&
+      lists[1] !== undefined &&
+      lists[0].type !== lists[1].type &&
+      lists.every((list) => list?.attrs?.loose !== true);
     const boundary =
-      loose ||
+      (loose && !tightMixedParts) ||
       separate ||
       (["blockquote", "callout"].includes(previous?.type ?? "") &&
         ["blockquote", "callout"].includes(child.type ?? "")) ||

@@ -133,8 +133,17 @@ it.each([
   ["- a\n\n  more about a\n\n- b\n"],
   ["- trip\n  - buy milk\n\n  - [ ] call mum\n"],
   ["> - buy milk\n>\n> - [ ] call mum\n"],
+  ["- a\n\n  - b\n  - [ ] c\n\n  d\n"],
 ])("keeps the blank lines of a list spaced with them: %j", (markdown) => {
   expect(yDocToMarkdown(markdownToYDoc(markdown, CURRENT_READING))).toBe(markdown);
+  expect(isLossyMarkdown(markdown)).toBe(false);
+});
+
+it.each([
+  ["- a\n  - b\n  - [ ] c\n\n  d\n"],
+  ["- trip\n  - milk\n  - [ ] mum\n\n- home\n"],
+  ["1. Run this:\n\n       pnpm install\n\n2. Done\n"],
+])("opens a list spaced with blank lines editable when it saves respelled: %j", (markdown) => {
   expect(isLossyMarkdown(markdown)).toBe(false);
 });
 

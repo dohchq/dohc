@@ -8889,7 +8889,8 @@ fn render_list_item(
         };
         if index == 0 && empty_marker {
             output.push('\n')?;
-        } else if attr_bool(context.parent_attrs, "loose") == Some(true)
+        } else if (attr_bool(context.parent_attrs, "loose") == Some(true)
+            && !joins_mixed_list(previous, child))
             || matches!(
                 element_tag(child),
                 Some("paragraph" | "horizontalRule" | "mathBlock" | "rawBlock" | "table")

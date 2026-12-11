@@ -212,14 +212,22 @@ function layoutOf(doc: Y.Doc, root: ProseMirrorNode): Layout {
     blocks.push(block);
   });
   const chunks: Layout["chunks"] = [];
-  let start = 0;
+  let body = "";
   for (const [index, block] of blocks.entries()) {
     const markdown = blockMarkdown(block, index === 0);
-    chunks.push({ markdown, start, end: start + markdown.length });
-    start += markdown.length + BLOCK_SEPARATOR.length;
+    if (index > 0) body += joinsMixedList(blocks[index - 1]!, block) ? "\n" : BLOCK_SEPARATOR;
+    chunks.push({ markdown, start: body.length, end: body.length + markdown.length });
+    body += markdown;
   }
-  const body = chunks.map((chunk) => chunk.markdown).join(BLOCK_SEPARATOR);
   return { frontmatter, root, blocks, chunks, body };
+}
+
+// The halves of a tight list that mixes plain and task items read as the one
+// list its file writes, without a blank line that would make it loose.
+function joinsMixedList(previous: ProseMirrorNode, block: ProseMirrorNode): boolean {
+  const tight = (node: ProseMirrorNode) =>
+    ["bulletList", "taskList"].includes(node.type.name) && node.attrs.loose !== true;
+  return tight(previous) && tight(block) && previous.type.name !== block.type.name;
 }
 
 function blockMarkdown(block: ProseMirrorNode, first: boolean): string {
