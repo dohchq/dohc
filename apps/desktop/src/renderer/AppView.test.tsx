@@ -11,6 +11,7 @@ import type {
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { deferred } from "../testing/deferred";
 import { APP_CRASHED, APP_OPEN_FAILED, LIVE_BUILD_FAILED, LIVE_CRASHED } from "./AppView";
+import { AppReviewCollectionContext } from "./appReviewCollectionContext";
 import { SitePreviewPage } from "./SitePreviewPage";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
@@ -354,6 +355,33 @@ describe("an owner app in its tab", () => {
       .click(
         within(screen.getByTestId("app-view-retry")).getByRole("button", { name: "Try again" }),
       );
+    await openedView();
+    expect(opens()).toBe(2);
+  });
+
+  it("opens the app again when a fix for its crash is approved, and only then", async () => {
+    let approvals = 0;
+    const host = {
+      openReview: () => undefined,
+      closeReview: () => undefined,
+      isReviewOpen: () => false,
+      localApprovals: () => approvals,
+    };
+    const Hosted = () => (
+      <AppReviewCollectionContext.Provider value={{ ...host }}>
+        <Page />
+      </AppReviewCollectionContext.Provider>
+    );
+    const view = render(<Hosted />);
+    await openedView();
+    // An approval made while the app runs is not one of a fix for a later crash.
+    approvals = 1;
+    view.rerender(<Hosted />);
+    emit({ viewId: viewIdOf(), kind: "app-crashed", message: "TypeError: trips is undefined" });
+    expect(within(screen.getByTestId("app-view-retry")).getByText(APP_CRASHED)).toBeTruthy();
+    expect(opens()).toBe(1);
+    approvals = 2;
+    view.rerender(<Hosted />);
     await openedView();
     expect(opens()).toBe(2);
   });

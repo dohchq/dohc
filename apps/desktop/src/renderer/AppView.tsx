@@ -145,8 +145,14 @@ export function useAppView(options: {
       webview.current.focus();
   }, []);
 
+  // Approving the app opens it here, and focus follows it in. An approval made while the app is open, such as of a
+  // changed version, opens that version once the open one's approval ends. One made after the app failed, such as of
+  // a fix for its crash, opens it again.
+  const approvalsSeen = useRef(options.approvals);
+
   const fail = useCallback(
     (message: string, cause: unknown, details?: ReadonlyArray<readonly [string, string]>) => {
+      approvalsSeen.current = latest.current.approvals;
       setState({ status: "failed", message });
       setLoading(false);
       latest.current.notices?.report({
@@ -473,11 +479,9 @@ export function useAppView(options: {
     if (!options.holdFocus) tryFocus();
   }, [options.holdFocus, tryFocus]);
 
-  // Approving the app opens it here, and focus follows it in. An approval made while the app is open, such as of a
-  // changed version, opens that version once the open one's approval ends.
-  const approvalsSeen = useRef(options.approvals);
   useEffect(() => {
-    if (state.status !== "unapproved" || approvalsSeen.current === options.approvals) return;
+    if (state.status !== "unapproved" && state.status !== "failed") return;
+    if (approvalsSeen.current === options.approvals) return;
     approvalsSeen.current = options.approvals;
     wantsFocus.current = true;
     void launch();
