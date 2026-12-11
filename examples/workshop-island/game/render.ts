@@ -348,8 +348,8 @@ export function draw(art: CanvasRenderingContext2D, over: CanvasRenderingContext
           if (shown.where === "pack")
             thing({
               ...shown,
-              x: you.x + sway,
-              y: you.y,
+              x: you.x + sway + toward.x * lean,
+              y: you.y + toward.y * lean,
               z: 14 - bob - Math.round((1 - squash) * 12),
             });
       },

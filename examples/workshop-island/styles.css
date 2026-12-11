@@ -561,6 +561,13 @@ body {
   margin-left: 0;
 }
 
+/* Too narrow to sit beside Sound. */
+@media (max-width: 420px) {
+  .island-keys {
+    display: none;
+  }
+}
+
 @keyframes wi-rise {
   from {
     opacity: 0;

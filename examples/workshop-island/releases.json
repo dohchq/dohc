@@ -242,15 +242,15 @@
         "game/pace.ts": "a4f7bea5eb569e3f63dc8b629192def5f0c6e484c9db1713eafc4cf915838ef0",
         "game/phone.ts": "2a0d7bda621bf2be52c937bb360b058be62b0022773febcc5cf568cdd686f04f",
         "game/progress.ts": "be8002d768c0f6f158033a9ba85f51d140cccb8ac894cac0a2336eec5ea53fcf",
-        "game/render.ts": "b654e08e4bc69894c1cca02b4b1429a7111d0e3895f6d1c18b7a4a7349266b85",
+        "game/render.ts": "7861b0d2a55d72b519a63a94b48a9d5f373bfe2b950428953d452739bc8e88f9",
         "game/scene.ts": "7a3a95fdb8693819d67df4b80100ce7715bfdc21f951a97ad4ec96b665230d26",
         "game/types.ts": "b10411f2579b92da8f37201b4cc1974985dee5b3f7698f4facf0dc1e2ef78e10",
         "game/world.ts": "b2f1e18625960b51b15437e521cd4dd27b445b272da74a4d0ff8f189267d3c6e",
         "game/writer.ts": "644eb5fbc20bfb9b1d9338853d74cc8d1e596251111471a77dd49e1f87a26393",
-        "index.tsx": "472ff4cbd39e5367583003b363d253eddb9a3d34aad002e07143400c81e6aaea",
+        "index.tsx": "578d695bddff1f87bcc2f8bda632f3341aa6c17673bcb79ce65371ec13c46966",
         "operations.js": "6e86a5087772d646bf563da7b5e0b65150c22e7bfef9f44d6d185052b4807a08",
         "schema.sql": "8c7b02a4ff06d86b145b4d755733fd42ca070c072e057e30be33f573cee3dd00",
-        "styles.css": "2d7d044ee15fbff0d0311e3761f5149b0a77bf9b11ca7b505b045ca286160f96",
+        "styles.css": "5cb75f6a12a2e78e2c76278d3a5578125df2822abd0b79e24b8900eaef27d637",
         "world.json": "11b8060497b69f84a51e191f2089675d53d20b6c6aae4acf6c1bb7fae6c7069d"
       }
     }

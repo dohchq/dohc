@@ -480,20 +480,21 @@ function App() {
         wait,
       }));
       state.queue = enqueue(state.queue, lines, state.beat, urgent);
-      // An urgent line, like a hint or a reaction, shows on this frame rather than the next tick.
+      // An urgent line, like a hint or a reaction, shows on this frame rather than the next tick, unless the island is
+      // out of sight, where the keeper waits.
       if (urgent) {
         state.cut = true;
-        stepCaption();
+        if (!document.hidden) stepCaption();
       }
     },
     [stepCaption],
   );
 
   // Each new line the keeper says starts with a soft blip of its voice.
-  const captionStart = caption?.start;
+  const captionText = caption?.text;
   useEffect(() => {
-    if (captionStart !== undefined) audio.current?.sfx("blip");
-  }, [captionStart]);
+    if (captionText !== undefined) audio.current?.sfx("blip");
+  }, [captionText]);
 
   useEffect(() => {
     // Out of sight, as under a phone's Things, the keeper waits, and a line on screen keeps its time.
@@ -1126,6 +1127,7 @@ function App() {
         g.visitor.crossing !== null ||
         !g.scene.settled ||
         now < k.next ||
+        g.bumpLean(now) > 0 ||
         focus !== null ||
         state.trauma > 0 ||
         state.effects.length > 0 ||
