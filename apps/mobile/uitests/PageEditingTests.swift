@@ -111,7 +111,10 @@ final class PageEditingTests: XCTestCase {
                    "The typed line should sit above the keyboard")
     typed.press(forDuration: 1.0)
     let paste = app.menuItems["Paste"]
-    XCTAssertTrue(paste.waitForExistence(timeout: 15), "A long press should offer Paste")
+    let offered = paste.waitForExistence(timeout: 15)
+    // The result bundle's screenshots stay on the runner, so the log says what showed instead.
+    if !offered { print("NO PASTE:\n\(app.debugDescription)") }
+    XCTAssertTrue(offered, "A long press should offer Paste")
     paste.tap()
     let pasted = page.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", emoji)).firstMatch
     XCTAssertTrue(pasted.waitForExistence(timeout: 15), "The pasted emoji should reach the page whole")
