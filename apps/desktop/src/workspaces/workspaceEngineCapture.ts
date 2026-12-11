@@ -891,8 +891,8 @@ export interface WorkspaceEngineCapture {
       reviewPaths?: readonly string[];
     },
   ): Promise<UndoAgentRunResult>;
-  // `author` names an agent's removal during a run an automation started, so
-  // the removed record's claims carry the run's chain depth.
+  // `author` names the agent whose removal this is, with its run and the run's
+  // chain depth, so History and Undo agent run find it. The person's has none.
   undoAcceptedAppResponse(
     input: AppResponseUndoSelection,
     author?: MomentWriteAuthor,

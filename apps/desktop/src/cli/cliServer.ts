@@ -619,8 +619,10 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
     request: import("@dohc/cli/dataset").DatasetRequest,
     agent: LocalDatasetAgent | null,
   ): Promise<import("@dohc/cli/dataset").DatasetResult>;
+  // `origin` is the agent this socket's removal is, or null for the person.
   ownerAppResponses?(
     request: import("@dohc/cli/app-responses").OwnerAppResponsesRequest,
+    origin: LiveDocumentEditOrigin | null,
   ): Promise<import("@dohc/cli/app-responses").OwnerAppResponsesResult>;
   appPublication?(
     request: OwnerAppPublicationRequest,
@@ -3400,7 +3402,12 @@ async function dispatchWorkspace(
         throw new CliCommandError(
           "workspaceId does not match this workspace. Read workspaceId from .dohc/manifest.json or dohc_list_workspaces.",
         );
-      return context.ownerAppResponses(request.args.request);
+      return context.ownerAppResponses(
+        request.args.request,
+        writeActor(request.args.actor, context, options) === "agent"
+          ? documentEditOrigin(context, options, undefined)
+          : null,
+      );
     }
     case "moments": {
       const includeFiles = request.args.includeFiles ?? false;

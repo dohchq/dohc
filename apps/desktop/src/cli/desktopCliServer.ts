@@ -276,8 +276,10 @@ interface DesktopCliServerDependencies<State> {
     request: import("@dohc/cli/dataset").DatasetRequest,
     agent: LocalDatasetAgent | null,
   ): Promise<import("@dohc/cli/dataset").DatasetResult>;
+  // `author` is the agent a removal is, or undefined for the person.
   ownerAppResponses?(
     request: import("@dohc/cli/app-responses").OwnerAppResponsesRequest,
+    author: MomentWriteAuthor | undefined,
   ): Promise<import("@dohc/cli/app-responses").OwnerAppResponsesResult>;
   ownerAppPublication?(
     request: OwnerAppPublicationRequest,
@@ -806,11 +808,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         ? {
             ownerAppResponses: (
               request: import("@dohc/cli/app-responses").OwnerAppResponsesRequest,
+              origin: LiveDocumentEditOrigin | null,
             ) =>
               withAttachment(() => {
                 if (request.workspaceId !== workspace.workspaceId)
                   throw new Error("This workspace changed while this ran. Try again.");
-                return dependencies.ownerAppResponses!(request);
+                return dependencies.ownerAppResponses!(
+                  request,
+                  origin ? agentWriteAuthor(origin) : undefined,
+                );
               }),
           }
         : {}),

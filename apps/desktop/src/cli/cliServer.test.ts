@@ -1484,6 +1484,53 @@ describe("CLI socket server", () => {
     expect(calls.openWorkspace).toBe(opened);
   });
 
+  // A run a person's message started has depth 0. Its agent's removal still
+  // names the agent and the run, so History shows the agent and Undo agent run
+  // takes the removal back with the run's other changes.
+  it("removes app responses as the run's agent, naming the run, when a person started the run", async () => {
+    const ownerAppResponses = vi.fn<NonNullable<CliWorkspaceContext["ownerAppResponses"]>>(
+      async () => ({ action: "undo", items: [], nextCursor: null }),
+    );
+    Object.assign(context, { ownerAppResponses });
+    holdRun("person-run", "default");
+    agentWriteRunId = "person-run";
+    const request = {
+      action: "undo" as const,
+      workspaceId: WORKSPACE_ID,
+      grantId: "g",
+      limit: 100,
+      operationId: "op-1",
+    };
+    await rawRequest({
+      token,
+      runSecret: RUN_SECRET,
+      protocolVersion: CLI_PROTOCOL_VERSION,
+      verb: "ownerAppResponses",
+      args: { cwd: workspaceRoot, actor: "human", request },
+    });
+    expect(ownerAppResponses).toHaveBeenCalledWith(request, {
+      actorOriginId: "default",
+      attribution: {
+        actorKind: "agent",
+        onBehalfOf: "person-local",
+        depth: 0,
+        agentRunId: "person-run",
+      },
+    });
+
+    // The person's own removal names no agent.
+    ownerAppResponses.mockClear();
+    dispatchedRun = null;
+    agentWriteRunId = null;
+    await rawRequest({
+      token,
+      protocolVersion: CLI_PROTOCOL_VERSION,
+      verb: "ownerAppResponses",
+      args: { cwd: workspaceRoot, actor: "human", request },
+    });
+    expect(ownerAppResponses).toHaveBeenCalledWith(request, null);
+  });
+
   it("runs undoAgentRun on an owner workspace as an agent undo and refuses human actor, active runs, runId, and read-only workspaces", async () => {
     const agentRunUndo = vi.fn(
       async (agentRunId: string, _planToken: string, _origin: unknown) => ({
