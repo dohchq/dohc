@@ -16,6 +16,7 @@ import { captureOrphanedDraft, resetOrphanedDrafts } from "./orphanedDrafts";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { CONNECTION_LOST_REASON, LIVE_STOPPED_REASON } from "./readOnlyReasons";
 import { reportLiveHostRefusal } from "./shell/useDocumentSaveNotices";
+import { outsideVersionWaitingMessage } from "../ipc/errorWords";
 import {
   textEditorContent,
   codeEditorText,
@@ -444,6 +445,38 @@ describe("engine markdown source view", () => {
     await screen.findByTestId("markdown-source-toggle");
     expect(openEngineYDocSession).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId("engine-may-hold-document-notice")).toBeNull();
+    expect((screen.getByTestId("page-title") as HTMLTextAreaElement).readOnly).toBe(false);
+  });
+
+  it("holds a note read-only until History records its change made outside dohc, and opens it after Reload", async () => {
+    const user = userEvent.setup();
+    const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);
+    const openBound = bridgeMock.openEngineYDocSession;
+    let waiting = true;
+    const openEngineYDocSession = vi.fn(async (...args: Parameters<typeof openBound>) =>
+      waiting ? { available: false, outsideWriteWaiting: true } : await openBound(...args),
+    );
+    vi.stubGlobal("dohcDesktop", { ...bridgeMock, openEngineYDocSession });
+    const onButtonError = vi.fn();
+
+    render(<FileInspector workspaceId="ws-1" path="a.md" onButtonError={onButtonError} />);
+
+    const notice = await screen.findByTestId("changed-outside-notice");
+    expect(onButtonError).toHaveBeenCalledWith(
+      outsideVersionWaitingMessage("a.md"),
+      expect.any(Error),
+      expect.any(Function),
+      "outside-write-waiting:ws-1:a.md",
+    );
+    expect(screen.getByTestId("view-markdown").textContent).toContain("Base paragraph.");
+    expect((screen.getByTestId("page-title") as HTMLTextAreaElement).readOnly).toBe(true);
+    expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
+
+    waiting = false;
+    await user.click(within(notice).getByRole("button", { name: "Reload" }));
+    await screen.findByTestId("markdown-source-toggle");
+    expect(openEngineYDocSession).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("changed-outside-notice")).toBeNull();
     expect((screen.getByTestId("page-title") as HTMLTextAreaElement).readOnly).toBe(false);
   });
 
