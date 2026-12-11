@@ -1,6 +1,6 @@
 import type { EngineStoreRefusal } from "@dohc/workspace-engine-client";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
-import type { ActiveAgentRun } from "../agents/activeAgentRun";
+import type { ActiveAgentRun, AgentRunSlot } from "../agents/activeAgentRun";
 import type { CreatedWorkspace } from "./createWorkspaceFolder";
 import {
   createWorkspaceActivity,
@@ -175,21 +175,9 @@ export function createInMemoryWorkspaceActivity(
       const authority = authorities.get(workspaceId);
       return authority ? service.hasAgentRun(authority.state, expectedRootPath) : false;
     },
-    dispatchedAgent: (workspaceId: string): string | null => {
+    agentRunSlot: (workspaceId: string): AgentRunSlot => {
       const authority = authorities.get(workspaceId);
-      return authority ? service.dispatchedAgent(authority.state) : null;
-    },
-    dispatchedRunId: (workspaceId: string): string | null => {
-      const authority = authorities.get(workspaceId);
-      return authority ? service.dispatchedRunId(authority.state) : null;
-    },
-    agentWriteRunId: (workspaceId: string): string | null => {
-      const authority = authorities.get(workspaceId);
-      return authority ? service.agentWriteRunId(authority.state) : null;
-    },
-    dispatchedRunSecret: (workspaceId: string): string | null => {
-      const authority = authorities.get(workspaceId);
-      return authority ? service.dispatchedRunSecret(authority.state) : null;
+      return authority ? service.agentRunSlot(authority.state) : null;
     },
     engineCaptureFor: (
       workspaceId: string,

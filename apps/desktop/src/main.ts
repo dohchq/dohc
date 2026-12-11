@@ -4367,25 +4367,9 @@ const activity = {
     withWorkspaceActivityState(workspaceId, (lease) =>
       workspaceActivity.hasAgentRun(lease.state.activity, expectedRootPath),
     ),
-  agentRunDepth: (workspaceId: string) =>
+  agentRunSlot: (workspaceId: string) =>
     withWorkspaceActivityState(workspaceId, (lease) =>
-      workspaceActivity.agentRunDepth(lease.state.activity),
-    ),
-  dispatchedAgent: (workspaceId: string) =>
-    withWorkspaceActivityState(workspaceId, (lease) =>
-      workspaceActivity.dispatchedAgent(lease.state.activity),
-    ),
-  dispatchedRunId: (workspaceId: string) =>
-    withWorkspaceActivityState(workspaceId, (lease) =>
-      workspaceActivity.dispatchedRunId(lease.state.activity),
-    ),
-  agentWriteRunId: (workspaceId: string) =>
-    withWorkspaceActivityState(workspaceId, (lease) =>
-      workspaceActivity.agentWriteRunId(lease.state.activity),
-    ),
-  dispatchedRunSecret: (workspaceId: string) =>
-    withWorkspaceActivityState(workspaceId, (lease) =>
-      workspaceActivity.dispatchedRunSecret(lease.state.activity),
+      workspaceActivity.agentRunSlot(lease.state.activity),
     ),
   // A run has a workspace only while it holds that workspace's slot.
   agentRunWorkspace: (runId: string) =>

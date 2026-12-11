@@ -264,8 +264,7 @@ describe("stop one workspace's sync", () => {
       await h.stop(h.operation());
       expect(h.service.agentRunState(h.workspace, h.state).active).toBe(true);
       expect(h.runStates.map((event) => event.active)).toEqual([true]);
-      expect(h.service.dispatchedAgent(h.state)).toBe("default");
-      expect(h.service.agentRunDepth(h.state)).toBe(2);
+      expect(h.service.agentRunSlot(h.state)).toEqual({ run, secret: null });
       const collectionRun = h.service.agentRun(h.state);
       expect(collectionRun).toEqual(run);
       expect(collectionRun).not.toBe(run);
@@ -281,7 +280,7 @@ describe("stop one workspace's sync", () => {
       ).toBe(false);
       await h.service.clearAgentRun(h.state, run.agentRunId);
       expect(h.service.agentRunState(h.workspace, h.state).active).toBe(false);
-      expect(h.service.dispatchedAgent(h.state)).toBeNull();
+      expect(h.service.agentRunSlot(h.state)).toBeNull();
       expect(h.service.agentRun(h.state)).toBeNull();
     } finally {
       await h.service.close(h.workspace, h.state);

@@ -51,6 +51,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GENERAL_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import type { DatasetResult } from "@dohc/cli/dataset";
 import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispatchStore";
+import type { AgentRunSlot } from "../agents/activeAgentRun";
 import { createLiveAgentDispatchStore } from "../agents/liveAgentDispatchStore";
 import { createChatWrites } from "../workspaces/chatWrites";
 import { deferred } from "../testing/deferred";
@@ -71,6 +72,7 @@ import {
   type CliRegistryWorkspace,
   type CliServerHandle,
   type CliServerOptions,
+  type CliOpenedWorkspace,
   type CliWorkspaceContext,
 } from "./cliServer";
 import { resolveCliWorkspace } from "./socketAdmission";
@@ -264,17 +266,11 @@ describe("CLI socket server", () => {
   let registryWorkspace: CliRegistryWorkspace;
   // The registry row the real chatWrites module reads its gates from.
   let chatRow: Pick<RegistryEntry, "remote" | "shareView" | "sharedChannels" | "shareRoster">;
-  let context: CliWorkspaceContext;
+  let context: CliOpenedWorkspace;
   let serverOptions: CliServerOptions;
-  // The chain depth of the agent run in progress in each workspace, as main
-  // reports it: this one for the fixture workspace, 0 for any other.
-  let agentRunDepth: number;
-  // Whether a run dohc dispatched holds the fixture workspace's run slot.
-  let dispatchedRun: string | null;
-  // The engine's id for that run, when a test claimed one.
-  let dispatchedRunId: string | null;
-  // The run the fixture workspace's agent writes name, when a test set one.
-  let agentWriteRunId: string | null;
+  // The run holding the fixture workspace's run slot, as main reports it.
+  // No other workspace has one.
+  let agentRunSlot: AgentRunSlot;
   // Whether main reports an agent run active in any workspace.
   let anyAgentRun: boolean;
   // This computer's agents: Nova and Codex, which dohc starts, and Terminal,
@@ -339,10 +335,27 @@ describe("CLI socket server", () => {
   }
 
   // The run dohc dispatched holds the fixture workspace's slot, and the test
-  // caller is its process.
-  function holdRun(runId: string, agentId = "default"): void {
-    dispatchedRun = agentId;
-    dispatchedRunId = runId;
+  // caller is its process. A null id is the runner's self-test.
+  function holdRun(runId: string | null, agentId = "default"): void {
+    agentRunSlot = {
+      run: {
+        agentId,
+        onBehalfOf: "person-local",
+        agentRunId: runId ?? "self-test",
+        depth: 0,
+        dispatch: runId === null ? "self-test" : "run",
+      },
+      secret: RUN_SECRET,
+    };
+  }
+
+  // A run dohc did not dispatch holds the slot: one started from Settings,
+  // or by an automation at its chain depth.
+  function holdUndispatchedRun(runId: string, depth = 0): void {
+    agentRunSlot = {
+      run: { agentId: "default", onBehalfOf: "person-local", agentRunId: runId, depth },
+      secret: null,
+    };
   }
 
   beforeEach(async () => {
@@ -490,10 +503,7 @@ describe("CLI socket server", () => {
         return momentId === moments.detail.id ? moments.detail : null;
       },
     };
-    agentRunDepth = 0;
-    dispatchedRun = null;
-    dispatchedRunId = null;
-    agentWriteRunId = null;
+    agentRunSlot = null;
     anyAgentRun = false;
     const { launch: _launch, ...terminal } = testAgent({ name: "Terminal" });
     agentSettings = {
@@ -549,15 +559,12 @@ describe("CLI socket server", () => {
         notifyRenderer: () => undefined,
       }),
       localUserDisplayName: () => "Sam",
-      agentRunDepth: (workspaceId) => (workspaceId === WORKSPACE_ID ? agentRunDepth : 0),
-      dispatchedAgent: (workspaceId) => (workspaceId === WORKSPACE_ID ? dispatchedRun : null),
-      dispatchedRunId: (workspaceId) => (workspaceId === WORKSPACE_ID ? dispatchedRunId : null),
-      agentWriteRunId: (workspaceId) => (workspaceId === WORKSPACE_ID ? agentWriteRunId : null),
+      agentRunSlot: (workspaceId) => (workspaceId === WORKSPACE_ID ? agentRunSlot : null),
       anyAgentRun: () => anyAgentRun,
-      dispatchedRunSecret: (workspaceId) =>
-        workspaceId === WORKSPACE_ID && dispatchedRun !== null ? RUN_SECRET : null,
       agentRunWorkspace: (runId) =>
-        dispatchedRun !== null && runId === dispatchedRunId ? WORKSPACE_ID : undefined,
+        agentRunSlot?.run.dispatch === "run" && runId === agentRunSlot.run.agentRunId
+          ? WORKSPACE_ID
+          : undefined,
       // As the desktop finds one: an agent you run in these settings, with
       // the accounts the fixture workspace records for its person.
       async connectedAgent(workspaceId, agentId) {
@@ -1493,7 +1500,6 @@ describe("CLI socket server", () => {
     );
     Object.assign(context, { ownerAppResponses });
     holdRun("person-run", "default");
-    agentWriteRunId = "person-run";
     const request = {
       action: "undo" as const,
       workspaceId: WORKSPACE_ID,
@@ -1520,8 +1526,7 @@ describe("CLI socket server", () => {
 
     // The person's own removal names no agent.
     ownerAppResponses.mockClear();
-    dispatchedRun = null;
-    agentWriteRunId = null;
+    agentRunSlot = null;
     await rawRequest({
       token,
       protocolVersion: CLI_PROTOCOL_VERSION,
@@ -1529,6 +1534,43 @@ describe("CLI socket server", () => {
       args: { cwd: workspaceRoot, actor: "human", request },
     });
     expect(ownerAppResponses).toHaveBeenCalledWith(request, null);
+  });
+
+  // Right after launch the first account load can still be running. Opening
+  // the workspace waits for it, so the write names the account it settled on.
+  it("names the person the account settles on while the workspace opens", async () => {
+    const ownerAppResponses = vi.fn<NonNullable<CliWorkspaceContext["ownerAppResponses"]>>(
+      async () => ({ action: "undo", items: [], nextCursor: null }),
+    );
+    Object.assign(context, { ownerAppResponses });
+    let person = "installation-local";
+    serverOptions.localPersonId = () => person;
+    serverOptions.openWorkspace = async () => {
+      calls.openWorkspace += 1;
+      person = "account-local";
+      return context;
+    };
+    holdRun("person-run", "default");
+    const request = {
+      action: "undo" as const,
+      workspaceId: WORKSPACE_ID,
+      grantId: "g",
+      limit: 100,
+      operationId: "op-1",
+    };
+    await rawRequest({
+      token,
+      runSecret: RUN_SECRET,
+      protocolVersion: CLI_PROTOCOL_VERSION,
+      verb: "ownerAppResponses",
+      args: { cwd: workspaceRoot, actor: "agent", request },
+    });
+    expect(ownerAppResponses).toHaveBeenCalledWith(
+      request,
+      expect.objectContaining({
+        attribution: expect.objectContaining({ onBehalfOf: "account-local" }),
+      }),
+    );
   });
 
   it("runs undoAgentRun on an owner workspace as an agent undo and refuses human actor, active runs, runId, and read-only workspaces", async () => {
@@ -1626,10 +1668,9 @@ describe("CLI socket server", () => {
       result: { ok: false, reason: "Finish the active agent run before undoing an agent run." },
     });
     expect(agentRunUndo).not.toHaveBeenCalled();
-    dispatchedRun = null;
-    dispatchedRunId = null;
+    agentRunSlot = null;
 
-    agentRunDepth = 1;
+    holdUndispatchedRun("automation-run", 1);
     expect(
       await rawRequest({
         token,
@@ -1642,9 +1683,9 @@ describe("CLI socket server", () => {
       result: { ok: false, reason: "Finish the active agent run before undoing an agent run." },
     });
     expect(agentRunUndo).not.toHaveBeenCalled();
-    agentRunDepth = 0;
+    agentRunSlot = null;
 
-    agentWriteRunId = "run-settings-active";
+    holdUndispatchedRun("run-settings-active");
     expect(
       await rawRequest({
         token,
@@ -1657,7 +1698,7 @@ describe("CLI socket server", () => {
       result: { ok: false, reason: "Finish the active agent run before undoing an agent run." },
     });
     expect(agentRunUndo).not.toHaveBeenCalled();
-    agentWriteRunId = null;
+    agentRunSlot = null;
 
     expect(
       await rawRequest({
@@ -1882,8 +1923,7 @@ describe("CLI socket server", () => {
           ok: false,
           error: `dohc: ${RUN_REFUSAL}`,
         });
-      dispatchedRun = null;
-      dispatchedRunId = null;
+      agentRunSlot = null;
 
       anyAgentRun = true;
       for (const write of writes) expect(await write()).toMatchObject(refused(RUN_REFUSAL));
@@ -2139,7 +2179,7 @@ describe("CLI socket server", () => {
       null,
     );
     context.readOnly = false;
-    agentRunDepth = 1;
+    holdUndispatchedRun("automation-run", 1);
     for (const actor of ["human", "agent"] as const) {
       await expect(
         invoke("appPublication", { cwd: workspaceRoot, actor, request }),
@@ -2171,7 +2211,7 @@ describe("CLI socket server", () => {
         }),
       ).rejects.toThrow("Automations cannot use app publication");
     }
-    agentRunDepth = 0;
+    agentRunSlot = null;
     expect(context.appPublication).toHaveBeenCalledTimes(1);
 
     // stage rebases appRoot and migration paths relative to cwd.
@@ -2258,7 +2298,7 @@ describe("CLI socket server", () => {
       body: "Scoped file message",
     });
     const scopedMoments = momentFixtures(scopedWorkspaceId, "scoped", SERVER_NOW_MS + 1);
-    const scopedContext: CliWorkspaceContext = {
+    const scopedContext: CliOpenedWorkspace = {
       ...context,
       ...scopedWorkspace,
       store: scopedStore,
@@ -2756,8 +2796,7 @@ describe("CLI socket server", () => {
 
     it("names no agent for a reply without the self-test's secret or from another run", async () => {
       const asked = selfTestRuns();
-      dispatchedRun = "default";
-      dispatchedRunId = null;
+      holdRun(null);
       callerRunSecret = "c".repeat(64);
       await replyAsAgent(SELF_TEST_THREAD);
       callerRunSecret = undefined;

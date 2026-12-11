@@ -48,6 +48,7 @@ import {
   type CliRunMessageLink,
   type CliServerHandle,
   type CliServerOptions,
+  type CliOpenedWorkspace,
   type CliWorkspaceContext,
   type DeclaredReaders,
   type startCliServer as startCliServerImplementation,
@@ -58,6 +59,7 @@ import type { RegistryEntry } from "../workspaces/registryStore";
 import { agentHandle } from "../settings/userSettings";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 import type { LiveAgentDispatchStoreHandle } from "../agents/liveAgentDispatchStore";
+import type { AgentRunSlot } from "../agents/activeAgentRun";
 import {
   requirePublishedWrite,
   type WorkspaceEngineCapture,
@@ -321,11 +323,7 @@ interface DesktopCliServerDependencies<State> {
       | "changePathsAs"
     > | null;
     queueCloudSync(workspaceId: string): void;
-    agentRunDepth(workspaceId: string): number;
-    dispatchedAgent(workspaceId: string): string | null;
-    dispatchedRunId(workspaceId: string): string | null;
-    agentWriteRunId(workspaceId: string): string | null;
-    dispatchedRunSecret(workspaceId: string): string | null;
+    agentRunSlot(workspaceId: string): AgentRunSlot;
     agentRunWorkspace(runId: string): string | undefined;
     getStatus(
       workspaceId: string,
@@ -520,7 +518,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
   // chatWrites module renderer sends use. The client can claim only the
   // behavior-bearing human/agent kind; it never supplies the user id or
   // display identity.
-  async function openCliWorkspace(requested: CliRegistryWorkspace): Promise<CliWorkspaceContext> {
+  async function openCliWorkspace(requested: CliRegistryWorkspace): Promise<CliOpenedWorkspace> {
     const workspace = findWorkspace(requested.workspaceId);
     if (!workspace || resolve(workspace.rootPath) !== resolve(requested.rootPath)) {
       throw new Error("dohc: not inside a dohc workspace");
@@ -1675,11 +1673,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       chatRuns: chatDispatchService,
       localUserDisplayName,
       localPersonId,
-      agentRunDepth: (workspaceId) => activity.agentRunDepth(workspaceId),
-      dispatchedAgent: (workspaceId) => activity.dispatchedAgent(workspaceId),
-      dispatchedRunId: (workspaceId) => activity.dispatchedRunId(workspaceId),
-      agentWriteRunId: (workspaceId) => activity.agentWriteRunId(workspaceId),
-      dispatchedRunSecret: (workspaceId) => activity.dispatchedRunSecret(workspaceId),
+      agentRunSlot: (workspaceId) => activity.agentRunSlot(workspaceId),
       agentRunWorkspace: (runId) => activity.agentRunWorkspace(runId),
       connectedAgent: async (workspaceId, agentId) => {
         const agent = await dependencies.agentYouRun(agentId);

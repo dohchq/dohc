@@ -381,7 +381,7 @@ describe("workspaceActivity agent run state", () => {
       expect(status.historyRecordingUnavailable).toBe(true);
       expect(stop).toHaveBeenCalledOnce();
       expect(start).not.toHaveBeenCalled();
-      expect(activity.dispatchedAgent(state)).toBe("dohc-mcp");
+      expect(activity.agentRunSlot(state)?.run.agentId).toBe("dohc-mcp");
       observation.facts([{ path: "note.md", kind: "changed" }]);
       expect(observeFileEvents).not.toHaveBeenCalled();
     } finally {
@@ -393,10 +393,10 @@ describe("workspaceActivity agent run state", () => {
     const { activity, capture } = await opened();
     const secret = "a".repeat(64);
     await activity.claimAgentRun(id, run("cli-run"), undefined, secret);
-    expect(activity.dispatchedRunSecret(id)).toBeNull();
+    expect(activity.agentRunSlot(id)?.secret).toBeNull();
     await activity.clearAgentRun(id, "cli-run");
     await activity.claimAgentRun(id, { ...run("dispatch-1"), dispatch: "run" }, undefined, secret);
-    expect(activity.dispatchedRunSecret(id)).toBe(secret);
+    expect(activity.agentRunSlot(id)?.secret).toBe(secret);
     expect(
       await activity.claimAgentRun(
         id,
@@ -405,13 +405,13 @@ describe("workspaceActivity agent run state", () => {
         "b".repeat(64),
       ),
     ).toBe(false);
-    expect(activity.dispatchedRunSecret(id)).toBe(secret);
+    expect(activity.agentRunSlot(id)?.secret).toBe(secret);
     capture.setActiveAgentRun.mockRejectedValueOnce(new Error("capture could not flush"));
     await expect(activity.clearAgentRun(id, "dispatch-1")).rejects.toThrow(
       "capture could not flush",
     );
     expect(activity.hasAgentRun(id)).toBe(true);
-    expect(activity.dispatchedRunSecret(id)).toBeNull();
+    expect(activity.agentRunSlot(id)?.secret).toBeNull();
     await activity.clearAgentRun(id, "dispatch-1");
     expect(activity.hasAgentRun(id)).toBe(false);
     await activity.stopAll();
