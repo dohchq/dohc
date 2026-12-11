@@ -1560,8 +1560,18 @@ export function ChatsView(props: {
         : "",
     onError: props.onError,
     onThreadRead,
+    onAgentWaitsForTrust: props.onAgentWaitsForTrust,
+    // The post's Group lists one fewer open question.
+    onResolved: (resolved) =>
+      setChannelThreads((current) =>
+        current.map((thread) =>
+          thread.id === resolved.threadId
+            ? { ...thread, openDecisionCount: Math.max(0, (thread.openDecisionCount ?? 0) - 1) }
+            : thread,
+        ),
+      ),
   });
-  const { show: showOnPost, refresh: refreshPost } = postView;
+  const { show: showOnPost, refresh: refreshPost, answer: answerOnPost } = postView;
   const messages = postView.shown?.messages ?? NO_MESSAGES;
   const decisions = postView.shown?.decisions ?? NO_DECISIONS;
   const attachments = postView.shown?.attachments ?? NO_ATTACHMENTS;
@@ -1570,8 +1580,6 @@ export function ChatsView(props: {
   const messagesLoading = postView.loading;
   const dispatchActionBusy =
     postView.busy.stopping || postView.busy.resuming || postView.busy.retrying;
-  const latestDecisions = useRef(decisions);
-  latestDecisions.current = decisions;
 
   // One composer shows at a time. A new post or message starts a new
   // conversation; this view reads dispatch only for an open thread.
@@ -1761,87 +1769,8 @@ export function ChatsView(props: {
       () => void retryPostPolls(),
     );
   }, [postPollsError, retryPostPolls]);
-  const latestRefresh = useRef(refreshForActivity);
-  latestRefresh.current = refreshForActivity;
   const homeRefresh = useRef<(() => Promise<void>) | null>(null);
   homeRefresh.current = nav.level === "feed" ? refreshPersonalFeed : null;
-  // False once this view unmounts, so its notices' Try again reloads nothing.
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  // A message that saved while a later step failed. What the window shows
-  // reloads to list it, and the notice's Try again reloads it again while the
-  // window still shows the conversation it saved in, in this workspace.
-  const reportUnshown = useCallback(
-    (words: string, failure: string, context: string) => {
-      const reload = () => {
-        if (mounted.current && activeSendContext.current === context) latestRefresh.current();
-      };
-      reload();
-      props.onError(words, failure, reload);
-    },
-    [props.onError],
-  );
-  // A question marked answered. Its Group lists one fewer open question when
-  // this thread showed it open.
-  const showResolved = useCallback(
-    (threadId: string, resolved: ChatDecisionRecord) => {
-      const wasOpen = latestDecisions.current.some(
-        (decision) => decision.messageId === resolved.messageId && decision.state === "open",
-      );
-      showOnPost({ decisions: [resolved] });
-      if (!wasOpen) return;
-      setChannelThreads((current) =>
-        current.map((thread) =>
-          thread.id === threadId
-            ? { ...thread, openDecisionCount: Math.max(0, (thread.openDecisionCount ?? 0) - 1) }
-            : thread,
-        ),
-      );
-    },
-    [showOnPost],
-  );
-  // An answer whose reply saved while its question stayed open. Try again
-  // marks the question answered with that reply while the window still shows
-  // that conversation, in this workspace, and never posts the reply again.
-  // A failed try offers Try again again.
-  const reportStillOpen = useCallback(
-    (
-      words: string,
-      failure: unknown,
-      context: string,
-      answer: {
-        threadId: string;
-        messageId: string;
-        resolvedByMessageId: string;
-        chosenOption?: string;
-      },
-    ) => {
-      const shown = () => mounted.current && activeSendContext.current === context;
-      const report = (cause: unknown) =>
-        props.onError(words, cause, () => {
-          if (!shown()) return;
-          void bridge()
-            .resolveChatDecision({ workspaceId, ...answer })
-            .then(
-              ({ resolved }) => {
-                if (!shown()) return;
-                showResolved(answer.threadId, resolved);
-                latestRefresh.current();
-              },
-              (error: unknown) => {
-                if (shown()) report(error);
-              },
-            );
-        });
-      report(failure);
-    },
-    [props.onError, showResolved, workspaceId],
-  );
   // Resuming after a suspension owes one catch-up pass: the activity events
   // that fired meanwhile reached only the page instance, and waiting for the
   // next event would leave this surface stale for as long as the workspace
@@ -2005,58 +1934,30 @@ export function ChatsView(props: {
     sendingRef.current = true;
     setSending(true);
     try {
-      const result = await bridge().sendChatMessage({
-        workspaceId,
-        threadId: nav.thread.id,
-        ...(parentMessageId ? { parentMessageId } : {}),
-        body,
-        ...(options ? { needsDecision: true, options } : {}),
-        ...(resolvingMessageId ? { resolves: [{ messageId: resolvingMessageId }] } : {}),
-        ...(extractChatFileReferences(body).length > 0
-          ? { fileReferences: extractChatFileReferences(body) }
-          : {}),
-      });
-      // A navigation token mismatch normally fences the response. The one safe
-      // exception is returning to the exact workspace conversation while this
-      // request still owns its send slot.
-      if (!requestOwnsActiveContext()) return;
-      // A message that saved without showing reloads below.
-      if (!("failure" in result)) {
-        if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
-        // The message's poll lands with it, so it shows wherever the message does.
-        showOnPost({
-          message: result.message,
-          decisions: result.decision ? [result.decision] : [],
-        });
-        for (const resolved of result.resolved ?? []) showResolved(nav.thread.id, resolved);
-      }
+      const references = extractChatFileReferences(body);
+      const saved = await answerOnPost(
+        {
+          threadId: nav.thread.id,
+          ...(parentMessageId ? { parentMessageId } : {}),
+          body,
+          ...(options ? { needsDecision: true, options } : {}),
+          resolves: [{ messageId: resolvingMessageId }],
+          ...(references.length > 0 ? { fileReferences: references } : {}),
+        },
+        {
+          stillOpen: "Sent your reply. dohc could not mark the question answered.",
+          unshown: "Sent your message. dohc could not show it yet.",
+          failed: "dohc could not send that message.",
+        },
+      );
+      // Leaving fences the composer. The one safe exception is returning to
+      // the exact workspace conversation while this request still owns its
+      // send slot.
+      if (!saved || !requestOwnsActiveContext()) return;
       // A message that saved leaves the composer, and a reply whose answer
       // failed leaves the mode, so retrying cannot silently post either twice.
       clearMatchingComposer();
       threadEndRef.current?.scrollIntoView({ block: "end" });
-      const resolveFailure = result.resolveFailures?.[0];
-      if (resolvingMessageId !== null && resolveFailure) {
-        if ("failure" in result) refreshForActivity();
-        reportStillOpen(
-          "Sent your reply. dohc could not mark the question answered.",
-          resolveFailure.failure,
-          sendContextKey,
-          {
-            threadId: nav.thread.id,
-            messageId: resolvingMessageId,
-            resolvedByMessageId: result.message.id,
-          },
-        );
-      } else if ("failure" in result) {
-        reportUnshown(
-          "Sent your message. dohc could not show it yet.",
-          result.failure,
-          sendContextKey,
-        );
-      }
-    } catch (error) {
-      if (!requestOwnsActiveContext()) return;
-      props.onError(ipcErrorMessage(error, "dohc could not send that message."), error);
     } finally {
       const ownsContext = inFlightSendByContext.current.get(sendContextKey) === request;
       if (ownsContext) {
@@ -2068,21 +1969,14 @@ export function ChatsView(props: {
       }
     }
   }, [
+    answerOnPost,
     composerDraft,
     nav,
     poll,
-    props.onAgentWaitsForTrust,
-    props.onError,
-    refreshForActivity,
-    reportStillOpen,
-    reportUnshown,
     replyTarget,
     resolveTargetMessageId,
     sendContextKey,
     sending,
-    showOnPost,
-    showResolved,
-    workspaceId,
   ]);
 
   const answerThreadPoll = useCallback(
@@ -2104,53 +1998,28 @@ export function ChatsView(props: {
       setSending(true);
       try {
         const references = input.scanFiles ? extractChatFileReferences(input.body) : [];
-        const result = await bridge().sendChatMessage({
-          workspaceId,
-          threadId,
-          parentMessageId: target.id,
-          body: input.body,
-          resolves: [
-            {
-              messageId: target.id,
-              ...(input.chosenOption !== undefined ? { chosenOption: input.chosenOption } : {}),
-            },
-          ],
-          ...(references.length > 0 ? { fileReferences: references } : {}),
-        });
-        if (!requestOwnsActiveContext()) return true;
-        if (!("failure" in result)) {
-          if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
-          showOnPost({ message: result.message });
-          for (const resolved of result.resolved ?? []) showResolved(threadId, resolved);
-        }
-        threadEndRef.current?.scrollIntoView({ block: "end" });
-        const resolveFailure = result.resolveFailures?.[0];
-        if (resolveFailure) {
-          if ("failure" in result) refreshForActivity();
-          reportStillOpen(
-            `Sent your ${input.label}. dohc could not mark the question answered.`,
-            resolveFailure.failure,
-            sendContextKey,
-            {
-              threadId,
-              messageId: target.id,
-              resolvedByMessageId: result.message.id,
-              ...(input.chosenOption !== undefined ? { chosenOption: input.chosenOption } : {}),
-            },
-          );
-        } else if ("failure" in result) {
-          reportUnshown(
-            `Sent your ${input.label}. dohc could not show it yet.`,
-            result.failure,
-            sendContextKey,
-          );
-        }
-        return true;
-      } catch (error) {
-        if (requestOwnsActiveContext()) {
-          props.onError(ipcErrorMessage(error, `dohc could not send that ${input.label}.`), error);
-        }
-        return false;
+        const saved = await answerOnPost(
+          {
+            threadId,
+            parentMessageId: target.id,
+            body: input.body,
+            resolves: [
+              {
+                messageId: target.id,
+                ...(input.chosenOption !== undefined ? { chosenOption: input.chosenOption } : {}),
+              },
+            ],
+            ...(references.length > 0 ? { fileReferences: references } : {}),
+          },
+          {
+            stillOpen: `Sent your ${input.label}. dohc could not mark the question answered.`,
+            unshown: `Sent your ${input.label}. dohc could not show it yet.`,
+            failed: `dohc could not send that ${input.label}.`,
+          },
+        );
+        if (saved && requestOwnsActiveContext())
+          threadEndRef.current?.scrollIntoView({ block: "end" });
+        return saved;
       } finally {
         const ownsContext = inFlightSendByContext.current.get(sendContextKey) === request;
         if (ownsContext) inFlightSendByContext.current.delete(sendContextKey);
@@ -2160,19 +2029,7 @@ export function ChatsView(props: {
         }
       }
     },
-    [
-      nav,
-      props.onAgentWaitsForTrust,
-      props.onError,
-      refreshForActivity,
-      reportStillOpen,
-      reportUnshown,
-      sendContextKey,
-      sending,
-      showOnPost,
-      showResolved,
-      workspaceId,
-    ],
+    [answerOnPost, nav, sendContextKey, sending],
   );
 
   // Reactions write and paint through the workspace's reaction
