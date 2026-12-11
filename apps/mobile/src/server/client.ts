@@ -134,7 +134,11 @@ async function readStreamBody(
     for (;;) {
       const next = await reader.read();
       if (next.done)
-        return { bytes: concatChunks(chunks, total), timedOut: false, oversized: false };
+        return {
+          bytes: options.onChunk ? new Uint8Array(0) : concatChunks(chunks, total),
+          timedOut: false,
+          oversized: false,
+        };
       if (next.value.byteLength > 0) {
         total += next.value.byteLength;
         if (options.maxBytes !== undefined && total > options.maxBytes) {
@@ -148,6 +152,9 @@ async function readStreamBody(
     }
   } catch (error) {
     if (timedOut) return { bytes: new Uint8Array(0), timedOut: true, oversized: false };
+    // A part that could not be taken, such as a full disk, ends the download too.
+    options.abortRequest();
+    void reader.cancel().catch(() => undefined);
     if (options.signal.aborted && !options.keepAnswer) throw new ServerError("cancelled");
     throw error;
   } finally {

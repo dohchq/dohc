@@ -572,10 +572,13 @@ describe("Bearer-header-only binary downloads and idempotent upload retries", ()
       fieldId: "f-1",
       fileId: "file-1234567890abcdef",
     };
+    const answered = vi.spyOn(client, "bytes");
     const loaded = await downloadCollectionAttachment(client, "w1", input, "scan.pdf");
     expect(writtenParts).toEqual(parts.map((part) => part.byteLength));
+    // Nothing the size of the file is ever built in JS.
+    expect((await answered.mock.results[0]!.value).byteLength).toBe(0);
     expect(loaded).toMatchObject({ size: big.byteLength, preview: { kind: "pdf" } });
-    expect(files.get(loaded!.uri)).toEqual(big);
+    expect(Buffer.from(files.get(loaded!.uri)!).equals(big)).toBe(true);
     expect(bytesReadCount).toBe(0);
     expect(headerReads).toEqual([16]);
     loaded!.remove();

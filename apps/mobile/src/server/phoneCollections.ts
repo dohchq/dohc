@@ -536,8 +536,8 @@ export function collectionOperations(
         },
         {
           signal: requestSignal ? AbortSignal.any([signal, requestSignal]) : signal,
-          // As the server waits: a minute, and the file at 128 KiB/s.
-          timeoutMs: 60_000 + Math.ceil(meta.byteLength / 131.072),
+          // As the server waits, a minute and the file at 128 KiB/s, and 15 s more, since its clock starts later.
+          timeoutMs: 75_000 + Math.ceil(meta.byteLength / 131.072),
         },
       ),
   };
