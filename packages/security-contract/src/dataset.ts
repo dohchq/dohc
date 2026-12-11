@@ -91,7 +91,19 @@ export interface DatasetOperation {
   reversedBy?: string;
   /** An action's declared input and output. The host does not check values against it. */
   contract?: DatasetOperationContract;
+  /**
+   * A generated read, edit, or delete reaches only records whose field holds this caller value.
+   * The owner and automations reach every record.
+   */
+  rowFilter?: { fieldId: string; equals: DatasetRowOwner };
+  /** A generated create writes this caller value into the field. The owner and automations write null. */
+  rowStamp?: { fieldId: string; value: DatasetRowOwner };
 }
+/**
+ * `caller.id` is a member's account or a signed-in visitor's app user id. `caller.grantId` is the
+ * share grant the caller came through, which every visitor of one share link shares.
+ */
+export type DatasetRowOwner = "caller.id" | "caller.grantId";
 export type DatasetContractType =
   | "string"
   | "number"
@@ -503,12 +515,17 @@ function table(value: unknown, index = 0): DatasetTable {
     fail(`${path} only allows generated: "record-id" on the primaryKey field.`);
   return result;
 }
+function rowOwner(value: unknown, path: string): DatasetRowOwner {
+  if (value !== "caller.id" && value !== "caller.grantId")
+    fail(`${path} must be "caller.id" or "caller.grantId".`);
+  return value;
+}
 function operation(value: unknown, index = 0): DatasetOperation {
   const path = `operations[${index}]`;
   const row = record(
     value,
     ["operationId", "name", "label", "tableId", "kind", "access", "readOnly", "fieldIds"],
-    ["reversible", "reversedBy", "profile", "contract"],
+    ["reversible", "reversedBy", "profile", "contract", "rowFilter", "rowStamp"],
     path,
   );
   const name = text(row.name, 64, `${path}.name`);
@@ -566,6 +583,24 @@ function operation(value: unknown, index = 0): DatasetOperation {
     if (result.kind !== "action")
       fail(`${opLabel}.contract is only allowed on "action" operations.`);
     result.contract = operationContract(row.contract, `${opLabel}.contract`);
+  }
+  if (Object.hasOwn(row, "rowFilter")) {
+    if (!["read", "edit", "delete"].includes(result.kind))
+      fail(`${opLabel}.rowFilter is only allowed on "read", "edit", and "delete" operations.`);
+    const rule = record(row.rowFilter, ["fieldId", "equals"], [], `${opLabel}.rowFilter`);
+    result.rowFilter = {
+      fieldId: uuid(rule.fieldId, `${opLabel}.rowFilter.fieldId`),
+      equals: rowOwner(rule.equals, `${opLabel}.rowFilter.equals`),
+    };
+  }
+  if (Object.hasOwn(row, "rowStamp")) {
+    if (result.kind !== "create")
+      fail(`${opLabel}.rowStamp is only allowed on "create" operations.`);
+    const rule = record(row.rowStamp, ["fieldId", "value"], [], `${opLabel}.rowStamp`);
+    result.rowStamp = {
+      fieldId: uuid(rule.fieldId, `${opLabel}.rowStamp.fieldId`),
+      value: rowOwner(rule.value, `${opLabel}.rowStamp.value`),
+    };
   }
   unique(result.fieldIds, `${opLabel}.fieldIds`, "fieldIds");
   return result;
@@ -751,6 +786,36 @@ function definition(value: unknown): DatasetDefinition {
           `${opPath}.fieldIds must not include primaryKey column "${currentTable.primaryKey}" on an "edit" operation.`,
         );
     }
+    const rule = currentOp.rowFilter ?? currentOp.rowStamp;
+    const ownerField = rule && tableColumns.find((entry) => entry.fieldId === rule.fieldId);
+    if (
+      rule &&
+      (!ownerField ||
+        ownerField.type !== "text" ||
+        ownerField.required ||
+        ownerField.sqlColumn === currentTable.primaryKey)
+    )
+      fail(
+        `${opPath}: a row rule's field must be an optional text field of table "${currentTable.name}" other than its primary key.`,
+      );
+    if (currentOp.rowStamp && currentOp.fieldIds.includes(currentOp.rowStamp.fieldId))
+      fail(`${opPath}.fieldIds must not include its rowStamp field. dohc writes it.`);
+  }
+  // Only owner operations may write a field that keeps each person's records, so nobody else can claim or hand off a record.
+  for (const [opIndex, currentOp] of result.operations.entries()) {
+    if (currentOp.access === "owner" || (currentOp.kind !== "create" && currentOp.kind !== "edit"))
+      continue;
+    const keeper = result.operations.find(
+      (other) =>
+        other.tableId === currentOp.tableId &&
+        [other.rowFilter?.fieldId, other.rowStamp?.fieldId].some(
+          (id) => id !== undefined && currentOp.fieldIds.includes(id),
+        ),
+    );
+    if (keeper)
+      fail(
+        `operations[${opIndex}] (${currentOp.name}).fieldIds must not include the field "${keeper.name}" keeps each person's records by. Only owner operations can write it.`,
+      );
   }
   return result;
 }
@@ -970,6 +1035,8 @@ function normalizeV2Definition(
         "reversible",
         "reversedBy",
         "contract",
+        "rowFilter",
+        "rowStamp",
       ],
     );
     const hasTable = Object.hasOwn(opRow, "table");
@@ -1019,6 +1086,25 @@ function normalizeV2Definition(
     if (Object.hasOwn(opRow, "profile")) normalized.profile = opRow.profile as "bulk";
     if (Object.hasOwn(opRow, "contract"))
       normalized.contract = opRow.contract as DatasetOperationContract;
+    // A row rule names its field by column (`field`) or by `fieldId`, as an operation's fields do.
+    const rule = (value: unknown, key: "equals" | "value") => {
+      const raw = record(value, [key], ["field", "fieldId"]);
+      if (Object.hasOwn(raw, "field") === Object.hasOwn(raw, "fieldId")) fail();
+      const fieldId = Object.hasOwn(raw, "field")
+        ? datasetColumnFields(resolvedTable).find(
+            (candidate) => candidate.sqlColumn === sqlName(raw.field),
+          )?.fieldId
+        : uuid(raw.fieldId);
+      if (!fieldId)
+        fail(
+          `operation "${opName}" has a row rule naming no column of table "${resolvedTable.sqlName}".`,
+        );
+      return { fieldId, [key]: raw[key] };
+    };
+    if (Object.hasOwn(opRow, "rowFilter"))
+      normalized.rowFilter = rule(opRow.rowFilter, "equals") as DatasetOperation["rowFilter"];
+    if (Object.hasOwn(opRow, "rowStamp"))
+      normalized.rowStamp = rule(opRow.rowStamp, "value") as DatasetOperation["rowStamp"];
     return normalized;
   });
 
@@ -1245,7 +1331,12 @@ export function describeApprovedDataset(
             }),
         };
       }),
-    operations,
+    // A row rule is described only with its field: it may be one the caller can't see.
+    operations: operations.map(({ rowFilter, rowStamp, ...operation }) => ({
+      ...operation,
+      ...(rowFilter && fields.has(rowFilter.fieldId) ? { rowFilter } : {}),
+      ...(rowStamp && fields.has(rowStamp.fieldId) ? { rowStamp } : {}),
+    })),
   };
 }
 export function parseDatasetRevision(value: unknown): DatasetRevision {

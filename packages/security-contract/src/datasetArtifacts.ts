@@ -7,6 +7,7 @@ import {
   type DatasetDefinition,
   type DatasetRevision,
 } from "./dataset";
+import { hasGeneratedDatasetOperations } from "./datasetOperations";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const ARTIFACT_BYTES = 256 * 1024;
@@ -45,6 +46,14 @@ export function describeDatasetRevision(input: {
   const definition = parseDatasetDefinition(input.definition);
   const schemaSql = source(input.schemaSql),
     operationSource = source(input.operationSource);
+  // Only dohc's generated operations apply row rules, so custom operation code can't claim them.
+  if (
+    definition.operations.some((operation) => operation.rowFilter || operation.rowStamp) &&
+    !hasGeneratedDatasetOperations(operationSource, definition)
+  )
+    throw new Error(
+      "Row rules need dohc's generated operations. Remove rowFilter and rowStamp, or remove the custom operation code and actions.",
+    );
   const revision = parseDatasetRevision({
     datasetId: definition.datasetId,
     revision: input.revision,

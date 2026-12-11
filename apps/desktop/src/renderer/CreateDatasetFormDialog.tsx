@@ -66,6 +66,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
       operation.tableId === tableId &&
       operation.kind === "create" &&
       operation.access === "link" &&
+      operation.rowStamp?.value !== "caller.id" &&
       !operation.readOnly,
   );
   const [operationId, setOperationId] = useState(operations[0]?.operationId ?? "");
@@ -94,6 +95,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
           action.kind === "read" &&
           action.readOnly &&
           action.access === "link" &&
+          action.rowFilter?.equals !== "caller.id" &&
           action.tableId === relation.tableId &&
           action.fieldIds.includes(relation.fieldId),
       )

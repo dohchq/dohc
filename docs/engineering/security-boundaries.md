@@ -559,6 +559,35 @@ commit. The owner's engine admits only the allowed files and authors from the
 relay's origin. Each author kind requires working stop and restore.
 See the [Collection write tests](../../services/sync-relay/src/collectionWrites.test.ts).
 
+## Row rules keep each person's records
+
+A generated read, edit, or delete with a `rowFilter` reaches only records whose
+field holds the caller's value. A generated create with a `rowStamp` writes that
+value. The value comes from the caller the host builds from current credentials:
+a member's account, a link visitor's `appUserId`, or the caller's grant. Only the
+host sets `appUserId`, from a verified app sign-in. The owner and automations
+reach every record and stamp `null`. A caller without the value is refused before
+the action reads its input: `sign_in_required` for a link visitor, `forbidden`
+otherwise.
+
+The filter is part of each query, and an edit or delete first reads the record
+with the filter inside the action's transaction. Another person's record is
+`not_found`. Only Owner creates and edits may list a field any rule uses, so
+nobody else can stamp, claim, or hand off a record.
+
+Rules run only in generated operation source. Every host refuses a revision
+with rules whose operation source is not dohc's generated source. A changed
+rule changes the revision's access, so every app using the action needs
+approval again, whatever its scope. Descriptions show a rule only to a caller
+who can see its field.
+
+Known limits: a unique field or a related record can show that another
+person's value exists, and a related record's id is visible. Every visitor of
+one share link has the same `caller.grantId`. App sign-ins are separate for
+each app.
+See the [generated operation tests](../../apps/desktop/src/workspaces/datasetGenerator.test.ts)
+and the [contract tests](../../packages/security-contract/src/dataset.test.ts).
+
 ## Share history needs Edit
 
 A View or Comment grant reads current files only, by link or by name.

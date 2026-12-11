@@ -400,6 +400,14 @@ export function assessAppDatasetDrift(
     const oldOp = pinnedOps.get(operationId);
     const next = targetOps.get(operationId);
     if (oldOp && next) for (const reason of contractChanges(oldOp, next)) push(reason);
+    // Whose records an action reaches is access, whatever the app's scope.
+    if (
+      oldOp &&
+      next &&
+      JSON.stringify([oldOp.rowFilter, oldOp.rowStamp]) !==
+        JSON.stringify([next.rowFilter, next.rowStamp])
+    )
+      push(`Action "${next.label}" changed whose records it reaches.`);
   }
   if (options.bindingCurrent && options.preservesAccess !== false) return finish("compatible");
   const allTables = [...target.definition.tables, ...(pinned?.definition.tables ?? [])];

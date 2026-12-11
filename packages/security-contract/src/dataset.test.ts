@@ -23,6 +23,8 @@ import {
   type DatasetRevision,
 } from "./dataset";
 import { uuidv5 } from "./uuidv5";
+import { parseAppBackendCaller } from "./appBackend";
+import { describeDatasetRevision } from "./datasetArtifacts";
 import {
   displayAppDatasetCapability,
   effectiveDatasetOperations,
@@ -1590,4 +1592,201 @@ it("resolves named operations and auto-pinned revisions from app.publish.json da
   ]) {
     expect(() => parseAppDatasetReference(invalid)).toThrow();
   }
+});
+
+describe("row rules", () => {
+  // Orders each visitor places and sees for themselves, kept by the optional "placed_by" column.
+  function orders(changes: (draft: Record<string, unknown>[]) => void = () => {}) {
+    const operations: Record<string, unknown>[] = [
+      {
+        name: "myOrders",
+        table: "orders",
+        kind: "read",
+        access: "link",
+        fields: ["id", "item"],
+        rowFilter: { field: "placed_by", equals: "caller.id" },
+      },
+      {
+        name: "placeOrder",
+        table: "orders",
+        kind: "create",
+        access: "link",
+        fields: ["item"],
+        rowStamp: { field: "placed_by", value: "caller.id" },
+      },
+      {
+        name: "cancelOrder",
+        table: "orders",
+        kind: "delete",
+        access: "link",
+        rowFilter: { field: "placed_by", equals: "caller.id" },
+      },
+      { name: "allOrders", table: "orders", kind: "read", fields: ["id", "item", "placed_by"] },
+      { name: "reassign", table: "orders", kind: "edit", fields: ["placed_by"] },
+    ];
+    changes(operations);
+    return {
+      formatVersion: 2,
+      datasetId: id(1),
+      name: "Orders",
+      tables: [
+        {
+          sqlName: "orders",
+          primaryKey: "id",
+          fields: [
+            { sqlColumn: "id", type: "text" },
+            { sqlColumn: "item", type: "text", required: true },
+            { sqlColumn: "placed_by", type: "text" },
+            { sqlColumn: "quantity", type: "number" },
+          ],
+        },
+      ],
+      operations,
+    };
+  }
+  const owner = uuidv5(id(1), "field:orders:placed_by");
+
+  it("resolves a rule's column to its field and keeps the rule in the definition", () => {
+    const parsed = parseDatasetDefinition(orders());
+    expect(parsed.operations[0]!.rowFilter).toEqual({ fieldId: owner, equals: "caller.id" });
+    expect(parsed.operations[1]!.rowStamp).toEqual({ fieldId: owner, value: "caller.id" });
+    expect(parseDatasetDefinition(parsed)).toEqual(parsed);
+    const byId = parseDatasetDefinition(
+      orders((ops) => {
+        ops[0]!.rowFilter = { fieldId: owner, equals: "caller.grantId" };
+      }),
+    );
+    expect(byId.operations[0]!.rowFilter).toEqual({ fieldId: owner, equals: "caller.grantId" });
+  });
+
+  it.each<[string, (ops: Record<string, unknown>[]) => void, RegExp]>([
+    [
+      "a filter on a create",
+      (ops) => (ops[1]!.rowFilter = { field: "placed_by", equals: "caller.id" }),
+      /rowFilter is only allowed/,
+    ],
+    [
+      "a stamp on a read",
+      (ops) => (ops[0]!.rowStamp = { field: "placed_by", value: "caller.id" }),
+      /rowStamp is only allowed/,
+    ],
+    [
+      "a caller value dohc doesn't know",
+      (ops) => (ops[0]!.rowFilter = { field: "placed_by", equals: "caller.email" }),
+      /"caller.id" or "caller.grantId"/,
+    ],
+    [
+      "a number field",
+      (ops) => (ops[0]!.rowFilter = { field: "quantity", equals: "caller.id" }),
+      /optional text field/,
+    ],
+    [
+      "a required field",
+      (ops) => (ops[0]!.rowFilter = { field: "item", equals: "caller.id" }),
+      /optional text field/,
+    ],
+    [
+      "the record ID",
+      (ops) => (ops[0]!.rowFilter = { field: "id", equals: "caller.id" }),
+      /optional text field/,
+    ],
+    [
+      "a public edit that writes the owner field",
+      (ops) => (ops[4]!.access = "link"),
+      /reassign.*must not include the field "myOrders" keeps/,
+    ],
+    [
+      "a public create that writes the owner field",
+      (ops) => {
+        delete ops[1]!.rowStamp;
+        ops[1]!.fields = ["item", "placed_by"];
+      },
+      /placeOrder.*Only owner operations can write it/,
+    ],
+    [
+      "a create that also lists the field it stamps",
+      (ops) => {
+        ops[1]!.access = "owner";
+        ops[1]!.fields = ["item", "placed_by"];
+      },
+      /must not include its rowStamp field/,
+    ],
+  ])("refuses %s", (_name, change, message) => {
+    expect(() => parseDatasetDefinition(orders(change))).toThrow(message);
+  });
+
+  it("describes a rule only beside its field, so a caller never learns a field it can't see", () => {
+    const parsed = parseDatasetDefinition(orders());
+    const approved = { ...revision(), definition: parsed, datasetId: parsed.datasetId };
+    const visitor = describeApprovedDataset(approved, parsed.operations.slice(0, 3));
+    expect(
+      visitor.operations.map((operation) => [operation.rowFilter, operation.rowStamp]),
+    ).toEqual([
+      [undefined, undefined],
+      [undefined, undefined],
+      [undefined, undefined],
+    ]);
+    expect(parseDatasetDescription(visitor)).toEqual(visitor);
+    const all = describeApprovedDataset(approved, parsed.operations);
+    expect(all.operations[0]!.rowFilter).toEqual({ fieldId: owner, equals: "caller.id" });
+    expect(all.operations[1]!.rowStamp).toEqual({ fieldId: owner, value: "caller.id" });
+    expect(parseDatasetDescription(all)).toEqual(all);
+  });
+
+  it("adds rule lines to generated operations only where a definition has rules", () => {
+    const ruled = parseDatasetDefinition(orders());
+    const plain = parseDatasetDefinition(
+      orders((ops) => {
+        delete ops[0]!.rowFilter;
+        delete ops[1]!.rowStamp;
+        delete ops[2]!.rowFilter;
+      }),
+    );
+    const plainSource = generateDatasetOperations(plain);
+    expect(plainSource).not.toContain("rowOwner");
+    expect(generateDatasetOperations(ruled)).toContain("function rowOwner(");
+    // Each rule line lands once, so a template edit can't silently drop one.
+    const ruledSource = generateDatasetOperations(ruled);
+    expect(ruledSource.match(/const owner = rowOwner\(ctx, operation\);/g)).toHaveLength(1);
+    expect(ruledSource.match(/terms\.push\(q\(ownerField\.sqlColumn\) \+ ' = \?'\)/g)).toHaveLength(
+      1,
+    );
+    expect(ruledSource.match(/supplied\.push\(\{field:ownerField,value:owner\}\)/g)).toHaveLength(
+      1,
+    );
+    expect(ruledSource.match(/' AND ' \+ q\(ownerField\.sqlColumn\) \+ ' = \?'/g)).toHaveLength(1);
+  });
+
+  it("refuses a revision whose rules would run in custom operation code", () => {
+    const definition = parseDatasetDefinition(orders());
+    const input = { definition, revision: 1, schemaSql: "CREATE TABLE orders(id TEXT);" };
+    expect(
+      describeDatasetRevision({ ...input, operationSource: generateDatasetOperations(definition) })
+        .operationsSha256,
+    ).toBe(hash(generateDatasetOperations(definition)));
+    expect(() =>
+      describeDatasetRevision({ ...input, operationSource: "globalThis.operations = {};" }),
+    ).toThrow(/Row rules need dohc's generated operations/);
+  });
+
+  it("accepts an app sign-in only as an optional link caller field", () => {
+    const link = { kind: "link", principalId: "visitor", grantId: "share" };
+    expect(parseAppBackendCaller(link)).toEqual(link);
+    expect(parseAppBackendCaller({ ...link, appUserId: "user-1" })).toEqual({
+      ...link,
+      appUserId: "user-1",
+    });
+    for (const appUserId of ["", "x".repeat(65), 7])
+      expect(() => parseAppBackendCaller({ ...link, appUserId })).toThrow();
+    expect(() =>
+      parseAppBackendCaller({
+        kind: "named",
+        userId: "u",
+        grantId: "g",
+        access: "view",
+        helper: false,
+        appUserId: "user-1",
+      }),
+    ).toThrow();
+  });
 });

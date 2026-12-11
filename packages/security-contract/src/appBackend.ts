@@ -48,7 +48,13 @@ export type AppBackendJson =
   | { [key: string]: AppBackendJson };
 /** Constructed by the host from current credentials, never accepted from app input. */
 export type AppBackendCaller =
-  | { kind: "link"; principalId: string; grantId: string }
+  | {
+      kind: "link";
+      principalId: string;
+      grantId: string;
+      /** The visitor's app sign-in, set only by the host from a verified session. */
+      appUserId?: string;
+    }
   | {
       kind: "named";
       userId: string;
@@ -288,11 +294,12 @@ export function parseAppBackendCaller(value: unknown): AppBackendCaller {
     return { kind: "owner", userId: text(row.userId, 256) };
   }
   if (row.kind === "link") {
-    exact(row, ["kind", "principalId", "grantId"]);
+    exact(row, ["kind", "principalId", "grantId"], ["appUserId"]);
     return {
       kind: "link",
       principalId: text(row.principalId, 256),
       grantId: text(row.grantId, 256),
+      ...(Object.hasOwn(row, "appUserId") ? { appUserId: text(row.appUserId, 64) } : {}),
     };
   }
   if (row.kind === "named") {
