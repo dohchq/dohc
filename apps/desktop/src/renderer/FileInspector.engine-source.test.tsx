@@ -468,7 +468,9 @@ describe("engine markdown source view", () => {
       expect.any(Function),
       "outside-write-waiting:ws-1:a.md",
     );
-    expect(screen.getByTestId("view-markdown").textContent).toContain("Base paragraph.");
+    await waitFor(() =>
+      expect(screen.getByTestId("view-markdown").textContent).toContain("Base paragraph."),
+    );
     expect((screen.getByTestId("page-title") as HTMLTextAreaElement).readOnly).toBe(true);
     expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
 
