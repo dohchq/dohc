@@ -4,6 +4,7 @@ import {
   parseDatasetDefinition,
   type DatasetDefinition,
 } from "@dohc/security-contract/dataset";
+import type { DatasetRequest } from "@dohc/cli/dataset";
 import type { DohcDesktopBridge, EngineMomentRecord } from "../../ipc/bridgeContract";
 import {
   attributeCollectionChangeRows,
@@ -319,6 +320,34 @@ async function changeState(
 }
 
 /**
+ * Approves a prepared change to a Collection's rules. Nothing stops it once
+ * sent, since main may have applied it. Main knows who approves, the owner or
+ * an Admin, so nothing here names a role. Throws `failure` unless main
+ * confirms the change.
+ */
+export async function approveCollectionChange(
+  api: Pick<Api, "dataset">,
+  approval: Omit<Extract<DatasetRequest, { action: "approveMigration" }>, "action">,
+  failure = "dohc could not confirm this change. Refresh the Collection.",
+): Promise<void> {
+  const result = await api.dataset({ ...approval, action: "approveMigration" });
+  if (result.kind !== "migrated") throw new Error(failure);
+}
+
+/** Discards a prepared change. Throws unless main confirms it. */
+export async function discardCollectionChange(
+  api: Pick<Api, "dataset">,
+  discard: { workspaceId: string; preparationId: string },
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const result = await api.dataset({ ...discard, action: "discardMigration" });
+  signal?.throwIfAborted();
+  if (result.kind !== "migration-discarded")
+    throw new Error("dohc could not discard this review. Try again.");
+}
+
+/**
  * Applies the change the card shows. It prepares the Collection's files
  * afresh and applies them only when they make the rows shown, with the digest
  * shown, so an edit to the files or to the attached file after the card loaded
@@ -380,22 +409,19 @@ export async function applyCollectionChange(
     if (now.records > was.records || now.values > was.values)
       return { kind: "deletes-more", was, now };
     approving = true;
-    const result = await api.dataset({
+    await approveCollectionChange(api, {
       workspaceId,
-      action: "approveMigration",
       preparationId: prepared.preparationId,
       revisionSha256: prepared.revision.revisionSha256,
       approvalDigest: prepared.approvalDigest,
       changeSha256: proposal.changeSha256,
     });
-    if (result.kind !== "migrated")
-      throw new Error("dohc could not confirm this change. Refresh the Collection.");
     return { kind: "applied", proposal: fresh };
   } finally {
     if (!approving)
-      await api
-        .dataset({ workspaceId, action: "discardMigration", preparationId: prepared.preparationId })
-        .catch(() => undefined);
+      await discardCollectionChange(api, { workspaceId, preparationId: prepared.preparationId }).catch(
+        () => undefined,
+      );
   }
 }
 
@@ -423,15 +449,16 @@ export async function undoCollectionChange(
     changedRevisionSha256: proposal.revisionSha256,
   });
   if (prepared.kind !== "migration-prepared") throw new Error("dohc could not prepare the undo.");
-  const result = await api.dataset({
-    workspaceId,
-    action: "approveMigration",
-    preparationId: prepared.preparationId,
-    revisionSha256: prepared.revision.revisionSha256,
-    approvalDigest: prepared.approvalDigest,
-  });
-  if (result.kind !== "migrated")
-    throw new Error("dohc could not confirm the undo. Refresh the Collection.");
+  await approveCollectionChange(
+    api,
+    {
+      workspaceId,
+      preparationId: prepared.preparationId,
+      revisionSha256: prepared.revision.revisionSha256,
+      approvalDigest: prepared.approvalDigest,
+    },
+    "dohc could not confirm the undo. Refresh the Collection.",
+  );
 }
 
 /** A change prepared for the review dialog: what applying it does now, and each changed file before and after. */
@@ -513,9 +540,9 @@ export async function prepareCollectionChangeReview(
       files: proposal.files.map((path) => ({ path, ...sides[path]! })),
     };
   } catch (error) {
-    await api
-      .dataset({ workspaceId, action: "discardMigration", preparationId: prepared.preparationId })
-      .catch(() => undefined);
+    await discardCollectionChange(api, { workspaceId, preparationId: prepared.preparationId }).catch(
+      () => undefined,
+    );
     throw error;
   }
 }
@@ -526,14 +553,11 @@ export async function applyCollectionChangeReview(
   workspaceId: string,
   review: CollectionChangeReview,
 ): Promise<void> {
-  const result = await api.dataset({
+  await approveCollectionChange(api, {
     workspaceId,
-    action: "approveMigration",
     ...review.preparation,
     changeSha256: review.change.proposal.changeSha256,
   });
-  if (result.kind !== "migrated")
-    throw new Error("dohc could not confirm this change. Refresh the Collection.");
 }
 
 /**
@@ -562,9 +586,8 @@ export async function discardCollectionChangeReview(
   workspaceId: string,
   review: CollectionChangeReview,
 ): Promise<void> {
-  await api.dataset({
+  await discardCollectionChange(api, {
     workspaceId,
-    action: "discardMigration",
     preparationId: review.preparation.preparationId,
   });
 }
