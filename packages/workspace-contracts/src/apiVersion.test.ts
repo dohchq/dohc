@@ -8,7 +8,7 @@ import {
 } from "./relayValues";
 
 describe("API wire version parsing", () => {
-  it("names relay version 4, the same in the Rust relay client", () => {
+  it("names relay version 5, the same in the Rust relay client", () => {
     const rust = readFileSync(
       new URL("../../../crates/dohc-engine-sync-http/src/lib.rs", import.meta.url),
       "utf8",

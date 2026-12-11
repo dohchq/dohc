@@ -2,7 +2,10 @@ import { once } from "node:events";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { RELAY_API_VERSION_HEADER } from "@dohc/workspace-contracts/relay-values";
+import {
+  RELAY_API_VERSION,
+  RELAY_API_VERSION_HEADER,
+} from "@dohc/workspace-contracts/relay-values";
 import { spawnSyncRelay } from "../../e2e/helpers/syncRelay";
 import { createTestScratch } from "./testTemp";
 import {
@@ -42,7 +45,7 @@ async function namingProxy(target: string) {
 
 for (const floor of ["1"])
   it.skipIf(engine.missing)(
-    `pushes and pulls between two engines through a relay at floor ${floor}, naming version 4`,
+    `pushes and pulls between two engines through a relay at floor ${floor}, naming version ${RELAY_API_VERSION}`,
     async () => {
       const workspaceId = `relay-floor-${floor}`;
       const token = `test:${workspaceId}`;
@@ -75,7 +78,7 @@ for (const floor of ["1"])
         });
         await pullAndExpect(daemonB, rootB, "notes/plan.md", "# Plan\n");
         expect(proxy.named.length).toBeGreaterThan(0);
-        expect(proxy.named.filter((line) => !line.startsWith("4 "))).toEqual([]);
+        expect(proxy.named.filter((line) => !line.startsWith(`${RELAY_API_VERSION} `))).toEqual([]);
       } finally {
         await Promise.allSettled([daemonB?.close(), daemonA?.close()]);
         await proxy.close();
