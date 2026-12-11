@@ -21,6 +21,8 @@ const bridgeMock = {
 vi.mock("../bridge", () => ({
   bridge: () => bridgeMock,
 }));
+const lease = vi.hoisted(() => ({ keepAgain: vi.fn(), stop: vi.fn() }));
+vi.mock("../collab/engineDocLease", () => ({ stopKeepingEngineDocs: lease.stop }));
 
 const SIGNED_IN: CloudStatusResult = {
   connected: true,
@@ -82,6 +84,7 @@ beforeEach(() => {
   bridgeMock.cloudEnableSync.mockReset().mockResolvedValue(undefined);
   bridgeMock.cloudStopSync.mockReset().mockResolvedValue(stopped("ws-1"));
   bridgeMock.cloudLogout.mockReset().mockResolvedValue(undefined);
+  lease.stop.mockReset().mockReturnValue(lease.keepAgain);
 });
 
 afterEach(() => {
@@ -119,6 +122,29 @@ describe("CloudSyncSettings", () => {
     expect(first.onChanged).toHaveBeenCalledOnce();
     expect(next.onChanged).not.toHaveBeenCalled();
   });
+
+  // A hidden page shown again while main enables sync must not bring back its history.
+  it.each([
+    ["ends", false],
+    ["fails", true],
+  ])(
+    "stops hidden pages keeping history at the switch, and again when the enable %s",
+    async (_how, fails) => {
+      const enable = deferred<void>();
+      bridgeMock.cloudEnableSync.mockReturnValueOnce(enable.promise);
+      render(
+        <CloudSyncSettings workspaceId="ws-1" cloud={cloud(SIGNED_IN, { onError: vi.fn() })} />,
+      );
+
+      fireEvent.click(syncSwitch());
+      expect(lease.stop).toHaveBeenCalledWith("ws-1");
+      await act(async () => {
+        if (fails) enable.reject(new Error("Relay unreachable."));
+        else enable.resolve();
+      });
+      expect(lease.keepAgain).toHaveBeenCalledTimes(fails ? 1 : 0);
+    },
+  );
 
   it("asks for a passphrase before enrolling a protected-file key", async () => {
     bridgeMock.cloudEnableSync

@@ -5,6 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkbenchTab } from "../workbench/workbenchState";
 import { useEditorRegistry } from "./useEditorRegistry";
 
+const closeHidden = vi.hoisted(() => vi.fn(async () => () => {}));
+vi.mock("../collab/engineDocLease", async (original) => ({
+  ...(await original<typeof import("../collab/engineDocLease")>()),
+  closeHiddenEngineDocs: closeHidden,
+}));
+
 afterEach(cleanup);
 
 const problem = { reason: "disk full", issueId: null };
@@ -77,5 +83,18 @@ describe("editor registry", () => {
     });
     await act(() => editor.registry().flushStableDrafts());
     expect(editor.flush).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes hidden pages only once a restore may start", async () => {
+    const editor = mountEditor();
+    editor.report({ kind: "saving" });
+    editor.flush.mockRejectedValueOnce(new Error("draft not saved"));
+    await expect(act(() => editor.registry().beginLineageOperation())).rejects.toThrow();
+    expect(closeHidden).not.toHaveBeenCalled();
+
+    editor.report({ kind: "saved-here" });
+    const release = await act(() => editor.registry().beginLineageOperation());
+    expect(closeHidden).toHaveBeenCalledWith("workspace-1");
+    release();
   });
 });

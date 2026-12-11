@@ -17,3 +17,9 @@ export function sharedBodySequenceHistory(
   }
   return history;
 }
+
+/** The note has an edit to undo, or an undone edit to redo. */
+export function hasEditHistory(doc: Y.Doc): boolean {
+  const history = bodySequenceHistories.get(doc);
+  return history !== undefined && history.undoStack.length + history.redoStack.length > 0;
+}

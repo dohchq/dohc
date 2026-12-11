@@ -29,6 +29,7 @@ import {
 import { isStoredDraftPending } from "../orphanedDraftStorage";
 import { reportDocumentReplacement } from "../shell/useDocumentSaveNotices";
 import { bytesToBase64 } from "../base64";
+import { hasEditHistory } from "../editor/sharedCollaborationHistory";
 import {
   bindEngineYDoc,
   ENGINE_SOURCED_ORIGIN,
@@ -388,6 +389,99 @@ export const SAVE_SLOW_MS = 3_000;
 const engineDocLeases = new Map<string, EngineDocLease>();
 const engineDocDisposalBarriers = new Map<string, Promise<void>>();
 let engineDocLeaseCounter = 0;
+
+// A page whose pane closes while its tab stays open keeps its session, so its
+// undo history is there when the tab shows again. Only the few pages left most
+// recently with something to undo stay, each like a pane in a hidden group.
+const KEPT_PAGE_HISTORIES = 3;
+let keepableDocumentKeys: ReadonlySet<string> = new Set();
+let shownDocumentKeys: ReadonlySet<string> = new Set();
+const keptLeases: EngineDocLease[] = [];
+
+/**
+ * The documents of the open tabs whose released pages may stay open, and of
+ * the tabs on show, whose pages are about to open again and never count.
+ */
+export function keepEngineDocHistories(
+  documentKeys: ReadonlySet<string>,
+  shownKeys: ReadonlySet<string>,
+): void {
+  keepableDocumentKeys = new Set(documentKeys);
+  shownDocumentKeys = new Set(shownKeys);
+  for (const lease of [...keptLeases])
+    if (!keepableDocumentKeys.has(lease.documentKey)) lease.disposeIfReleased();
+  trimKeptLeases();
+}
+
+function trimKeptLeases(): void {
+  const hidden = keptLeases.filter((lease) => !shownDocumentKeys.has(lease.documentKey));
+  for (const oldest of hidden.slice(KEPT_PAGE_HISTORIES)) oldest.disposeIfReleased();
+}
+
+// Workspaces turning on sync, or that turned it on since they opened, by count of attempts.
+// Their pages keep no history while hidden.
+const syncedWorkspaces = new Map<string, number>();
+/**
+ * The workspace is turning on sync: its hidden pages close now, before main answers, so none comes
+ * back with history from before. The returned call, for an enable that failed, lets pages keep
+ * history again.
+ */
+export function stopKeepingEngineDocs(workspaceId: string): () => void {
+  syncedWorkspaces.set(workspaceId, (syncedWorkspaces.get(workspaceId) ?? 0) + 1);
+  for (const lease of [...keptLeases])
+    if (lease.workspaceId === workspaceId) lease.disposeIfReleased();
+  let kept = false;
+  return () => {
+    if (kept) return;
+    kept = true;
+    const left = (syncedWorkspaces.get(workspaceId) ?? 1) - 1;
+    if (left > 0) syncedWorkspaces.set(workspaceId, left);
+    else syncedWorkspaces.delete(workspaceId);
+  };
+}
+
+// Restores and version changes in flight. While one runs, no page a pane lets go of stays open, so
+// none can outlive the change with its old undo history.
+let lineageOperations = 0;
+/** Closes the hidden pages and keeps none until the returned call. */
+export async function closeHiddenEngineDocs(workspaceId: string): Promise<() => void> {
+  lineageOperations += 1;
+  let resumed = false;
+  const resume = () => {
+    if (resumed) return;
+    resumed = true;
+    lineageOperations -= 1;
+  };
+  const hidden = keptLeases.filter((lease) => lease.workspaceId === workspaceId);
+  for (const lease of hidden) lease.disposeIfReleased();
+  try {
+    await Promise.all(hidden.map((lease) => lease.whenClosed()));
+  } catch (error) {
+    resume();
+    throw error;
+  }
+  return resume;
+}
+
+function unkeep(lease: EngineDocLease): void {
+  const index = keptLeases.indexOf(lease);
+  if (index !== -1) keptLeases.splice(index, 1);
+}
+
+function keepsHistory(lease: EngineDocLease): boolean {
+  const snapshot = lease.getSnapshot();
+  return (
+    lineageOperations === 0 &&
+    !syncedWorkspaces.has(lease.workspaceId) &&
+    keepableDocumentKeys.has(lease.documentKey) &&
+    snapshot.outcome?.kind === "bound" &&
+    hasEditHistory(snapshot.outcome.doc) &&
+    snapshot.deletion === null &&
+    snapshot.readOnlyTransition === null &&
+    snapshot.permanentFailure === null &&
+    snapshot.changedOutside === null
+  );
+}
 
 function emptyLeaseSnapshot(requestKey: string): EngineDocLeaseSnapshot {
   return {
@@ -1612,6 +1706,7 @@ function createEngineDocLease(
     if (refCount !== 0 || engineDocLeases.get(versionKey) !== lease) {
       return;
     }
+    unkeep(lease);
     engineDocLeases.delete(versionKey);
     void trackEngineDocDisposal(lease);
   };
@@ -1648,6 +1743,7 @@ function createEngineDocLease(
     retain() {
       refCount += 1;
       releaseToken += 1;
+      unkeep(lease);
     },
     release() {
       if (refCount === 0) return;
@@ -1656,7 +1752,10 @@ function createEngineDocLease(
       const pendingRelease = ++releaseToken;
       queueMicrotask(() => {
         if (releaseToken !== pendingRelease) return;
-        disposeReleasedLease();
+        if (engineDocLeases.get(versionKey) !== lease || !keepsHistory(lease))
+          return disposeReleasedLease();
+        keptLeases.unshift(lease);
+        trimKeptLeases();
       });
     },
     disposeIfReleased() {
@@ -1755,6 +1854,11 @@ function createEngineDocLease(
 export async function disposeEngineDocLeasesForTests(): Promise<void> {
   const leases = [...new Set(engineDocLeases.values())];
   engineDocLeases.clear();
+  keptLeases.length = 0;
+  keepableDocumentKeys = new Set();
+  shownDocumentKeys = new Set();
+  lineageOperations = 0;
+  syncedWorkspaces.clear();
   // Test bridges can deliberately leave an open request unanswered forever.
   // Clear its close barrier with the registry; ordinary disposal still marks
   // the session disposed so a late answer closes instead of binding.
@@ -1796,9 +1900,14 @@ export async function withClosedEngineDocSession(
       outcome.objectId === document.objectId
     );
   };
-  const leases = [...engineDocLeases.values()].filter(
+  const matching = [...engineDocLeases.values()].filter(
     (lease) => held(lease) && (!options?.onlyIfClean || isEngineDocLeaseClean(lease)),
   );
+  // A page no pane shows closes for good: its history ends with the change.
+  const hidden = matching.filter((lease) => keptLeases.includes(lease));
+  for (const lease of hidden) lease.disposeIfReleased();
+  await Promise.all(hidden.map((lease) => lease.whenClosed()));
+  const leases = matching.filter((lease) => !hidden.includes(lease));
   const close = (index: number): Promise<void> =>
     index === leases.length
       ? work()
@@ -1837,6 +1946,11 @@ export function retainEngineDocLease(
 ): EngineDocLease {
   const versionKey = documentVersionKey(input.workspaceId, input.path, input.reopenKey);
   let lease = engineDocLeases.get(versionKey);
+  // A hidden page whose file went away or failed meanwhile opens afresh.
+  if (lease && keptLeases.includes(lease) && !keepsHistory(lease)) {
+    lease.disposeIfReleased();
+    lease = undefined;
+  }
   if (!lease) {
     const stableDocumentKey = documentKey(input.workspaceId, input.path);
     for (const candidate of engineDocLeases.values()) {

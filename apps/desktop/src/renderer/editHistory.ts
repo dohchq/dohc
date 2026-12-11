@@ -6,6 +6,25 @@ import {
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { keepsNativeUndo } from "../editHistoryDispatch";
 
+const EDIT_HISTORY_SCOPE = "data-edit-history";
+
+/**
+ * Undo or Redo with focus on an editor group's tabs or on the group itself
+ * goes to the page the group shows, as if focus were in it: its editor, or the
+ * surface that answers for it. Answers whether the page took it.
+ */
+export function forwardEditHistory(command: EditHistoryCommand, from: EventTarget | null): boolean {
+  // A text field in the tabs, such as a tab's new name, keeps its own undo.
+  if (!(from instanceof Element) || keepsNativeUndo(from)) return false;
+  const group = from.closest("[data-editor-group-id]");
+  if (!group || (from !== group && !from.closest('[role="tablist"]'))) return false;
+  const page = group.querySelector(`[${EDIT_HISTORY_SCOPE}], .ProseMirror, .cm-content`);
+  if (!page) return false;
+  const event = new Event(EDIT_HISTORY_EVENTS[command], { bubbles: true, cancelable: true });
+  page.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
 /**
  * A surface that keeps its own history, such as the Explorer, answers Undo and
  * Redo while focus is inside `scope`: ⌘Z and ⇧⌘Z (Ctrl+Z and Ctrl+Y elsewhere),
@@ -32,7 +51,9 @@ export function onEditHistory(
   );
   scope.addEventListener("keydown", onKeyDown);
   for (const [type, listener] of menu) scope.addEventListener(type, listener);
+  scope.setAttribute(EDIT_HISTORY_SCOPE, "");
   return () => {
+    scope.removeAttribute(EDIT_HISTORY_SCOPE);
     scope.removeEventListener("keydown", onKeyDown);
     for (const [type, listener] of menu) scope.removeEventListener(type, listener);
   };

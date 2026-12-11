@@ -8,7 +8,12 @@ import { useOutsideChangeNotices } from "./shell/useOutsideChangeNotices";
 import { pathAllows, type ShareWindow } from "./shell/pathAllows";
 import { isRefusalNoticeKind } from "../notices/refusalNoticeKind";
 import { useFolderAppOffers } from "./offers/useFolderAppOffers";
-import { withClosedEngineDocSession } from "./collab/engineDocLease";
+import {
+  keepEngineDocHistories,
+  stopKeepingEngineDocs,
+  withClosedEngineDocSession,
+} from "./collab/engineDocLease";
+import { forwardEditHistory } from "./editHistory";
 import { CreationPartialError, creationPartialNotice } from "@dohc/cli/creation";
 import { shareSenderLabel } from "@dohc/security-contract/share-labels";
 import { AgentSettingsProvider } from "./workbench/AgentBadge";
@@ -319,6 +324,7 @@ import {
 } from "./collections/recordFieldWrites";
 import {
   advanceReopenKey,
+  documentKey,
   observeLiveSessions,
   useReopenKey,
   watchLiveSessions,
@@ -1885,6 +1891,30 @@ function WorkspaceShell(props: {
     cloudStatus,
     cloudStatusUnreadable,
   } = useCloudPresence(workspaceId, reportCloudStatusUnavailable, workspaceIsReady);
+  // A hidden tab keeps its page's undo history only in a workspace on this
+  // computer alone. Sync turned on here shows in the cloud status first.
+  const localOnly =
+    props.workspace.kind === "personal" &&
+    props.workspace.mode === "local-first" &&
+    props.workspace.sync === undefined &&
+    !props.workspace.shareView &&
+    !workspaceSynced;
+  const pageKeys = (paths: readonly (string | null)[]) =>
+    JSON.stringify(
+      paths
+        .map((path) => (path === null ? null : parseTab(path)))
+        .filter((tab) => tab?.kind === "file")
+        .map((tab) => documentKey(workspaceId, tab!.path)),
+    );
+  const openPageKeys = localOnly ? pageKeys(allTabs(wb).map((tab) => tab.path)) : "[]";
+  const shownPageKeys = pageKeys(wb.editorGroups.map((group) => group.activeTab));
+  useEffect(() => {
+    keepEngineDocHistories(
+      new Set(JSON.parse(openPageKeys) as string[]),
+      new Set(JSON.parse(shownPageKeys) as string[]),
+    );
+  }, [openPageKeys, shownPageKeys]);
+  useEffect(() => () => keepEngineDocHistories(new Set(), new Set()), []);
   const {
     start: startAccountDeletion,
     reviewing: reviewingAccountDeletion,
@@ -2016,6 +2046,7 @@ function WorkspaceShell(props: {
   // enable that Settings' Try again runs. A failure it can't fix here, such as
   // a passphrase, retries from Settings.
   const confirmSyncAccount = useCallback(() => {
+    const keepAgain = stopKeepingEngineDocs(workspaceId);
     void bridge()
       .cloudEnableSync({ workspaceId })
       .then(
@@ -2023,6 +2054,7 @@ function WorkspaceShell(props: {
           void refreshCloudStatus();
         },
         (cause: unknown) => {
+          keepAgain();
           reportShellFailure({
             message: ipcErrorMessage(cause, "dohc could not enable sync for this workspace."),
             cause,
@@ -7903,6 +7935,19 @@ function WorkspaceShell(props: {
         } else runCommand("show-search");
         return;
       }
+      // ⌘Z or ⇧⌘Z that no view took, with focus on a group's tabs or the
+      // group itself: the page the group shows.
+      if (!event.isComposing && !event.defaultPrevented) {
+        const command = matchesShortcut(event, "editor-undo", platform)
+          ? "undo"
+          : matchesShortcut(event, "editor-redo", platform)
+            ? "redo"
+            : null;
+        if (command && !hasBlockingModal() && forwardEditHistory(command, event.target)) {
+          event.preventDefault();
+          return;
+        }
+      }
       // Typing matches no chord, so a keystroke never pays for the page-wide
       // modal query, which grows with a long note's elements.
       const chord = matchShellShortcutChord(event, platform);
@@ -7947,10 +7992,20 @@ function WorkspaceShell(props: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [commandContext, runCommand, openSettings, reportShellError, undoForEditor]);
 
-  // Edit > Undo that no surface took undoes a History restore, as ⌘Z does.
+  // Edit > Undo or Redo that no surface took, with focus on a group's tabs or
+  // the group itself, goes to the page the group shows. Else Undo undoes a
+  // History restore, as ⌘Z does.
   useEffect(() => {
+    const onRedo = (event: Event) => {
+      if (event.defaultPrevented || workspaceStoppedRef.current || hasBlockingModal()) return;
+      if (forwardEditHistory("redo", event.target)) event.preventDefault();
+    };
     const onUndo = (event: Event) => {
       if (event.defaultPrevented || workspaceStoppedRef.current || hasBlockingModal()) return;
+      if (forwardEditHistory("undo", event.target)) {
+        event.preventDefault();
+        return;
+      }
       const activeUndo = undoForEditor(wbRef.current.activeEditorGroup);
       if (!activeUndo?.acceptsEvent(event)) return;
       event.preventDefault();
@@ -7959,7 +8014,11 @@ function WorkspaceShell(props: {
         .catch((error) => reportShellError("dohc could not undo the last History restore.", error));
     };
     window.addEventListener(EDIT_HISTORY_EVENTS.undo, onUndo);
-    return () => window.removeEventListener(EDIT_HISTORY_EVENTS.undo, onUndo);
+    window.addEventListener(EDIT_HISTORY_EVENTS.redo, onRedo);
+    return () => {
+      window.removeEventListener(EDIT_HISTORY_EVENTS.undo, onUndo);
+      window.removeEventListener(EDIT_HISTORY_EVENTS.redo, onRedo);
+    };
   }, [reportShellError, undoForEditor]);
 
   useEffect(() => {
