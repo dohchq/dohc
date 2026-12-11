@@ -466,7 +466,10 @@ async fn a_rename_rewrites_relative_markdown_links_and_undo_restores_them() {
     std::fs::create_dir_all(f.root.join("notes")).unwrap();
     f.edit("nested", "notes/sub.md", nested).await;
     let result = f.pass("markdown", Arc::new(NoFaults)).await.unwrap();
-    assert_eq!((&result["documents"], &result["links"]), (&json!(2), &json!(4)));
+    assert_eq!(
+        (&result["documents"], &result["links"]),
+        (&json!(2), &json!(4))
+    );
     assert_eq!(
         f.text("source-0000.md").await,
         "[[new#part|label]] [[./new.md]] [old](new.md)\n"

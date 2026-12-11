@@ -557,7 +557,15 @@ mod tests {
         );
         let sub = "[up](../plan.md) [missing](./plan.md) [same](plan.md)";
         assert_eq!(
-            forward(sub, "notes/sub.md", "plan.md", "roadmap.md", &before, &after).unwrap(),
+            forward(
+                sub,
+                "notes/sub.md",
+                "plan.md",
+                "roadmap.md",
+                &before,
+                &after
+            )
+            .unwrap(),
             (
                 "[up](../roadmap.md) [missing](./plan.md) [same](plan.md)".to_owned(),
                 1
@@ -569,7 +577,8 @@ mod tests {
     fn forward_keeps_each_markdown_destination_spelling() {
         let paths = ["My Plan.md", "home.md", "notes/sub.md"];
         let (before, after) = renamed(&paths, "My Plan.md", "docs/My Roadmap.md");
-        let home = "[a](My%20Plan.md) [b](<My Plan.md>) [c](./My%20Plan.md#part) [d](<My Plan.md> \"T\")";
+        let home =
+            "[a](My%20Plan.md) [b](<My Plan.md>) [c](./My%20Plan.md#part) [d](<My Plan.md> \"T\")";
         assert_eq!(
             forward(
                 home,

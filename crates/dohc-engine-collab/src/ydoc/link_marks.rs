@@ -6,6 +6,7 @@ use std::ops::Range;
 use yrs::types::Attrs;
 
 type LinkProjection = (String, Vec<(Range<usize>, usize)>);
+type LinkAttrs = Arc<HashMap<String, Any>>;
 
 #[derive(Clone)]
 enum Holder {
@@ -17,7 +18,7 @@ pub(super) struct LinkMark {
     holder: Holder,
     /// The run's place in its text, in the UTF-16 units a wire doc counts.
     units: Range<u32>,
-    attrs: Arc<HashMap<String, Any>>,
+    attrs: LinkAttrs,
 }
 
 impl LinkMark {
@@ -55,7 +56,7 @@ fn visit_runs<T: ReadTxn, X: Text>(txn: &T, text: &X, mut visit: impl FnMut(u32,
 
 fn collect<T: ReadTxn>(txn: &T, holder: Holder, links: &mut Vec<LinkMark>) {
     let mut at = 0;
-    let mut found: Vec<(Range<u32>, Arc<HashMap<String, Any>>)> = Vec::new();
+    let mut found: Vec<(Range<u32>, LinkAttrs)> = Vec::new();
     let mut visit = |units: u32, attributes: &Attrs| {
         if let Some(Any::Map(attrs)) = attributes.get("link") {
             match found.last_mut() {
@@ -182,7 +183,8 @@ mod tests {
             panic!("one span for {from} in {before:?}: {spans:?}");
         };
         let after = before.replacen(from, to, 1);
-        doc.stage_link_targets(&after, &[], &[(ordinal, to.into())]).unwrap();
+        doc.stage_link_targets(&after, &[], &[(ordinal, to.into())])
+            .unwrap();
         assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, after);
     }
 

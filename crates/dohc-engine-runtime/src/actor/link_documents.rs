@@ -58,7 +58,9 @@ pub(super) fn prepare_doc(
         .collect();
     if old.len() != new.len()
         || changed.is_empty()
-        || changed.iter().any(|(old, new)| old.markdown != new.markdown)
+        || changed
+            .iter()
+            .any(|(old, new)| old.markdown != new.markdown)
     {
         return Ok(None);
     }
@@ -66,7 +68,10 @@ pub(super) fn prepare_doc(
     // Wikilink elements, then link marks, each by its ordinal in the note.
     let mut edits = [Vec::new(), Vec::new()];
     for markdown in [false, true] {
-        let pairs: Vec<_> = changed.iter().filter(|(old, _)| old.markdown == markdown).collect();
+        let pairs: Vec<_> = changed
+            .iter()
+            .filter(|(old, _)| old.markdown == markdown)
+            .collect();
         if pairs.is_empty() {
             continue;
         }
