@@ -81,8 +81,10 @@ export async function buildTailwind(
   path: string,
   sources: TailwindSources,
   loaded: Set<string>,
-  dir = posix.dirname(path),
+  base = posix.dirname(path),
 ): Promise<string> {
+  // A page's <base href> folder can end in a slash, unlike posix.dirname.
+  const dir = base.replace(/\/+$/, "") || ".";
   const refuseSource = (file: string, content: string) => {
     if (/@source\b/.test(content))
       throw new Error(
@@ -112,7 +114,7 @@ export async function buildTailwind(
       // Tailwind inlines the file without rebasing its url()s, which then resolve from this stylesheet's folder.
       if (posix.dirname(file) !== dir && /url\(/i.test(content))
         throw new Error(
-          `${file} links to a file with url() and is imported from another folder. Move it into ${dir === "." || dir === "" ? "the app's top folder" : `${dir}/`}.`,
+          `${file} links to a file with url() and is imported from another folder. Move it into ${dir === "." ? "the app's top folder" : `${dir}/`}.`,
         );
       loaded.add(file);
       return { path: file, base: posix.dirname(file), content };
@@ -126,7 +128,7 @@ export async function buildTailwind(
   const built = compiler.build(sources.candidates());
   // Tailwind inlines every import except a url(), which it keeps as written without asking loadStylesheet.
   for (const [, url] of built.matchAll(
-    new RegExp(`${COMMENT_OR_STRING}|@import\\s+(?:url\\(\\s*)?["']?([^"')\\s;]+)`, "g"),
+    new RegExp(`${COMMENT_OR_STRING}|@import\\s+(?:url\\(\\s*)?["']?([^"')\\s;]+)`, "gi"),
   )) {
     if (!url) continue;
     throw new Error(

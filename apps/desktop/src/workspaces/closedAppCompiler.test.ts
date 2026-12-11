@@ -552,6 +552,13 @@ describe("closed app compiler", () => {
       expect(styles).toContain(".font-bold{");
       expect(styles).not.toContain("box-sizing:border-box;border:0 solid");
 
+      const png = (path: string) => {
+        const bytes = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+          "base64",
+        );
+        return { path, bytes: Uint8Array.from(bytes), sha256: hash(bytes) };
+      };
       const based = (style: string) =>
         compileClosedApp({
           entryPath: "site/index.html",
@@ -561,13 +568,18 @@ describe("closed app compiler", () => {
               "site/index.html",
               `<!doctype html><base href="parts/"><style>@import "tailwindcss/utilities";${style}</style><p class="mt-2">x</p>`,
             ),
-            file("site/parts/brand.css", ".brand { color: red }"),
+            file("site/parts/brand.css", ".brand { background: url(./logo.png) }"),
+            png("site/parts/logo.png"),
+            file("site/parts/css/icons.css", ".i { background: url(./i.png) }"),
           ],
         });
       expect(
         (await based(`@import "./brand.css";`)).dependencyLock.map((input) => input.path),
       ).toContain("site/parts/brand.css");
       await expect(based(`@source "../";`)).rejects.toThrow("site/index.html uses @source.");
+      await expect(based(`@import "./css/icons.css";`)).rejects.toThrow(
+        "site/parts/css/icons.css links to a file with url() and is imported from another folder. Move it into site/parts/.",
+      );
     });
   });
 

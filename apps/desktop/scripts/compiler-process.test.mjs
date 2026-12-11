@@ -378,7 +378,9 @@ test(
     const refused = (pattern) => (error) => pattern.test(error.diagnostics?.split("\n")[0]);
     await assert.rejects(
       compileClosedAppInProcess(runtime, request(249_994, 0), appBounds),
-      refused(/more than 250,000 distinct class-like words/),
+      refused(
+        /more than 250,000 distinct class-like words.*dohc stopped counting in classes\.js\./,
+      ),
     );
     await assert.rejects(
       compileClosedAppInProcess(runtime, request(249_992, 249_992), appBounds),
