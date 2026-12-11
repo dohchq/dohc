@@ -28,7 +28,7 @@ export function localUnconnectedAppStorage(db: JournalDb): LocalAppStorage {
   };
 }
 
-/** Approved apps that reach no workspace data. They get no capability, so createLocalApps refuses every data request from them. */
+/** Approved apps that reach no workspace data. They get no capability, and every data request from them is refused. */
 export function createLocalUnconnectedApps(options: {
   store: LocalAppStore;
   workspaceId: string;
