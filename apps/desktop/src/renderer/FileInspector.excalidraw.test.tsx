@@ -249,6 +249,26 @@ describe("FileInspector Excalidraw view", () => {
     expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
   });
 
+  // Main sends this answer only for a Page today: it records outside writes
+  // for notes, and a Sketch keeps its guarded close. The Sketch still follows
+  // the same answer, so a later main change cannot leave it writable.
+  it("takes no edits to a Sketch while its open waits on a change made outside dohc", async () => {
+    const bridge = bridgeFor();
+    bridge.openEngineYDocSession.mockImplementation(async () => ({
+      available: false,
+      outsideWriteWaiting: true,
+    }));
+    vi.stubGlobal("dohcDesktop", bridge);
+    const view = render(<FileInspector workspaceId="ws-1" path="plans/architecture.excalidraw" />);
+
+    const canvas = await screen.findByTestId("mock-excalidraw-canvas");
+    expect(bridge.openEngineYDocSession).toHaveBeenCalled();
+    expect(canvas.dataset.readOnly).toBe("true");
+    fireEvent.click(screen.getByTestId("mock-drawing-change"));
+    view.unmount();
+    expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
+  });
+
   it("does not parse or save a truncated drawing with embedded files", async () => {
     const bridge = bridgeFor('{"type":"excalidraw","elements":[');
     bridge.readWorkspaceText = vi.fn(async () => ({

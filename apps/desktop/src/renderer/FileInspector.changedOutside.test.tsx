@@ -44,7 +44,14 @@ vi.mock("./collab/useEngineDoc", async () => {
       }
       return engine.sharedLease || (input.retryKey ?? 0) === engine.boundRetryKey
         ? state
-        : { ...state, available: false, opening: true, doc: null, changedOutside: null };
+        : {
+            ...state,
+            available: false,
+            opening: true,
+            engineMayEdit: false,
+            doc: null,
+            changedOutside: null,
+          };
     },
   };
 });
@@ -68,6 +75,8 @@ function engineState(
     lastSave: null,
     pairedInstalls: 0,
     opening: false,
+    engineMayEdit: true,
+    readOnlyReason: null,
     doc,
     objectId: "object-1",
     versionId: "version-1",
@@ -77,11 +86,9 @@ function engineState(
         : { kind: "saved-here" },
     saveError: null,
     authorCapacity: false,
-    notInVersion: false,
     documentUnavailable: false,
     liveHostUnavailable: false,
     engineMayHoldDocument: false,
-    artifactAssetsInvalid: false,
     keptEditsPath: null,
     deletedWhileEditing: false,
     goneCause: null,
@@ -90,7 +97,6 @@ function engineState(
     permanentFailureWhileEditing: false,
     permanentFailureDraftId: null,
     changedOutside,
-    outsideWriteWaiting: false,
     unsavedEditsPending: () => false,
     readOnlyWhileEditing: false,
     readOnlyDraftId: null,

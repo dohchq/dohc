@@ -611,18 +611,9 @@ export function MarkdownView(props: {
     readOnlyCopy !== null ||
     !!props.forceReadOnly ||
     !!props.liveEditingPaused ||
-    engine.notInVersion ||
-    engine.documentUnavailable ||
-    engine.liveHostUnavailable ||
-    engine.deletedWhileEditing ||
-    engine.readOnlyWhileEditing ||
-    engine.permanentFailureWhileEditing ||
-    engine.removalInProgress !== null ||
-    engine.outsideWriteWaiting ||
-    // The engine open hit its retry deadline. The plain editor stays
-    // read-only — its autosave would race the session the engine may still
-    // bind — and the notice below states the reason and offers the retry.
-    engine.engineMayHoldDocument ||
+    // The engine takes no edits. The notices below state its reason and
+    // offer any retry.
+    engine.readOnlyReason !== null ||
     props.lossyNote === "lossy" ||
     (props.truncated && !engine.available);
   // Assigned during render, so a handler that runs after the flip sees it.
@@ -721,8 +712,9 @@ export function MarkdownView(props: {
     setReloadedItself(true);
     if (!engine.unsavedEditsPending()) reloadChangedOutside();
   }, [reloadsItself, reloadChangedOutside]);
+  const outsideWriteWaiting = engine.readOnlyReason === "outside-write-waiting";
   const changedOutsideNotice =
-    engine.outsideWriteWaiting ||
+    outsideWriteWaiting ||
     engine.changedOutside === "unsaved" ||
     (engine.changedOutside === "saved" && reloadedItself && !reloading);
   // The Reloaded sign starts when the reopened document binds.
@@ -744,7 +736,7 @@ export function MarkdownView(props: {
   // Capture has not recorded the version changed outside dohc, so the note
   // did not open again. The notice stays, and Try again reloads.
   useEffect(() => {
-    if (!engine.outsideWriteWaiting) return;
+    if (!outsideWriteWaiting) return;
     setReloading(false);
     const message = outsideVersionWaitingMessage(props.path);
     onButtonError?.(
@@ -755,7 +747,7 @@ export function MarkdownView(props: {
       },
       `outside-write-waiting:${props.workspaceId}:${props.path}`,
     );
-  }, [engine.outsideWriteWaiting]);
+  }, [outsideWriteWaiting]);
   // The engine branch has its own authoritative save state; the set-aside
   // draft still is not in the document it shows, so a settled engine must
   // not read "Saved" over an unresolved notice.

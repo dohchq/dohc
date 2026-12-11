@@ -129,6 +129,8 @@ function engineDoc(partial: Partial<UseEngineDoc>): UseEngineDoc {
   return {
     available: false,
     opening: false,
+    engineMayEdit: true,
+    readOnlyReason: null,
     doc: null,
     saveState: { kind: "saved-here" },
     saveError: null,

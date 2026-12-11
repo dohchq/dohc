@@ -83,14 +83,7 @@ export function DrawingView({
   onButtonError?: ReportButtonError;
 }) {
   const engineMode = engine.available && engine.doc !== null;
-  const engineReadOnly =
-    engine.opening ||
-    engine.deletedWhileEditing ||
-    engine.readOnlyWhileEditing ||
-    engine.permanentFailureWhileEditing ||
-    engine.engineMayHoldDocument ||
-    engine.artifactAssetsInvalid ||
-    engine.removalInProgress !== null;
+  const engineReadOnly = !engine.engineMayEdit;
   const engineModeRef = useRef(engineMode);
   engineModeRef.current = engineMode;
   const flushEngineRef = useRef(engine.flushPendingLocalUpdates);
@@ -311,7 +304,7 @@ export function DrawingView({
           details={engine.openRefusalDetail}
         />
       ) : null}
-      {engine.artifactAssetsInvalid ? (
+      {engine.readOnlyReason === "artifact-assets-invalid" ? (
         <EngineArtifactAssetsInvalidNotice
           workspaceId={workspaceId}
           path={path}
