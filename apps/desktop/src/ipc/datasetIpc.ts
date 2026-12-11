@@ -184,6 +184,8 @@ export function createDatasetHandler<
     description: import("@dohc/security-contract/dataset").DatasetDescription,
   ): Promise<string>;
   chooseRecoveryFile?(workspace: W, signal: AbortSignal): Promise<string | null>;
+  /** How the app's locale writes numbers, so a field change reads text as its Number cells do. */
+  numberMarks?(): { group: string; decimal: string };
   exportArchive?(
     workspace: W,
     request: Extract<ResolvedDatasetRequest, { action: "export" }>,
@@ -1489,7 +1491,11 @@ export function createDatasetHandler<
               );
             const changed =
               input.action === "prepareSchemaChange"
-                ? generateDatasetSchemaChange({ ...approved, change: input.change })
+                ? generateDatasetSchemaChange({
+                    ...approved,
+                    change: input.change,
+                    numberMarks: dependencies.numberMarks?.(),
+                  })
                 : generateDatasetRelationChoices({
                     ...approved,
                     tableId: input.tableId,

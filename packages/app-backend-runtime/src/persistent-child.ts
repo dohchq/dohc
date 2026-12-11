@@ -757,8 +757,10 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       db.prepare("VACUUM INTO ?").run(copyPath);
       copy = new DatabaseSync(copyPath, databaseOptions);
       // Pure conversion helpers exist only in the disposable migration copy, never in app execution or the saved schema.
-      copy.function("dohc_migration_number", { deterministic: true }, (value) =>
-        typeof value === "string" ? migratedDatasetNumber(value) : null,
+      copy.function("dohc_migration_number", { deterministic: true }, (value, group, decimal) =>
+        typeof value === "string" && typeof group === "string" && typeof decimal === "string"
+          ? migratedDatasetNumber(value, { group, decimal })
+          : null,
       );
       copy.function("dohc_migration_number_text", { deterministic: true }, (value) =>
         typeof value === "number" ? datasetNumberText(value) : null,

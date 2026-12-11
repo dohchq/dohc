@@ -258,6 +258,7 @@ import {
 import { localStateOpened, LocalStateUnavailableError } from "./workspaces/workspaceLocalState";
 import { createRemoteDatasetReplicaSource } from "./workspaces/remoteDatasetReplica";
 import { createDatasetHandler } from "./ipc/datasetIpc";
+import { numberMarks } from "@dohc/workspace-contracts/typed-number";
 import { datasetOperations } from "./ipc/datasetOperations";
 import {
   type DatasetPlace,
@@ -11849,6 +11850,7 @@ function registerIpcHandlers(): void {
   const mainVersionLocks = new Map<string, WorkspaceEngineCapture>();
   const datasetDependencies = {
     hostForWorkspace: localDatasetHostFor,
+    numberMarks: () => numberMarks(app.getLocale()),
     collectionRulesChanged: notifyCollectionRulesChanged,
     collectionPlace: async (
       workspace: DesktopRendererWorkspaceOperation["workspace"],

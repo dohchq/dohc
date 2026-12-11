@@ -90,7 +90,11 @@ const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const run of cleanup.splice(0).reverse()) await run();
 });
-async function fixture(initial: DatasetDefinition = definition, remote = false) {
+async function fixture(
+  initial: DatasetDefinition = definition,
+  remote = false,
+  numberMarks = { group: ",", decimal: "." },
+) {
   const root = await mkdtemp(join(tmpdir(), "dohc-schema-evolution-"));
   // Workers and exports live in .dohc/local, which an engine open prepares.
   await openedLocalState({ workspaceId: "w", rootPath: root });
@@ -132,6 +136,7 @@ async function fixture(initial: DatasetDefinition = definition, remote = false) 
       } as unknown as LocalDatasetHost)
     : host;
   const handler = createDatasetHandler({
+    numberMarks: () => numberMarks,
     flushSourceCapture: async () => ({ heldFiles: [], deferredWrites: [] }),
     withWorkspaceOperation: async (_caller, _id, work) => {
       let active = true;
@@ -449,6 +454,21 @@ it("converts text grouped in thousands, as a Number cell reads it", async () => 
   expect(
     review.revision.definition.tables[0]!.fields.find((field) => field.fieldId === id(4)),
   ).toMatchObject({ type: "number", default: 1000 });
+});
+
+it("reads text as a German Number cell does when the app writes numbers the German way", async () => {
+  const f = await fixture(definition, false, { group: ".", decimal: "," });
+  for (const [index, value] of ["1.234", "1,234"].entries())
+    await f.host.action(call(f.revision, id(6), { values: { [id(4)]: value } }, `r${index}`));
+  await expect(
+    f.prepare({
+      kind: "changeField",
+      tableId: id(2),
+      fieldId: id(4),
+      type: "number",
+      required: true,
+    }),
+  ).rejects.toThrow('1 record holds text that is not a number, such as "1,234"');
 });
 
 it("captures remote schema changes without opening the fenced local store and binds approval to the caller", async () => {

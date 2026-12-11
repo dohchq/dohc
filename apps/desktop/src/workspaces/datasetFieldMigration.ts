@@ -156,6 +156,8 @@ export function generateFieldMigration(input: {
   schemaSql: string;
   tableId: string;
   field: DatasetColumnField;
+  /** The marks text becomes a number by, written into the migration so it converts the same way everywhere. */
+  numberMarks: { group: string; decimal: string };
 }) {
   if (!generatedSchema(input.schemaSql, input.previous))
     throw new Error(
@@ -166,13 +168,15 @@ export function generateFieldMigration(input: {
   const field = input.field,
     sql: string[] = [],
     name = quote(field.sqlColumn),
-    tableName = quote(table.sqlName);
+    tableName = quote(table.sqlName),
+    toNumber = (column: string) =>
+      `dohc_migration_number(${column}, ${literal(input.numberMarks.group)}, ${literal(input.numberMarks.decimal)})`;
   // Each refusal names how many records stop the change, and values a person finds in the table, never record IDs.
   const records = (one: string, many: string) =>
     `CASE count(*) WHEN 1 THEN '1 record ${one}' ELSE count(*) || ' records ${many}' END`;
   const refusals: string[] = [];
   if (field.type === "text" && next.type === "number") {
-    const unconvertible = `${name} IS NOT NULL AND dohc_migration_number(${name}) IS NULL`;
+    const unconvertible = `${name} IS NOT NULL AND ${toNumber(name)} IS NULL`;
     refusals.push(
       `SELECT ${literal(`Cannot change ${field.name} to a number: `)} || ${records("holds", "hold")} || ' text that is not a number, such as ' || (SELECT group_concat(shown, ', ') FROM (SELECT DISTINCT '"' || substr(${name}, 1, 40) || '"' AS shown FROM ${tableName} WHERE ${unconvertible} LIMIT 3)) || ${literal(`. Change those values in ${field.name}, then review again.`)} FROM ${tableName} WHERE ${unconvertible} HAVING count(*) > 0`,
     );
@@ -204,7 +208,9 @@ export function generateFieldMigration(input: {
     ];
     const expressions = columns.map((column) =>
       old.tableId === table.tableId && column === field.sqlColumn && field.type !== next.type
-        ? `${next.type === "number" ? "dohc_migration_number" : "dohc_migration_number_text"}(${quote(column)})`
+        ? next.type === "number"
+          ? toNumber(quote(column))
+          : `dohc_migration_number_text(${quote(column)})`
         : quote(column),
     );
     sql.push(

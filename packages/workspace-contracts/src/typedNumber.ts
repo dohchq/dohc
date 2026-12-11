@@ -1,8 +1,12 @@
 const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
-// Read from `format`, since Hermes on iOS has no `formatToParts`. A locale with other digits keeps "," and ".".
-const [, localeGroup = ",", localeDecimal = "."] =
-  /^1(\D?)234\D?567(\D)5$/.exec(new Intl.NumberFormat().format(1234567.5)) ?? [];
-const LOCALE_MARKS = { group: localeGroup, decimal: localeDecimal };
+/** The marks `locale` groups thousands and separates decimals with, as a Number cell reads them. */
+export function numberMarks(locale?: string): { group: string; decimal: string } {
+  // Read from `format`, since Hermes on iOS has no `formatToParts`. A locale with other digits keeps "," and ".".
+  const [, group = ",", decimal = "."] =
+    /^1(\D?)234\D?567(\D)5$/.exec(new Intl.NumberFormat(locale).format(1234567.5)) ?? [];
+  return { group, decimal };
+}
+const LOCALE_MARKS = numberMarks();
 
 // A stored number keeps this many significant digits exactly, whatever their value.
 const TYPED_NUMBER_EXACT_DIGITS = 15;
