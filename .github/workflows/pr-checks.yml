@@ -806,21 +806,19 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
-        if: matrix.shard == 1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
       - id: pnpm-store
-        if: matrix.shard == 1 && inputs.cache != 'cold'
+        if: inputs.cache != 'cold'
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        if: matrix.shard == 1 && inputs.cache != 'cold'
+        if: inputs.cache != 'cold'
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
       - name: Install dependencies
-        if: matrix.shard == 1
         run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
       - name: Install the browser
         run: pnpm --filter @dohc/desktop exec playwright install chromium

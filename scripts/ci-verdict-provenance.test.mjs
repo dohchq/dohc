@@ -1095,6 +1095,12 @@ test("CI engine binary caches, shard wiring, together wait, and read-only Androi
   // together overlaps shared preparation, waits via wait-preparation.mjs, and scopes GITHUB_TOKEN.
   assert.deepEqual(pr.jobs.together.needs, ["changes"]);
   assert.equal(pr.jobs.together.env.GITHUB_TOKEN, undefined);
+  assert.doesNotMatch(JSON.stringify(pr.jobs.together), /matrix\.shard/u);
+  assert.equal(
+    pr.jobs.together.steps.find((s) => s.uses?.startsWith("pnpm/action-setup@")).if,
+    undefined,
+  );
+  assert.equal(pr.jobs.together.steps.find((s) => s.name === "Install dependencies").if, undefined);
   const waitStep = pr.jobs.together.steps.find((s) => s.id === "wait-prepared");
   assert.equal(waitStep.run, "node scripts/verification/wait-preparation.mjs js");
   assert.equal(waitStep.env.GITHUB_TOKEN, "${{ github.token }}");
