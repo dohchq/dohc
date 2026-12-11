@@ -112,23 +112,7 @@ export function directWaitGroup(userId: string): string {
   return `direct:${userId}`;
 }
 
-type DirectRouteStorage = Pick<
-  SyncRelayStorage,
-  | "resolveDirectPick"
-  | "findDirectConversation"
-  | "directPerson"
-  | "admitDirectAttachmentUpload"
-  | "stageDirectAttachment"
-  | "sendDirectMessage"
-  | "listDirectConversations"
-  | "readDirectMessages"
-  | "readDirectAttachment"
-  | "deleteDirectAttachment"
-  | "markDirectRead"
-  | "setDirectBlock"
-  | "directRevision"
-  | "showsOnPhone"
->;
+type DirectRouteStorage = Pick<SyncRelayStorage, "directMessages" | "showsOnPhone">;
 
 function parsePick(value: unknown): DirectMemberPick {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -231,7 +215,7 @@ export function createDirectMessageRoutes(options: {
     const pick = parsePick(input.person);
     if (actor.clientKind === "phone" && !storage.showsOnPhone(actor.userId, pick.workspaceId))
       throw notFound();
-    const other = storage.resolveDirectPick(actor.userId, pick);
+    const other = storage.directMessages.resolvePick(actor.userId, pick);
     if (!other) throw notFound();
     return other;
   };
@@ -253,7 +237,7 @@ export function createDirectMessageRoutes(options: {
       case "direct-conversations": {
         if (request.method !== "GET") throw relayError("method_not_allowed");
         const name = namer();
-        const listed = storage.listDirectConversations(userId);
+        const listed = storage.directMessages.listConversations(userId);
         const body: DirectConversationList = {
           revision: listed.revision,
           conversations: await Promise.all(
@@ -269,9 +253,9 @@ export function createDirectMessageRoutes(options: {
       case "direct-resolve": {
         if (request.method !== "POST") throw relayError("method_not_allowed");
         const other = resolve(actor, await readJsonObject(request));
-        const person = storage.directPerson(userId, other);
+        const person = storage.directMessages.person(userId, other);
         const body: DirectResolution = {
-          conversationId: storage.findDirectConversation(userId, other),
+          conversationId: storage.directMessages.findConversation(userId, other),
           person: await namer()(person.personId, person),
         };
         return jsonResponse(body, 200, noStore);
@@ -319,7 +303,7 @@ export function createDirectMessageRoutes(options: {
         } else {
           target = { personId: resolve(actor, input) };
         }
-        const result = storage.sendDirectMessage({
+        const result = storage.directMessages.send({
           callerUserId: userId,
           target,
           messageId: input.messageId,
@@ -364,7 +348,7 @@ export function createDirectMessageRoutes(options: {
         if (declared === 0) throw badRequest("attachment body must not be empty");
         const releaseBytes = admitTransfer(userId, declared ?? DIRECT_ATTACHMENT_MAX_BYTES);
         try {
-          const admitted = storage.admitDirectAttachmentUpload(userId, options.nowMs());
+          const admitted = storage.directMessages.admitAttachmentUpload(userId, options.nowMs());
           if (admitted === "not_found") throw notFound();
           if (admitted === "rate_limited") throw relayError("direct_rate_limited");
           const bytes = await readStreamedBytes(
@@ -373,7 +357,7 @@ export function createDirectMessageRoutes(options: {
             uploadBodyReceiptMs,
           );
           if (bytes.byteLength === 0) throw badRequest("attachment body must not be empty");
-          const staged = storage.stageDirectAttachment({
+          const staged = storage.directMessages.stageAttachment({
             callerUserId: userId,
             filename,
             mimeType,
@@ -393,7 +377,7 @@ export function createDirectMessageRoutes(options: {
       case "direct-staged-attachment": {
         if (request.method !== "DELETE") throw relayError("method_not_allowed");
         if (
-          !storage.deleteDirectAttachment({
+          !storage.directMessages.deleteAttachment({
             callerUserId: userId,
             attachmentId: route.attachmentId,
           }).ok
@@ -403,7 +387,7 @@ export function createDirectMessageRoutes(options: {
       }
       case "direct-attachment": {
         if (request.method === "DELETE") {
-          const removed = storage.deleteDirectAttachment({
+          const removed = storage.directMessages.deleteAttachment({
             callerUserId: userId,
             conversationId: route.conversationId,
             attachmentId: route.attachmentId,
@@ -413,7 +397,7 @@ export function createDirectMessageRoutes(options: {
           return jsonResponse({ ok: true }, 200, noStore);
         }
         if (request.method !== "GET") throw relayError("method_not_allowed");
-        const found = storage.readDirectAttachment(
+        const found = storage.directMessages.readAttachment(
           userId,
           route.conversationId,
           route.attachmentId,
@@ -423,7 +407,7 @@ export function createDirectMessageRoutes(options: {
         const releaseBytes = admitTransfer(userId, meta.byteLength);
         let streamed = false;
         try {
-          const loaded = storage.readDirectAttachment(
+          const loaded = storage.directMessages.readAttachment(
             userId,
             route.conversationId,
             route.attachmentId,
@@ -445,7 +429,13 @@ export function createDirectMessageRoutes(options: {
               release: () => releaseBytes(),
               terminatedMessage: "direct attachment access changed during stream",
               guard: () => {
-                if (!storage.readDirectAttachment(userId, route.conversationId, route.attachmentId))
+                if (
+                  !storage.directMessages.readAttachment(
+                    userId,
+                    route.conversationId,
+                    route.attachmentId,
+                  )
+                )
                   throw notFound();
               },
               signal: request.signal,
@@ -464,7 +454,7 @@ export function createDirectMessageRoutes(options: {
         if (after !== undefined && before !== undefined)
           throw badRequest("give after or before, not both");
         const limit = parseCount(url.searchParams.get("limit"), "limit") ?? DIRECT_PAGE_MAX;
-        const page = storage.readDirectMessages(userId, route.conversationId, {
+        const page = storage.directMessages.readMessages(userId, route.conversationId, {
           after,
           before,
           limit,
@@ -485,7 +475,7 @@ export function createDirectMessageRoutes(options: {
         const input = await readJsonObject(request);
         if (!Number.isSafeInteger(input.seq) || (input.seq as number) < 0)
           throw badRequest("seq must be a whole number");
-        if (!storage.markDirectRead(userId, route.conversationId, input.seq as number))
+        if (!storage.directMessages.markRead(userId, route.conversationId, input.seq as number))
           throw notFound();
         wake([userId]);
         return jsonResponse({ ok: true }, 200, noStore);
@@ -495,7 +485,7 @@ export function createDirectMessageRoutes(options: {
         const input = await readJsonObject(request);
         if (typeof input.blocked !== "boolean") throw badRequest("block takes {blocked}");
         if (
-          !storage.setDirectBlock({
+          !storage.directMessages.setBlock({
             viewerUserId: userId,
             conversationId: route.conversationId,
             blocked: input.blocked,
@@ -514,12 +504,12 @@ export function createDirectMessageRoutes(options: {
           DIRECT_ACTIVITY_MAX_WAIT_MS,
           parseCount(url.searchParams.get("waitMs"), "waitMs") ?? 0,
         );
-        if (waitMs > 0 && storage.directRevision(userId) <= since) {
+        if (waitMs > 0 && storage.directMessages.revision(userId) <= since) {
           try {
             await activity.wait(directWaitGroup(userId), `direct:${userId}`, {
               holdMs: waitMs,
               signal: request.signal,
-              shouldPark: () => storage.directRevision(userId) <= since,
+              shouldPark: () => storage.directMessages.revision(userId) <= since,
             });
           } catch (error) {
             if (error instanceof DiscussionActivityCapacityError) {
@@ -531,7 +521,7 @@ export function createDirectMessageRoutes(options: {
             throw error;
           }
         }
-        return jsonResponse({ revision: storage.directRevision(userId) }, 200, noStore);
+        return jsonResponse({ revision: storage.directMessages.revision(userId) }, 200, noStore);
       }
     }
   };
