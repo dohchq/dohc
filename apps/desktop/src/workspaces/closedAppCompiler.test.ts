@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachAppCollectionBroker } from "@dohc/app-browser/broker";
-import { createAppDocument } from "@dohc/app-browser/document";
+import { createAppDocument, type AppPage } from "@dohc/app-browser/document";
 import { compileClosedApp } from "./closedAppCompiler";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -439,16 +439,18 @@ describe("closed app compiler", () => {
       const result = await compileClosedApp({
         entryPath: "main.tsx",
         bounds: { maxInputFiles: 8, maxInputBytes: 1_000_000, maxOutputBytes: 2_000_000 },
-        inputs: [file("main.tsx", `import { Button } from "dohc/ui";\nglobalThis.kitButton = Button;`)],
+        inputs: [
+          file("main.tsx", `import { Button } from "dohc/ui";\nglobalThis.kitButton = Button;`),
+        ],
       });
       const output = css(result);
       const btnPrimary = output.search(/\.kit-btn-primary\s*\{/);
       expect(btnPrimary).toBeGreaterThan(0);
       const before = output.slice(0, btnPrimary);
       expect((before.match(/\{/g) ?? []).length - (before.match(/\}/g) ?? []).length).toBe(1);
-      expect(before.match(/@layer [\w-]+\s*\{/g)?.every((layer) => layer.includes("dohc-kit"))).toBe(
-        true,
-      );
+      expect(
+        before.match(/@layer [\w-]+\s*\{/g)?.every((layer) => layer.includes("dohc-kit")),
+      ).toBe(true);
     });
 
     it.each([
@@ -477,7 +479,11 @@ describe("closed app compiler", () => {
       ],
       [
         `@import "tailwindcss";\n@import "./css/icons.css";`,
-        "app/css/icons.css links to a file with url() and is imported from another folder. Move it next to app/style.css.",
+        "app/css/icons.css links to a file with url() and is imported from another folder. Move it into app/.",
+      ],
+      [
+        `@import "tailwindcss";\n@import url("./part.css");`,
+        `app/style.css imports ./part.css with url(), which Tailwind doesn't read. Write @import "./part.css"; instead.`,
       ],
     ])("refuses %#: %s", async (source, message) => {
       await expect(
@@ -489,10 +495,16 @@ describe("closed app compiler", () => {
       ).rejects.toThrow(message);
     });
 
-    it("builds a Tailwind import only outside comments, lets no string hide a refused rule, and keeps non-UTF-8 CSS", async () => {
+    it("builds a Tailwind import only outside comments, lets no string hide a rule, and keeps non-UTF-8 CSS", async () => {
       expect(css(await app(`/* @import "tailwindcss"; */\n.plain { color: blue }`))).toBe(
         ".plain{color:#00f}\n",
       );
+      expect(
+        css(await app(`.a { content: "/*"; }\n@import "tailwindcss";\n.b { content: "*/"; }`)),
+      ).toContain(".p-4{");
+      expect(
+        css(await app(`@import "tailwindcss";\n.a { content: "@import 'https://x.test/y.css'"; }`)),
+      ).toContain(".p-4{");
       await expect(
         app(
           `@import "tailwindcss";\n.a { content: "/*"; }\n@source inline("p-[{1..5}px]");\n.b { content: "*/"; }`,
@@ -513,6 +525,12 @@ describe("closed app compiler", () => {
         ],
       });
       expect(result.files.map((output) => output.path)).toContain("bundle.css");
+      const partial = await app(`@import "tailwindcss";\n@import "./latin1.css";`, {
+        path: "app/latin1.css",
+        bytes: latin1,
+        sha256: hash(latin1),
+      });
+      expect(css(partial)).toContain(".p-4{");
     });
 
     it("builds a page's inline style from the page's own class names", async () => {
@@ -533,6 +551,23 @@ describe("closed app compiler", () => {
       expect(styles).toContain(".mt-2{");
       expect(styles).toContain(".font-bold{");
       expect(styles).not.toContain("box-sizing:border-box;border:0 solid");
+
+      const based = (style: string) =>
+        compileClosedApp({
+          entryPath: "site/index.html",
+          bounds: tailwindBounds,
+          inputs: [
+            file(
+              "site/index.html",
+              `<!doctype html><base href="parts/"><style>@import "tailwindcss/utilities";${style}</style><p class="mt-2">x</p>`,
+            ),
+            file("site/parts/brand.css", ".brand { color: red }"),
+          ],
+        });
+      expect(
+        (await based(`@import "./brand.css";`)).dependencyLock.map((input) => input.path),
+      ).toContain("site/parts/brand.css");
+      await expect(based(`@source "../";`)).rejects.toThrow("site/index.html uses @source.");
     });
   });
 

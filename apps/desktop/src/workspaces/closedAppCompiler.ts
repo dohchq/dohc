@@ -354,7 +354,7 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
             if (!scriptLoaders.has(type) && type !== ".html" && type !== ".json") continue;
             tailwindRead.add(file.path);
             // Not fatal: a file's bad bytes are its own build's error, not this stylesheet's.
-            yield new TextDecoder().decode(file.bytes);
+            yield [file.path, new TextDecoder().decode(file.bytes)] as const;
           }
         })(),
       )),
@@ -362,9 +362,9 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
   // One stylesheet at a time: each Tailwind build holds memory for every candidate.
   let tailwindQueue: Promise<unknown> = Promise.resolve();
   let tailwindBytes = 0;
-  const tailwind = async (css: string, path: string) => {
+  const tailwind = async (css: string, path: string, dir?: string) => {
     const run = tailwindQueue.then(async () => {
-      const built = await buildTailwind(css, path, tailwindSources, tailwindRead);
+      const built = await buildTailwind(css, path, tailwindSources, tailwindRead, dir);
       tailwindBytes += Buffer.byteLength(built);
       if (tailwindBytes > MAX_TAILWIND_CSS_BYTES)
         throw new Error(
@@ -590,7 +590,7 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
                 if (inline.loader === "js")
                   await assertScript(inline.contents, "js", entry, `A module script in ${entry}`);
                 if (inline.loader === "css" && usesTailwind(inline.contents))
-                  return tailwind(inline.contents, posix.join(page!.base, posix.basename(entry)));
+                  return tailwind(inline.contents, entry, page!.base);
                 return inline;
               });
               build.onLoad({ filter: /.*/, namespace: BUILTIN_NAMESPACE }, (args) => {

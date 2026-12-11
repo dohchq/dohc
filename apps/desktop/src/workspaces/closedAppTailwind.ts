@@ -12,27 +12,39 @@ const MAX_CANDIDATE_LENGTH = 256;
 // esbuild parses what Tailwind writes, about 46 bytes for each utility. A large Tailwind site ships under 200 KB.
 export const MAX_TAILWIND_CSS_BYTES = 4 * 1024 * 1024;
 
+/** A CSS comment or string, matched before anything inside it can be. */
+const COMMENT_OR_STRING = String.raw`\/\*[^]*?\*\/|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'`;
+
 /**
  * Whether Tailwind builds this stylesheet. Comments are skipped here only: a rule hidden from this check reaches
  * esbuild, which refuses a `tailwindcss` import. The refusals below read the raw text, so nothing hides from them.
  */
-export const usesTailwind = (css: string) => TAILWIND_RULE.test(css.replace(/\/\*[^]*?\*\//g, " "));
+export const usesTailwind = (css: string) =>
+  TAILWIND_RULE.test(
+    css.replace(new RegExp(COMMENT_OR_STRING, "g"), (token) =>
+      token.startsWith("/*") ? " " : token,
+    ),
+  );
 
 /**
  * Every word in the app's source that could be a class name. Tailwind ignores the rest, so this reads more than it
  * needs and never runs code. A quoted arbitrary value such as `content-['*']` is kept whole as well.
  */
-export function tailwindCandidates(texts: Iterable<string>): string[] {
+export function tailwindCandidates(
+  files: Iterable<readonly [path: string, text: string]>,
+): string[] {
   const found = new Set<string>();
+  let current = "";
   const add = (word: string) => {
     if (!word || word.length > MAX_CANDIDATE_LENGTH || found.has(word)) return;
     if (found.size === MAX_TAILWIND_CANDIDATES)
       throw new Error(
-        `The app's files hold more than ${MAX_TAILWIND_CANDIDATES.toLocaleString("en-US")} distinct class-like words, the most Tailwind in dohc reads. Move generated text or data out of the app's source files.`,
+        `The app's files hold more than ${MAX_TAILWIND_CANDIDATES.toLocaleString("en-US")} distinct class-like words, the most Tailwind in dohc reads. dohc stopped counting in ${current}. Move generated text or data out of the app's source files.`,
       );
     found.add(word);
   };
-  for (const text of texts) {
+  for (const [path, text] of files) {
+    current = path;
     for (const [word] of text.matchAll(/[^\s"'`]+/g)) {
       if (word.length > MAX_CANDIDATE_LENGTH) continue;
       add(word);
@@ -57,19 +69,20 @@ export interface TailwindSources {
   candidates(): string[];
 }
 
-const text = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+// Not fatal, like the stylesheet that imports it: esbuild has always taken CSS bytes as they are.
+const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
 /**
  * Build one stylesheet with Tailwind. It reads only Tailwind's staged sheets and the app's own CSS, and runs no
- * plugin or config file. `loaded` gets every app file it read.
+ * plugin or config file. `loaded` gets every app file it read. `dir` is the folder its imports resolve from.
  */
 export async function buildTailwind(
   css: string,
   path: string,
   sources: TailwindSources,
   loaded: Set<string>,
+  dir = posix.dirname(path),
 ): Promise<string> {
-  const dir = posix.dirname(path);
   const refuseSource = (file: string, content: string) => {
     if (/@source\b/.test(content))
       throw new Error(
@@ -99,7 +112,7 @@ export async function buildTailwind(
       // Tailwind inlines the file without rebasing its url()s, which then resolve from this stylesheet's folder.
       if (posix.dirname(file) !== dir && /url\(/i.test(content))
         throw new Error(
-          `${file} links to a file with url() and is imported from another folder. Move it next to ${path}.`,
+          `${file} links to a file with url() and is imported from another folder. Move it into ${dir === "." || dir === "" ? "the app's top folder" : `${dir}/`}.`,
         );
       loaded.add(file);
       return { path: file, base: posix.dirname(file), content };
@@ -111,11 +124,16 @@ export async function buildTailwind(
     },
   });
   const built = compiler.build(sources.candidates());
-  // Tailwind inlines every import except a URL, which it keeps as written without asking loadStylesheet.
-  const kept = /@import\s+(?:url\(\s*)?["']?([^"')\s;]+)/.exec(built);
-  if (kept)
+  // Tailwind inlines every import except a url(), which it keeps as written without asking loadStylesheet.
+  for (const [, url] of built.matchAll(
+    new RegExp(`${COMMENT_OR_STRING}|@import\\s+(?:url\\(\\s*)?["']?([^"')\\s;]+)`, "g"),
+  )) {
+    if (!url) continue;
     throw new Error(
-      `${path} loads ${kept[1]} from outside the app. Save a copy in the app folder and link to that instead.`,
+      /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/)/.test(url)
+        ? `${path} loads ${url} from outside the app. Save a copy in the app folder and link to that instead.`
+        : `${path} imports ${url} with url(), which Tailwind doesn't read. Write @import "${url}"; instead.`,
     );
+  }
   return built;
 }

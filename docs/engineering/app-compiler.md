@@ -35,9 +35,9 @@ The kit digest also names the Tailwind version, so changing it changes `compiler
 The native Oxide scanner is not used.
 
 - A stylesheet, or a page's inline `<style>`, that holds a Tailwind at-rule goes through `closedAppTailwind.ts` before esbuild sees it. Other CSS is untouched.
-- `@import "tailwindcss"` and its subpaths load the staged stylesheets. A relative `@import` loads a captured `.css` input. A loaded file that uses `url()` must sit in the importing file's folder, because esbuild resolves its `url()` against that folder.
+- `@import "tailwindcss"` and its subpaths load the staged stylesheets. A relative `@import` loads a captured `.css` input; `@import url(...)` is refused, because Tailwind keeps it as written. A page's inline style resolves imports from the page's `<base href>`. A loaded file that uses `url()` must sit in the importing file's folder, because esbuild resolves its `url()` against that folder.
 - `loadModule` always throws, so `@plugin` and `@config` fail with a named error. `@source` is refused, because it can name files outside the inputs and `@source inline()` expands brace ranges.
-- Candidates come from a bounded scan of the captured script, `.html` and `.json` inputs, read once per build. The scan stops at 250,000 distinct words of at most 256 characters, with an error that names the limit. Tailwind holds about 1.2 KB per candidate. dohc's own renderer holds about 111,000.
+- Candidates come from a bounded scan of the captured script, `.html` and `.json` inputs, read once per build. The scan stops at 250,000 distinct words of at most 256 characters, with an error that names the limit and the file where counting stopped. Tailwind holds about 1.2 KB per candidate. dohc's own renderer holds about 111,000.
 - Tailwind writes about 46 bytes of CSS per utility, and esbuild then parses it. A build stops once Tailwind has written 4 MiB of CSS across the app's stylesheets, with an error that names the limit and the amount. A large Tailwind site ships under 200 KB.
 - Stylesheets build one at a time, so two sheets don't hold candidate memory together.
 - `compiler-process.test.mjs` builds an app at both bounds inside the job's 1 GiB bound: 249,999 candidates, 42,000 of them utilities, in two stylesheets. With 250,000 utilities and no CSS bound, esbuild ran out of memory at the job bound.
