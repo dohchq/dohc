@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { projectTreePath } from "./file-tree-optimistic";
 import { SetWorkspaceUiStatePayload } from "../../ipc/bridgeContract";
 import {
   parseTab,
@@ -534,6 +535,35 @@ describe("remapWorkbenchPaths (rename/move/delete projection)", () => {
     expect(remapped.editorGroups[0].activeTab).toBe("left-renamed.md");
     expect(remapped.editorGroups[1].tabs.map((tab) => tab.path)).toEqual(["right.md"]);
     expect(remapped.editorGroups[1].activeTab).toBe("right.md");
+  });
+
+  it("closes an app's tab when its folder is deleted, and follows the folder when it moves", () => {
+    const app = siteTabPath("new-app");
+    const state = withTabs(app, "notes.md");
+    const deleted = remapWorkbenchPaths(state, (path) =>
+      projectTreePath(path, [{ id: "1", kind: "delete-folder", path: "new-app" }]),
+    );
+    expect(allTabs(deleted).map((tab) => tab.path)).toEqual(["notes.md"]);
+    expect(
+      remapClosedTabs(
+        [
+          {
+            groups: [DEFAULT_EDITOR_GROUP_ID],
+            tabs: [{ path: app, groupId: DEFAULT_EDITOR_GROUP_ID, index: 0, shown: true }],
+          },
+        ],
+        (path) => projectTreePath(path, [{ id: "1", kind: "delete-folder", path: "new-app" }]),
+      ),
+    ).toEqual([]);
+    const moved = remapWorkbenchPaths(state, (path) =>
+      projectTreePath(path, [
+        { id: "2", kind: "folder", fromPath: "new-app", toPath: "apps/new-app" },
+      ]),
+    );
+    expect(allTabs(moved).map((tab) => tab.path)).toEqual([
+      siteTabPath("apps/new-app"),
+      "notes.md",
+    ]);
   });
 });
 
