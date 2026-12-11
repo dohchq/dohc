@@ -8518,6 +8518,7 @@ let ownerAppPublicationForCli:
 let ownerAppResponsesForCli:
   | ((
       input: import("@dohc/cli/app-responses").OwnerAppResponsesRequest,
+      author: MomentWriteAuthor | undefined,
     ) => Promise<import("@dohc/cli/app-responses").OwnerAppResponsesResult>)
   | undefined;
 let ownerLiveStopAgainForCli:
@@ -8843,9 +8844,9 @@ const { startDesktopCliServer } = createDesktopCliServer({
     if (!ownerAppPublicationForCli) throw new Error("App publication is not ready. Try again.");
     return ownerAppPublicationForCli(input, agent);
   },
-  ownerAppResponses: (input) => {
+  ownerAppResponses: (input, author) => {
     if (!ownerAppResponsesForCli) throw new Error("App responses are not ready. Try again.");
-    return ownerAppResponsesForCli(input);
+    return ownerAppResponsesForCli(input, author);
   },
   // The executor calls the Automations panel's IPC makes. A CLI request
   // opened the workspace, and each call waits for its automations to load.
@@ -12975,20 +12976,10 @@ function registerIpcHandlers(): void {
     ...ownerResponseDependencies,
     withWorkspaceOperation: (_caller, workspaceId, work) =>
       workspaceAuthorities.withOperation(workspaceId, work),
-    // During a run an automation started, a removal through the CLI is the
-    // run's agent's, so the removed record's claims carry the run's depth.
-    undoAcceptedResponse: (workspace, input) => {
-      const depth = activity.agentRunDepth(workspace.workspaceId);
-      return undoAcceptedResponse(
-        workspace,
-        input,
-        depth > 0
-          ? { kind: "agent", agentId: "dohc-mcp", onBehalfOf: localUserId(), depth }
-          : undefined,
-      );
-    },
+    // The socket names the agent a removal is, with its run and depth.
+    undoAcceptedResponse,
   });
-  ownerAppResponsesForCli = (input) => cliOwnerResponses(input.workspaceId, input);
+  ownerAppResponsesForCli = (input, author) => cliOwnerResponses(input.workspaceId, input, author);
   const { handlers: sharedChannelHandlers } = createSharedChannelsIpc<
     DesktopRendererWorkspaceOperation["workspace"],
     DesktopRendererWorkspaceOperation

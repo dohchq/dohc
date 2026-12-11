@@ -8,6 +8,7 @@ import {
   type AppResponseUndoSelection,
   type AppResponseUndoResult,
 } from "../workspaces/ownerAppResponseModeration";
+import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { credentialScopedOperation } from "../workspaces/credentialScopedOperation";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
@@ -31,9 +32,11 @@ export function createOwnerAppResponsesHandler<
   undoAcceptedResponse(
     workspace: Workspace,
     input: AppResponseUndoSelection,
+    author?: MomentWriteAuthor,
   ): Promise<Omit<AppResponseUndoResult, "acceptanceId">>;
 }) {
-  return async (caller: Caller, raw: unknown) => {
+  // `author` is the agent an agent door's removal is; the window's is the person's.
+  return async (caller: Caller, raw: unknown, author?: MomentWriteAuthor) => {
     const input = OwnerAppResponsesRequest.parse(raw);
     return deps.withWorkspaceOperation(caller, input.workspaceId, async (operation) => {
       operation.assertCurrent();
@@ -83,7 +86,7 @@ export function createOwnerAppResponsesHandler<
         assertCurrent: session.assertCurrent,
         readAcceptances,
         undoAcceptedResponse: (selection) =>
-          session.run(() => deps.undoAcceptedResponse(operation.workspace, selection)),
+          session.run(() => deps.undoAcceptedResponse(operation.workspace, selection, author)),
       });
       return OwnerAppResponsesResult.parse({ action: "undo", ...result });
     });
