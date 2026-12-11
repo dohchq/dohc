@@ -165,7 +165,7 @@ function collectBlockText(node: JSONContent, lines: string[], raw: string[]): vo
 function parseTopLevelBlocks(body: string) {
   if (!body.trim()) return [];
   const doc = readingLinkSpelling(true, () =>
-    parseRichdocMarkdown(body, undefined, undefined, true),
+    parseRichdocMarkdown(body, undefined, undefined, true, true),
   );
   return (doc.content ?? []).map((node) => {
     const lines: string[] = [];

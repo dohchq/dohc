@@ -3,7 +3,12 @@ import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import commonmark from "./fixtures/commonmark-edit-meaning.json";
-import { markdownToYDoc, NoteDoesNotFitError, yDocToMarkdown } from "./import-export.js";
+import {
+  CURRENT_READING,
+  markdownToYDoc,
+  NoteDoesNotFitError,
+  yDocToMarkdown,
+} from "./import-export.js";
 import {
   isLossyDocument,
   isLossyDocumentState,
@@ -46,19 +51,18 @@ it("flags every CommonMark example whose meaning an edit would change", () => {
   expect(commonmark.examples).toHaveLength(646);
   // A character reference shows as its character, so `&#32;` or `&#42;`
   // where the file had a space or `*` keeps the meaning.
-  expect(changed).toHaveLength(80);
+  expect(changed).toHaveLength(67);
   expect(misses).toEqual([]);
   // Example 353, `` `foo`bar` ``, differs only in a code span marked reads
   // two ways. Flagging more would open ordinary notes read-only.
   expect(extra.length).toBeLessThanOrEqual(1);
 });
 
-const lossySource = "1. Run this:\n\n       pnpm install\n\n2. Done\n";
+const lossySource = "![logo](/docs/logo.png)\n";
 
 it.each([
   ["inline code under a link", "[`code`](/reference)\n"],
-  ["an image with a root-relative path", "![logo](/docs/logo.png)\n"],
-  ["code indented under a list item", lossySource],
+  ["an image with a root-relative path", lossySource],
   ["a comment that never closes", "<!-- draft\n\nNotes\n"],
   ["preformatted text that never closes", "<pre>\nfoo\n"],
   ["preformatted text closed by another tag", "<pre>\n</script>\n"],
@@ -119,6 +123,23 @@ it.each([
 ])("writes a list mixing plain and task items as the one list it is: %j", (markdown) => {
   expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
   expect(isLossyMarkdown(markdown)).toBe(false);
+});
+
+it.each([
+  ["- buy milk\n\n- [ ] call mum\n"],
+  ["- a\n\n- b\n"],
+  ["- [ ] a\n\n- [x] b\n"],
+  ["1. a\n\n2. b\n"],
+  ["- a\n\n  more about a\n\n- b\n"],
+  ["- trip\n  - buy milk\n\n  - [ ] call mum\n"],
+  ["> - buy milk\n>\n> - [ ] call mum\n"],
+])("keeps the blank lines of a list spaced with them: %j", (markdown) => {
+  expect(yDocToMarkdown(markdownToYDoc(markdown, CURRENT_READING))).toBe(markdown);
+  expect(isLossyMarkdown(markdown)).toBe(false);
+});
+
+it("still asks before saving a note seeded tight from a loose list", () => {
+  expect(isLossyDocument(seeded("- a\n\n- b\n"), null)).toBe(true);
 });
 
 it("does not flag a respelling that keeps the meaning", () => {

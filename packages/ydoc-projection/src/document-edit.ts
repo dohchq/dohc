@@ -21,6 +21,7 @@ import { readBodySequence } from "./bodySequenceYjs.js";
 import { escapeHighlightMarkdown, LITERAL_PUNCTUATION } from "./dohc-markdown-extensions.js";
 import { frontmatterYaml } from "./frontmatter.js";
 import {
+  CURRENT_READING,
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   markdownToYDoc,
@@ -117,7 +118,7 @@ export function documentMarkdownOf(doc: Y.Doc): string {
 export function settledDocumentMarkdown(markdown: string): string {
   try {
     // Read as a note's first open seeds it, so its short links read as an edit finds them.
-    const doc = markdownToYDoc(markdown, { linkSpelling: true, literalPunctuation: true });
+    const doc = markdownToYDoc(markdown, CURRENT_READING);
     try {
       return documentMarkdownOf(doc);
     } finally {
@@ -311,7 +312,7 @@ function blockChange(
   const targetOf = (literalPunctuation: boolean) => {
     const replacement: ProseMirrorNode[] = [];
     if (markdown.trim() !== "") {
-      const parsed = parseRichdocMarkdown(markdown, "source", note, literalPunctuation);
+      const parsed = parseRichdocMarkdown(markdown, "source", note, literalPunctuation, true);
       schema.nodeFromJSON(parsed).forEach((block) => {
         replacement.push(block);
       });

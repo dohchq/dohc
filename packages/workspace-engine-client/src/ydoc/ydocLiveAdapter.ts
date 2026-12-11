@@ -4,6 +4,7 @@ import { detachedYdocEdit, YdocPendingEdits, type YdocPendingEdit } from "./ydoc
 import { isWellFormedUtf16, Utf16Ledger } from "./utf16Ledger";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
 import {
+  CURRENT_READING,
   keepsFileSpelling,
   markdownToYDoc,
   NoteDoesNotFitError,
@@ -288,7 +289,7 @@ export interface LargeSeedReading {
  */
 export function buildRichdocSeed(markdown: string, clients: SeedClients): Uint8Array {
   const clientID = seedClientOf(clients, keepsFileSpelling(markdown));
-  const doc = markdownToYDoc(markdown, { clientID, linkSpelling: true, literalPunctuation: true });
+  const doc = markdownToYDoc(markdown, { clientID, ...CURRENT_READING });
   try {
     let projection: string | undefined;
     try {
