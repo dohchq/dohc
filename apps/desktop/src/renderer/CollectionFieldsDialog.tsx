@@ -8,6 +8,7 @@ import {
   formatIsoDate,
   parseDateInput,
 } from "@dohc/collection-views/calendar-dates";
+import { fieldChangeRefusalWords } from "../ipc/errorWords";
 import { Overlay } from "./Overlay";
 import {
   CollectionMigrationReviewDialog,
@@ -364,7 +365,11 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
       }
     } catch (error) {
       const { onRetry } = props;
-      if (active.current && !abort.signal.aborted)
+      // Records that stop the change are named here, where it was asked; trying again would refuse again.
+      const refusal = fieldChangeRefusalWords(error);
+      if (refusal !== null) {
+        if (active.current && !abort.signal.aborted) setError({ target: "form", message: refusal });
+      } else if (active.current && !abort.signal.aborted)
         props.onError(
           "dohc could not prepare this field change.",
           error,

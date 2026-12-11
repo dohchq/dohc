@@ -12,6 +12,19 @@ import { generateDatasetSchema } from "./datasetGenerator";
 const quote = (name: string) => `"${name}"`;
 const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const temporary = () => `migration_${randomUUID().replaceAll("-", "")}`;
+// Marks the sentence a field change's guard refuses with, wherever the runtime's failure carries it.
+const FIELD_REFUSAL = "dohc-field-refusal: ";
+
+/** A field change that records stop. The message is the sentence to show where the change was asked. */
+class FieldChangeRefusalError extends Error {
+  override name = "FieldChangeRefusalError";
+}
+/** The refusal a field change's guard raised, if this failure is one. */
+export function fieldChangeRefusal(error: unknown): FieldChangeRefusalError | null {
+  const message = error instanceof Error ? error.message : "";
+  const at = message.indexOf(FIELD_REFUSAL);
+  return at < 0 ? null : new FieldChangeRefusalError(message.slice(at + FIELD_REFUSAL.length));
+}
 
 function tableConstraints(sql: string): string[] {
   const start = sql.indexOf("("),
@@ -189,7 +202,7 @@ export function generateFieldMigration(input: {
     const guard = temporary();
     sql.push(
       `CREATE TABLE ${quote(guard)} (message TEXT);`,
-      `CREATE TRIGGER ${quote(`${guard}_check`)} BEFORE INSERT ON ${quote(guard)} BEGIN SELECT RAISE(ABORT, NEW.message); END;`,
+      `CREATE TRIGGER ${quote(`${guard}_check`)} BEFORE INSERT ON ${quote(guard)} BEGIN SELECT RAISE(ABORT, ${literal(FIELD_REFUSAL)} || NEW.message); END;`,
       ...refusals.map((refusal) => `INSERT INTO ${quote(guard)} ${refusal};`),
       `DROP TABLE ${quote(guard)};`,
     );

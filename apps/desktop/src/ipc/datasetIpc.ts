@@ -47,7 +47,10 @@ import {
   type LocalDatasetMigrationPreparation,
 } from "../workspaces/localDatasetMigration";
 import { generateDatasetHistoryRestore } from "../workspaces/datasetHistoryRestore";
-import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration";
+import {
+  fieldChangeRefusal,
+  hasGeneratedDatasetSources,
+} from "../workspaces/datasetFieldMigration";
 import { generateDatasetSchemaChange } from "../workspaces/datasetSchemaChanges";
 import { generateDatasetRelationChoices } from "../workspaces/datasetRelationChoices";
 import { collectionChangeProposal } from "../workspaces/collectionChange";
@@ -1528,7 +1531,7 @@ export function createDatasetHandler<
               });
             })().catch(async (error: unknown) => {
               await restore?.().catch(() => {});
-              throw error;
+              throw fieldChangeRefusal(error) ?? error;
             });
             current();
             if (

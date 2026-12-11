@@ -394,9 +394,10 @@ it.each([
         type: "number",
         required: true,
       }),
-    ).rejects.toThrow(
-      `Cannot change Name to a number: ${refusal}. Change those values in Name, then review again.`,
-    );
+    ).rejects.toMatchObject({
+      name: "FieldChangeRefusalError",
+      message: `Cannot change Name to a number: ${refusal}. Change those values in Name, then review again.`,
+    });
     expect(f.host.describe(id(1)).revision).toBe(1);
   },
 );
@@ -426,9 +427,10 @@ it.each([
       type: "text",
       required: true,
     }),
-  ).rejects.toThrow(
-    `Cannot make Name required: ${refusal} no Name. Fill them in, then review again.`,
-  );
+  ).rejects.toMatchObject({
+    name: "FieldChangeRefusalError",
+    message: `Cannot make Name required: ${refusal} no Name. Fill them in, then review again.`,
+  });
   expect(f.host.describe(id(1)).revision).toBe(1);
 });
 
