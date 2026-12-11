@@ -112,6 +112,17 @@ describe.each(["local", "collaboration"] as const)("plain text copied from a %s 
     );
   });
 
+  it.each([
+    ["a list item", "- one item\n- two\n", "one item"],
+    ["a quote", "> quoted words here\n", "quoted words"],
+    ["a table cell", "| cell words | b |\n| --- | --- |\n| c | d |\n", "cell words"],
+  ])("is just the text when it comes from inside %s", async (_, source, words) => {
+    const editor = await open(mode, source);
+    expect(copiedText(editor, positionOf(editor, words), positionOf(editor, words, true))).toBe(
+      words,
+    );
+  });
+
   it("keeps inline HTML the page holds as written", async () => {
     const editor = await open(mode, "Press <kbd>Ctrl</kbd> now.\n");
     expect(copiedText(editor, positionOf(editor, "Press"), positionOf(editor, "now", true))).toBe(

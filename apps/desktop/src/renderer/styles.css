@@ -1209,7 +1209,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  border: 1px dashed var(--dohc-line);
+  border: 1px dashed var(--dohc-raised-line);
   border-radius: inherit;
   background: var(--dohc-panel);
   padding: 10px 14px;
