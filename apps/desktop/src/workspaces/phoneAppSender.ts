@@ -12,6 +12,7 @@ import type { CloudCredentials } from "./cloudCredentialStore";
 import type { CloudSyncSnapshot } from "./relaySyncEngine";
 import { prepareOwnerAppPublication, readLocalAppSource } from "./ownerAppPublication";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
+import { stripAppGrants } from "@dohc/security-contract/app-grants";
 import { validateUserWritePath } from "@dohc/workspace-core";
 
 const SIGNALS = new Set(SITE_DISCOVERY_FILE_NAMES);
@@ -372,7 +373,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       if (prepared.sourceRevision !== revision || !deps.synced(workspace))
         return later(workspaceId);
       // Agent messages and the work summary stay on the owner's computer: the phone gets the app without them.
-      const { workSummary: _, agent: __, ...candidate } = prepared;
+      const candidate = stripAppGrants("ownerPhone", prepared);
       await admit();
       for (const file of files) {
         signal.throwIfAborted();

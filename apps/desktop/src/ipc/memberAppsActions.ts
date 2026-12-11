@@ -4,6 +4,7 @@ import { dirname, join, posix } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
+import { appGrantRefusal } from "@dohc/security-contract/app-grants";
 import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { workspaceDestinationError } from "@dohc/workspace-contracts/workspace-paths";
@@ -120,14 +121,8 @@ export function promotedAppFiles(folder: string, files: ReadonlyArray<SourceFile
     const declared = parseAppPublicationDeclaration(manifest.bytes, folder, {
       folder: placed.map((file) => file.path),
     });
-    if (declared.external?.length)
-      throw new Error(
-        "This app calls outside services, which official apps can't do yet. Ask its author for a version without them.",
-      );
-    if (declared.workSummary)
-      throw new Error("This app reads the daily work summary, which only its owner's apps can do.");
-    if (declared.agent)
-      throw new Error("This app sends messages to an agent, which only its owner's apps can do.");
+    const refused = appGrantRefusal("member", declared, false);
+    if (refused) throw new Error(refused.reason);
     const outside = declared.inputs.find((path) => !path.startsWith(`${folder}/`));
     if (outside) throw new Error(`This app reads ${outside}, outside its own folder.`);
   }

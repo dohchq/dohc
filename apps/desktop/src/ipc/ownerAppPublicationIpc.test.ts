@@ -438,8 +438,10 @@ describe("owner app publication", () => {
         }),
       ),
     );
-    await expect(h.prepare()).rejects.toThrow("can't be shared");
-    await expect(h.cli("w", prepareInput)).rejects.toThrow("can't be shared");
+    const refused =
+      'This app reads the daily work summary, so it runs only on its owner\'s computer. Share a version without "workSummary" in its app.publish.json.';
+    await expect(h.prepare()).rejects.toThrow(refused);
+    await expect(h.cli("w", prepareInput)).rejects.toThrow(refused);
   });
 
   it("refuses to share an app that messages its owner's agent, from any caller", async () => {
@@ -455,10 +457,93 @@ describe("owner app publication", () => {
         }),
       ),
     );
-    await expect(h.prepare()).rejects.toThrow(
-      "sends messages to your agent, so it can't be shared",
+    const refused = "This app sends messages to an agent, so it runs only on its owner's computer.";
+    await expect(h.prepare()).rejects.toThrow(refused);
+    await expect(h.cli("w", prepareInput)).rejects.toThrow(refused);
+  });
+
+  it("shares an app that calls outside services only from the window, and republishes it when it moves", async () => {
+    const h = harness();
+    const usage = {
+      method: "GET",
+      url: "https://api.example.com/usage",
+      secret: { name: "EXAMPLE_KEY", header: "X-Api-Key" },
+    };
+    h.source.set(
+      "app/app.publish.json",
+      Buffer.from(
+        JSON.stringify({
+          entryPath: "index.js",
+          inputs: ["index.js"],
+          packageMap: {},
+          external: { usage },
+        }),
+      ),
     );
-    await expect(h.cli("w", prepareInput)).rejects.toThrow("can't be shared");
+    await expect(h.cli("w", prepareInput)).rejects.toThrow(
+      "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
+    );
+    await h.approve(await h.prepare());
+    const published = () =>
+      h.relay.mock.calls
+        .filter(([, path, init]) => path === "/sync/w/app-publications" && init?.method === "POST")
+        .map(([, , init]) => JSON.parse(String(init!.body)));
+    const [first] = published();
+    // The app's folder and its link moved to moved/, and the relay withdrew the old version.
+    for (const name of ["app.publish.json", "index.js"]) {
+      h.source.set(`moved/${name}`, h.source.get(`app/${name}`)!);
+      h.source.delete(`app/${name}`);
+    }
+    h.grant.selector = { paths: ["moved"], versionId: null };
+    const oldId = "b".repeat(64);
+    const relay = h.relay.getMockImplementation()!;
+    h.relay.mockImplementation(async (credentials, path, init) => {
+      if (path === "/sync/w/shares/links?") return relay(credentials, "/sync/w/shares/links", init);
+      if (path === "/sync/w/app-publications" && !init?.method)
+        return {
+          publications: [
+            {
+              publicationId: oldId,
+              authorityRevision: 1,
+              audience: "link",
+              shareId: "s",
+              grantId: "g",
+              active: false,
+              linkCurrent: true,
+              collectionCapability: null,
+              datasetCapabilities: [],
+              manifestUnavailable: false,
+              movedToRoot: "moved",
+              appRoot: "app",
+              sourceRevision: hash("old"),
+            },
+          ],
+          nextCursor: null,
+        };
+      if (path === `/sync/w/app-publications/${oldId}`)
+        return {
+          candidate: first.candidate,
+          active: false,
+          owner: { shareId: "s", grantId: "g", generation: h.grant.generation },
+        };
+      return relay(credentials, path, init);
+    });
+    const files = (first.candidate.inputs as { path: string; sha256: string }[]).map((file) => ({
+      path: `moved${file.path.slice("app".length)}`,
+      sha256: file.sha256,
+    }));
+    await expect(
+      h.cli.follow(
+        "share-move:w",
+        "w",
+        { sequence: 1, from: "app", to: "moved", files },
+        { assertCurrent() {}, sync: async () => {}, refresh: async () => {} },
+      ),
+    ).resolves.toBe(true);
+    expect(published()[1]).toMatchObject({
+      movedFromPublicationId: oldId,
+      candidate: { appRoot: "moved", external: first.candidate.external },
+    });
   });
 
   it("refuses approval of a different digest before upload", async () => {

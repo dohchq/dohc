@@ -20,7 +20,7 @@ const credentials = {
   token: "token",
 };
 const REFUSED =
-  "Apps that create Collection files or call outside services open on your phone only through a link.";
+  "This app calls outside services with a workspace secret, so it opens on your phone only through a link. Share it by link in the dohc window.";
 
 const html = (...roots: string[]) => roots.map((root) => `${root}/index.html`);
 const prepared = (appRoot: string, sourceRevision: string, extra: object = {}): Prepared => ({

@@ -17,7 +17,7 @@ import { posix } from "node:path";
 import { RelaySessionError } from "../mainChatIpcHandlers";
 import { AppReadiness } from "@dohc/cli/app-publication";
 import { CHANNELS } from "./channels";
-import { localOwnerCliCaller } from "./localOwnerAppPublication";
+import { appGrantRefusal } from "@dohc/security-contract/app-grants";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import { RelayShareLinkListResponse, type RelayShareLinkRow } from "./bridgeContract";
@@ -433,14 +433,10 @@ export function createOwnerAppPublicationHandler<
         session.assertCurrent();
         operation.signal.throwIfAborted();
         const candidate = prepared.candidate;
-        if (candidate.external && callerKey === localOwnerCliCaller(selection.workspaceId))
-          throw new Error(
-            "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
-          );
-        if (candidate.workSummary)
-          throw new Error("This app reads your daily work summary, so it can't be shared.");
-        if (candidate.agent)
-          throw new Error("This app sends messages to your agent, so it can't be shared.");
+        // A moved app the owner already shared republishes as the window approved it.
+        const fromWindow = dependencies.fromWindow === true || inherited !== undefined;
+        const refused = appGrantRefusal("share", candidate, fromWindow);
+        if (refused) throw new Error(refused.reason);
         const capabilities = await Promise.all(
           candidate.capabilities.map(async (capability) => {
             if (capability.kind !== "dataset") return capability;

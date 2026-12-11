@@ -1,4 +1,5 @@
 import { parseApprovalAgent } from "@dohc/security-contract/approval-provenance";
+import { appGrantRefusal } from "@dohc/security-contract/app-grants";
 import { readBoundedJson } from "@dohc/service-http";
 import {
   parseAppPublicationCandidate,
@@ -65,10 +66,6 @@ function parseAppRoot(appRoot: unknown): string {
   return appRoot;
 }
 
-const WORK_SUMMARY_OWNER_ONLY =
-  "Apps that read the daily work summary run only on the owner's computer.";
-const AGENT_OWNER_ONLY = "Apps that message an agent run only on the owner's computer.";
-
 export function createOwnerAppPublicationRoutes(options: {
   storage: SyncRelayStorage;
   limits?: AppPublicationLimits;
@@ -96,12 +93,9 @@ export function createOwnerAppPublicationRoutes(options: {
   ) {
     throw new Error("Invalid app publication limits.");
   }
-  const desktopOnly = async (fromDesktop: () => Promise<boolean>) => {
-    if (!(await fromDesktop()))
-      throw relayError(
-        "conflict",
-        "Share an app that calls outside services from the dohc desktop app.",
-      );
+  // The relay can't see the dohc window, so a grant only the window approves needs the owner's desktop session.
+  const desktopOnly = async (fromDesktop: () => Promise<boolean>, reason: string) => {
+    if (!(await fromDesktop())) throw relayError("conflict", reason);
   };
   return async (
     request: Request,
@@ -278,9 +272,9 @@ export function createOwnerAppPublicationRoutes(options: {
       }
       if (route.action === "reactivate") {
         const { candidate } = storage.readAppPublication(lookup!);
-        if (candidate.workSummary) throw badRequest(WORK_SUMMARY_OWNER_ONLY);
-        if (candidate.agent) throw badRequest(AGENT_OWNER_ONLY);
-        if (candidate.external) await desktopOnly(fromDesktop);
+        const refused = appGrantRefusal("share", candidate, false);
+        if (refused?.rule === "window") await desktopOnly(fromDesktop, refused.reason);
+        else if (refused) throw badRequest(refused.reason);
       }
       if (route.action === "withdraw") {
         const created = input.expectedCreatedAtMs;
@@ -374,18 +368,16 @@ export function createOwnerAppPublicationRoutes(options: {
     } catch {
       throw badRequest("Invalid publication candidate.");
     }
-    if (candidate.workSummary) throw badRequest(WORK_SUMMARY_OWNER_ONLY);
-    if (candidate.agent) throw badRequest(AGENT_OWNER_ONLY);
     const creates = candidate.capabilities.some(
       (capability) => capability.kind === "collection-create",
     );
     if (creates && candidate.external)
       throw badRequest("Apps that create Collection files can't call outside services.");
-    if (own && (creates || candidate.external))
-      throw badRequest(
-        "Apps that create Collection files or call outside services open on your phone only through a link.",
-      );
-    if (candidate.external) await desktopOnly(fromDesktop);
+    const refused = appGrantRefusal(own ? "ownerPhone" : "share", candidate, false);
+    if (refused && refused.rule !== "window") throw badRequest(refused.reason);
+    if (own && creates)
+      throw badRequest("Apps that create Collection files open on your phone only through a link.");
+    if (refused) await desktopOnly(fromDesktop, refused.reason);
     if (workspace && creates)
       throw badRequest("Apps that create Collection files share only on a link.");
     let agent;

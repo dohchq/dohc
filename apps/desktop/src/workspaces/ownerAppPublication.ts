@@ -3,6 +3,7 @@ import {
   sortAppExternalOperations,
   type AppExternalOperation,
 } from "@dohc/security-contract/app-external";
+import { appGrantRefusal } from "@dohc/security-contract/app-grants";
 import { resolveDatasetAddress } from "./datasetAddress";
 import { assertSourcePathsNotDeferred } from "./datasetSourceCapture";
 import { isPortableNamePath, nameSlug } from "@dohc/workspace-contracts/names";
@@ -678,18 +679,9 @@ async function prepareAppSources(
   );
   if (declared.external && dependencies.sharedPath)
     throw new Error("Shared app verification does not run external service calls.");
-  if (declared.external && dependencies.resolveDatasetCapability)
-    throw new Error(
-      "Personal apps can't call outside services. Only the workspace's owner can approve that.",
-    );
-  if (declared.workSummary && dependencies.resolveDatasetCapability)
-    throw new Error(
-      "Personal apps can't read the daily work summary. Only the workspace's owner can approve that.",
-    );
-  if (declared.agent && dependencies.resolveDatasetCapability)
-    throw new Error(
-      "Personal apps can't send messages to an agent. Only the workspace's owner can approve that.",
-    );
+  const refused =
+    dependencies.resolveDatasetCapability && appGrantRefusal("member", declared, false);
+  if (refused) throw new Error(refused.reason);
   if (declared.collection && dependencies.resolveDatasetCapability && !dependencies.sharedPath)
     throw new Error(
       "Personal apps can't add files to a document Collection. Use a Collection with actions instead.",

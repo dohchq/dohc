@@ -8,6 +8,7 @@ import {
   parseAppPublicationCandidate,
   type AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
+import { appGrantRefusal } from "@dohc/security-contract/app-grants";
 import {
   parseApprovalAgent,
   type ApprovalAgent,
@@ -181,11 +182,6 @@ interface StoredInProgressStep {
   migrationSha256?: string;
   checkpointSha256?: string;
 }
-
-export const WORK_SUMMARY_WINDOW_ONLY =
-  "This app reads your daily work summary. Approve it in the dohc window: open the app and choose Review.";
-export const AGENT_WINDOW_ONLY =
-  "This app can send your agent messages. Approve it in the dohc window: open the app and choose Review.";
 
 export type StagedAppProposal = StoredStageProposal;
 
@@ -374,8 +370,8 @@ async function readProposalIn(
     )
       return null;
     parsed.stageId = stageId;
-    if (parseAppPublicationCandidate(parsed.app.candidate, APP_PUBLICATION_LIMITS).external)
-      return null;
+    const candidate = parseAppPublicationCandidate(parsed.app.candidate, APP_PUBLICATION_LIMITS);
+    if (appGrantRefusal("stage", candidate, false)) return null;
     if (
       sha256(JSON.stringify(parsed.app.candidate)) !== parsed.app.candidateDigest ||
       computeReviewDigest({
@@ -967,10 +963,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
       );
       deps.assertCurrent();
       input.signal.throwIfAborted();
-      if (preparedApp.candidate.external)
-        throw new Error(
-          "This app calls outside services with a workspace secret, so it can't be staged. Approve it in the dohc window.",
-        );
+      const refused = appGrantRefusal("stage", preparedApp.candidate, false);
+      if (refused) throw new Error(refused.reason);
       const compiledManifest = preparedApp.candidate.inputs.find(
         (entry) => entry.path === manifestPath,
       );
@@ -1137,9 +1131,12 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           stageId,
           input.reviewDigest,
         );
-        if (proposal.app.candidate.workSummary && !input.fromWindow)
-          throw new Error(WORK_SUMMARY_WINDOW_ONLY);
-        if (proposal.app.candidate.agent && !input.fromWindow) throw new Error(AGENT_WINDOW_ONLY);
+        const refused = appGrantRefusal(
+          "approve",
+          proposal.app.candidate,
+          input.fromWindow === true,
+        );
+        if (refused) throw new Error(refused.reason);
         const refusal = await input.refuse?.(proposal);
         if (refusal !== undefined) throw new Error(refusal);
         activeStageApprovals.set(lockKey, { stageId, appRoot: proposal.appRoot });
