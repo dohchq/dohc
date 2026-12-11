@@ -556,6 +556,8 @@ async function openForCaller(
       : READ_ONLY_REFUSALS[readOnly.refuse];
     if (refusal) throw new CliCommandError(refusal);
   }
+  const opened = await options.openWorkspace(workspace);
+  // Opening waits for the first account load, so the person is read after it.
   const writer = admitWriter({
     claim: request.args.actor,
     connected: connected ?? undefined,
@@ -563,8 +565,7 @@ async function openForCaller(
     slot,
     personId: options.localPersonId(),
   });
-  const opened = { ...(await options.openWorkspace(workspace)), writer };
-  const context = connected ? { ...opened, connected } : opened;
+  const context = connected ? { ...opened, writer, connected } : { ...opened, writer };
   return run === undefined ? context : { ...context, run };
 }
 

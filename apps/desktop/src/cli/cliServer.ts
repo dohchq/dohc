@@ -869,8 +869,8 @@ export interface CliServerOptions {
   // The person this computer's agents work for: the account, or this
   // installation's id when signed out.
   localPersonId(): string;
-  // The run holding the workspace's run slot, or null. Each request reads it
-  // once, when the socket admits it.
+  // The run holding the workspace's run slot, or null. A request's writer
+  // reads it once, when the socket admits the request.
   agentRunSlot(workspaceId: string): AgentRunSlot;
   // Whether an agent run is active in any workspace on this computer.
   anyAgentRun(): boolean;

@@ -1536,6 +1536,43 @@ describe("CLI socket server", () => {
     expect(ownerAppResponses).toHaveBeenCalledWith(request, null);
   });
 
+  // Right after launch the first account load can still be running. Opening
+  // the workspace waits for it, so the write names the account it settled on.
+  it("names the person the account settles on while the workspace opens", async () => {
+    const ownerAppResponses = vi.fn<NonNullable<CliWorkspaceContext["ownerAppResponses"]>>(
+      async () => ({ action: "undo", items: [], nextCursor: null }),
+    );
+    Object.assign(context, { ownerAppResponses });
+    let person = "installation-local";
+    serverOptions.localPersonId = () => person;
+    serverOptions.openWorkspace = async () => {
+      calls.openWorkspace += 1;
+      person = "account-local";
+      return context;
+    };
+    holdRun("person-run", "default");
+    const request = {
+      action: "undo" as const,
+      workspaceId: WORKSPACE_ID,
+      grantId: "g",
+      limit: 100,
+      operationId: "op-1",
+    };
+    await rawRequest({
+      token,
+      runSecret: RUN_SECRET,
+      protocolVersion: CLI_PROTOCOL_VERSION,
+      verb: "ownerAppResponses",
+      args: { cwd: workspaceRoot, actor: "agent", request },
+    });
+    expect(ownerAppResponses).toHaveBeenCalledWith(
+      request,
+      expect.objectContaining({
+        attribution: expect.objectContaining({ onBehalfOf: "account-local" }),
+      }),
+    );
+  });
+
   it("runs undoAgentRun on an owner workspace as an agent undo and refuses human actor, active runs, runId, and read-only workspaces", async () => {
     const agentRunUndo = vi.fn(
       async (agentRunId: string, _planToken: string, _origin: unknown) => ({

@@ -96,8 +96,8 @@ export function changeAuthor(writer: SocketWriter, displayName: string): ChangeA
   };
 }
 
-// A chat write. An agent's name rides only when it has no id; what an agent
-// reported about itself rides beside it. A person's write carries neither.
+// A chat write. A named agent's write carries its id; any other write carries
+// the name it was sent with. What an agent reported rides only on its write.
 export function chatWriter(
   writer: SocketWriter,
   agentName?: string,
