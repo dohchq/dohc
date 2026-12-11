@@ -586,9 +586,12 @@ describe("local dataset owner adapter", () => {
       contentType: "application/pdf",
       bytes: Buffer.from("%PDF-synthetic"),
     };
-    for (const bytes of [Buffer.from("wrong signature"), Buffer.alloc(20 * 1024 * 1024 + 1)]) {
-      await expect(host.upload({ ...input, bytes })).rejects.toThrow();
-    }
+    await expect(
+      host.upload({ ...input, bytes: Buffer.from("wrong signature") }),
+    ).rejects.toThrow();
+    await expect(
+      host.upload({ ...input, bytes: Buffer.alloc(100 * 1024 * 1024 + 1) }),
+    ).rejects.toThrow("exceeded its limit of 104857600 bytes. It used 104857601 bytes.");
     const huge = Buffer.alloc(1024 * 1024, 32);
     huge.write("%PDF-");
     await expect(host.upload({ ...input, bytes: huge })).rejects.toThrow(/storage is full/);

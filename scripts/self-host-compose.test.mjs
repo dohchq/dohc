@@ -509,7 +509,7 @@ test("every gateway refuses internal paths before proxy handles", () => {
   );
 });
 
-test("every gateway bounds relay bodies at the relay's largest cap, except Collection imports", () => {
+test("every gateway bounds relay bodies at the relay's largest JSON cap, except streamed Collection bodies", () => {
   for (const file of ["Caddyfile", "Caddyfile.private", "Caddyfile.cloudflare"]) {
     const config = readFileSync(`tools/self-host/${file}`, "utf8");
     const relay = config.slice(
@@ -522,12 +522,26 @@ test("every gateway bounds relay bodies at the relay's largest cap, except Colle
       );
     assert.ok(bounded, file);
     const unbounded = new RegExp(bounded[1]);
-    assert.ok(unbounded.test("/sync/w1/datasets/d1/imports/t1"), file);
+    for (const path of [
+      "/sync/w1/datasets/d1/imports/t1",
+      "/sync/w1/datasets/d1/upload",
+      "/sync/shares/s1/datasets/d1/upload",
+      "/sync/w1/app-publications/p1/backend/upload",
+      "/sync/link/app-publications/p1/backend/upload",
+      "/sync/w1/ops/collectionAttachmentUpload",
+    ]) {
+      assert.ok(unbounded.test(path), `${file}: ${path}`);
+    }
     for (const path of [
       "/sync/w1/log",
       "/sync/w1/blobs/abc",
-      "/sync/w1/datasets/d1/upload",
+      "/sync/w1/datasets/d1/invoke",
+      "/sync/w1/datasets/d1/upload/x",
+      "/sync/shares/s1/datasets/d1/imports/t1",
       "/sync/w1/datasets/d1/imports/t1/x",
+      "/sync/w1/app-publications/p1/backend/invoke",
+      "/sync/w1/ops/collectionEdit",
+      "/sync/w1/ops/collectionAttachmentUploadx",
     ]) {
       assert.ok(!unbounded.test(path), `${file}: ${path}`);
     }

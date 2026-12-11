@@ -704,13 +704,16 @@ export function createServerClient(options: {
           const len = rawLen !== null && rawLen !== "" ? Number(rawLen) : Number.NaN;
           if (limit !== undefined && Number.isFinite(len) && len > limit)
             throw new ServerError("refused", 413, "payload_too_large");
+          // A bounded body of known length gets a minute and its bytes at 128 KiB/s, as the server allows an upload.
+          const transferMs =
+            limit !== undefined && Number.isFinite(len) ? 60_000 + Math.ceil(len / 131.072) : 0;
           if (response.body && typeof response.body.getReader === "function") {
             clearTimer();
             const read = await readStreamBody(response.body, {
               signal,
               abortRequest: abort,
               stallMs: Math.max(BODY_STALL_TIMEOUT_MS, request?.timeoutMs ?? 0),
-              totalMs: Math.max(BODY_TOTAL_TIMEOUT_MS, request?.timeoutMs ?? 0),
+              totalMs: Math.max(BODY_TOTAL_TIMEOUT_MS, request?.timeoutMs ?? 0, transferMs),
               maxBytes: limit,
               onChunk: request?.onChunk,
             }).catch((error) => {

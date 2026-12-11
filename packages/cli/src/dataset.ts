@@ -7,9 +7,10 @@ import {
   APP_BACKEND_BULK_LIMITS,
   APP_BACKEND_INPUT_BYTES,
   APP_BACKEND_UPLOAD_BYTES,
+  AppBackendLimitError,
+  appBackendLimit,
   parseAppBackendFile,
   parseAppBackendJson,
-  parseAppBackendUploadRequest,
   type AppBackendJson,
 } from "@dohc/security-contract/app-backend";
 import {
@@ -73,7 +74,32 @@ const file = z.unknown().transform((value, context) => {
     return z.NEVER;
   }
 });
-const fileBytes = z.string().max(Math.ceil(APP_BACKEND_UPLOAD_BYTES / 3) * 4);
+/** The CLI and MCP carry a Collection file as base64 in JSON, so they keep a lower limit than the hops that stream it. */
+export const DATASET_CLI_FILE_BYTES = 20 * 1024 * 1024;
+const cliFileLimit = (byteLength: number, partial = false) =>
+  appBackendLimit("Collection file", DATASET_CLI_FILE_BYTES, byteLength, "bytes", partial);
+const BASE64_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+// The max length also tells MCP clients the limit in the tool schema.
+const fileBytes = z
+  .string()
+  .max(Math.ceil(DATASET_CLI_FILE_BYTES / 3) * 4, {
+    abort: true,
+    error: (issue) => cliFileLimit(Math.floor(((issue.input as string).length * 3) / 4), true),
+  })
+  .superRefine((value, context) => {
+    const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+    const last = value ? BASE64_DIGITS.indexOf(value[value.length - padding - 1]!) : 0;
+    if (
+      value.length % 4 !== 0 ||
+      !/^[A-Za-z0-9+/]*={0,2}$/.test(value) ||
+      last < 0 ||
+      (padding === 2 && (last & 15) !== 0) ||
+      (padding === 1 && (last & 3) !== 0)
+    )
+      context.addIssue({ code: "custom", message: "Invalid Collection file base64." });
+    else if ((value.length / 4) * 3 - padding > DATASET_CLI_FILE_BYTES)
+      context.addIssue({ code: "custom", message: cliFileLimit((value.length / 4) * 3 - padding) });
+  });
 const inputJson = (profile?: "bulk") =>
   z.unknown().transform((value, context) => {
     try {
@@ -1159,16 +1185,11 @@ export async function runDesktopDataset(
   let request: DesktopDatasetRequest = input as Exclude<DatasetRequest, { action: "upload" }>;
   if (input.action === "upload") {
     const { bytesBase64, ...rest } = input;
-    const checked = parseAppBackendUploadRequest({
-      authorityRevision: input.revision,
-      idempotencyKey: input.idempotencyKey,
-      name: input.name,
-      contentType: input.contentType,
-      bytesBase64,
-    });
-    request = { ...rest, bytes: Buffer.from(checked.bytesBase64, "base64") };
+    request = { ...rest, bytes: Buffer.from(bytesBase64, "base64") };
   }
   const result = await run(request);
+  if (result.kind === "file" && result.bytes.byteLength > DATASET_CLI_FILE_BYTES)
+    throw new AppBackendLimitError(cliFileLimit(result.bytes.byteLength));
   return DatasetResult.parse(
     result.kind === "file"
       ? {

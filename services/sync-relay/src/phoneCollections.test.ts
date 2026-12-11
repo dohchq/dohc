@@ -1063,7 +1063,7 @@ function arriving(parts: Uint8Array[], before: (n: number) => void = () => undef
   });
 }
 
-it("uploads, attaches, and downloads Collection attachments for Owner and Member, enforces 20 MiB cap, rejects forged operationId, and revokes on row/access change", async () => {
+it("uploads, attaches, and downloads Collection attachments for Owner and Member, enforces 100 MiB cap, rejects forged operationId, and revokes on row/access change", async () => {
   const f = await attachments();
 
   const desc = await f.op("collection", { datasetId: ATT_DS });
@@ -1100,11 +1100,11 @@ it("uploads, attaches, and downloads Collection attachments for Owner and Member
   expect(upConflict.status).toBe(409);
 
   // Refused from what it declares, before a byte is read.
-  const over20 = await f.upload(
-    { ...uploadMeta, idempotencyKey: id(211), byteLength: 20 * 1024 * 1024 + 1 },
+  const overCap = await f.upload(
+    { ...uploadMeta, idempotencyKey: id(211), byteLength: 100 * 1024 * 1024 + 1 },
     new Uint8Array(1),
   );
-  expect(over20.status).toBe(413);
+  expect(overCap.status).toBe(413);
 
   expect(
     await f.op("collectionEdit", {

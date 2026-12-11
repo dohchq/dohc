@@ -461,7 +461,7 @@ it("opens a file whose path has up to 1,024 characters in any script, as the bro
   expect(open).toHaveBeenCalledExactlyOnceWith(path);
 });
 
-it("binds binary upload and authorized binary file operations to the same approved app and enforces 20 MiB cap", async () => {
+it("binds binary upload and authorized binary file operations to the same approved app and enforces 100 MiB cap", async () => {
   const f = await fixture(),
     opened = await f.open(),
     headers = { "x-dohc-app-proof": opened.proof };
@@ -492,22 +492,40 @@ it("binds binary upload and authorized binary file operations to the same approv
     contentType: "application/pdf",
     bytes: Buffer.from("%PDF"),
   });
-  const oversize = Buffer.alloc(20 * 1024 * 1024 + 1);
+  // The default mock echoes the bytes back, past the answer's own limit.
+  f.backend.request.mockResolvedValueOnce({ result: {}, revision: 1, replayed: false });
+  const large = Buffer.alloc(20 * 1024 * 1024 + 1);
+  large.write("%PDF");
+  const largeRes = await fetch(f.origin + "/backend", {
+    method: "POST",
+    headers: {
+      origin: f.origin,
+      "content-type": "application/octet-stream",
+      "x-dohc-app-meta": encodeURIComponent(
+        JSON.stringify({ ...meta, id: "large", byteLength: large.byteLength }),
+      ),
+      ...headers,
+    },
+    body: large,
+  });
+  expect(largeRes.status).toBe(200);
+  expect(f.backend.request.mock.calls.at(-1)?.[2]).toMatchObject({ byteLength: large.byteLength });
+  // The declared length is refused before the body is read.
   const oversizeRes = await fetch(f.origin + "/backend", {
     method: "POST",
     headers: {
       origin: f.origin,
       "content-type": "application/octet-stream",
       "x-dohc-app-meta": encodeURIComponent(
-        JSON.stringify({ ...meta, id: "oversize", byteLength: oversize.byteLength }),
+        JSON.stringify({ ...meta, id: "oversize", byteLength: 100 * 1024 * 1024 + 1 }),
       ),
       ...headers,
     },
-    body: oversize,
+    body: Buffer.from("%PDF"),
   });
   expect(oversizeRes.status).toBe(413);
   expect(await oversizeRes.json()).toEqual({
-    error: expect.stringMatching(/20971520 bytes.*bytes/),
+    error: "Attachment upload exceeded its limit of 104857600 bytes. It used 104857601 bytes.",
   });
   // A body shorter than its declared length is refused before the app's Collection sees it.
   const calls = f.backend.request.mock.calls.length;
@@ -561,39 +579,51 @@ it("binds binary upload and authorized binary file operations to the same approv
   );
 });
 
-it("answers an upload whose Collection never finishes writing within 90 s of its last byte", async () => {
-  const f = await fixture(),
-    opened = await f.open();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  f.backend.request.mockImplementationOnce(
-    (_publication, _action, _body, signal) =>
-      new Promise((_, reject) =>
-        signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }),
-      ),
-  );
-  const answered = fetch(f.origin + "/backend", {
-    method: "POST",
-    headers: {
-      origin: f.origin,
-      "content-type": "application/octet-stream",
-      "x-dohc-app-proof": opened.proof,
-      "x-dohc-app-meta": encodeURIComponent(
-        JSON.stringify({
-          id: "stuck",
-          op: "backend.upload",
-          idempotencyKey: "stuck-1",
-          name: "receipt.pdf",
-          contentType: "application/pdf",
-          byteLength: 4,
+it.each([4, 20 * 1024 * 1024 + 1])(
+  "waits for a %s-byte upload's answer a minute and the file at 128 KiB/s, and 30 s more, after its last byte",
+  async (byteLength) => {
+    const f = await fixture(),
+      opened = await f.open();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let hold!: (signal: AbortSignal) => void;
+    const reached = new Promise<AbortSignal>((resolve) => (hold = resolve));
+    f.backend.request.mockImplementationOnce(
+      (_publication, _action, _body, signal) =>
+        new Promise((_, reject) => {
+          hold(signal!);
+          signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
         }),
-      ),
-    },
-    body: Buffer.from("%PDF"),
-  });
-  await vi.waitFor(() => expect(f.backend.request).toHaveBeenCalled());
-  vi.advanceTimersByTime(90_000);
-  expect((await answered).status).toBe(503);
-});
+    );
+    const body = Buffer.alloc(byteLength);
+    body.write("%PDF");
+    const answered = fetch(f.origin + "/backend", {
+      method: "POST",
+      headers: {
+        origin: f.origin,
+        "content-type": "application/octet-stream",
+        "x-dohc-app-proof": opened.proof,
+        "x-dohc-app-meta": encodeURIComponent(
+          JSON.stringify({
+            id: "stuck",
+            op: "backend.upload",
+            idempotencyKey: "stuck-1",
+            name: "receipt.pdf",
+            contentType: "application/pdf",
+            byteLength,
+          }),
+        ),
+      },
+      body,
+    });
+    // vi.waitFor would advance the fake clock while it polls.
+    const held = await reached;
+    const deadline = 90_000 + Math.ceil(byteLength / 131.072);
+    vi.advanceTimersByTime(deadline - 1);
+    expect(held.aborted).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect((await answered).status).toBe(503);
+  },
+);
 
 it.each(["narrow"] as const)("refuses a stale or transferred approval: %s", async (action) => {
   const f = await fixture(),

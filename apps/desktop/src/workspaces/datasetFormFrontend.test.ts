@@ -164,7 +164,7 @@ describe("dataset form frontend", () => {
     await Promise.resolve();
     expect(app.requests[1]!.op).toBe("backend.upload");
     expect(app.requests[1]!.idempotencyKey).not.toBe(app.requests[0]!.idempotencyKey);
-    await vi.advanceTimersByTimeAsync(30000);
+    await vi.advanceTimersByTimeAsync(90_001);
     await app.submit();
     expect(app.requests[2]!.idempotencyKey).toBe(app.requests[1]!.idempotencyKey);
     await app.reply({ ok: true, value: { file: { fileId: "waiver_abcdefghijklmnop" } } });
@@ -184,6 +184,25 @@ describe("dataset form frontend", () => {
       input: app.requests[3]!.input,
     });
     await reopened.success();
+  });
+
+  it("gives a file upload time in proportion to its size before calling it unconfirmed", async () => {
+    const app = mount([field("receipt", "attachment", { required: true })]);
+    await app.connect();
+    Object.defineProperty(document.querySelector("input")!, "files", {
+      value: [new File([new Uint8Array(2 * 1024 * 1024)], "receipt.pdf")],
+    });
+    await app.submit();
+    for (let turn = 0; turn < 50 && !app.requests.some((r) => r.op === "backend.upload"); turn++)
+      await vi.advanceTimersByTimeAsync(0);
+    expect(app.requests.at(-1)!.op).toBe("backend.upload");
+    // 90 s plus 2 MiB at 128 KiB/s.
+    await vi.advanceTimersByTimeAsync(105_999);
+    expect(status()).toBe("Sending your response. Keep this page open until it is confirmed.");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(status()).toBe(
+      "The file upload is unconfirmed. Try again with the same file. Keep this page open.",
+    );
   });
 
   it("rejects malformed choice output and does not display undeclared private fields or counts", async () => {

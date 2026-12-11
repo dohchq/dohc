@@ -1512,7 +1512,7 @@ it("streams an upload in chunks and refuses a body that differs from its declare
   const capped = await f.app("upload", {
     ...upload,
     idempotencyKey: "capped",
-    byteLength: 20 * 1024 * 1024 + 1,
+    byteLength: 100 * 1024 * 1024 + 1,
   });
   expect(capped.status).toBe(413);
   expect(await f.blobs()).toEqual([stored]);

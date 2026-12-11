@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { executeCli } from "./index";
 import { CLI_PROTOCOL_VERSION, cliRequestSchema, parseCliResult } from "./protocol";
 import {
+  DATASET_CLI_FILE_BYTES,
   DatasetRequest,
   DatasetResult,
-  type DesktopDatasetRequest,
+  DesktopDatasetRequest,
   type DesktopDatasetResult,
   runDesktopDataset,
 } from "./dataset";
@@ -433,5 +434,54 @@ describe("runDesktopDataset", () => {
         return { kind: "file", file, bytes: new Uint8Array(bytes) };
       }),
     ).toEqual({ kind: "file", file, bytesBase64: bytes.toString("base64") });
+  });
+
+  it("keeps the CLI's base64 files at 20 MiB while the desktop window takes them up to 100 MiB", async () => {
+    const over = DATASET_CLI_FILE_BYTES + 1;
+    const upload = {
+      ...pinned,
+      action: "upload",
+      fieldId: "00000000-0000-4000-8000-000000000003",
+      idempotencyKey: "cli-upload",
+      name: "scan.pdf",
+      contentType: "application/pdf",
+    };
+    const refused = DatasetRequest.safeParse({
+      ...upload,
+      bytesBase64: "A".repeat((over / 3) * 4),
+    });
+    expect(refused.error?.issues[0]?.message).toBe(
+      `Collection file exceeded its limit of 20971520 bytes. It used ${over} bytes.`,
+    );
+    const tooLong = DatasetRequest.safeParse({
+      ...upload,
+      bytesBase64: "A".repeat(((over + 3) / 3) * 4),
+    });
+    expect(tooLong.error?.issues.map(({ message }) => message)).toEqual([
+      `Collection file exceeded its limit of 20971520 bytes. It used at least ${over + 3} bytes.`,
+    ]);
+    for (const bytesBase64 of ["A", "AA==\n", "AB==", "AAB=", "-_==", "===="])
+      expect(DatasetRequest.safeParse({ ...upload, bytesBase64 }).success).toBe(false);
+    const bytes = new Uint8Array(over);
+    expect(DesktopDatasetRequest.parse({ ...upload, bytes }).action).toBe("upload");
+    const file = {
+      fileId: "f".repeat(32),
+      name: "scan.pdf",
+      contentType: "application/pdf",
+      byteLength: over,
+      sha256: "a".repeat(64),
+    };
+    await expect(
+      runDesktopDataset(
+        DatasetRequest.parse({ ...pinned, action: "file", fileId: file.fileId }),
+        async () => ({
+          kind: "file",
+          file,
+          bytes,
+        }),
+      ),
+    ).rejects.toThrow(
+      `Collection file exceeded its limit of 20971520 bytes. It used ${over} bytes.`,
+    );
   });
 });

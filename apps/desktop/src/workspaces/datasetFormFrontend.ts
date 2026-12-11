@@ -198,9 +198,9 @@ const receiveChannel = event => {
   });
 };
 window.addEventListener("message", receiveChannel);
-const request = (message, transfer) => new Promise(resolve => {
+const request = (message, transfer, timeoutMs = 30000) => new Promise(resolve => {
   pending = { message: { id: crypto.randomUUID(), ...message }, transfer, resolve, sent: false,
-    timer: setTimeout(() => finish({ uncertain: true }), 30000) };
+    timer: setTimeout(() => finish({ uncertain: true }), timeoutMs) };
   send();
 });
 const loadChoices = async (item, after = null) => {
@@ -320,7 +320,8 @@ form.addEventListener("submit", async event => {
     if (!upload.bytes) upload.bytes = await readFile(upload.file);
     const copy = upload.bytes ? upload.bytes.slice(0) : null;
     const result = copy ? await request({ op: "backend.upload", idempotencyKey: attempt.key + ":file:" + upload.fieldId,
-      name: upload.file.name, contentType: upload.file.type || "application/octet-stream", bytes: copy }, [copy]) : { refused: true };
+      name: upload.file.name, contentType: upload.file.type || "application/octet-stream", bytes: copy }, [copy],
+      90000 + Math.ceil(copy.byteLength / 131.072)) : { refused: true };
     if (!result.fileId) {
       busy = false; submit.disabled = false; submit.textContent = "Try again";
       if (result.refused) { attempt = undefined; fields.disabled = false; submit.textContent = "Submit"; status.textContent = "The file was not accepted. Choose another file and try again."; }

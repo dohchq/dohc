@@ -8,5 +8,6 @@
     "./host-actions": "./src/hostActions.ts"
   },
   "scripts": { "typecheck": "tsc --noEmit" },
+  "dependencies": { "@dohc/security-contract": "workspace:*" },
   "devDependencies": { "@types/node": "^24.13.3", "typescript": "^7.0.2" }
 }

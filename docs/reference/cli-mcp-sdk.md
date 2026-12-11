@@ -2811,7 +2811,7 @@ Returns `{ kind: "recovery-discarded" }`.
 
 Upload a file for a file field.
 
-bytesBase64 holds the file as base64. Retry an uncertain upload with the same idempotencyKey.
+bytesBase64 holds the file as base64, at most 20 MiB. Retry an uncertain upload with the same idempotencyKey.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
@@ -2829,6 +2829,8 @@ Returns `{ kind: "uploaded", file, replayed }`.
 #### `dohc dataset file`
 
 Read an uploaded file.
+
+bytesBase64 holds the file as base64. A file over 20 MiB can't be read here.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
@@ -3889,7 +3891,7 @@ Answers `{ result, revision, replayed }`. A refusal from the operation arrives a
 
 ### `backend.upload`
 
-Uploads one file, at most 20 MiB, as a transferred `ArrayBuffer` for a later operation to attach.
+Uploads one file, at most 100 MiB, as a transferred `ArrayBuffer` for a later operation to attach.
 
 Fields: `name`, `contentType`, `bytes`, `idempotencyKey`.
 

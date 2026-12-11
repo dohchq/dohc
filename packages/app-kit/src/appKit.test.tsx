@@ -176,7 +176,18 @@ describe("dohc/app", () => {
     expect(downloaded.blob().type).toBe("application/pdf");
     expect(downloaded.blob().size).toBe(5);
 
-    const oversize = new Uint8Array(20 * 1024 * 1024 + 1);
+    const large = client.upload(
+      {
+        name: "scan.pdf",
+        contentType: "application/pdf",
+        bytes: new Uint8Array(20 * 1024 * 1024 + 1),
+      },
+      "large-key",
+    );
+    large.catch(() => {});
+    await waitFor(() => expect(fake.sent).toHaveLength(5));
+    expect(fake.sent[4]).toMatchObject({ op: "backend.upload", idempotencyKey: "large-key" });
+    const oversize = new Uint8Array(100 * 1024 * 1024 + 1);
     await expect(
       client.upload(
         { name: "huge.pdf", contentType: "application/pdf", bytes: oversize },
@@ -184,9 +195,49 @@ describe("dohc/app", () => {
       ),
     ).rejects.toMatchObject({
       status: 413,
-      message: expect.stringMatching(/20971520 bytes.*20971521 bytes/),
+      message: expect.stringMatching(/104857600 bytes.*104857601 bytes/),
     });
     client.close();
+  });
+
+  it("gives file transfers 90 s plus their bytes at 128 KiB/s before calling them uncertain", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakePort();
+      const client = createAppClient({ port: fake.port });
+      const settled = (promise: Promise<unknown>) => {
+        const state = { error: undefined as unknown };
+        promise.catch((error: unknown) => (state.error = error));
+        return state;
+      };
+      const upload = settled(
+        client.upload(
+          {
+            name: "scan.pdf",
+            contentType: "application/pdf",
+            bytes: new Uint8Array(2 * 1024 * 1024),
+          },
+          "slow-key",
+        ),
+      );
+      for (let turn = 0; turn < 20 && fake.sent.length === 0; turn++)
+        await vi.advanceTimersByTimeAsync(0);
+      expect(fake.sent[0]).toMatchObject({ op: "backend.upload" });
+      await vi.advanceTimersByTimeAsync(90_000 + 16_000 - 1);
+      expect(upload.error).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(upload.error).toMatchObject({ status: 503 });
+
+      // A read's size is unknown until it arrives, so it gets the time a 100 MiB file needs.
+      const read = settled(client.file("f-1", "readReceipt"));
+      await vi.advanceTimersByTimeAsync(90_000 + 800_000 - 1);
+      expect(read.error).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(read.error).toMatchObject({ status: 503 });
+      client.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("captures the host port before AppProvider mounts and survives StrictMode remounts", async () => {

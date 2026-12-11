@@ -8107,7 +8107,7 @@ function serverCollectionsTransport(workspaceId: string): ServerCollectionsTrans
             "x-dohc-app-meta": encodeURIComponent(JSON.stringify(body)),
           }
         : { "content-type": "application/json" },
-      body: bytes ? new Uint8Array(bytes) : JSON.stringify(body),
+      body: bytes ? (bytes as Uint8Array<ArrayBuffer>) : JSON.stringify(body),
       redirect: "error",
       ...(signal ? { signal } : {}),
     }).catch((error: unknown) => {

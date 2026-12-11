@@ -1,4 +1,7 @@
-import { appBackendFileSignatureMatches } from "@dohc/security-contract/app-backend";
+import {
+  APP_BACKEND_UPLOAD_BYTES,
+  appBackendFileSignatureMatches,
+} from "@dohc/security-contract/app-backend";
 import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
 import * as DocumentPicker from "expo-document-picker";
@@ -10,7 +13,7 @@ import type { ServerClient } from "./client";
 import { newFileRequestId } from "./fileWrites";
 
 export const MAX_WORKSPACE_UPLOAD_BYTES = MAX_VERSIONED_BINARY_FILE_BYTES;
-export const MAX_ATTACHMENT_UPLOAD_BYTES = 20 * 1024 * 1024;
+export const MAX_ATTACHMENT_UPLOAD_BYTES = APP_BACKEND_UPLOAD_BYTES;
 /** The largest workspace file the server sends, read whole for its preview. */
 export const MAX_WORKSPACE_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;

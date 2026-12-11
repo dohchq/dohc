@@ -375,6 +375,8 @@ Caddy ignores those forged headers, but a direct connection still bypasses Cloud
 Configure Cloudflare to bypass caching for all account, relay, and share responses, including responses marked `private, no-store`.
 Disable bot challenges for this hostname.
 The desktop app, the CLI, and agents with only a share link call it directly and cannot complete browser challenges.
+Cloudflare refuses a request body over 100 MB (100,000,000 bytes) on its Free and Pro plans.
+dohc accepts Collection files up to 100 MiB (104,857,600 bytes), so through Cloudflare a file over 100 MB fails to upload.
 A Cloudflare-only allowlist also admits other Cloudflare customers who point their zone at this origin.
 They can bypass your zone's WAF and bot rules, and can choose the client address the services use for rate limits, for example through a Worker.
 Use a custom, zone-specific Authenticated Origin Pulls certificate to restrict access to your zone.
@@ -466,6 +468,9 @@ To replace the certificate, install the new files at the same paths, then run `s
 
 If you add your own proxy in front of the relay, do not let it log the `Authorization` header.
 That header carries sign-in credentials and the credential your server syncs with to run your automations.
+
+Let a Collection file's upload and a Collection import through without a body limit, or with one of at least 100 MiB for uploads.
+The relay bounds those streamed bodies itself. The shipped Caddyfiles cap every other relay request body at 28 MiB.
 
 `DOHC_GATEWAY_ADDRESS` and `DOHC_SHARE_WEB_ADDRESS` in `.env.self-host` are the Docker network addresses of the gateway and `share-web`.
 If you change them, keep each one a single IPv4 address inside `DOHC_NETWORK_SUBNET`, with no hostname, CIDR range, or port.

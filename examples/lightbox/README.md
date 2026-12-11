@@ -56,7 +56,7 @@ Every other operation is owner only, both in the Collection declaration and insi
 `toggleClientPick` checks the selection limit and writes the pick in one SQL statement, so two picks sent at once cannot pass the limit together.
 Each link principal picks separately. The studio shows how many people picked each photo.
 
-`uploadAsset` attaches a file that was uploaded first. It accepts JPEG, PNG, and WebP files up to 20 MiB, and a refused file is not kept.
+`uploadAsset` attaches a file that was uploaded first. It accepts JPEG, PNG, and WebP files up to 100 MiB, and a refused file is not kept.
 It also needs a JPEG preview of at most 1 MiB, uploaded as its own file. The studio draws it at 2048 px or smaller, which also drops the original's metadata.
 Clients see only previews until the shoot is delivered. `assetFileAccess` refuses the original with `not_delivered` before then.
 The studio reads the camera, lens, ISO, aperture, shutter speed, and focal length from a JPEG's EXIF data in [camera.ts](camera.ts) and sends them as `capture`. The inspector shows them under the file facts.
@@ -64,10 +64,10 @@ New photos start as drafts. `publishAsset` shows or hides up to 100 photos at on
 
 ## Larger photos
 
-An app sends each upload and download as one binary buffer, which caps a photo at 20 MiB.
+An app hands each upload to dohc and receives each download as one binary buffer, and dohc streams the bytes from there. A Collection file can be at most 100 MiB, so that caps a photo.
 `checkPhoto`, `uploadPhoto`, and `photoFileUrl` in [portal/api.ts](portal/api.ts) are the only code that knows how a file travels.
 `UPLOAD_LIMIT_BYTES` and `UPLOAD_BYTES` in the operations are the only limits.
-When dohc gains a streaming transport, change those helpers and limits. The rest of the app stays the same.
+If the Collection file limit changes, change those helpers and limits. The rest of the app stays the same.
 
 ## Tests
 

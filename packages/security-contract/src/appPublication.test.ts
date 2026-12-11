@@ -5,7 +5,7 @@ import {
   type AppPublicationCandidate,
 } from "./appPublication";
 import { APP_DATASET_MAX_BINDINGS, parseDatasetAlias, type AppDatasetCapability } from "./dataset";
-import { parseAppBackendInvokeRequest, parseAppBackendUploadRequest } from "./appBackend";
+import { parseAppBackendInvokeRequest, parseAppBackendUploadMeta } from "./appBackend";
 import type { AppExternalOperation } from "./appExternal";
 
 const limits = { maxFiles: 512, maxMetadataBytes: 256 * 1024, maxBundleBytes: 32 * 1024 * 1024 };
@@ -410,13 +410,13 @@ describe("dataset publication inventory", () => {
       }),
     ).toThrow(/alias/);
     expect(
-      parseAppBackendUploadRequest({
+      parseAppBackendUploadMeta({
         authorityRevision: 1,
         dataset: "expenses",
         idempotencyKey: "u1",
         name: "a.txt",
         contentType: "text/plain",
-        bytesBase64: "QQ==",
+        byteLength: 1,
       }).dataset,
     ).toBe("expenses");
   });

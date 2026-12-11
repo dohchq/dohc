@@ -10,10 +10,10 @@ export const APP_BACKEND_CATCH_UP_BYTES = 1024 * 1024;
  * A header, so a server without this ignores it and the copy catches up as before.
  */
 export const APP_BACKEND_CATCH_UP_HEADER = "x-dohc-copy-after";
-export const APP_BACKEND_UPLOAD_BYTES = 20 * 1024 * 1024;
+/** The largest Collection file, on every hop that streams its bytes. */
+export const APP_BACKEND_UPLOAD_BYTES = 100 * 1024 * 1024;
 /** Maximum file metadata entries admitted to one operation by local and shared hosts. */
 export const APP_BACKEND_OPERATION_FILES = 32;
-export const APP_BACKEND_UPLOAD_REQUEST_BYTES = 28 * 1024 * 1024;
 export const APP_BACKEND_REFUSAL_BYTES = 8 * 1024;
 export const APP_BACKEND_JSON_MAX_DEPTH = 32;
 export const APP_BACKEND_JSON_MAX_NODES = 16_384;
@@ -86,9 +86,6 @@ export interface AppBackendBinaryUploadMeta {
   /** The body's exact length, known before it is read. */
   byteLength: number;
   dataset?: string;
-}
-export interface AppBackendUploadRequest extends Omit<AppBackendBinaryUploadMeta, "byteLength"> {
-  bytesBase64: string;
 }
 export interface AppBackendFile {
   fileId: string;
@@ -382,53 +379,6 @@ export function parseAppBackendUploadMeta(value: unknown): AppBackendBinaryUploa
     byteLength,
     ...(Object.hasOwn(row, "dataset") ? { dataset: datasetAlias(row.dataset) } : {}),
   };
-}
-
-export function parseAppBackendUploadRequest(value: unknown): AppBackendUploadRequest {
-  const row = exact(
-    value,
-    ["authorityRevision", "idempotencyKey", "name", "contentType", "bytesBase64"],
-    ["dataset"],
-  );
-  const encoded = row.bytesBase64;
-  if (typeof encoded !== "string" || !encoded.length)
-    throw new Error("Invalid app backend upload encoding.");
-  const maxEncoded = 4 * Math.ceil(APP_BACKEND_UPLOAD_BYTES / 3);
-  if (encoded.length > maxEncoded) {
-    throw new AppBackendLimitError(
-      appBackendLimit(
-        "Attachment upload",
-        APP_BACKEND_UPLOAD_BYTES,
-        Math.floor((encoded.length * 3) / 4),
-        "bytes",
-        true,
-      ),
-    );
-  }
-  if (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded))
-    throw new Error("Invalid app backend upload encoding.");
-  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
-  const byteLength = (encoded.length / 4) * 3 - padding;
-  assertAppBackendUploadBytes(byteLength);
-  const last = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".indexOf(
-    encoded[encoded.length - padding - 1]!,
-  );
-  if (last < 0 || (padding === 2 && (last & 15) !== 0) || (padding === 1 && (last & 3) !== 0))
-    throw new Error("Invalid app backend upload size or padding.");
-  const request: AppBackendUploadRequest = {
-    authorityRevision: revision(row.authorityRevision),
-    idempotencyKey: idempotencyKey(row.idempotencyKey),
-    name: filename(row.name),
-    contentType: contentType(row.contentType),
-    bytesBase64: encoded,
-    ...(Object.hasOwn(row, "dataset") ? { dataset: datasetAlias(row.dataset) } : {}),
-  };
-  const used = bytes(JSON.stringify(request));
-  if (used > APP_BACKEND_UPLOAD_REQUEST_BYTES)
-    throw new AppBackendLimitError(
-      appBackendLimit("Attachment upload request", APP_BACKEND_UPLOAD_REQUEST_BYTES, used, "bytes"),
-    );
-  return request;
 }
 
 /** Check known binary signatures after validating the upload's nominal MIME type. */

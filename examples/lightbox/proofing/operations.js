@@ -1,7 +1,7 @@
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const COLOR_LABELS = ["none", "red", "yellow", "green", "blue", "purple"];
 const STATUSES = ["draft", "proofing", "delivered"];
-const UPLOAD_BYTES = 20 * 1024 * 1024;
+const UPLOAD_BYTES = 100 * 1024 * 1024;
 const PREVIEW_BYTES = 1024 * 1024;
 const PAGE_SIZE = 100;
 const NOTE_PAGE_SIZE = 40;
@@ -759,7 +759,7 @@ function uploadAsset(ctx, input) {
   if (file.byteLength > UPLOAD_BYTES)
     ctx.refuse(
       "file_too_large",
-      `Photos can be at most ${UPLOAD_BYTES} bytes (20 MiB). This one is ${file.byteLength} bytes.`,
+      `Photos can be at most ${UPLOAD_BYTES} bytes (100 MiB). This one is ${file.byteLength} bytes.`,
     );
   if (typeof input.previewFileId !== "string" || input.previewFileId === input.fileId)
     invalid(ctx, "Upload the preview as its own file.");
