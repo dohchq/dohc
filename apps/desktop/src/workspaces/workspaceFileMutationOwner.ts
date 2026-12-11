@@ -37,10 +37,7 @@ import {
   writeWorkspaceAssetInLease,
   writeWorkspaceTextInLease,
 } from "./workspaceAssets";
-import { requirePublishedWrite, type WorkspaceEngineCapture } from "./workspaceEngineCapture";
-import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
-import { EMPTY_EXCALIDRAW_DOCUMENT } from "@dohc/excalidraw-scene/agent";
-import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
+import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import type { LocalPersonAuthor } from "./desktopRecordEdits";
 import {
   readWorkspaceHistoryOperation,
@@ -108,41 +105,7 @@ export interface WorkspaceFileMutationAuthority<Workspace extends WorkspaceFileM
   assertCurrent(): void;
 }
 
-type MutationCapture = Pick<
-  WorkspaceEngineCapture,
-  "changePathsAs" | "beginFileRename" | "writeAuthoredFile"
->;
-
-// A file made with dohc's own controls is recorded as the person's create, the
-// way an agent's create is, instead of reaching History as an outside edit.
-// History records an empty drawing as the empty scene, as `dohc drawing create` writes it.
-async function createAuthoredFile(
-  capture: Pick<WorkspaceEngineCapture, "writeAuthoredFile">,
-  person: LocalPersonAuthor,
-  rootPath: string,
-  target: string,
-  path: string,
-  resolved: string,
-  text: string,
-): Promise<boolean> {
-  const allowed = historyPathAdmission(await readWorkspaceEnginePolicy(rootPath));
-  if (!allowed(path) || !allowed(resolved)) return false;
-  const content =
-    text === "" && liveDocumentKindForPath(path) === "scene" ? EMPTY_EXCALIDRAW_DOCUMENT : text;
-  try {
-    requirePublishedWrite(
-      path,
-      await capture.writeAuthoredFile(target, content, person, { createOnly: true }),
-    );
-  } catch (error) {
-    if (error instanceof VersionedTextStoreError && error.code === "target-path-exists")
-      throw Object.assign(new Error(`${path} already exists.`, { cause: error }), {
-        code: "EEXIST",
-      });
-    throw error;
-  }
-  return true;
-}
+type MutationCapture = Pick<WorkspaceEngineCapture, "changePathsAs" | "beginFileRename">;
 
 function assertWritableWorkspace(workspace: WorkspaceFileMutationWorkspace): void {
   const refusal = workspaceWriteRefusal(workspace.shareView);
@@ -306,33 +269,17 @@ export function createWorkspaceFileMutationOwner<
     },
 
     createFile: async (event, payload) => {
-      const request = admitMutation(event, payload, CreateWorkspaceFilePayload.parse);
-      // History credits whoever asked, read before the create waits for its workspace.
-      const person = await dependencies.localPerson();
-      return await runAdmittedMutation(
+      return await runMutation(
         event,
-        request,
-        async ({ input, workspace, receivedShare, capture }) => {
+        payload,
+        CreateWorkspaceFilePayload.parse,
+        async ({ input, workspace, receivedShare }) => {
           if (!receivedShare) assertWritableWorkspace(workspace);
           return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async (lease) => {
             const path = receivedShare
               ? await createShareViewFile(lease, workspace, input.relativePath, input.initialText)
               : await createFile(workspace.rootPath, input.relativePath, input.initialText, {
                   exclusive: input.exclusive,
-                  ...(capture
-                    ? {
-                        createAuthored: (target: string, path: string, resolved: string) =>
-                          createAuthoredFile(
-                            capture,
-                            person,
-                            workspace.rootPath,
-                            target,
-                            path,
-                            resolved,
-                            input.initialText,
-                          ),
-                      }
-                    : {}),
                 });
             if (typeof path !== "string") {
               throw new Error("Shared file create returned an invalid result.");

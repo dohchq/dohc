@@ -7013,8 +7013,9 @@ function WorkspaceShell(props: {
       const result = await bridge().createWorkspaceFile({
         workspaceId,
         relativePath: uniqueNewPath(files, folders, "Untitled", ".excalidraw"),
-        // Main records an empty sketch as the empty scene. Without the engine,
-        // the file stays empty and DrawingView supplies portable JSON.
+        // The engine's absent-head contract admits a new path only while its
+        // artifact is empty. The scene session initializes its own Y.Doc;
+        // DrawingView supplies portable JSON when the engine is unavailable.
         initialText: "",
       });
       await refreshFiles();
