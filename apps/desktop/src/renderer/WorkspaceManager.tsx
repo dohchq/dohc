@@ -426,8 +426,12 @@ export function WorkspaceManager(props: {
   const clearUpdateFailure = useCallback(() => clearKind("update"), [clearKind]);
   useUpdateFailureNotices(update, "", connectionNotices.reportFailure, clearUpdateFailure);
   // Without the workspace shell, the manager answers the menu commands that
-  // need no workspace.
-  useMenuCommandsWithoutWorkspace(connectionNotices.reportError, update.run);
+  // need no workspace. Open workspace asks for a folder, as Open folder does.
+  useMenuCommandsWithoutWorkspace(
+    connectionNotices.reportError,
+    update.run,
+    () => void openExisting(),
+  );
   // The address a failed attempt used, put back when a notice's Try again
   // reopens the route it came from.
   const [retryServerUrl, setRetryServerUrl] = useState("");

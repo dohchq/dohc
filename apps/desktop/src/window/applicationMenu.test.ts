@@ -157,4 +157,47 @@ describe("application menu template", () => {
     ).toEqual([true, false, false, true, true]);
     expect(file.find((entry) => entry.label === "New page")?.accelerator).toBeDefined();
   });
+
+  it("without a workspace, enables only what a window without one answers", () => {
+    for (const platform of ["darwin", "win32"] as const) {
+      const template = buildMenuTemplate({
+        isDev: false,
+        platform,
+        sendCommand: vi.fn(),
+        stepZoom: vi.fn(),
+        showAbout: vi.fn(),
+        workspaceOpen: false,
+      });
+      const enabled: string[] = [];
+      const visit = (entries: MenuItemConstructorOptions[]) => {
+        for (const entry of entries) {
+          if (Array.isArray(entry.submenu)) visit(entry.submenu);
+          else if (entry.click && entry.enabled !== false && entry.visible !== false)
+            enabled.push(entry.label!);
+        }
+      };
+      visit(template);
+      expect(enabled).toEqual(
+        platform === "darwin"
+          ? [
+              "Check for updates",
+              "Open workspace folder…",
+              "Close tab",
+              "Switch between light and dark",
+              "Reset zoom",
+              "Zoom in",
+              "Zoom out",
+            ]
+          : [
+              "Open workspace folder…",
+              "Switch between light and dark",
+              "Reset zoom",
+              "Zoom in",
+              "Zoom out",
+              "Check for updates",
+              "About dohc",
+            ],
+      );
+    }
+  });
 });

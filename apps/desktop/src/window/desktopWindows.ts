@@ -87,7 +87,8 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
   } = dependencies;
 
   let applicationMenuCanInstallUpdate: boolean | null = null;
-  let applicationMenuCreateOffers: CreateOffers | null = null;
+  type MenuOffers = CreateOffers & { workspaceOpen: boolean };
+  let applicationMenuCreateOffers: MenuOffers | null = null;
 
   function nativeWorkspaceSummaries(): WorkspaceSummary[] {
     try {
@@ -332,14 +333,18 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
   }
 
   // The offers of the workspace in the window a File click reaches. A window
-  // with no workspace open keeps every item, as before it had one.
-  function targetCreateOffers(): CreateOffers {
+  // without one (first run, Manage workspaces) answers only the commands that
+  // need none. With no window, a click opens one, which may restore a workspace.
+  function targetCreateOffers(): MenuOffers {
     const target = targetWindow(dependencies.focusedWindow() ?? undefined);
-    const workspaceId =
-      target && !target.webContents.isDestroyed()
-        ? dependencies.rendererWorkspaceSessions.current(target.webContents)?.workspaceId
-        : undefined;
-    return workspaceId ? dependencies.createOffersFor(workspaceId) : EVERY_CREATE_OFFER;
+    if (!target || target.webContents.isDestroyed())
+      return { ...EVERY_CREATE_OFFER, workspaceOpen: true };
+    const workspaceId = dependencies.rendererWorkspaceSessions.current(
+      target.webContents,
+    )?.workspaceId;
+    return workspaceId
+      ? { ...dependencies.createOffersFor(workspaceId), workspaceOpen: true }
+      : { ...EVERY_CREATE_OFFER, workspaceOpen: false };
   }
 
   // Focus moved, or a level, role, account or open workspace may have
@@ -352,7 +357,8 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
       applied &&
       applied.write === offers.write &&
       applied.folder === offers.folder &&
-      applied.collection === offers.collection
+      applied.collection === offers.collection &&
+      applied.workspaceOpen === offers.workspaceOpen
     )
       return;
     refreshApplicationMenu();
@@ -381,6 +387,7 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
           recentWorkspaces: nativeWorkspaceSummaries(),
           canInstallUpdate,
           createOffers,
+          workspaceOpen: createOffers.workspaceOpen,
           sendCommand: sendMenuCommand,
           editHistory,
           stepZoom: (step) => {
