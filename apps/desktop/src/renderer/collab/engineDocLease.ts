@@ -29,7 +29,7 @@ import {
 import { isStoredDraftPending } from "../orphanedDraftStorage";
 import { reportDocumentReplacement } from "../shell/useDocumentSaveNotices";
 import { bytesToBase64 } from "../base64";
-import { hasUndoHistory } from "../editor/sharedCollaborationHistory";
+import { hasEditHistory } from "../editor/sharedCollaborationHistory";
 import {
   bindEngineYDoc,
   ENGINE_SOURCED_ORIGIN,
@@ -419,10 +419,27 @@ function trimKeptLeases(): void {
 }
 
 /** Closes the pages no pane shows, before a restore or version change rewrites them. */
-export async function closeHiddenEngineDocs(workspaceId: string): Promise<void> {
+// Restores and version changes in flight. While one runs, no page a pane lets go of stays open, so
+// none can outlive the change with its old undo history.
+let lineageOperations = 0;
+/** Closes the hidden pages and keeps none until the returned call. */
+export async function closeHiddenEngineDocs(workspaceId: string): Promise<() => void> {
+  lineageOperations += 1;
+  let resumed = false;
+  const resume = () => {
+    if (resumed) return;
+    resumed = true;
+    lineageOperations -= 1;
+  };
   const hidden = keptLeases.filter((lease) => lease.workspaceId === workspaceId);
   for (const lease of hidden) lease.disposeIfReleased();
-  await Promise.all(hidden.map((lease) => lease.whenClosed()));
+  try {
+    await Promise.all(hidden.map((lease) => lease.whenClosed()));
+  } catch (error) {
+    resume();
+    throw error;
+  }
+  return resume;
 }
 
 function unkeep(lease: EngineDocLease): void {
@@ -433,9 +450,10 @@ function unkeep(lease: EngineDocLease): void {
 function keepsHistory(lease: EngineDocLease): boolean {
   const snapshot = lease.getSnapshot();
   return (
+    lineageOperations === 0 &&
     keepableDocumentKeys.has(lease.documentKey) &&
     snapshot.outcome?.kind === "bound" &&
-    hasUndoHistory(snapshot.outcome.doc) &&
+    hasEditHistory(snapshot.outcome.doc) &&
     snapshot.deletion === null &&
     snapshot.readOnlyTransition === null &&
     snapshot.permanentFailure === null &&
@@ -1817,6 +1835,7 @@ export async function disposeEngineDocLeasesForTests(): Promise<void> {
   keptLeases.length = 0;
   keepableDocumentKeys = new Set();
   shownDocumentKeys = new Set();
+  lineageOperations = 0;
   // Test bridges can deliberately leave an open request unanswered forever.
   // Clear its close barrier with the registry; ordinary disposal still marks
   // the session disposed so a late answer closes instead of binding.

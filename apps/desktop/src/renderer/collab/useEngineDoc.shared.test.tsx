@@ -364,13 +364,42 @@ it("closes the workspace's hidden pages before a History restore, and keeps show
   await editAndLeave("hidden", "notes/a.md");
   const shown = await openPage("shown", "notes/b.md");
 
-  await closeHiddenEngineDocs("ws-1");
+  const resume = await closeHiddenEngineDocs("ws-1");
+  resume();
   expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(1);
   expect(harness.api.closeEngineYDocSession).toHaveBeenLastCalledWith({
     sessionId: harness.openedSessionIds[0],
   });
   expect(screen.getByTestId("available-shown").textContent).toBe("true");
   shown.unmount();
+});
+
+it("keeps a page whose edits were all undone, so Redo still works", async () => {
+  keepEngineDocHistories(new Set([page("notes/a.md")]), new Set());
+  const view = await openPage("undone", "notes/a.md");
+  fireEvent.click(screen.getByTestId("edit-undone"));
+  const doc = renderedDocs.get("undone")!;
+  const edited = doc.getText("plainText").toString();
+  pageHistory(doc).undo();
+  view.unmount();
+  await Promise.resolve();
+  expect(harness.api.closeEngineYDocSession).not.toHaveBeenCalled();
+
+  await openPage("redo", "notes/a.md");
+  expect(renderedDocs.get("redo")).toBe(doc);
+  pageHistory(doc).redo();
+  expect(doc.getText("plainText").toString()).toBe(edited);
+});
+
+it("keeps no hidden page while a restore runs, and keeps them again once it ends", async () => {
+  keepEngineDocHistories(new Set([page("notes/a.md")]), new Set());
+  const resume = await closeHiddenEngineDocs("ws-1");
+  await editAndLeave("during", "notes/a.md");
+  await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(1));
+
+  resume();
+  await editAndLeave("after", "notes/a.md");
+  expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(1);
 });
 
 it("keeps the page being shown again while it reads its file, however many pages are hidden", async () => {

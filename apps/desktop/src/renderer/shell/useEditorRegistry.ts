@@ -151,11 +151,22 @@ export function useEditorRegistry(workspaceId: string, openTabs: readonly Workbe
   // Version switches, merges, and moment restores are workspace-wide lineage
   // changes: every mounted draft and queued collection write must settle
   // first, and no cell edit may be accepted while the change is in flight.
-  // The caller holds the returned release across its IPCs. A page no pane
-  // shows closes first, so the change never lands under its undo history.
+  // The caller holds the returned release across its IPCs. Once the change may
+  // start, the pages no pane shows close, and none stays open until it ends,
+  // so the change never lands under a page's undo history.
   const beginLineageOperation = useCallback(async () => {
-    await closeHiddenEngineDocs(workspaceId);
-    return beginCollectionLineageOperation(workspaceId, flushStableDrafts);
+    const release = await beginCollectionLineageOperation(workspaceId, flushStableDrafts);
+    let resume: () => void;
+    try {
+      resume = await closeHiddenEngineDocs(workspaceId);
+    } catch (error) {
+      release();
+      throw error;
+    }
+    return () => {
+      resume();
+      release();
+    };
   }, [flushStableDrafts, workspaceId]);
   const beginDraftOperation = useCallback(async (): Promise<TreeChangeOperation> => {
     const scope = { flushes: new Set<DraftFlush>() };
