@@ -219,7 +219,8 @@ async function openBusyNote(engine: "busy" | "held" | "held apart" = "busy") {
     openRustYDocProviderSession: async (options: EngineYdocProviderSessionOptions) => {
       const doc = new Y.Doc();
       recorded = (id) => {
-        options.onLocalUpdateAcknowledged?.(id, "journal");
+        const edit = [...(options.pendingEdits ?? [])].find((e) => e.idempotencyKey === id);
+        if (edit) options.pendingEdits!.settle(edit, { kind: "acknowledged", lane: "journal" });
         held.get(id)?.();
       };
       return {

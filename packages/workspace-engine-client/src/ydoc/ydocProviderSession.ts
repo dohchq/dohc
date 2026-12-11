@@ -18,6 +18,7 @@ import {
   type YdocAdapterSession,
   type YdocDeliveredHead,
 } from "./ydocLiveAdapter";
+import type { YdocPendingEdits } from "./ydocPendingEdits";
 import type {
   YdocContentKind,
   ArtifactAssetDescriptor,
@@ -88,9 +89,8 @@ export interface EngineYdocProviderSessionOptions {
   onRemoteUpdate: (update: Uint8Array, head?: YdocDeliveredHead) => void;
   onRemoteApplyError?: (error: RemoteYdocApplyError) => void;
   onLocalEditError?: (error: unknown) => void;
-  onLocalUpdateAcknowledged?: (idempotencyKey: string, lane: "journal" | "owner-outbox") => void;
-  onLocalUpdateRefused?: (idempotencyKey: string, error: unknown) => void;
-  onLocalUpdateUncertain?: (idempotencyKey: string) => void;
+  // Forwarded to the adapter: one list of pending edits for every generation.
+  pendingEdits?: YdocPendingEdits;
   onResyncNeeded?: (error: YdocResyncNeededError) => void;
   onLineageReplaced?: (doc: Y.Doc, recoveredPaths: string[], head?: YdocDeliveredHead) => void;
   onSessionError?: (error: unknown) => void;
@@ -228,6 +228,7 @@ export async function openEngineYdocProviderSession(
       ...(options.buildExactRichdocSeed
         ? { buildExactRichdocSeed: options.buildExactRichdocSeed }
         : {}),
+      ...(options.pendingEdits ? { pendingEdits: options.pendingEdits } : {}),
     });
   } catch (error) {
     if (ownsAdapter) adapter.dispose();
@@ -235,9 +236,6 @@ export async function openEngineYdocProviderSession(
   }
 
   const settleDebounceMs = options.settleDebounceMs ?? DEFAULT_SETTLE_DEBOUNCE_MS;
-  session.onLocalUpdateAcknowledged((id, lane) => options.onLocalUpdateAcknowledged?.(id, lane));
-  session.onLocalUpdateRefused((id, error) => options.onLocalUpdateRefused?.(id, error));
-  session.onLocalUpdateUncertain((id) => options.onLocalUpdateUncertain?.(id));
   const scheduleSettle =
     options.scheduleSettle ??
     ((fn: () => void, ms: number) => {

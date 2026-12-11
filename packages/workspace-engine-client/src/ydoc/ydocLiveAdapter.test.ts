@@ -30,6 +30,15 @@ import {
   YdocReleasedWithSettleFailureError,
 } from "./ydocProviderSession";
 import { YDOC_EVENT, YDOC_METHOD, type YdocSettleResult } from "./ydocWireContract";
+import { YdocPendingEdits } from "./ydocPendingEdits";
+
+// A list that reports each refused edit by its key, as a restart-safe owner sees it.
+function refusalsInto(refused: (key: string, error: unknown) => void): YdocPendingEdits {
+  return new YdocPendingEdits((edits, outcome) => {
+    if (outcome.kind !== "refused") return;
+    for (const edit of edits) refused(edit.idempotencyKey, outcome.error);
+  });
+}
 
 const WORKSPACE = "workspace-handle-1";
 const VERSION = "version-1";
@@ -2661,8 +2670,8 @@ describe("immutable original-record recovery", () => {
         workspace: WORKSPACE,
         versionId: VERSION,
         path: PATH,
+        pendingEdits: refusalsInto(refused),
       });
-      session.onLocalUpdateRefused(refused);
       const before = engine.recordedUpdates.length;
       attempts.length = 0;
       fail = true;
@@ -2720,7 +2729,7 @@ describe("immutable original-record recovery", () => {
       versionId: VERSION,
       path: PATH,
       onRemoteUpdate() {},
-      onLocalUpdateRefused: refused,
+      pendingEdits: refusalsInto(refused),
       onLineageReplaced: replacing,
       scheduleSettle: scheduler.schedule,
     });
@@ -2821,6 +2830,7 @@ describe("a keyed write the busy engine refused", () => {
     const keys: string[] = [];
     let busyAnswers = 0;
     const refused = vi.fn();
+    const pendingEdits = refusalsInto(refused);
     const provider = await openEngineYdocProviderSession({
       transport: {
         ...forwardYdocBlobEgress(engine),
@@ -2840,7 +2850,7 @@ describe("a keyed write the busy engine refused", () => {
       versionId: VERSION,
       path: PATH,
       onRemoteUpdate() {},
-      onLocalUpdateRefused: refused,
+      pendingEdits,
       scheduleSettle: settleScheduler().schedule,
     });
     const before = engine.recordedUpdates.length;
@@ -2849,15 +2859,13 @@ describe("a keyed write the busy engine refused", () => {
     const agentUpdate = plaintextUpdate(provider.initialUpdate, (text) => text.insert(3, " agent"));
     await expect(
       provider.applyLocalUpdate(agentUpdate, {
-        idempotencyKey: "claim/1/0",
-        dropWhenUnrecorded: true,
+        pendingEdit: pendingEdits.admit(agentUpdate, { idempotencyKey: "claim/1/0" }, true),
       }),
     ).rejects.toBeInstanceOf(YdocUpdateNotRecordedError);
     expect(refused).toHaveBeenCalledWith("claim/1/0", expect.any(YdocUpdateNotRecordedError));
     expect(provider.doc.getText("plainText").toString()).toBe("abc");
     await provider.applyLocalUpdate(agentUpdate, {
-      idempotencyKey: "claim/1/1",
-      dropWhenUnrecorded: true,
+      pendingEdit: pendingEdits.admit(agentUpdate, { idempotencyKey: "claim/1/1" }, true),
     });
     await expect(provider.settleNow()).resolves.toMatchObject({ content: "abc agent" });
     await provider.close({ settle: false });

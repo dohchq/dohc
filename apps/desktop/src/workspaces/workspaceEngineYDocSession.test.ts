@@ -45,6 +45,11 @@ import { deleteWorkspacePathByHand } from "./workspaceFileMoves";
 import { createLocalChangeAuthor } from "@dohc/workspace-core";
 import { setCollectionRecordFields } from "@dohc/automation-executor/collection-record-edits";
 import { openedLocalState } from "../testing/preparedLocalState";
+import {
+  flushTypingCheckpoints,
+  readTypingCheckpoints,
+  writeTypingCheckpoint,
+} from "./outageTypingRecovery";
 
 const WORKSPACE_ID = "engine-ydoc-session-test";
 const ATTACHMENT_ID = Symbol("test-workspace-attachment");
@@ -114,6 +119,8 @@ let loseNextResync = false;
 let servedClaim = "owner-claim";
 let resyncCount = 0;
 let lostResyncs = new Set<number>();
+// The engine answers nothing: every request fails as a lost connection does.
+let engineDown = false;
 function transportLost(): Error {
   return Object.assign(new Error("The engine client is closed: transport closed."), {
     code: "transport-error",
@@ -151,7 +158,7 @@ function daemonSessions(): EngineWorkspaceSessions {
       return ydoc.onEvent(handler);
     },
     async sendRequest(request: Request): Promise<Response> {
-      if (root !== fixtureRoot) throw transportLost();
+      if (root !== fixtureRoot || engineDown) throw transportLost();
       requests.push(request);
       if (outsideTake && request.method === "ydoc.takeOutsideChange") {
         const text = await readFile(join(fixtureRoot, PATH));
@@ -398,6 +405,7 @@ beforeEach(async () => {
   servedClaim = "owner-claim";
   resyncCount = 0;
   lostResyncs = new Set();
+  engineDown = false;
   const errors: string[] = [];
   captureErrors = errors;
   onCaptureError = (context) => errors.push(context);
@@ -1169,4 +1177,161 @@ it("quit waits for typing still unacknowledged when close starts before eviction
     await closing.catch(() => undefined);
     editor.destroy();
   }
+});
+
+// The pending-edit checks below hold across any change to who keeps the list
+// of unsaved edits: whatever restarts, drops or quits, the engine and the file
+// get each edit once, and a write the engine refused never arrives later.
+function occurrences(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
+function recordedTwice(): number {
+  const encoded = ydoc.recordedUpdates.map((update) => Buffer.from(update).toString("base64"));
+  return encoded.length - new Set(encoded).size;
+}
+
+function recordsReachingEngine(idempotencyKey: string): number {
+  return ydoc.requests.filter(
+    (request) =>
+      request.method === YDOC_METHOD.recordUpdate && request.idempotencyKey === idempotencyKey,
+  ).length;
+}
+
+it("records each edit once through a lost answer, a rebind, and an agent write dropped busy then retried", async () => {
+  const notices = vi.fn();
+  const session = await capture.openYDocSession({
+    path: PATH,
+    onRemoteUpdate() {},
+    onEditRefused: notices,
+  });
+  const editor = mirrorEditor(session);
+  typeIntoBody(editor, "Saved first.");
+  await session.settleNow();
+  const opens = methodCount(YDOC_METHOD.open);
+
+  // The engine records this edit and the connection drops before its answer,
+  // and again before recovery's resync answers: the session rebinds and the
+  // replacement replays the edit under its own key.
+  loseNextRecordAnswer = true;
+  loseNextResync = true;
+  typeIntoBody(editor, "Answer lost.");
+  await expect.poll(() => methodCount(YDOC_METHOD.open)).toBeGreaterThan(opens);
+  await session.settleNow();
+  expect(await readFile(join(root, PATH), "utf8")).toContain("Answer lost.");
+
+  // The engine is busy for the agent's write and for recovery's resend, so it
+  // recorded none of it: the agent is told so, and retries under a new key.
+  busyRecordAttempts = 2;
+  await expect(keyedWrite(session, "Agent write.", "claim/1/0")).rejects.toThrow(
+    "did not record this write",
+  );
+  expect(busyRecordAttempts).toBe(0);
+  await keyedWrite(session, "Agent write.", "claim/1/1");
+  typeIntoBody(editor, "Typed after.");
+  await session.settleNow();
+  await session.close();
+
+  const texts = ["Saved first.", "Answer lost.", "Agent write.", "Typed after."];
+  const file = await readFile(join(root, PATH), "utf8");
+  const journal = journalMarkdown();
+  for (const text of texts) {
+    expect.soft(occurrences(file, text), `${text} in the file`).toBe(1);
+    expect.soft(occurrences(journal, text), `${text} in the journal`).toBe(1);
+  }
+  expect(recordedTwice()).toBe(0);
+  expect(recordsReachingEngine("claim/1/0")).toBe(0);
+  expect(recordsReachingEngine("claim/1/1")).toBe(1);
+  expect(notices).not.toHaveBeenCalled();
+  editor.destroy();
+});
+
+it("tells the editor when the engine refuses typing replayed into a rebound session", async () => {
+  const notices = vi.fn();
+  const replacements: string[] = [];
+  const session = await capture.openYDocSession({
+    path: PATH,
+    onRemoteUpdate() {},
+    onEditRefused: notices,
+    onLineageReplaced: (update) => replacements.push(documentMarkdown(update)),
+  });
+  const editor = mirrorEditor(session);
+  typeIntoBody(editor, "Saved first.");
+  await session.settleNow();
+  const opens = methodCount(YDOC_METHOD.open);
+
+  // The first send never reaches the engine and recovery loses its resync, so
+  // the session rebinds. The replacement's replay is refused for good.
+  nextRecordRefusal = transportLost();
+  loseNextResync = true;
+  beforeResync = async () => {
+    nextRecordRefusal = wireRefusal("update-too-large");
+  };
+  typeIntoBody(editor, "Refused edit.");
+  await expect.poll(() => notices.mock.calls.length).toBe(1);
+  expect(notices.mock.calls[0]![1]).toContain("The edit is too large.");
+  await expect.poll(() => replacements.length).toBeGreaterThan(0);
+  expect(replacements.at(-1)).toContain("Saved first.");
+  expect(replacements.at(-1)).not.toContain("Refused edit.");
+  expect(methodCount(YDOC_METHOD.open)).toBeGreaterThan(opens);
+
+  const resumed = new Y.Doc();
+  Y.applyUpdate(resumed, Y.encodeStateAsUpdate(session.doc));
+  const before = Y.encodeStateVector(resumed);
+  typeIntoBody(resumed, "After the refusal.");
+  session.applyLocalUpdate(Y.encodeStateAsUpdate(resumed, before));
+  await session.settleNow();
+  await session.close();
+
+  const file = await readFile(join(root, PATH), "utf8");
+  expect(occurrences(file, "Saved first.")).toBe(1);
+  expect(occurrences(file, "After the refusal.")).toBe(1);
+  expect(file).not.toContain("Refused edit.");
+  expect(journalMarkdown()).not.toContain("Refused edit.");
+  expect(recordedTwice()).toBe(0);
+  editor.destroy();
+  resumed.destroy();
+});
+
+it("a quit with the engine unreachable checkpoints each unsaved edit once", async () => {
+  await capture.stop();
+  const directory = join(root, "recovery");
+  capture = createWorkspaceEngineCapture({
+    workspaceId: WORKSPACE_ID,
+    rootPath: root,
+    attachmentId: ATTACHMENT_ID,
+    rustEngineSessions: sessions,
+    onError: onCaptureError,
+    writeTypingCheckpoint: (checkpoint) => writeTypingCheckpoint(directory, checkpoint),
+  });
+  const session = await capture.openYDocSession({ path: PATH, onRemoteUpdate() {} });
+  const editor = mirrorEditor(session);
+  typeIntoBody(editor, "Saved first.");
+  await session.settleNow();
+
+  engineDown = true;
+  typeIntoBody(editor, "Unsaved one.");
+  typeIntoBody(editor, "Unsaved two.");
+  await expect(session.settleNow()).rejects.toThrow();
+  capture.beginShutdown();
+  sessions.beginShutdown();
+  await session.close({ shuttingDown: true }).catch(() => undefined);
+  await flushTypingCheckpoints(WORKSPACE_ID);
+
+  const [row] = await readTypingCheckpoints(directory, WORKSPACE_ID);
+  const saved = row!.checkpoint;
+  expect(saved.updates).toHaveLength(2);
+  expect(new Set(saved.updates.map((update) => update.requestId)).size).toBe(2);
+  const rebuilt = new Y.Doc();
+  Y.applyUpdate(rebuilt, Buffer.from(saved.admittedBaseBase64, "base64"));
+  for (const update of saved.updates) {
+    Y.applyUpdate(rebuilt, Buffer.from(update.updateBase64, "base64"));
+  }
+  const rebuiltMarkdown = documentMarkdown(Y.encodeStateAsUpdate(rebuilt));
+  for (const text of ["Saved first.", "Unsaved one.", "Unsaved two."]) {
+    expect.soft(occurrences(saved.text, text), `${text} in the checkpoint`).toBe(1);
+    expect.soft(occurrences(rebuiltMarkdown, text), `${text} rebuilt from its updates`).toBe(1);
+  }
+  rebuilt.destroy();
+  editor.destroy();
 });

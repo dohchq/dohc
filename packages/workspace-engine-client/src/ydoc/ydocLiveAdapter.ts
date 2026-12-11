@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import * as Y from "yjs";
-import { YDOC_PENDING_MAX_BYTES, YDOC_PENDING_MAX_RECORDS } from "./ydocPendingLimits";
-import { ydocUpdateDependsOn } from "./ydocUpdateDependencies";
+import { detachedYdocEdit, YdocPendingEdits, type YdocPendingEdit } from "./ydocPendingEdits";
 import { isWellFormedUtf16, Utf16Ledger } from "./utf16Ledger";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
 import {
@@ -251,6 +250,9 @@ export interface OpenYdocAdapterSessionInput {
   // workspace, when it is at most `maxBytes`. Without it, such a seed refuses
   // the open.
   largeSeed?: LargeSeedReading;
+  // An owner's list of pending edits, kept across its sessions. A lineage
+  // change leaves them to the owner. Without it, the session keeps its own.
+  pendingEdits?: YdocPendingEdits;
 }
 
 const validClient = (id: number | undefined): id is number =>
@@ -322,8 +324,8 @@ export interface ApplyLocalUpdateOptions {
    * engine-side instead of journaling twice.
    */
   idempotencyKey?: string;
-  /** A busy outcome after no send could have recorded it refuses the update for good. */
-  dropWhenUnrecorded?: boolean;
+  /** This update as an edit already in the session's list, sent with its own options. */
+  pendingEdit?: YdocPendingEdit;
 }
 
 export interface YdocLocalTextEdit {
@@ -401,6 +403,7 @@ function assertTextEditIsValid(text: string, edit: YdocLocalTextEdit): void {
 
 interface LocalRecordCapture {
   readonly options: ApplyLocalUpdateOptions | undefined;
+  readonly pendingEdit?: YdocPendingEdit;
   readonly seedUpdate: boolean;
   readonly originalUpdate?: Uint8Array;
   operation?: Promise<YdocRecordUpdateResult | undefined>;
@@ -412,19 +415,6 @@ interface LocalRecordCapture {
 // reach the engine again. A lineage replacement starts the next generation.
 interface DocumentGeneration {
   refusal?: YdocAdapterError;
-}
-
-interface LocalUpdateRecord {
-  readonly updateBase64: string;
-  readonly idempotencyKey: string;
-  readonly actorOriginId?: string;
-  readonly attribution?: ChangeAttributionWire;
-  readonly trustedAutomationDraft?: boolean;
-  readonly dropWhenUnrecorded?: boolean;
-  readonly seed: boolean;
-  readonly generation: DocumentGeneration;
-  mayHaveRecorded?: boolean;
-  refusal?: unknown;
 }
 
 const LINEAGE_CHANGED_WHILE_RECORDING =
@@ -503,20 +493,20 @@ export class YdocAdapterSession {
   private pairedHead: YdocDeliveredHead | null = null;
   private generation: DocumentGeneration = {};
   private nextLocalUpdateSeq = 1;
-  private readonly pendingRecords = new Set<LocalUpdateRecord>();
+  private readonly pendingEdits: YdocPendingEdits;
+  private readonly ownsPendingEdits: boolean;
+  // The edits this session applied, by the generation that took them. It
+  // sends only those its current generation took.
+  private readonly taken = new WeakMap<YdocPendingEdit, DocumentGeneration>();
+  // Seeds and recovery bases, which carry the seed flag and stay out of the list.
+  private readonly seeds = new WeakSet<YdocPendingEdit>();
   private acknowledgedDoc = new Y.Doc();
-  private pendingRecordBytes = 0;
   ownerDraft: YdocOwnerDraft | undefined;
   private readonly remoteUpdateListeners = new Set<
     (update: Uint8Array, head?: YdocDeliveredHead) => void
   >();
   private readonly durableLocalChangeListeners = new Set<() => void>();
   private readonly settlementWantedListeners = new Set<() => void>();
-  private readonly localUpdateAcknowledgedListeners = new Set<
-    (id: string, lane: "journal" | "owner-outbox") => void
-  >();
-  private readonly localUpdateRefusedListeners = new Set<(id: string, error: unknown) => void>();
-  private readonly localUpdateUncertainListeners = new Set<(id: string) => void>();
   private readonly ownerDraftChangedListeners = new Set<() => void>();
   private readonly remoteApplyErrorListeners = new Set<(error: RemoteYdocApplyError) => void>();
   private readonly resyncNeededListeners = new Set<(error: YdocResyncNeededError) => void>();
@@ -539,9 +529,12 @@ export class YdocAdapterSession {
       lineageClaimId: string | null;
       lineageOriginatedHere: boolean;
       ownerDraft?: YdocOwnerDraft;
+      pendingEdits?: YdocPendingEdits;
     },
   ) {
     this.adapter = adapter;
+    this.ownsPendingEdits = input.pendingEdits === undefined;
+    this.pendingEdits = input.pendingEdits ?? new YdocPendingEdits();
     this.workspace = workspace;
     this.sessionId = sessionId;
     this.objectId = input.objectId;
@@ -596,7 +589,8 @@ export class YdocAdapterSession {
   ): Promise<YdocRecordUpdateResult | undefined> {
     this.assertRecordable();
     Y.applyUpdate(this.doc, update, ORIGINAL_REPLAY_ORIGIN);
-    return this.enqueueRecordUpdate(update, options);
+    const { pendingEdit, ...recordOptions } = options ?? {};
+    return this.enqueueRecordUpdate(update, recordOptions, false, pendingEdit);
   }
 
   async reestablishAcknowledgedState(update: Uint8Array): Promise<void> {
@@ -615,13 +609,13 @@ export class YdocAdapterSession {
         "The engine is missing acknowledged document state. Recovery cannot replace an existing lineage.",
       );
     }
+    const base = detachedYdocEdit(
+      update,
+      `${this.sessionId}:recovery-base:${this.nextLocalUpdateSeq++}`,
+    );
+    this.seeds.add(base);
     try {
-      await this.requestRecordUpdate({
-        updateBase64: bytesToBase64(update),
-        idempotencyKey: `${this.sessionId}:recovery-base:${this.nextLocalUpdateSeq++}`,
-        seed: true,
-        generation: this.generation,
-      });
+      await this.requestRecordUpdate(base);
     } catch (error) {
       if (!isYdocUpdateAdmissionRefusal(error)) throw error;
       throw new YdocAdapterError(
@@ -683,55 +677,41 @@ export class YdocAdapterSession {
     update: Uint8Array,
     options?: ApplyLocalUpdateOptions,
     seedUpdate = false,
+    pendingEdit?: YdocPendingEdit,
   ): Promise<YdocRecordUpdateResult | undefined> {
     // An edit on a document whose lineage changed waits for no engine answer:
     // it cannot enter the winning lineage.
     if (this.generation.refusal) throw this.generation.refusal;
-    const record: LocalUpdateRecord = {
-      updateBase64: bytesToBase64(update),
-      idempotencyKey: options?.idempotencyKey ?? `${this.sessionId}:${this.nextLocalUpdateSeq++}`,
-      ...(options?.actorOriginId ? { actorOriginId: options.actorOriginId } : {}),
-      ...(options?.attribution ? { attribution: structuredClone(options.attribution) } : {}),
-      ...(options?.trustedAutomationDraft ? { trustedAutomationDraft: true } : {}),
-      ...(options?.dropWhenUnrecorded ? { dropWhenUnrecorded: true } : {}),
-      seed: seedUpdate,
-      generation: this.generation,
-    };
-    const retainedBytes =
-      record.updateBase64.length * 2 +
-      (record.actorOriginId?.length ?? 0) * 2 +
-      (record.attribution ? JSON.stringify(record.attribution).length * 2 : 0);
-    if (
-      this.pendingRecords.size >= YDOC_PENDING_MAX_RECORDS ||
-      retainedBytes > YDOC_PENDING_MAX_BYTES - this.pendingRecordBytes
-    ) {
-      const error = new DaemonRefusalError(
-        { code: "LIMIT_EXCEEDED", retry: "no", message: "pending-edits-limit" },
-        undefined,
-      );
-      for (const listener of this.localUpdateRefusedListeners) {
-        try {
-          listener(record.idempotencyKey, error);
-        } catch (cause) {
-          this.surfaceSessionError(cause);
-        }
+    let admitted = pendingEdit;
+    if (admitted === undefined) {
+      const idempotencyKey =
+        options?.idempotencyKey ?? `${this.sessionId}:${this.nextLocalUpdateSeq++}`;
+      try {
+        // A seed waits alone, before the session is handed out, in a list of
+        // its own under the same bound.
+        const list = seedUpdate ? new YdocPendingEdits() : this.pendingEdits;
+        admitted = list.admit(update, { ...options, idempotencyKey });
+      } catch (error) {
+        this.restoreAcknowledgedDocument();
+        throw error;
       }
-      this.restoreAcknowledgedDocument();
-      throw error;
+      if (seedUpdate) this.seeds.add(admitted);
     }
-    this.pendingRecords.add(record);
-    this.pendingRecordBytes += retainedBytes;
+    const edit = admitted;
+    const generation = this.generation;
+    this.taken.set(edit, generation);
     const operation = this.recordChain.then(async () => {
       this.assertRecordable();
-      if (record.refusal !== undefined) throw record.refusal;
+      if (generation.refusal) throw generation.refusal;
+      if (edit.outcome?.kind === "refused") throw edit.outcome.error;
       try {
-        return await this.requestRecordUpdateInOrder(record);
+        return await this.requestRecordUpdateInOrder(edit);
       } catch (refusal) {
         // Recovery cannot repair a definite refusal of this original input,
         // nor return it to a lineage that has already changed.
         if (isYdocUpdateAdmissionRefusal(refusal) || isLineageChange(refusal)) throw refusal;
         try {
-          return await this.recoverCanonicalState(record);
+          return await this.recoverCanonicalState(edit, generation);
         } catch (recoveryFailure) {
           // Recovery resent under the caller's key and the engine found the
           // key already used. That answer outranks whatever sent us here.
@@ -758,13 +738,10 @@ export class YdocAdapterSession {
           // write did; report that, not a story about recovery.
           if (
             isEngineStoreBusyRefusal(recoveryFailure) &&
-            record.dropWhenUnrecorded &&
-            !record.mayHaveRecorded &&
-            this.pendingRecords.has(record)
+            this.pendingEdits.dropIfUnrecorded(edit)
           ) {
-            const notRecorded = new YdocUpdateNotRecordedError();
-            this.retireRefusedRecord(record, notRecorded);
-            throw notRecorded;
+            this.restoreAcknowledgedDocument();
+            throw new YdocUpdateNotRecordedError();
           }
           if (isTransientEngineRefusal(recoveryFailure)) throw recoveryFailure;
           if (isTransientEngineRefusal(refusal)) throw refusal;
@@ -836,77 +813,71 @@ export class YdocAdapterSession {
 
   // Unacknowledged records have the same lifetime as the in-memory content.
   get missingLocalState(): boolean {
-    return this.pendingRecords.size > 0;
+    return !this.ownEdits().next().done;
+  }
+
+  // The pending edits this session took under its current generation, in
+  // admission order.
+  private *ownEdits(): Generator<YdocPendingEdit> {
+    for (const edit of this.pendingEdits) {
+      if (this.taken.get(edit) === this.generation) yield edit;
+    }
   }
 
   resendMissingState(): Promise<void> {
     if (!this.missingLocalState) return Promise.resolve();
-    const originals = [...this.pendingRecords];
+    const originals = [...this.ownEdits()];
     const operation = this.recordChain.then(async () => {
       this.assertRecordable();
-      const records = originals.filter((record) => this.pendingRecords.has(record));
-      if (records.length === 0) return;
+      const edits = originals.filter(
+        (edit) => edit.outcome === undefined && this.taken.get(edit) === this.generation,
+      );
+      if (edits.length === 0) return;
       await this.mergeRecoveryState(this.generation);
-      for (const record of records) {
-        await this.requestRecordUpdate(record);
-      }
+      for (const edit of edits) await this.requestRecordUpdate(edit);
     });
     return this.trackRecordOperation(operation);
   }
 
-  private async requestRecordUpdate(record: LocalUpdateRecord): Promise<YdocRecordUpdateResult> {
-    const generation = record.generation;
+  private async requestRecordUpdate(edit: YdocPendingEdit): Promise<YdocRecordUpdateResult> {
+    const generation = this.taken.get(edit) ?? this.generation;
     if (generation.refusal) throw generation.refusal;
+    // A refusal another session met has already left the document.
+    if (edit.outcome?.kind === "refused") throw edit.outcome.error;
     const params: YdocRecordUpdateParams = {
       sessionId: this.sessionId,
-      updateBase64: record.updateBase64,
+      updateBase64: bytesToBase64(edit.update),
       expectedLineageClaimId: this.lineageClaimId,
-      ...(record.actorOriginId ? { actorOriginId: record.actorOriginId } : {}),
-      ...(record.attribution ? { attribution: structuredClone(record.attribution) } : {}),
-      ...(record.trustedAutomationDraft ? { trustedAutomationDraft: true } : {}),
-      ...(record.seed ? { seed: true } : {}),
+      ...(edit.actorOriginId ? { actorOriginId: edit.actorOriginId } : {}),
+      ...(edit.attribution ? { attribution: structuredClone(edit.attribution) } : {}),
+      ...(edit.trustedAutomationDraft ? { trustedAutomationDraft: true } : {}),
+      ...(this.seeds.has(edit) ? { seed: true } : {}),
     };
     let result: YdocRecordUpdateResult;
     try {
       result = decodeYdocResult(
         YDOC_METHOD.recordUpdate,
         await this.adapter.request(this.workspace, YDOC_METHOD.recordUpdate, params, {
-          idempotencyKey: record.idempotencyKey,
+          idempotencyKey: edit.idempotencyKey,
         }),
       );
     } catch (error) {
-      if (!isEngineStoreBusyRefusal(error)) {
-        if (!record.mayHaveRecorded) {
-          record.mayHaveRecorded = true;
-          for (const listener of this.localUpdateUncertainListeners) {
-            try {
-              listener(record.idempotencyKey);
-            } catch (cause) {
-              this.surfaceSessionError(cause);
-            }
-          }
-        }
-      }
-      if (isYdocUpdateAdmissionRefusal(error) && this.pendingRecords.has(record))
-        this.retireRefusedRecord(record, error);
+      if (!isEngineStoreBusyRefusal(error)) edit.mayHaveRecorded = true;
+      // A recovery base was never in the document, so its refusal leaves the
+      // document as it is.
+      if (isYdocUpdateAdmissionRefusal(error) && edit.outcome === undefined && this.taken.has(edit))
+        this.refuseEdit(edit, error);
       throw error;
     }
     // Only an answer within this document's lineage acknowledges the edit.
     if (generation.refusal) throw generation.refusal;
     if (!this.continuesLineage(result))
       throw this.refuseGeneration(generation, LINEAGE_CHANGED_WHILE_RECORDING);
-    Y.applyUpdate(this.acknowledgedDoc, base64ToBytes(record.updateBase64));
-    this.removePendingRecord(record);
-    if (!record.seed) {
-      const lane = "ownerDraft" in result ? "owner-outbox" : "journal";
-      for (const listener of this.localUpdateAcknowledgedListeners) {
-        try {
-          listener(record.idempotencyKey, lane);
-        } catch (error) {
-          this.surfaceSessionError(error);
-        }
-      }
-    }
+    Y.applyUpdate(this.acknowledgedDoc, edit.update);
+    this.pendingEdits.settle(edit, {
+      kind: "acknowledged",
+      lane: "ownerDraft" in result ? "owner-outbox" : "journal",
+    });
     if ("ownerDraft" in result && this.ownerDraft) {
       // A resync reading now may answer with the queue as it was before this edit.
       if (this.resyncPending !== null) this.resyncAgain = true;
@@ -920,48 +891,17 @@ export class YdocAdapterSession {
     return result;
   }
 
-  private retireRefusedRecord(record: LocalUpdateRecord, error: unknown): void {
-    // Retire causal dependents before replacement so observers can retain
-    // a recovery copy. Independent clients keep their queued writes.
-    const refusedUpdates = [base64ToBytes(record.updateBase64)];
-    let tail = false;
-    for (const pending of this.pendingRecords) {
-      if (pending === record) tail = true;
-      if (!tail) continue;
-      const update = base64ToBytes(pending.updateBase64);
-      if (
-        pending !== record &&
-        !refusedUpdates.some((refused) => ydocUpdateDependsOn(update, refused))
-      )
-        continue;
-      if (pending !== record) refusedUpdates.push(update);
-      pending.refusal = error;
-      this.removePendingRecord(pending);
-      for (const listener of this.localUpdateRefusedListeners) {
-        try {
-          listener(pending.idempotencyKey, error);
-        } catch (cause) {
-          this.surfaceSessionError(cause);
-        }
-      }
-    }
+  private refuseEdit(edit: YdocPendingEdit, error: unknown): void {
+    // Dependents leave with it, and its observer hears before the replacement.
+    this.pendingEdits.settle(edit, { kind: "refused", error });
     this.restoreAcknowledgedDocument();
-  }
-
-  private removePendingRecord(record: LocalUpdateRecord): void {
-    if (!this.pendingRecords.delete(record)) return;
-    this.pendingRecordBytes -=
-      record.updateBase64.length * 2 +
-      (record.actorOriginId?.length ?? 0) * 2 +
-      (record.attribution ? JSON.stringify(record.attribution).length * 2 : 0);
   }
 
   private restoreAcknowledgedDocument(): void {
     const replacement = new Y.Doc();
     declareDohcRootSchema(replacement, this.contentKind);
     Y.applyUpdate(replacement, Y.encodeStateAsUpdate(this.acknowledgedDoc));
-    for (const record of this.pendingRecords)
-      Y.applyUpdate(replacement, base64ToBytes(record.updateBase64));
+    for (const edit of this.ownEdits()) Y.applyUpdate(replacement, edit.update);
     const refusedDoc = this.deactivate();
     this.activate(replacement);
     this.initialUpdate = Y.encodeStateAsUpdate(replacement);
@@ -992,9 +932,12 @@ export class YdocAdapterSession {
     this.installState(durableState.update, this.pairableHead(durableState.headSha256));
   }
 
-  private async recoverCanonicalState(record: LocalUpdateRecord): Promise<YdocRecordUpdateResult> {
-    await this.mergeRecoveryState(record.generation);
-    return this.requestRecordUpdateInOrder(record);
+  private async recoverCanonicalState(
+    edit: YdocPendingEdit,
+    generation: DocumentGeneration,
+  ): Promise<YdocRecordUpdateResult> {
+    await this.mergeRecoveryState(generation);
+    return this.requestRecordUpdateInOrder(edit);
   }
 
   /**
@@ -1002,12 +945,10 @@ export class YdocAdapterSession {
    * can build on them, and an owner's engine refuses for good an edit whose
    * neighbour it lacks.
    */
-  private async requestRecordUpdateInOrder(
-    record: LocalUpdateRecord,
-  ): Promise<YdocRecordUpdateResult> {
-    for (const earlier of [...this.pendingRecords]) {
-      if (earlier === record) break;
-      if (!this.pendingRecords.has(earlier)) continue;
+  private async requestRecordUpdateInOrder(edit: YdocPendingEdit): Promise<YdocRecordUpdateResult> {
+    for (const earlier of [...this.ownEdits()]) {
+      if (earlier === edit) break;
+      if (earlier.outcome !== undefined) continue;
       try {
         await this.requestRecordUpdate(earlier);
       } catch (error) {
@@ -1015,8 +956,7 @@ export class YdocAdapterSession {
         if (!isYdocUpdateAdmissionRefusal(error)) throw error;
       }
     }
-    if (record.refusal !== undefined) throw record.refusal;
-    return this.requestRecordUpdate(record);
+    return this.requestRecordUpdate(edit);
   }
 
   /**
@@ -1152,23 +1092,6 @@ export class YdocAdapterSession {
 
   requestSettlement(): void {
     if (!this.closed) this.notifyListeners(this.settlementWantedListeners, undefined);
-  }
-
-  onLocalUpdateAcknowledged(
-    handler: (id: string, lane: "journal" | "owner-outbox") => void,
-  ): () => void {
-    this.localUpdateAcknowledgedListeners.add(handler);
-    return () => this.localUpdateAcknowledgedListeners.delete(handler);
-  }
-
-  onLocalUpdateRefused(handler: (id: string, error: unknown) => void): () => void {
-    this.localUpdateRefusedListeners.add(handler);
-    return () => this.localUpdateRefusedListeners.delete(handler);
-  }
-
-  onLocalUpdateUncertain(handler: (id: string) => void): () => void {
-    this.localUpdateUncertainListeners.add(handler);
-    return () => this.localUpdateUncertainListeners.delete(handler);
   }
 
   onOwnerDraftChanged(handler: () => void): () => void {
@@ -1370,11 +1293,9 @@ export class YdocAdapterSession {
             this.generation,
             "The document lineage changed. The earlier edits cannot enter this lineage.",
           );
+          const voided = [...this.ownEdits()];
           this.generation = {};
-          for (const record of this.pendingRecords) {
-            record.refusal = refusal;
-            this.removePendingRecord(record);
-          }
+          if (this.ownsPendingEdits) this.pendingEdits.discard(voided, refusal);
           // The new lineage replaces the acknowledged baseline as well.
           this.acknowledgedDoc.destroy();
           this.acknowledgedDoc = new Y.Doc();
@@ -1497,9 +1418,6 @@ export class YdocAdapterSession {
     this.closed = true;
     this.durableLocalChangeListeners.clear();
     this.settlementWantedListeners.clear();
-    this.localUpdateAcknowledgedListeners.clear();
-    this.localUpdateRefusedListeners.clear();
-    this.localUpdateUncertainListeners.clear();
     this.acknowledgedDoc.destroy();
     this.ownerDraftChangedListeners.clear();
     this.deactivate();
@@ -1526,9 +1444,6 @@ export class YdocAdapterSession {
     this.closed = true;
     this.durableLocalChangeListeners.clear();
     this.settlementWantedListeners.clear();
-    this.localUpdateAcknowledgedListeners.clear();
-    this.localUpdateRefusedListeners.clear();
-    this.localUpdateUncertainListeners.clear();
     this.acknowledgedDoc.destroy();
     this.ownerDraftChangedListeners.clear();
     this.deactivate();
@@ -1562,6 +1477,7 @@ export class YdocAdapterSession {
         update,
         capture?.options,
         capture?.seedUpdate ?? false,
+        capture?.pendingEdit,
       );
       if (capture !== null) capture.operation = operation;
     } catch (error) {
@@ -1587,8 +1503,10 @@ export class YdocAdapterSession {
     originalUpdate?: Uint8Array,
   ): Promise<YdocRecordUpdateResult | undefined> {
     this.assertRecordable();
+    const { pendingEdit, ...recordOptions } = options ?? {};
     const capture: LocalRecordCapture = {
-      options: options === undefined ? undefined : structuredClone(options),
+      options: options === undefined ? undefined : structuredClone(recordOptions),
+      pendingEdit,
       originalUpdate,
       seedUpdate,
     };
@@ -1601,7 +1519,7 @@ export class YdocAdapterSession {
     if (capture.rejection !== undefined) throw capture.rejection;
     return originalUpdate === undefined
       ? (capture.operation ?? Promise.resolve(undefined))
-      : this.enqueueRecordUpdate(originalUpdate, capture.options, seedUpdate);
+      : this.enqueueRecordUpdate(originalUpdate, capture.options, seedUpdate, pendingEdit);
   }
 
   private quarantine(cause: unknown): void {
@@ -1697,6 +1615,7 @@ export class YdocLiveAdapter {
       artifactAssets: result.artifactAssets,
       lineageClaimId: result.lineageClaimId,
       lineageOriginatedHere: result.lineageOriginatedHere,
+      ...(input.pendingEdits ? { pendingEdits: input.pendingEdits } : {}),
     });
     this.sessions.set(result.sessionId, session);
     session.head = result.head;
