@@ -150,10 +150,6 @@ export function computeLinkMenuState(
 
 type OpenLinkMenuState = Extract<LinkMenuState, { open: true }>;
 
-/** Commits the popover's edited URL: extends/creates a link mark over an
- *  existing range, or — for a collapsed Cmd+K-with-no-selection case —
- *  inserts the URL itself as new linked text. Returns false (without
- *  mutating the doc) when the input doesn't normalize to a safe URL. */
 /** The page a link's own, unedited address names. That address is Markdown,
  *  so a relative one is a page beside this one. Text the person types into
  *  the menu is a web address instead. */
@@ -161,6 +157,10 @@ function ownPageTarget(state: OpenLinkMenuState, value: string): WorkspaceLinkTa
   return state.hasLink && value === state.url ? workspaceLinkTarget(value) : null;
 }
 
+/** Commits the popover's edited URL: extends/creates a link mark over an
+ *  existing range, or — for a collapsed Cmd+K-with-no-selection case —
+ *  inserts the URL itself as new linked text. Returns false (without
+ *  mutating the doc) when the input doesn't normalize to a safe URL. */
 export function applyLinkMenu(editor: Editor, state: OpenLinkMenuState, rawUrl: string): boolean {
   // Applying a page link's own address keeps it as written.
   if (ownPageTarget(state, rawUrl)) {
@@ -336,7 +336,7 @@ export function LinkMenu({
   editor: Editor | null;
   state: LinkMenuState;
   onDismiss: () => void;
-  openWorkspaceLink?: (target: WorkspaceLinkTarget) => void;
+  openWorkspaceLink: (target: WorkspaceLinkTarget) => void;
 }) {
   const [value, setValue] = useState("");
   const [invalid, setInvalid] = useState(false);
@@ -426,7 +426,7 @@ export function LinkMenu({
   function open() {
     if (!pageTarget) return void openLink(value);
     onDismiss();
-    openWorkspaceLink?.(pageTarget);
+    openWorkspaceLink(pageTarget);
   }
   const place =
     invalid && editor ? placeLinkMenu(editor.view, state.from, LINK_FORM_WITH_ERROR_HEIGHT) : state;
