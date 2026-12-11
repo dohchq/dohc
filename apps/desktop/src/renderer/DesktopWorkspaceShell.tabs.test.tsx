@@ -179,7 +179,10 @@ describe("shell tab surfaces", () => {
     bridge.findAutomationCollection.mockResolvedValue({
       status: "found",
       collectionPath: "Budget",
-      dataset: { datasetPath: "Budget/dataset.json", tableId: "table-invoices" },
+      dataset: {
+        datasetPath: "Budget/dataset.json",
+        tableId: "00000000-0000-4000-8000-000000000002",
+      },
     });
     renderShell(bridge);
     fireEvent.click(await screen.findByTestId("notice-center-toggle"));
@@ -187,7 +190,7 @@ describe("shell tab surfaces", () => {
     const page = await screen.findByTestId("transactional-collection-page");
     expect({ ...page.dataset }).toMatchObject({
       path: "Budget/dataset.json",
-      table: "table-invoices",
+      table: "00000000-0000-4000-8000-000000000002",
       focus: automationId,
     });
     expect(screen.queryByTestId("collection-page")).toBeNull();

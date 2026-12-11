@@ -11790,7 +11790,8 @@ function WorkspaceShell(props: {
                                                           }
                                                           onHistoryShown={clearCollectionHistory}
                                                           automationFocus={
-                                                            automationFocus?.dataset?.datasetPath ===
+                                                            automationFocus?.dataset
+                                                              ?.datasetPath ===
                                                               groupTab.datasetPath &&
                                                             automationFocus.dataset.tableId ===
                                                               groupTab.tableId

@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished } from "vitest";
+import type { DatasetTable } from "@dohc/security-contract/dataset";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 
 import { type ReachRoster } from "@dohc/automation-executor/automation-reach";
@@ -255,21 +256,30 @@ describe("Collection automations on a dataset", () => {
 
   it("names the Data Collection and table that list a dataset automation, so its Notice opens there", async () => {
     // Payees comes first, so only the trigger's own table gives Invoices.
-    const payees = {
+    const payees: DatasetTable = {
       tableId: id(30),
       name: "Payees",
       sqlName: "payees",
       primaryKey: "id",
       fields: [
-        { fieldId: id(31), name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
+        {
+          fieldId: id(31),
+          name: "ID",
+          sqlColumn: "id",
+          type: "text",
+          required: true,
+          unique: true,
+        },
       ],
-    } as const;
+    };
     const { files } = generateDatasetSources({
       ...definition,
       tables: [payees, ...definition.tables],
     });
     const f = await world({ sources: files });
-    await f.writeAutomations(closePaid().replace("field-changed: Paid\n", "field-changed: Paid\n      table: Invoices\n"));
+    await f.writeAutomations(
+      closePaid().replace("field-changed: Paid\n", "field-changed: Paid\n      table: Invoices\n"),
+    );
     await f.executor.open();
     onTestFinished(() => f.executor.dispose());
     expect(await f.executor.whereIs(AUTOMATION)).toEqual({

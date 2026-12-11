@@ -95,6 +95,10 @@ const backend = vi.hoisted(() => ({
   onCloudSessionChanged: vi.fn(() => () => undefined),
   writeCollectionAutomations: vi.fn(),
   listRelayShares: vi.fn(),
+  // A notice's ask opens an automation's runs.
+  listCollectionAutomationRuns: vi.fn(async () => ({ status: "listed", runs: [], next: null })),
+  listServerAutomationRuns: vi.fn(async () => ({ runs: null, next: null })),
+  onWorkspaceActivity: vi.fn(() => () => undefined),
 }));
 vi.mock("./bridge", () => ({ bridge: () => backend }));
 const pageInvoke = vi.hoisted(() => ({
@@ -1249,7 +1253,10 @@ describe("a dataset table's ⚡ panel", () => {
 
   it("opens on a notice's ask, once, and the asker clears it", async () => {
     backend.dataset.mockResolvedValue({ kind: "description", dataset });
-    backend.findDatasetCollection.mockResolvedValue({ status: "found", collectionPath: "Fundraiser" });
+    backend.findDatasetCollection.mockResolvedValue({
+      status: "found",
+      collectionPath: "Fundraiser",
+    });
     backend.listCollectionAutomations.mockResolvedValue({ status: "missing" });
     const onAutomationFocused = vi.fn();
     render(
@@ -1271,13 +1278,18 @@ describe("a dataset table's ⚡ panel", () => {
         onAutomationFocused={onAutomationFocused}
       />,
     );
-    expect(await screen.findByTestId("collection-automations-panel")).toBeTruthy();
+    const panel = await screen.findByTestId("collection-automations-panel");
+    expect(await within(panel).findByRole("button", { name: "Back to automations" })).toBeTruthy();
+    expect(within(panel).getByText("Close paid")).toBeTruthy();
     expect(onAutomationFocused).toHaveBeenCalledOnce();
   });
 
   it("leaves a notice's ask unseen while a new-record draft holds the panel, as History does", async () => {
     backend.dataset.mockResolvedValue({ kind: "description", dataset });
-    backend.findDatasetCollection.mockResolvedValue({ status: "found", collectionPath: "Fundraiser" });
+    backend.findDatasetCollection.mockResolvedValue({
+      status: "found",
+      collectionPath: "Fundraiser",
+    });
     backend.listCollectionAutomations.mockResolvedValue({ status: "missing" });
     const onAutomationFocused = vi.fn();
     const page = (seq: number) => (

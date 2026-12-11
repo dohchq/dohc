@@ -911,14 +911,12 @@ function makeBaseBridge(
       status: "queued",
       press: false,
     })),
-    listAutomationHolds: vi.fn(
-      async (): Promise<ListAutomationHoldsResult> => ({
-        holds: [],
-        stops: [],
-        unreadable: false,
-        unprovenPaths: [],
-      }),
-    ),
+    listAutomationHolds: vi.fn(async (): Promise<ListAutomationHoldsResult> => ({
+      holds: [],
+      stops: [],
+      unreadable: false,
+      unprovenPaths: [],
+    })),
     resetAutomationHolds: vi.fn(async () => ({ status: "reset" as const })),
     revealAutomationHolds: vi.fn(async () => undefined),
     onAutomationRunSettled: vi.fn(() => () => undefined),
