@@ -22,7 +22,7 @@ final class PageEditingTests: XCTestCase {
     let body = app.webViews.firstMatch.textViews.firstMatch
     XCTAssertTrue(body.waitForExistence(timeout: 45), "The page's editable body should appear")
     // The caret lands in view, so nothing on the page may move when the keyboard comes up.
-    let title = app.webViews.firstMatch.staticTexts["Packing list"]
+    let title = app.webViews.firstMatch.staticTexts["packing-list"]
     XCTAssertTrue(title.waitForExistence(timeout: 15))
     let titleBefore = title.frame
     body.tap()
@@ -96,20 +96,27 @@ final class PageEditingTests: XCTestCase {
     app.launch()
     let page = app.webViews.firstMatch
     XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
-    let spot = page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
-    spot.tap()
+    // The quote sits low on the page, where the keyboard comes up. A tap at its start puts the caret there.
+    let quote = page.staticTexts["Sam: bring the adapter. Portugal uses type F."]
+    XCTAssertTrue(quote.waitForExistence(timeout: 15))
+    quote.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.25)).tap()
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15), "A tap should bring up the on-screen keyboard")
     app.typeText("Before the emoji. ")
-    // The long press goes on the typed text once it sits above the keyboard, not on the spot under the keyboard.
+    // The double tap goes on the typed text once it sits above the keyboard, not where the tap was, under the keyboard.
     let typed = page.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Before the emoji.")).firstMatch
     XCTAssertTrue(typed.waitForExistence(timeout: 15), "The typed text should reach the page")
     let keyboard = app.keyboards.firstMatch
     let above = NSPredicate { _, _ in typed.frame.maxY <= keyboard.frame.minY }
     XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: above, object: nil)], timeout: 15), .completed,
                    "The typed line should sit above the keyboard")
-    typed.press(forDuration: 1.0)
+    // A double tap selects a word and brings up the text menu. On the live page, a long press in this simulator only
+    // moves the caret.
+    typed.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.25)).doubleTap()
     let paste = app.menuItems["Paste"]
-    XCTAssertTrue(paste.waitForExistence(timeout: 15), "A long press should offer Paste")
+    let offered = paste.waitForExistence(timeout: 15)
+    // The result bundle's screenshots stay on the runner, so the log says what showed instead.
+    if !offered { print("NO PASTE:\n\(app.debugDescription)") }
+    XCTAssertTrue(offered, "Selecting a word should offer Paste")
     paste.tap()
     let pasted = page.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", emoji)).firstMatch
     XCTAssertTrue(pasted.waitForExistence(timeout: 15), "The pasted emoji should reach the page whole")
@@ -125,7 +132,7 @@ final class PageEditingTests: XCTestCase {
     app.launch()
     let page = app.webViews.firstMatch
     XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
-    let title = page.staticTexts["Packing list"]
+    let title = page.staticTexts["packing-list"]
     XCTAssertTrue(title.waitForExistence(timeout: 15))
     let top = title.frame.minY
     page.swipeUp()
@@ -145,7 +152,7 @@ final class PageEditingTests: XCTestCase {
     app.launch()
     let page = app.webViews.firstMatch
     XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
-    let title = page.staticTexts["Packing list"]
+    let title = page.staticTexts["packing-list"]
     let line = page.staticTexts["Walking shoes, already broken in"]
     XCTAssertTrue(line.waitForExistence(timeout: 15))
     line.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()

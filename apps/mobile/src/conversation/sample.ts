@@ -2,6 +2,7 @@ import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contr
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import { sampleWorkspaces } from "../chats/sample";
 import type { ChatKind } from "../chats/types";
+import { samplePageReads } from "../pages/sample";
 import type { WakeTarget } from "../server/chatWakes";
 import type { ChatWrite } from "../server/chatWrites";
 import { OutboxError, type OutboxState } from "../server/outbox";
@@ -480,7 +481,7 @@ const FEED: FeedState = { problem: null, failures: 0, reach: "answering", drops:
 
 /**
  * The sample's open workspace, in memory: each view answers at once with the sample's read, the same object every
- * time, or as a server would for a chat it doesn't have. Nothing reads again, and read marks go nowhere.
+ * time, or as a server would for a chat or page it doesn't have. Nothing reads again, and read marks go nowhere.
  */
 export function createSampleWorkspace(demo: string | null): WorkspaceData {
   const reads = sampleReads(demo);
@@ -496,9 +497,9 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData {
     state<T>(view: View<T>) {
       let state = states.get(view.id);
       if (!state) {
-        const missing = /^(stream|lanes|thread):/u.test(view.id) ? { kind: "missing" } : null;
+        const missing = /^(stream|lanes|thread|page):/u.test(view.id) ? { kind: "missing" } : null;
         state = {
-          value: reads.get(view.id) ?? missing,
+          value: reads.get(view.id) ?? samplePageReads.get(view.id) ?? missing,
           loading: false,
           problem: null,
           failures: 0,

@@ -133,7 +133,7 @@ describe("the editor files", () => {
   });
 
   it("are copied again when the OS cleared both the editor folder and expo-asset's copies", async () => {
-    const { cachedEditorHtmlUri, editorFontFiles, editorHtmlUri } = await import("./editorFile");
+    const { cachedEditorHtmlUri, editorHtmlUri } = await import("./editorFile");
     expect(cachedEditorHtmlUri()).toBeNull();
     await expect(editorHtmlUri()).resolves.toBe("cache/editor-testver/page.html");
     expect(cachedEditorHtmlUri()).toBe("cache/editor-testver/page.html");
@@ -142,11 +142,6 @@ describe("the editor files", () => {
     expect(cachedEditorHtmlUri()).toBeNull();
     await expect(editorHtmlUri()).resolves.toBe("cache/editor-testver/page.html");
     expect(disk.downloads).toBe(10);
-    expect(editorFontFiles.map((font) => font.uri)).toEqual([
-      "cache/editor-testver/inter-latin-wght-normal.woff2",
-      "cache/editor-testver/inter-latin-ext-wght-normal.woff2",
-      "cache/editor-testver/inter-vietnamese-wght-normal.woff2",
-    ]);
     expect([...disk.paths].some((path) => path.endsWith("page.js"))).toBe(true);
     for (const name of [
       "inter-latin-wght-normal.woff2",

@@ -13,7 +13,7 @@ const BOTH_BUILDS: Readonly<Record<string, string>> = {
   "(tabs)/notices/index.tsx": "export default ServerNotices;",
   "(tabs)/home/index.tsx": "sampleBuild ?",
   "chat/[id].tsx": "export default ServerConversation;",
-  "page.tsx": `export default ${SAMPLE_TEST} ?`,
+  "page.tsx": "export default ServerPage;",
   "agent-card.tsx": `export default ${SAMPLE_TEST} ?`,
 };
 
@@ -107,7 +107,6 @@ describe("sample modules", () => {
       "src/chats/sample.ts",
       "src/conversation/sample.ts",
       "src/notices/sample.ts",
-      "src/pages/SamplePage.tsx",
       "src/pages/sample.ts",
       "src/server/sample.ts",
       "src/sharing/SampleSharing.tsx",

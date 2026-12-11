@@ -72,11 +72,6 @@ export function editorHtmlUri(): Promise<string> {
   return pending;
 }
 
-/** The page body's Inter files in the editor folder. */
-export const editorFontFiles = files
-  .filter((item) => item.entry.target.endsWith(".woff2"))
-  .map((item) => item.file);
-
 /** The folder the web view may read from. */
 export const editorFolderUri = folder.uri;
 

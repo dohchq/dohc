@@ -297,11 +297,8 @@ export default function RootLayout() {
             }}
           />
         </Stack>
-        {/* Design review only: page-fonts-missing opens a page whose font files are gone, so no warm web view may have
-              loaded them first. launch-plain-cold times a launch without the warm web view. */}
-        {demoMode === "page-fonts-missing" || demoMode === "launch-plain-cold" ? null : (
-          <WarmEditor />
-        )}
+        {/* Design review only: launch-plain-cold times a launch without the warm web view. */}
+        {demoMode === "launch-plain-cold" ? null : <WarmEditor />}
       </ThemeProvider>
     </GestureHandlerRootView>
   );
