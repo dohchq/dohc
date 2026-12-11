@@ -728,7 +728,7 @@ describe("the work summary in app.publish.json", () => {
     const h = harness();
     h.setDeclaration({ ...declaration, workSummary: true });
     await expect(local(h, true)).rejects.toThrow(
-      "Personal apps can't read the daily work summary. Only the workspace's owner can approve that.",
+      'This app reads the daily work summary, which only the workspace owner\'s own apps can do. Its author can remove "workSummary" from its app.publish.json.',
     );
     expect(h.compile).not.toHaveBeenCalled();
   });

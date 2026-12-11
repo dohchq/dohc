@@ -14,6 +14,7 @@ import {
   isDatasetWorkerFailure,
 } from "@dohc/app-backend-runtime/supervisor";
 import { APP_PUBLICATION_MAX_METADATA_BYTES } from "@dohc/security-contract/app-publication";
+import { appGrantRefusal } from "@dohc/security-contract/app-grants";
 import { APP_DATASET_MAX_BINDINGS, parseDatasetRevision } from "@dohc/security-contract/dataset";
 import { parseDatasetAttemptRequest } from "@dohc/security-contract/dataset-attempts";
 import {
@@ -370,14 +371,12 @@ export function createDatasetRoutes(
   ): Promise<Response> => {
     const localApp = async (raw: object, signal: AbortSignal) => {
       const candidate = record(raw, ["localApp"]).localApp;
-      if (Object.hasOwn(Object(candidate), "external")) {
+      const external = Object.hasOwn(Object(candidate), "external");
+      const refused = appGrantRefusal("approve", { external }, false);
+      if (refused) {
         const desktop = await fromDesktop();
         signal.throwIfAborted();
-        if (!desktop)
-          throw relayError(
-            "conflict",
-            "Approve an app that calls outside services from the dohc desktop app.",
-          );
+        if (!desktop) throw relayError("conflict", refused.reason);
       }
       signal.throwIfAborted();
       return candidate;

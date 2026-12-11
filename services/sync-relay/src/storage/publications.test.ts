@@ -19,6 +19,7 @@ import { startPublicationOperator } from "../appPublicationOperator";
 import { operatorSocketPath } from "../appPublicationOperatorProtocol";
 import { requestPublicationTakedown } from "../appPublicationOperatorClient";
 import { TokenBucketLimiter } from "@dohc/service-http";
+import { sealWorkspaceSecret, workspaceSecretKeyring } from "../workspaceSecretCrypto";
 
 const limits = { maxFiles: 10, maxMetadataBytes: 16_384, maxBundleBytes: 4096 };
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -321,7 +322,10 @@ it.each(["corrupt-upload", "quota"])("rolls back all publication writes on %s", 
   expect(f.storage.getBlob("w", digest(script))).toBeNull();
 });
 
-function httpFixture(configured = true) {
+function httpFixture(
+  configured = true,
+  handlerOptions: Partial<Parameters<typeof createSyncRelayHandler>[0]> = {},
+) {
   const f = fixture();
   const handler = createSyncRelayHandler({
     storage: f.storage,
@@ -332,6 +336,7 @@ function httpFixture(configured = true) {
       if (token !== "Bearer owner" && token !== "Bearer reader") throw new UnauthorizedError();
       return { userId: token.slice(7), workspaceId };
     },
+    ...handlerOptions,
   });
   const http = (path: string, body?: unknown, token = "owner") =>
     handler(
@@ -1068,11 +1073,9 @@ it("publishes to the owner's phones over HTTP only without outside calls or Coll
       ],
     },
   };
-  const refusal = {
-    error:
-      "Apps that create Collection files or call outside services open on your phone only through a link.",
-  };
-  expect(await (await f.http("w/app-publications", creating)).json()).toMatchObject(refusal);
+  expect(await (await f.http("w/app-publications", creating)).json()).toMatchObject({
+    error: "Apps that create Collection files open on your phone only through a link.",
+  });
   const calling = {
     ...body,
     candidate: {
@@ -1087,7 +1090,10 @@ it("publishes to the owner's phones over HTTP only without outside calls or Coll
       }),
     },
   };
-  expect(await (await f.http("w/app-publications", calling)).json()).toMatchObject(refusal);
+  expect(await (await f.http("w/app-publications", calling)).json()).toMatchObject({
+    error:
+      "This app calls outside services with a workspace secret, so it opens on your phone only through a link. Share it by link in the dohc window.",
+  });
   const response = await f.http("w/app-publications", body);
   expect(response.status).toBe(200);
   const published = await response.json();
@@ -1111,15 +1117,15 @@ it("refuses to publish or reactivate an app that reads the daily work summary", 
   const f = httpFixture();
   await f.upload();
   const { candidate } = ownRequest();
-  const refused = {
-    error: "Apps that read the daily work summary run only on the owner's computer.",
-  };
   const body = {
     audience: "owner",
     candidate: { ...candidate, workSummary: true },
     expectedCurrentPublicationId: null,
   };
-  expect(await (await f.http("w/app-publications", body)).json()).toMatchObject(refused);
+  // The phone sender strips it; the relay doesn't trust that it did.
+  expect(await (await f.http("w/app-publications", body)).json()).toMatchObject({
+    error: "This app reads the daily work summary, so it runs only on its owner's computer.",
+  });
   // No supported path stores one; if one is stored, it is not made current again.
   const shared = request();
   const { publicationId } = f.storage.publishAppPublication({
@@ -1130,7 +1136,83 @@ it("refuses to publish or reactivate an app that reads the daily work summary", 
   expect((await f.http(`${path}/withdraw`, { expectedAuthorityRevision: 1 })).status).toBe(200);
   expect(
     await (await f.http(`${path}/reactivate`, { expectedAuthorityRevision: 2 })).json(),
-  ).toMatchObject(refused);
+  ).toMatchObject({
+    error:
+      'This app reads the daily work summary, so it runs only on its owner\'s computer. Share a version without "workSummary" in its app.publish.json.',
+  });
+});
+
+it("refuses to share an app that sends messages to an agent", async () => {
+  const f = httpFixture();
+  await f.upload();
+  const body = { ...f.body, candidate: { ...f.body.candidate, agent: true } };
+  const response = await f.http("w/app-publications", body);
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({
+    error:
+      'This app sends messages to an agent, so it runs only on its owner\'s computer. Share a version without "agent" in its app.publish.json.',
+  });
+});
+
+it("shares and reactivates an app that calls outside services only from the owner's desktop", async () => {
+  let clientKind: "browser" | "desktop" = "browser";
+  const f = httpFixture(true, {
+    resolveAccountSession: async (request) => ({
+      userId: request.headers.get("authorization")!.slice(7),
+      sessionId: "session",
+      expiresAtMs: Number.MAX_SAFE_INTEGER,
+      clientKind,
+    }),
+  });
+  await f.upload();
+  const external = parseAppExternalDeclaration({
+    count: {
+      method: "GET",
+      url: "https://api.example.com/count",
+      secret: { name: "KEY", header: "X-Key" },
+      access: "viewers",
+    },
+  });
+  const link = { ...f.body, candidate: { ...f.body.candidate, external } };
+  const keyring = workspaceSecretKeyring({ linkKey: "publication-test-key" })!;
+  const secret = {
+    workspaceId: "w",
+    ownerUserId: "owner",
+    name: "KEY",
+    usage: "http-header" as const,
+    allowedHosts: ["api.example.com"],
+  };
+  f.storage.upsertWorkspaceSecret({
+    ...secret,
+    mode: "create",
+    keyId: keyring.activeId,
+    seal: (generation) =>
+      sealWorkspaceSecret({
+        ...secret,
+        keyring,
+        keyId: keyring.activeId,
+        generation,
+        plaintext: "key",
+      }),
+    nowMs: 10,
+  });
+  const refused = async (response: Response) => {
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error:
+        "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
+    });
+  };
+  await refused(await f.http("w/app-publications", link));
+  clientKind = "desktop";
+  const published = await f.http("w/app-publications", link);
+  expect(published.status).toBe(200);
+  const path = `w/app-publications/${(await published.json()).publicationId}`;
+  expect((await f.http(`${path}/withdraw`, { expectedAuthorityRevision: 1 })).status).toBe(200);
+  clientKind = "browser";
+  await refused(await f.http(`${path}/reactivate`, { expectedAuthorityRevision: 2 }));
+  clientKind = "desktop";
+  expect((await f.http(`${path}/reactivate`, { expectedAuthorityRevision: 2 })).status).toBe(200);
 });
 
 function linkVersions(f: ReturnType<typeof linkFixture>) {

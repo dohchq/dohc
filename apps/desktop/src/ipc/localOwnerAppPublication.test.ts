@@ -269,7 +269,7 @@ describe("local app publication review", () => {
           caller,
           h.operation,
         ),
-      ).rejects.toThrow("reads your daily work summary. Approve it in the dohc window");
+      ).rejects.toThrow("reads the daily work summary. Approve it in the dohc window");
   });
 
   it("answers an app's review state from its approval and its source after flushing waiting edits, without preparing it", async () => {

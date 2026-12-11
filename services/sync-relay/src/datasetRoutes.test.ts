@@ -567,7 +567,10 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
       candidate: { ...previous, sourceRevision: "e".repeat(64), capabilities: [], external },
     });
   // Only the desktop app shares it, and sharing names a secret the server must hold.
-  expect(await (await share()).json()).toMatchObject({ error: /from the dohc desktop app/ });
+  expect(await (await share()).json()).toMatchObject({
+    error:
+      "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
+  });
   clientKind = "desktop";
   expect(await (await share()).json()).toMatchObject({ error: /Add secret POSTHOG_KEY/ });
   expect(saveSecret("phx_first", "create", 10).ok).toBe(true);
@@ -616,7 +619,8 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
   expect((await lifecycle("withdraw", 1)).status).toBe(200);
   clientKind = "browser";
   expect(await (await lifecycle("reactivate", 2)).json()).toMatchObject({
-    error: /from the dohc desktop app/,
+    error:
+      "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
   });
   clientKind = "desktop";
   expect((await lifecycle("reactivate", 2)).status).toBe(200);
@@ -695,7 +699,8 @@ it("runs the outside calls of an app approved on the owner's computer, for the o
     }),
   };
   expect(await (await f.http("w/local-apps", { localApp: candidate })).json()).toMatchObject({
-    error: "Approve an app that calls outside services from the dohc desktop app.",
+    error:
+      "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose Review.",
   });
   clientKind = "desktop";
   const approved = await f.http("w/local-apps", { localApp: candidate });

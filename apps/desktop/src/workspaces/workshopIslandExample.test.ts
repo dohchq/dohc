@@ -6,7 +6,7 @@ import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { afterEach, expect, it } from "vitest";
 import { compileClosedApp } from "./closedAppCompiler";
 import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
-import { createLocalStagedApps, WORK_SUMMARY_WINDOW_ONLY } from "./localStagedApps";
+import { createLocalStagedApps } from "./localStagedApps";
 import { islandChange } from "./workshopIsland";
 import { readLocalStateFrom } from "./workspaceLocalState";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -168,7 +168,9 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, read bottl
   // The island reads the work summary, so only the dohc window approves it.
   await expect(
     staged.approve({ stageId: summary.stageId, reviewDigest: summary.reviewDigest, signal }),
-  ).rejects.toThrow(WORK_SUMMARY_WINDOW_ONLY);
+  ).rejects.toThrow(
+    "This app reads the daily work summary. Approve it in the dohc window: open the app and choose Review.",
+  );
   const approved = await staged.approve({
     stageId: summary.stageId,
     reviewDigest: summary.reviewDigest,
