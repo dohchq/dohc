@@ -202,7 +202,7 @@ function fixture(
           ok: true,
           grantId: "grant-a",
           capabilityToken: "B".repeat(43),
-          capabilityExpiresAtMs: Date.now() + 900_000,
+          capabilityExpiresAtMs: Date.now() + 2_700_000,
           access,
         });
       const agent = /^DohcAgent (.+)$/u.exec(request.headers.get("authorization") ?? "")?.[1];

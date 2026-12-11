@@ -69,11 +69,13 @@ function parsedUser(value: unknown): { appUserId: string; email: string } | null
 }
 const MAX_BUNDLE = APP_PUBLICATION_MAX_BUNDLE_BYTES,
   MAX_DOCUMENT = APP_PUBLICATION_MAX_DOCUMENT_BYTES;
+/** An app session: long enough for a 100 MiB upload at the relay's slowest allowed rate, about 14 minutes. */
+export const APP_SESSION_MS = 30 * 60_000;
+/** How long a launch waits for its page to start the app session. */
+export const APP_HANDOFF_MS = 30_000;
 const MAX_LAUNCHES = 512,
   MAX_PENDING = 4,
-  MAX_BLOB_CACHE_BYTES = 32 * 1024 * 1024,
-  HANDOFF_MS = 30_000,
-  SESSION_MS = 10 * 60_000;
+  MAX_BLOB_CACHE_BYTES = 32 * 1024 * 1024;
 const headers = {
   "cache-control": "private, no-store",
   "referrer-policy": "no-referrer",
@@ -1012,7 +1014,7 @@ export function createAppLaunchHandler(options: {
             publicationId: current.publicationId,
             material,
             revision: current.authorityRevision,
-            expires: now() + HANDOFF_MS,
+            expires: now() + APP_HANDOFF_MS,
             handoffHash: hash(handoff),
             ...(link ? { link } : {}),
             ...(appUserSession ? { appUserSession } : {}),
@@ -1117,7 +1119,7 @@ export function createAppLaunchHandler(options: {
           }
           const seen = await watched;
           launch.staged = doc;
-          launch.stagedExpires = now() + HANDOFF_MS;
+          launch.stagedExpires = now() + APP_HANDOFF_MS;
           if (launches.get(host) !== launch) {
             launch.staged = undefined;
             stagedSlots.delete(launch);
@@ -1133,7 +1135,7 @@ export function createAppLaunchHandler(options: {
           launch.cookieHash = hash(cookie);
           launch.proofHash = hash(proof);
           if (request.method === "POST") {
-            launch.expires = now() + SESSION_MS;
+            launch.expires = now() + APP_SESSION_MS;
             options.onLaunched?.(namedMaterial(launch.material) ? "named" : "link");
           }
           const script = `(()=>{history.replaceState(null,'','/bootstrap');const proof=${JSON.stringify(proof)};let stopped=false,over=false,polling=false,pollTimer=0;const frame=document.createElement('iframe');frame.title='Shared app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.allow='fullscreen';frame.allowFullscreen=true;frame.style='display:block;border:0;width:100%;height:100vh;height:100dvh';const lifetime=new AbortController();addEventListener('message',e=>{const s=e.data?.kind==='dohc-color-scheme'?e.data.scheme:null;if(frame.contentWindow&&e.source===frame.contentWindow&&(s==='light'||s==='dark'))frame.style.colorScheme=s;},{signal:lifetime.signal});const broker=(${appBrokerSource})(frame,(body,signal)=>{const upload=body.op==='backend.upload';const{bytes,...meta}=upload?body:{bytes:null};return fetch(body.op==='backend.file'?'/file':body.op.startsWith('backend.')?'/backend':'/collection',{method:'POST',headers:{'content-type':upload?'application/octet-stream':'application/json',...(upload?{'x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))}:{}),'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:upload?bytes:JSON.stringify(body),signal}).then(r=>{if(r.status===410)gone();return r;});},lifetime.signal${hostActions(launch)});const stop=()=>{stopped=true;clearTimeout(pollTimer);lifetime.abort();frame.remove();document.body.dataset.state='stopped';document.getElementById('status').textContent=${JSON.stringify(SESSION_ENDED)};${phoneLaunch(launch) ? PHONE_ENDED : ""}};const gone=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_collection_missing.error)};};const updated=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_updated.error)};};const call=path=>fetch(path,{method:'POST',headers:{'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store'});const readDocument=async()=>{let r=await call('/document');if(r.status===503)r=await call('/document');return r;};readDocument().then(async r=>{if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();const html=await r.text();if(stopped)return;frame.srcdoc=html;document.body.append(frame);document.body.dataset.state='running';document.getElementById('status').textContent='';${seen ? "void watch();" : ""}}).catch(stop);const watch=async()=>{const since=${JSON.stringify(seen ?? {})};let wait=500;while(!stopped){try{const r=await fetch('/events',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:JSON.stringify({since}),signal:lifetime.signal});if(r.status===410){gone();return;}if(r.status===404)return;if(!r.ok)throw Error();for(const{dataset,revision}of(await r.json()).changed){since[dataset]=revision;broker.notifyDatasetChanged(dataset,revision);}wait=500;}catch{if(stopped)return;await new Promise(ok=>setTimeout(ok,wait));wait=Math.min(wait*2,30000);}}};let misses=0;const poll=async()=>{if(stopped||polling)return;polling=true;clearTimeout(pollTimer);try{const r=await call('/status');if(r.status===404){stop();return;}if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();misses=0;}catch{if(++misses>=2)stop();}finally{polling=false;}if(!stopped){clearTimeout(pollTimer);pollTimer=setTimeout(poll,15000);}};pollTimer=setTimeout(poll,15000);setTimeout(stop,${Math.max(1, launch.expires - now())});addEventListener('pagehide',e=>{if(!e.persisted){over=true;stop();}});addEventListener('pageshow',e=>{if(e.persisted&&!stopped)void poll();});})();`;

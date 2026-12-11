@@ -54,7 +54,7 @@ async function listen(): Promise<string> {
           ok: true,
           grantId: "grant-log",
           capabilityToken: CAPABILITY,
-          capabilityExpiresAtMs: 901_000,
+          capabilityExpiresAtMs: 2_701_000,
         });
       }
       if (pathname.endsWith(SHA))

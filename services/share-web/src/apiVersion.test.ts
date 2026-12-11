@@ -83,7 +83,7 @@ function fixture(extra: Partial<CreateShareWebApplicationOptions> = {}) {
         ok: true,
         grantId: "grant-a",
         capabilityToken: capability,
-        capabilityExpiresAtMs: Date.now() + 900_000,
+        capabilityExpiresAtMs: Date.now() + 2_700_000,
       });
     if (revoked) return new Response(null, { status: 404 });
     if (path === "/sync/link/share")

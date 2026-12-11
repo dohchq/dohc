@@ -98,7 +98,7 @@ function capacityTestHandler(maxSessions: number): {
         ok: true,
         grantId: secret === SECRET_BETA ? "grant-beta" : "grant-alpha",
         capabilityToken: token(++capabilityId),
-        capabilityExpiresAtMs: 901_000,
+        capabilityExpiresAtMs: 2_701_000,
       });
     }
     return Response.json({ ok: true });
@@ -300,7 +300,7 @@ describe("share-web sessions", () => {
         ok: true,
         grantId: "grant-alpha",
         capabilityToken: CAP_ALPHA_1,
-        capabilityExpiresAtMs: 901_000,
+        capabilityExpiresAtMs: 2_701_000,
       });
     };
     const handler = createShareWebHandler({
@@ -372,7 +372,7 @@ describe("share-web sessions", () => {
             ok: true,
             grantId: "grant-alpha",
             capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 901_000,
+            capabilityExpiresAtMs: 2_701_000,
           });
         },
       });
@@ -441,7 +441,7 @@ describe("share-web sessions", () => {
           ok: true,
           grantId: "grant-alpha",
           capabilityToken: CAP_ALPHA_1,
-          capabilityExpiresAtMs: 901_000,
+          capabilityExpiresAtMs: 2_701_000,
         });
       }
       expect(relayRequest.headers.get("authorization")).toBe(`LinkCapability ${CAP_ALPHA_1}`);
@@ -513,7 +513,7 @@ describe("share-web sessions", () => {
             ok: true,
             grantId: "grant-renewed",
             capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 901_000,
+            capabilityExpiresAtMs: 2_701_000,
           });
         }
         if (pathname === "/sync/link-refresh") {
@@ -526,7 +526,7 @@ describe("share-web sessions", () => {
             ok: true,
             grantId: "grant-renewed",
             capabilityToken: CAP_ALPHA_2,
-            capabilityExpiresAtMs: now + 900_000,
+            capabilityExpiresAtMs: now + 2_700_000,
           });
         }
         const authorization = relayRequest.headers.get("authorization") ?? "";
@@ -548,11 +548,11 @@ describe("share-web sessions", () => {
       "x-dohc-link-session": body.session,
     };
 
-    now = 601_001;
+    now = 2_000_001;
     const renewed = await handler(request("/api/view/meta", { headers: sessionHeaders }));
     expect(renewed.status).toBe(200);
 
-    now = 901_001;
+    now = 2_701_001;
     const afterOldExpiry = await handler(request("/api/view/meta", { headers: sessionHeaders }));
     expect(afterOldExpiry.status).toBe(200);
     expect(refreshCalls).toBe(1);
@@ -561,7 +561,41 @@ describe("share-web sessions", () => {
       `LinkCapability ${CAP_ALPHA_2}`,
     ]);
     expect(cookiePair(renewed)).toBe(sessionHeaders.cookie);
-    expect(renewed.headers.get("set-cookie")).toContain("Max-Age=605700");
+    expect(renewed.headers.get("set-cookie")).toContain("Max-Age=607500");
+  });
+
+  it("renews a session with less left than an app opened from it may run, launch included", async () => {
+    let refreshCalls = 0;
+    const handler = createShareWebHandler({
+      relayUrl: "http://relay.test",
+      relayExchangeKey: "share-web-to-relay-refresh-exchange-key",
+      publicHosts: new Set([HOST]),
+      nowMs: () => 1_000,
+      newSessionToken: () => Buffer.alloc(32, 28).toString("base64url"),
+      fetchRelay: async (relayRequest) => {
+        const pathname = new URL(relayRequest.url).pathname;
+        if (pathname === "/sync/link-exchange" || pathname === "/sync/link-refresh") {
+          if (pathname === "/sync/link-refresh") refreshCalls += 1;
+          return Response.json({
+            ok: true,
+            grantId: "grant-short",
+            capabilityToken: refreshCalls ? CAP_ALPHA_2 : CAP_ALPHA_1,
+            capabilityExpiresAtMs: 1_000 + (refreshCalls ? 45 : 31) * 60_000,
+          });
+        }
+        return Response.json({ ok: true, access: "view" });
+      },
+    });
+
+    const exchanged = await handler(request("/api/exchange", exchange(SECRET_ALPHA)));
+    const body = (await exchanged.json()) as { session: string };
+    const read = await handler(
+      request("/api/view/meta", {
+        headers: { cookie: cookiePair(exchanged), "x-dohc-link-session": body.session },
+      }),
+    );
+    expect(read.status).toBe(200);
+    expect(refreshCalls).toBe(1);
   });
 
   it("deletes a near-expiry session when relay refresh answers 404", async () => {
@@ -581,7 +615,7 @@ describe("share-web sessions", () => {
             ok: true,
             grantId: "grant-refused-refresh",
             capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 901_000,
+            capabilityExpiresAtMs: 2_701_000,
           });
         }
         if (pathname === "/sync/link-refresh") {
@@ -599,7 +633,7 @@ describe("share-web sessions", () => {
       cookie: cookiePair(exchanged),
       "x-dohc-link-session": body.session,
     };
-    now = 601_001;
+    now = 901_001;
 
     const refusedRefresh = await handler(request("/api/view/meta", { headers: sessionHeaders }));
     const afterDeletion = await handler(request("/api/view/meta", { headers: sessionHeaders }));
@@ -670,7 +704,7 @@ describe("share-web sessions", () => {
             ok: true,
             grantId: "grant-shared-blob-budget",
             capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 901_000,
+            capabilityExpiresAtMs: 2_701_000,
           });
         }
         blobReads += 1;
@@ -733,7 +767,7 @@ describe("share-web sessions", () => {
             ok: true,
             grantId: "grant-images",
             capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 901_000,
+            capabilityExpiresAtMs: 2_701_000,
           });
         }
         if (pathname.endsWith(pngSha))
@@ -790,7 +824,7 @@ describe("share-web relay call", () => {
   // The fake relay answers exchange and refresh itself; `relay` answers the route's call.
   async function linkSession(
     relay: (relayRequest: Request) => Promise<Response>,
-    capabilityExpiresAtMs = 901_000,
+    capabilityExpiresAtMs = 2_701_000,
   ) {
     const calls: Request[] = [];
     let tokenByte = 100;
@@ -810,7 +844,7 @@ describe("share-web relay call", () => {
             ok: true,
             grantId: "grant-relay-call",
             capabilityToken: refresh ? CAP_ALPHA_2 : CAP_ALPHA_1,
-            capabilityExpiresAtMs: refresh ? 901_000 : capabilityExpiresAtMs,
+            capabilityExpiresAtMs: refresh ? 2_701_000 : capabilityExpiresAtMs,
           });
         }
         calls.push(relayRequest);
@@ -962,7 +996,7 @@ describe("share-web protected discussion proxy", () => {
             ok: true,
             grantId: "grant-response-overflow",
             capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 901_000,
+            capabilityExpiresAtMs: 2_701_000,
           });
         }
         return new Response(
@@ -1017,7 +1051,7 @@ describe("share-web protected discussion proxy", () => {
               ok: true,
               grantId: "grant-activity-session-bound",
               capabilityToken: CAP_ALPHA_1,
-              capabilityExpiresAtMs: 901_000,
+              capabilityExpiresAtMs: 2_701_000,
             });
           }
           activityCalls += 1;
@@ -1065,7 +1099,7 @@ describe("share-web protected discussion proxy", () => {
             ok: true,
             grantId: "grant-alpha",
             capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 901_000,
+            capabilityExpiresAtMs: 2_701_000,
           });
         }
         discussionCalls += 1;
@@ -1149,7 +1183,7 @@ describe("share-web protected discussion proxy", () => {
             ok: true,
             grantId: "grant-profile-sentinel",
             capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 901_000,
+            capabilityExpiresAtMs: 2_701_000,
           });
         }
         if (relayRequest.method === "GET") {
@@ -1245,7 +1279,7 @@ describe("share-web protected discussion proxy", () => {
             ok: true,
             grantId: "grant-validation",
             capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 901_000,
+            capabilityExpiresAtMs: 2_701_000,
           });
         }
         discussionCalls += 1;
@@ -1383,7 +1417,7 @@ describe("share-web protected discussion proxy", () => {
     }
     expect(discussionCalls).toBe(1);
 
-    now = 901_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1;
+    now = 2_701_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1;
     const stale = await handler(
       request("/api/view/discussion", {
         method: "POST",
@@ -1419,7 +1453,7 @@ describe("share-web handoff adapter", () => {
             ok: true,
             grantId: "grant-handoff",
             capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 901_000,
+            capabilityExpiresAtMs: 2_701_000,
           });
         }
         return await options.fetchRelay(relayRequest);
@@ -1500,7 +1534,7 @@ describe("share-web handoff adapter", () => {
       await state.handler(request("/api/handoff", { method: "POST", headers })),
     ];
 
-    now = 901_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1;
+    now = 2_701_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1;
     failures.push(await state.handler(request("/api/handoff", { method: "POST", headers })));
 
     for (const failure of failures) {
@@ -1568,7 +1602,7 @@ describe("link relay JSON lifecycle", () => {
       ok: true,
       grantId: "grant-json-bounds",
       capabilityToken: CAP_ALPHA_1,
-      capabilityExpiresAtMs: 901_000,
+      capabilityExpiresAtMs: 2_701_000,
     };
     const target = `/sync/link-${phase}`;
     const handler = createShareWebHandler({
@@ -1594,7 +1628,7 @@ describe("link relay JSON lifecycle", () => {
       const { session } = (await exchanged.json()) as { session: string };
       headers = { cookie: cookiePair(exchanged), "x-dohc-link-session": session };
     }
-    if (phase === "refresh") now = 601_001;
+    if (phase === "refresh") now = 901_001;
     return {
       call: (signal?: AbortSignal) =>
         handler(
@@ -1609,7 +1643,7 @@ describe("link relay JSON lifecycle", () => {
       value:
         phase === "handoff"
           ? { ok: true, code: HANDOFF_CODE, expiresAtMs: 901_000 }
-          : { ...sessionValue, capabilityToken: CAP_ALPHA_2, capabilityExpiresAtMs: 1_501_001 },
+          : { ...sessionValue, capabilityToken: CAP_ALPHA_2, capabilityExpiresAtMs: 3_601_001 },
       capabilities,
     };
   }
@@ -1923,7 +1957,7 @@ describe("share-web HTTP compression, BREACH allowlist, Undici proxy safety, and
             ok: true,
             grantId: "grant-etag",
             capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 401_000,
+            capabilityExpiresAtMs: 2_701_000,
           });
         }
         if (pathname === "/sync/link-refresh") {
@@ -1931,7 +1965,7 @@ describe("share-web HTTP compression, BREACH allowlist, Undici proxy safety, and
             ok: true,
             grantId: "grant-etag",
             capabilityToken: CAP_ALPHA_2,
-            capabilityExpiresAtMs: 901_000,
+            capabilityExpiresAtMs: 3_700_000,
           });
         }
         if (revoked) return new Response(null, { status: 404 });
@@ -2094,7 +2128,7 @@ describe("share-web HTTP compression, BREACH allowlist, Undici proxy safety, and
       expect(blobCold.headers["cache-control"]).toBe("private, no-cache");
       expect(blobCold.body).toEqual(blobBytes);
 
-      now = 150_000; // Inside renewal window so 304 must still carry Set-Cookie
+      now = 1_000_000; // Inside renewal window so 304 must still carry Set-Cookie
       const blobWarm = await rawReq("GET", `/api/view/blob/${blobSha}`, {
         ...base,
         "if-none-match": blobEtag,

@@ -232,10 +232,10 @@ it("ends at once only the phone launches a purge names, so a late purge leaves a
   expect((await reopened.call("/status")).status).toBe(404);
 });
 
-it("ends a phone launch's session ten minutes after its bootstrap, however often it is checked", async () => {
+it("ends a phone launch's session thirty minutes after its bootstrap, however often it is checked", async () => {
   const f = fixture();
   const app = await f.open();
-  for (let minute = 0; minute < 9; minute++) {
+  for (let minute = 0; minute < 29; minute++) {
     f.tick(60_000);
     expect((await app.call("/status")).status).toBe(204);
   }
