@@ -418,13 +418,26 @@ function trimKeptLeases(): void {
   for (const oldest of hidden.slice(KEPT_PAGE_HISTORIES)) oldest.disposeIfReleased();
 }
 
-// Workspaces that turned on sync since they opened. Their pages keep no history while hidden.
-const syncedWorkspaces = new Set<string>();
-/** The workspace turned on sync: its hidden pages close now, before the shell hears of it. */
-export function stopKeepingEngineDocs(workspaceId: string): void {
-  syncedWorkspaces.add(workspaceId);
+// Workspaces turning on sync, or that turned it on since they opened, by count of attempts.
+// Their pages keep no history while hidden.
+const syncedWorkspaces = new Map<string, number>();
+/**
+ * The workspace is turning on sync: its hidden pages close now, before main answers, so none comes
+ * back with history from before. The returned call, for an enable that failed, lets pages keep
+ * history again.
+ */
+export function stopKeepingEngineDocs(workspaceId: string): () => void {
+  syncedWorkspaces.set(workspaceId, (syncedWorkspaces.get(workspaceId) ?? 0) + 1);
   for (const lease of [...keptLeases])
     if (lease.workspaceId === workspaceId) lease.disposeIfReleased();
+  let kept = false;
+  return () => {
+    if (kept) return;
+    kept = true;
+    const left = (syncedWorkspaces.get(workspaceId) ?? 1) - 1;
+    if (left > 0) syncedWorkspaces.set(workspaceId, left);
+    else syncedWorkspaces.delete(workspaceId);
+  };
 }
 
 // Restores and version changes in flight. While one runs, no page a pane lets go of stays open, so

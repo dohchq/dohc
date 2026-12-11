@@ -2044,14 +2044,15 @@ function WorkspaceShell(props: {
   // enable that Settings' Try again runs. A failure it can't fix here, such as
   // a passphrase, retries from Settings.
   const confirmSyncAccount = useCallback(() => {
+    const keepAgain = stopKeepingEngineDocs(workspaceId);
     void bridge()
       .cloudEnableSync({ workspaceId })
       .then(
         () => {
-          stopKeepingEngineDocs(workspaceId);
           void refreshCloudStatus();
         },
         (cause: unknown) => {
+          keepAgain();
           reportShellFailure({
             message: ipcErrorMessage(cause, "dohc could not enable sync for this workspace."),
             cause,

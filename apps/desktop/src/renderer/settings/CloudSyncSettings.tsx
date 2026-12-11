@@ -183,12 +183,12 @@ export function CloudSyncSettings(props: {
     const purpose = passphrasePurpose;
     setSyncBusy("enable");
     setSyncError(null);
+    const keepAgain = stopKeepingEngineDocs(props.workspaceId);
     try {
       await bridge().cloudEnableSync({
         workspaceId: props.workspaceId,
         ...(purpose ? { passphrase } : {}),
       });
-      stopKeepingEngineDocs(props.workspaceId);
       if (here()) {
         setChanged({
           workspaceSynced: true,
@@ -201,6 +201,7 @@ export function CloudSyncSettings(props: {
       }
       cloud.onChanged();
     } catch (cause) {
+      keepAgain();
       const message = cause instanceof Error ? cause.message : String(cause);
       const reason = [NO_PASSPHRASE_YET, OTHER_KEY_PROTECTS].find((words) =>
         message.includes(words),

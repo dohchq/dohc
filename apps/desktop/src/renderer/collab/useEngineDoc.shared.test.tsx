@@ -386,6 +386,15 @@ it("closes hidden pages as soon as the workspace turns on sync, and keeps none a
   await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(2));
 });
 
+it("keeps hidden pages again when turning on sync fails", async () => {
+  keepEngineDocHistories(new Set([page("notes/a.md")]), new Set());
+  const keepAgain = stopKeepingEngineDocs("ws-1");
+  keepAgain();
+  await editAndLeave("after", "notes/a.md");
+  await Promise.resolve();
+  expect(harness.api.closeEngineYDocSession).not.toHaveBeenCalled();
+});
+
 it("keeps a page whose edits were all undone, so Redo still works", async () => {
   keepEngineDocHistories(new Set([page("notes/a.md")]), new Set());
   const view = await openPage("undone", "notes/a.md");
