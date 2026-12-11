@@ -250,3 +250,24 @@ fn nested_contract_r26_boundaries_in_every_reading() {
     }
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+/// A strict fold reads a note as Projection but parses it as SequenceFold, so
+/// its list tabs normalize under SequenceFold. Every reading but the two
+/// source readings must normalize them alike.
+#[test]
+fn nested_contract_list_tabs_normalize_alike_outside_source_readings() {
+    let corpus: Value = serde_json::from_str(include_str!(
+        "../../../../tools/rust-engine-program/nested-markdown-contract.json"
+    ))
+    .unwrap();
+    let mut normalized = 0;
+    for case in corpus["cases"].as_array().unwrap() {
+        let note = NoteMarkdown::split(case["source"].as_str().unwrap());
+        let projection = note.read_as(MarkdownReading::Projection).text;
+        normalized += usize::from(projection != note.body);
+        for reading in [MarkdownReading::Successor, MarkdownReading::SequenceFold] {
+            assert_eq!(note.read_as(reading).text, projection, "{}", case["name"]);
+        }
+    }
+    assert!(normalized > 0);
+}

@@ -2109,20 +2109,21 @@ impl Ydoc {
                     }
                 };
                 let map = self.doc.get_or_insert_map(ROOT_FRONTMATTER);
-                let (frontmatter, prefix, body) = split_markdown_frontmatter(markdown);
+                let note = NoteMarkdown::split(markdown);
                 let uses_crlf = markdown.contains("\r\n");
-                let source = match prefix {
-                    Some(prefix) => frontmatter_yaml::source(prefix, &frontmatter, uses_crlf)?,
+                let source = match note.prefix {
+                    Some(prefix) => frontmatter_yaml::source(prefix, &note.frontmatter, uses_crlf)?,
                     None => None,
                 };
-                let line_fed = with_line_feeds(body);
-                let normalized_body = normalize_list_tabs(&line_fed, reading);
+                // Strict folds read as Projection, whose list tabs normalize
+                // as SequenceFold's do.
                 let reading = if sequence_roots.is_some() && fold == FileFold::Strict {
                     MarkdownReading::SequenceFold
                 } else {
                     reading
                 };
-                let (blocks, refused) = parse_markdown_blocks_checked(&normalized_body, reading);
+                let body = note.read_as(reading);
+                let (blocks, refused) = body.blocks();
                 let format_one_fold = sequence_roots.is_none() && fold == FileFold::Strict;
                 if refused || (format_one_fold && refused_fold_item_bodies(&blocks)) {
                     return Err(CollabError::MarkdownNotRepresentable);
@@ -2165,7 +2166,7 @@ impl Ydoc {
                     for key in keys {
                         map.remove(txn, &key);
                     }
-                    for (key, value) in &frontmatter {
+                    for (key, value) in &note.frontmatter {
                         map.insert(txn, key.as_str(), json_to_any(value));
                     }
                     keep_frontmatter_source(&map, &meta, txn, source.as_deref());
@@ -3066,30 +3067,20 @@ enum MarkdownReading {
 /// the engine keeps as written must then resolve to the same text and hold
 /// the same syntax in the same order. See [`read_text`].
 fn markdown_reads_alike(source: &str, projection: &str, reading: MarkdownReading) -> bool {
-    let normalize = |markdown: &str, reading| {
-        let (_, _, body) = split_markdown_frontmatter(markdown);
-        let body = with_line_feeds(body).into_owned();
-        if reading == MarkdownReading::ProjectedSource || !body.contains('\t') {
-            body
-        } else {
-            normalize_list_tabs(&body, reading).into_owned()
-        }
-    };
     let projected = match reading {
         MarkdownReading::Source => MarkdownReading::ProjectedSource,
         reading => reading,
     };
-    let source_body = normalize(source, reading);
-    let projected_body = normalize(projection, projected);
-    let syntax_changed = encoded_tag_span(&projected_body).is_some()
-        && read_text(&source_body, TextPlace::Inline).1
-            != read_text(&projected_body, TextPlace::Inline).1;
+    let (source, projection) = (NoteMarkdown::split(source), NoteMarkdown::split(projection));
+    let (source, projection) = (source.read_as(reading), projection.read_as(projected));
+    let syntax_changed = encoded_tag_span(&projection.text).is_some()
+        && read_text(&source.text, TextPlace::Inline).1
+            != read_text(&projection.text, TextPlace::Inline).1;
     if syntax_changed {
         return false;
     }
-    let (source, source_refused) = parse_markdown_blocks_checked(&source_body, reading);
-    let (projection, projection_refused) =
-        parse_markdown_blocks_checked(&projected_body, projected);
+    let (source, source_refused) = source.blocks();
+    let (projection, projection_refused) = projection.blocks();
     !source_refused && !projection_refused && blocks_read_alike(&source, &projection, reading)
 }
 
@@ -3691,23 +3682,53 @@ fn split_markdown_frontmatter(
     }
 }
 
-fn with_line_feeds(body: &str) -> std::borrow::Cow<'_, str> {
-    if body.contains('\r') {
-        body.replace("\r\n", "\n").replace('\r', "\n").into()
-    } else {
-        body.into()
+/// A note's Markdown as the block reader takes it: the frontmatter, and the
+/// body after it with line feeds only. Read it with [`NoteMarkdown::read_as`].
+struct NoteMarkdown<'md> {
+    frontmatter: serde_json::Map<String, Value>,
+    prefix: Option<&'md str>,
+    body: std::borrow::Cow<'md, str>,
+}
+
+impl<'md> NoteMarkdown<'md> {
+    fn split(markdown: &'md str) -> Self {
+        let (frontmatter, prefix, body) = split_markdown_frontmatter(markdown);
+        let body = if body.contains('\r') {
+            body.replace("\r\n", "\n").replace('\r', "\n").into()
+        } else {
+            body.into()
+        };
+        Self {
+            frontmatter,
+            prefix,
+            body,
+        }
+    }
+
+    /// The body as `reading` reads it, with its list tabs normalized for that
+    /// reading. Its blocks parse under the same reading.
+    fn read_as(&self, reading: MarkdownReading) -> NoteBody<'_> {
+        NoteBody {
+            text: normalize_list_tabs(&self.body, reading),
+            reading,
+        }
     }
 }
 
-fn parse_markdown_blocks_checked(body: &str, reading: MarkdownReading) -> (Vec<MdBlock<'_>>, bool) {
-    let mut refused = false;
-    let lines: Vec<_> = if body.contains('\r') {
-        body.lines().collect()
-    } else {
-        body.split('\n').collect()
-    };
-    let blocks = parse_markdown_blocks_at(&lines, 0, 0, reading, false, &mut refused);
-    (blocks, refused)
+struct NoteBody<'a> {
+    text: std::borrow::Cow<'a, str>,
+    reading: MarkdownReading,
+}
+
+impl NoteBody<'_> {
+    /// The body's blocks, and whether the reading refused any. Lines split on
+    /// line feeds alone, so a final line feed keeps its empty last line.
+    fn blocks(&self) -> (Vec<MdBlock<'_>>, bool) {
+        let lines: Vec<_> = self.text.split('\n').collect();
+        let mut refused = false;
+        let blocks = parse_markdown_blocks_at(&lines, 0, 0, self.reading, false, &mut refused);
+        (blocks, refused)
+    }
 }
 
 // Marker tabs use tab stops; continuation indentation uses four spaces per tab.
@@ -4186,15 +4207,14 @@ fn outside_markdown_allowlist(markdown: &str) -> Option<bool> {
         fence.is_none()
     }
 
-    let (_, _, body) = split_markdown_frontmatter(markdown);
-    let body = with_line_feeds(body);
-    let normalized = normalize_list_tabs(&body, MarkdownReading::Source);
-    let (blocks, mut refused) = parse_markdown_blocks_checked(&normalized, MarkdownReading::Source);
+    let note = NoteMarkdown::split(markdown);
+    let source = note.read_as(MarkdownReading::Source);
+    let (blocks, mut refused) = source.blocks();
     let mut item_blocks = refused_fold_item_bodies(&blocks);
     let mut readings_agree = true;
     for reading in [MarkdownReading::Projection, MarkdownReading::Successor] {
-        let normalized = normalize_list_tabs(&body, reading);
-        let (other, other_refused) = parse_markdown_blocks_checked(&normalized, reading);
+        let body = note.read_as(reading);
+        let (other, other_refused) = body.blocks();
         item_blocks |= refused_fold_item_bodies(&other);
         refused |= other_refused;
         readings_agree &= other == blocks;
@@ -4209,7 +4229,7 @@ fn outside_markdown_allowlist(markdown: &str) -> Option<bool> {
     {
         return None;
     }
-    let lines: Vec<_> = body.lines().collect();
+    let lines: Vec<_> = note.body.lines().collect();
     let mut at = 0;
     while at < lines.len() {
         // A top-level fence may contain marker-looking text.
