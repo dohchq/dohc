@@ -969,6 +969,51 @@ describe("ChatLane", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it("asks to trust the workspace when a change card's Apply answers an agent that Restricted Mode holds", async () => {
+    const place = world();
+    ask(place);
+    vi.stubGlobal("dohcDesktop", { ...window.dohcDesktop, ...place.api });
+    const asks = message({
+      id: "asks",
+      body: "Here's the due date.",
+      authorKind: "agent",
+      authorDisplayName: "Claude Code",
+      createdAtMs: 3_000,
+      attachments: [
+        {
+          attachmentId: "attachment-asks",
+          threadId: "thread-1",
+          messageId: "asks",
+          targetKind: "file",
+          pathHint: proposalPath,
+          createdAtMs: 3_000,
+        },
+      ],
+    });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [asks] });
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({
+      decisions: [{ threadId: "thread-1", messageId: "asks", state: "open", atMs: 1 }],
+    });
+    bridgeMock.sendChatMessage.mockResolvedValue({
+      message: message({ id: "applied", body: "Applied the change to Volunteers." }),
+      resolved: [
+        {
+          threadId: "thread-1",
+          messageId: "asks",
+          state: "resolved",
+          resolvedByMessageId: "applied",
+          atMs: 4_000,
+        },
+      ],
+      waitsForTrust: true,
+    });
+    render(lane("agent-dm", "workspace-a", "agent"));
+    fireEvent.click(await screen.findByTestId("chats-lane-change-apply"));
+    await waitFor(() => expect(onAgentWaitsForTrust).toHaveBeenCalledWith("workspace-a"));
+    expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it("marks the question answered from Try again on a reply that posted while it stayed open, and never sends again", async () => {
     const words = "Sent your reply. dohc could not mark the question answered.";
     bridgeMock.listChatMessages.mockResolvedValue({
