@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { FindDatasetCollectionResult } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
@@ -15,6 +15,7 @@ import {
 import { automationTableOf, builderFields, type AutomationTable } from "./automationDraft";
 import type { Automation } from "./automationSentence";
 import { useDatasetFieldMarks, type FieldMarks } from "./collectionFieldMarks";
+import { useAutomationsPanelState } from "./useAutomationsPanelState";
 
 // The ⚡ button's state, the panel, and the field marks of one dataset table, which is a
 // Collection. A dataset keeps one automations.yaml in its folder for all its
@@ -94,33 +95,6 @@ export function useDatasetAutomations(props: {
   const collectionPath =
     found !== null && found !== "failed" && found.status === "found" ? found.collectionPath : null;
   const automations = useCollectionAutomations(workspaceId, collectionPath, onError);
-  const [open, setOpen] = useState(false);
-  const openRightPanel = useRef(props.onOpenRightPanel);
-  openRightPanel.current = props.onOpenRightPanel;
-  const show = useCallback(() => {
-    setOpen(true);
-    openRightPanel.current?.();
-  }, []);
-  const [start, setStart] = useState<{ automation: Automation; seq: number } | null>(null);
-  const starts = useRef(0);
-  const startWith = useCallback((automation: Automation) => {
-    starts.current += 1;
-    setStart({ automation, seq: starts.current });
-    show();
-  }, []);
-  const started = useCallback(() => setStart(null), []);
-  const [panelFocus, setPanelFocus] = useState<AutomationFocus | null>(null);
-  const focus = useCallback((ask: AutomationFocus) => {
-    setPanelFocus(ask);
-    show();
-  }, []);
-  const [closeAsk, setCloseAsk] = useState(0);
-  const { reload } = automations;
-  // Opening the panel reads the list again for its last-run marks. The open
-  // panel reads it again itself when runs finish.
-  useEffect(() => {
-    if (open) void reload();
-  }, [open]);
   // Approved or archived rules name a dataset's folder again. The list
   // reads itself again when main's automations change.
   useEffect(
@@ -130,53 +104,23 @@ export function useDatasetAutomations(props: {
       }),
     [workspaceId, find],
   );
-  // What runs once the panel has closed at the page's asking.
-  const afterClose = useRef<(() => void) | null>(null);
-  // Closing forgets a notice's ask, so the next open shows the list.
-  const close = useCallback(() => {
-    setOpen(false);
-    setPanelFocus(null);
-    setStart(null);
-    const then = afterClose.current;
-    afterClose.current = null;
-    then?.();
-  }, []);
   const fields = useMemo(() => builderFields(described?.fields ?? []), [described]);
   const full = collectionPath !== null && table !== undefined;
   // The full panel may hold a draft, so the page's button asks it to close.
-  const toggle = {
-    open,
-    count: automationCount(automations.file, table),
-    onToggle: () =>
-      !open
-        ? show()
-        : props.suppressRightPanel
-          ? openRightPanel.current?.()
-          : full
-            ? setCloseAsk((ask) => ask + 1)
-            : close(),
-    close: (then: () => void) => {
-      if (!open) return then();
-      afterClose.current = then;
-      if (full) setCloseAsk((ask) => ask + 1);
-      else close();
-    },
-  };
-  const panel = !open ? null : full ? (
+  const state = useAutomationsPanelState({
+    reload: automations.reload,
+    asksToClose: full,
+    suppressRightPanel: props.suppressRightPanel,
+    onOpenRightPanel: props.onOpenRightPanel,
+  });
+  const panel = !state.toggle.open ? null : full ? (
     <AutomationsPanel
       workspaceId={workspaceId}
       collectionPath={collectionPath}
       table={table}
       automations={automations}
       fields={fields}
-      focus={panelFocus}
-      start={start}
-      onStarted={started}
-      closeAsk={closeAsk}
-      onClose={close}
-      onStayed={() => {
-        afterClose.current = null;
-      }}
+      {...state.panel}
       onOpenFile={props.onOpenFile}
       onOpenScheduleSettings={props.onOpenScheduleSettings}
       onOpenFields={props.onOpenFields}
@@ -185,7 +129,7 @@ export function useDatasetAutomations(props: {
       onRunChangedRecords={props.onRecordsChanged}
     />
   ) : (
-    <AutomationsNote onClose={close}>
+    <AutomationsNote onClose={state.panel.onClose}>
       {found === null ? undefined : found === "failed" ? (
         <>
           <p className="m-0">{FIND_FAILED}</p>
@@ -208,11 +152,11 @@ export function useDatasetAutomations(props: {
     </AutomationsNote>
   );
   return {
-    toggle,
+    toggle: { ...state.toggle, count: automationCount(automations.file, table) },
     panel,
     fieldMarks: useDatasetFieldMarks(datasetId, tableName ?? null),
-    start: startWith,
-    focus,
+    start: state.start,
+    focus: state.focus,
     collectionPath,
     fileMade: automationsFileMade(automations.file),
   };
