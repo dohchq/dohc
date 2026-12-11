@@ -23,7 +23,12 @@ import type { JournalDb } from "@dohc/app-backend-runtime/journal";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import type { ActiveAgentRun } from "../agents/activeAgentRun";
 import { isSharedWithMePath } from "@dohc/workspace-core";
-import { LocalAppUnavailableError, type LocalAppAction } from "./localAppLaunch";
+import {
+  LocalAppUnavailableError,
+  type AppPreviewVisitor,
+  type LocalAppAction,
+} from "./localAppLaunch";
+import { noCollectionRows } from "./localApps";
 import type {
   LocalAppPrepared,
   LocalAppRow,
@@ -590,6 +595,7 @@ export function createLocalCollectionApps(options: {
   const pendingCount = (publicationId: string) => pendingKeys(publicationId).length;
   return {
     current,
+    ...noCollectionRows(current),
     async checkBrowserPublication(
       publicationId: string,
       authorityRevision: number,
@@ -603,8 +609,8 @@ export function createLocalCollectionApps(options: {
       prepared: LocalAppPrepared,
       signal: AbortSignal,
       agent: ApprovalAgent | null | undefined,
+      expectedAuthorityRevision: number | undefined,
       displace: (displaced: LocalAppRow | undefined, commit: () => void) => void,
-      expectedAuthorityRevision?: number,
     ) {
       options.assertCurrent();
       signal.throwIfAborted();
@@ -652,7 +658,10 @@ export function createLocalCollectionApps(options: {
       raw: unknown,
       signal?: AbortSignal,
       activated = false,
+      visitor?: AppPreviewVisitor,
     ): Promise<unknown> {
+      if (visitor)
+        throw new Error("Only an app that uses a Collection's actions runs as a visitor.");
       if (action !== "list" && action !== "create")
         throw new Error("This app is not approved for these Collection actions.");
       return admitted<unknown>(publicationId, signal, (active) =>

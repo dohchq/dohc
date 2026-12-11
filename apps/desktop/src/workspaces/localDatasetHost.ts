@@ -70,6 +70,7 @@ import {
 import {
   createLocalDatasetApps,
   localDatasetAppStorage,
+  type DatasetAppKind,
   type LocalDatasetAppContext,
 } from "./localDatasetApps";
 import {
@@ -2053,11 +2054,10 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       };
       // A syncing workspace's apps reach its Collections on the server; asked each time, as sync can start or stop.
       const pick = () => (options.collectionsServer?.() ? onServer : datasets);
-      const datasetApps: typeof datasets = {
+      const datasetApps: DatasetAppKind = {
         current: (...args) => pick().current(...args),
+        checkBrowserPublication: (...args) => pick().checkBrowserPublication(...args),
         collectionForTable: (...args) => pick().collectionForTable(...args),
-        resolveAuthority: datasets.resolveAuthority,
-        owns: datasets.owns,
         activate: (...args) => pick().activate(...args),
         withdrawBinding: (...args) => pick().withdrawBinding(...args),
         describe: (...args) => pick().describe(...args),
@@ -2069,21 +2069,23 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       return {
         datasets,
         onServer,
-        apps: createLocalApps(
+        apps: createLocalApps({
           store,
-          datasetApps,
-          collections,
-          createLocalUnconnectedApps({ store, workspaceId, assertCurrent }),
-          () => {
+          adapters: {
+            dataset: datasetApps,
+            collection: collections,
+            unconnected: createLocalUnconnectedApps({ store, workspaceId, assertCurrent }),
+          },
+          onPublicationChanged() {
             notifyChange(null);
             options.onAppsChanged?.();
           },
-          () => !options.collectionsServer?.() || Boolean(options.ownerCopy?.()),
-          preview ? undefined : options.external,
-          () => (options.collectionsServer?.() ? onServer : null),
-          options.datasetPath,
-          preview ? undefined : workSummary,
-        ),
+          localBudget: () => !options.collectionsServer?.() || Boolean(options.ownerCopy?.()),
+          external: preview ? undefined : options.external,
+          onServer: () => (options.collectionsServer?.() ? onServer : null),
+          datasetPath: options.datasetPath,
+          workSummary: preview ? undefined : workSummary,
+        }),
       };
     };
     const main = appsOver(appStore, false);

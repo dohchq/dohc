@@ -388,6 +388,17 @@ describe("local document Collection apps", () => {
         input: {},
       }),
     ).rejects.toThrow(/not approved/);
+    // Only a Dataset app runs as a share link's visitor.
+    await expect(
+      f.host.apps.request(
+        f.published.publicationId,
+        "list",
+        { authorityRevision: f.published.authorityRevision, limit: 1 },
+        undefined,
+        false,
+        { user: null },
+      ),
+    ).rejects.toThrow(/runs as a visitor/);
     await expect(
       f.host.apps.readBrowserFile(f.published.publicationId, {
         authorityRevision: f.published.authorityRevision,

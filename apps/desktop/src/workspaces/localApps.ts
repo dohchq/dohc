@@ -6,26 +6,87 @@ import type { LocalAppExternal } from "./localAppExternal";
 import type { LocalAppLaunchBackend } from "./localAppLaunch";
 import type { LocalAppKind, LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
 import type { createLocalCollectionApps } from "./localCollectionApps";
-import type { createLocalDatasetApps } from "./localDatasetApps";
+import type { DatasetAppKind } from "./localDatasetApps";
 import type { createServerDatasetApps } from "./serverDatasetApps";
-import type { createLocalUnconnectedApps } from "./localUnconnectedApps";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import type { WorkSummaryStore } from "./workSummaryStore";
 
+type Activated = ReturnType<LocalAppStore["activate"]>;
+
+/** What every app kind answers. A kind refuses what it can't do itself, with the error people see for it. */
+export interface LocalAppKindAdapter {
+  /** Throws unless the app is approved as this kind now, at `expected` when given. */
+  current(publicationId: string, expected?: number): unknown;
+  activate(
+    prepared: LocalAppPrepared,
+    signal: AbortSignal,
+    agent: ApprovalAgent | null | undefined,
+    expectedAuthorityRevision: number | undefined,
+    /** Ends the binding of an approval this one replaces, in the same commit. */
+    displace: (displaced: LocalAppRow | undefined, commit: () => void) => void,
+  ): Activated | Promise<Activated>;
+  /** Review app's row. Each kind adds what the app was approved for. */
+  describe(value: LocalAppRow): {
+    publicationId: string;
+    authorityRevision: number;
+    appRoot: string;
+    sourceRevision: string;
+    approved: boolean;
+    active: boolean;
+  };
+  request: LocalAppLaunchBackend["request"];
+  readBrowserFile: LocalAppLaunchBackend["readBrowserFile"];
+  checkBrowserPublication: NonNullable<LocalAppLaunchBackend["checkBrowserPublication"]>;
+  datasetRevisions: NonNullable<LocalAppLaunchBackend["datasetRevisions"]>;
+  subscribeDatasetChanges: NonNullable<LocalAppLaunchBackend["subscribeDatasetChanges"]>;
+  /** The Collection whose table the app may open beside it, or null. */
+  collectionForTable: DatasetAppKind["collectionForTable"];
+}
+
+/** The answers of a kind whose apps reach no Collection rows. */
+export const noCollectionRows = (current: LocalAppKindAdapter["current"]) => ({
+  readBrowserFile: async (): Promise<unknown> => {
+    throw new Error("This app cannot read Collection files.");
+  },
+  datasetRevisions(publicationId: string, authorityRevision: number) {
+    current(publicationId, authorityRevision);
+    return null;
+  },
+  subscribeDatasetChanges(publicationId: string, authorityRevision: number) {
+    current(publicationId, authorityRevision);
+    return () => {};
+  },
+  collectionForTable: async (): Promise<string | null> => null,
+});
+
 /** The only local publication API exposed to owner handlers and browser launch. */
-export function createLocalApps(
-  store: LocalAppStore,
-  dataset: ReturnType<typeof createLocalDatasetApps>,
-  collection: ReturnType<typeof createLocalCollectionApps>,
-  unconnected: ReturnType<typeof createLocalUnconnectedApps>,
-  onPublicationChanged?: () => void,
-  localBudget?: () => boolean,
-  external?: LocalAppExternal,
-  onServer?: () => Pick<ReturnType<typeof createServerDatasetApps>, "external"> | null,
-  datasetPath?: (datasetId: string, signal: AbortSignal) => Promise<string | null>,
+export function createLocalApps({
+  store,
+  adapters,
+  onPublicationChanged,
+  localBudget,
+  external,
+  onServer,
+  datasetPath,
+  workSummary,
+}: {
+  store: LocalAppStore;
+  adapters: {
+    dataset: DatasetAppKind;
+    collection: ReturnType<typeof createLocalCollectionApps>;
+    unconnected: LocalAppKindAdapter;
+  };
+  onPublicationChanged?: () => void;
+  localBudget?: () => boolean;
+  external?: LocalAppExternal;
+  onServer?: () => Pick<ReturnType<typeof createServerDatasetApps>, "external"> | null;
+  datasetPath?: (datasetId: string, signal: AbortSignal) => Promise<string | null>;
   /** Main's only: a preview never reads or adds to the work summary. */
-  workSummary?: WorkSummaryStore,
-) {
+  workSummary?: WorkSummaryStore;
+}) {
+  const { dataset, collection } = adapters;
+  const byKind: Record<LocalAppKind, LocalAppKindAdapter> = adapters;
+  const of = (publicationId: string, expected?: number) => byKind[route(publicationId, expected)];
   // An id hashes its kind with its candidate, so its kind never changes. Only this routing is remembered; each
   // kind's own check reads the approval live and refuses a row of another kind.
   const kinds = new Map<string, LocalAppKind>();
@@ -40,10 +101,7 @@ export function createLocalApps(
   };
   const kind = (publicationId: string, expected?: number) => {
     const known = route(publicationId, expected);
-    (known === "dataset" ? dataset : known === "collection" ? collection : unconnected).current(
-      publicationId,
-      expected,
-    );
+    byKind[known].current(publicationId, expected);
     return known;
   };
   // Ending or replacing a Dataset app's authority ends its binding in the same commit.
@@ -60,21 +118,9 @@ export function createLocalApps(
     assertBrowserPublication(publicationId, authorityRevision) {
       kind(publicationId, authorityRevision);
     },
-    async checkBrowserPublication(publicationId, authorityRevision, signal) {
-      if (kind(publicationId, authorityRevision) === "collection")
-        await collection.checkBrowserPublication(publicationId, authorityRevision, signal);
-    },
+    checkBrowserPublication: async (id, ...rest) => of(id).checkBrowserPublication(id, ...rest),
     // Each kind's request checks the approval first, in this same turn.
-    request: async (publicationId, action, input, signal, activated, visitor) => {
-      const reached = route(publicationId);
-      if (reached === "unconnected")
-        throw new Error("This app is not approved for workspace data.");
-      if (visitor && reached !== "dataset")
-        throw new Error("Only an app that uses a Collection's actions runs as a visitor.");
-      return reached === "dataset"
-        ? dataset.request(publicationId, action, input, signal, activated, visitor)
-        : collection.request(publicationId, action, input, signal, activated);
-    },
+    request: async (id, ...rest) => of(id).request(id, ...rest),
     external: async (publicationId, input, signal, visitor) => {
       kind(publicationId, input.authorityRevision);
       const operation = store
@@ -97,23 +143,9 @@ export function createLocalApps(
         kind(publicationId, input.authorityRevision),
       );
     },
-    readBrowserFile: async (publicationId, input, signal, visitor) => {
-      if (route(publicationId) !== "dataset")
-        throw new Error("This app cannot read Collection files.");
-      return dataset.readBrowserFile(publicationId, input, signal, visitor);
-    },
-    datasetRevisions(publicationId, authorityRevision) {
-      if (route(publicationId) === "dataset")
-        return dataset.datasetRevisions(publicationId, authorityRevision);
-      kind(publicationId, authorityRevision);
-      return null;
-    },
-    subscribeDatasetChanges(publicationId, authorityRevision, onWake) {
-      if (route(publicationId) === "dataset")
-        return dataset.subscribeDatasetChanges(publicationId, authorityRevision, onWake);
-      kind(publicationId, authorityRevision);
-      return () => {};
-    },
+    readBrowserFile: async (id, ...rest) => of(id).readBrowserFile(id, ...rest),
+    datasetRevisions: (id, ...rest) => of(id).datasetRevisions(id, ...rest),
+    subscribeDatasetChanges: (id, ...rest) => of(id).subscribeDatasetChanges(id, ...rest),
     workSummary(publicationId, authorityRevision) {
       kind(publicationId, authorityRevision);
       const row = store.row(publicationId, authorityRevision);
@@ -132,12 +164,13 @@ export function createLocalApps(
       >
     ) {
       try {
-        if (!datasetPath || store.row(id, revision).kind !== "dataset") return false;
-        const datasetId = await dataset.collectionForTable(id, revision, input, signal);
+        if (!datasetPath) return false;
+        const adapter = of(id, revision);
+        const datasetId = await adapter.collectionForTable(id, revision, input, signal);
         if (!datasetId) return false;
         const path = await datasetPath(datasetId, signal);
         // The rules or the approval may have changed while the path was looked up.
-        const still = await dataset.collectionForTable(id, revision, input, signal);
+        const still = await adapter.collectionForTable(id, revision, input, signal);
         signal.throwIfAborted();
         return (
           !!path &&
@@ -177,11 +210,9 @@ export function createLocalApps(
       // Replacing a Collection app first settles the responses it admitted.
       await collection.settleRoot(candidate.appRoot);
       const declared = candidate.capabilities[0];
-      const result = !declared
-        ? unconnected.activate(prepared, signal, agent, displace, expectedAuthorityRevision)
-        : declared.kind !== "collection-create"
-          ? await dataset.activate(prepared, signal, agent, expectedAuthorityRevision)
-          : await collection.activate(prepared, signal, agent, displace, expectedAuthorityRevision);
+      const result = await byKind[
+        !declared ? "unconnected" : declared.kind === "collection-create" ? "collection" : "dataset"
+      ].activate(prepared, signal, agent, expectedAuthorityRevision, displace);
       onPublicationChanged?.();
       return result;
     },
@@ -202,11 +233,7 @@ export function createLocalApps(
         .list(appRoot)
         .filter((value) => value.candidate.versionId === versionId)
         .map((value) => ({
-          ...(value.kind === "dataset"
-            ? dataset.describe(value)
-            : value.kind === "collection"
-              ? collection.describe(value)
-              : unconnected.describe(value)),
+          ...byKind[value.kind].describe(value),
           ...(value.candidate.external ? { external: value.candidate.external } : {}),
           ...(value.candidate.workSummary
             ? { workSummary: { on: value.active && !!workSummary?.isOn(value.appRoot) } }

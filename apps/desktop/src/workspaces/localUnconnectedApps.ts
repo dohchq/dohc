@@ -8,6 +8,7 @@ import type {
   LocalAppStorage,
   LocalAppStore,
 } from "./localAppStore";
+import { noCollectionRows } from "./localApps";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 
 export function localUnconnectedAppStorage(db: JournalDb): LocalAppStorage {
@@ -27,7 +28,7 @@ export function localUnconnectedAppStorage(db: JournalDb): LocalAppStorage {
   };
 }
 
-/** Approved apps that reach no workspace data. They get no capability, so createLocalApps refuses every data request from them. */
+/** Approved apps that reach no workspace data. They get no capability, and every data request from them is refused. */
 export function createLocalUnconnectedApps(options: {
   store: LocalAppStore;
   workspaceId: string;
@@ -41,12 +42,19 @@ export function createLocalUnconnectedApps(options: {
   }
   return {
     current,
+    ...noCollectionRows(current),
+    async checkBrowserPublication(publicationId: string, authorityRevision: number) {
+      current(publicationId, authorityRevision);
+    },
+    request: async (): Promise<unknown> => {
+      throw new Error("This app is not approved for workspace data.");
+    },
     activate(
       prepared: LocalAppPrepared,
       signal: AbortSignal,
       agent: ApprovalAgent | null | undefined,
+      expectedAuthorityRevision: number | undefined,
       displace: (displaced: LocalAppRow | undefined, commit: () => void) => void,
-      expectedAuthorityRevision?: number,
     ) {
       options.assertCurrent();
       signal.throwIfAborted();
