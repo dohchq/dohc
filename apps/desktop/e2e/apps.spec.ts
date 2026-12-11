@@ -1,6 +1,7 @@
 import { desktopPins } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
+import { createSocket } from "node:dgram";
 import { mkdir, rename } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -426,6 +427,13 @@ test("@apps keeps an approved app off this computer and local networks, and lets
     hits.push(`UPGRADE ${request.url}`);
     socket.destroy();
   });
+  // Any connection at all, such as WebRTC's TURN over TCP, which sends no HTTP request.
+  let connections = 0;
+  local.on("connection", () => connections++);
+  // WebRTC's STUN goes over UDP, which no proxy sees.
+  const stun = createSocket("udp4");
+  const stunPackets: string[] = [];
+  stun.on("message", (_message, from) => stunPackets.push(`${from.address}:${from.port}`));
   // A stand-in for a site on the internet: the guard checks its public address, and the test build routes it here.
   const internet = createServer((request, response) => {
     const to = new URL(request.url ?? "/", "http://public.test").searchParams.get("to");
@@ -440,6 +448,9 @@ test("@apps keeps an approved app off this computer and local networks, and lets
   try {
     const localPort = await listen(local);
     const internetPort = await listen(internet);
+    const stunPort = await new Promise<number>((resolve) =>
+      stun.bind(0, "127.0.0.1", () => resolve(stun.address().port)),
+    );
     await writeWorkspaceFiles(workspace, [
       {
         path: "probe/app.publish.json",
@@ -503,6 +514,21 @@ test("@apps keeps an approved app off this computer and local networks, and lets
       const socket = (url) => new Promise((done) => { const w = new WebSocket(url); w.onopen = () => { w.close(); done("open"); }; w.onerror = () => done("refused"); });
       const events = (url) => new Promise((done) => { const e = new EventSource(url); e.onopen = () => { e.close(); done("open"); }; e.onerror = () => { e.close(); done("refused"); }; });
       const local = ${JSON.stringify(`http://${here}`)};
+      const webRtc = async () => {
+        const peer = new RTCPeerConnection({ iceServers: [
+          { urls: ${JSON.stringify(`stun:127.0.0.1:${stunPort}`)} },
+          { urls: ${JSON.stringify(`turn:127.0.0.1:${localPort}?transport=tcp`)}, username: "u", credential: "p" },
+        ] });
+        peer.createDataChannel("probe");
+        const gathered = new Promise((done) => {
+          peer.onicegatheringstatechange = () => peer.iceGatheringState === "complete" && done();
+          setTimeout(done, 5000);
+        });
+        await peer.setLocalDescription(await peer.createOffer());
+        await gathered;
+        peer.close();
+        return "offered";
+      };
       return {
         get: await read(local + "/get"),
         post: await read(local + "/post", { method: "POST", body: "x" }),
@@ -526,12 +552,13 @@ test("@apps keeps an approved app off this computer and local networks, and lets
         xhr: await xhr(local + "/xhr"),
         webSocket: await socket(${JSON.stringify(`ws://${here}/socket`)}),
         eventSource: await events(local + "/events"),
+        webRtc: await webRtc(),
         publicGet: await read("http://public.test/"),
         publicPost: await read("http://public.test/", { method: "POST", body: "x" }),
       };
     })()`;
     const results = (await inApp(probe)) as Record<string, string>;
-    const { publicGet, publicPost, ...refused } = results;
+    const { publicGet, publicPost, webRtc, ...refused } = results;
     expect(refused).toEqual(
       Object.fromEntries(Object.keys(refused).map((key) => [key, "refused"])),
     );
@@ -539,8 +566,14 @@ test("@apps keeps an approved app off this computer and local networks, and lets
       publicGet: "public GET",
       publicPost: "public POST",
     });
-    expect(hits).toEqual([]);
+    expect(webRtc).toBe("offered");
+    expect({ hits, connections, stunPackets }).toEqual({
+      hits: [],
+      connections: 0,
+      stunPackets: [],
+    });
   } finally {
+    stun.close();
     local.close();
     internet.close();
     await cleanupDesktopWorkspace(desktop, workspace);

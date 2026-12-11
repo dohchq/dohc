@@ -269,7 +269,8 @@ carrier-grade NAT, unique local, and the rest. It refuses `localhost`, `.local`,
 and single-label names without asking DNS. It connects only to the addresses it
 checked, so a redirect or a name whose answer changes can't get past it. The one
 port on this computer it opens is the app's own launch server on `127.0.0.1`.
-See the [guard tests](../../apps/desktop/src/security/appNetworkGuard.test.ts).
+WebRTC sends no UDP outside the proxy, so its connections go through the guard
+too. See the [guard tests](../../apps/desktop/src/security/appNetworkGuard.test.ts).
 Previews and frontend verification reach only their own origin. App backends
 have no network. A shared app opened by link runs in the visitor's browser, and
 an app on a phone runs in its web view. Neither has this guard: what they reach on

@@ -450,9 +450,16 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           appViewNavigationAllowed(details.url, true, new URL(entry.launch.url).origin);
         callback({ cancel: !allowed });
       });
-      // An app reaches the internet but not this computer or a local network, whatever address, redirect or name it
-      // uses. Only its own launch server on this computer answers it.
-      const ready = startAppNetworkGuard({
+    }
+    return entries;
+  };
+  // An app reaches the internet but not this computer or a local network, whatever address, redirect or name it
+  // uses. Only its own launch server on this computer answers it.
+  const guardPartition = (name: string) => {
+    let ready = guarded.get(name);
+    if (!ready) {
+      const partitionViews = partitionEntries(name);
+      ready = startAppNetworkGuard({
         ...dependencies.network,
         ownPort: (port) =>
           [...partitionViews.values()].some(
@@ -461,15 +468,19 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
               !!entry.launch?.isAlive() &&
               new URL(entry.launch.url).port === String(port),
           ),
-      }).then((guard) => isolated.setProxy(guard.proxy));
-      // Every open waiting on it fails, and the next open starts a new guard.
-      ready.catch(() => {
-        partitions.delete(name);
-        guarded.delete(name);
+      }).then(async (guard) => {
+        try {
+          await session.fromPartition(name).setProxy(guard.proxy);
+        } catch (error) {
+          await guard.close();
+          throw error;
+        }
       });
+      // Every open waiting on it fails, and the next open starts a new guard.
+      ready.catch(() => guarded.delete(name));
       guarded.set(name, ready);
     }
-    return entries;
+    return ready;
   };
   const media = (entry: Entry) => ({
     features: [{ name: "prefers-color-scheme", value: entry.colorScheme }],
@@ -520,6 +531,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       return;
     }
     entry.guest = guest;
+    // WebRTC sends UDP past any proxy. With this it uses only TCP, which goes through the network guard.
+    guest.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
     partitionEntries(entry.partition).set(guest.id, entry);
     const navigate = (details: { url: string; isMainFrame: boolean; preventDefault(): void }) => {
       if (
@@ -771,10 +784,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         }
         const { publicationId } = active;
         entry.partition = appViewPartition(input.workspaceId, input.appRoot, active.versionId);
-        partitionEntries(entry.partition);
         // The app's session opens no connection until the guard holds it.
-        await (guarded.get(entry.partition) ??
-          Promise.reject(Error("The app has no network guard.")));
+        await guardPartition(entry.partition);
         const focusedPress = () =>
           !entry.closed && window.isFocused() && entry.guest?.isFocused() && recentlyPressed(entry);
         // A press comes after this open's operation ends, when its workspace can no longer be read. Main checks

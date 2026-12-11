@@ -282,6 +282,7 @@ it("asks the agent on one click, Enter or Space in a focused app, never on an ar
     isFocused: () => true,
     close: vi.fn(),
     setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
     debugger: fakeDebugger(),
   });
   f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
@@ -359,6 +360,7 @@ it("opens only a file inside the app's own folder", async () => {
     isFocused: () => true,
     close: vi.fn(),
     setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
     debugger: fakeDebugger(),
   });
   f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
@@ -449,6 +451,8 @@ it("opens no app when its session can't take the network guard, and tries again 
   expect(f.launches).toHaveLength(0);
   expect(await f.open()).toMatchObject({ kind: "opened" });
   expect(f.isolated.setProxy).toHaveBeenCalledTimes(2);
+  // The session is set up once; only the guard starts again.
+  expect(f.isolated.webRequest.onBeforeRequest).toHaveBeenCalledOnce();
 });
 
 it("denies permission checks and display capture, and guards main-frame requests before guest load", async () => {
@@ -464,9 +468,14 @@ it("denies permission checks and display capture, and guards main-frame requests
     isDestroyed: () => false,
     close: vi.fn(),
     setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
     debugger: fakeDebugger(),
   });
   app.emit("web-contents-created", {}, guest);
+  // WebRTC's UDP would skip the network guard.
+  expect(guest.setWebRTCIPHandlingPolicy).toHaveBeenCalledExactlyOnceWith(
+    "disable_non_proxied_udp",
+  );
   const permission = vi.fn();
   f.isolated.setPermissionRequestHandler.mock.calls[0]![0](guest, "notifications", permission);
   expect(permission).toHaveBeenCalledExactlyOnceWith(false);
@@ -584,6 +593,7 @@ it("keeps a page whose session ended until its tab reloads, and removes one whos
       isDestroyed: () => false,
       close: vi.fn(),
       setWindowOpenHandler: vi.fn(),
+      setWebRTCIPHandlingPolicy: vi.fn(),
       debugger: fakeDebugger(),
     });
     app.emit("web-contents-created", {}, guest);
@@ -641,6 +651,7 @@ it("live reload moves the owner's Main tab to a new session for each clean build
       isDestroyed: () => false,
       close: vi.fn(),
       setWindowOpenHandler: vi.fn(),
+      setWebRTCIPHandlingPolicy: vi.fn(),
       loadURL: vi.fn(async () => {}),
       navigationHistory: { clear: vi.fn() },
       debugger: fakeDebugger(),
