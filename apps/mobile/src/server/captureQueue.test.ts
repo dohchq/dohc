@@ -1,5 +1,5 @@
-import { accountWords } from "@dohc/interface-words/account";
 import { existsSync, readFileSync } from "node:fs";
+import { accountWords } from "@dohc/interface-words/account";
 import { describe, expect, it } from "vitest";
 import { createAccount, type Account, type AccountState } from "./account";
 import { CAPTURE_MAX_BODY_BYTES, capturePayloadBytes, createCaptureQueue } from "./captureQueue";

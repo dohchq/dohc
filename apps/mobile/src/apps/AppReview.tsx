@@ -31,8 +31,8 @@ import { Rotating } from "../Rotating";
 // differently reaches. Approve and Allow open the app too.
 // Revoke on the person's own app revokes every approved version of it (appStore.ts), and shows while any one stands. A
 // Member app lists only what both its author and the person can do, and Allow and open allows exactly that. Revoke
-// shows on every phone, as an account-wide approval's way back. Answers land only while their request is the latest and their sign-in and workspace are still open. Errors
-// show in place, as on any screen outside the tabs.
+// shows on every phone, as an account-wide approval's way back. Answers land only while their request is the latest
+// and their sign-in and workspace are still open. Errors show in place, as on any screen outside the tabs.
 
 let publishedOffset = Number.NaN;
 let publishedDate: Intl.DateTimeFormat;
