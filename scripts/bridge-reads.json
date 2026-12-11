@@ -166,7 +166,6 @@
     "apps/desktop/src/renderer/workbench/ChatsView.tsx | getUserSettings",
     "apps/desktop/src/renderer/workbench/ChatsView.tsx | listChannelThreads",
     "apps/desktop/src/renderer/workbench/ChatsView.tsx | listChannelThreads #2",
-    "apps/desktop/src/renderer/workbench/ChatsView.tsx | listChannelThreads #3",
     "apps/desktop/src/renderer/workbench/ChatsView.tsx | listChatBookmarks",
     "apps/desktop/src/renderer/workbench/ChatsView.tsx | listChatChannels",
     "apps/desktop/src/renderer/workbench/ChatsView.tsx | listChatMessages",
