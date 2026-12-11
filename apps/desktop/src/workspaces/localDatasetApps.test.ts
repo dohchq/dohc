@@ -103,6 +103,51 @@ const definition: DatasetDefinition = {
     },
   ],
 };
+// `add` keeps who added a record, and `mine` reads only the caller's own.
+const ownedDefinition: DatasetDefinition = {
+  ...definition,
+  tables: [
+    {
+      ...definition.tables[0]!,
+      fields: [
+        ...definition.tables[0]!.fields,
+        {
+          fieldId: id(9),
+          name: "Added by",
+          sqlColumn: "added_by",
+          type: "text",
+          required: false,
+          unique: false,
+        },
+      ],
+    },
+  ],
+  operations: [
+    ...definition.operations,
+    {
+      operationId: id(11),
+      name: "add",
+      label: "Add",
+      tableId: id(2),
+      kind: "create",
+      access: "link",
+      readOnly: false,
+      fieldIds: [id(4)],
+      rowStamp: { fieldId: id(9), value: "caller.id" },
+    },
+    {
+      operationId: id(10),
+      name: "mine",
+      label: "Mine",
+      tableId: id(2),
+      kind: "read",
+      access: "link",
+      readOnly: true,
+      fieldIds: [id(4)],
+      rowFilter: { fieldId: id(9), equals: "caller.id" },
+    },
+  ],
+};
 const roots: string[] = [],
   hosts: LocalDatasetHost[] = [],
   launchers: LocalAppLaunchHost[] = [];
@@ -123,8 +168,10 @@ async function fixture(
     datasetPath,
     collectionsServer,
     resources,
+    owned,
   }: {
     customRead?: boolean;
+    owned?: boolean;
     schema?: string;
     external?: LocalAppExternal;
     firstTable?: DatasetDefinition["tables"][number];
@@ -152,8 +199,9 @@ async function fixture(
     ...(resources ? { resources } : {}),
   });
   hosts.push(host);
+  const base = owned ? ownedDefinition : definition;
   const generated = generateDatasetSources(
-    firstTable ? { ...definition, tables: [firstTable, ...definition.tables] } : definition,
+    firstTable ? { ...base, tables: [firstTable, ...base.tables] } : base,
   );
   const files = new Map(Object.entries(generated.files));
   if (customRead)
@@ -574,6 +622,126 @@ describe("local approved dataset apps", () => {
     } finally {
       now.mockRestore();
     }
+  });
+});
+
+describe("an app the owner runs as a share link's visitor", () => {
+  it("reaches only what a link's visitor reaches, and each visitor only their own records", async () => {
+    const f = await fixture(undefined, undefined, { owned: true, customRead: false });
+    const app = await f.host.apps.activate(
+      await f.prepareApp("visitors", [id(6), id(7), id(10), id(11)], [id(4)]),
+      new AbortController().signal,
+    );
+    const a = { user: { appUserId: "preview-a", email: "visitor-a@example.com" } },
+      b = { user: { appUserId: "preview-b", email: "visitor-b@example.com" } },
+      signedOut = { user: null };
+    const call = (
+      visitor: { user: { appUserId: string; email: string } | null } | undefined,
+      operation: string,
+      input: unknown,
+      key = operation,
+    ) =>
+      f.host.apps.request(
+        app.publicationId,
+        operation === "add" ? "invoke" : "query",
+        { authorityRevision: app.authorityRevision, operation, idempotencyKey: key, input },
+        undefined,
+        false,
+        visitor,
+      );
+    const add = (visitor: typeof a | typeof signedOut | undefined, name: string) =>
+      call(visitor, "add", { values: { [id(4)]: name } }, `add-${name}`);
+    const names = async (visitor: typeof a | undefined, operation: string) =>
+      (
+        (await call(visitor, operation, { limit: 10 })) as {
+          result: { rows: Array<{ values: Record<string, unknown> }> };
+        }
+      ).result.rows.map((row) => row.values[id(4)]);
+
+    await add(a, "Ann");
+    await add(b, "Bo");
+    await expect(add(signedOut, "Nobody")).rejects.toThrow("Sign in to use this.");
+    expect(await names(a, "mine")).toEqual(["Ann"]);
+    expect(await names(b, "mine")).toEqual(["Bo"]);
+    // The owner's own read stays the owner's, and the owner, who reaches every record, sees what each visitor added.
+    await expect(names(a, "list")).rejects.toThrow(/not approved|access/);
+    expect((await names(undefined, "list")).sort()).toEqual(["Ann", "Bo"]);
+  });
+
+  it("tells the app who signed in, and its sign-out asks the tab to open signed out", async () => {
+    const f = await fixture(undefined, undefined, { owned: true, customRead: false });
+    const app = await f.host.apps.activate(
+      await f.prepareApp("visitors", [id(10), id(11)], [id(4)]),
+      new AbortController().signal,
+    );
+    const life = new AbortController();
+    const launcher = await createLocalAppLaunchHost({
+      backend: f.host.apps,
+      lifetime: life.signal,
+    });
+    launchers.push(launcher);
+    const switchTo = vi.fn(() => true);
+    const user = { appUserId: "preview-a", email: "visitor-a@example.com" };
+    const session = await launcher.launchSession(app.publicationId, life.signal, {
+      keepAlive: true,
+      visitor: { user, switchTo },
+    });
+    const url = new URL(session.url);
+    const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+      fetch(url.origin + path, {
+        method: "POST",
+        headers: { origin: url.origin, "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+    const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
+      proof: string;
+    };
+    const host = async (op: string, activated = "1") =>
+      (
+        await post(
+          "/host",
+          { op: `host.${op}` },
+          { "x-dohc-app-proof": proof, "x-dohc-app-activated": activated },
+        )
+      ).json();
+    const backend = async (operation: string, input: unknown, readOnly?: true) =>
+      post(
+        "/backend",
+        {
+          id: operation,
+          op: "backend.invoke",
+          operation,
+          idempotencyKey: operation,
+          input,
+          ...(readOnly && { readOnly }),
+        },
+        { "x-dohc-app-proof": proof },
+      ).then((response) => response.json());
+
+    expect(await host("appUser")).toEqual({ user });
+    await backend("add", { values: { [id(4)]: "Ann" } });
+    await f.host.apps.request(
+      app.publicationId,
+      "invoke",
+      {
+        authorityRevision: app.authorityRevision,
+        operation: "add",
+        idempotencyKey: "bo",
+        input: { values: { [id(4)]: "Bo" } },
+      },
+      undefined,
+      false,
+      { user: { appUserId: "preview-b", email: "visitor-b@example.com" } },
+    );
+    expect(await backend("mine", { limit: 10 }, true)).toMatchObject({
+      result: { rows: [{ values: { [id(4)]: "Ann" } }] },
+    });
+    // Signing out takes a press in the app.
+    expect(await host("signOut", "0")).toBe(false);
+    expect(switchTo).not.toHaveBeenCalled();
+    expect(await host("signOut")).toBe(true);
+    expect(switchTo).toHaveBeenCalledExactlyOnceWith(false);
+    await session.stop();
   });
 });
 

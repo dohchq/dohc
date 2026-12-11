@@ -37,7 +37,11 @@ import type {
   LocalAppPrepared,
   LocalAppStorage,
 } from "./localAppStore";
-import { LocalAppUnavailableError, type LocalAppAction } from "./localAppLaunch";
+import {
+  LocalAppUnavailableError,
+  type AppPreviewVisitor,
+  type LocalAppAction,
+} from "./localAppLaunch";
 import { PREVIEW_READ_ONLY } from "./localPreviewStore";
 import type { LocalDatasetAgent, LocalDatasetUpload } from "./localDatasetHost";
 import {
@@ -50,6 +54,8 @@ export interface LocalDatasetAppContext {
   readonly publicationId: string;
   readonly authorityRevision: number;
   readonly agent: LocalDatasetAgent | null;
+  /** The owner previews the app as its share link's visitor. */
+  readonly visitor?: AppPreviewVisitor;
 }
 
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
@@ -193,6 +199,22 @@ export function createLocalDatasetApps(options: {
         },
         person: options.localPersonId(),
       };
+    // A link's visitor, with the visitor's access and none of the owner's. Each visitor has its own receipts.
+    const visitor = context.visitor;
+    if (visitor) {
+      const appUserId = visitor.user?.appUserId;
+      return {
+        caller: {
+          kind: "link",
+          principalId: "preview",
+          grantId: "preview",
+          ...(appUserId ? { appUserId } : {}),
+        },
+        principalKey: `${options.ownerId}:preview:${context.publicationId}:${appUserId ?? ""}`,
+        appId: context.publicationId,
+        authorityToken: String(context.authorityRevision),
+      };
+    }
     return {
       caller: { kind: "owner", userId: options.ownerId },
       principalKey: `${options.ownerId}:app:${context.publicationId}`,
@@ -207,6 +229,7 @@ export function createLocalDatasetApps(options: {
     expected: number,
     signal: AbortSignal | undefined,
     activated: boolean,
+    visitor: AppPreviewVisitor | undefined,
     work: (context: LocalDatasetAppContext, checked: ReturnType<typeof current>) => Promise<T>,
   ): Promise<T> {
     signal?.throwIfAborted();
@@ -216,8 +239,13 @@ export function createLocalDatasetApps(options: {
     // depth, unless a person's click or key press in the app started it, as dohc's
     // bootstrap reports. The invocation keeps its attribution after the run ends.
     const run = options.agentRun(),
-      agent = run === null || activated ? null : Object.freeze({ depth: run.depth });
-    const context = Object.freeze({ publicationId: id, authorityRevision: expected, agent });
+      agent = run === null || activated || visitor ? null : Object.freeze({ depth: run.depth });
+    const context = Object.freeze({
+      publicationId: id,
+      authorityRevision: expected,
+      agent,
+      ...(visitor && { visitor: Object.freeze({ user: visitor.user }) }),
+    });
     contexts.add(context);
     try {
       const result = await work(context, checked);
@@ -363,6 +391,7 @@ export function createLocalDatasetApps(options: {
       raw: unknown,
       signal?: AbortSignal,
       activated = false,
+      visitor?: AppPreviewVisitor,
     ): Promise<unknown> {
       if (action === "list" || action === "create")
         throw new Error("This app is not approved for document Collection access.");
@@ -390,6 +419,7 @@ export function createLocalDatasetApps(options: {
           identity.authorityRevision,
           signal,
           activated,
+          visitor,
           async (context, { capabilities }) => {
             const cap = selectDatasetCapability(capabilities, identity.dataset);
             const operation = cap.operations.find(
@@ -428,6 +458,7 @@ export function createLocalDatasetApps(options: {
           input.authorityRevision,
           signal,
           activated,
+          visitor,
           async (context, { capabilities }) => {
             const cap = selectDatasetCapability(capabilities, input.dataset);
             if (!cap.operations.some((operation) => !operation.readOnly))
@@ -451,6 +482,7 @@ export function createLocalDatasetApps(options: {
         input.authorityRevision,
         signal,
         activated,
+        visitor,
         async (context, { capabilities }) => {
           const cap = selectDatasetCapability(capabilities, input.dataset);
           const operation = cap.operations.find(
@@ -495,6 +527,7 @@ export function createLocalDatasetApps(options: {
         dataset?: string;
       },
       signal?: AbortSignal,
+      visitor?: AppPreviewVisitor,
     ): Promise<unknown> {
       const input = parseAppBackendInvokeRequest({
         authorityRevision: raw.authorityRevision,
@@ -503,34 +536,41 @@ export function createLocalDatasetApps(options: {
         idempotencyKey: "file-read",
         ...(raw.dataset === undefined ? {} : { dataset: raw.dataset }),
       });
-      return inContext(publicationId, input.authorityRevision, signal, false, async (context) => {
-        const { capabilities } = current(publicationId, input.authorityRevision);
-        const cap = selectDatasetCapability(capabilities, input.dataset);
-        const operation = cap.operations.find(
-          (operation) => operation.name === input.operation && operation.readOnly,
-        );
-        if (
-          !operation ||
-          typeof raw.fileId !== "string" ||
-          !/^[A-Za-z0-9_-]{16,128}$/.test(raw.fileId)
-        )
-          throw new Error("Choose an approved read action for this file.");
-        return options.readFile(
-          context,
-          {
-            workspaceId: options.workspaceId,
-            datasetId: cap.datasetId,
-            revision: cap.revision,
-            revisionSha256: cap.revisionSha256,
-            operationId: operation.operationId,
-            idempotencyKey: "file-read",
-            input: input.input,
-            access: access(publicationId),
-            signal,
-          },
-          raw.fileId,
-        );
-      });
+      return inContext(
+        publicationId,
+        input.authorityRevision,
+        signal,
+        false,
+        visitor,
+        async (context) => {
+          const { capabilities } = current(publicationId, input.authorityRevision);
+          const cap = selectDatasetCapability(capabilities, input.dataset);
+          const operation = cap.operations.find(
+            (operation) => operation.name === input.operation && operation.readOnly,
+          );
+          if (
+            !operation ||
+            typeof raw.fileId !== "string" ||
+            !/^[A-Za-z0-9_-]{16,128}$/.test(raw.fileId)
+          )
+            throw new Error("Choose an approved read action for this file.");
+          return options.readFile(
+            context,
+            {
+              workspaceId: options.workspaceId,
+              datasetId: cap.datasetId,
+              revision: cap.revision,
+              revisionSha256: cap.revisionSha256,
+              operationId: operation.operationId,
+              idempotencyKey: "file-read",
+              input: input.input,
+              access: access(publicationId),
+              signal,
+            },
+            raw.fileId,
+          );
+        },
+      );
     },
   };
   return {

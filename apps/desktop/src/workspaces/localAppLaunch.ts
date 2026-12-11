@@ -5,6 +5,7 @@ import { appBrokerSource } from "@dohc/app-browser/broker";
 import {
   hostActionGate,
   type AppOpenCollectionRequest,
+  type AppUser,
   type HostActionHandlers,
 } from "@dohc/app-browser/host-actions";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
@@ -65,11 +66,13 @@ export interface LocalAppLaunchBackend {
     input: unknown,
     signal?: AbortSignal,
     activated?: boolean,
+    visitor?: AppPreviewVisitor,
   ): Promise<unknown>;
   external?(
     publicationId: string,
     input: { authorityRevision: number; operation: string; input: unknown },
     signal: AbortSignal,
+    visitor?: AppPreviewVisitor,
   ): Promise<unknown>;
   readBrowserFile(
     publicationId: string,
@@ -81,6 +84,7 @@ export interface LocalAppLaunchBackend {
       dataset?: string;
     },
     signal?: AbortSignal,
+    visitor?: AppPreviewVisitor,
   ): Promise<unknown>;
   datasetRevisions?(
     publicationId: string,
@@ -112,10 +116,16 @@ export interface AppCollectionTarget {
   history: boolean;
   recordKey?: string;
 }
+/** A share link's visitor the owner runs the app as, on this computer: signed out when `user` is null. */
+export interface AppPreviewVisitor {
+  readonly user: AppUser | null;
+}
 export type AppLaunchActions = {
   onNotice?(notice: AppNotice): void;
   /** The app's frame showed nothing after an uncaught error, which `message` names. */
   onCrash?(message: string): void;
+  /** The app's sign-in and sign-out switch the tab to the other visitor. */
+  visitor?: AppPreviewVisitor & { switchTo(signedIn: boolean): boolean };
   beginOpenCollection?(): ((target: AppCollectionTarget) => boolean) | undefined;
   /** Main's apps in the owner's own tab read the work summary their switch allows. */
   workSummary?: true;
@@ -516,6 +526,12 @@ export async function createLocalAppLaunchHost(options: {
             };
           if (beginOpenFile) host.openFile = ({ path }) => beginOpenFile()?.(path) ?? false;
         }
+        const visitor = launchOptions?.keepAlive ? launchOptions.visitor : undefined;
+        if (visitor) {
+          host.appUser = () => ({ user: visitor.user });
+          host.signIn = () => !visitor.user && visitor.switchTo(true);
+          host.signOut = () => !!visitor.user && visitor.switchTo(false);
+        }
         const hostGate = hostActionGate(host);
         const hostActions = `Object.fromEntries(${JSON.stringify(Object.keys(host))}.map(name=>[name,(input,call)=>fetch('/host',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':call.activated?'1':'0'},body:JSON.stringify({...input,op:'host.'+name}),signal:call.signal}).then(r=>r.ok?r.json():undefined)]))`;
         const hasEvents = Boolean(
@@ -809,6 +825,7 @@ export async function createLocalAppLaunchHost(options: {
                 { ...input, bytes },
                 activeSignal,
                 activated,
+                visitor,
               );
               activeSignal.throwIfAborted();
               current();
@@ -857,6 +874,7 @@ export async function createLocalAppLaunchHost(options: {
                 },
                 activeSignal,
                 activated,
+                visitor,
               );
             } else if (
               row.op === "collection.create" &&
@@ -873,6 +891,7 @@ export async function createLocalAppLaunchHost(options: {
                 input,
                 activeSignal,
                 activated,
+                visitor,
               );
             } else if (
               row.op === "backend.attempt" &&
@@ -896,6 +915,7 @@ export async function createLocalAppLaunchHost(options: {
                 },
                 activeSignal,
                 activated,
+                visitor,
               );
             } else if (
               row.op === "backend.invoke" &&
@@ -920,6 +940,7 @@ export async function createLocalAppLaunchHost(options: {
                 },
                 activeSignal,
                 activated,
+                visitor,
               );
             } else if (
               row.op === "backend.external" &&
@@ -935,6 +956,7 @@ export async function createLocalAppLaunchHost(options: {
                 publicationId,
                 { authorityRevision, operation: row.operation, input: row.input },
                 activeSignal,
+                visitor,
               );
             } else if (
               row.op === "backend.file" &&
@@ -963,6 +985,7 @@ export async function createLocalAppLaunchHost(options: {
                   ...(input.dataset === undefined ? {} : { dataset: input.dataset }),
                 },
                 activeSignal,
+                visitor,
               );
               activeSignal.throwIfAborted();
               current();

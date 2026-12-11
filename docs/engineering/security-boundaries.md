@@ -651,6 +651,14 @@ it opens again. Its backend calls act signed out at once.
 See the [relay sign-in tests](../../services/sync-relay/src/datasetRoutes.test.ts)
 and the [launch tests](../../services/share-web/src/appLaunch.test.ts).
 
+The owner can preview such an app that uses a Collection's actions as a link's
+visitor on their own computer, in a workspace that doesn't sync, so no other
+person's sign-in or records are there. Main runs the app as a link caller with
+a fixed test visitor's `appUserId`. The app gets the link's actions, no
+owner-only outside calls, and none of the owner's tab actions. Only the owner's
+View as choice or the app's own pressed Sign in or Sign out changes the visitor.
+See the [preview tests](../../apps/desktop/src/workspaces/localDatasetApps.test.ts).
+
 ## Share history needs Edit
 
 A View or Comment grant reads current files only, by link or by name.

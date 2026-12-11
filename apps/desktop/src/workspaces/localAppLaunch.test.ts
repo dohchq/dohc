@@ -231,6 +231,8 @@ it("requires exact origin, host, handoff, and proof and strips caller authority"
     },
     expect.any(AbortSignal),
     false,
+    // The owner runs it, not a share link's visitor.
+    undefined,
   );
 });
 
@@ -576,6 +578,7 @@ it("binds binary upload and authorized binary file operations to the same approv
     publicationId,
     { authorityRevision: 1, fileId: file.fileId, operation: file.operation, input: {} },
     expect.any(AbortSignal),
+    undefined,
   );
 });
 

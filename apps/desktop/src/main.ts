@@ -12568,6 +12568,9 @@ function registerIpcHandlers(): AgentDoors {
             publicationId: active.publicationId,
             versionId: active.versionId,
             agent: active.agent === true,
+            signIn:
+              active.signIn === true &&
+              ("datasetCapability" in active || "datasetCapabilities" in active),
           }
         : null;
     },

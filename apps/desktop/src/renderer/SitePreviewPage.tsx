@@ -15,6 +15,7 @@ import {
   Square,
   RefreshCcwDot,
   Terminal,
+  UserRound,
   X,
 } from "lucide-react";
 import { needsBuiltArtifact } from "@dohc/workspace-core";
@@ -42,7 +43,9 @@ import { MENU_SEPARATOR, Menu, type MenuEntry } from "./ui/Menu";
 import { PendingState } from "./ui/PendingState";
 import { hasBlockingModal } from "./modalFocus";
 import {
+  APP_PREVIEW_VISITORS,
   previewRunsAppCode,
+  type AppViewVisitor,
   type EngineMomentRecord,
   type SitePackageInfo,
   type SitePreviewMode,
@@ -313,6 +316,7 @@ export function SitePreviewPage(props: {
   const [previewLogs, setPreviewLogs] = useState<StartSitePreviewResult["logs"]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [viewAsOpen, setViewAsOpen] = useState(false);
   const [frameLoaded, setFrameLoaded] = useState(false);
   const lastModeRef = useRef<SitePreviewMode | null>(null);
   const [runningMode, setRunningMode] = useState<SitePreviewMode | null>(null);
@@ -1011,6 +1015,25 @@ export function SitePreviewPage(props: {
   }, [arrival, props.visible]);
   // Main says where it allows live reload: the owner's Main tab, in a workspace no one else edits.
   const canLiveReload = appView.state.status === "open" && appView.state.liveReload;
+  // Main allows it for an app that lets a share link's visitors sign in, where live reload runs.
+  const canViewAs = appView.state.status === "open" && appView.state.visitors;
+  const viewAsRows: Array<[AppViewVisitor | undefined, string]> = [
+    [undefined, "You"],
+    ["signedOut", "Signed-out visitor"],
+    ["a", "Visitor A"],
+    ["b", "Visitor B"],
+  ];
+  const viewAsItems: MenuEntry[] = viewAsRows.map(([visitor, label]) => ({
+    id: visitor ?? "owner",
+    label,
+    ...(visitor === "a" || visitor === "b"
+      ? { description: APP_PREVIEW_VISITORS[visitor].email }
+      : {}),
+    checked: appView.visitor === visitor,
+    testId: `app-view-as-${visitor ?? "owner"}`,
+    onSelect: () => appView.viewAs(visitor),
+  }));
+  viewAsItems.splice(1, 0, { section: "Share link visitors" });
   const showPublication = isWorkspaceOwner;
   const showDataButton = isWorkspaceOwner && declaresApp;
   const showCopyShareLink = isWorkspaceOwner && !!activeShareUrl;
@@ -1402,6 +1425,32 @@ export function SitePreviewPage(props: {
                 >
                   <FolderCode size={13} aria-hidden />
                 </IconButton>
+              ) : null}
+              {canViewAs ? (
+                <Menu
+                  label="View as"
+                  open={viewAsOpen}
+                  onOpenChange={setViewAsOpen}
+                  align="end"
+                  width={220}
+                  items={viewAsItems}
+                  trigger={(trigger) => (
+                    <SecondaryButton
+                      {...trigger}
+                      size="compact"
+                      data-testid="app-view-as"
+                      title="Run this tab as a visitor of the app's share link would see it. What a visitor saves goes into your Collection."
+                      className="inline-flex items-center gap-1"
+                    >
+                      <UserRound size={12} aria-hidden className="shrink-0" />
+                      <span>View as</span>
+                      <span className="text-subtle">
+                        {viewAsRows.find(([visitor]) => visitor === appView.visitor)?.[1]}
+                      </span>
+                      <ChevronDown size={12} aria-hidden className="shrink-0 text-subtle" />
+                    </SecondaryButton>
+                  )}
+                />
               ) : null}
               {canLiveReload ? (
                 <IconButton
