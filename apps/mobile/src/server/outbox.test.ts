@@ -190,7 +190,6 @@ function launch(
   server?: Server,
   options: {
     store?: KeptStore;
-    sends?: boolean;
     now?: () => number;
     stalledAfterMs?: number;
     stalledRetryMs?: number;

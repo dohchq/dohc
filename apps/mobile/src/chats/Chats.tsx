@@ -278,7 +278,7 @@ export function ServerChats() {
     },
     [data],
   );
-  const [warmUnread] = useState(() => unreadPrefetch(writesIn(data)));
+  const [warmUnread] = useState(unreadPrefetch);
   const [pulling, setPulling] = useState(false);
   const openNewMessage = useCallback(() => router.push("/direct-new"), [router]);
   const refresh = useCallback(() => {
@@ -292,7 +292,7 @@ export function ServerChats() {
   useEffect(() => {
     if (current && sections) markLaunch("chats", state.fromCache ? "cache" : "server");
     if (current && sections && data) {
-      warmUnread(data, sections);
+      warmUnread(data, sections, writesIn(data));
       void apps?.warm();
       void collections?.warm();
     }

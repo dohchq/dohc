@@ -15,11 +15,14 @@ export function prefetchChat(
   if (writes) data.prefetch(views.lanes(row.id));
 }
 
-/** Queues the top chats (unread first) and Home's files on the polite read-ahead lane once per store. */
-export function unreadPrefetch(writes: boolean) {
+/**
+ * Queues the top chats (unread first) and Home's files on the polite read-ahead lane once per store, with each chat's
+ * lanes where the store takes writes.
+ */
+export function unreadPrefetch() {
   let warmedChats: Store | null = null;
   let warmedFiles: Store | null = null;
-  return (data: Store, sections: readonly ChatSection[]) => {
+  return (data: Store, sections: readonly ChatSection[], writes: boolean) => {
     const queued: View<unknown>[] = [];
     if (warmedChats !== data) {
       const active = sections
