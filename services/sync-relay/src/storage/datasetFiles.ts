@@ -1,15 +1,19 @@
-import { randomBytes } from "node:crypto";
 import {
   APP_BACKEND_OPERATION_FILES,
   APP_BACKEND_UPLOAD_BYTES,
-  AppBackendLimitError,
-  appBackendLimit,
   parseAppBackendFile,
   type AppBackendBinaryUploadMeta,
   type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
 import type { DatasetAuthority } from "@dohc/app-backend-runtime/dataset-host";
-import type { DatasetBlobStore } from "@dohc/app-backend-runtime/dataset-blobs";
+import {
+  STAGED_FILE_SWEEP,
+  admitStagedFile,
+  stageDatasetFile,
+  type DatasetBlobStore,
+  type StagedDatasetFiles,
+  type StagingLimits,
+} from "@dohc/app-backend-runtime/dataset-blobs";
 import type { StorageContext } from "./context";
 import { assertWorkspaceQuota } from "./workspaces";
 import { badRequest, notFound, relayError } from "../errors";
@@ -82,69 +86,88 @@ export function createDatasetFiles(
     if (!row || row.attached_revision === null) throw notFound();
     return row;
   }
-  /** Deletes up to 128 expired unsubmitted uploads, adding their hashes to `removed`. */
-  function reclaim(scope: Scope, now: number, removed: string[]) {
-    const stale = storage.db
-      .prepare(
-        "SELECT file_id,metadata,storage_bytes FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=? LIMIT 128",
-      )
-      .all(scope.workspaceId, scope.datasetId, now);
-    for (const row of stale) {
-      storage.db
-        .prepare(
-          "DELETE FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=?",
-        )
-        .run(scope.workspaceId, scope.datasetId, String(row.file_id));
-      account(scope.workspaceId, scope.datasetId, -Number(row.storage_bytes));
-      removed.push(parseAppBackendFile(JSON.parse(String(row.metadata))).sha256);
-    }
+  /** The participant's unsubmitted uploads to the Collection. */
+  function staged(scope: Scope, authority: DatasetAuthority): StagedDatasetFiles {
+    const { workspaceId, datasetId } = scope,
+      { principalKey } = authority,
+      appId = authority.appId ?? "",
+      participant = "workspace_id=? AND dataset_id=? AND principal_key=? AND app_id=?";
+    return {
+      removeExpired(now, limit) {
+        const stale = storage.db
+          .prepare(
+            "SELECT file_id,metadata,storage_bytes FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=? ORDER BY (principal_key=? AND app_id=?) DESC LIMIT ?",
+          )
+          .all(workspaceId, datasetId, now, principalKey, appId, limit);
+        return stale.map((row) => {
+          storage.db
+            .prepare(
+              "DELETE FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=?",
+            )
+            .run(workspaceId, datasetId, String(row.file_id));
+          account(workspaceId, datasetId, -Number(row.storage_bytes));
+          return parseAppBackendFile(JSON.parse(String(row.metadata))).sha256;
+        });
+      },
+      find(retryKey) {
+        const row = storage.db
+          .prepare(
+            `SELECT metadata FROM sync_relay_dataset_files WHERE ${participant} AND retry_key=?`,
+          )
+          .get(workspaceId, datasetId, principalKey, appId, retryKey);
+        return row && parseAppBackendFile(JSON.parse(String(row.metadata)));
+      },
+      pending(now) {
+        const row = storage.db
+          .prepare(
+            `SELECT count(*) AS count,coalesce(sum(json_extract(metadata,'$.byteLength')),0) AS bytes FROM sync_relay_dataset_files WHERE ${participant} AND attached_revision IS NULL AND expires_at_ms>?`,
+          )
+          .get(workspaceId, datasetId, principalKey, appId, now)!;
+        return { count: Number(row.count), bytes: Number(row.bytes) };
+      },
+      insert(file, retryKey, _now, expiresAtMs) {
+        const metadata = JSON.stringify(file),
+          storageBytes =
+            file.byteLength +
+            Buffer.byteLength(metadata) +
+            Buffer.byteLength(principalKey + appId + retryKey) +
+            384;
+        storage.db
+          .prepare("INSERT INTO sync_relay_dataset_files VALUES(?,?,?,?,?,?,?,?,NULL,?)")
+          .run(
+            workspaceId,
+            datasetId,
+            file.fileId,
+            principalKey,
+            appId,
+            retryKey,
+            metadata,
+            expiresAtMs,
+            storageBytes,
+          );
+        account(workspaceId, datasetId, storageBytes);
+      },
+    };
   }
-  /**
-   * Refuses an upload of `byteLength` past the workspace quota or the
-   * participant's pending files, unless `retryKey` already names one.
-   */
-  function checkUpload(
-    scope: Scope,
-    authority: DatasetAuthority,
-    byteLength: number,
-    retryKey?: string,
-  ) {
-    const owner = [
-      scope.workspaceId,
-      scope.datasetId,
-      authority.principalKey,
-      authority.appId ?? "",
-    ];
-    if (
-      retryKey !== undefined &&
-      storage.db
-        .prepare(
-          "SELECT 1 FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND principal_key=? AND app_id=? AND retry_key=?",
-        )
-        .get(...owner, retryKey)
-    )
-      return;
-    assertWorkspaceQuota(storage, scope.workspaceId, byteLength);
-    const pending = storage.db
-      .prepare(
-        "SELECT count(*) AS count,coalesce(sum(json_extract(metadata,'$.byteLength')),0) AS bytes FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND principal_key=? AND app_id=? AND attached_revision IS NULL AND expires_at_ms>?",
-      )
-      .get(...owner, nowMs())!;
-    if (Number(pending.count) >= APP_BACKEND_OPERATION_FILES)
-      throw relayError("conflict", "Submit pending uploads before uploading more files.");
-    const used = Number(pending.bytes) + byteLength;
-    if (used > PENDING_UPLOAD_BYTES)
-      throw new AppBackendLimitError(
-        appBackendLimit("Unsubmitted uploads", PENDING_UPLOAD_BYTES, used, "bytes"),
-      );
-  }
+  const limits = (scope: Scope): StagingLimits => ({
+    quota: (byteLength) => assertWorkspaceQuota(storage, scope.workspaceId, byteLength),
+    pendingBytes: PENDING_UPLOAD_BYTES,
+    refuse: (reason) =>
+      relayError(
+        "conflict",
+        reason === "retryKeyReused"
+          ? "This retry key was already used for another upload."
+          : "Submit pending uploads before uploading more files.",
+      ),
+  });
   return {
-    /** Frees expired uploads' space, then checks the upload as `checkUpload` does. */
+    /** Frees expired uploads' space, then refuses an upload past the quota or the participant's caps. */
     admitUpload(scope: Scope, authority: DatasetAuthority, byteLength: number, retryKey: string) {
-      const removed: string[] = [];
-      storage.tx(() => reclaim(scope, nowMs(), removed));
+      const files = staged(scope, authority),
+        now = nowMs();
+      const removed = storage.tx(() => files.removeExpired(now, STAGED_FILE_SWEEP));
       blobs.unlinkUnreferenced(scope.workspaceId, removed);
-      checkUpload(scope, authority, byteLength, retryKey);
+      admitStagedFile(files, retryKey, byteLength, now, limits(scope));
     },
     async upload(
       scope: Scope,
@@ -165,66 +188,21 @@ export function createDatasetFiles(
           throw badRequest(error.message);
         throw error;
       }
-      const { sha256, byteLength } = blob,
-        removed: string[] = [];
+      const { sha256, byteLength } = blob;
+      let removed: string[] = [];
       try {
         return storage.tx(() => {
           authorize();
-          const now = nowMs(),
-            appId = authority.appId ?? "";
-          reclaim(scope, now, removed);
-          const existing = storage.db
-            .prepare(
-              "SELECT metadata FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND principal_key=? AND app_id=? AND retry_key=?",
-            )
-            .get(
-              scope.workspaceId,
-              scope.datasetId,
-              authority.principalKey,
-              appId,
-              input.idempotencyKey,
-            );
-          if (existing) {
-            const file = parseAppBackendFile(JSON.parse(String(existing.metadata)));
-            if (
-              file.sha256 !== sha256 ||
-              file.name !== input.name ||
-              file.contentType !== input.contentType
-            )
-              throw relayError("conflict", "This retry key was already used for another upload.");
-            authorize();
-            return { file, replayed: true };
-          }
-          checkUpload(scope, authority, byteLength);
-          const file: AppBackendFile = {
-            fileId: randomBytes(24).toString("base64url"),
-            name: input.name,
-            contentType: input.contentType,
-            byteLength,
-            sha256,
-          };
-          const metadata = JSON.stringify(file),
-            storageBytes =
-              byteLength +
-              Buffer.byteLength(metadata) +
-              Buffer.byteLength(authority.principalKey + appId + input.idempotencyKey) +
-              384;
-          storage.db
-            .prepare("INSERT INTO sync_relay_dataset_files VALUES(?,?,?,?,?,?,?,?,NULL,?)")
-            .run(
-              scope.workspaceId,
-              scope.datasetId,
-              file.fileId,
-              authority.principalKey,
-              appId,
-              input.idempotencyKey,
-              metadata,
-              now + 86_400_000,
-              storageBytes,
-            );
-          account(scope.workspaceId, scope.datasetId, storageBytes);
+          const { name, contentType, idempotencyKey: retryKey } = input;
+          const result = stageDatasetFile(
+            staged(scope, authority),
+            { retryKey, name, contentType, byteLength, sha256 },
+            nowMs(),
+            limits(scope),
+          );
+          removed = result.removed;
           authorize();
-          return { file, replayed: false };
+          return { file: result.file, replayed: result.replayed };
         });
       } finally {
         // Unlinks happen only after the transaction ends, and only for bytes no committed row names.

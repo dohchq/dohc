@@ -1,5 +1,5 @@
 import { createLocalDatasetHistoryReader } from "./localDatasetHistoryReader";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, open as openFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -83,6 +83,9 @@ import { createDatasetAttempts } from "@dohc/app-backend-runtime/dataset-attempt
 import {
   createDatasetBlobStore,
   moveInlineDatasetFiles,
+  stageDatasetFile,
+  type StagedDatasetFiles,
+  type StagingLimits,
 } from "@dohc/app-backend-runtime/dataset-blobs";
 import {
   createLocalDatasetMigrations,
@@ -451,6 +454,68 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       datasetId,
     );
   }
+  /** The owner's or one app's unsubmitted uploads to a Collection. */
+  function staged(datasetId: string, principal: string): StagedDatasetFiles {
+    const keyOf = (retryKey: string) =>
+      JSON.stringify([workspaceId, datasetId, principal, retryKey]);
+    return {
+      removeExpired(now, limit) {
+        const stale = db
+          .prepare(
+            "SELECT file_id, metadata, storage_bytes FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=? ORDER BY json_extract(key,'$[2]')=? DESC LIMIT ?",
+          )
+          .all(workspaceId, datasetId, now, principal, limit);
+        return stale.map((row) => {
+          db.prepare(
+            "DELETE FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=? AND attached_revision IS NULL",
+          ).run(workspaceId, datasetId, String(row.file_id));
+          charge(datasetId, -Number(row.storage_bytes));
+          return parseAppBackendFile(JSON.parse(String(row.metadata))).sha256;
+        });
+      },
+      find(retryKey) {
+        const row = db
+          .prepare(
+            "SELECT metadata FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND key=?",
+          )
+          .get(workspaceId, datasetId, keyOf(retryKey));
+        return row && parseAppBackendFile(JSON.parse(String(row.metadata)));
+      },
+      pending(now) {
+        const row = db
+          .prepare(
+            "SELECT count(*) AS count, coalesce(sum(json_extract(metadata,'$.byteLength')),0) AS bytes FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms>? AND json_extract(key,'$[2]')=?",
+          )
+          .get(workspaceId, datasetId, now, principal)!;
+        return { count: Number(row.count), bytes: Number(row.bytes) };
+      },
+      insert(file, retryKey, now, expiresAtMs) {
+        const key = keyOf(retryKey),
+          metadata = JSON.stringify(file),
+          storageBytes =
+            file.byteLength + Buffer.byteLength(metadata) + Buffer.byteLength(key) + 384;
+        db.prepare("INSERT INTO local_dataset_files VALUES(?,?,?,?,?,?,?,NULL,?)").run(
+          workspaceId,
+          datasetId,
+          file.fileId,
+          key,
+          metadata,
+          now,
+          expiresAtMs,
+          storageBytes,
+        );
+        charge(datasetId, storageBytes);
+      },
+    };
+  }
+  const stagingLimits: StagingLimits = {
+    refuse: (reason) =>
+      new Error(
+        reason === "retryKeyReused"
+          ? "This retry key was already used for another upload."
+          : "Attach or wait for existing uploads before uploading more files.",
+      ),
+  };
   let supervisor: Awaited<ReturnType<typeof createDatasetSupervisor>> | undefined;
   try {
     db.exec(
@@ -1549,8 +1614,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
               maxBytes: APP_BACKEND_UPLOAD_BYTES,
               contentType: parsed.contentType,
             });
-            const { sha256, byteLength } = blob,
-              removed: string[] = [];
+            const { sha256, byteLength } = blob;
+            let removed: string[] = [];
             const now = Date.now();
             try {
               return transaction(() => {
@@ -1562,75 +1627,16 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                   head.cursor.approvedRevisionHash !== checkRevision(input).revisionSha256
                 )
                   throw new Error("This Collection changed. Reload the Collection.");
-                const stale = db
-                  .prepare(
-                    "SELECT file_id, metadata, storage_bytes FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=?",
-                  )
-                  .all(workspaceId, input.datasetId, now);
-                for (const row of stale) {
-                  db.prepare(
-                    "DELETE FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=? AND attached_revision IS NULL",
-                  ).run(workspaceId, input.datasetId, String(row.file_id));
-                  charge(input.datasetId, -Number(row.storage_bytes));
-                  removed.push(parseAppBackendFile(JSON.parse(String(row.metadata))).sha256);
-                }
-                const key = JSON.stringify([
-                  workspaceId,
-                  input.datasetId,
-                  principal,
-                  parsed.idempotencyKey,
-                ]);
-                const existing = db
-                  .prepare(
-                    "SELECT metadata FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND key=?",
-                  )
-                  .get(workspaceId, input.datasetId, key) as { metadata: string } | undefined;
-                if (existing) {
-                  const file = parseAppBackendFile(JSON.parse(existing.metadata));
-                  if (
-                    file.sha256 !== sha256 ||
-                    file.name !== parsed.name ||
-                    file.contentType !== parsed.contentType
-                  )
-                    throw new Error("This retry key was already used for another upload.");
-                  authorize();
-                  return { file, replayed: true };
-                }
-                // Each app and the owner have their own unsubmitted uploads, as on the server.
-                const staged = Number(
-                  db
-                    .prepare(
-                      "SELECT count(*) AS count FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms>? AND json_extract(key,'$[2]')=?",
-                    )
-                    .get(workspaceId, input.datasetId, now, principal)!.count,
-                );
-                if (staged >= APP_BACKEND_OPERATION_FILES)
-                  throw new Error(
-                    "Attach or wait for existing uploads before uploading more files.",
-                  );
-                const file: AppBackendFile = {
-                  fileId: randomBytes(24).toString("base64url"),
-                  name: parsed.name,
-                  contentType: parsed.contentType,
-                  byteLength,
-                  sha256,
-                };
-                const metadata = JSON.stringify(file),
-                  storageBytes =
-                    byteLength + Buffer.byteLength(metadata) + Buffer.byteLength(key) + 384;
-                db.prepare("INSERT INTO local_dataset_files VALUES(?,?,?,?,?,?,?,NULL,?)").run(
-                  workspaceId,
-                  input.datasetId,
-                  file.fileId,
-                  key,
-                  metadata,
+                const { name, contentType, idempotencyKey: retryKey } = parsed;
+                const result = stageDatasetFile(
+                  staged(input.datasetId, principal),
+                  { retryKey, name, contentType, byteLength, sha256 },
                   now,
-                  now + 86_400_000,
-                  storageBytes,
+                  stagingLimits,
                 );
-                charge(input.datasetId, storageBytes);
+                removed = result.removed;
                 authorize();
-                return { file, replayed: false };
+                return { file: result.file, replayed: result.replayed };
               });
             } finally {
               // Unlinks happen only after the transaction ends, and only for bytes no committed row names.

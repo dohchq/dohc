@@ -20,6 +20,7 @@ import { streamsRequestBody } from "./relayRoutes";
 import { hashLinkBearer } from "./linkSecurity";
 import { createDatasetJournal } from "@dohc/app-backend-runtime/journal";
 import { encodeRecoveryManifest } from "@dohc/app-backend-runtime/recovery";
+import { checkStagingRules } from "../../../packages/app-backend-runtime/src/dataset-staging.test-helper";
 import type { AppRuntimeLauncher } from "@dohc/app-backend-runtime";
 
 import { serveFetchHandler } from "@dohc/service-http";
@@ -1576,6 +1577,39 @@ it("frees expired unsubmitted uploads before checking the workspace quota", asyn
   });
   f.advance(86_400_001);
   expect((await f.named("upload", { ...upload, idempotencyKey: "after-expiry" })).status).toBe(200);
+});
+
+it("keeps the staging rules the desktop keeps", async () => {
+  const f = await attachmentsFixture();
+  await f.bind(true);
+  const files = [png, Buffer.concat([png, Buffer.from([4])])];
+  await checkStagingRules(
+    {
+      async upload(participant, idempotencyKey, file) {
+        const body = { ...upload, idempotencyKey, bytes: files[file] };
+        const response = await (participant === 0 ? f.named : f.app)("upload", body);
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        return result;
+      },
+      expire: () => f.advance(86_400_001),
+      crowd(count) {
+        f.storage.tx(() => {
+          f.storage.db
+            .prepare(
+              `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+              INSERT INTO sync_relay_dataset_files SELECT workspace_id,dataset_id,'!'||i,'!other','','c-'||i,metadata,0,NULL,1
+              FROM (SELECT * FROM sync_relay_dataset_files WHERE attached_revision IS NULL LIMIT 1),n`,
+            )
+            .run(count);
+          f.storage.db
+            .prepare("UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes+?")
+            .run(count);
+        });
+      },
+    },
+    { pending: /Submit pending uploads/, retryKey: /retry key was already used/ },
+  );
 });
 
 it("enrolls a first-time link participant only once its upload is admitted", async () => {
