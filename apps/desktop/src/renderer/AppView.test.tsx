@@ -512,5 +512,4 @@ describe("an owner app in its tab", () => {
     await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));
     expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
   });
-
 });
