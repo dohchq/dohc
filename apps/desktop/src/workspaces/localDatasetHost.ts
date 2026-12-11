@@ -1596,12 +1596,13 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                   authorize();
                   return { file, replayed: true };
                 }
+                // Each app and the owner have their own unsubmitted uploads, as on the server.
                 const staged = Number(
                   db
                     .prepare(
-                      "SELECT count(*) AS count FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL",
+                      "SELECT count(*) AS count FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms>? AND json_extract(key,'$[2]')=?",
                     )
-                    .get(workspaceId, input.datasetId)!.count,
+                    .get(workspaceId, input.datasetId, now, principal)!.count,
                 );
                 if (staged >= APP_BACKEND_OPERATION_FILES)
                   throw new Error(

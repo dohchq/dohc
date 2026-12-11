@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { verifyAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
+import { APP_BACKEND_OPERATION_FILES } from "@dohc/security-contract/app-backend";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import {
   createLocalDatasetHost,
@@ -515,6 +516,42 @@ describe("local approved dataset apps", () => {
       acknowledge: true,
     });
     await vi.waitFor(async () => expect(await stored()).toEqual([]));
+  });
+
+  it("caps each app's and the owner's unsubmitted uploads separately", async () => {
+    const f = await fixture();
+    const upload = (authorityRevision: number, idempotencyKey: string) => ({
+      authorityRevision,
+      idempotencyKey,
+      name: "receipt.pdf",
+      contentType: "application/pdf",
+      byteLength: 5,
+      bytes: Buffer.from("%PDF-"),
+    });
+    const { publicationId, authorityRevision } = f.published;
+    for (let i = 0; i < APP_BACKEND_OPERATION_FILES; i++)
+      await f.host.apps.request(publicationId, "upload", upload(authorityRevision, `a-${i}`));
+    await expect(
+      f.host.apps.request(publicationId, "upload", upload(authorityRevision, "a-full")),
+    ).rejects.toThrow(/Attach or wait for existing uploads/);
+    const other = await f.host.apps.activate(
+      await f.prepareApp("other"),
+      new AbortController().signal,
+    );
+    await expect(
+      f.host.apps.request(other.publicationId, "upload", upload(other.authorityRevision, "b-0")),
+    ).resolves.toMatchObject({ replayed: false });
+    await expect(
+      f.host.upload({
+        datasetId: id(1),
+        revision: 1,
+        revisionSha256: f.revision.revisionSha256,
+        idempotencyKey: "owner-0",
+        name: "receipt.pdf",
+        contentType: "application/pdf",
+        bytes: Buffer.from("%PDF-"),
+      }),
+    ).resolves.toMatchObject({ replayed: false });
   });
 });
 
