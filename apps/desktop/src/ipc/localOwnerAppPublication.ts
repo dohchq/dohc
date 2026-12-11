@@ -704,15 +704,14 @@ export function createLocalOwnerAppPublicationHandler<
                 },
               ),
             )
-            .catch(async (error: unknown) => {
+            .catch((error: unknown) => {
               current();
               if (!newCollection || !stageable) throw error;
               return { staged: true as const };
             });
       current();
       if (prepared && "staged" in prepared) {
-        preparing.delete(callerKey);
-        return handle(
+        return await handle(
           { action: "stage", workspaceId, appRoot },
           callerKey,
           operation,

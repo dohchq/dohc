@@ -1122,7 +1122,9 @@ function PublicationDialog(
         throw new Error("dohc could not discard this staged review.");
       closePreview();
       localChanged();
-      if (stageIsland) props.onClose();
+      // A review that creates a Collection would only stage again, so discarding it closes the dialog.
+      if (stageIsland || proposal.collections.some((collection) => collection.action === "create"))
+        props.onClose();
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
       setError(ipcErrorMessage(cause, "dohc could not discard this staged review."));
