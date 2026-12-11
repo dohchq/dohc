@@ -202,7 +202,7 @@ fn escape_parentheses(value: String) -> String {
     }
 }
 
-fn link_destination(href: &str) -> String {
+pub(super) fn link_destination(href: &str) -> String {
     let escaped = escape_parentheses(escape_backslashes(href));
     if escaped.chars().any(|character| character <= ' ') {
         format!("<{}>", escape_characters(&escaped, &['<', '>']))

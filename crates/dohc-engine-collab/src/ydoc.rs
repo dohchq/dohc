@@ -56,6 +56,7 @@ mod frontmatter_yaml;
 mod held_characters;
 mod inline_marks;
 mod inline_reading;
+mod link_marks;
 mod link_spelling;
 #[cfg(test)]
 mod nested_markdown_contract_tests;

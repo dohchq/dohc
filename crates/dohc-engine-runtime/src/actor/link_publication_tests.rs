@@ -118,7 +118,7 @@ impl Fixture {
                 && std::fs::read_to_string(self.root.join(format!("source-{next:04}.md")))
                     .ok()
                     .as_deref()
-                    == Some("[[new#part|label]] [[./new.md]] [old](old.md)\n")
+                    == Some("[[new#part|label]] [[./new.md]] [old](new.md)\n")
             {
                 next += 1;
             }
@@ -164,7 +164,7 @@ impl Fixture {
                     std::fs::read_to_string(self.root.join(format!("source-{i:04}.md")))
                         .ok()
                         .as_deref()
-                        != Some("[[new#part|label]] [[./new.md]] [old](old.md)\n")
+                        != Some("[[new#part|label]] [[./new.md]] [old](new.md)\n")
                 })
                 .collect();
             panic!(
@@ -179,7 +179,7 @@ impl Fixture {
         for i in 0..sources {
             assert_eq!(
                 std::fs::read_to_string(self.root.join(format!("source-{i:04}.md"))).unwrap(),
-                "[[new#part|label]] [[./new.md]] [old](old.md)\n"
+                "[[new#part|label]] [[./new.md]] [old](new.md)\n"
             );
         }
     }

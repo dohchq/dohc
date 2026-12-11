@@ -537,7 +537,7 @@ impl ActorHandle {
                         unchecked: Vec::new(),
                     }
                 } else {
-                    incoming::candidates(conn, &ws, &version, old, &["wikilink"])?
+                    incoming::candidates(conn, &ws, &version, old, &["wikilink", "markdown"])?
                 };
                 let written: HashSet<_> = members.iter().map(|m| m.object_id.as_str()).collect();
                 candidates.sources.retain(|(object, path)| {

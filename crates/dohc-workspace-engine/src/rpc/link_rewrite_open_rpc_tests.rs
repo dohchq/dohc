@@ -188,7 +188,7 @@ async fn open_session_proof(mutate: bool, timing_file: &str) {
     assert!(forward_resync);
     f.edit(
         &sid,
-        "typing [[new#part|edited label]] [[./new.md]] [old](old.md) [[new]]",
+        "typing [[new#part|edited label]] [[./new.md]] [old](new.md) [[new]]",
     )
     .await;
     if mutate {

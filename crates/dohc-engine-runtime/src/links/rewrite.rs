@@ -4,31 +4,43 @@ use super::{
 };
 use std::ops::Range;
 
+/// A wikilink target or a Markdown link destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     pub range: Range<usize>,
+    /// The target as written, with a destination's angle brackets.
     pub literal: String,
+    /// The target an open note stores, without backslash escapes.
+    pub stored: String,
+    pub markdown: bool,
 }
 
 pub(crate) fn targets(text: &str) -> Option<Vec<Target>> {
-    let offsets: Vec<usize> = text
-        .char_indices()
-        .flat_map(|(i, c)| std::iter::repeat_n(i, c.len_utf16()))
-        .chain(std::iter::once(text.len()))
-        .collect();
     parser::extract(text)
         .ok()?
         .into_iter()
-        .filter(|o| o.kind == "wikilink")
         .map(|o| {
-            let start = *offsets.get(o.start_utf16)? + 2;
-            let end = *offsets.get(o.end_utf16)? - 2;
-            let raw = text.get(start..end)?.split('|').next()?;
-            let left = raw.len() - raw.trim_start().len();
-            let range = start + left..start + raw.trim_end().len();
+            let literal = text.get(o.destination.clone())?;
+            let markdown = o.kind == "markdown";
+            let stored = if markdown {
+                o.literal
+            } else {
+                let mut stored = String::new();
+                let mut chars = literal.chars();
+                while let Some(c) = chars.next() {
+                    stored.push(if c == '\\' {
+                        chars.next().unwrap_or(c)
+                    } else {
+                        c
+                    });
+                }
+                stored
+            };
             Some(Target {
-                literal: text.get(range.clone())?.into(),
-                range,
+                literal: literal.into(),
+                range: o.destination,
+                stored,
+                markdown,
             })
         })
         .collect()
@@ -68,6 +80,70 @@ fn encoded_path(path: &str) -> String {
         .replace('|', "%7C")
 }
 
+/// Percent-encode what a destination cannot hold as written. A bare
+/// destination also ends at whitespace and must balance its parentheses.
+fn escaped_destination(path: &str, angle: bool) -> String {
+    let mut written = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c.is_control()
+            || matches!(c, '%' | '#' | '?' | '<' | '>' | '\\')
+            || (!angle && (c.is_whitespace() || matches!(c, '(' | ')')))
+        {
+            for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                written.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            written.push(c);
+        }
+    }
+    written
+}
+
+/// Spell a destination that reached the renamed page so it reaches `new`
+/// from `source`, keeping its `./`, `../` or `/` form, its angle brackets,
+/// its extension or lack of one, and any `#fragment` or `?query`.
+fn markdown_destination(
+    written: &str,
+    source: &str,
+    new: &str,
+    after: &Resolver,
+) -> Option<String> {
+    let (angle, written) = match written.strip_prefix('<') {
+        Some(inside) => (true, inside.strip_suffix('>')?),
+        None => (false, written),
+    };
+    let cut = written
+        .char_indices()
+        .find(|&(i, c)| c == '#' || (c == '?' && i > 0))
+        .map_or(written.len(), |(i, _)| i);
+    let (path, suffix) = written.split_at(cut);
+    let path = path.trim();
+    let bare = resolver::without_extension(path) == path;
+    for name in [bare.then(|| resolver::without_extension(new)), Some(new)]
+        .into_iter()
+        .flatten()
+    {
+        let spelled = if path.starts_with('/') {
+            format!("/{name}")
+        } else {
+            let relative = relative_path(source, name);
+            match relative.strip_prefix("./") {
+                Some(rest) if !path.starts_with("./") => rest.to_owned(),
+                _ => relative,
+            }
+        };
+        let escaped = escaped_destination(&spelled, angle);
+        if after.resolve_markdown(source, &escaped) == Some(new) {
+            return Some(if angle {
+                format!("<{escaped}{suffix}>")
+            } else {
+                format!("{escaped}{suffix}")
+            });
+        }
+    }
+    None
+}
+
 pub(crate) fn forward(
     text: &str,
     source: &str,
@@ -78,6 +154,13 @@ pub(crate) fn forward(
 ) -> Option<(String, usize)> {
     let mut edits = Vec::new();
     for target in targets(text)? {
+        if target.markdown {
+            if before.resolve_markdown(source, &target.stored) == Some(old) {
+                let destination = markdown_destination(&target.literal, source, new, after)?;
+                edits.push((target.range, destination));
+            }
+            continue;
+        }
         if before.resolve(source, &target.literal) != Some(old) {
             continue;
         }
@@ -440,8 +523,117 @@ mod tests {
             &after,
         )
         .unwrap();
-        assert_eq!(count, 1);
-        assert_eq!(text, "[[old]] [[new#part|label]] [old](a/old.md)");
+        assert_eq!(count, 2);
+        assert_eq!(text, "[[old]] [[new#part|label]] [old](new.md)");
+    }
+
+    fn renamed(paths: &[&str], old: &str, new: &str) -> (Resolver, Resolver) {
+        let before = Resolver::new(paths.iter().map(|p| (*p).to_owned()));
+        let after = Resolver::new(
+            paths
+                .iter()
+                .map(|p| if *p == old { new } else { p })
+                .map(str::to_owned),
+        );
+        (before, after)
+    }
+
+    #[test]
+    fn forward_rewrites_relative_markdown_links_and_leaves_others() {
+        let paths = ["plan.md", "other.md", "home.md", "notes/sub.md"];
+        let (before, after) = renamed(&paths, "plan.md", "roadmap.md");
+        let home = "[the plan](plan.md) [[plan]] [goals](plan.md#goals \"The plan\") \
+            [root](/plan.md) [bare](plan) [web](https://example.com/plan.md) \
+            [mail](mailto:plan.md) [other](other.md) ![image](plan.md)";
+        assert_eq!(
+            forward(home, "home.md", "plan.md", "roadmap.md", &before, &after).unwrap(),
+            (
+                "[the plan](roadmap.md) [[roadmap]] [goals](roadmap.md#goals \"The plan\") \
+                 [root](/roadmap.md) [bare](roadmap) [web](https://example.com/plan.md) \
+                 [mail](mailto:plan.md) [other](other.md) ![image](plan.md)"
+                    .to_owned(),
+                5
+            )
+        );
+        let sub = "[up](../plan.md) [missing](./plan.md) [same](plan.md)";
+        assert_eq!(
+            forward(
+                sub,
+                "notes/sub.md",
+                "plan.md",
+                "roadmap.md",
+                &before,
+                &after
+            )
+            .unwrap(),
+            (
+                "[up](../roadmap.md) [missing](./plan.md) [same](plan.md)".to_owned(),
+                1
+            )
+        );
+    }
+
+    #[test]
+    fn forward_keeps_each_markdown_destination_spelling() {
+        let paths = ["My Plan.md", "home.md", "notes/sub.md"];
+        let (before, after) = renamed(&paths, "My Plan.md", "docs/My Roadmap.md");
+        let home =
+            "[a](My%20Plan.md) [b](<My Plan.md>) [c](./My%20Plan.md#part) [d](<My Plan.md> \"T\")";
+        assert_eq!(
+            forward(
+                home,
+                "home.md",
+                "My Plan.md",
+                "docs/My Roadmap.md",
+                &before,
+                &after
+            )
+            .unwrap(),
+            (
+                "[a](docs/My%20Roadmap.md) [b](<docs/My Roadmap.md>) \
+                 [c](./docs/My%20Roadmap.md#part) [d](<docs/My Roadmap.md> \"T\")"
+                    .to_owned(),
+                4
+            )
+        );
+        let sub = "[a](../My%20Plan.md)";
+        assert_eq!(
+            forward(
+                sub,
+                "notes/sub.md",
+                "My Plan.md",
+                "docs/My Roadmap.md",
+                &before,
+                &after
+            )
+            .unwrap(),
+            ("[a](../docs/My%20Roadmap.md)".to_owned(), 1)
+        );
+        // A bare destination gains percent escapes when the new name needs them.
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "My (Plan) #2.md");
+        assert_eq!(
+            forward(
+                "[a](plan.md)",
+                "home.md",
+                "plan.md",
+                "My (Plan) #2.md",
+                &before,
+                &after
+            )
+            .unwrap(),
+            ("[a](My%20%28Plan%29%20%232.md)".to_owned(), 1)
+        );
+    }
+
+    #[test]
+    fn inverse_restores_a_rewritten_markdown_link_only() {
+        let before = "[a](My%20Plan.md) tail";
+        let after = "[a](My%20Roadmap.md) tail";
+        let head = "typed [a](My%20Roadmap.md) tail [b](My%20Roadmap.md)";
+        assert_eq!(
+            inverse(before, after, head).unwrap(),
+            "typed [a](My%20Plan.md) tail [b](My%20Roadmap.md)"
+        );
     }
 
     #[test]
