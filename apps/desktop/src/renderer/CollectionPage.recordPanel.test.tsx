@@ -25,6 +25,7 @@ import type {
   QueryCollectionRecordsResult,
   WorkspaceActivityEvent,
 } from "../ipc/bridgeContract";
+import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 import { CollectionPage, type CollectionPageProps } from "./CollectionPage";
 import { FIND_RECORD_PAGE } from "./collections/findCollectionRecord";
 import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
@@ -660,4 +661,52 @@ describe("text left in an editor that goes away with no press", () => {
       expect(enqueued.changes).toEqual([]);
     },
   );
+});
+
+describe("Undo last edit in a Document Collection", () => {
+  const offered = () => screen.queryByRole("button", { name: "Undo last edit" });
+  it.each([
+    [
+      "Undo last edit",
+      () => {
+        const button = offered();
+        if (!button) return false;
+        fireEvent.click(button);
+        return true;
+      },
+    ],
+    ["Ctrl+Z", () => !fireEvent.keyDown(grid(), { key: "z", ctrlKey: true })],
+    [
+      "Edit > Undo",
+      () => {
+        const event = new Event(EDIT_HISTORY_EVENTS.undo, { bubbles: true, cancelable: true });
+        act(() => void grid().dispatchEvent(event));
+        return event.defaultPrevented;
+      },
+    ],
+  ] as const)("puts the field's value back once with %s", async (_how, undo) => {
+    const doc = liveDoc();
+    doc.getMap("frontmatter").set("done", false);
+    const view = renderPage(makeBridge([task("rec-1", "Plan")]));
+    const saves = () => {
+      for (const kind of ["saving", "saved-here"] as const) {
+        docMock.current = engineDoc({ available: true, doc, saveState: { kind } });
+        view.rerender(page());
+      }
+    };
+    await screen.findByRole("button", { name: "Open Plan" });
+    expect(undo()).toBe(false);
+
+    fireEvent.click(within(rowAt(0)).getByRole("checkbox"));
+    await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBe(true));
+    saves();
+    await waitFor(() => expect(offered()).not.toBeNull());
+
+    expect(undo()).toBe(true);
+    await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBe(false));
+    saves();
+    await waitFor(() => expect(offered()).toBeNull());
+    expect(undo()).toBe(false);
+    expect(doc.getMap("frontmatter").get("done")).toBe(false);
+  });
 });
