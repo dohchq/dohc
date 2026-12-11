@@ -74,7 +74,8 @@ const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
 /**
  * Build one stylesheet with Tailwind. It reads only Tailwind's staged sheets and the app's own CSS, and runs no
- * plugin or config file. `loaded` gets every app file it read. `dir` is the folder its imports resolve from.
+ * plugin or config file. `loaded` gets every app file it read. `base` is the folder its imports resolve from,
+ * with or without a trailing slash.
  */
 export async function buildTailwind(
   css: string,
