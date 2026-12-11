@@ -183,7 +183,9 @@ it.each(["empty", "missing", "update"])(
   },
 );
 
-async function openBusyNote() {
+// "busy" refuses every edit. "held" leaves each edit unanswered, as an engine
+// does while an earlier save of the note holds it.
+async function openBusyNote(engine: "busy" | "held" = "busy") {
   const rootPath = await createTestScratch("dohc-busy-typing-");
   const workspaceId = "busy-typing-test";
   const directory = join(rootPath, "recovery");
@@ -198,6 +200,7 @@ async function openBusyNote() {
   // The provider keeps each edit the busy store refused and resends it itself.
   const refused: string[] = [];
   let recorded!: (id: string) => void;
+  const held = new Map<string, () => void>();
   const retire = vi.fn(async (checkpoint: OutageTypingCheckpoint) => {
     for (const row of await readTypingCheckpoints(directory, workspaceId)) {
       if (row.content === JSON.stringify(checkpoint)) await retireTypingCheckpoint(row);
@@ -213,7 +216,10 @@ async function openBusyNote() {
     retireTypingCheckpoint: retire,
     openRustYDocProviderSession: async (options: EngineYdocProviderSessionOptions) => {
       const doc = new Y.Doc();
-      recorded = (id) => options.onLocalUpdateAcknowledged?.(id, "journal");
+      recorded = (id) => {
+        options.onLocalUpdateAcknowledged?.(id, "journal");
+        held.get(id)?.();
+      };
       return {
         doc,
         initialUpdate: Y.encodeStateAsUpdate(doc),
@@ -225,8 +231,12 @@ async function openBusyNote() {
         lineage: "existing",
         unsettled: false,
         applyLocalUpdate: async (_update, applyOptions) => {
-          refused.push(applyOptions!.idempotencyKey!);
-          throw busy();
+          const id = applyOptions!.idempotencyKey!;
+          refused.push(id);
+          if (engine === "busy") throw busy();
+          // The engine's session applies an edit to its document before recording it.
+          Y.applyUpdate(doc, _update);
+          return await new Promise<undefined>((resolve) => held.set(id, () => resolve(undefined)));
         },
         evict: async () => undefined,
         close: async () => undefined,
@@ -251,12 +261,14 @@ async function openBusyNote() {
   const saved = async () =>
     (await readTypingCheckpoints(directory, workspaceId)).map((row) => row.checkpoint);
   const close = async () => {
+    for (const answer of held.values()) answer();
     await session.close({ settle: false });
     await capture.stop();
     renderer.destroy();
   };
   return {
     workspaceId,
+    capture,
     refused,
     recorded: (id: string) => recorded(id),
     retire,
@@ -298,6 +310,30 @@ it("keeps typing a busy store refused in a typing checkpoint, retired once the e
       [refused[1]],
     ]);
     recorded(refused[1]!);
+    await vi.waitFor(async () => expect(await saved()).toEqual([]));
+    expect(retire).toHaveBeenCalledOnce();
+  } finally {
+    await close();
+  }
+});
+
+it("keeps typing the engine has not recorded in a typing checkpoint when quit begins", async () => {
+  const { workspaceId, capture, refused, recorded, retire, type, saved, close } =
+    await openBusyNote("held");
+  try {
+    type("QUIT");
+    await vi.waitFor(() => expect(refused).toHaveLength(1));
+    await flushTypingCheckpoints(workspaceId);
+    expect(await saved()).toEqual([]);
+
+    capture.beginShutdown();
+    await flushTypingCheckpoints(workspaceId);
+    const [checkpoint] = await saved();
+    expect(checkpoint?.text).toBe("QUIT");
+    expect(checkpoint!.updates.map((update) => update.requestId)).toEqual(refused);
+
+    // The engine records the edit before the process exits: nothing is left to import.
+    recorded(refused[0]!);
     await vi.waitFor(async () => expect(await saved()).toEqual([]));
     expect(retire).toHaveBeenCalledOnce();
   } finally {

@@ -2927,7 +2927,7 @@ export function createWorkspaceEngineCapture(
       const snapshot = checkpointSnapshot();
       if (snapshot) checkpointWriter.flushSync(snapshot);
     };
-    const unregisterCheckpoint = registerTypingCheckpoint(
+    const unregisterTypingCheckpoint = registerTypingCheckpoint(
       workspaceId,
       flushCheckpoint,
       () => checkpointBase !== null && !checkpointTypingIsDurable(),
@@ -2935,6 +2935,18 @@ export function createWorkspaceEngineCapture(
       flushCheckpointSync,
       () => checkpointBase !== null,
     );
+    // The engine records an edit only after the saves ahead of it, and a
+    // large note's save can outlast the quit budget. Typing it has not
+    // recorded at quit goes to the checkpoint, which the next launch imports.
+    // A record before exit retires the checkpoint as usual.
+    const checkpointAtShutdown = (): void => {
+      if (!closed && canonicalDoc !== null && !checkpointTypingIsDurable()) checkpointUnresolved();
+    };
+    captureWaitAbort.signal.addEventListener("abort", checkpointAtShutdown, { once: true });
+    const unregisterCheckpoint = (): void => {
+      captureWaitAbort.signal.removeEventListener("abort", checkpointAtShutdown);
+      unregisterTypingCheckpoint();
+    };
     const retireCheckpointIfDurable = (): void => {
       if (!checkpointBase || !checkpointTypingIsDurable()) return;
       options.onTypingCheckpointRecovered?.(input.path);
