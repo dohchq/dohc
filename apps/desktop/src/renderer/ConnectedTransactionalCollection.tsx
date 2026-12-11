@@ -1190,10 +1190,6 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onImported={() => setRecordsVersion((value) => value + 1)}
           onSave={async (file, signal) => {
             signal.throwIfAborted();
-            if (new TextEncoder().encode(file.content).byteLength > 10 * 1024 * 1024)
-              throw Error(
-                "This file is larger than the workspace text limit. Export a smaller Collection view.",
-              );
             const sequence = request.current;
             const dot = file.name.lastIndexOf(".");
             const stem = dot > 0 ? file.name.slice(0, dot) : file.name;

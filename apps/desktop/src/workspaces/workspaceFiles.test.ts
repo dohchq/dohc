@@ -115,6 +115,16 @@ describe("createFile", () => {
     await expect(createFile(root, "link/evil.md", "")).rejects.toThrow(/escapes the workspace/);
     expect(existsSync(join(outside, "evil.md"))).toBe(false);
   });
+
+  it("writes a CSV larger than a note may be, and refuses a note that large", async () => {
+    const csv = `id,notes\r\n${"1,lunch with notes\r\n".repeat(150_000)}`;
+    expect(Buffer.byteLength(csv)).toBeGreaterThan(2 * 1024 * 1024);
+    await createFile(root, "Trips-export.csv", csv);
+    expect(await readFile(join(root, "Trips-export.csv"), "utf8")).toBe(csv);
+    await expect(createFile(root, "Trips.md", csv)).rejects.toThrow(
+      /WORKSPACE_TEXT_EDITOR_MAX_BYTES/,
+    );
+  });
 });
 
 describe("createDurableFile", () => {

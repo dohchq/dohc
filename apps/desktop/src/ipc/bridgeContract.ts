@@ -230,6 +230,7 @@ import type {
   WorkspaceSettingsResult as WorkspaceSettingsResultType,
 } from "../workspaces/workspaceSettings";
 import {
+  newFileTextLimitReason,
   utf8ByteLength,
   WORKSPACE_TEXT_EDITOR_MAX_BYTES,
   workspaceTextLimitReason,
@@ -1147,12 +1148,19 @@ export const GetCollectionRecordHistoryResult = z.object({
 export type GetCollectionRecordHistoryResult = z.infer<typeof GetCollectionRecordHistoryResult>;
 export type RecordHistoryEntry = GetCollectionRecordHistoryResult["entries"][number];
 
-export const CreateWorkspaceFilePayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  relativePath: PATH_STRING,
-  initialText: WORKSPACE_EDITOR_TEXT,
-  exclusive: z.boolean().optional(),
-});
+// A live document starts within the editor's limit. Any other new file, such
+// as a CSV export, may be larger.
+export const CreateWorkspaceFilePayload = z
+  .object({
+    workspaceId: WORKSPACE_ID,
+    relativePath: PATH_STRING,
+    initialText: z.string(),
+    exclusive: z.boolean().optional(),
+  })
+  .superRefine(({ relativePath, initialText }, ctx) => {
+    const reason = newFileTextLimitReason(relativePath, utf8ByteLength(initialText));
+    if (reason) ctx.addIssue({ code: "custom", path: ["initialText"], message: reason });
+  });
 export type CreateWorkspaceFilePayload = z.infer<typeof CreateWorkspaceFilePayload>;
 
 export const CreateWorkspaceFileResult = z.object({

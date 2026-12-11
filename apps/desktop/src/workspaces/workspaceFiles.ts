@@ -68,11 +68,7 @@ import type { LocalStateWorkspace } from "./workspaceLocalState";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import { refuseOnlyInICloud } from "./workspaceICloudOnly";
 import { workspaceTrashForWrite } from "./workspaceTrash";
-import {
-  utf8ByteLength,
-  WORKSPACE_TEXT_EDITOR_MAX_BYTES,
-  workspaceTextLimitReason,
-} from "./workspaceTextLimits";
+import { newFileTextLimitReason, utf8ByteLength } from "./workspaceTextLimits";
 import type { ZipEntry } from "./zipWriter";
 
 // Deepest already-existing ancestor of a (possibly not-yet-created) path —
@@ -473,9 +469,8 @@ export async function createFile(
     throw new Error(`Invalid file path (${validated.reason}): ${relativePath}`);
   }
   const observedBytes = typeof initialText === "string" ? utf8ByteLength(initialText) : 0;
-  if (observedBytes > WORKSPACE_TEXT_EDITOR_MAX_BYTES) {
-    throw new Error(workspaceTextLimitReason(observedBytes));
-  }
+  const tooLarge = newFileTextLimitReason(validated.normalized, observedBytes);
+  if (tooLarge) throw new Error(tooLarge);
   const { target, relative } = await newFileTarget(rootPath, relativePath, validated.normalized);
   if (options.createAuthored) {
     try {
