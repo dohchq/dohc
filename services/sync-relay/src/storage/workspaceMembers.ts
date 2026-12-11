@@ -18,6 +18,7 @@ import {
 } from "./shares";
 import type { SqliteDb } from "./types";
 import { workspaceAdminOrigin } from "../relayLogInputs";
+import { notifyDesktopReadiness } from "../desktopReadinessChanges";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
 import {
   insertCreatedGroupRule,
@@ -617,6 +618,9 @@ function retuneGrants(
     const access = accessFor(membership, entry.role);
     update.run(access, entry.grantId, membership.shareId, access);
   }
+  // Even with no grant row changed: an Admin made a Member keeps Edit, yet
+  // folder rules now apply to them.
+  notifyDesktopReadiness(storage, { shareId: membership.shareId });
 }
 
 /** Sets what members can do. With no membership yet, as before the first invite or after one ended, the name starts one. */
@@ -706,6 +710,7 @@ function endEntry(
     grantId: entry.grantId,
     revokedAtMs: nowMs,
   });
+  notifyDesktopReadiness(storage, { shareId: membership.shareId });
   if (entry.userId !== null) {
     storage.db
       .prepare("DELETE FROM sync_relay_workspace_last_seen WHERE workspace_id = ? AND user_id = ?")
@@ -808,6 +813,7 @@ export function endWorkspaceMembership(
     const membership = getWorkspaceMembership(storage, input.workspaceId);
     if (!membership) return { ok: true };
     revokeShareInTransaction(storage, membership.shareId, input.nowMs);
+    notifyDesktopReadiness(storage, { shareId: membership.shareId });
     storage.db
       .prepare(
         `DELETE FROM sync_relay_workspace_last_seen
