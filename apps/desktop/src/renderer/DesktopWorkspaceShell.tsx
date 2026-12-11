@@ -10614,12 +10614,17 @@ function WorkspaceShell(props: {
                               ? youCan(shareAccess)
                               : undefined
                           }
-                          setQuickOpenOpen={(open) => setDialog("quickOpen", open ? true : null)}
+                          // A stopped workspace opens neither dialog, so their controls hide.
+                          onQuickOpen={
+                            workspaceStopped ? undefined : () => setDialog("quickOpen", true)
+                          }
                           syncStatus={syncStatus}
                           failedSaves={failedSaves}
                           otherAccount={otherAccountApplies}
                           ended={shareViewEnded}
-                          onOpenConflicts={() => setDialog("conflictReview", true)}
+                          onOpenConflicts={
+                            workspaceStopped ? undefined : () => setDialog("conflictReview", true)
+                          }
                           onOpenSyncSettings={openSyncSettings}
                           onConnectServer={cloudSettings.onConnect}
                           onSignInAgain={signInAgain}
@@ -12882,10 +12887,10 @@ function WorkspaceShell(props: {
                                     },
                                   }
                                 : {})}
-                              {...(liveDocumentsAvailable
+                              {...(liveDocumentsAvailable && !workspaceStopped
                                 ? {
                                     // Settings stays open under the dialog, so closing it
-                                    // returns there.
+                                    // returns there. A stopped workspace doesn't open it.
                                     onOpenLiveDocuments: () => openLiveDocuments(),
                                   }
                                 : {})}

@@ -66,7 +66,7 @@ describe("the shell's dialogs", () => {
     await waitFor(() => expect(settings()).toBeNull());
   });
 
-  it("keeps Open a share through a stop and opens it there, but only as its own workspace", async () => {
+  it("in a stopped window keeps Open a share, only as its own workspace, and hides Go to…", async () => {
     const bridge = makeBridge(Promise.resolve(null));
     const user = userEvent.setup();
     const show = renderShell(bridge);
@@ -81,9 +81,11 @@ describe("the shell's dialogs", () => {
 
     await openShare();
     expect(howToOpen()).not.toBeNull();
+    expect(screen.getByTestId("titlebar-quick-open")).toBeTruthy();
     show({ openElsewhere: true });
     await screen.findByTestId("workspace-old-window");
     await waitFor(() => expect(howToOpen()).toBeNull());
+    expect(screen.queryByTestId("titlebar-quick-open")).toBeNull();
     const view = screen.getByTestId("open-shared-view");
 
     await user.click(within(view).getByRole("button", { name: "Back" }));
