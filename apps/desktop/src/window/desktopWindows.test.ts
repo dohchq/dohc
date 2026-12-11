@@ -550,6 +550,19 @@ describe("desktop native menus", () => {
     expect(item(f, "File", "New page").enabled).toBe(true);
   });
 
+  it("enables what needs a workspace once the last window without one closes", () => {
+    const f = fixture("darwin");
+    const only = new Window();
+    f.windows.trackWorkspaceWindow(only.native);
+    f.setFocused(only);
+    f.windows.refreshApplicationMenuOffers();
+    expect(item(f, "File", "New page").enabled).toBe(false);
+
+    f.setFocused(undefined);
+    only.emit("closed");
+    expect(item(f, "File", "New page").enabled).toBe(true);
+  });
+
   it("keeps isolated test workspaces out of native recents while refreshing its own menu", () => {
     const f = fixture();
     f.dependencies.process.argv.push("--dohc-isolated-test");

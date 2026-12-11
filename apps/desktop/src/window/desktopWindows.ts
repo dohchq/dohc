@@ -156,6 +156,8 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
       preferredWorkspaceIds.delete(contents);
       workspaceWindows.forget(window);
       dependencies.exitRounds?.remove(participantId);
+      // With no window left, a File click opens one, so its commands answer.
+      refreshApplicationMenuOffers();
     });
     // A window joins a pending round the moment it is tracked, so a
     // decision made before it existed never covers it. Its renderer cannot
@@ -521,6 +523,7 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
     );
     window.on("closed", () => {
       if (managerWindow === window) managerWindow = null;
+      refreshApplicationMenuOffers();
     });
     managerWindow = window;
     return window;
