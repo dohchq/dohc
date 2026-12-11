@@ -1603,7 +1603,7 @@ export function serializeRichdocBody(root: JSONContent): string {
     return { type: TABLE_CELL_INLINE_CODE, content: lines };
   }
 
-  const prepared = visit(root);
+  const prepared = joinMixedLists(visit(root));
   if (heldCharacters.size > 0) {
     for (const text of ["*", "_", "`", "\\", "\\\\", "~", "=", "+"]) encodeRaw(text);
     for (const character of ["*", "_", "`", "~", "=", "+"]) encodeBlockEscape(character);
@@ -1653,6 +1653,34 @@ export function serializeRichdocBody(root: JSONContent): string {
     markdown = "***" + markdown.slice(3);
   }
   return rewriteCodeBlockFences(writeTokens(markdown), codeBlocks);
+}
+
+// A list that mixes plain items and task items, as `- buy milk\n- [ ] call mum`,
+// reads as a bullet list and a task list side by side. Written apart, the blank
+// line between them would make them one loose list, so a run of tight ones is
+// written as the one tight list it was.
+function joinMixedLists(node: JSONContent): JSONContent {
+  if (!node.content) return node;
+  const content: JSONContent[] = [];
+  let tail: string | undefined;
+  for (const child of node.content.map(joinMixedLists)) {
+    const kind =
+      (child.type === "bulletList" || child.type === "taskList") && child.attrs?.loose !== true
+        ? child.type
+        : undefined;
+    const previous = content.at(-1);
+    if (previous && tail && kind && kind !== tail) {
+      content[content.length - 1] = {
+        ...previous,
+        type: "bulletList",
+        content: [...(previous.content ?? []), ...(child.content ?? [])],
+      };
+    } else {
+      content.push(child);
+    }
+    tail = kind;
+  }
+  return { ...node, content };
 }
 
 function holdsSealedPiece(node: JSONContent): boolean {

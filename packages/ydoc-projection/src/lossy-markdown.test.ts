@@ -109,6 +109,27 @@ it("still tells a reference to markup from the markup itself", () => {
   expect(sameMarkdownMeaning("a &#38;amp; b\n", "a &amp; b\n")).toBe(false);
 });
 
+it.each([
+  ["- buy milk\n- [ ] call mum\n"],
+  ["- [x] call mum\n- buy milk\n- [ ] pay rent\n"],
+  ["# Shopping\n\n- buy milk\n- [ ] call mum\n\nDone.\n"],
+  ["- trip\n  - buy milk\n  - [ ] call mum\n"],
+])("writes a list mixing plain and task items as the one list it is: %j", (markdown) => {
+  expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
+  expect(isLossyMarkdown(markdown)).toBe(false);
+});
+
+it("keeps a loose list mixing plain and task items loose", () => {
+  const markdown = "- buy milk\n\n- [ ] call mum\n";
+  expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
+  expect(isLossyMarkdown(markdown)).toBe(false);
+  const spaced = "- buy milk\n- buy eggs\n\n- [ ] call mum\n";
+  expect(yDocToMarkdown(markdownToYDoc(spaced))).toBe(
+    "- buy milk\n\n- buy eggs\n\n- [ ] call mum\n",
+  );
+  expect(isLossyMarkdown(spaced)).toBe(false);
+});
+
 it("does not flag a respelling that keeps the meaning", () => {
   expect(isLossyMarkdown("Title\n=====\n\n* one\n* two\n\n_emphasis_\n")).toBe(false);
 });
