@@ -18,7 +18,7 @@ const hoisted = vi.hoisted(() => ({
     unsubscribeToolbar: ReturnType<typeof vi.fn>;
   }[],
   readDoc: null as Y.Doc | null,
-  drawn: [] as { label: string }[],
+  drawn: [] as { label: string; onLinkTap?: (href: string) => void }[],
   adapter: null as Parameters<typeof createLiveAdapter>[0] | null,
 }));
 
@@ -45,7 +45,11 @@ vi.mock("../../editor/bridge", () => ({
   },
 }));
 vi.mock("@dohc/ydoc-projection/browser-editor", () => ({
-  renderReadOnlyBody: (_element: unknown, _body: unknown, input: { label: string }) => {
+  renderReadOnlyBody: (
+    _element: unknown,
+    _body: unknown,
+    input: { label: string; onLinkTap?: (href: string) => void },
+  ) => {
     hoisted.drawn.push(input);
   },
   mountLiveBodyEditor: (
@@ -274,7 +278,7 @@ describe("a page that can't be edited here", () => {
   it("draws its text without an editor, copies its Markdown, and gets an editor once editing turns on", () => {
     hoisted.readDoc = sequenceNote();
     mountDocument({ ...page, editable: false, live: false });
-    expect(hoisted.drawn).toEqual([{ label: "Trip" }]);
+    expect(hoisted.drawn).toEqual([{ label: "Trip", onLinkTap: expect.any(Function) }]);
     expect(hoisted.mounted).toHaveLength(0);
     app().__dohcCopyMarkdown();
     expect(hoisted.copied).toEqual(["Packing list\n"]);
