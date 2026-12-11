@@ -6,21 +6,20 @@ impl Ydoc {
     // link marks. Reconstruct plain full references for the local source proof;
     // unsupported syntax still needs the existing reconstruction checks.
     pub(super) fn resolve_reference_links(&self, source: &str) -> bool {
-        let (_, _, body_source) = split_markdown_frontmatter(source);
+        let note = NoteMarkdown::split(source);
         // These blocks can hide a definition across paragraph boundaries.
         // Leave them to the full desktop reader rather than guess their scope.
-        let lower = body_source.to_ascii_lowercase();
-        if body_source.contains(['`', '~', '\\', '$'])
+        let lower = note.body.to_ascii_lowercase();
+        if note.body.contains(['`', '~', '\\', '$'])
             || ["<!", "<?", "<script", "<style", "<pre", "<textarea"]
                 .iter()
                 .any(|&opener| lower.contains(opener))
         {
             return false;
         }
-        let normalized = with_line_feeds(body_source);
         let mut definitions = BTreeMap::new();
         let mut reference_paragraphs = Vec::new();
-        for block in normalized.split("\n\n") {
+        for block in note.body.split("\n\n") {
             let block = block.trim_matches('\n');
             if !block.contains("]:") {
                 if block.contains('[') {
