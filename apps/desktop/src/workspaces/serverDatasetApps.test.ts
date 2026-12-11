@@ -281,8 +281,15 @@ it("opens a table the app's operations use in the server's approved rules, and n
   expect(f.trips).toContain("describe");
   // A table no approved operation uses.
   expect(await open(id(3))).toBe(false);
-  // The server approved other rules than the app was approved over.
+  // The server's rules change while the Collection's path is looked up.
   const describe = f.server.describe;
+  let described = 0;
+  f.server.describe = async (...args) => {
+    const rules = await describe(...args);
+    return described++ ? { ...rules, revisionSha256: "0".repeat(64) } : rules;
+  };
+  expect(await open(id(2))).toBe(false);
+  // The server approved other rules than the app was approved over.
   f.server.describe = async (...args) => ({
     ...(await describe(...args)),
     revisionSha256: "0".repeat(64),

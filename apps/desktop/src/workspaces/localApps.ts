@@ -133,11 +133,12 @@ export function createLocalApps(
         const datasetId = await dataset.collectionForTable(id, revision, input, signal);
         if (!datasetId) return false;
         const path = await datasetPath(datasetId, signal);
+        // The rules or the approval may have changed while the path was looked up.
+        const still = await dataset.collectionForTable(id, revision, input, signal);
         signal.throwIfAborted();
-        // The approval may have ended while the path was looked up.
-        dataset.current(id, revision);
         return (
           !!path &&
+          still === datasetId &&
           show({
             datasetPath: parseDatasetPath(path),
             datasetId,
