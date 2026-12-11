@@ -62,7 +62,10 @@ import {
   WithdrawShareChangesPayload,
 } from "./bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
-import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../workspaces/workspaceTextLimits";
+import {
+  WORKSPACE_NEW_FILE_TEXT_MAX_BYTES,
+  WORKSPACE_TEXT_EDITOR_MAX_BYTES,
+} from "../workspaces/workspaceTextLimits";
 
 const shareUndoReceipt = { undoId: "undo-1", expiresAtMs: 600_020 };
 const malformedShareUndoReceipts = [
@@ -532,6 +535,29 @@ describe("workspace text IPC contract", () => {
         );
       }
     }
+  });
+
+  it("creates a file no live document edits, such as a CSV export, beyond the editor's limit", () => {
+    const base = { workspaceId: "workspace-a", relativePath: "exports/Trips.csv" };
+    const export4MiB = "x".repeat(4 * 1024 * 1024);
+    expect(CreateWorkspaceFilePayload.safeParse({ ...base, initialText: export4MiB }).success).toBe(
+      true,
+    );
+    expect(
+      CreateWorkspaceFilePayload.safeParse({
+        ...base,
+        relativePath: "notes/Trips.md",
+        initialText: export4MiB,
+      }).success,
+    ).toBe(false);
+    const over = CreateWorkspaceFilePayload.safeParse({
+      ...base,
+      initialText: "x".repeat(WORKSPACE_NEW_FILE_TEXT_MAX_BYTES + 1),
+    });
+    expect(over.success ? null : over.error.issues[0]?.message).toBe(
+      "Workspace text exceeds WORKSPACE_NEW_FILE_TEXT_MAX_BYTES: " +
+        `limit ${WORKSPACE_NEW_FILE_TEXT_MAX_BYTES} bytes, observed ${WORKSPACE_NEW_FILE_TEXT_MAX_BYTES + 1} bytes`,
+    );
   });
 
   it("requires a lowercase SHA-256 precondition and validates both write outcomes", () => {

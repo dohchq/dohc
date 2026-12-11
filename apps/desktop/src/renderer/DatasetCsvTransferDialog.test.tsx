@@ -84,6 +84,14 @@ describe("DatasetCsvTransferDialog", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledOnce());
     expect(onSave).toHaveBeenCalledOnce();
   });
+  it("previews an empty cell as Empty, not null", () => {
+    setup();
+    fireEvent.change(screen.getByLabelText("CSV text"), {
+      target: { value: "Name,Amount\nÉmile 😀," },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview CSV" }));
+    expect(screen.getByText("Émile 😀 · Empty")).toBeTruthy();
+  });
   it("stops an import after the row in flight, keeps its real result, and can resume", async () => {
     const first = deferred<{ result: AppBackendJson }>();
     const invoke = vi

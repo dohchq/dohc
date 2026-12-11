@@ -422,7 +422,11 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                             <td className="max-w-72 truncate p-2">
                               {Object.values(row.values)
                                 .map((value) =>
-                                  typeof value === "object" ? JSON.stringify(value) : String(value),
+                                  value === null
+                                    ? "Empty"
+                                    : typeof value === "object"
+                                      ? JSON.stringify(value)
+                                      : String(value),
                                 )
                                 .join(" · ")}
                             </td>
