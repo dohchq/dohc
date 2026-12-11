@@ -207,6 +207,23 @@ mod tests {
             "See [[old]], [the site](https://example.com), and [the plan](plan.md).\n",
         )
         .unwrap();
+        let hrefs: Vec<_> = doc
+            .link_marks()
+            .iter()
+            .map(|link| link.href().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            hrefs,
+            [
+                Some("https://example.com".to_owned()),
+                Some("plan.md".to_owned())
+            ]
+        );
+        let staged = Ydoc::wire();
+        staged.apply(&doc.encode_full_state()).unwrap();
+        staged.link_marks()[1].set_href(&mut staged.doc.transact_mut(), "elsewhere.md");
+        let moved = staged.project_richdoc().unwrap();
+        assert!(moved.contains("[the plan](elsewhere.md)"), "{moved:?}");
         renamed(&doc, "plan.md", "notes/roadmap.md");
         assert!(doc
             .project(ContentKind::Richdoc)

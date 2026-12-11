@@ -229,17 +229,21 @@ impl Ydoc {
 }
 
 /// Append one text node whose `[label](href "title")` runs carry link marks.
+/// The letters go in unmarked first, so no run inherits a neighbour's link.
 #[cfg(any(test, feature = "test-support"))]
 fn linked_text_for_test(paragraph: &yrs::XmlElementRef, txn: &mut yrs::TransactionMut, text: &str) {
     let index = paragraph.len(&*txn);
     let node = paragraph.insert(txn, index, XmlTextPrelim::new(""));
+    let mut plain = String::new();
+    let mut links = Vec::new();
     let mut rest = text;
     while let Some(middle) = rest.find("](") {
         let open = rest[..middle].rfind('[').expect("a link label");
         let close = middle + rest[middle..].find(')').expect("a link destination");
-        if open > 0 {
-            node.push(txn, &rest[..open]);
-        }
+        plain.push_str(&rest[..open]);
+        let label = &rest[open + 1..middle];
+        let start = plain.encode_utf16().count() as u32;
+        plain.push_str(label);
         let (href, title) = rest[middle + 2..close]
             .split_once(" \"")
             .map_or((&rest[middle + 2..close], None), |(href, title)| {
@@ -250,12 +254,13 @@ fn linked_text_for_test(paragraph: &yrs::XmlElementRef, txn: &mut yrs::Transacti
             link.insert("title".to_owned(), Any::from(title));
         }
         let attrs = yrs::types::Attrs::from([(Arc::from("link"), Any::Map(Arc::new(link)))]);
-        let at = node.len(&*txn);
-        node.insert_with_attributes(txn, at, &rest[open + 1..middle], attrs);
+        links.push((start, label.encode_utf16().count() as u32, attrs));
         rest = &rest[close + 1..];
     }
-    if !rest.is_empty() {
-        node.push(txn, rest);
+    plain.push_str(rest);
+    node.push(txn, &plain);
+    for (start, len, attrs) in links {
+        node.format(txn, start, len, attrs);
     }
 }
 
