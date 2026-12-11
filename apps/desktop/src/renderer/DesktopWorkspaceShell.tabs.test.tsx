@@ -98,12 +98,14 @@ vi.mock("./ConnectedTransactionalCollection", () => ({
   ConnectedTransactionalCollection: (props: {
     datasetPath: string;
     tableId: string;
+    automationFocus?: { automationId: string } | null;
     onLifecycleChanged?(): void;
   }) => (
     <div
       data-testid="transactional-collection-page"
       data-path={props.datasetPath}
       data-table={props.tableId}
+      data-focus={props.automationFocus?.automationId ?? ""}
     >
       <button onClick={() => props.onLifecycleChanged?.()}>Delete the Collection</button>
     </div>
@@ -149,6 +151,46 @@ describe("shell tab surfaces", () => {
     });
     await waitFor(() => expect(screen.queryByTestId("workspace-shell-error")).toBeNull());
     expect(bridge.dataset.mock.calls.length).toBeGreaterThan(reads);
+  });
+
+  it("opens a Data Collection's automation from its Notice in that Collection's tab, on the automation's table", async () => {
+    const bridge = makeBridge(Promise.resolve(storedStateWithTabs([])));
+    const automationId = "collection:00000000-0000-4000-8000-000000000001#close-paid";
+    bridge.listAutomationHolds.mockResolvedValue({
+      holds: [
+        {
+          automationId,
+          automationName: "Close paid",
+          definitionHash: "0123456789abcdef",
+          step: "0",
+          seq: 1,
+          collection: "Budget",
+          collectionPath: "Budget",
+          target: "https://example.test/hook",
+          action: "send-http",
+          stoppedFor: null,
+          fileUnread: false,
+        },
+      ],
+      stops: [],
+      unreadable: false,
+      unprovenPaths: [],
+    });
+    bridge.findAutomationCollection.mockResolvedValue({
+      status: "found",
+      collectionPath: "Budget",
+      dataset: { datasetPath: "Budget/dataset.json", tableId: "table-invoices" },
+    });
+    renderShell(bridge);
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    fireEvent.click(await screen.findByTestId(`notice-automation-hold-${automationId}-0-open-row`));
+    const page = await screen.findByTestId("transactional-collection-page");
+    expect({ ...page.dataset }).toMatchObject({
+      path: "Budget/dataset.json",
+      table: "table-invoices",
+      focus: automationId,
+    });
+    expect(screen.queryByTestId("collection-page")).toBeNull();
   });
 
   it("keeps an app mounted while another tab is shown", async () => {

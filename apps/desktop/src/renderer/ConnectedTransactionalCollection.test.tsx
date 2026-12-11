@@ -1246,6 +1246,34 @@ describe("a dataset table's ⚡ panel", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("No automations in this Collection yet.")).toBeTruthy();
   });
+
+  it("opens on a notice's ask, once, and the asker clears it", async () => {
+    backend.dataset.mockResolvedValue({ kind: "description", dataset });
+    backend.findDatasetCollection.mockResolvedValue({ status: "found", collectionPath: "Fundraiser" });
+    backend.listCollectionAutomations.mockResolvedValue({ status: "missing" });
+    const onAutomationFocused = vi.fn();
+    render(
+      <ConnectedTransactionalCollection
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        onError={vi.fn()}
+        onFormCreated={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+        automationFocus={{
+          automationId: `collection:${id(1)}#close-paid`,
+          run: null,
+          controls: false,
+          name: "Close paid",
+          seq: 1,
+        }}
+        onAutomationFocused={onAutomationFocused}
+      />,
+    );
+    expect(await screen.findByTestId("collection-automations-panel")).toBeTruthy();
+    expect(onAutomationFocused).toHaveBeenCalledOnce();
+  });
 });
 
 describe("a Collection this computer cannot use", () => {
