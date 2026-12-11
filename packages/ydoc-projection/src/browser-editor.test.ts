@@ -51,6 +51,7 @@ function setup(
   options: {
     editable?: boolean;
     resolveImage?: (src: string) => string | null;
+    loadImage?: (src: string, holder: HTMLElement) => Promise<string | null>;
     onLinkTap?: (href: string) => void;
     doc?: Y.Doc;
   } = {},
@@ -69,6 +70,7 @@ function setup(
       return true;
     },
     resolveImage: options.resolveImage,
+    ...(options.loadImage ? { loadImage: options.loadImage } : {}),
     onLinkTap: options.onLinkTap,
   });
   const textbox = mount.querySelector<HTMLElement>('[role="textbox"]')!;
@@ -640,6 +642,138 @@ describe("a tap on a link", () => {
       expect(taps).toEqual(["./plan.md"]);
     } finally {
       ctx.cleanup();
+    }
+  });
+});
+
+describe("an image the host loads", () => {
+  const OBJECT = "blob:null/0b8f1d2e-4c5a-4f7b-9d3e-2a1c6b7e8f90";
+  const tap = (target: Element, type: "mousedown" | "click") => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    return event;
+  };
+  const settle = () => new Promise((done) => setTimeout(done, 0));
+  const host = (answers: Record<string, string | null | Error>) => {
+    const holders: Array<{ src: string; holder: HTMLElement }> = [];
+    const loadImage = (src: string, holder: HTMLElement) => {
+      holders.push({ src, holder });
+      const answer = answers[src];
+      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer ?? null);
+    };
+    return { holders, loadImage };
+  };
+
+  it("shows an object URL the host answers with, and keeps the alt text for anything else", async () => {
+    const { holders, loadImage } = host({
+      "ok.png": OBJECT,
+      "js.png": "javascript:alert(1)",
+      "data.png": "data:image/png;base64,iVBORw0KGgo=",
+      "svg.png": "data:image/svg+xml,<svg onload=alert(1)>",
+      "web.png": "https://attacker.example/pixel.png",
+      "loose.png": "blob:javascript:alert(1)",
+      "spaced.png": `${OBJECT} `,
+      "file.png": "file:///etc/passwd",
+      "failed.png": new Error("offline"),
+    });
+    const names = ["ok", "js", "data", "svg", "web", "loose", "spaced", "file", "failed", "none"];
+    const ctx = setup(names.map((name) => `![${name}](${name}.png)`).join("\n\n"), { loadImage });
+    try {
+      expect(holders.map(({ src }) => src)).toEqual(names.map((name) => `${name}.png`));
+      expect(holders.every(({ holder }) => holder.classList.contains("dohc-image"))).toBe(true);
+      await settle();
+      const images = ctx.textbox.querySelectorAll("img:not(.ProseMirror-separator)");
+      expect(images).toHaveLength(1);
+      expect(images[0]!.getAttribute("src")).toBe(OBJECT);
+      expect(images[0]!.getAttribute("alt")).toBe("ok");
+      expect(images[0]!.parentElement).toBe(holders[0]!.holder);
+      for (const name of names.slice(1))
+        expect(ctx.textbox.textContent).toContain(`[Image: ${name}]`);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("leaves a share's blob URL to resolveImage, which goes first", async () => {
+    const safeUrl = `/api/view/blob/${"b".repeat(64)}`;
+    const { holders, loadImage } = host({ "a.png": OBJECT });
+    const ctx = setup("![A](a.png)", { resolveImage: () => safeUrl, loadImage });
+    try {
+      await settle();
+      expect(holders).toEqual([]);
+      expect(ctx.textbox.querySelector("img")?.getAttribute("src")).toBe(safeUrl);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("goes back to the alt text when the image can't be drawn", async () => {
+    const ctx = setup("![Broken](a.png)", { loadImage: host({ "a.png": OBJECT }).loadImage });
+    try {
+      await settle();
+      ctx.textbox.querySelector(".dohc-image > img")!.dispatchEvent(new Event("error"));
+      expect(ctx.textbox.querySelector(".dohc-image > img")).toBeNull();
+      expect(ctx.textbox.textContent).toContain("[Image: Broken]");
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("keeps its image while the text around it changes", async () => {
+    const { holders, loadImage } = host({ "a.png": OBJECT });
+    const ctx = setup("Before\n\n![A](a.png)", { loadImage });
+    try {
+      await settle();
+      const shown = ctx.textbox.querySelector(".dohc-image > img");
+      ctx.setCaretAt(ctx.textbox.querySelector("p")!.firstChild!, 6);
+      ctx.paste(" and after");
+      expect(yDocToMarkdown(ctx.doc)).toContain("Before and after");
+      expect(ctx.textbox.querySelector(".dohc-image > img")).toBe(shown);
+      expect(holders).toHaveLength(1);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("opens a shown image on a tap while reading, and places the caret while typing", async () => {
+    const taps: string[] = [];
+    const ctx = setup("![A](img/a.png) and text", {
+      loadImage: host({ "img/a.png": OBJECT }).loadImage,
+      onLinkTap: (href) => taps.push(href),
+    });
+    try {
+      await settle();
+      const shown = ctx.textbox.querySelector(".dohc-image > img")!;
+      expect(tap(shown, "mousedown").defaultPrevented).toBe(true);
+      expect(tap(shown, "click").defaultPrevented).toBe(true);
+      expect(document.activeElement).not.toBe(ctx.textbox);
+      expect(taps).toEqual(["img/a.png"]);
+      ctx.editor.focus();
+      tap(shown, "click");
+      expect(taps).toEqual(["img/a.png"]);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("opens a shown image from a read-only body, and not its alt text", async () => {
+    const taps: string[] = [];
+    const mount = document.createElement("div");
+    document.body.append(mount);
+    const { doc, body } = readNote("![A](a.png) ![B](b.png)");
+    try {
+      renderReadOnlyBody(mount, body, {
+        label: "Note",
+        loadImage: host({ "a.png": OBJECT }).loadImage,
+        onLinkTap: (href) => taps.push(href),
+      });
+      await settle();
+      tap(mount.querySelector(".dohc-image > img")!, "click");
+      tap(mount.querySelectorAll(".dohc-image")[1]!, "click");
+      expect(taps).toEqual(["a.png"]);
+    } finally {
+      doc.destroy();
+      mount.remove();
     }
   });
 });

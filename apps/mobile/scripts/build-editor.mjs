@@ -86,6 +86,9 @@ body { font: 1rem/1.6 "Inter Variable", -apple-system, system-ui, sans-serif; }
 .source { white-space: pre-wrap; word-wrap: break-word; margin: 0; }
 .markdown .dohc-raw-block { white-space: pre-wrap; word-wrap: break-word; }
 .markdown a { color: inherit; }
+/* An image shows its alt text, quietly, until it loads, and for good if it can't; then it fits the page, as on the desktop. */
+.markdown .dohc-image { color: var(--subtle); }
+.markdown .dohc-image > img { display: block; max-width: 100%; height: auto; border-radius: 6px; }
 .toolbar { position: fixed; left: 0; right: 0; bottom: var(--keyboard, 0px); z-index: 10; display: flex; align-items: center;
   border-top: 1px solid var(--rule); padding: 4px max(6px, env(safe-area-inset-right)) 4px max(6px, env(safe-area-inset-left));
   background: var(--panel); user-select: none; -webkit-user-select: none; }
