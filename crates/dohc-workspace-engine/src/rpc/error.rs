@@ -1229,6 +1229,22 @@ mod tests {
         }
     }
 
+    /// Readers tell a restore fence and a frozen owner outbox apart by these
+    /// names (`isRestoreFencedRefusal` in the engine client).
+    #[test]
+    fn settle_refusals_reach_readers_by_name() {
+        for (error, message) in [
+            (CollabError::RestoreFenced, "restore-fenced"),
+            (CollabError::OwnerOutboxFrozen, "owner-outbox-frozen"),
+        ] {
+            let surfaced = map_runtime(RuntimeError::Collab(error));
+            assert_eq!(
+                (surfaced.code, surfaced.message.as_str()),
+                (ErrorCode::InvalidParams, message)
+            );
+        }
+    }
+
     #[test]
     fn relay_error_mapping_preserves_recovery_and_authorization_conditions() {
         let cases = [
