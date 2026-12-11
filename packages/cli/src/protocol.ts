@@ -1406,6 +1406,8 @@ export const APP_PUBLICATION_CAPABILITIES = {
   withdraw: "app.publication.withdraw",
   revokeCollection: "app.collection.revoke",
   reviewReactivation: "app.publication.reactivation.review",
+  users: "app.users.list",
+  removeUser: "app.users.remove",
 } as const satisfies Record<OwnerAppPublicationRequest["action"], CapabilityId>;
 
 export const APP_RESPONSE_CAPABILITIES = {

@@ -57,6 +57,7 @@ const BEARER_TIER_SAMPLES: Record<RouteOfTier<"bearer">, string> = {
   "dataset-replica": `/sync/${WS}/datasets/${DATASET}/replica/page`,
   "owner-app-publication": `/sync/${WS}/app-publications`,
   "owner-app-responses": `/sync/${WS}/app-responses/grant-0`,
+  "owner-app-users": `/sync/${WS}/app-users/share-0`,
   "automation-presses": `/sync/${WS}/automation-presses`,
   "automation-host": `/sync/${WS}/automation-host`,
   "automation-server": `/sync/${WS}/automation-server/runs`,

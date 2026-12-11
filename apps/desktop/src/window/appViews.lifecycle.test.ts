@@ -97,6 +97,7 @@ function fixture(
         publicationId: string;
         versionId: string;
         agent?: boolean;
+        signIn?: boolean;
       } | null,
   );
   let handler!: (event: IpcMainInvokeEvent, payload: unknown) => Promise<unknown>;
@@ -257,6 +258,59 @@ it("offers the work summary and open access only to a Main app in an editor tab"
     [true, "function"],
     [undefined, "undefined"],
   ]);
+});
+
+it("runs a sign-in app as a link's visitor only in the owner's tab where live reload runs, with none of the owner's actions", async () => {
+  let allowed = false;
+  const f = fixture({ liveLaunch: vi.fn(), liveReloadAllowed: () => allowed });
+  f.activePublication.mockResolvedValue({
+    publicationId: "approved",
+    versionId: "main",
+    signIn: true,
+  });
+  const open = async (viewId: string, visitor: "signedOut" | "a" | "b", inEditorTab = true) => {
+    const opened = (await f.invoke({
+      action: "open",
+      workspaceId: "w",
+      appRoot: "app",
+      viewId,
+      colorScheme: "dark",
+      inEditorTab,
+      visitor,
+    })) as { visitors: boolean };
+    return { visitors: opened.visitors, actions: f.launches.at(-1)!.actions };
+  };
+  // A workspace that syncs, or a tab beside the editor, runs the app as the owner.
+  const synced = await open("synced", "a");
+  allowed = true;
+  for (const opened of [synced, await open("side", "a", false)]) {
+    expect(opened.visitors).toBe(false);
+    expect(opened.actions.visitor).toBeUndefined();
+  }
+  const { visitors, actions } = await open("tab", "b");
+  expect(visitors).toBe(true);
+  expect(actions.visitor?.user).toEqual({ appUserId: "preview-b", email: "visitor-b@example.com" });
+  for (const owners of [
+    actions.workSummary,
+    actions.beginOpenAccess,
+    actions.beginOpenCollection,
+    actions.beginOpenFile,
+    actions.beginAskAgent,
+  ])
+    expect(owners).toBeUndefined();
+  expect(actions.visitor!.switchTo(false)).toBe(true);
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    kind: "app-visitor",
+    viewId: "tab",
+    visitor: "signedOut",
+  });
+  expect((await open("out", "signedOut")).actions.visitor?.user).toBeNull();
+  // An app that doesn't let visitors sign in runs as the owner.
+  f.activePublication.mockResolvedValue({ publicationId: "approved", versionId: "main" });
+  const owner = await open("owner", "a");
+  expect(owner.visitors).toBe(false);
+  expect(owner.actions.visitor).toBeUndefined();
+  expect(owner.actions.workSummary).toBe(true);
 });
 
 it("asks the agent on one click, Enter or Space in a focused app, never on an arrow key", async () => {

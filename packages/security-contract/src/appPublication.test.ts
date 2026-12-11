@@ -215,6 +215,22 @@ describe("agent messages", () => {
   });
 });
 
+describe("visitor sign-in", () => {
+  it("accepts only true, binds it into the candidate, and counts a change as changed reach", () => {
+    expect(parseAppPublicationCandidate({ ...candidate(), signIn: true }, limits)).toEqual({
+      ...candidate(),
+      signIn: true,
+    });
+    for (const value of [false, 1, "true", null])
+      expect(() =>
+        parseAppPublicationCandidate({ ...candidate(), signIn: value }, limits),
+      ).toThrow();
+    const asking = { ...candidate(), signIn: true as const };
+    expect(diffAppCapabilities(candidate(), asking).unchanged).toBe(false);
+    expect(diffAppCapabilities(asking, candidate()).unchanged).toBe(false);
+  });
+});
+
 describe("bundle files", () => {
   const page = { ...identity("page.json"), contentType: "application/json; charset=utf-8" };
   const style = { ...identity("bundle.css"), contentType: "text/css; charset=utf-8" };

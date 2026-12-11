@@ -175,6 +175,42 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     expect(again.appUserId).toBe(inA.appUserId);
   });
 
+  it("lists an app's people a page at a time, and removes one only within its app", async () => {
+    const scope = { workspaceId: WORKSPACE, appScopeId: APP };
+    const people = [];
+    for (const email of ["ann@example.test", "ben@example.test", "cat@example.test"])
+      people.push(await signIn(email));
+    const inB = await signIn("ann@example.test", { workspaceId: WORKSPACE, appScopeId: "app-b" });
+    const first = await auth.listUsers({ ...scope, limit: 2 });
+    expect(first.nextAppUserId).toBe(first.users[1]!.appUserId);
+    const rest = await auth.listUsers({ ...scope, limit: 2, afterAppUserId: first.nextAppUserId });
+    expect(rest.nextAppUserId).toBeUndefined();
+    const listed = [...first.users, ...rest.users];
+    expect(listed.map((user) => user.appUserId).sort()).toEqual(
+      people.map((person) => person.appUserId).sort(),
+    );
+    expect(listed.map((user) => user.email).sort()).toEqual([
+      "ann@example.test",
+      "ben@example.test",
+      "cat@example.test",
+    ]);
+    for (const user of listed) expect(Math.abs(user.createdAtMs - Date.now())).toBeLessThan(60_000);
+
+    const ann = people[0]!;
+    const remove = (appScopeId: string) =>
+      auth.removeUser({ ...scope, appScopeId, appUserId: ann.appUserId });
+    expect(await remove("app-b")).toBe(false);
+    expect(await remove(APP)).toBe(true);
+    expect(await remove(APP)).toBe(false);
+    await expect(auth.resolveSession({ ...scope, token: ann.sessionToken })).resolves.toBeNull();
+    await expect(
+      auth.resolveSession({ ...scope, appScopeId: "app-b", token: inB.sessionToken }),
+    ).resolves.not.toBeNull();
+    expect((await auth.listUsers({ ...scope, limit: 100 })).users).toHaveLength(2);
+    // The address signs in again as a new person, who can't reach the removed one's records.
+    expect((await signIn("ann@example.test")).appUserId).not.toBe(ann.appUserId);
+  });
+
   it("accepts a code once, and only within its app", async () => {
     await send({ email: "bo@example.test" });
     const code = lastCode("bo@example.test");

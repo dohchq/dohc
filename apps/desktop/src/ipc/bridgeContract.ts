@@ -4556,6 +4556,13 @@ export const AppViewId = z
   .regex(/^[A-Za-z0-9_-]+$/);
 const AppViewTarget = { workspaceId: WORKSPACE_ID, viewId: AppViewId };
 export const APP_VIEWS_PER_WINDOW = 8;
+/** The share-link visitors the owner can preview an app as, which never leave this computer. */
+export const APP_PREVIEW_VISITORS = {
+  a: { appUserId: "preview-a", email: "visitor-a@example.com" },
+  b: { appUserId: "preview-b", email: "visitor-b@example.com" },
+} as const;
+const AppViewVisitor = z.enum(["signedOut", "a", "b"]);
+export type AppViewVisitor = z.infer<typeof AppViewVisitor>;
 export const AppViewRequest = z.discriminatedUnion("action", [
   z
     .object({
@@ -4566,6 +4573,8 @@ export const AppViewRequest = z.discriminatedUnion("action", [
       colorScheme: z.enum(["light", "dark"]),
       // The app shows in an editor tab, so the window can open a Collection beside it.
       inEditorTab: z.boolean().optional(),
+      // Runs the app as its share link's visitor would, where `visitors` allowed it. Absent: as the owner.
+      visitor: AppViewVisitor.optional(),
     })
     .strict(),
   z.object({ ...AppViewTarget, action: z.literal("close") }).strict(),
@@ -4589,6 +4598,7 @@ export const AppViewResult = z.discriminatedUnion("kind", [
       url: z.string(),
       partition: z.string(),
       liveReload: z.boolean(),
+      visitors: z.boolean(),
     })
     .strict(),
   z.object({ kind: z.literal("unapproved"), viewId: AppViewId }).strict(),
@@ -4658,6 +4668,12 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
     message: appNoticeLine(500),
   }),
   z.strictObject({ viewId: AppViewId, kind: z.literal("app-open-access") }),
+  // A preview visitor signed in or out in the app, so the tab opens again as that visitor.
+  z.strictObject({
+    viewId: AppViewId,
+    kind: z.literal("app-visitor"),
+    visitor: AppViewVisitor.exclude(["b"]),
+  }),
   z.strictObject({ viewId: AppViewId, kind: z.literal("live-reloaded") }),
   z.strictObject({ viewId: AppViewId, kind: z.literal("live-needs-review") }),
   // A build's errors span lines.

@@ -257,6 +257,43 @@ export function createAppAuth(options: {
         [tokenHash(input.token), scope.workspaceId, scope.appScopeId],
       );
     },
+
+    /** The people who signed in to an app scope, a page at a time in id order. */
+    async listUsers(
+      input: AppScope & { afterAppUserId?: string; limit: number },
+    ): Promise<{ users: (AppUser & { createdAtMs: number })[]; nextAppUserId?: string }> {
+      const scope = checkedScope(input);
+      if (input.afterAppUserId !== undefined && !ID_PATTERN.test(input.afterAppUserId))
+        throw new AppSignInInputError("An app user list names an invalid app user.");
+      const { rows } = await pool.query<{ id: string; email: string; created_at_ms: string }>(
+        `select id, email, floor(extract(epoch from created_at) * 1000)::bigint as created_at_ms
+         from app_auth_users
+         where workspace_id = $1 and app_scope_id = $2 and ($3::text is null or id > $3)
+         order by id limit $4`,
+        [scope.workspaceId, scope.appScopeId, input.afterAppUserId ?? null, input.limit + 1],
+      );
+      const users = rows.slice(0, input.limit).map((row) => ({
+        appUserId: row.id,
+        email: row.email,
+        createdAtMs: Number(row.created_at_ms),
+      }));
+      return rows.length > input.limit
+        ? { users, nextAppUserId: users[users.length - 1]!.appUserId }
+        : { users };
+    },
+
+    /**
+     * Removes a person and ends their sessions. Records keep the old id, so if they sign in
+     * again they are a new person who can't reach them. Says whether the person was there.
+     */
+    async removeUser(input: AppScope & { appUserId: string }): Promise<boolean> {
+      const scope = checkedScope(input);
+      const { rowCount } = await pool.query(
+        "delete from app_auth_users where id = $1 and workspace_id = $2 and app_scope_id = $3",
+        [input.appUserId, scope.workspaceId, scope.appScopeId],
+      );
+      return rowCount === 1;
+    },
   };
 }
 

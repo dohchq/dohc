@@ -20,6 +20,7 @@ import {
   User,
   Users,
   Bot,
+  LogIn,
 } from "lucide-react";
 import type { AppDatasetCapability, DatasetRevision } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
@@ -309,6 +310,26 @@ function AgentRow({ added }: { added: boolean }) {
   );
 }
 
+/** A share link's visitors may sign in to the app. */
+export function SignInRow({ added = false }: { added?: boolean }) {
+  return (
+    <div
+      data-testid="app-access-sign-in"
+      className="grid grid-cols-[14px_minmax(0,1fr)] items-start gap-x-2 px-3"
+    >
+      <LogIn size={14} aria-hidden className="mt-0.5 text-muted" />
+      <span className="min-w-0 text-[13px]">
+        <span className="font-medium text-ink">Visitor sign-in</span>
+        {added ? <NewMark /> : null}
+        <span className="block text-muted">
+          People who open a share link can sign in with their email address. This app and you see
+          the address.
+        </span>
+      </span>
+    </div>
+  );
+}
+
 function ActionCell({ row, changes }: { row: Row; changes: boolean }) {
   const Icon = row.kind ? kindIcons[row.kind] : Table2;
   return (
@@ -532,6 +553,8 @@ export function AppAccessSummary({
   workSummarySwitch = null,
   agent = false,
   approvedAgent = null,
+  signIn = false,
+  approvedSignIn = null,
   failed,
   failure = null,
   onRetry,
@@ -551,6 +574,10 @@ export function AppAccessSummary({
   agent?: boolean;
   /** Whether the approval it is compared with allowed it, or null with nothing to compare. */
   approvedAgent?: boolean | null;
+  /** A share link's visitors may sign in to the app. */
+  signIn?: boolean;
+  /** Whether the approval it is compared with allowed it, or null with nothing to compare. */
+  approvedSignIn?: boolean | null;
   failed: boolean;
   failure?: string | null;
   onRetry(): void;
@@ -592,6 +619,7 @@ export function AppAccessSummary({
                 />
               ) : null}
               {agent ? <AgentRow added={approvedAgent === false} /> : null}
+              {signIn ? <SignInRow added={approvedSignIn === false} /> : null}
             </div>
             <p
               data-testid="app-access-boundary"

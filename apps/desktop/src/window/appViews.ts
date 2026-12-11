@@ -13,6 +13,7 @@ import {
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import {
+  APP_PREVIEW_VISITORS,
   APP_VIEWS_PER_WINDOW,
   type AppViewEvent,
   type AppViewRequest,
@@ -218,6 +219,8 @@ interface Entry {
   publicationId: string;
   partition: string;
   colorScheme: ColorScheme;
+  // The owner's Main tab in the editor.
+  editorTab: boolean;
   launch?: LocalAppLaunchSession;
   actions?: AppLaunchActions;
   live?: Live;
@@ -313,7 +316,13 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     operation: AppViewOperation<Workspace>,
     appRoot: string,
     versionId: string | undefined,
-  ): Promise<{ publicationId: string; versionId: string; agent?: boolean } | null>;
+  ): Promise<{
+    publicationId: string;
+    versionId: string;
+    agent?: boolean;
+    /** Visitors of a share link can sign in to the app, and it uses a Collection's actions. */
+    signIn?: boolean;
+  } | null>;
   askAgent?(
     workspace: Workspace,
     request: { appRoot: string; text: string | undefined },
@@ -608,9 +617,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   });
   // The owner's Main tab in the editor, in a workspace no one else edits.
   const liveReloadable = (entry: Entry, workspace: Workspace) =>
-    !!entry.actions?.workSummary &&
-    !!dependencies.liveLaunch &&
-    !!dependencies.liveReloadAllowed?.(workspace);
+    entry.editorTab && !!dependencies.liveLaunch && !!dependencies.liveReloadAllowed?.(workspace);
   // An ended approval removes the page. Any other ending keeps it on screen until the tab reloads or closes. A session
   // live reload replaced ends quietly.
   const watchEnd = (entry: Entry, launch: LocalAppLaunchSession) => {
@@ -759,6 +766,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         publicationId: "",
         partition: "",
         colorScheme: input.colorScheme,
+        editorTab: false,
         attached: false,
         closed: false,
         frames: new Set(),
@@ -791,12 +799,30 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         // A press comes after this open's operation ends, when its workspace can no longer be read. Main checks
         // this one is still attached before it writes.
         const workspace = operation.workspace;
+        entry.editorTab = active.versionId === "main" && input.inEditorTab === true;
+        // Only where live reload runs: no one else's data or sign-ins reach this computer to test against.
+        const visitors = liveReloadable(entry, workspace) && active.signIn === true;
+        const visitor = visitors ? input.visitor : undefined;
         const actions: AppLaunchActions = {
           onNotice: (notice) =>
             emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
           onCrash: (message) => emit(entry, { kind: "app-crashed", viewId: entry.viewId, message }),
-          ...(active.versionId === "main" &&
-            input.inEditorTab === true && {
+          ...(visitor && {
+            visitor: {
+              user: visitor === "signedOut" ? null : APP_PREVIEW_VISITORS[visitor],
+              switchTo: (signedIn) => {
+                emit(entry, {
+                  kind: "app-visitor",
+                  viewId: entry.viewId,
+                  visitor: signedIn ? "a" : "signedOut",
+                });
+                return true;
+              },
+            },
+          }),
+          // A visitor gets none of the owner's own actions.
+          ...(entry.editorTab &&
+            !visitor && {
               workSummary: true,
               beginOpenAccess: () =>
                 focusedPress()
@@ -880,6 +906,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           url,
           partition: entry.partition,
           liveReload: liveReloadable(entry, operation.workspace),
+          visitors,
         };
       } catch (error) {
         await close(entry);

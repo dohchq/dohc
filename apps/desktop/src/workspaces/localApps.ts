@@ -65,20 +65,23 @@ export function createLocalApps(
         await collection.checkBrowserPublication(publicationId, authorityRevision, signal);
     },
     // Each kind's request checks the approval first, in this same turn.
-    request: async (publicationId, action, input, signal, activated) => {
+    request: async (publicationId, action, input, signal, activated, visitor) => {
       const reached = route(publicationId);
       if (reached === "unconnected")
         throw new Error("This app is not approved for workspace data.");
+      if (visitor && reached !== "dataset")
+        throw new Error("Only an app that uses a Collection's actions runs as a visitor.");
       return reached === "dataset"
-        ? dataset.request(publicationId, action, input, signal, activated)
+        ? dataset.request(publicationId, action, input, signal, activated, visitor)
         : collection.request(publicationId, action, input, signal, activated);
     },
-    external: async (publicationId, input, signal) => {
+    external: async (publicationId, input, signal, visitor) => {
       kind(publicationId, input.authorityRevision);
       const operation = store
         .row(publicationId, input.authorityRevision)
         .candidate.external?.find((value) => value.name === input.operation);
-      if (!operation || !external)
+      // A link's visitor reaches only the calls the app shares with viewers, as on the server.
+      if (!operation || !external || (visitor && operation.access === "owner"))
         throw new AppBackendRuntimeError({
           code: "external_not_approved",
           message: `This app has no approved outside call named ${JSON.stringify(input.operation)}.`,
@@ -94,10 +97,10 @@ export function createLocalApps(
         kind(publicationId, input.authorityRevision),
       );
     },
-    readBrowserFile: async (publicationId, input, signal) => {
+    readBrowserFile: async (publicationId, input, signal, visitor) => {
       if (route(publicationId) !== "dataset")
         throw new Error("This app cannot read Collection files.");
-      return dataset.readBrowserFile(publicationId, input, signal);
+      return dataset.readBrowserFile(publicationId, input, signal, visitor);
     },
     datasetRevisions(publicationId, authorityRevision) {
       if (route(publicationId) === "dataset")
@@ -209,6 +212,7 @@ export function createLocalApps(
             ? { workSummary: { on: value.active && !!workSummary?.isOn(value.appRoot) } }
             : {}),
           ...(value.candidate.agent ? { agent: true as const } : {}),
+          ...(value.candidate.signIn ? { signIn: true as const } : {}),
           versionId,
         })),
     /** Only the window turns the switch. */

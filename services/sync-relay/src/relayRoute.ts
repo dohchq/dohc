@@ -10,7 +10,7 @@ import type { DatasetRoute } from "./datasetRoutes";
 import type { DatasetReplicaRoute } from "./datasetReplicaRoutes";
 import type { LinkAppPublicationRoute } from "./linkAppPublicationRoutes";
 import type { LinkAppCollectionRoute } from "./appCollectionRoutes";
-import type { LinkAppSignInRoute } from "./appSignInRoutes";
+import { APP_USER_ID, type LinkAppSignInRoute, type OwnerAppUsersRoute } from "./appSignInRoutes";
 import type { OwnerAppPublicationRoute } from "./ownerAppPublicationRoutes";
 import type { MemberAppRoute } from "./memberAppRoutes";
 import type { OwnerAppResponseRoute } from "./ownerAppResponseRoutes";
@@ -63,6 +63,7 @@ export type SyncRelayRoute =
   | LinkAppPublicationRoute
   | LinkAppCollectionRoute
   | LinkAppSignInRoute
+  | OwnerAppUsersRoute
   | OwnerAppPublicationRoute
   | MemberAppRoute
   | OwnerAppResponseRoute
@@ -478,6 +479,15 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   }
   if (parts[2] === "app-responses" && parts.length === 4)
     return { route: "owner-app-responses", workspaceId, grantId: parseShareId(parts[3]) };
+  if (parts[2] === "app-users" && (parts.length === 4 || parts.length === 5)) {
+    if (parts[4] !== undefined && !APP_USER_ID.test(parts[4])) throw notFound();
+    return {
+      route: "owner-app-users",
+      workspaceId,
+      shareId: parseShareId(parts[3]),
+      appUserId: parts[4],
+    };
+  }
   if (parts[2] === "member-apps") {
     if (parts.length === 3) return { route: "member-apps", workspaceId, action: "apps" };
     if (parts.length === 4 && parts[3] === "settings")

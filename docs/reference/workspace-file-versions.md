@@ -23,7 +23,7 @@ A configured build output path alone is not an independent signal.
 
 In `app.publish.json`, `version` is the oldest app level the app needs, like a plugin's minimum host version.
 Each level adds what apps can use: app kit exports and behavior, compiler support, manifest keys, and Collection features.
-This build runs levels 1 to 4. Level 3 adds Tailwind CSS in app stylesheets and puts every `dohc/ui` rule in its layer. Level 4 adds `useAppUser`, for a share-link visitor's sign-in. New apps start at the newest level of the dohc that made them.
+This build runs levels 1 to 4. Level 3 adds Tailwind CSS in app stylesheets and puts every `dohc/ui` rule in its layer. Level 4 adds `useAppUser` and the `signIn` key, for a share-link visitor's sign-in. New apps start at the newest level of the dohc that made them.
 Whoever changes an app's code sets `version` to the current level of the dohc they test it with, and never lowers it.
 A missing version reads as 1, so apps written before levels existed open as they did.
 

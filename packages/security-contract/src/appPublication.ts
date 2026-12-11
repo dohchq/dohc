@@ -69,6 +69,8 @@ export interface AppPublicationCandidate {
   workSummary?: true;
   /** The app may send its owner's agent a message it writes, on a press in the app. */
   agent?: true;
+  /** A share link's visitors may sign in to the app with their email address. */
+  signIn?: true;
 }
 
 export interface AppCapabilityDiff {
@@ -86,8 +88,14 @@ const exactCapabilityJson = (value: unknown) =>
   );
 
 export function diffAppCapabilities(
-  previous: Pick<AppPublicationCandidate, "capabilities" | "external" | "workSummary" | "agent">,
-  next: Pick<AppPublicationCandidate, "capabilities" | "external" | "workSummary" | "agent">,
+  previous: Pick<
+    AppPublicationCandidate,
+    "capabilities" | "external" | "workSummary" | "agent" | "signIn"
+  >,
+  next: Pick<
+    AppPublicationCandidate,
+    "capabilities" | "external" | "workSummary" | "agent" | "signIn"
+  >,
 ): AppCapabilityDiff {
   const previousDatasets = new Map(
     previous.capabilities.flatMap((capability) =>
@@ -118,7 +126,8 @@ export function diffAppCapabilities(
         exactCapabilityJson(next.capabilities.filter((cap) => cap.kind !== "dataset")) &&
       exactCapabilityJson(previous.external ?? []) === exactCapabilityJson(next.external ?? []) &&
       previous.workSummary === next.workSummary &&
-      previous.agent === next.agent,
+      previous.agent === next.agent &&
+      previous.signIn === next.signIn,
     addedDatasetIds,
     changedDatasetIds,
     addedOperationNames: Object.fromEntries(addedOperations),
@@ -198,11 +207,13 @@ export function parseAppPublicationCandidate(
       "files",
       "capabilities",
     ],
-    ["external", "workSummary", "agent"],
+    ["external", "workSummary", "agent", "signIn"],
   );
   if (row.workSummary !== undefined && row.workSummary !== true)
     throw new Error("Invalid publication work summary.");
   if (row.agent !== undefined && row.agent !== true) throw new Error("Invalid publication agent.");
+  if (row.signIn !== undefined && row.signIn !== true)
+    throw new Error("Invalid publication sign-in.");
   if (
     !Array.isArray(row.inputs) ||
     row.inputs.length < 1 ||
@@ -335,6 +346,7 @@ export function parseAppPublicationCandidate(
     ...(row.external === undefined ? {} : { external: parseAppExternalOperations(row.external) }),
     ...(row.workSummary ? { workSummary: true as const } : {}),
     ...(row.agent ? { agent: true as const } : {}),
+    ...(row.signIn ? { signIn: true as const } : {}),
   };
   if (bytes(JSON.stringify(candidate)) > limits.maxMetadataBytes)
     throw new Error("Publication metadata bound exceeded.");

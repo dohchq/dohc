@@ -24,6 +24,7 @@ type OpenRequest = {
   viewId: string;
   colorScheme: "light" | "dark";
   inEditorTab: boolean;
+  visitor?: "signedOut" | "a" | "b";
 };
 type AppViewRequest =
   | OpenRequest
@@ -37,6 +38,7 @@ type AppViewResult =
       url: string;
       partition: string;
       liveReload: boolean;
+      visitors: boolean;
     }
   | { kind: "unapproved"; viewId: string }
   | { kind: "closed"; viewId: string }
@@ -48,6 +50,7 @@ type AppViewEvent =
   | { viewId: string; kind: "external-link"; url: string }
   | { viewId: string; kind: "app-notice"; message: string; detail?: string }
   | { viewId: string; kind: "app-crashed"; message: string }
+  | { viewId: string; kind: "app-visitor"; visitor: "signedOut" | "a" }
   | {
       viewId: string;
       kind: "app-open-collection";
@@ -118,6 +121,7 @@ const opened = (request: OpenRequest): AppViewResult => ({
   url: `http://127.0.0.1:4310${++launches}/`,
   partition: `dohc-app-view-${request.viewId}`,
   liveReload: request.inEditorTab,
+  visitors: request.inEditorTab,
 });
 const appView = vi.fn(async (request: AppViewRequest): Promise<AppViewResult> => {
   if (request.action === "open")
@@ -510,6 +514,7 @@ describe("an owner app in its tab", () => {
         url: "http://127.0.0.1:49999/",
         partition: "stale",
         liveReload: false,
+        visitors: false,
       }),
     );
     expect(webview().getAttribute("src")).toBe(fresh);
@@ -557,5 +562,31 @@ describe("an owner app in its tab", () => {
     expect(appView).toHaveBeenLastCalledWith(expect.objectContaining({ on: false }));
     await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));
     expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
+  });
+
+  it("opens the app again as the visitor the owner picks, or the one the app signs in as", async () => {
+    const { unmount } = render(<Page />);
+    await openedView();
+    expect(screen.queryByTestId("app-view-as")).toBeNull();
+    unmount();
+    appView.mockClear();
+    render(<Page onOpenCollection={() => undefined} />);
+    const user = userEvent.setup();
+    const lastOpen = () =>
+      appView.mock.calls.filter(([request]) => request.action === "open").at(-1)![0];
+    await user.click(await screen.findByTestId("app-view-as"));
+    expect(screen.getByTestId("app-view-as-b").textContent).toContain("visitor-b@example.com");
+    await user.click(screen.getByTestId("app-view-as-b"));
+    await waitFor(() => expect(lastOpen()).toMatchObject({ visitor: "b" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("app-view-as").textContent).toContain("Visitor B"),
+    );
+    // The app's own sign-out opens it again signed out.
+    emit({ viewId: viewIdOf(), kind: "app-visitor", visitor: "signedOut" });
+    await waitFor(() => expect(lastOpen()).toMatchObject({ visitor: "signedOut" }));
+    await user.click(await screen.findByTestId("app-view-as"));
+    await user.click(screen.getByTestId("app-view-as-owner"));
+    await waitFor(() => expect(opens()).toBe(4));
+    expect(lastOpen()).not.toHaveProperty("visitor");
   });
 });

@@ -1,5 +1,6 @@
 import { AppWindow, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { AppViewVisitor } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { KEYBOARD_NAV_ATTRIBUTE } from "./keyboardNavigation";
@@ -60,8 +61,15 @@ type ViewState =
   | { status: "checking" }
   // `ended`: this view had opened the app, so its approval ended since.
   | { status: "unapproved"; ended: boolean }
-  // `launch` keys the webview, so each launch gets a new guest.
-  | { status: "open"; url: string; partition: string; launch: number; liveReload: boolean }
+  // `launch` keys the webview, so each launch gets a new guest. `visitors`: the tab can run as a share link's visitor.
+  | {
+      status: "open";
+      url: string;
+      partition: string;
+      launch: number;
+      liveReload: boolean;
+      visitors: boolean;
+    }
   | { status: "failed"; message: string };
 
 export type AppView = ReturnType<typeof useAppView>;
@@ -109,6 +117,9 @@ export function useAppView(options: {
   const [liveIssue, setLiveIssue] = useState<LiveIssue | null>(null);
   const liveReloadOn = useRef(liveReload);
   liveReloadOn.current = liveReload;
+  // The share-link visitor the owner runs the app as, per tab. None: the owner.
+  const [visitor, setVisitor] = useState<AppViewVisitor | undefined>(undefined);
+  const visitorRef = useRef(visitor);
   const theme = useColorScheme();
   const webview = useRef<Electron.WebviewTag | null>(null);
   const toolbarStart = useRef<HTMLButtonElement | null>(null);
@@ -178,6 +189,7 @@ export function useAppView(options: {
         viewId,
         colorScheme: readColorScheme(),
         inEditorTab: latest.current.onOpenCollection !== undefined,
+        ...(visitorRef.current && { visitor: visitorRef.current }),
       });
       if (!current()) return;
       if (result.kind === "unapproved" && result.viewId === viewId) {
@@ -190,6 +202,7 @@ export function useAppView(options: {
       opened.current = true;
       notices?.clear(failureId);
       notices?.clear(sessionId);
+      if (!result.visitors) setVisitor((visitorRef.current = undefined));
       setPublicationId(result.publicationId);
       setLoading(true);
       setState({
@@ -198,6 +211,7 @@ export function useAppView(options: {
         partition: result.partition,
         launch: ++launches.current,
         liveReload: result.liveReload,
+        visitors: result.visitors,
       });
     } catch (error) {
       if (!current()) return;
@@ -215,6 +229,7 @@ export function useAppView(options: {
     relaunchWhenShown.current = false;
     wantsFocus.current = latest.current.focused;
     setPublicationId(null);
+    setVisitor((visitorRef.current = undefined));
     void launch();
     return () => {
       alive.current = false;
@@ -268,6 +283,15 @@ export function useAppView(options: {
       else fail(APP_OPEN_FAILED, cause);
     }
   }, [fail, liveReload, viewId]);
+
+  // Opens the app again as this visitor, or with none as the owner.
+  const viewAs = useCallback(
+    (next: AppViewVisitor | undefined) => {
+      setVisitor((visitorRef.current = next));
+      void launch();
+    },
+    [launch],
+  );
 
   const navigate = useCallback((direction: "back" | "forward") => {
     const element = webview.current;
@@ -365,6 +389,8 @@ export function useAppView(options: {
       } else if (event.kind === "app-open-collection") {
         // Main sends it only for a press in this app while it has focus, which leaves `focused` as it was.
         if (latest.current.visible && !hasBlockingModal()) latest.current.onOpenCollection?.(event);
+      } else if (event.kind === "app-visitor") {
+        viewAs(event.visitor);
       } else if (event.kind === "app-open-access") {
         if (latest.current.visible && !hasBlockingModal()) latest.current.onOpenAccess?.();
       } else if (event.kind === "app-agent-setup") {
@@ -381,7 +407,7 @@ export function useAppView(options: {
         onShortcut(event);
       }
     });
-  }, [enabled, appRoot, viewId, failureId, sessionId, downloadId, onShortcut, fail]);
+  }, [enabled, appRoot, viewId, failureId, sessionId, downloadId, onShortcut, fail, viewAs]);
 
   useEffect(() => {
     if (!options.visible) return;
@@ -536,6 +562,8 @@ export function useAppView(options: {
     liveReload,
     liveIssue,
     toggleLiveReload,
+    visitor,
+    viewAs,
   };
 }
 

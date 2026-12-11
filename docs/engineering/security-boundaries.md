@@ -618,6 +618,10 @@ and the [contract tests](../../packages/security-contract/src/dataset.test.ts).
 ## A link visitor signs in to its apps on dohc's own page
 
 A share-link visitor signs in to the link's apps with a code emailed to them.
+Only an app whose approved version says `"signIn": true` takes part, and the
+owner's Review card says so. A launch of any other app never reads the sign-in
+cookie, so opening it leaves the visitor signed in. The relay refuses sign-in
+steps for such an app and gives its backend calls no `appUserId`.
 The sign-in belongs to the link's share, so it never reaches another share or
 workspace. Only the viewer page takes the address and code. An app's Sign in
 and Sign out send the whole tab there, so the app frame never sees either.
@@ -646,6 +650,14 @@ Known limits: an app already open in another tab shows its old sign-in until
 it opens again. Its backend calls act signed out at once.
 See the [relay sign-in tests](../../services/sync-relay/src/datasetRoutes.test.ts)
 and the [launch tests](../../services/share-web/src/appLaunch.test.ts).
+
+The owner can preview such an app that uses a Collection's actions as a link's
+visitor on their own computer, in a workspace that doesn't sync, so no other
+person's sign-in or records are there. Main runs the app as a link caller with
+a fixed test visitor's `appUserId`. The app gets the link's actions, no
+owner-only outside calls, and none of the owner's tab actions. Only the owner's
+View as choice or the app's own pressed Sign in or Sign out changes the visitor.
+See the [preview tests](../../apps/desktop/src/workspaces/localDatasetApps.test.ts).
 
 ## Share history needs Edit
 

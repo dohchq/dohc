@@ -756,4 +756,12 @@ describe("agent messages in app.publish.json", () => {
     h.setDeclaration({ ...declaration, agent: true });
     expect((await local(h)).candidate.agent).toBe(true);
   });
+
+  it("binds a visitor sign-in into what the owner approves, and accepts only true", async () => {
+    const h = harness();
+    h.setDeclaration({ ...declaration, signIn: true });
+    expect((await local(h)).candidate.signIn).toBe(true);
+    h.setDeclaration({ ...declaration, signIn: "yes" });
+    await expect(local(h)).rejects.toThrow("signIn must be true.");
+  });
 });

@@ -58,6 +58,8 @@
   "app.responses.list",
   "app.responses.undo",
   "app.test",
+  "app.users.list",
+  "app.users.remove",
   "app.view",
   "app.work.summary.set",
   "automation.button.press",

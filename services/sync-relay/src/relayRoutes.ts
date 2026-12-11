@@ -287,6 +287,7 @@ export const RELAY_ROUTES = {
     pattern: "/sync/:workspaceId/collection-writes/:grantId",
   },
   "owner-app-responses": { tier: "bearer", pattern: "/sync/:workspaceId/app-responses/:grantId" },
+  "owner-app-users": { tier: "bearer", pattern: "/sync/:workspaceId/app-users/*" },
   "owner-app-publication": { tier: "bearer", pattern: "/sync/:workspaceId/app-publications/*" },
   "member-apps": {
     tier: "handler",

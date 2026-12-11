@@ -396,15 +396,16 @@ Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc
 
 ## Who signed in on a share link (`useAppUser`)
 
-A share link's visitor can sign in to its apps with a 6-digit code sent to their email address.
+A share link's visitor can sign in to an app with a 6-digit code sent to their email address. Add `"signIn": true` to `app.publish.json` to allow it. The owner's Review card shows it.
 
 ```tsx
 const { user, canSignIn, signIn, signOut } = useAppUser();
 ```
 
 - `user` is `undefined` while loading, `null` when nobody signed in, and `{ appUserId, email }` after a sign-in. A row rule's `caller.id` holds that `appUserId`.
-- One sign-in covers the apps on that link. The person who shared it can see the email address.
-- `canSignIn` is true only on a share link. In the dohc window, on the phone, and on a link to a person by name, it is false and `user` is `null`.
+- One sign-in covers the apps on that link that allow it. The person who shared it can see the email address with `dohc app users`, and remove a person with `dohc app removeUser`. A removed person's records stay, but if they sign in again they start with none.
+- `canSignIn` is true on a share link, for an app with `"signIn": true`, and in the visitor preview below. On the phone and on a link to a person by name, it is false and `user` is `null`.
+- In the dohc window, you can preview an app as its link's visitor when it has `"signIn": true` and uses a Collection's actions, in a workspace that doesn't sync. Choose **View as** in the app's tab, then a signed-out visitor, Visitor A, or Visitor B. The app gets only what a link's visitor gets. `signIn()` there switches to Visitor A with no code, and `signOut()` to the signed-out visitor. What a visitor saves in the preview is saved in your Collections.
 - `signIn()` and `signOut()` leave the app for the link's page, which takes the address and code, then opens the app again. Call them from a click or key press. They return false without one, or where nobody can sign in.
 - An action with a `caller.id` rule refuses a visitor who hasn't signed in. The app gets an `AppBackendError` whose `refusal.code` is `sign_in_required`.
 

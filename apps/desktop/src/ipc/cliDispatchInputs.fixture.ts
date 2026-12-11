@@ -85,6 +85,7 @@ const jsonFields: Readonly<Record<string, unknown>> = {
   input: {},
   publicationId: hash,
   shareId: id,
+  appUserId: id,
   approvalId: id,
   candidateDigest: hash,
   expectedAuthorityRevision: 1,

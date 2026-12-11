@@ -167,6 +167,8 @@ interface Descriptor {
   publicationId: string;
   authorityRevision: number;
   files: Omit<AppDocumentFile, "bytes">[];
+  /** The app lets the link's visitors sign in. */
+  signIn: boolean;
 }
 export type AppNamedBrowserMaterial =
   | {
@@ -413,7 +415,10 @@ export function createAppLaunchHandler(options: {
         throw new Error("Unavailable publication.");
       const value = await readBoundedJson(response, 4096, signal);
       if (
-        !exact(value, "authorityRevision,files,publicationId") ||
+        !(
+          exact(value, "authorityRevision,files,publicationId") ||
+          (exact(value, "authorityRevision,files,publicationId,signIn") && value.signIn === true)
+        ) ||
         typeof value.publicationId !== "string" ||
         !PUBLICATION.test(value.publicationId) ||
         !Number.isSafeInteger(value.authorityRevision) ||
@@ -461,6 +466,7 @@ export function createAppLaunchHandler(options: {
         publicationId: value.publicationId,
         authorityRevision: value.authorityRevision as number,
         files,
+        signIn: value.signIn === true,
       };
     } finally {
       await response.body?.cancel().catch(() => {});
@@ -970,9 +976,10 @@ export function createAppLaunchHandler(options: {
           signal.throwIfAborted();
           const answer = new Headers(headers);
           if (material.setCookie) answer.append("set-cookie", material.setCookie);
-          // A link launch binds the visitor's sign-in now, from this browser's cookie, so no one else's launch gets it.
+          // A link launch of an app that signs visitors in binds the visitor's sign-in now, from this browser's cookie, so
+          // no one else's launch gets it. Other apps never ask, so opening one leaves the sign-in alone.
           let link: Launch["link"], appUserSession: string | undefined;
-          if (!namedMaterial(material) && options.exchangeKey) {
+          if (!namedMaterial(material) && options.exchangeKey && current.signIn) {
             link = { discriminator: String(issueBody.discriminator), user: null };
             const session = userSession(request, link.discriminator);
             if (session) {

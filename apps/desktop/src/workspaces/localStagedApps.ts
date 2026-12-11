@@ -285,6 +285,7 @@ function summarizeStage(proposal: StoredStageProposal): StagedAppSummary {
     capabilities: proposal.app.displayCapabilities,
     ...(proposal.app.candidate.workSummary ? { workSummary: true } : {}),
     ...(proposal.app.candidate.agent ? { agent: true } : {}),
+    ...(proposal.app.candidate.signIn ? { signIn: true } : {}),
     externalNetwork: true,
   });
 }
