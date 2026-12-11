@@ -67,7 +67,8 @@ function Harness(props: {
       <span data-testid="state">{engine.goneCause ?? engine.saveState.kind}</span>
       <span data-testid="save-error">{engine.saveError ?? "none"}</span>
       <span data-testid="available">{String(engine.available)}</span>
-      <span data-testid="artifact-assets-invalid">{String(engine.artifactAssetsInvalid)}</span>
+      <span data-testid="engine-may-edit">{String(engine.engineMayEdit)}</span>
+      <span data-testid="read-only-reason">{engine.readOnlyReason ?? "none"}</span>
       <span data-testid="engine-may-hold-document">{String(engine.engineMayHoldDocument)}</span>
       <span data-testid="deleted">{String(engine.deletedWhileEditing)}</span>
       <span data-testid="read-only-transition">{String(engine.readOnlyWhileEditing)}</span>
@@ -229,6 +230,8 @@ it("sets aside a refused scene, freezes writes, and releases the session", async
 
   expect(screen.getByTestId("state").textContent).toBe("unknown");
   expect(screen.getByTestId("read-only-transition").textContent).toBe("true");
+  expect(screen.getByTestId("read-only-reason").textContent).toBe("read-only-transition");
+  expect(screen.getByTestId("engine-may-edit").textContent).toBe("false");
   expect(harness.applyAttempts.map(({ seq }) => seq)).toEqual([1]);
   await waitFor(() => expect(harness.closed).toHaveLength(1));
   await waitFor(() => {
@@ -240,6 +243,25 @@ it("sets aside a refused scene, freezes writes, and releases the session", async
       files: {},
     });
   });
+});
+
+it("names a deletion over a refused save as what stopped the bound document", async () => {
+  render(<Harness workspaceId="ws-1" path="notes/a.md" />);
+  await waitFor(() => expect(screen.getByTestId("available").textContent).toBe("true"));
+  expect(screen.getByTestId("engine-may-edit").textContent).toBe("true");
+  expect(screen.getByTestId("read-only-reason").textContent).toBe("none");
+
+  harness.rejectNextApplyAsTooLarge();
+  act(() => screen.getByTestId("type").click());
+  await flushLocalBatch();
+  await waitFor(() =>
+    expect(screen.getByTestId("read-only-reason").textContent).toBe("permanent-failure"),
+  );
+  expect(screen.getByTestId("engine-may-edit").textContent).toBe("false");
+
+  harness.emit("deleted", 1);
+  await waitFor(() => expect(screen.getByTestId("read-only-reason").textContent).toBe("deleted"));
+  expect(screen.getByTestId("permanent-failure-transition").textContent).toBe("true");
 });
 
 it("reports a capacity refusal once with a guarded retry and keeps the edit", async () => {

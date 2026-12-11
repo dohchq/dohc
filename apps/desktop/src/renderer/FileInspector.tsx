@@ -752,7 +752,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   // Known limit: a file that reappears in the same version (an agent recreates it)
   // leaves this notice up until the request changes. Reopening a daemon session
   // on every activity tick would churn the capture chain for no gain.
-  const notInVersion = engine.notInVersion;
+  const notInVersion = engine.readOnlyReason === "not-in-version";
   // A version switch bumps engineVersionKey, and the reread it triggers leaves
   // the PRE-switch body on screen until it answers. Markdown has the engine
   // open to tell it so; the plain-text views have nothing, so this window is
@@ -785,18 +785,9 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   // closures read the live value.
   const writesRefusedRef = useRef(false);
   writesRefusedRef.current =
-    notInVersion ||
-    engine.documentUnavailable ||
-    engine.liveHostUnavailable ||
-    engine.opening ||
+    !engine.engineMayEdit ||
     (lossyNote !== "clear" && lossyNote !== "unfit") ||
-    engine.engineMayHoldDocument ||
-    engine.artifactAssetsInvalid ||
-    switchUnresyncedRef.current ||
-    engine.deletedWhileEditing ||
-    engine.readOnlyWhileEditing ||
-    engine.permanentFailureWhileEditing ||
-    engine.removalInProgress !== null;
+    switchUnresyncedRef.current;
   const pendingTextUndo =
     props.pendingUndo?.path === props.path && text === props.pendingUndo.restoredText
       ? {
@@ -990,7 +981,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             details={engine.openRefusalDetail}
           />
         ) : null}
-        {engine.artifactAssetsInvalid ? (
+        {engine.readOnlyReason === "artifact-assets-invalid" ? (
           <EngineArtifactAssetsInvalidNotice
             workspaceId={props.workspaceId}
             path={props.path}

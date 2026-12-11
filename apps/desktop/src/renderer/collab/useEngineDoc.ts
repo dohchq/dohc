@@ -22,6 +22,15 @@ export type { EngineRemovalInProgress };
 
 const NO_DRAFT_IDS: readonly number[] = [];
 
+type OpenOutcomeKind = NonNullable<EngineDocLeaseSnapshot["outcome"]>["kind"];
+// Why the engine takes no edits to this document now: the open's refusal, or
+// what stopped the bound session. readOnlyReasons.ts says it in words.
+export type EngineReadOnlyReason =
+  | Exclude<OpenOutcomeKind, "bound" | "unavailable">
+  | "deleted"
+  | "permanent-failure"
+  | "read-only-transition";
+
 // The engine Y.Doc editor hook for live files. Given a workspace, path, and
 // format kind, it opens a live engine Y.Doc session in main over IPC and binds
 // a mirror Y.Doc to the format editor. Solo editing runs through the engine; a
@@ -70,6 +79,15 @@ export type UseEngineDoc = {
   // version switch), because both are the same unanswered question.
   // The caller must offer no writable surface while this is true.
   opening: boolean;
+  // The engine takes edits now: through the bound document, or through the
+  // plain editor when it declined the file. Always !opening and no reason.
+  // Views add their own reasons, such as a read-only share.
+  engineMayEdit: boolean;
+  // Why not, once the open settled; null while opening. The caller must not
+  // fall back to a writable plain editor while this is set: its autosave
+  // could race a session the engine may still hold, or write the file back
+  // into a version that lacks it.
+  readOnlyReason: EngineReadOnlyReason | null;
   // The mirror Y.Doc the editor binds to; null until bound / when unavailable.
   doc: Y.Doc | null;
   // Exact engine identity for this bound document. Presence must not use the
@@ -86,26 +104,17 @@ export type UseEngineDoc = {
   // its generic error text so it can name the constraint and measured bytes.
   saveError: string | null;
   authorCapacity: boolean;
-  // The path is not in the version this workspace is on: a version switch
-  // removed it while this open was queued behind that switch.
-  // The caller must not fall back to the writable plain editor, whose autosave
-  // would write the file back into the version the user just entered.
-  notInVersion: boolean;
   // Main could no longer resolve the live file at the path the renderer read.
   // The caller replaces the stale document instead of recreating the file.
   documentUnavailable: boolean;
   liveHostUnavailable: boolean;
   sharedWaiting?: SharedDocumentOpenState | null;
   // The open did not land and a session for this document may still be the
-  // engine's. Same no-downgrade rule as notInVersion: the caller
-  // stays read-only, states the reason, and offers a retry (bump retryKey),
-  // which is also what discharges what the failure left behind.
+  // engine's. The caller states the reason and offers a retry (bump
+  // retryKey), which is also what discharges what the failure left behind.
   engineMayHoldDocument: boolean;
   openRefusal?: string;
   openRefusalDetail?: string;
-  // The canonical drawing's image records conflict with authoritative
-  // storage. Retrying cannot repair this state.
-  artifactAssetsInvalid: boolean;
   keptEditsPath: string | null;
   // Main confirmed that this document left its path while the live session
   // was bound: the file was deleted, or another file now holds the path
@@ -126,9 +135,6 @@ export type UseEngineDoc = {
   // The file changed outside dohc while this session held it: "saved" when
   // the document had no unsaved edits then, "unsaved" when it had.
   changedOutside: "saved" | "unsaved" | null;
-  // A close released the file, but capture has not recorded the version
-  // changed outside dohc yet, so the document did not open again.
-  outsideWriteWaiting: boolean;
   // Asked right before a reload: edits main has not confirmed yet.
   unsavedEditsPending: () => boolean;
   // The live session became read-only after it opened. Unconfirmed local
@@ -314,13 +320,11 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
   const objectId = outcome?.kind === "bound" ? outcome.objectId : null;
   const versionId = outcome?.kind === "bound" ? outcome.versionId : null;
   const opening = input.enabled && outcome === null;
-  const notInVersion = outcome?.kind === "not-in-version";
   const documentUnavailable = outcome?.kind === "document-unavailable";
   const engineMayHoldDocument =
     outcome?.kind === "engine-may-hold-document" ||
     outcome?.kind === "capture-held" ||
     outcome?.kind === "engine-refused-open";
-  const artifactAssetsInvalid = outcome?.kind === "artifact-assets-invalid";
   const artifactAssets = outcome?.kind === "bound" ? outcome.artifactAssets : [];
   const readArtifactAsset =
     outcome?.kind === "bound"
@@ -362,7 +366,20 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
   const permanentFailureDraftId = permanentFailureWhileEditing
     ? (settled?.permanentFailure?.draftId ?? null)
     : null;
-  const outsideWriteWaiting = outcome?.kind === "outside-write-waiting";
+  // A bound session names what stopped it in the order FileInspector's
+  // recovery notice does.
+  const readOnlyReason: EngineReadOnlyReason | null =
+    outcome === null || outcome.kind === "unavailable"
+      ? null
+      : outcome.kind !== "bound"
+        ? outcome.kind
+        : deletedWhileEditing
+          ? "deleted"
+          : permanentFailureWhileEditing
+            ? "permanent-failure"
+            : readOnlyWhileEditing
+              ? "read-only-transition"
+              : null;
   const changedOutside =
     outcome?.kind === "bound" && settled?.changedOutside?.token === outcome.token
       ? settled.changedOutside.unsaved
@@ -385,6 +402,8 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     lastSave: outcome?.kind === "bound" ? outcome.lastSave : null,
     pairedInstalls: outcome?.kind === "bound" ? outcome.pairedInstalls : 0,
     opening,
+    engineMayEdit: !opening && readOnlyReason === null,
+    readOnlyReason,
     doc,
     objectId,
     versionId,
@@ -392,7 +411,6 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     saveSlow: settled?.saveSlow ?? false,
     saveError: settled?.saveError ?? null,
     authorCapacity: settled?.authorCapacity ?? false,
-    notInVersion,
     documentUnavailable,
     liveHostUnavailable:
       outcome?.kind === "live-host-unavailable" || outcome?.kind === "shared-waiting",
@@ -405,7 +423,6 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
           ? outcome.message
           : undefined,
     openRefusalDetail: outcome?.kind === "engine-refused-open" ? outcome.detail : undefined,
-    artifactAssetsInvalid,
     keptEditsPath: outcome?.kind === "bound" ? outcome.keptEditsPath : null,
     deletedWhileEditing,
     goneCause,
@@ -414,7 +431,6 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     permanentFailureWhileEditing,
     permanentFailureDraftId,
     changedOutside,
-    outsideWriteWaiting,
     unsavedEditsPending: () => committedRequestRef.current?.lease?.unsavedEditsPending() ?? false,
     readOnlyWhileEditing,
     readOnlyDraftId,

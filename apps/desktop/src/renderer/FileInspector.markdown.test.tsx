@@ -29,17 +29,17 @@ const engineDocState: UseEngineDoc = {
   lastSave: null,
   pairedInstalls: 0,
   opening: false,
+  engineMayEdit: true,
+  readOnlyReason: null,
   doc: null,
   objectId: null,
   versionId: null,
   saveState: { kind: "saved-here" },
   saveError: null,
   authorCapacity: false,
-  notInVersion: false,
   documentUnavailable: false,
   liveHostUnavailable: false,
   engineMayHoldDocument: false,
-  artifactAssetsInvalid: false,
   keptEditsPath: null,
   deletedWhileEditing: false,
   goneCause: null,
@@ -48,7 +48,6 @@ const engineDocState: UseEngineDoc = {
   permanentFailureWhileEditing: false,
   permanentFailureDraftId: null,
   changedOutside: null,
-  outsideWriteWaiting: false,
   unsavedEditsPending: () => false,
   readOnlyWhileEditing: false,
   readOnlyDraftId: null,
@@ -220,7 +219,12 @@ describe("FileInspector renders markdown through the shared component map", () =
         text: "# Plan",
         truncated: false,
       }));
-      Object.assign(engineDocState, { liveHostUnavailable: true, sharedWaiting: waiting });
+      Object.assign(engineDocState, {
+        engineMayEdit: false,
+        readOnlyReason: "shared-waiting",
+        liveHostUnavailable: true,
+        sharedWaiting: waiting,
+      });
       try {
         render(<FileInspector workspaceId="ws-1" path="a.md" />);
         const notice = await screen.findByTestId("engine-may-hold-document-notice");
@@ -228,7 +232,12 @@ describe("FileInspector renders markdown through the shared component map", () =
         // Only a page dohc is still opening by itself wears the ring.
         expect(within(notice).queryByTestId("engine-may-hold-document-ring")).toBeNull();
       } finally {
-        Object.assign(engineDocState, { liveHostUnavailable: false, sharedWaiting: null });
+        Object.assign(engineDocState, {
+          engineMayEdit: true,
+          readOnlyReason: null,
+          liveHostUnavailable: false,
+          sharedWaiting: null,
+        });
         if (read) bridgeMock.readWorkspaceText.mockImplementation(read);
       }
     },

@@ -44,6 +44,8 @@ function Harness(props: {
   return (
     <div>
       <span data-testid="opening">{String(engine.opening)}</span>
+      <span data-testid="engine-may-edit">{String(engine.engineMayEdit)}</span>
+      <span data-testid="read-only-reason">{engine.readOnlyReason ?? "none"}</span>
       <span data-testid="live-host-unavailable">{String(engine.liveHostUnavailable)}</span>
       <span data-testid="available">{String(engine.available)}</span>
       <span data-testid="engine-may-hold-document">{String(engine.engineMayHoldDocument)}</span>
@@ -145,5 +147,100 @@ it("never opens for a document the caller has gated off", () => {
   render(<Harness path="notes/a.md" enabled={false} />);
 
   expect(screen.getByTestId("opening").textContent).toBe("false");
+  expect(screen.getByTestId("engine-may-edit").textContent).toBe("true");
+  expect(screen.getByTestId("read-only-reason").textContent).toBe("none");
   expect(bridge.api.openEngineYDocSession).not.toHaveBeenCalled();
 });
+
+it("takes no edits while the open has not answered, and names no reason yet", async () => {
+  const bridge = deferredBridge();
+  vi.stubGlobal("dohcDesktop", bridge.api);
+
+  render(<Harness path="notes/a.md" />);
+
+  await waitFor(() => expect(bridge.api.openEngineYDocSession).toHaveBeenCalledOnce());
+  expect(screen.getByTestId("opening").textContent).toBe("true");
+  expect(screen.getByTestId("engine-may-edit").textContent).toBe("false");
+  expect(screen.getByTestId("read-only-reason").textContent).toBe("none");
+});
+
+function boundAnswer() {
+  const doc = new Y.Doc();
+  doc.getText("plainText").insert(0, "seed");
+  return { available: true, initialUpdate: Y.encodeStateAsUpdate(doc), lineageGeneration: 1 };
+}
+
+it.each([
+  ["the plain editor", { available: false }, "true", "none"],
+  ["a bound document", boundAnswer(), "true", "none"],
+  ["capture holding the file", { available: false, captureHeld: true }, "false", "capture-held"],
+  [
+    "a change made outside dohc that History has not recorded",
+    { available: false, outsideWriteWaiting: true },
+    "false",
+    "outside-write-waiting",
+  ],
+  [
+    "a path not in this version",
+    { available: false, notInVersion: true },
+    "false",
+    "not-in-version",
+  ],
+  [
+    "a live file main could not resolve",
+    { available: false, documentUnavailable: true },
+    "false",
+    "document-unavailable",
+  ],
+  [
+    "a host that cannot take the page",
+    { available: false, liveHostUnavailable: true },
+    "false",
+    "live-host-unavailable",
+  ],
+  [
+    "a shared page waiting for its host",
+    { available: false, sharedWaiting: { state: "pending", message: "Opening this page." } },
+    "false",
+    "shared-waiting",
+  ],
+  [
+    "an open the engine may still hold",
+    { available: false, engineMayHoldDocument: true },
+    "false",
+    "engine-may-hold-document",
+  ],
+  [
+    "an open the engine refused",
+    { available: false, engineRefusedOpen: { detail: FROZEN } },
+    "false",
+    "engine-refused-open",
+  ],
+  [
+    "drawing images that conflict with storage",
+    { available: false, artifactAssetsInvalid: true },
+    "false",
+    "artifact-assets-invalid",
+  ],
+  [
+    "a delete in progress",
+    { available: false, removalInProgress: { operation: "delete", message: "Deleting." } },
+    "false",
+    "removal-in-progress",
+  ],
+] as const)(
+  "answers once whether the engine takes edits after %s",
+  async (_name, answer, mayEdit, reason) => {
+    const bridge = deferredBridge();
+    vi.stubGlobal("dohcDesktop", {
+      ...bridge.api,
+      openEngineYDocSession: vi.fn(async () => answer),
+    });
+
+    render(<Harness path="notes/a.md" />);
+
+    await waitFor(() => expect(screen.getByTestId("opening").textContent).toBe("false"));
+    expect(screen.getByTestId("engine-may-edit").textContent).toBe(mayEdit);
+    expect(screen.getByTestId("read-only-reason").textContent).toBe(reason);
+  },
+);
