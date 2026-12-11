@@ -35,7 +35,6 @@ import {
   swipesUnread,
   wordedLabel,
 } from "./rowAccessibility";
-import { useRouter } from "expo-router";
 import { SenderMark } from "./SenderMark";
 import { TitleControls } from "./TitleControls";
 import { SWIPE_ARMS_AT, SwipeBeat } from "./swipeBeat";
@@ -56,13 +55,11 @@ export const NoticeRow = memo(function NoticeRow({
   const roomy = useAccessibilityTextSize();
   const bodyLines = useLineClamp(3);
   // As on the desktop, a tap on a clipped title or body shows all of it in place; the row has no other tap.
-  const [open, setOpen] = useState(
-    demoMode === "notice-clipped-open" && notice.id === "n-end-failed",
-  );
+  const [open, setOpen] = useState(false);
   const toggle = () => setOpen((value) => !value);
   // Design review only: "swipe-open" holds the first row's swipe action open, so its × inset can be shot.
   const swipeable = useRef<SwipeableMethods>(null);
-  const swipeOpen = demoMode === "swipe-open" && notice.id === "n1";
+  const swipeOpen = demoMode === "swipe-open" && notice.id === "relay:n1";
   useEffect(() => {
     if (!swipeOpen) return;
     const timer = setTimeout(() => swipeable.current?.openRight(), 900);
@@ -76,7 +73,6 @@ export const NoticeRow = memo(function NoticeRow({
     haptics.tick();
     onSetRead?.(notice.id, read);
   };
-  const router = useRouter();
   const { label, actions } = noticeRowAccessibility(notice);
   // While the row's answer is open, its pill is Open. While it's open, or this phone has an answer on it that isn't
   // saved, it has no Done and no swipe, so Done never hides an answer that still needs the person. Closing it puts
@@ -96,14 +92,9 @@ export const NoticeRow = memo(function NoticeRow({
     return () => cancelAnimationFrame(frame);
   }, [editing]);
   // Open goes where the phone can go, Reply opens a mention's thread with its message chosen, Answer opens the row's
-  // answer, and Try again does what the notice says failed. In the dev-only sample, Try again and an Open with nowhere
-  // to go need the server, so they do nothing.
+  // answer, and Try again does what the notice says failed.
   const handlers = noticeRowHandlers(notice, {
-    open:
-      notice.onOpen ??
-      (notice.openChat
-        ? () => router.push({ pathname: "/chat/[id]", params: notice.openChat ?? {} })
-        : undefined),
+    open: notice.onOpen,
     retry: notice.onRetry,
     retryTarget: notice.retryTarget,
     setRead: onSetRead ? setRead : undefined,
@@ -125,7 +116,7 @@ export const NoticeRow = memo(function NoticeRow({
       dismissLabel={notice.dismissible && !expanded ? dismissLabel(notice) : undefined}
       onDismiss={dismiss}
       done={done}
-      demoCopied={demoMode === "notice-copied" && notice.id === "n1"}
+      demoCopied={demoMode === "notice-copied" && notice.id === "relay:n1"}
       // On the action line their 44pt targets reach 11pt past each icon, so they keep clear of the pill's.
       style={roomy && pills ? styles.actionControls : undefined}
     />

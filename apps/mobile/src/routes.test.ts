@@ -10,7 +10,7 @@ const APP = join(ROOT, "app");
 const SAMPLE_TEST = '__DEV__ || process.env.EXPO_PUBLIC_DOHC_SAMPLE === "1"';
 const BOTH_BUILDS: Readonly<Record<string, string>> = {
   "(tabs)/(chats)/index.tsx": "export default demo ? ChatsFromSample : ServerChats;",
-  "(tabs)/notices/index.tsx": `export default ${SAMPLE_TEST} ?`,
+  "(tabs)/notices/index.tsx": "export default ServerNotices;",
   "(tabs)/home/index.tsx": "sampleBuild ?",
   "chat/[id].tsx": "export default ServerConversation;",
   "page.tsx": `export default ${SAMPLE_TEST} ?`,
@@ -106,10 +106,10 @@ describe("sample modules", () => {
       "src/chats/SampleAgentCard.tsx",
       "src/chats/sample.ts",
       "src/conversation/sample.ts",
-      "src/notices/SampleNotices.tsx",
       "src/notices/sample.ts",
       "src/pages/SamplePage.tsx",
       "src/pages/sample.ts",
+      "src/server/sample.ts",
       "src/sharing/SampleSharing.tsx",
       "src/sharing/sample.ts",
       "src/testRoute/sample.ts",

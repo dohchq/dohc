@@ -3,26 +3,12 @@ import { Platform, Settings } from "react-native";
 import type { SyncProblem } from "./notices/SyncBand";
 
 // Design review only: `simctl spawn <device> defaults write app.dohc.mobile dohcDemo <mode>`, where mode is
-// toast | band | band-empty | band-half-fold | band-late | band-long | band-return-scroll | band-cycle | band-cycle-scroll | band-sync-failed | band-problem-change | band-scrolled | band-toggle | notices-frames | notices-open | empty; over Chats, a sheet src/chats/demoSheets.ts lists;
-// on Sharing: sharing-empty | sheet-share-actions | sheet-end-share | sheet-end-share-waiting | toast-ended | toast-already-ended | toast-end-failed | toast-end-failed-many; on Notices: notice-end-failed | notice-clipped | notice-clipped-open | swipe-open | notices-reply (a mention last in the list, whose Reply opens the Porto thread with its message chosen) | notices-answer (two agent-run Notices first in the list, whose rows answer Nova's open poll and question in place); any tab: no-tint; on a page: page-opening | page-fail-read | page-fail-missing | page-fail-open | page-lossy-sheet | page-deleted | page-deleted-explain | page-offline | page-warm | page-type | page-lossy-consented | page-load-fails | page-cache-fails | page-no-space | page-cache-cleared | page-fonts-missing; launch-plain (time to the first usable screen) | launch-plain-cold (the same, without the warm editor); in #planning: talk-outbox (a withheld, a stalled, a refused and a waiting message from the sample's outbox) | talk-decisions (an open poll and an open question beside the answered one) | talk-wakes (messages whose agents' wakes show each state's line, an agent with no name, and two with the same name, then Scout's that didn't start, with Try again, and Iris's not confirmed on Ice's Mac, with Try on another computer; each answers after a moment with the agent waiting); in the Porto thread (`-dohcTestRoute chat-thread`): talk-thread (a reply on its way, a withheld reaction and a refused one). in any chat: read-only (as a joined workspace shows it: no composer, Reply or reactions to add). copies: notice-copied | toast-copied | share-copied (each copies, then shows the check).
+// toast | band | band-empty | band-half-fold | band-late | band-long | band-return-scroll | band-cycle | band-cycle-scroll | band-sync-failed | band-problem-change | band-scrolled | band-toggle | empty; over Chats, a sheet src/chats/demoSheets.ts lists;
+// on Sharing: sharing-empty | sheet-share-actions | sheet-end-share | sheet-end-share-waiting | toast-ended | toast-already-ended | toast-end-failed | toast-end-failed-many; on Notices: swipe-open | notices-reply (a mention last in the list, whose Reply opens the Porto thread with its message chosen) | notices-answer (two agent-run Notices first in the list, whose rows answer Nova's open poll and question in place); any tab: no-tint; on a page: page-opening | page-fail-read | page-fail-missing | page-fail-open | page-lossy-sheet | page-deleted | page-deleted-explain | page-offline | page-warm | page-type | page-lossy-consented | page-load-fails | page-cache-fails | page-no-space | page-cache-cleared | page-fonts-missing; launch-plain (time to the first usable screen) | launch-plain-cold (the same, without the warm editor); in #planning: talk-outbox (a withheld, a stalled, a refused and a waiting message from the sample's outbox) | talk-decisions (an open poll and an open question beside the answered one) | talk-wakes (messages whose agents' wakes show each state's line, an agent with no name, and two with the same name, then Scout's that didn't start, with Try again, and Iris's not confirmed on Ice's Mac, with Try on another computer; each answers after a moment with the agent waiting); in the Porto thread (`-dohcTestRoute chat-thread`): talk-thread (a reply on its way, a withheld reaction and a refused one). in any chat: read-only (as a joined workspace shows it: no composer, Reply or reactions to add). copies: notice-copied | toast-copied | share-copied (each copies, then shows the check).
 export const demoMode: string | null = (() => {
   if (Platform.OS !== "ios") return null;
   const value: unknown = Settings.get("dohcDemo");
   return typeof value === "string" ? value : null;
-})();
-
-// Design review only: in band-half-fold, how far past its resting place the list starts, in points (`-dohcBandScroll
-// <pt>`): 30 by default, or a fraction of the fold for the partway checks.
-export const demoScroll: number = (() => {
-  if (demoMode !== "band-half-fold") return 30;
-  // A pull-down, by its own setting (`-dohcBandPull <pt>`), since a negative launch value reads as a new flag.
-  const pull: unknown = Settings.get("dohcBandPull");
-  const pulled = typeof pull === "number" ? pull : typeof pull === "string" ? Number(pull) : NaN;
-  if (Number.isFinite(pulled)) return -pulled;
-  const value: unknown = Settings.get("dohcBandScroll");
-  const points =
-    typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
-  return Number.isFinite(points) ? points : 30;
 })();
 
 export const syncProblem: SyncProblem | null =

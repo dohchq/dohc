@@ -16,8 +16,6 @@ import { useAccount, useDirectState, useSignIn } from "../account/AccountProvide
 import { blockedBy, type OutboxRecord } from "../conversation/conversationWrites";
 import { createPollDraftStore, PollDrafts } from "../conversation/pollDrafts";
 import { useLocalActions, useOutboxState } from "../conversation/useOutbox";
-import { demoMode } from "../demo";
-import { sampleBuild } from "../sampleBuild";
 import type { NoticeRecord } from "../server/notices";
 import { isStorageProblem, type NoticeFailure, type NoticeListState } from "../server/noticeStore";
 import { serverName } from "../server/origin";
@@ -49,11 +47,6 @@ import { presentDirectNotices } from "./directNotices";
 import { phoneTarget, presentNotice, type PhoneNotice, type PhoneTarget } from "./phoneNotice";
 import { useHideToast, useShowToast } from "./Toast";
 import { markDone } from "./toastSlots";
-
-// The sample's notices, in a sample build only (src/sampleBuild.ts).
-// src/routes.test.ts reads the next statement as text, on one line.
-// oxfmt-ignore
-const sample = __DEV__ || process.env.EXPO_PUBLIC_DOHC_SAMPLE === "1" ? (require("./sample") as typeof import("./sample")) : null;
 
 interface NoticesState {
   readonly notices: readonly PhoneNotice[];
@@ -90,8 +83,8 @@ const Unread = createContext<number>(0);
 const Actions = createContext<NoticesActions | null>(null);
 
 /** Failures held on this phone, newest first. */
-function useLocalNotices(initial: readonly PhoneNotice[]) {
-  const [notices, setNotices] = useState(initial);
+function useLocalNotices() {
+  const [notices, setNotices] = useState<readonly PhoneNotice[]>([]);
   const add = useCallback(
     (notice: PhoneNotice) =>
       setNotices((previous) => [notice, ...previous.filter((entry) => entry.id !== notice.id)]),
@@ -108,124 +101,6 @@ function useLocalNotices(initial: readonly PhoneNotice[]) {
   return useMemo(() => ({ notices, add, remove, readAll }), [notices, add, remove, readAll]);
 }
 
-// One list for the Notices tab and its badge, so marking read clears both.
-export function NoticesProvider({ children }: { children: ReactNode }) {
-  return sampleBuild ? (
-    <SampleNoticesState>{children}</SampleNoticesState>
-  ) : (
-    <ServerNoticesState>{children}</ServerNoticesState>
-  );
-}
-
-function SampleNoticesState({ children }: { children: ReactNode }) {
-  const local = useLocalNotices(
-    !sample || demoMode === "empty" || demoMode === "band-empty"
-      ? []
-      : demoMode === "notice-end-failed" ||
-          demoMode === "notice-clipped" ||
-          demoMode === "notice-clipped-open"
-        ? [sample.endFailedSample, ...sample.sampleNotices]
-        : demoMode === "notices-reply"
-          ? [...sample.sampleNotices, sample.replySample]
-          : demoMode === "notices-answer"
-            ? [...sample.answerSamples.map((each) => each.notice), ...sample.sampleNotices]
-            : sample.sampleNotices,
-  );
-  const notices = useSampleAnswers(local.notices);
-  const unread = useMemo(() => notices.filter((notice) => !notice.read).length, [notices]);
-  const actionsValue = useMemo<NoticesActions>(
-    () => ({ add: local.add, dismiss: local.remove }),
-    [local.add, local.remove],
-  );
-  const value = useMemo<NoticesState>(
-    () => ({
-      notices,
-      unread,
-      confirmed: true,
-      readFailed: false,
-      add: local.add,
-      dismiss: local.remove,
-      setRead: () => undefined,
-      markAllRead: local.readAll,
-      refresh: () => Promise.resolve(),
-      see: () => undefined,
-    }),
-    [notices, unread, local],
-  );
-  const [pollDrafts] = useState(() => createPollDraftStore());
-  return (
-    <PollDrafts value={pollDrafts}>
-      <Actions value={actionsValue}>
-        <Unread value={unread}>
-          <State value={value}>{children}</State>
-        </Unread>
-      </Actions>
-    </PollDrafts>
-  );
-}
-
-const always = { isCurrent: () => true };
-
-/**
- * Design review only, in notices-answer: the sample's answer rows, over an outbox in memory that reaches no server, as
- * the signed-in rows are over the account's.
- */
-function useSampleAnswers(notices: readonly PhoneNotice[]): readonly PhoneNotice[] {
-  const router = useRouter();
-  const asks = demoMode === "notices-answer" && sample ? sample.answerSamples : null;
-  const [outbox] = useState(() => (asks && sample ? sample.answerOutbox() : null));
-  const state = useOutboxState(outbox);
-  const [editor] = useState(() =>
-    createNoticeEditor({
-      signIn: always,
-      outbox,
-      verify: (noticeId) => {
-        const ask = asks?.find((each) => each.notice.id === noticeId);
-        return ask && sample ? verifiedQuestion(ask.target, sample.answerRead) : null;
-      },
-      answers: (target) =>
-        sample
-          ? answerLookup(outbox?.state() ?? null, sample.answerScope)(
-              target.workspaceId,
-              target.messageId,
-            )
-          : [],
-    }),
-  );
-  const visit = useSyncExternalStore(editor.subscribe, editor.state);
-  const actions = useLocalActions(editor.recovery, state ? blockedBy(state) !== null : true);
-  return useMemo(() => {
-    if (!asks || !sample) return notices;
-    const answersOf = answerLookup(state, sample.answerScope);
-    const read = sample.answerRead;
-    const openChat = () =>
-      router.push({ pathname: "/chat/[id]", params: { id: "g-planning", name: "planning" } });
-    return notices.map((notice) => {
-      const ask = asks.find((each) => each.notice.id === notice.id);
-      if (!ask) return notice;
-      const view = answerView({
-        noticeId: notice.id,
-        shown: shownQuestion(ask.target, read),
-        verified: verifiedQuestion(ask.target, read),
-        showing: true,
-        named: ask.target,
-        answers: answersOf(ask.target.workspaceId, ask.target.messageId),
-        editor,
-        visit,
-        actions,
-        open: openChat,
-      });
-      const answerable = view?.answerable === true;
-      return {
-        ...notice,
-        open: answerable ? ("answer" as const) : ("open" as const),
-        onOpen: answerable ? () => void editor.open(notice.id) : openChat,
-        ...(view ? { answer: view } : {}),
-      };
-    });
-  }, [asks, notices, state, editor, visit, actions, router]);
-}
-
 const NO_NOTICES: NoticeListState = {
   notices: [],
   confirmed: false,
@@ -239,8 +114,9 @@ const noVersion = () => 0;
 const sameIds = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
-// The account's Notices from the server, with failures held on this phone on top.
-function ServerNoticesState({ children }: { children: ReactNode }) {
+// One list for the Notices tab and its badge, so marking read clears both: the account's Notices from the server, with
+// failures held on this phone on top.
+export function NoticesProvider({ children }: { children: ReactNode }) {
   const {
     notices: store,
     workspaces,
@@ -252,7 +128,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   } = useAccount();
   const relay = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.state ?? noState);
   const { direct, state: directState } = useDirectState();
-  const local = useLocalNotices([]);
+  const local = useLocalNotices();
   const router = useRouter();
   const showToast = useShowToast();
   const signIn = useSignIn();

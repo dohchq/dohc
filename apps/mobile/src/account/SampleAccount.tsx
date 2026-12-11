@@ -4,17 +4,20 @@ import {
   createSampleOutbox,
   createSampleWakes,
   createSampleWorkspace,
+  sampleChatOps,
   sampleScope,
 } from "../conversation/sample";
 import { createDraftStore } from "../conversation/drafts";
 import { demoMode } from "../demo";
+import { createSampleNoticeStore } from "../notices/sample";
 import type { SignIn } from "../server/account";
-import type { ServerClient } from "../server/client";
 import type { Outbox } from "../server/outbox";
+import { createSampleClient } from "../server/sample";
 import { AccountContexts, type AccountStatus, type AccountStores } from "./AccountProvider";
 
-// The sample build's account: signed in to no server, with one workspace open whose reads, wakes and outbox are the
-// sample's, in memory (src/conversation/sample.ts). The server's chat screens read it as they read a real account.
+// The sample build's account: signed in to no server, with one workspace open whose reads, wakes, outbox and Notices
+// are the sample's, in memory (src/conversation/sample.ts, src/notices/sample.ts), and a server in memory for the reads
+// Notices makes. The server's chat screens and Notices read it as they read a real account.
 
 /** A part of the account the sample doesn't have: `fields` answer, and any other method throws, naming the part. */
 const inert = <T extends object>(name: string, fields: Partial<T> = {}): T =>
@@ -35,7 +38,7 @@ const signIn: SignIn = {
   origin: sampleScope.origin,
   userId: sampleScope.accountId,
   email: "you@sample.dohc.invalid",
-  client: inert<ServerClient>("server", { origin: sampleScope.origin }),
+  client: createSampleClient(sampleScope.origin, sampleChatOps(demoMode)),
   accountName: () => Promise.resolve(chatWords.you),
   isCurrent: () => true,
 };
@@ -64,10 +67,11 @@ const status: AccountStatus = {
 const sampleStores = (): AccountStores => ({
   account: inert("account"),
   signIn,
-  outbox: inert<Outbox>("outbox", createSampleOutbox(demoMode)),
+  // A read never shows the sample outbox's messages, so there's nothing to hand off.
+  outbox: inert<Outbox>("outbox", { ...createSampleOutbox(demoMode), handoff: nothing }),
   captureQueue: inert("capture queue"),
   data: createSampleWorkspace(demoMode),
-  notices: null,
+  notices: createSampleNoticeStore(demoMode),
   direct: null,
   wakes: createSampleWakes(demoMode),
   runner: inert("app runner"),
