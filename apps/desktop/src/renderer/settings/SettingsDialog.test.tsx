@@ -416,7 +416,9 @@ describe("SettingsDialog", () => {
         onClose={() => {}}
       />,
     );
-    await userEvent.click(await screen.findByRole("button", { name: "Reset user" }));
+    const reset = await screen.findByRole("button", { name: "Reset user" });
+    expect(screen.getByTestId("settings-row-reset-user").textContent).toContain("Clears your name");
+    await userEvent.click(reset);
     const confirm = await screen.findByTestId("settings-confirm-reset-user");
     expect(confirm.textContent).toContain("clears your name");
     await userEvent.click(within(confirm).getByRole("button", { name: "Reset user" }));

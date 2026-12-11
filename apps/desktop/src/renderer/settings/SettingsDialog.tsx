@@ -1215,7 +1215,7 @@ export function SettingsDialog(props: {
               <SettingRow
                 title="Reset user settings"
                 searchMatch={rowSearchMatch("Reset user settings", "defaults")}
-                description="Restore user settings on this computer to defaults."
+                description="Clears your name and agents, and puts other user settings on this computer back to their defaults."
                 modified={isModified(userSettings, DEFAULT_USER_SETTINGS)}
                 testId="settings-row-reset-user"
               >
