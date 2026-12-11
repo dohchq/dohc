@@ -58,6 +58,8 @@ import { getDohcProseMirrorSchema } from "./import-export.js";
 export { yDocToMarkdown } from "./import-export.js";
 
 const BLOB_IMAGE = /^\/api\/view\/blob\/[a-f0-9]{64}(?:\?session=[A-Za-z0-9_-]{12})?$/u;
+/** An object URL as `URL.createObjectURL` makes one, in a page served from a file or a web origin. */
+const OBJECT_URL = /^blob:(?:null|https?:\/\/[^/\s?#]+)\/[A-Za-z0-9-]+$/u;
 
 export type LiveEditorMark = "bold" | "italic" | "strike" | "code" | "highlight";
 
@@ -514,25 +516,59 @@ const renderSpec = DOMSerializer.renderSpec as (
   blockArraysIn: Attrs,
 ) => { dom: HTMLElement; contentDOM?: HTMLElement };
 
-/** An image as the editor draws it: a blob the page may show, or its alt text in brackets. */
-function imageElement(
-  doc: Document,
-  node: ProseMirrorNode,
-  resolveImage?: (src: string) => string | null,
-): HTMLElement {
-  const resolved = resolveImage?.(String(node.attrs.src ?? "")) ?? null;
-  if (resolved && BLOB_IMAGE.test(resolved)) {
-    const img = doc.createElement("img");
-    img.src = resolved;
-    img.alt = String(node.attrs.alt ?? "");
-    if (typeof node.attrs.title === "string" && node.attrs.title.length > 0) {
-      img.title = node.attrs.title;
-    }
-    return img;
+/**
+ * How a page shows its images. `resolveImage` names a share's blob URL at once. `loadImage` loads an image later, as
+ * the host decides for the element holding its place, and answers with an object URL the host made from checked image
+ * bytes, or null; anything but an object URL is refused.
+ */
+export interface ImageSource {
+  resolveImage?: (src: string) => string | null;
+  loadImage?: (src: string, holder: HTMLElement) => Promise<string | null>;
+}
+
+function imageTag(doc: Document, node: ProseMirrorNode, url: string): HTMLImageElement {
+  const img = doc.createElement("img");
+  img.src = url;
+  img.alt = String(node.attrs.alt ?? "");
+  if (typeof node.attrs.title === "string" && node.attrs.title.length > 0) {
+    img.title = node.attrs.title;
   }
+  return img;
+}
+
+/**
+ * An image as the editor draws it: a blob the page may show, or its alt text in brackets. An image the host loads
+ * shows its alt text in a holder that keeps its place, until the image takes it, or for good if the image fails.
+ */
+function imageElement(doc: Document, node: ProseMirrorNode, images: ImageSource): HTMLElement {
+  const src = String(node.attrs.src ?? "");
+  const alt = node.attrs.alt ? `[Image: ${String(node.attrs.alt)}]` : "[Image]";
+  const resolved = images.resolveImage?.(src) ?? null;
+  if (resolved && BLOB_IMAGE.test(resolved)) return imageTag(doc, node, resolved);
   const dom = doc.createElement("span");
-  dom.textContent = node.attrs.alt ? `[Image: ${String(node.attrs.alt)}]` : "[Image]";
+  dom.textContent = alt;
+  if (!images.loadImage) return dom;
+  dom.className = "dohc-image";
+  void images.loadImage(src, dom).then(
+    (url) => {
+      if (!url || !OBJECT_URL.test(url)) return;
+      const img = imageTag(doc, node, url);
+      img.dataset.src = src;
+      img.addEventListener("error", () => (dom.textContent = alt), { once: true });
+      dom.replaceChildren(img);
+    },
+    () => undefined,
+  );
   return dom;
+}
+
+/** The link or shown image a tap landed on, and what it opens. */
+function tapped(target: EventTarget | null): { href: string | null } | null {
+  if (!(target instanceof Element)) return null;
+  const link = target.closest("a");
+  if (link) return { href: link.getAttribute("href") };
+  const image = target.closest(".dohc-image > img");
+  return image ? { href: image.getAttribute("data-src") } : null;
 }
 
 /** A to-do's elements as the editor draws them: its box and marker in a label, then its text. */
@@ -553,22 +589,16 @@ function showTaskItem(dom: HTMLElement, box: HTMLInputElement, node: ProseMirror
   box.setAttribute("aria-label", node.textContent || "To-do");
 }
 
-function tapLink(link: Element, onLinkTap: ((href: string) => void) | undefined) {
-  const href = link.getAttribute("href");
-  if (href) onLinkTap?.(href);
-}
-
 /**
  * Draws a note's body read-only, as `mountLiveBodyEditor` draws it when it can't edit, without an editor or a Y.Doc:
  * the same elements and attributes, following ProseMirror's view in WebKit and Chrome, where pages run. A tap on a
- * to-do box does nothing, and a tap on a link goes to `onLinkTap` instead of navigating.
+ * to-do box does nothing, and a tap on a link or a shown image goes to `onLinkTap` instead of navigating.
  */
 export function renderReadOnlyBody(
   element: HTMLElement,
   body: ProseMirrorNode,
-  input: {
+  input: ImageSource & {
     label: string;
-    resolveImage?: (src: string) => string | null;
     onLinkTap?: (href: string) => void;
   },
 ): void {
@@ -576,7 +606,7 @@ export function renderReadOnlyBody(
   const schema = body.type.schema;
   const specs = DOMSerializer.nodesFromSchema(schema);
   const draw = (node: ProseMirrorNode): { dom: HTMLElement; contentDOM?: HTMLElement | null } => {
-    if (node.type.name === "image") return { dom: imageElement(doc, node, input.resolveImage) };
+    if (node.type.name === "image") return { dom: imageElement(doc, node, input) };
     if (node.type.name === "taskItem") {
       const { dom, label, box, contentDOM } = taskItemElements(doc);
       label.append(box, doc.createElement("span"));
@@ -644,10 +674,12 @@ export function renderReadOnlyBody(
   const shown = body.childCount > 0 ? body : (schema.topNodeType.createAndFill() ?? body);
   root.append(serializer.serializeFragment(shown.content, { document: doc }));
   root.addEventListener("click", (event) => {
-    const target = event.target instanceof Element ? event.target.closest("a, input") : null;
-    if (!target) return;
-    event.preventDefault();
-    if (target instanceof HTMLAnchorElement) tapLink(target, input.onLinkTap);
+    const target = tapped(event.target);
+    if (target) {
+      event.preventDefault();
+      if (target.href) input.onLinkTap?.(target.href);
+    } else if (event.target instanceof Element && event.target.closest("input"))
+      event.preventDefault();
   });
   element.append(root);
 }
@@ -660,9 +692,8 @@ export function mountLiveBodyEditor(
     edit(change: () => void): boolean;
     label: string;
     unwritten?: (why: BodySequenceUnwritten) => void;
-    resolveImage?: (src: string) => string | null;
     onLinkTap?: (href: string) => void;
-  },
+  } & ImageSource,
 ) {
   if (!readsBodySequence(input.doc))
     throw new Error(
@@ -764,7 +795,7 @@ export function mountLiveBodyEditor(
       notifyToolbar(this.state);
     },
     nodeViews: {
-      image: (node) => ({ dom: imageElement(document, node, input.resolveImage) }),
+      image: (node) => ({ dom: imageElement(document, node, input) }),
       // The schema draws a to-do box as a bare checkbox, which only the browser toggles. This one
       // sends the tick as an edit and then shows the document's value, so a tick that isn't
       // saved doesn't stay on screen.
@@ -845,20 +876,19 @@ export function mountLiveBodyEditor(
         event.preventDefault();
         return true;
       },
-      // A link never navigates the page. A tap while reading opens it without focusing the editor, so no keyboard
-      // comes up; while typing, it places the caret, unless Cmd or Ctrl is held.
+      // A link never navigates the page. A tap on a link or a shown image while reading opens it without focusing the
+      // editor, so no keyboard comes up; while typing, it places the caret, unless Cmd or Ctrl is held.
       mousedown(pressed, event) {
-        const link = event.target instanceof Element ? event.target.closest("a") : null;
-        if (!input.onLinkTap || !link || pressed.hasFocus()) return false;
+        if (!input.onLinkTap || !tapped(event.target) || pressed.hasFocus()) return false;
         event.preventDefault();
         return true;
       },
       click(clicked, event) {
-        const link = event.target instanceof Element ? event.target.closest("a") : null;
-        if (!link) return false;
+        const target = tapped(event.target);
+        if (!target) return false;
         event.preventDefault();
         if (input.canEdit() && clicked.hasFocus() && !event.metaKey && !event.ctrlKey) return false;
-        tapLink(link, input.onLinkTap);
+        if (target.href) input.onLinkTap?.(target.href);
         return true;
       },
     },

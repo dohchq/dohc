@@ -20,6 +20,7 @@ import type * as Y from "yjs";
 import { post } from "./bridge";
 import { opensFormat, refuseFormat } from "./format";
 import { matchHeadingIndex } from "./headingAnchor";
+import { createPageImages } from "./images";
 import { followLive } from "./live";
 import { createEditorToolbar, type EditorToolbar } from "./toolbar";
 
@@ -51,6 +52,8 @@ export interface PageConfig {
   readonly textScale: number;
   /** Platform minimum touch target in CSS px (44 on iOS, 48 on Android). */
   readonly touchSize?: number;
+  /** The app sends the page's images when asked (editor/images.ts); without it, each shows its alt text. */
+  readonly images?: boolean;
   /** Design review only: type a sentence and report keystroke-to-paint. */
   readonly autotype?: boolean;
 }
@@ -157,9 +160,13 @@ export function mountDocument(page: PageConfig) {
   document.documentElement.style.setProperty("--text-scale", String(page.textScale));
   if (page.touchSize !== undefined)
     document.documentElement.style.setProperty("--touch", `${page.touchSize}px`);
+  // The heading the page stays on as images above it load, until a touch or the app scrolls it elsewhere.
+  let following = page.heading;
   // A status-bar tap, from the app's page host: the page scrolls in this element, not the document.
-  (window as Window & { __dohcScrollToTop?: () => void }).__dohcScrollToTop = () =>
+  (window as Window & { __dohcScrollToTop?: () => void }).__dohcScrollToTop = () => {
+    following = undefined;
     root.scrollTo({ top: 0, behavior: "instant" });
+  };
   // A large file shows only its start as text, as the desktop's truncated view does: no title or properties.
   if (page.icon && !page.large) root.append(element("div", "icon", page.icon));
   if (!page.large) root.append(element("h1", "title", page.title));
@@ -179,6 +186,9 @@ export function mountDocument(page: PageConfig) {
   }
   const body = element("div", "body");
   root.append(body);
+  const images = page.images ? createPageImages(root) : null;
+  if (images) window.addEventListener("pagehide", images.revokeAll, { once: true });
+  const loadImage = images?.load;
   let editable = page.editable;
   let propertiesEditable = page.propertiesEditable === true;
   let propertyFields: readonly FieldDefinition[] = page.propertyFields ?? [];
@@ -341,7 +351,11 @@ export function mountDocument(page: PageConfig) {
     if (drawn.body) {
       // Nobody can edit the page while it shows this way, so its Markdown is the text it was read from.
       app.__dohcCopyMarkdown = () => post("markdown", { markdown: copiedMarkdown(markdown) });
-      renderReadOnlyBody(body, drawn.body, { label: page.title, onLinkTap });
+      renderReadOnlyBody(body, drawn.body, {
+        label: page.title,
+        onLinkTap,
+        ...(loadImage ? { loadImage } : {}),
+      });
       phases.mount = performance.now() - parsed;
       return;
     }
@@ -352,6 +366,7 @@ export function mountDocument(page: PageConfig) {
       doc,
       label: page.title,
       onLinkTap,
+      ...(loadImage ? { loadImage } : {}),
       canEdit: () => editable,
       edit(change) {
         change();
@@ -365,8 +380,8 @@ export function mountDocument(page: PageConfig) {
   showRead(page.markdown);
   (window as Window & { __dohcReplaceRead?: (markdown: string) => void }).__dohcReplaceRead =
     showRead;
-  // The page opens at its heading once laid out, or once the live document shows if the read text lacked it. A touch
-  // first leaves the page where the person put it.
+  // The page opens at its heading once laid out, or once the live document shows if the read text lacked it, and
+  // stays on it as images above it load. A touch first leaves the page where the person put it.
   let openingHeading = page.heading;
   const openAtHeading = () => {
     if (openingHeading && scrollToHeading(root, openingHeading)) openingHeading = undefined;
@@ -374,13 +389,20 @@ export function mountDocument(page: PageConfig) {
   root.addEventListener(
     "pointerdown",
     () => {
-      openingHeading = undefined;
+      openingHeading = following = undefined;
     },
     { once: true },
   );
   requestAnimationFrame(openAtHeading);
+  if (images)
+    root.addEventListener("load", () => void (following && scrollToHeading(root, following)), {
+      capture: true,
+    });
   (window as Window & { __dohcScrollToHeading?: (heading: string) => void }).__dohcScrollToHeading =
-    (heading) => void scrollToHeading(root, heading);
+    (heading) => {
+      following = undefined;
+      scrollToHeading(root, heading);
+    };
   if (showsNote) {
     if (page.live)
       followLive({
@@ -388,6 +410,7 @@ export function mountDocument(page: PageConfig) {
         readOnly: { destroy: () => readOnly?.destroy() },
         label: page.title,
         onLinkTap,
+        ...(loadImage ? { loadImage } : {}),
         onShown: openAtHeading,
         endEditing,
         toolbar,

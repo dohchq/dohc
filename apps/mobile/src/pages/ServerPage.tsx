@@ -4,6 +4,7 @@ import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
+import { File } from "expo-file-system";
 import {
   Stack,
   useIsFocused,
@@ -36,6 +37,7 @@ import { useFileLifecycle } from "../home/FileNameSheet";
 import { pageTitle } from "../home/homeModel";
 import { useShowToast } from "../notices/Toast";
 import { openWebLink } from "../openWebLink";
+import { createPictureCache } from "../server/binaryFiles";
 import { shownProblem } from "../server/client";
 import {
   canWriteFiles,
@@ -55,6 +57,7 @@ import { documentActions, exportMarkdownFile } from "./documentActions";
 import { cachedEditorHtmlUri, editorFolderUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
 import { FileCommentsSheet } from "./FileCommentsSheet";
 import { createPageHost, pageMountKey, type HeldPageMount } from "./pageHost";
+import { createPageImages } from "./pageImages";
 import {
   createPageLive,
   holdsMount,
@@ -108,6 +111,7 @@ const pageScript = (
     editable: false,
     live,
     heading,
+    images: true,
     textScale: PixelRatio.getFontScale(),
     touchSize: TOUCH,
   })}; true;`;
@@ -315,6 +319,28 @@ function PageScreen(props: {
   useEffect(() => {
     if (workspaceId !== undefined) return livePages.add({ signIn, workspaceId }, host);
   }, [livePages, signIn, workspaceId, host]);
+  // The page's images load from this workspace only, and reach only the web view that asked.
+  const images = useRef<ReturnType<typeof createPageImages> | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    const pictures = createPictureCache(signIn.client, data.workspaceId);
+    const loader = createPageImages({
+      path,
+      data,
+      isCurrent: () => signIn.isCurrent(),
+      read: (file) => pictures.picture(file).then((uri) => new File(uri).base64()),
+      reply(to, message) {
+        if (host.state().mount === to)
+          web.current?.injectJavaScript(`window.__dohcImage?.(${JSON.stringify(message)}); true;`);
+      },
+    });
+    images.current = loader;
+    return () => {
+      loader.close();
+      pictures.close();
+      if (images.current === loader) images.current = null;
+    };
+  }, [data, signIn, path, host]);
   useEffect(() => {
     let current = true;
     editorHtmlUri().then(
@@ -639,6 +665,15 @@ function PageScreen(props: {
     }
     if (current && data.kind === "link" && "href" in data && typeof data.href === "string")
       openLink(data.href);
+    if (
+      current &&
+      data.kind === "image" &&
+      "token" in data &&
+      typeof data.token === "string" &&
+      "src" in data &&
+      typeof data.src === "string"
+    )
+      images.current?.ask(from, data.token, data.src);
     // The answer to the one Copy or Export waiting for it; the page can't send its Markdown unasked.
     if (data.kind === "markdown" || data.kind === "markdownUnavailable") {
       const done = wantsMarkdown.current;

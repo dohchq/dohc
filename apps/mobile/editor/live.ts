@@ -66,6 +66,7 @@ export function followLive(input: {
   readonly readOnly: { destroy(): void };
   readonly label: string;
   readonly onLinkTap?: (href: string) => void;
+  readonly loadImage?: (src: string, holder: HTMLElement) => Promise<string | null>;
   /** The live document has replaced the read text. */
   readonly onShown?: () => void;
   readonly toolbar?: EditorToolbar;
@@ -124,6 +125,7 @@ export function followLive(input: {
       doc: made.doc,
       label: input.label,
       onLinkTap: input.onLinkTap,
+      ...(input.loadImage ? { loadImage: input.loadImage } : {}),
       canEdit: takesEdits,
       edit(change) {
         if (!takesEdits()) return false;
