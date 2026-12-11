@@ -4,13 +4,7 @@ import {
   type EditHistoryCommand,
 } from "../ipc/channels";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
-
-function isTextField(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
-  );
-}
+import { keepsNativeUndo } from "../editHistoryDispatch";
 
 /**
  * A surface that keeps its own history, such as the Explorer, answers Undo and
@@ -24,7 +18,7 @@ export function onEditHistory(
   run: (command: EditHistoryCommand) => boolean,
 ): () => void {
   const answer = (command: EditHistoryCommand, event: Event) => {
-    if (event.defaultPrevented || isTextField(event.target)) return;
+    if (event.defaultPrevented || keepsNativeUndo(event.target)) return;
     if (run(command)) event.preventDefault();
   };
   const onKeyDown = (event: KeyboardEvent) => {

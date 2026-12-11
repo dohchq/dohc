@@ -127,7 +127,8 @@ import {
   databaseImportOperations,
   windowEvents,
 } from "./ipc/bridgeContract";
-import { CHANNELS, EDIT_HISTORY_EVENTS } from "./ipc/channels";
+import { CHANNELS } from "./ipc/channels";
+import { dispatchEditHistory } from "./editHistoryDispatch";
 import { operationBridge } from "./ipc/operationTable";
 import { windowEventBridge } from "./ipc/windowEventTable";
 import type { z } from "zod";
@@ -182,9 +183,7 @@ ipcRenderer.on(CHANNELS.menuCommand, (_event, raw: unknown) => {
 ipcRenderer.on(CHANNELS.editHistory, (_event, raw: unknown) => {
   const parsed = EditHistoryCommand.safeParse(raw);
   if (!parsed.success) return;
-  const event = new Event(EDIT_HISTORY_EVENTS[parsed.data], { bubbles: true, cancelable: true });
-  (document.activeElement ?? document.body)?.dispatchEvent(event);
-  if (!event.defaultPrevented)
+  if (dispatchEditHistory(parsed.data, document))
     ipcRenderer.invoke(CHANNELS.nativeEditHistory, parsed.data).catch(() => {});
 });
 
