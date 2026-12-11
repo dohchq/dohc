@@ -96,20 +96,30 @@ impl Ydoc {
         Ok((original, spans))
     }
 
-    /// Stage target attributes and a source witness; preserve every XML item.
-    pub fn stage_wikilink_targets(
+    /// Stage wikilink targets and link destinations, by the ordinals
+    /// [`Ydoc::wikilink_spans`] and [`Ydoc::link_spans`] give, with a source
+    /// witness. Every XML item and every other link attribute stays.
+    pub fn stage_link_targets(
         &self,
         markdown: &str,
-        edits: &[(usize, String)],
+        wikilinks: &[(usize, String)],
+        hrefs: &[(usize, String)],
     ) -> Result<Vec<u8>, CollabError> {
         self.stage_source_preserving_edit(markdown, |staged| {
             let elements = staged.wikilink_elements();
+            let links = staged.link_marks();
             let mut txn = staged.doc.transact_mut();
-            for (ordinal, target) in edits {
+            for (ordinal, target) in wikilinks {
                 let element = elements.get(*ordinal).ok_or_else(|| CollabError::Corrupt {
                     reason: "wikilink element disappeared".into(),
                 })?;
                 element.insert_attribute(&mut txn, "target", target.clone());
+            }
+            for (ordinal, href) in hrefs {
+                let link = links.get(*ordinal).ok_or_else(|| CollabError::Corrupt {
+                    reason: "link mark disappeared".into(),
+                })?;
+                link.set_href(&mut txn, href);
             }
             Ok(())
         })
@@ -195,8 +205,7 @@ impl Ydoc {
             let mut rest = markdown;
             while let Some(start) = rest.find("[[") {
                 if start > 0 {
-                    let index = paragraph.len(&txn);
-                    paragraph.insert(&mut txn, index, XmlTextPrelim::new(&rest[..start]));
+                    linked_text_for_test(&paragraph, &mut txn, &rest[..start]);
                 }
                 let end = rest[start + 2..].find("]]").unwrap() + start + 2;
                 let (target, label) = rest[start + 2..end]
@@ -212,11 +221,41 @@ impl Ydoc {
                 rest = &rest[end + 2..];
             }
             if !rest.is_empty() {
-                let index = paragraph.len(&txn);
-                paragraph.insert(&mut txn, index, XmlTextPrelim::new(rest));
+                linked_text_for_test(&paragraph, &mut txn, rest);
             }
             Ok(())
         })
+    }
+}
+
+/// Append one text node whose `[label](href "title")` runs carry link marks.
+#[cfg(any(test, feature = "test-support"))]
+fn linked_text_for_test(paragraph: &yrs::XmlElementRef, txn: &mut yrs::TransactionMut, text: &str) {
+    let index = paragraph.len(&*txn);
+    let node = paragraph.insert(txn, index, XmlTextPrelim::new(""));
+    let mut rest = text;
+    while let Some(middle) = rest.find("](") {
+        let open = rest[..middle].rfind('[').expect("a link label");
+        let close = middle + rest[middle..].find(')').expect("a link destination");
+        if open > 0 {
+            node.push(txn, &rest[..open]);
+        }
+        let (href, title) = rest[middle + 2..close]
+            .split_once(" \"")
+            .map_or((&rest[middle + 2..close], None), |(href, title)| {
+                (href, title.strip_suffix('"'))
+            });
+        let mut link = HashMap::from([("href".to_owned(), Any::from(href))]);
+        if let Some(title) = title {
+            link.insert("title".to_owned(), Any::from(title));
+        }
+        let attrs = yrs::types::Attrs::from([(Arc::from("link"), Any::Map(Arc::new(link)))]);
+        let at = node.len(&*txn);
+        node.insert_with_attributes(txn, at, &rest[open + 1..middle], attrs);
+        rest = &rest[close + 1..];
+    }
+    if !rest.is_empty() {
+        node.push(txn, rest);
     }
 }
 
@@ -234,8 +273,12 @@ mod tests {
         let concurrent = peer.richdoc_append_paragraph("unrelated typing");
         let (text, spans) = doc.wikilink_spans().unwrap();
         assert_eq!(&text[spans[0].0.clone()], "old#part");
-        doc.stage_wikilink_targets("[[new#part|label]]", &[(spans[0].1, "new#part".into())])
-            .unwrap();
+        doc.stage_link_targets(
+            "[[new#part|label]]",
+            &[(spans[0].1, "new#part".into())],
+            &[],
+        )
+        .unwrap();
         element.insert_attribute(&mut doc.doc.transact_mut(), "label", "edited label");
         doc.apply(&concurrent).unwrap();
         let text = doc.project_richdoc().unwrap();

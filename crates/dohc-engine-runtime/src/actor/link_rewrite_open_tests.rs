@@ -164,12 +164,12 @@ async fn ordinary_open_rewrite_and_inverse_preserve_typing_labels_and_new_links(
         .project(ContentKind::Richdoc)
         .unwrap()
         .content;
-    assert!(projected.contains("[[new#part|label]]"));
+    assert!(projected.contains("[[new#part|label]] [[./new.md]] [old](new.md)"));
     assert!(
         f.leases
             .is_held(&DocKey::new(&f.ws, "main", "source-0000").unwrap())
     );
-    let body = "typing [[new#part|edited label]] [[./new.md]] [old](old.md) [[new]]";
+    let body = "typing [[new#part|edited label]] [[./new.md]] [old](new.md) [[new]]";
     f.type_document("source-0000", body).await;
     f.settle_document("source-0000").await;
     let start = Instant::now();

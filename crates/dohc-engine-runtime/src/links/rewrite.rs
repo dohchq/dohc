@@ -4,31 +4,43 @@ use super::{
 };
 use std::ops::Range;
 
+/// A wikilink target or a Markdown link destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     pub range: Range<usize>,
+    /// The target as written, with a destination's angle brackets.
     pub literal: String,
+    /// The target an open note stores, without backslash escapes.
+    pub stored: String,
+    pub markdown: bool,
 }
 
 pub(crate) fn targets(text: &str) -> Option<Vec<Target>> {
-    let offsets: Vec<usize> = text
-        .char_indices()
-        .flat_map(|(i, c)| std::iter::repeat_n(i, c.len_utf16()))
-        .chain(std::iter::once(text.len()))
-        .collect();
     parser::extract(text)
         .ok()?
         .into_iter()
-        .filter(|o| o.kind == "wikilink")
         .map(|o| {
-            let start = *offsets.get(o.start_utf16)? + 2;
-            let end = *offsets.get(o.end_utf16)? - 2;
-            let raw = text.get(start..end)?.split('|').next()?;
-            let left = raw.len() - raw.trim_start().len();
-            let range = start + left..start + raw.trim_end().len();
+            let literal = text.get(o.destination.clone())?;
+            let markdown = o.kind == "markdown";
+            let stored = if markdown {
+                o.literal
+            } else {
+                let mut stored = String::new();
+                let mut chars = literal.chars();
+                while let Some(c) = chars.next() {
+                    stored.push(if c == '\\' {
+                        chars.next().unwrap_or(c)
+                    } else {
+                        c
+                    });
+                }
+                stored
+            };
             Some(Target {
-                literal: text.get(range.clone())?.into(),
-                range,
+                literal: literal.into(),
+                range: o.destination,
+                stored,
+                markdown,
             })
         })
         .collect()
@@ -68,6 +80,70 @@ fn encoded_path(path: &str) -> String {
         .replace('|', "%7C")
 }
 
+/// Percent-encode what a destination cannot hold as written. A bare
+/// destination also ends at whitespace and must balance its parentheses.
+fn escaped_destination(path: &str, angle: bool) -> String {
+    let mut written = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c.is_control()
+            || matches!(c, '%' | '#' | '?' | '<' | '>' | '\\')
+            || (!angle && (c.is_whitespace() || matches!(c, '(' | ')')))
+        {
+            for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                written.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            written.push(c);
+        }
+    }
+    written
+}
+
+/// Spell a destination that reached the renamed page so it reaches `new`
+/// from `source`, keeping its `./`, `../` or `/` form, its angle brackets,
+/// its extension or lack of one, and any `#fragment` or `?query`.
+fn markdown_destination(
+    written: &str,
+    source: &str,
+    new: &str,
+    after: &Resolver,
+) -> Option<String> {
+    let (angle, written) = match written.strip_prefix('<') {
+        Some(inside) => (true, inside.strip_suffix('>')?),
+        None => (false, written),
+    };
+    let cut = written
+        .char_indices()
+        .find(|&(i, c)| c == '#' || (c == '?' && i > 0))
+        .map_or(written.len(), |(i, _)| i);
+    let (path, suffix) = written.split_at(cut);
+    let path = path.trim();
+    let bare = resolver::without_extension(path) == path;
+    for name in [bare.then(|| resolver::without_extension(new)), Some(new)]
+        .into_iter()
+        .flatten()
+    {
+        let spelled = if path.starts_with('/') {
+            format!("/{name}")
+        } else {
+            let relative = relative_path(source, name);
+            match relative.strip_prefix("./") {
+                Some(rest) if !path.starts_with("./") => rest.to_owned(),
+                _ => relative,
+            }
+        };
+        let escaped = escaped_destination(&spelled, angle);
+        if after.resolve_markdown(source, &escaped) == Some(new) {
+            return Some(if angle {
+                format!("<{escaped}{suffix}>")
+            } else {
+                format!("{escaped}{suffix}")
+            });
+        }
+    }
+    None
+}
+
 pub(crate) fn forward(
     text: &str,
     source: &str,
@@ -78,6 +154,13 @@ pub(crate) fn forward(
 ) -> Option<(String, usize)> {
     let mut edits = Vec::new();
     for target in targets(text)? {
+        if target.markdown {
+            if before.resolve_markdown(source, &target.stored) == Some(old) {
+                let destination = markdown_destination(&target.literal, source, new, after)?;
+                edits.push((target.range, destination));
+            }
+            continue;
+        }
         if before.resolve(source, &target.literal) != Some(old) {
             continue;
         }

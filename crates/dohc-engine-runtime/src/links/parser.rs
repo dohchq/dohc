@@ -9,6 +9,9 @@ const MAX_LITERAL_BYTES: usize = 2048;
 pub struct Occurrence {
     pub literal: String,
     pub kind: &'static str,
+    /// The target's bytes in the document: a wikilink's target before its
+    /// label, or a Markdown destination as written, angle brackets included.
+    pub destination: std::ops::Range<usize>,
     pub fragment: Option<String>,
     pub start_utf16: usize,
     pub end_utf16: usize,
@@ -178,7 +181,7 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                 i += 1;
                 continue;
             }
-            let (kind, literal, end) = if wiki_only {
+            let (kind, literal, destination, end) = if wiki_only {
                 // Match the renderer's one-line, 500 UTF-16 unit wikilink span.
                 let close = b[i + 2..]
                     .iter()
@@ -196,13 +199,15 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                     i += 1;
                     continue;
                 }
-                let literal = text[i + 2..close]
-                    .split('|')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
-                ("wikilink", literal, close + 2)
+                let target = text[i + 2..close].split('|').next().unwrap_or("");
+                let start = i + 2 + target.len() - target.trim_start().len();
+                let literal = target.trim();
+                (
+                    "wikilink",
+                    literal.to_owned(),
+                    start..start + literal.len(),
+                    close + 2,
+                )
             } else {
                 // A malformed or long label is text. Resume scanning instead of
                 // refusing every other occurrence in the document.
@@ -241,8 +246,11 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                     continue;
                 }
                 let raw = text[start..j].trim();
-                let href = if let Some(inside) = raw.strip_prefix('<') {
-                    inside.split('>').next().unwrap_or("")
+                let raw_start = j - text[start..j].trim_start().len();
+                let (href, written) = if let Some(inside) = raw.strip_prefix('<') {
+                    let href = inside.split('>').next().unwrap_or("");
+                    let closed = usize::from(inside.len() > href.len());
+                    (href, raw_start..raw_start + 1 + href.len() + closed)
                 } else {
                     let mut end = raw.len();
                     for (k, c) in raw.char_indices() {
@@ -251,7 +259,7 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                             break;
                         }
                     }
-                    &raw[..end]
+                    (&raw[..end], raw_start..raw_start + end)
                 };
                 let mut dest = String::new();
                 let mut chars = href.chars();
@@ -264,7 +272,7 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                         dest.push(c);
                     }
                 }
-                ("markdown", dest, j + 1)
+                ("markdown", dest, written, j + 1)
             };
             if end - i > MAX_LITERAL_BYTES * 2 || literal.len() > MAX_LITERAL_BYTES {
                 i += 1;
@@ -313,6 +321,7 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                 out.push(Occurrence {
                     literal,
                     kind,
+                    destination,
                     fragment,
                     start_utf16: utf16[i],
                     end_utf16: utf16[end],

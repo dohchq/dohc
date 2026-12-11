@@ -51,54 +51,62 @@ pub(super) fn prepare_doc(
     let Some(new) = crate::links::rewrite::targets(after) else {
         return Ok(None);
     };
-    if old.len() != new.len() {
-        return Ok(None);
-    }
-    let Ok((projection, spans)) = doc.wikilink_spans() else {
-        return Ok(None);
-    };
-    if projection != before
-        && !doc
-            .project(ContentKind::Richdoc)
-            .and_then(|canonical| {
-                doc.settled_markdown(canonical, || Ok(Some(before.to_owned())), None)
-            })
-            .is_ok_and(|settled| settled.content == before)
+    let changed: Vec<_> = old
+        .iter()
+        .zip(&new)
+        .filter(|(old, new)| old.literal != new.literal)
+        .collect();
+    if old.len() != new.len()
+        || changed.is_empty()
+        || changed.iter().any(|(old, new)| old.markdown != new.markdown)
     {
         return Ok(None);
     }
-    let ranges: Vec<_> = spans.iter().map(|(r, _)| r.clone()).collect();
-    let Some(mapped) = crate::links::rewrite::map_ranges(&projection, before, &ranges) else {
-        return Ok(None);
-    };
-    let mut edits = Vec::new();
-    for (old, new) in old.iter().zip(new) {
-        if old.literal == new.literal {
+    let mut current = None;
+    // Wikilink elements, then link marks, each by its ordinal in the note.
+    let mut edits = [Vec::new(), Vec::new()];
+    for markdown in [false, true] {
+        let pairs: Vec<_> = changed.iter().filter(|(old, _)| old.markdown == markdown).collect();
+        if pairs.is_empty() {
             continue;
         }
-        let matches: Vec<_> = mapped
-            .iter()
-            .zip(&spans)
-            .filter(|(range, _)| range.as_ref() == Some(&old.range))
-            .collect();
-        let [(_, (_, ordinal))] = matches.as_slice() else {
+        let spans = if markdown {
+            doc.link_spans()
+        } else {
+            doc.wikilink_spans()
+        };
+        let Ok((projection, spans)) = spans else {
             return Ok(None);
         };
-        let mut target = String::new();
-        let mut chars = new.literal.chars();
-        while let Some(c) = chars.next() {
-            target.push(if c == '\\' {
-                chars.next().unwrap_or(c)
-            } else {
-                c
-            });
+        if projection != before
+            && !*current.get_or_insert_with(|| {
+                doc.project(ContentKind::Richdoc)
+                    .and_then(|canonical| {
+                        doc.settled_markdown(canonical, || Ok(Some(before.to_owned())), None)
+                    })
+                    .is_ok_and(|settled| settled.content == before)
+            })
+        {
+            return Ok(None);
         }
-        edits.push((*ordinal, target));
+        let ranges: Vec<_> = spans.iter().map(|(r, _)| r.clone()).collect();
+        let Some(mapped) = crate::links::rewrite::map_ranges(&projection, before, &ranges) else {
+            return Ok(None);
+        };
+        for (old, new) in pairs {
+            let matches: Vec<_> = mapped
+                .iter()
+                .zip(&spans)
+                .filter(|(range, _)| range.as_ref() == Some(&old.range))
+                .collect();
+            let [(_, (_, ordinal))] = matches.as_slice() else {
+                return Ok(None);
+            };
+            edits[usize::from(markdown)].push((*ordinal, new.stored.clone()));
+        }
     }
-    if edits.is_empty() {
-        return Ok(None);
-    }
-    let Ok(update) = doc.stage_wikilink_targets(after, &edits) else {
+    let [wikilinks, hrefs] = &edits;
+    let Ok(update) = doc.stage_link_targets(after, wikilinks, hrefs) else {
         return Ok(None);
     };
     Ok(Some(Edit { marker, update }))
