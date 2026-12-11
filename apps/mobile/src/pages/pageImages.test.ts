@@ -25,6 +25,8 @@ const files: readonly WorkspaceFile[] = [
   "docs/fake.png",
   "docs/logo.svg",
   "docs/report.pdf",
+  "docs/png",
+  "docs/x.constructor",
   "cover.webp",
   "other/anim.gif",
 ].map((path, index) => ({ path, objectId: `o${index}`, page: path.endsWith(".md") }));
@@ -62,6 +64,8 @@ describe("resolvePageImage", () => {
   it("refuses SVG, other kinds, pages, and files the workspace doesn't list", () => {
     expect(resolve("logo.svg")).toBeNull();
     expect(resolve("report.pdf")).toBeNull();
+    expect(resolve("png")).toBeNull();
+    expect(resolve("x.constructor")).toBeNull();
     expect(resolve("a")).toBeNull();
     expect(resolve("a.md")).toBeNull();
     expect(resolve("missing.png")).toBeNull();
@@ -172,16 +176,27 @@ describe("createPageImages (app)", () => {
   });
 
   it(`shows ${PAGE_IMAGE_BYTES / 1024 / 1024} MiB of images per page and answers null past them`, async () => {
-    const big = new Uint8Array(PAGE_IMAGE_BYTES / 2);
-    big.set(PNG);
-    const encoded = Buffer.from(big).toString("base64");
-    const h = harness({ read: async () => encoded });
+    // Each file is half the budget, with its own type's signature.
+    const half = (signature: Uint8Array) => {
+      const bytes = new Uint8Array(PAGE_IMAGE_BYTES / 2);
+      bytes.set(signature);
+      return Buffer.from(bytes).toString("base64");
+    };
+    const h = harness({
+      read: async (path) =>
+        half(path.endsWith(".webp") ? WEBP : path.endsWith(".JPG") ? JPEG : PNG),
+    });
     h.loader.ask(1, "t", "shot.png");
+    await h.settle();
     h.loader.ask(1, "t", "../cover.webp");
     await h.settle();
     h.loader.ask(1, "t", "img/photo.JPG");
     await h.settle();
-    expect(h.replies.map(({ message }) => message.base64 !== null)).toEqual([true, false, false]);
+    expect(h.replies.map(({ message }) => [message.src, message.base64 !== null])).toEqual([
+      ["shot.png", true],
+      ["../cover.webp", true],
+      ["img/photo.JPG", false],
+    ]);
   });
 
   it("reads the file list once when it has none yet", async () => {

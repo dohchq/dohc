@@ -563,12 +563,12 @@ function imageElement(doc: Document, node: ProseMirrorNode, images: ImageSource)
 }
 
 /** The link or shown image a tap landed on, and what it opens. */
-function tapped(target: EventTarget | null): { element: Element; href: string | null } | null {
+function tapped(target: EventTarget | null): { href: string | null } | null {
   if (!(target instanceof Element)) return null;
   const link = target.closest("a");
-  if (link) return { element: link, href: link.getAttribute("href") };
+  if (link) return { href: link.getAttribute("href") };
   const image = target.closest(".dohc-image > img");
-  return image ? { element: image, href: image.getAttribute("data-src") } : null;
+  return image ? { href: image.getAttribute("data-src") } : null;
 }
 
 /** A to-do's elements as the editor draws them: its box and marker in a label, then its text. */

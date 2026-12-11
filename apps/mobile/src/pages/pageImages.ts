@@ -11,14 +11,19 @@ import { resolvePageLink } from "./pageLinks";
 export const PAGE_IMAGES = 200;
 export const PAGE_IMAGE_BYTES = 128 * 1024 * 1024;
 
-const TYPES: Readonly<Record<string, string>> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
+const TYPES = new Map([
+  ["png", "image/png"],
+  ["jpg", "image/jpeg"],
+  ["jpeg", "image/jpeg"],
+  ["gif", "image/gif"],
+  ["webp", "image/webp"],
+]);
+const typeOf = (path: string) => {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return name.includes(".")
+    ? TYPES.get(name.slice(name.lastIndexOf(".") + 1).toLowerCase())
+    : undefined;
 };
-const typeOf = (path: string) => TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()];
 
 /**
  * The workspace file an image in the page at `pagePath` shows, as a link resolves (`resolvePageLink`): a PNG, JPEG,
@@ -39,7 +44,7 @@ export type PageImageReply = {
   readonly src: string;
 } & ({ readonly type: string; readonly base64: string } | { readonly base64: null });
 
-/** The byte length a padded base64 string decodes to. */
+/** The byte length a padded base64 string decodes to, as `binaryFiles.ts` counts it (that module loads Expo's). */
 const decodedBytes = (base64: string) =>
   (base64.length / 4) * 3 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
 

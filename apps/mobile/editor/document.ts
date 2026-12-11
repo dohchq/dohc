@@ -376,22 +376,25 @@ export function mountDocument(page: PageConfig) {
   showRead(page.markdown);
   (window as Window & { __dohcReplaceRead?: (markdown: string) => void }).__dohcReplaceRead =
     showRead;
-  // The page opens at its heading once laid out, or once the live document shows if the read text lacked it. A touch
-  // first leaves the page where the person put it.
+  // The page opens at its heading once laid out, or once the live document shows if the read text lacked it, and
+  // stays on it as images above it load. A touch first leaves the page where the person put it.
   let openingHeading = page.heading;
+  let following = page.heading;
   const openAtHeading = () => {
     if (openingHeading && scrollToHeading(root, openingHeading)) openingHeading = undefined;
   };
   root.addEventListener(
     "pointerdown",
     () => {
-      openingHeading = undefined;
+      openingHeading = following = undefined;
     },
     { once: true },
   );
   requestAnimationFrame(openAtHeading);
-  // An image that loads above the heading pushes it down; the page follows it until the first touch.
-  if (images) root.addEventListener("load", openAtHeading, { capture: true });
+  if (images)
+    root.addEventListener("load", () => void (following && scrollToHeading(root, following)), {
+      capture: true,
+    });
   (window as Window & { __dohcScrollToHeading?: (heading: string) => void }).__dohcScrollToHeading =
     (heading) => void scrollToHeading(root, heading);
   if (showsNote) {
