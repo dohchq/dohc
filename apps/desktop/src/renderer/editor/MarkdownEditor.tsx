@@ -181,6 +181,7 @@ import {
   markTypedPunctuation,
 } from "@dohc/ydoc-projection/literal-punctuation";
 import { ListConversions, parseMarkdownListClipboard } from "./listEditing";
+import { clipboardText } from "./clipboardText";
 import { PendingState } from "../ui/PendingState";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
 
@@ -957,6 +958,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         },
         editorProps: {
           clipboardTextParser: parseMarkdownListClipboard,
+          clipboardTextSerializer: clipboardText,
           attributes: {
             class: "dohc-notion-editor",
             "data-testid": "markdown-editor",

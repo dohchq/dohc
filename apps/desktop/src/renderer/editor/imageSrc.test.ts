@@ -89,7 +89,7 @@ describe("makeImageNodeView", () => {
       workspaceId: "ws1",
       docPath: "notes/plan.md",
     }))(node("../../outside.png"));
-    const img = view.dom as HTMLImageElement;
+    const img = view.dom.querySelector("img")!;
     expect(img.hasAttribute("src")).toBe(false);
     expect(img.getAttribute("alt")).toBe("alt text");
   });
@@ -100,7 +100,7 @@ describe("makeImageNodeView", () => {
   it("drops a served src when an update's context makes the link escape", () => {
     let context = { workspaceId: "ws1", docPath: "notes/deep/plan.md" };
     const view = makeImageNodeView(() => context)(node("../../outside.png"));
-    const img = view.dom as HTMLImageElement;
+    const img = view.dom.querySelector("img")!;
     expect(img.getAttribute("src")).toBe("dohc-file://ws1/outside.png");
 
     context = { workspaceId: "ws1", docPath: "notes/plan.md" };
@@ -108,5 +108,42 @@ describe("makeImageNodeView", () => {
 
     expect(img.hasAttribute("src")).toBe(false);
     expect(img.getAttribute("alt")).toBe("alt text");
+  });
+
+  // The browser's broken-image icon says nothing about which file is gone, so
+  // an image that fails to load names its path, as the page writes it.
+  it("names the path of an image that fails to load", () => {
+    const view = makeImageNodeView(() => ({ workspaceId: "ws1", docPath: "notes/plan.md" }))(
+      node("assets/missing pic.png"),
+    );
+    const img = view.dom.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe("dohc-file://ws1/notes/assets/missing%20pic.png");
+    expect(view.dom.textContent).toBe("");
+
+    img.dispatchEvent(new Event("error"));
+
+    expect(img.hidden).toBe(true);
+    expect(view.dom.textContent).toBe("dohc could not load this imageassets/missing pic.png");
+  });
+
+  it("shows the image again when the link changes to one that loads", () => {
+    const view = makeImageNodeView(() => ({ workspaceId: "ws1", docPath: "plan.md" }))(
+      node("gone.png"),
+    );
+    const img = view.dom.querySelector("img")!;
+    img.dispatchEvent(new Event("error"));
+
+    expect(view.update?.(node("here.png"), [], DecorationSet.empty)).toBe(true);
+    expect(img.getAttribute("src")).toBe("dohc-file://ws1/here.png");
+    expect(img.hidden).toBe(false);
+    expect(view.dom.textContent).toBe("");
+  });
+
+  it("says a blocked image is outside the workspace", () => {
+    const view = makeImageNodeView(() => ({ workspaceId: "ws1", docPath: "plan.md" }))(
+      node("../outside.png"),
+    );
+    expect(view.dom.querySelector("img")!.hidden).toBe(true);
+    expect(view.dom.textContent).toBe("This image is outside the workspace../outside.png");
   });
 });

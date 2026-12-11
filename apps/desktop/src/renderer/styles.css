@@ -1191,10 +1191,38 @@ body {
  * base stylesheet isn't loaded), so its selection outline is defined here. */
 .dohc-notion-editor .dohc-editor-image {
   display: block;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 6px;
+}
+
+.dohc-notion-editor .dohc-editor-image > img {
+  display: block;
   max-width: 100%;
   height: auto;
-  border-radius: 6px;
-  vertical-align: middle;
+  border-radius: inherit;
+}
+
+/* An image that cannot be shown names its path in a dashed frame, as a broken
+ * link pill does, instead of the browser's broken-image icon. */
+.dohc-notion-editor .dohc-editor-image-missing {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px dashed var(--dohc-raised-line);
+  border-radius: inherit;
+  background: var(--dohc-panel);
+  padding: 10px 14px;
+  color: var(--dohc-subtle);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.dohc-notion-editor .dohc-editor-image-path {
+  color: var(--dohc-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 /* Images are replaced elements, so unlike normal block boxes they keep their
