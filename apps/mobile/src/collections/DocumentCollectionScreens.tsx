@@ -168,7 +168,14 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const load = useCallback(
-    async (mode: "first" | "refresh" | "more", after?: string) => {
+    // Gives back the records and relation names it read, so a caller can use them before they show.
+    async (
+      mode: "first" | "refresh" | "more",
+      after?: string,
+      readAll = false,
+    ): Promise<
+      { records: DocumentCollectionRecord[]; labels: Readonly<Record<string, string>> } | undefined
+    > => {
       if (!data || data.joined) return;
       const active = data;
       abortRef.current?.abort();
@@ -204,6 +211,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         // SORT_SCAN_LIMIT records so they cover later pages instead of only the first 50.
         const shown = mode === "refresh" ? recordsRef.current.length : 0;
         const readsAll =
+          readAll ||
           sortRef.current !== null ||
           filterRef.current !== null ||
           viewReadsAll(chosenView(phoneViews(value.collection), viewKeyRef.current));
@@ -248,6 +256,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           return [...cur, ...found.filter((r) => !held.has(r.path))];
         });
         setReading(null);
+        return { records: found, labels };
       } catch (error) {
         if (!mounted.current || abort.signal.aborted || !signIn.isCurrent() || !active.isOpen())
           return;
@@ -393,7 +402,24 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       field = filterable[picked];
     }
     if (!field) return;
-    const choices = filterChoices(field, records, relationLabels);
+    // A relation's choices are the values its records hold, so they come from every record read, up to the cap.
+    let read: {
+      records: readonly DocumentCollectionRecord[];
+      labels: Readonly<Record<string, string>>;
+    } = {
+      records,
+      labels: relationLabels,
+    };
+    if (
+      field.type === "relation" &&
+      nextPathRef.current !== null &&
+      records.length < SORT_SCAN_LIMIT
+    ) {
+      const all = await load("refresh", undefined, true);
+      if (!all || !mounted.current) return;
+      read = all;
+    }
+    const choices = filterChoices(field, read.records, read.labels);
     const picked = await choose({
       title: field.name,
       options: choices.map((each) => ({ label: each.label })),

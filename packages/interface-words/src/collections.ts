@@ -102,6 +102,7 @@ export const collectionWords = {
   invalidRecordName: "That record name cannot be used here.",
   emptyProperty: "Empty",
   editPropertyFailed: "dohc could not update this property.",
+  recordLinksFailed: "dohc could not find the records this page links to.",
   propertyRefused: "This property cannot be edited here.",
   creating: "Creating…",
   actionsFor: (name: string) => `Actions for ${name}`,

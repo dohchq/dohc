@@ -2,6 +2,7 @@ import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
+import { noticesWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import { File } from "expo-file-system";
@@ -247,6 +248,16 @@ function PageScreen(props: {
   const [relationLabels, setRelationLabels] = useState<Readonly<Record<string, string>>>({});
   // The records this page's relations link to, by ID, as the page reports them and the server finds them.
   const [relationIds, setRelationIds] = useState<readonly string[]>([]);
+  const [linksAttempt, setLinksAttempt] = useState(0);
+  // Its relations stay as text until the lookup works.
+  const linksFailed = useLatest((prob: ServerProblemKind) =>
+    showToast({
+      tone: "failure",
+      title: collectionWords.recordLinksFailed,
+      body: problemText(prob),
+      action: { label: noticesWords.tryAgain, onPress: () => setLinksAttempt((n) => n + 1) },
+    }),
+  );
   const [relationPaths, setRelationPaths] = useState<Readonly<Record<string, string>>>({});
   const [editingProp, setEditingProp] = useState<{
     readonly key: string;
@@ -440,9 +451,13 @@ function PageScreen(props: {
           ),
         );
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        if (abort.signal.aborted || !signIn.isCurrent() || !active.isOpen()) return;
+        const prob = shownProblem(error);
+        if (prob) linksFailed.current(prob);
+      });
     return () => abort.abort();
-  }, [data, path, relationIds, signIn]);
+  }, [data, path, relationIds, signIn, linksAttempt, linksFailed]);
   useEffect(() => {
     if (!liveProps && pendingPropReq.current !== null) {
       pendingPropReq.current = null;
