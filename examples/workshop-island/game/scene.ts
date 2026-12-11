@@ -1,4 +1,5 @@
-import { SPOT_TILES, TILE } from "./map.ts";
+import type { Facing } from "./art.ts";
+import { SPOT_TILES, TILE, type Tile } from "./map.ts";
 import { applyWrite, type Thing, type Write } from "./types.ts";
 import { isFloor, isShore, isSpot, isWater, type SHORES } from "./world.ts";
 
@@ -324,4 +325,38 @@ function spotPoint(where: string, index: number, count: number, hand: Point): Po
   const angle = (index / count) * Math.PI * 2 - Math.PI / 2;
   const radius = count === 2 ? 7 : 9;
   return { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius * 0.7 };
+}
+
+// The keeper walks its path a tile at a time and glides between tiles, facing the way it goes. Its x and y are the tile
+// it's walking to; it shows between that and the last one until the step ends.
+export const KEEPER_STEP = 170;
+
+export interface Walker {
+  x: number;
+  y: number;
+  from: Point;
+  path: Tile[];
+  next: number;
+  facing: Facing;
+}
+
+export function walk(k: Walker, now: number): void {
+  if (!k.path.length || now < k.next) return;
+  const tile = k.path.shift()!;
+  const x = tile.x * TILE + 8;
+  const y = tile.y * TILE + 8;
+  if (x !== k.x || y !== k.y)
+    k.facing = x !== k.x ? (x > k.x ? "right" : "left") : y > k.y ? "down" : "up";
+  k.from = { x: k.x, y: k.y };
+  // Back to back, a step starts as the last one ends, so the glide doesn't stutter on a late frame.
+  k.next = (now - k.next < KEEPER_STEP ? k.next : now) + KEEPER_STEP;
+  k.x = x;
+  k.y = y;
+}
+
+export function walkerAt(k: Walker, now: number): Point {
+  const left = (k.next - now) / KEEPER_STEP;
+  if (left <= 0) return { x: k.x, y: k.y };
+  const t = Math.min(1, left);
+  return { x: k.x + (k.from.x - k.x) * t, y: k.y + (k.from.y - k.y) * t };
 }

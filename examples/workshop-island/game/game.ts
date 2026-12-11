@@ -88,6 +88,8 @@ export interface Visitor {
   } | null;
   // The line whose warning the gull already gave; it holds until you leave the water's edge.
   warned: number | null;
+  // When a press last walked into something, for a small bump toward it.
+  bumped: number;
 }
 
 export class Game {
@@ -123,6 +125,7 @@ export class Game {
       swimming: null,
       crossing: null,
       warned: null,
+      bumped: -Infinity,
     };
     // A load puts you on your region's shore, so anything the reload left mid-chain plays out first.
     const start = settle(things, world, this.player);
@@ -548,6 +551,10 @@ export class Game {
     if (!walkable(next.x, next.y, ground, v.tile)) {
       v.path = [];
       v.arrival = null;
+      // Walking or pressing into something bumps it once; a key held against it doesn't keep knocking.
+      if (tap === undefined && v.bumped >= v.moveEnd) return;
+      v.bumped = now;
+      this.emit({ kind: "sfx", name: "bump" });
       if (next.x === GATE_TILE.x && next.y === GATE_TILE.y)
         this.emit({ kind: "say", topic: "gate-shut" });
       if (next.x === SPOT_TILES.bank.x && next.y === SPOT_TILES.bank.y)
@@ -667,6 +674,12 @@ export class Game {
     };
   }
 
+  // How far the visitor leans into what it just bumped, in pixels: out 2 and back over 140 ms.
+  bumpLean(now = this.now): number {
+    const t = (now - this.visitor.bumped) / BUMP_MS;
+    return t >= 0 && t < 1 ? Math.sin(Math.PI * t) * 2 : 0;
+  }
+
   // How far through the current step, 0 to 1.
   stepProgress(now = this.now): number {
     const v = this.visitor;
@@ -685,6 +698,7 @@ export class Game {
 }
 
 const SLOW = 0.3;
+const BUMP_MS = 140;
 
 // A cubic Hermite from 0 to 1 that starts and ends at the given speeds; at 1 and 1 it's a straight line, so a held
 // walk has no seams between steps.

@@ -18,7 +18,7 @@ import {
   type TerrainState,
 } from "./art.ts";
 import type { Bottles } from "./bottles.ts";
-import type { Game } from "./game.ts";
+import { STEP, type Game } from "./game.ts";
 import { CHART_TILE, HEIGHT, SPOT_TILES, TILE, TOCK_TILE, WIDTH, type Tile } from "./map.ts";
 import type { Island, Light } from "./progress.ts";
 import type { Shown, Step } from "./scene.ts";
@@ -318,7 +318,14 @@ export function draw(art: CanvasRenderingContext2D, over: CanvasRenderingContext
         const bob = v.crossing ? -stride : -Math.round(Math.sin(Math.PI * t) * 1.5);
         const heavy = game.moving && held !== undefined && island.is(held, "heavy");
         const sway = heavy ? Math.round(Math.sin(Math.PI * t)) * (stride ? 1 : -1) : 0;
-        const squash = frame.reducedMotion ? 1 : bodySquash(game.shown, now);
+        // Standing still a moment, the visitor breathes: a row taller every other 900 ms, feet planted.
+        const rest = walking || kind.name !== "visitor" ? 0 : now - v.moveEnd - 1200;
+        const breathe =
+          !frame.reducedMotion && rest > 0 && Math.floor(rest / 900) % 2 ? 17 / 16 : 1;
+        const squash = (frame.reducedMotion ? 1 : bodySquash(game.shown, now)) * breathe;
+        // A press into a wall leans the body toward it and back.
+        const lean = frame.reducedMotion ? 0 : Math.round(game.bumpLean(now));
+        const toward = STEP[v.facing];
         if (v.swimming) {
           art.globalAlpha = 0.85;
           blit(art, visitor(v.facing, 0, light), you.x, you.y + 4, 0.6);
@@ -329,13 +336,20 @@ export function draw(art: CanvasRenderingContext2D, over: CanvasRenderingContext
           kind.name === "visitor"
             ? visitor(v.facing, stride as 0 | 1, light)
             : sprite(kind.art, light);
-        blit(art, body, you.x + sway, you.y - 4 + bob, squash, 2 - squash);
+        blit(
+          art,
+          body,
+          you.x + sway + toward.x * lean,
+          you.y - 4 + bob + toward.y * lean,
+          squash,
+          2 - squash / breathe,
+        );
         for (const shown of game.shown)
           if (shown.where === "pack")
             thing({
               ...shown,
-              x: you.x + sway,
-              y: you.y,
+              x: you.x + sway + toward.x * lean,
+              y: you.y + toward.y * lean,
               z: 14 - bob - Math.round((1 - squash) * 12),
             });
       },
@@ -998,6 +1012,14 @@ function drawEffect(
       ctx.fillStyle = nope
         ? `rgba(255,120,100,${(1 - t).toFixed(2)})`
         : `rgba(255,233,168,${(0.9 * (1 - t * t)).toFixed(2)})`;
+      // Held still, "can't get there" is a cross, so it doesn't rest on colour alone.
+      if (nope && still) {
+        for (let i = -3; i <= 3; i++) {
+          ctx.fillRect(x + i, Math.round(effect.y) + i, 1, 1);
+          ctx.fillRect(x + i, Math.round(effect.y) - i, 1, 1);
+        }
+        break;
+      }
       for (const dx of [-1, 1])
         for (const dy of [-1, 1]) {
           const cx = x + dx * r;

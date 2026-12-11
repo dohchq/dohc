@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAppClient, type AppClient, type AskAgentResult } from "dohc/app";
 import { bakedWaterLights, drawWater, pennant, sailboat, waterBase, wren } from "./game/art.ts";
-import { makeNoise } from "./game/audio.ts";
+import { makeNoise, stepSound } from "./game/audio.ts";
 import { EMPTY, MESSAGES, bottles } from "./game/bottles.ts";
 import {
   AREAS,
@@ -65,6 +65,7 @@ import { islandView } from "../../apps/desktop/src/renderer/islandView.ts";
 import { parseDatasetDefinition } from "../../packages/security-contract/src/dataset.ts";
 import {
   HEIGHT,
+  GATE_TILE,
   LANDINGS,
   SPOT_TILES,
   TILE,
@@ -76,7 +77,7 @@ import {
   type Tile,
 } from "./game/map.ts";
 import { Island } from "./game/progress.ts";
-import { Scene } from "./game/scene.ts";
+import { KEEPER_STEP, Scene, walk, walkerAt, type Walker } from "./game/scene.ts";
 import { applyWrite, ON_LAND, type Thing } from "./game/types.ts";
 import {
   ALIASES,
@@ -785,6 +786,53 @@ describe("Workshop Island visitor", () => {
     expect([label("map"), label("stone")]).toEqual(["islet shore", "strait floor"]);
   });
 
+  it("bumps what it walks into once per press, not every frame a key is held", () => {
+    const things = seeds();
+    const game = new Game(things, world, { send: async () => {}, read: async () => things });
+    const bumps: number[] = [];
+    let now = 0;
+    game.emit = (event) => void (event.kind === "sfx" && event.name === "bump" && bumps.push(now));
+    game.update(now, 16);
+    // Walk one way until something stops the visitor.
+    const blocked = (["up", "down", "left", "right"] as const).find((direction) => {
+      game.press(direction);
+      for (let i = 0; i < 60 && !bumps.length; i++) game.update((now += 16), 16);
+      game.release(direction);
+      for (let i = 0; i < 20; i++) game.update((now += 16), 16);
+      return bumps.length > 0;
+    });
+    expect(blocked).toBeDefined();
+    // Held against it for a second, the bump plays once and the visitor leans toward it and back.
+    game.press(blocked!);
+    const leans: number[] = [];
+    for (let i = 0; i < 60; i++) {
+      game.update((now += 16), 16);
+      leans.push(game.bumpLean(now));
+    }
+    expect(bumps).toHaveLength(2);
+    expect(Math.max(...leans)).toBeGreaterThan(1);
+    expect(leans.at(-1)).toBe(0);
+    game.release(blocked!);
+  });
+
+  it("says the gate is locked when a held key walks the visitor into it", () => {
+    const things = seeds();
+    const game = new Game(things, world, { send: async () => {}, read: async () => things });
+    const heard: string[] = [];
+    game.emit = (event) =>
+      void heard.push(
+        event.kind === "say" ? `say:${event.topic}` : event.kind === "sfx" ? event.name : "",
+      );
+    game.update(0, 16);
+    game.visitor.tile = { x: GATE_TILE.x, y: GATE_TILE.y - 2 };
+    game.visitor.from = game.visitor.tile;
+    game.visitor.facing = "down";
+    game.press("down");
+    for (let now = 16; now < 1000; now += 16) game.update(now, 16);
+    expect(heard.filter((what) => what === "say:gate-shut")).toHaveLength(1);
+    expect(heard.filter((what) => what === "bump")).toHaveLength(1);
+  });
+
   it("picks up only what's within reach, whatever is pointed at", () => {
     const things = seeds();
     const game = new Game(things, world, { send: async () => {}, read: async () => things });
@@ -803,6 +851,31 @@ describe("Workshop Island visitor", () => {
 });
 
 describe("Workshop Island keeper", () => {
+  it("glides between tiles as it walks, facing each way it goes", () => {
+    const k: Walker = {
+      x: 8,
+      y: 8,
+      from: { x: 8, y: 8 },
+      path: [
+        { x: 1, y: 0 },
+        { x: 1, y: 1 },
+        { x: 1, y: 0 },
+      ],
+      next: 0,
+      facing: "down",
+    };
+    walk(k, 1000);
+    expect(k.facing).toBe("right");
+    expect(walkerAt(k, 1000 + KEEPER_STEP / 2)).toEqual({ x: 16, y: 8 });
+    // Back to back, the next step starts as the last ends, even on a late frame.
+    walk(k, 1000 + KEEPER_STEP + 5);
+    expect(k.facing).toBe("down");
+    expect(walkerAt(k, 1000 + KEEPER_STEP + 5).y).toBeCloseTo(8 + (16 * 5) / KEEPER_STEP);
+    walk(k, 1000 + 2 * KEEPER_STEP);
+    expect(k.facing).toBe("up");
+    expect(walkerAt(k, 1000 + 4 * KEEPER_STEP)).toEqual({ x: 24, y: 8 });
+  });
+
   it("puts a reaction ahead of the story, and lets a newer reaction replace it", () => {
     const line = (text: string, beat: number | null = null) => ({ text, beat });
     // The lamp lights and the beat changes on one tick: "first-light", then beat 2's intro.
@@ -3897,6 +3970,14 @@ describe("Workshop Island's sound", () => {
       const ahead = makeNoise(48000 * 3, brown, seeded(7)).subarray(0, 44100 * 3);
       expect(ahead).toEqual(makeNoise(44100 * 3, brown, seeded(7)));
     }
+  });
+
+  it("hisses when water or a lack of fuel puts a fire out, and cracks when the nest breaks", () => {
+    expect(stepSound("burn", "doused")).toBe("douse");
+    expect(stepSound("burn", "out")).toBe("hiss");
+    expect(stepSound("burn", "visitor")).toBe("burn");
+    expect(stepSound("break", "visitor")).toBe("crack");
+    expect(stepSound("slide", "visitor")).toBeNull();
   });
 
   it("keeps brown noise within the range white noise has", () => {

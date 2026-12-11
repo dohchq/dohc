@@ -9,11 +9,11 @@ A small puzzle island inside dohc where what's written comes true. Everything on
 - R opens the item you're pointing at in **Things**, ready to edit.
 - Click the fallen tree to open its record.
 - Enter, or clicking the keeper's caption, advances the story.
-- Q shows every item's Line number. H asks the keeper for a hint. M toggles sound.
+- Q shows every item's Line number. H asks the keeper for a hint. M toggles sound. These keys are listed in the bottom-left corner.
 
 On a phone or tablet, tap where you want to go, and tap an item to walk over and pick it up. The action button beside **Rewrite** matches E: **Pick up**, **Put down**, **Board**, **Read**, or **Meet Tock**. **Rewrite** shows every Line number: tap an item to open its record in **Things** over the island, or tap anywhere else for the full table. Back returns to the island. **Hint** matches H.
 
-**What to do**, in the top left, shows your current goal and steps, with buttons to open **Things**, **History**, or the record a step needs. Puzzle steps also include a **Hint** button with the answer.
+**What to do**, in the top left, shows your current goal and steps, with buttons to open **Things**, **History**, or the record a step needs. Puzzle steps also include a **Show answer** button.
 
 ## Crates from your work
 

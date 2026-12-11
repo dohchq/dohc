@@ -3,6 +3,8 @@
 // Before unlock(), and wherever there is no AudioContext (Node, jsdom), every method is a quiet no-op.
 
 import type { Light } from "./progress.ts";
+import type { Motion } from "./scene.ts";
+import type { Law } from "./types.ts";
 import type { Flags, Region } from "./world.ts";
 
 export type Sfx =
@@ -12,12 +14,14 @@ export type Sfx =
   | "step-wet"
   | "pickup"
   | "putdown"
+  | "bump"
   | "throw"
   | "splash"
   | "plop"
   | "washup"
   | "burst"
   | "burn"
+  | "crack"
   | "douse"
   | "hiss"
   | "gust"
@@ -30,6 +34,8 @@ export type Sfx =
   | "page-turn"
   | "rise"
   | "bell"
+  | "tick"
+  | "blip"
   | "purr"
   | "refused"
   | "crossing"
@@ -1005,6 +1011,8 @@ const SOUNDS: Readonly<Record<Sfx, (c: Cue) => void>> = {
     thud(c, c.t, rand(135, 165), 0.22, 0.12);
     c.k.pluck(c.out, c.t + 0.02, mtof(62 + rand(-0.6, 0.6)), 0.04, 0.2);
   },
+  // Walking into something: a soft, low knock.
+  bump: (c) => thud(c, c.t, rand(95, 110), 0.14, 0.08),
   throw: (c) => whoosh(c, c.t, 350, 1800, 0.09, 0.22, 0.16),
   // Floating: a bright, wide splash that settles into two little upward bobs.
   splash: (c) => {
@@ -1075,6 +1083,13 @@ const SOUNDS: Readonly<Record<Sfx, (c: Cue) => void>> = {
     });
     c.k.tone(c.out, c.t, { f: 80, to: 55, a: 0.05, d: 0.4, peak: 0.12 });
     crackles(c, 9, 0.1, 1, 0.14);
+  },
+  // Dry sticks snapping: two sharp knocks and a short splinter.
+  crack: (c) => {
+    knock(c, c.t, rand(520, 620), 0.2);
+    knock(c, c.t + rand(0.04, 0.06), rand(380, 460), 0.16);
+    crackles(c, 5, 0.01, 0.14, 0.12);
+    thud(c, c.t + 0.05, 120, 0.1, 0.08);
   },
   douse: (c) => {
     c.k.hiss(c.out, c.t, { type: "highpass", f: 2500, to: 4500, a: 0.02, d: 0.9, peak: 0.12 });
@@ -1229,6 +1244,24 @@ const SOUNDS: Readonly<Record<Sfx, (c: Cue) => void>> = {
   bell: (c) => {
     c.k.bell(c.out, c.t, mtof(81), 0.12, 2.4);
     c.k.bell(c.out, c.t + 0.5, mtof(81), 0.05, 1.6);
+  },
+  // A goal step done: two soft rising notes, quieter than a beat's cadence.
+  tick: (c) => {
+    c.k.pluck(c.out, c.t, mtof(76), 0.06, 0.3);
+    c.k.pluck(c.out, c.t + 0.08, mtof(83), 0.05, 0.45);
+  },
+  // The keeper starts a line: a soft, short syllable, a little different each time.
+  blip: (c) => {
+    const f = mtof(67 + rand(-1, 1));
+    c.k.tone(c.out, c.t, { type: "triangle", f, to: f * 1.12, a: 0.004, d: 0.07, peak: 0.05 });
+    c.k.tone(c.out, c.t + 0.07, {
+      type: "triangle",
+      f: f * 1.06,
+      to: f * 0.95,
+      a: 0.004,
+      d: 0.06,
+      peak: 0.035,
+    });
   },
   purr: (c) => {
     const { k, t } = c;
@@ -1416,6 +1449,26 @@ const VOICES: Readonly<Record<Voice, (c: Cue) => void>> = {
   },
 };
 
+// What each motion sounds like. A fire that goes out is a rewrite to ash too, so its law picks a quieter sound.
+const MOTION_SOUND: Partial<Record<Motion, Sfx>> = {
+  hop: "pickup",
+  toss: "putdown",
+  sink: "plop",
+  rise: "rise",
+  fall: "splash",
+  carried: "gull-swoop",
+  blown: "gust",
+  morph: "morph",
+  burn: "burn",
+  break: "crack",
+};
+
+export function stepSound(motion: Motion, law: Law): Sfx | null {
+  if (law === "doused") return "douse";
+  if (law === "out") return "hiss";
+  return MOTION_SOUND[motion] ?? null;
+}
+
 // Seconds between two plays of the same sound. Anything unlisted waits 80 ms.
 const GAP: Readonly<Partial<Record<Sfx, number>>> = {
   "step-sand": 0.06,
@@ -1427,6 +1480,8 @@ const GAP: Readonly<Partial<Record<Sfx, number>>> = {
   plop: 0.12,
   washup: 0.3,
   hiss: 0.25,
+  crack: 0.25,
+  bump: 0.15,
   gust: 0.5,
   "gull-cry": 1.2,
   "gull-swoop": 0.5,
@@ -1437,6 +1492,8 @@ const GAP: Readonly<Partial<Record<Sfx, number>>> = {
   "page-turn": 0.4,
   rise: 1.5,
   bell: 0.4,
+  tick: 0.3,
+  blip: 0.3,
   purr: 1,
   refused: 0.25,
   crossing: 0.6,
