@@ -25,7 +25,7 @@ import { useOutboxState } from "../conversation/useOutbox";
 import { ActionPill } from "../notices/ActionPill";
 import { OfflineBand } from "../notices/OfflineBand";
 import { directInitials, directPersonName } from "../server/directStore";
-import { phoneWrites, writesIn } from "../server/phoneWrites";
+import { writesIn } from "../server/phoneWrites";
 import { markLaunch } from "../startup";
 import { views } from "../server/workspaceData";
 import type { ChatGroup } from "../server/workspaceReads";
@@ -212,7 +212,7 @@ export function ServerChats() {
     true,
   );
   const groups = current ? state.value : null;
-  const kept = useOutboxState(phoneWrites && current ? outbox : null);
+  const kept = useOutboxState(current ? outbox : null);
   const unsent =
     groups && current
       ? [
@@ -305,7 +305,7 @@ export function ServerChats() {
       otherSections={otherSections}
       activeState={activeState}
       onPressIn={current ? prefetch : undefined}
-      onNewMessage={phoneWrites ? openNewMessage : undefined}
+      onNewMessage={openNewMessage}
       onSwitchWorkspace={chooseWorkspace}
       notice={
         current ? (

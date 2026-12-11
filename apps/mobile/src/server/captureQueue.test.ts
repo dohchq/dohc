@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from "node:fs";
-import { accountWords } from "@dohc/interface-words/account";
 import { describe, expect, it } from "vitest";
 import { createAccount, type Account, type AccountState } from "./account";
 import { CAPTURE_MAX_BODY_BYTES, capturePayloadBytes, createCaptureQueue } from "./captureQueue";
@@ -192,10 +191,9 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       body: { ok: false, code: "server_busy" },
     }));
     const store = disk.launch();
-    const outbox = createOutbox({ store, sends: true, retryMs: () => 60_000 });
+    const outbox = createOutbox({ store, retryMs: () => 60_000 });
     const queue = createCaptureQueue({
       store,
-      sends: true,
       held: outbox.holding,
       retryMs: () => 60_000,
     });
@@ -239,39 +237,6 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
 
     stopQueue();
     stopOutbox();
-  });
-
-  it("never sends requests when sends is false and reports Sign-out counts honestly", async () => {
-    const disk = keptDisk();
-    disk.sql(
-      "INSERT INTO captures (origin, account_id, workspace_id, request_id, payload, stage, reason) VALUES (?, ?, ?, ?, ?, 'queued', NULL)",
-      ORIGIN,
-      "u-1",
-      "ws-1",
-      "req-old",
-      JSON.stringify({ body: "From earlier build", kind: "note" }),
-    );
-    const server = testServer();
-    const account = await signedInAccount(server);
-    const queue = createCaptureQueue({ store: disk.launch(), sends: false });
-    expect(queue.signOutCount()).toBeNull();
-    expect(accountWords.signOutBody({ unsent: 0, maySend: 0 }, null)).toContain("Inbox captures");
-    const stop = queue.follow(account);
-    await waitFor(() => queue.state().status === "ready");
-    await new Promise<void>((r) => setTimeout(r, 25));
-    expect(server.calls.filter((c) => c.path === CAPTURE_PATH)).toEqual([]);
-    expect(queue.state().items).toHaveLength(1);
-    expect(queue.signOutCount()).toBe(1);
-    expect(accountWords.signOutBody({ unsent: 0, maySend: 0 }, queue.signOutCount())).toContain(
-      "1 Inbox capture",
-    );
-    await expect(
-      queue.enqueue({ workspaceId: "ws-1", body: "Blocked", kind: "note" }),
-    ).rejects.toThrow();
-    await queue.discard("req-old");
-    expect(queue.state().items).toEqual([]);
-    expect(queue.signOutCount()).toBe(0);
-    stop();
   });
 
   it("Sol B1: uncertain SQLite commit keeps withheld draft counted for Sign out, never sends on relaunch, and replaces in place on edit", async () => {

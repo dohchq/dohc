@@ -65,8 +65,6 @@ const sampleStores = (): AccountStores => ({
   account: inert("account"),
   signIn,
   outbox: inert<Outbox>("outbox", createSampleOutbox(demoMode)),
-  // Design review only: `-dohcDemo read-only` shows the chats as a build without phone writes does.
-  writesOn: demoMode !== "read-only",
   captureQueue: inert("capture queue"),
   data: createSampleWorkspace(demoMode),
   notices: null,

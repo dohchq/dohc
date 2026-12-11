@@ -5,7 +5,7 @@ type Store = Pick<WorkspaceData, "prefetch" | "prefetchAhead">;
 
 export const PREFETCHED_UNREAD = 3;
 
-/** Reads a chat's stream before it opens, and its lanes where phone writes are on. */
+/** Reads a chat's stream before it opens, and its lanes where the workspace takes writes. */
 export function prefetchChat(
   data: Pick<WorkspaceData, "prefetch">,
   row: Pick<ChatRowData, "id">,

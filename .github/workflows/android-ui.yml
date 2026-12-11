@@ -61,7 +61,7 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ runner.os }}-${{ hashFiles('apps/mobile/package.json', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/**') }}
           restore-keys: gradle-${{ runner.os }}-
-      # A release build bundles the JavaScript, so the app runs without a development server. Phone writes stay off.
+      # A release build bundles the JavaScript, so the app runs without a development server.
       - name: Build the sample app
         run: |
           pnpm --filter @dohc/mobile... install --frozen-lockfile

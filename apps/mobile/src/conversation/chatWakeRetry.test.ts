@@ -221,20 +221,14 @@ describe("Try again on a wake", () => {
     expect(callsTo(RETRY)).toHaveLength(1);
   });
 
-  it.each<[string, OutboxState, boolean]>([
-    ["writes are off", READY, false],
-    ["the outbox is locked", { ...READY, status: "locked" }, true],
-    ["a Sign out's delete failed", { ...READY, deletion: "failed" }, true],
-  ])("sends nothing when %s", async (_case, state, enabled) => {
+  it.each<[string, OutboxState]>([
+    ["the outbox is locked", { ...READY, status: "locked" }],
+    ["a Sign out's delete failed", { ...READY, deletion: "failed" }],
+  ])("sends nothing when %s", async (_case, state) => {
     const { server, wakes, callsTo, open, phase } = setup(context([SOURCE]));
     server.on("POST", RETRY, retried());
     await open();
-    await wakes.retry(
-      "w1",
-      THREAD,
-      SOURCE,
-      gate({ allowed: () => blockedBy(state, enabled) === null }),
-    );
+    await wakes.retry("w1", THREAD, SOURCE, gate({ allowed: () => blockedBy(state) === null }));
     expect(callsTo(RETRY)).toHaveLength(0);
     expect(phase()).toBeUndefined();
   });

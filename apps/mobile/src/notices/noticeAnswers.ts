@@ -217,15 +217,14 @@ const questionKey = (target: MessageTarget) =>
 
 export function createNoticeEditor(options: {
   readonly signIn: Pick<SignIn, "isCurrent">;
+  /** Where answers go. Without one, no answer opens. */
   readonly outbox: WriteOutbox | null;
-  /** The build's phone writes gate. */
-  readonly enabled: boolean;
   /** The question the Notice names, as the latest list, sign-in and read verify it now, or null. */
   verify(noticeId: string): VerifiedQuestion | null;
   /** This phone's answers to the question, from the outbox now. */
   answers(target: MessageTarget): readonly OutboxRecord[];
 }): NoticeEditor {
-  const { signIn, outbox, enabled, verify, answers } = options;
+  const { signIn, outbox, verify, answers } = options;
   const scope = createWriteScope();
   const listeners = new Set<() => void>();
   let shown: {
@@ -262,7 +261,7 @@ export function createNoticeEditor(options: {
       return () => void listeners.delete(listener);
     },
     open(noticeId) {
-      if (stopped || !enabled || !signIn.isCurrent()) return false;
+      if (stopped || !outbox || !signIn.isCurrent()) return false;
       const question = verify(noticeId);
       if (!question || !takesAnswer(question.question, answers(question.target))) return false;
       close();
@@ -276,7 +275,6 @@ export function createNoticeEditor(options: {
       const release = scope.show(activation);
       const writes = createConversationWrites({
         outbox,
-        enabled,
         isCurrent: () =>
           !stopped &&
           signIn.isCurrent() &&
@@ -329,7 +327,6 @@ export function createNoticeEditor(options: {
     },
     recovery: createConversationWrites({
       outbox,
-      enabled,
       isCurrent: () => !stopped && signIn.isCurrent(),
     }),
     stop() {

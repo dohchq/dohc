@@ -126,7 +126,6 @@ function harness(read: TargetRead = readOf([question()])) {
   const editor = createNoticeEditor({
     signIn: { isCurrent: () => signedIn },
     outbox: box.outbox,
-    enabled: true,
     // As the Notices screen verifies: the Notice's workspace still shows on the phone and the latest read shows the
     // question open.
     verify: (noticeId) =>

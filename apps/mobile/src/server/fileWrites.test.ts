@@ -15,21 +15,12 @@ import {
 import type { ServerClient } from "./client";
 
 describe("canWriteFiles", () => {
-  it("requires phone writes enabled, owned workspace data, AND server fileWritesAvailable: true", async () => {
-    expect(canWriteFiles({ joined: false }, { fileWritesAvailable: true })).toBe(false);
-    vi.stubEnv("EXPO_PUBLIC_DOHC_PHONE_WRITES", "1");
-    vi.resetModules();
-    try {
-      const enabled = await import("./fileWrites");
-      expect(enabled.canWriteFiles({ joined: false }, { fileWritesAvailable: true })).toBe(true);
-      expect(enabled.canWriteFiles({ joined: false }, { fileWritesAvailable: false })).toBe(false);
-      expect(enabled.canWriteFiles({ joined: false }, {})).toBe(false);
-      expect(enabled.canWriteFiles({ joined: true }, { fileWritesAvailable: true })).toBe(false);
-      expect(enabled.canWriteFiles(null, { fileWritesAvailable: true })).toBe(false);
-    } finally {
-      vi.unstubAllEnvs();
-      vi.resetModules();
-    }
+  it("requires owned workspace data and server fileWritesAvailable: true", () => {
+    expect(canWriteFiles({ joined: false }, { fileWritesAvailable: true })).toBe(true);
+    expect(canWriteFiles({ joined: false }, { fileWritesAvailable: false })).toBe(false);
+    expect(canWriteFiles({ joined: false }, {})).toBe(false);
+    expect(canWriteFiles({ joined: true }, { fileWritesAvailable: true })).toBe(false);
+    expect(canWriteFiles(null, { fileWritesAvailable: true })).toBe(false);
   });
 });
 

@@ -123,14 +123,12 @@ function decodeRow(row: Row): QueuedCapture | null {
 
 export function createCaptureQueue(options: {
   readonly store: KeptStore;
-  readonly sends?: boolean;
   readonly held?: () => boolean;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly retryMs?: (failures: number) => number;
   readonly onSaved?: (workspaceId: string) => void;
 }): CaptureQueue {
   const { store, onSaved } = options;
-  const sends = options.sends ?? true;
   const held = options.held ?? (() => false);
   const sleep = options.sleep ?? timerSleep;
   const retryMs = options.retryMs ?? ((n) => Math.min(1000 * 2 ** (n - 1), 60_000));
@@ -226,7 +224,7 @@ export function createCaptureQueue(options: {
   };
 
   function pump() {
-    if (!sends || status !== "ready" || isHeld() || !session?.isCurrent()) return;
+    if (status !== "ready" || isHeld() || !session?.isCurrent()) return;
     const seen = new Set<string>();
     for (const item of sorted()) {
       if (
@@ -363,7 +361,7 @@ export function createCaptureQueue(options: {
     enqueue(input) {
       const signIn = session;
       const at = epoch;
-      if (!sends || !signIn?.isCurrent() || isHeld())
+      if (!signIn?.isCurrent() || isHeld())
         return Promise.reject(new Error("Capture queue is unavailable."));
       const requestId = input.requestId ?? newFileRequestId();
       const fields = {

@@ -42,32 +42,24 @@ function messageTarget(record: NoticeRecord, list: WorkspaceList): MessageTarget
 }
 
 /**
- * The message a mention's row would reply to once a read shows it, or null for any other row: phone writes off, another
- * kind of Notice, a target the phone can't open, or one that names no message.
+ * The message a mention's row would reply to once a read shows it, or null for any other row: another kind of Notice,
+ * a target the phone can't open, or one that names no message.
  */
-export function replyCandidate(
-  record: NoticeRecord,
-  list: WorkspaceList,
-  writes: boolean,
-): MessageTarget | null {
-  if (!writes || record.kind !== "mention") return null;
+export function replyCandidate(record: NoticeRecord, list: WorkspaceList): MessageTarget | null {
+  if (record.kind !== "mention") return null;
   return messageTarget(record, list);
 }
 
 /** The question an agent-run Notice's row would answer once a read verifies it, or null for any other row. */
-export function answerCandidate(
-  record: NoticeRecord,
-  list: WorkspaceList,
-  writes: boolean,
-): MessageTarget | null {
-  if (!writes || record.kind !== "agent-run") return null;
+export function answerCandidate(record: NoticeRecord, list: WorkspaceList): MessageTarget | null {
+  if (record.kind !== "agent-run") return null;
   const target = messageTarget(record, list);
   return target && { ...target, answer: true };
 }
 
 /** The read a row's first action needs, if any. */
-export const candidateOf = (record: NoticeRecord, list: WorkspaceList, writes: boolean) =>
-  replyCandidate(record, list, writes) ?? answerCandidate(record, list, writes);
+export const candidateOf = (record: NoticeRecord, list: WorkspaceList) =>
+  replyCandidate(record, list) ?? answerCandidate(record, list);
 
 /** One read per workspace and thread, however many Notices name it. */
 export const targetKey = (target: { readonly workspaceId: string; readonly threadId: string }) =>
@@ -162,8 +154,6 @@ export function noticeAction(
   record: NoticeRecord,
   context: {
     readonly list: WorkspaceList;
-    /** The build's phone writes gate. */
-    readonly writes: boolean;
     readonly signIn: Pick<SignIn, "isCurrent"> | null;
     readonly reads: ReadonlyMap<string, TargetRead>;
     /** This phone's answers to the target's question, from the outbox. None when absent. */
@@ -172,8 +162,7 @@ export function noticeAction(
 ): NoticeAction {
   const target = phoneTarget(record, context.list);
   if (!target) return { kind: "elsewhere" };
-  const candidate =
-    context.signIn?.isCurrent() === true ? candidateOf(record, context.list, context.writes) : null;
+  const candidate = context.signIn?.isCurrent() === true ? candidateOf(record, context.list) : null;
   const read = candidate ? context.reads.get(targetKey(candidate)) : undefined;
   if (candidate && candidate.answer !== true && shows(candidate, read))
     return { kind: "reply", target: candidate };

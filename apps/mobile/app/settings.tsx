@@ -20,7 +20,6 @@ import { signedInOnly } from "../src/sampleOnly";
 import type { AccountWorkspace } from "../src/server/api";
 import { serverName } from "../src/server/origin";
 import { OutboxError } from "../src/server/outbox";
-import { phoneWrites } from "../src/server/phoneWrites";
 import { workspaceGroups, type WorkspaceList } from "../src/server/workspaceList";
 import {
   SettingsGroup,
@@ -172,14 +171,12 @@ function SettingsScreen() {
           title={accountWords.agents}
           onPress={() => router.push("/settings-agents")}
         />
-        {phoneWrites ? (
-          <SettingsLinkRow
-            icon={Inbox}
-            title={chatWords.messagesOnPhone}
-            badge={waiting > 0 ? waiting : undefined}
-            onPress={() => router.push("/outbox")}
-          />
-        ) : null}
+        <SettingsLinkRow
+          icon={Inbox}
+          title={chatWords.messagesOnPhone}
+          badge={waiting > 0 ? waiting : undefined}
+          onPress={() => router.push("/outbox")}
+        />
       </SettingsGroup>
 
       <SettingsGroup>

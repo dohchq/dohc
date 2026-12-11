@@ -4,7 +4,7 @@ import type { AccountState, SignIn } from "../server/account";
 import type { ChatWrite } from "../server/chatWrites";
 import { createServerClient } from "../server/client";
 import { createOutbox, OutboxError, type Outbox, type OutboxState } from "../server/outbox";
-import { phoneWrites } from "../server/phoneWrites";
+import { canWriteGroupChat, writesIn } from "../server/phoneWrites";
 import { keptDisk } from "../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../server/testServer";
 import {
@@ -161,26 +161,9 @@ function launch(disk: Disk, server: Server): Outbox {
 
 const ready = (outbox: Outbox) => vi.waitFor(() => expect(outbox.state().status).toBe("ready"));
 
-describe("the phone writes gate", () => {
-  it("reaches no outbox call while off", async () => {
-    const { outbox, asked } = fakeOutbox(READY, () => Promise.reject(new Error("never")));
-    const writes = createConversationWrites({
-      outbox,
-      enabled: phoneWrites,
-      isCurrent: () => true,
-    });
-    expect(await writes.submit("ws-1", send("Hi"))).toEqual({ kind: "blocked" });
-    expect(await writes.retry("op-1")).toEqual({ kind: "blocked" });
-    expect(await writes.discard({ kind: "record", operationId: "op-1" })).toEqual({
-      kind: "blocked",
-    });
-    expect(asked).toEqual([]);
-  });
-});
-
 describe("blockedBy", () => {
   it("holds every write while a Sign out's delete has failed, whatever the read says", () => {
-    expect(blockedBy({ ...READY, deletion: "failed" }, true)).toBe("deleting");
+    expect(blockedBy({ ...READY, deletion: "failed" })).toBe("deleting");
   });
 });
 
@@ -209,7 +192,7 @@ describe("submit", () => {
     const outbox = launch(disk, server);
     await ready(outbox);
     const release = disk.holdCommits();
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox, isCurrent: () => true });
     let outcome: unknown = null;
     const pending = writes.submit("ws-1", send("Hello")).then((value) => {
       outcome = value;
@@ -229,7 +212,7 @@ describe("submit", () => {
     const outbox = launch(disk, testServer());
     await ready(outbox);
     disk.failWrites = /./;
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox, isCurrent: () => true });
     expect(await writes.submit("ws-1", send("Lost"))).toEqual({ kind: "not-kept" });
     expect(outbox.state().records).toEqual([]);
   });
@@ -238,7 +221,7 @@ describe("submit", () => {
     const answer = deferred<Awaited<ReturnType<WriteOutbox["enqueue"]>>>();
     const { outbox } = fakeOutbox(READY, () => answer.promise);
     let current = true;
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => current });
+    const writes = createConversationWrites({ outbox, isCurrent: () => current });
     const pending = writes.submit("ws-1", send("Late"));
     current = false;
     answer.resolve({} as Awaited<ReturnType<WriteOutbox["enqueue"]>>);
@@ -273,7 +256,7 @@ describe("Send on a withheld message", () => {
     );
     const outbox = launch(disk, server);
     await ready(outbox);
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox, isCurrent: () => true });
     expect(await writes.retry("op-kept")).toEqual({ kind: "kept" });
     await vi.waitFor(() => expect(requests(server, "send")).toHaveLength(1));
     expect(requests(server, "send")).toEqual([
@@ -286,7 +269,7 @@ describe("Discard", () => {
   it("deletes nothing when the workspace changes while its confirmation is open", async () => {
     const { outbox, asked } = fakeOutbox(READY);
     let current = true;
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => current });
+    const writes = createConversationWrites({ outbox, isCurrent: () => current });
     const confirmation = deferred<boolean>();
     const pending = confirmation.promise.then(() =>
       writes.discard({ kind: "record", operationId: "op-1" }),
@@ -362,8 +345,7 @@ describe("a write scope", () => {
     outbox: WriteOutbox,
     scope: ReturnType<typeof createWriteScope>,
     activation: WriteActivation,
-  ) =>
-    createConversationWrites({ outbox, enabled: true, isCurrent: () => scope.shows(activation) });
+  ) => createConversationWrites({ outbox, isCurrent: () => scope.shows(activation) });
 
   it("stops a controller made for another chat in the same store", async () => {
     const { outbox, asked } = fakeOutbox(READY);
@@ -433,7 +415,7 @@ describe("a reply's write", () => {
     );
     const outbox = launch(disk, server);
     await ready(outbox);
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox, isCurrent: () => true });
     expect(await writes.submit("ws-1", send("Parent"))).toEqual({ kind: "kept" });
     const parent = outbox.state().records[0];
     if (!parent?.messageId) throw new Error("no parent");
@@ -461,7 +443,7 @@ describe("a reply's write", () => {
     );
     const outbox = launch(disk, server);
     await ready(outbox);
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox, isCurrent: () => true });
     await writes.submit("ws-1", send("Parent"));
     await vi.waitFor(() => expect(outbox.state().records[0]?.stage).toBe("refused"));
     const parent = outbox.state().records[0];
@@ -487,7 +469,6 @@ describe("a reaction", () => {
     expect(
       await createConversationWrites({
         outbox: owed.outbox,
-        enabled: true,
         isCurrent: () => true,
       }).react(HERE, target, "👍", "added", null),
     ).toEqual({ kind: "blocked" });
@@ -495,7 +476,6 @@ describe("a reaction", () => {
     expect(
       await createConversationWrites({
         outbox: gone.outbox,
-        enabled: true,
         isCurrent: () => false,
       }).react(HERE, target, "👍", "added", null),
     ).toEqual({ kind: "stale" });
@@ -505,7 +485,7 @@ describe("a reaction", () => {
   it("takes one at a time per message and emoji, while the first is being kept", async () => {
     const held = deferred<Kept>();
     const { outbox, inputs } = recordingOutbox(READY, () => held.promise);
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox, isCurrent: () => true });
     const first = writes.react(HERE, target, "👍", "added", null);
     expect(await writes.react(HERE, target, "👍", "removed", null)).toEqual({ kind: "blocked" });
     // Another message's reaction doesn't wait for it.
@@ -524,7 +504,7 @@ describe("a reaction", () => {
       { ...waiting, workspaceId: "ws-2" },
     ];
     const { outbox, inputs } = recordingOutbox({ ...READY, records: elsewhere });
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox, isCurrent: () => true });
     expect(await writes.react(HERE, target, "👍", "added", null)).toEqual({ kind: "kept" });
     expect(inputs).toEqual([{ workspaceId: "ws-1", write: react("m-1"), thread: "thread-1" }]);
   });
@@ -539,7 +519,7 @@ describe("a reaction", () => {
     });
     const outbox = launch(keptDisk(), server);
     await ready(outbox);
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox, isCurrent: () => true });
     const ahead = { messageId: "m-0", threadId: "thread-1" };
     expect(await writes.react(HERE, ahead, "👍", "added", null)).toEqual({ kind: "kept" });
     await vi.waitFor(() => expect(reacts).toHaveLength(1));
@@ -620,7 +600,7 @@ describe("joined Member per-Group chat gating", () => {
     },
   ];
 
-  it("matches streams by engine ID or wire ID and allows writes only on read-write Groups", async () => {
+  it("matches streams by engine ID or wire ID and allows writes only on read-write Groups", () => {
     expect(groupForStream(groups, "g-rw")?.id).toBe("g-rw");
     expect(groupForStream(groups, "wire-rw")?.id).toBe("g-rw");
     expect(groupForStream(groups, "missing")).toBeNull();
@@ -634,21 +614,13 @@ describe("joined Member per-Group chat gating", () => {
     expect(writableJoinedThread(groups, "thread-dm")).toBe(false);
     expect(writableJoinedThread(groups, "thread-file-comment")).toBe(false);
 
-    vi.stubEnv("EXPO_PUBLIC_DOHC_PHONE_WRITES", "1");
-    vi.resetModules();
-    try {
-      const phone = await import("../server/phoneWrites");
-      expect(phone.writesIn({ joined: true })).toBe(false);
-      expect(phone.canWriteGroupChat({ joined: true }, groups[0])).toBe(true);
-      expect(phone.canWriteGroupChat({ joined: true }, groups[1])).toBe(false);
-      expect(phone.canWriteGroupChat({ joined: true }, groups[2])).toBe(false);
-      expect(phone.canWriteGroupChat({ joined: true }, groups[3])).toBe(false);
-      expect(phone.canWriteGroupChat({ joined: true }, null)).toBe(false);
-      expect(phone.canWriteGroupChat({ joined: false }, null)).toBe(true);
-    } finally {
-      vi.unstubAllEnvs();
-      vi.resetModules();
-    }
+    expect(writesIn({ joined: true })).toBe(false);
+    expect(canWriteGroupChat({ joined: true }, groups[0])).toBe(true);
+    expect(canWriteGroupChat({ joined: true }, groups[1])).toBe(false);
+    expect(canWriteGroupChat({ joined: true }, groups[2])).toBe(false);
+    expect(canWriteGroupChat({ joined: true }, groups[3])).toBe(false);
+    expect(canWriteGroupChat({ joined: true }, null)).toBe(false);
+    expect(canWriteGroupChat({ joined: false }, null)).toBe(true);
   });
 });
 

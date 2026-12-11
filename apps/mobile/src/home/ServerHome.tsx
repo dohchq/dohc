@@ -47,8 +47,7 @@ import { NewDocumentCollectionSheet } from "../collections/DocumentCollectionScr
 import { SectionHeader } from "../chats/SectionHeader";
 import { useWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
-import { canOpenApps } from "../apps/canOpenApps";
-import { appState, opensFromHome } from "../apps/reviewControls";
+import { appState } from "../apps/reviewControls";
 import { useOpenApp } from "../apps/useOpenApp";
 import { defaultInboxCaptureTitle } from "@dohc/workspace-contracts/inbox";
 import { OfflineBand } from "../notices/OfflineBand";
@@ -936,7 +935,7 @@ const AppRow = memo(function AppRow(props: {
   const { update, name, approvedBefore, onPressIn, actions } = props;
   const note = props.unsent ? appWords.notSentLatest : null;
   const theme = useTheme();
-  const opens = opensFromHome(props.app, canOpenApps);
+  const opens = props.app.approved;
   const app = opens ? props.app : (update ?? props.app);
   const state = appState(app, approvedBefore);
   const made = app.member

@@ -33,7 +33,6 @@ const still = new AbortController().signal;
 function setup(
   options: {
     signIn?: ReturnType<typeof signedIn>;
-    canOpen?: boolean;
     cache?: ReadCache;
     ends?: ScopedEnds;
   } = {},
@@ -46,7 +45,6 @@ function setup(
     workspaceId: "ws-1",
     runner,
     fetch: server.fetch,
-    canOpen: options.canOpen ?? true,
     cache: options.cache ?? createReadCache(),
     ends: options.ends ?? createScopedEnds(),
   });
@@ -124,14 +122,6 @@ describe("a launch", () => {
     runner.end();
     expect(runner.stopped()).toBeNull();
   });
-
-  it("opens nothing in a build that can't run apps", async () => {
-    const { server, runner, apps } = setup({ canOpen: false });
-    answerLaunch(server);
-    expect(await apps.open(app, still)).toBe(false);
-    expect(server.calls).toEqual([]);
-    expect(runner.state()).toBeNull();
-  });
 });
 
 describe("teardown", () => {
@@ -160,7 +150,6 @@ describe("teardown", () => {
         workspaceId: "ws-1",
         runner,
         fetch: server.fetch,
-        canOpen: true,
         cache: createReadCache(),
         ends: createScopedEnds(),
       });
@@ -278,7 +267,6 @@ describe("teardown", () => {
       workspaceId: "ws-2",
       runner,
       fetch: server.fetch,
-      canOpen: true,
       cache: createReadCache(),
       ends: createScopedEnds(),
     }).stop();

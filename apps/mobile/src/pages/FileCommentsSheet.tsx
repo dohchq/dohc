@@ -22,7 +22,6 @@ import { localAuthor, localMessage } from "../conversation/serverMessages";
 import { useConversationWrites, useLocalActions, useOutboxState } from "../conversation/useOutbox";
 import { SheetModal } from "../home/FileNameSheet";
 import { ActionPill } from "../notices/ActionPill";
-import { phoneWrites } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme, workspaceMarkFills } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
@@ -53,8 +52,8 @@ export function FileCommentsSheet(props: {
     () => signIn.isCurrent() && activation !== null && scope.shows(activation),
     [signIn, scope, activation],
   );
-  const writes = useConversationWrites(outbox, phoneWrites, isCurrent);
-  const blocked = outboxState ? blockedBy(outboxState, phoneWrites) : "loading";
+  const writes = useConversationWrites(outbox, isCurrent);
+  const blocked = outboxState ? blockedBy(outboxState) : "loading";
   const actions = useLocalActions(writes, blocked !== null);
   const problem = useMemo(
     () => outboxProblem(outboxState, blocked, () => outbox.wake()),
@@ -97,7 +96,7 @@ export function FileCommentsSheet(props: {
   }, [open, savedKey, data, path]);
 
   const sendState = fileCommentSendState({
-    enabled: data !== null && phoneWrites,
+    enabled: data !== null,
     joined: data?.joined === true,
     objectId,
     readObjectId: state.value ? state.value.fileObjectId : undefined,

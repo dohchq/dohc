@@ -84,7 +84,6 @@ const actionFor = (
 ) =>
   noticeAction(record, {
     list: listed(),
-    writes: true,
     signIn: current,
     reads: new Map(read ? [[KEY, read]] : []),
     ...overrides,
@@ -126,14 +125,14 @@ describe("which Notice offers Reply", () => {
       { status: "loading" } as const,
     ]) {
       expect(actionFor(mention, verified, { list })).toEqual({ kind: "elsewhere" });
-      expect(replyCandidate(mention, list, true)).toBeNull();
+      expect(replyCandidate(mention, list)).toBeNull();
     }
   });
 
   it("offers no reply or answer in a workspace the account joined, which the phone only reads", () => {
     const list = listed([{ ...trip, role: "member" }]);
-    expect(replyCandidate(mention, list, true)).toBeNull();
-    expect(candidateOf(mention, list, true)).toBeNull();
+    expect(replyCandidate(mention, list)).toBeNull();
+    expect(candidateOf(mention, list)).toBeNull();
   });
 });
 
@@ -352,7 +351,6 @@ describe("which Notice offers Answer", () => {
       { ...asked, workspaceId: "w2" },
       {
         list: listed([trip, fundraiser]),
-        writes: true,
         signIn: current,
         reads: new Map([[targetKey({ workspaceId: "w2", threadId: "t1" }), open]]),
       },
@@ -363,7 +361,6 @@ describe("which Notice offers Answer", () => {
       answerCandidate(
         { ...asked, workspaceId: "w2" },
         listed([trip, { ...fundraiser, showOnPhone: false }]),
-        true,
       ),
     ).toBeNull();
   });
@@ -471,7 +468,7 @@ describe("the reads behind Answer", () => {
     expect(targets.state().size).toBe(1);
     // Show on phone turned off, here or elsewhere: the screen's next want names no target in that workspace.
     const hidden = listed([{ ...trip, showOnPhone: false }]);
-    targets.want(answerCandidate(asked, hidden, true) ? [ANSWER] : []);
+    targets.want(answerCandidate(asked, hidden) ? [ANSWER] : []);
     expect(targets.state().size).toBe(0);
     // Wanted again once it shows, it reads again from nothing.
     targets.want([ANSWER]);

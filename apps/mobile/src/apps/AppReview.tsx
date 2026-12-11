@@ -14,7 +14,6 @@ import { confirm } from "../confirm";
 import { ActionPill } from "../notices/ActionPill";
 import { requestGenerations, ServerError, shownProblem } from "../server/client";
 import { appName, shortVersion, type AppReview, type AppSource } from "../server/phoneApps";
-import { phoneWrites } from "../server/phoneWrites";
 import { replacingReview } from "../home/homeModel";
 import { useTheme } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
@@ -22,7 +21,6 @@ import { HoldRow, ScreenFailure, useHeld } from "../workspace/ListStates";
 import { haptics } from "../haptics";
 import { useProblemText } from "../workspace/useView";
 import type { AppRunner, WorkspaceApps } from "./appStore";
-import { canOpenApps } from "./canOpenApps";
 import { reviewControls, reviewStatus } from "./reviewControls";
 import { RowPressable } from "../useRowPress";
 import { Rotating } from "../Rotating";
@@ -30,11 +28,10 @@ import { Rotating } from "../Rotating";
 // An app's review, from Home: when it was published, who published or made it, what it can reach, its version and
 // declared source under Details, and Approve, Open and Revoke. A newer copy of the person's approved app says whether
 // its permissions changed, by the server's exact comparison, and marks each Collection and operation it newly or
-// differently reaches. Approve and Allow open the app too, where this build can.
+// differently reaches. Approve and Allow open the app too.
 // Revoke on the person's own app revokes every approved version of it (appStore.ts), and shows while any one stands. A
-// Member app lists only what both its author and the person can do, and Allow and open allows exactly that. Approve,
-// Allow and Open need phone writes (canOpenApps.ts). Revoke shows on every phone, as an account-wide approval's way
-// back. Answers land only while their request is the latest and their sign-in and workspace are still open. Errors
+// Member app lists only what both its author and the person can do, and Allow and open allows exactly that. Revoke
+// shows on every phone, as an account-wide approval's way back. Answers land only while their request is the latest and their sign-in and workspace are still open. Errors
 // show in place, as on any screen outside the tabs.
 
 let publishedOffset = Number.NaN;
@@ -239,7 +236,6 @@ function Review({
           if (here()) haptics.landed();
         }
         failed = appWords.openFailed;
-        if (!canOpenApps) return;
         setRunning("open");
         await launch(app);
       },
@@ -292,7 +288,7 @@ function Review({
     ? {
         Mark: review.approved ? ShieldCheck : ShieldQuestion,
         color: review.approved ? theme.accent : theme.muted,
-        text: reviewStatus(review, phoneWrites),
+        text: reviewStatus(review),
       }
     : change.unchanged
       ? { Mark: ShieldCheck, color: theme.success, text: appWords.permissionsUnchanged }
@@ -309,7 +305,7 @@ function Review({
   };
   const tag = (text: string | null) =>
     text ? <Text style={[styles.mark, { color: theme.warning }]}> {text}</Text> : null;
-  const controls = reviewControls(review, { phoneWrites, canOpen: canOpenApps });
+  const controls = reviewControls(review);
   const revocable =
     !review.restorable && (controls.revoke || apps.copiesToRevoke(review).length > 1);
   const working =
@@ -362,9 +358,6 @@ function Review({
             : appWords.publishedByAgent}
         </Text>
       ) : null}
-      {canOpenApps ? null : (
-        <Text style={[styles.note, { color: theme.muted }]}>{appWords.cantOpenHere}</Text>
-      )}
       {controls.open ? (
         <Button label={appWords.open} onPress={open} disabled={waiting} busy={working} />
       ) : null}
@@ -431,7 +424,7 @@ function Review({
       ))}
       <Text style={[styles.note, { color: theme.muted }]}>{appWords.sendsElsewhere}</Text>
 
-      {!review.restorable && !member && phoneWrites && review.previousVersions.length > 0 ? (
+      {!review.restorable && !member && review.previousVersions.length > 0 ? (
         <>
           <Text style={[styles.heading, { color: theme.ink }]} accessibilityRole="header">
             {appWords.earlierVersions}

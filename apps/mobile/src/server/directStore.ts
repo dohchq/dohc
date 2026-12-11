@@ -33,7 +33,6 @@ import { isFields } from "./api";
 import type { CacheRows, SavedView } from "./cacheRows";
 import { ServerError, shownProblem } from "./client";
 import { sleep } from "./deviceFlow";
-import { phoneWrites } from "./phoneWrites";
 import { directCacheScope } from "./workspaceData";
 
 export const DIRECT_PAGE_SIZE = 50;
@@ -276,13 +275,11 @@ export function createDirectStore(options: {
   readonly now?: () => number;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly activityWaitMs?: number;
-  readonly writes?: boolean;
 }): DirectStore {
   const { signIn, cache } = options;
   const now = options.now ?? Date.now;
   const wait = options.sleep ?? sleep;
   const waitMs = options.activityWaitMs ?? DIRECT_ACTIVITY_MAX_WAIT_MS;
-  const canWrite = options.writes ?? phoneWrites;
   const scope = directCacheScope(signIn);
   const listeners = new Set<() => void>();
   const everything = new AbortController();
@@ -694,7 +691,6 @@ export function createDirectStore(options: {
       if (unsent.get(key)?.messageId === messageId) unsent.delete(key);
     },
     async sendMessage(input) {
-      if (!canWrite) throw new ServerError("refused");
       const attached = Boolean(input.attachmentIds && input.attachmentIds.length > 0);
       if (attached) {
         if (
@@ -718,7 +714,6 @@ export function createDirectStore(options: {
       return result;
     },
     async uploadAttachment(input, signal) {
-      if (!canWrite) throw new ServerError("refused");
       if (!alive()) throw new ServerError("cancelled");
       if (
         !isDirectAttachmentFilename(input.filename) ||
@@ -742,7 +737,6 @@ export function createDirectStore(options: {
       return uploaded;
     },
     async deleteStagedAttachment(attachmentId, signal) {
-      if (!canWrite) throw new ServerError("refused");
       await call("DELETE", stagedAttachmentRoute(attachmentId), parseOk, undefined, signal);
     },
     async downloadAttachment(conversationId, attachmentId, signal) {
@@ -761,7 +755,6 @@ export function createDirectStore(options: {
       return bytes;
     },
     async deleteAttachment(conversationId, attachmentId, signal) {
-      if (!canWrite) throw new ServerError("refused");
       await call(
         "DELETE",
         attachmentRoute(DIRECT_ROUTES.deleteAttachment, conversationId, attachmentId),
@@ -806,7 +799,6 @@ export function createDirectStore(options: {
       );
     },
     async setBlocked(conversationId, blocked) {
-      if (!canWrite) throw new ServerError("refused");
       await call("POST", routeFor(DIRECT_ROUTES.block, conversationId), parseOk, { blocked });
       patch(conversationId, (c) => ({ ...c, person: { ...c.person, blocked } }));
       void fetchList();

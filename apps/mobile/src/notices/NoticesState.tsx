@@ -21,7 +21,6 @@ import { sampleBuild } from "../sampleBuild";
 import type { NoticeRecord } from "../server/notices";
 import { isStorageProblem, type NoticeFailure, type NoticeListState } from "../server/noticeStore";
 import { serverName } from "../server/origin";
-import { phoneWrites } from "../server/phoneWrites";
 import { readChats, readThread } from "../server/workspaceReads";
 import { failureStep, type Cover, type Reported } from "../workspace/failureReports";
 import { useCover } from "../workspace/serverUnreachable";
@@ -180,7 +179,6 @@ function useSampleAnswers(notices: readonly PhoneNotice[]): readonly PhoneNotice
     createNoticeEditor({
       signIn: always,
       outbox,
-      enabled: outbox !== null,
       verify: (noticeId) => {
         const ask = asks?.find((each) => each.notice.id === noticeId);
         return ask && sample ? verifiedQuestion(ask.target, sample.answerRead) : null;
@@ -195,7 +193,7 @@ function useSampleAnswers(notices: readonly PhoneNotice[]): readonly PhoneNotice
     }),
   );
   const visit = useSyncExternalStore(editor.subscribe, editor.state);
-  const actions = useLocalActions(editor.recovery, state ? blockedBy(state, true) !== null : true);
+  const actions = useLocalActions(editor.recovery, state ? blockedBy(state) !== null : true);
   return useMemo(() => {
     if (!asks || !sample) return notices;
     const answersOf = answerLookup(state, sample.answerScope);
@@ -236,8 +234,6 @@ const NO_NOTICES: NoticeListState = {
 };
 const noSubscribe = () => () => undefined;
 const noState = () => NO_NOTICES;
-const NO_READS: ReadonlyMap<string, TargetRead> = new Map();
-const noReads = () => NO_READS;
 const NO_ANSWERS: readonly OutboxRecord[] = [];
 const noVersion = () => 0;
 const sameIds = (a: readonly string[], b: readonly string[]) =>
@@ -260,27 +256,25 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   const router = useRouter();
   const showToast = useShowToast();
   const signIn = useSignIn();
-  const outboxState = useOutboxState(phoneWrites ? outbox : null);
+  const outboxState = useOutboxState(outbox);
 
-  // The reads behind Reply and Answer, one sign-in's, made only where phone writes are on. Making one starts nothing:
+  // The reads behind Reply and Answer, one sign-in's. Making one starts nothing:
   // rows on screen ask for theirs through `see`. An agent's question also reads its workspace's chat list, so its answer
   // goes where the open thread would put it. A read that shows a saved answer's reply hands it off, as the open
   // workspace's reads do. Nothing here marks a thread read.
   const targets = useMemo(
     () =>
-      phoneWrites
-        ? createNoticeTargets({
-            signIn,
-            read: (workspaceId, threadId, signal) =>
-              readThread(signIn.client, workspaceId, threadId, signal),
-            readChats: (workspaceId, signal) => readChats(signIn.client, workspaceId, signal),
-            onThread: (workspaceId, thread) => outbox.handoff(signIn, workspaceId, thread.messages),
-          })
-        : null,
+      createNoticeTargets({
+        signIn,
+        read: (workspaceId, threadId, signal) =>
+          readThread(signIn.client, workspaceId, threadId, signal),
+        readChats: (workspaceId, signal) => readChats(signIn.client, workspaceId, signal),
+        onThread: (workspaceId, thread) => outbox.handoff(signIn, workspaceId, thread.messages),
+      }),
     [signIn, outbox],
   );
-  useEffect(() => () => targets?.stop(), [targets]);
-  const reads = useSyncExternalStore(targets?.subscribe ?? noSubscribe, targets?.state ?? noReads);
+  useEffect(() => () => targets.stop(), [targets]);
+  const reads = useSyncExternalStore(targets.subscribe, targets.state);
   // Each record by its row's ID, built once per change of the records, so a row on screen finds its record at once.
   const recordsById = useMemo(() => {
     const byId = new Map<string, NoticeRecord>();
@@ -308,14 +302,12 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
     () =>
       createNoticeEditor({
         signIn,
-        outbox: phoneWrites ? outbox : null,
-        enabled: phoneWrites,
+        outbox,
         verify: (noticeId) => {
           const { workspaces: list, recordsById: byId } = latest.current;
           const record = byId.get(noticeId);
-          const candidate =
-            record && signIn.isCurrent() ? answerCandidate(record, list, phoneWrites) : null;
-          return candidate && targets
+          const candidate = record && signIn.isCurrent() ? answerCandidate(record, list) : null;
+          return candidate
             ? verifiedQuestion(candidate, targets.state().get(targetKey(candidate)))
             : null;
         },
@@ -328,7 +320,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   const visit = useSyncExternalStore(editor.subscribe, editor.state);
   const answerActions = useLocalActions(
     editor.recovery,
-    outboxState ? blockedBy(outboxState, phoneWrites) !== null : true,
+    outboxState ? blockedBy(outboxState) !== null : true,
   );
 
   // Opening reads the Notice, and opens its target in its own workspace. It never runs anything.
@@ -372,9 +364,8 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
       const list = latest.current.workspaces;
       const action = noticeAction(record, {
         list,
-        writes: phoneWrites,
         signIn,
-        reads: targets?.state() ?? NO_READS,
+        reads: targets.state(),
       });
       if (action.kind !== "reply") {
         const target = phoneTarget(record, list);
@@ -411,8 +402,8 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   );
   const retryTarget = useCallback(
     (record: NoticeRecord) => {
-      const target = candidateOf(record, latest.current.workspaces, phoneWrites);
-      if (target) targets?.retry(target);
+      const target = candidateOf(record, latest.current.workspaces);
+      if (target) targets.retry(target);
     },
     [targets],
   );
@@ -454,10 +445,10 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   const relayNotices = useMemo(
     () =>
       relay.notices.map((record) => {
-        const candidate = candidateOf(record, workspaces, phoneWrites);
+        const candidate = candidateOf(record, workspaces);
         const read = candidate ? reads.get(targetKey(candidate)) : undefined;
         // The answers this phone keeps show whatever the list says now, so one for a hidden workspace keeps Discard.
-        const named = phoneWrites ? namedQuestion(record) : null;
+        const named = namedQuestion(record);
         const answers = named ? answersOf(named.workspaceId, named.messageId) : NO_ANSWERS;
         const editing = visit?.noticeId === `relay:${record.noticeId}` ? visit : null;
         const asked = candidate?.answer === true && signIn.isCurrent() ? candidate : null;
@@ -478,7 +469,6 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
           return known.notice;
         const action = noticeAction(record, {
           list: workspaces,
-          writes: phoneWrites,
           signIn,
           reads,
           answers: answersFor,
@@ -555,7 +545,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
     for (const id of ids) {
       const record = recordsById.get(id);
       if (!record) continue;
-      const candidate = answerCandidate(record, workspaces, phoneWrites);
+      const candidate = answerCandidate(record, workspaces);
       if (!candidate || !signIn.isCurrent()) continue;
       const read = reads.get(targetKey(candidate));
       if (read && answerReply(shownQuestion(candidate, read)) !== null)
@@ -595,21 +585,20 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   // showing on the phone, which also drops its read.
   const visible = useRef<readonly string[]>([]);
   const wantVisible = useCallback(() => {
-    if (!targets) return;
     // The open answer's row first, so its read starts ahead of the rows merely on screen.
     const ids = new Set<string>();
     const { workspaces: list, recordsById: byId } = latest.current;
     const editing = editor.state();
     if (editing) {
       const record = byId.get(editing.noticeId);
-      if (record && answerCandidate(record, list, phoneWrites)) ids.add(editing.noticeId);
+      if (record && answerCandidate(record, list)) ids.add(editing.noticeId);
       else editor.close(editing.noticeId);
     }
     for (const id of visible.current) ids.add(id);
     const wanted: MessageTarget[] = [];
     for (const id of ids) {
       const record = byId.get(id);
-      const candidate = record ? candidateOf(record, list, phoneWrites) : null;
+      const candidate = record ? candidateOf(record, list) : null;
       if (candidate) wanted.push(candidate);
     }
     targets.want(wanted);
@@ -631,10 +620,9 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   // record off, and the server's state takes over from the phone's.
   const reread = useMemo(() => new Set<string>(), [targets]);
   useEffect(() => {
-    if (!targets) return;
     const { workspaces: list, records } = latest.current;
     const questions = records.flatMap((record) => {
-      const candidate = answerCandidate(record, list, phoneWrites);
+      const candidate = answerCandidate(record, list);
       return candidate ? [candidate] : [];
     });
     rereadSaved(questions, answersFor, targets.retry, reread);
@@ -709,7 +697,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
     if (direct?.state().problem) direct.retry();
     else void direct?.refresh();
     reloadWorkspaces();
-    targets?.refresh();
+    targets.refresh();
     return settled;
   }, [direct, store, reloadWorkspaces, targets]);
 
