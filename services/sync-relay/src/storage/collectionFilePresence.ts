@@ -98,7 +98,7 @@ export function collectionFilePaths(
 }
 
 /** The Collection a main dataset.json names: undefined with no file there, null when it names none. */
-function namedCollection(
+export function namedCollection(
   storage: StorageContext,
   workspaceId: string,
   path: string,

@@ -207,7 +207,8 @@ One statement's parameters may use 256 KiB as JSON, so a large document fits in 
 To pass a list, bind it as JSON text and read it with `json_each`, such as `WHERE id IN (SELECT value FROM json_each(?))`.
 SQL that the operation can't use, such as a table the operation doesn't list, is refused as `sql_not_allowed` with the table or function named.
 The host verifies `ctx.caller`.
-`ctx.caller.kind` says who asked: `owner`, `named` for a person the owner granted access, `link` for someone with a share link, or `automation` for an automation on the Collection.
+`ctx.caller.kind` says who asked: `owner`, `named` for a person the owner granted access, `link` for someone with a share link, `automation` for an automation on the Collection, or `webhook` for an incoming webhook.
+A webhook caller has `webhookId`. It runs only an action whose `access` is `"webhook"`, with the post's JSON body as the input, and anyone who has the webhook's address can send that body. No app, grant, link, or folder default can run such an action.
 A link caller has `grantId`, the link's ID. The owner copies it from **Share**, the link's **Link options**, then **Copy link ID**.
 An automation caller has `automationId`, such as `collection:Invoices#mark-paid`.
 It is not the owner: an operation that allows only the owner refuses it.

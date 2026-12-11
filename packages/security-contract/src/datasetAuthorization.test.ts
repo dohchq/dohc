@@ -326,6 +326,39 @@ describe("assessAppDatasetDrift", () => {
     expect(widenedAccess.status).toBe("incompatible");
     expect(widenedAccess.reasons[0]).toContain("changed who can run it");
 
+    // Anyone with a webhook's address runs a webhook action.
+    const helperToWebhookDef = structuredClone(rev1.definition);
+    Object.assign(helperToWebhookDef.operations[2]!, {
+      kind: "action",
+      readOnly: false,
+      access: "webhook",
+    });
+    const helperCap = resolveAppDatasetCapability(
+      {
+        kind: "dataset",
+        datasetId: rev1.datasetId,
+        revision: rev1.revision,
+        revisionSha256: rev1.revisionSha256,
+        operationIds: [id(12)],
+      },
+      rev1,
+    );
+    const toWebhook = assessAppDatasetDrift(helperCap, makeRevision(helperToWebhookDef, 2), {
+      scope: "link",
+      bindingCurrent: false,
+      pinnedRevision: rev1,
+    });
+    expect(toWebhook.reasons).toContainEqual(expect.stringContaining("changed who can run it"));
+    const localToWebhook = assessAppDatasetDrift(helperCap, makeRevision(helperToWebhookDef, 2), {
+      scope: "local",
+      bindingCurrent: false,
+      pinnedRevision: rev1,
+    });
+    expect(localToWebhook.status).toBe("incompatible");
+    expect(localToWebhook.reasons).toContainEqual(
+      expect.stringContaining("changed who can run it"),
+    );
+
     const customRev1 = makeRevision(baseDefinition(), 1, {
       generated: false,
       operationSource: "v1",

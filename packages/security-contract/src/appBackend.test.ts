@@ -52,6 +52,7 @@ describe("verified app backend callers", () => {
     { kind: "named", userId: "person", grantId: "grant", access: "edit", helper: true },
     { kind: "owner", userId: "owner" },
     { kind: "automation", automationId: "collection:Invoices#mark-paid" },
+    { kind: "webhook", webhookId: "whk_1" },
   ];
 
   it("parses verified caller records", () => {
@@ -67,6 +68,8 @@ describe("verified app backend callers", () => {
     { kind: "automation", automationId: "collection:Invoices#mark-paid", userId: "owner" },
     { kind: "automation", automationId: "collection:Invoices#mark-paid", depth: 1 },
     { kind: "automation", automationId: "" },
+    { kind: "webhook", webhookId: "whk_1", userId: "owner" },
+    { kind: "webhook", webhookId: "" },
   ])("rejects widened or incomplete caller records: %j", (caller) => {
     expect(() => parseAppBackendCaller(caller)).toThrow();
   });

@@ -166,7 +166,9 @@ function Permissions({
     request = useRef(0),
     locked = useRef(false);
   const target: Target = { workspaceId, datasetPath, expectedDatasetId: dataset.datasetId };
-  const actions = dataset.operations.filter((operation) => operation.access !== "owner");
+  const actions = dataset.operations.filter(
+    (operation) => operation.access !== "owner" && operation.access !== "webhook",
+  );
   async function load(after?: string) {
     if (!alive.current || locked.current) return;
     const token = ++request.current;

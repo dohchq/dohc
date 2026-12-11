@@ -16,7 +16,13 @@ import {
   NOTICE_TITLE_MAX_CHARS,
 } from "@dohc/workspace-contracts/relay";
 import { COLLECTION_SCHEMA_FILE } from "./shareFilter";
+import type { DatasetWebhookOutcome } from "./datasetWebhooks";
 import type { SyncRelayStorage } from "./storage";
+import type {
+  ClaimedIncomingWebhookDelivery,
+  IncomingWebhookAuthorityFailure,
+  IncomingWebhookLease,
+} from "./storage/incomingWebhooks";
 
 export interface IncomingWebhookDrainAdapter {
   getActiveVersion(input: { workspaceId: string }): Promise<{ id: string } | null>;
@@ -62,6 +68,11 @@ export interface IncomingWebhookDrainContext {
   readonly isRecordPublished?: (recordPath: string) => boolean;
   readonly onWritten: () => void;
   readonly onError: (context: string, error: unknown) => void;
+  /** Runs a Dataset webhook's action. Without it, Dataset deliveries wait. */
+  readonly deliverDataset?: (
+    claimed: ClaimedIncomingWebhookDelivery,
+    lease: IncomingWebhookLease,
+  ) => Promise<DatasetWebhookOutcome>;
 }
 
 export interface IncomingWebhookDrainResult {
@@ -74,6 +85,38 @@ const SHARE_PAUSE_REASON =
 
 function sanitizeNoticeText(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim();
+}
+
+/** Tells a workspace's owner about one of its webhooks. A Notice that fails to post never stops the work that sent it. */
+export function postIncomingWebhookNotice(
+  storage: SyncRelayStorage,
+  input: {
+    noticeId: string;
+    ownerUserId: string;
+    workspaceId: string;
+    title: string;
+    body: string;
+    path: string;
+    nowMs: number;
+  },
+): void {
+  try {
+    storage.postNotice({
+      noticeId: input.noticeId,
+      recipientUserId: input.ownerUserId,
+      reach: { workspaceId: input.workspaceId },
+      kind: "automation-failed",
+      title: cutText(sanitizeNoticeText(input.title), NOTICE_TITLE_MAX_CHARS),
+      body: cutText(input.body, NOTICE_BODY_MAX_CHARS),
+      target: { path: input.path },
+      originInstallId: "sync-relay",
+      senderUserId: input.ownerUserId,
+      senderLabel: "dohc server",
+      nowMs: input.nowMs,
+    });
+  } catch {
+    // Notice persistence errors must never disrupt the work that posts it.
+  }
 }
 
 function parseStoredHeaders(headersJson: string): Record<string, string> {
@@ -105,7 +148,7 @@ export async function drainIncomingWebhooksForWorkspace(
       readonly acceptedGeneration: number;
       readonly acceptedLeaseId: string;
     },
-    reason: "fenced" | "delivery-changed" | "paused" | "shared" | "missing",
+    reason: IncomingWebhookAuthorityFailure,
   ): "stop" | "continue" => {
     if (reason === "fenced") return "stop";
     progressed = true;
@@ -125,6 +168,29 @@ export async function drainIncomingWebhooksForWorkspace(
     });
     return "continue";
   };
+
+  const notice = (
+    claimed: ClaimedIncomingWebhookDelivery,
+    why: string,
+    nowMs: number,
+    kind: "paused" | "refused" | "failed" = "failed",
+  ) =>
+    postIncomingWebhookNotice(context.storage, {
+      // Anyone with the address can send a body the action refuses, so refusals share one Notice a day.
+      noticeId:
+        kind === "refused"
+          ? `incoming-webhook-refused:${claimed.webhookId}:${new Date(nowMs).toISOString().slice(0, 10)}`
+          : `incoming-webhook-${kind}:${claimed.deliveryId}`,
+      ownerUserId: context.ownerUserId,
+      workspaceId: context.workspaceId,
+      title: `Incoming webhook "${sanitizeNoticeText(claimed.webhookName) || "Webhook"}" ${kind === "paused" ? "paused" : "failed to deliver"}`,
+      body:
+        kind === "paused"
+          ? why
+          : `Delivery ${claimed.deliveryId} ${why} Resend from the source or inspect this webhook in Settings.`,
+      path: claimed.collectionPath,
+      nowMs,
+    });
 
   for (;;) {
     const generation = context.currentGeneration();
@@ -153,6 +219,56 @@ export async function drainIncomingWebhooksForWorkspace(
       return { settled: settledCount, progressed };
     }
     try {
+      if (claimed.dataset) {
+        const lease = {
+          workspaceId: context.workspaceId,
+          webhookId: claimed.webhookId,
+          deliveryId: claimed.deliveryId,
+          installId,
+          generation: claimed.acceptedGeneration,
+          leaseId: claimed.acceptedLeaseId,
+        };
+        if (!context.deliverDataset) {
+          context.storage.releaseAcceptedIncomingWebhookDelivery({
+            ...lease,
+            nowMs: context.nowMs(),
+          });
+          return { settled: settledCount, progressed };
+        }
+        const outcome = await context.deliverDataset(claimed, lease);
+        if ("stop" in outcome) {
+          if (handleAuthorityFailure(claimed, outcome.stop) === "stop")
+            return { settled: settledCount, progressed };
+          continue;
+        }
+        progressed = true;
+        if ("settled" in outcome) {
+          settledCount += 1;
+          context.onWritten();
+        } else {
+          const now = context.nowMs();
+          const paused = "paused" in outcome;
+          const error = paused ? outcome.paused : outcome.failed;
+          if (
+            context.storage.settleIncomingWebhookDelivery({
+              ...lease,
+              state: paused ? "paused" : "failed",
+              error,
+              ...(paused ? { pauseWebhookReason: error } : {}),
+              nowMs: now,
+            })
+          )
+            notice(
+              claimed,
+              paused
+                ? error
+                : `was refused: ${sanitizeNoticeText(error)} Later refusals today get no Notice.`,
+              now,
+              paused ? "paused" : "refused",
+            );
+        }
+        continue;
+      }
       const version = await context.adapter.getActiveVersion({
         workspaceId: context.workspaceId,
       });
@@ -437,31 +553,7 @@ export async function drainIncomingWebhooksForWorkspace(
         nowMs: now,
       });
       if (attempt.outcome === "failed") {
-        try {
-          context.storage.postNotice({
-            noticeId: `incoming-webhook-failed:${claimed.deliveryId}`,
-            recipientUserId: context.ownerUserId,
-            reach: { workspaceId: context.workspaceId },
-            kind: "automation-failed",
-            title: cutText(
-              `Incoming webhook "${sanitizeNoticeText(claimed.webhookName) || "Webhook"}" failed to deliver`,
-              NOTICE_TITLE_MAX_CHARS,
-            ),
-            body: cutText(
-              `Delivery ${claimed.deliveryId} failed after ${attempt.attemptCount} attempts: ${errorMessage} Resend from the source or inspect this webhook in Settings.`,
-              NOTICE_BODY_MAX_CHARS,
-            ),
-            target: {
-              path: claimed.collectionPath,
-            },
-            originInstallId: "sync-relay",
-            senderUserId: context.ownerUserId,
-            senderLabel: "dohc server",
-            nowMs: now,
-          });
-        } catch {
-          // Notice persistence errors must never disrupt the webhook drain loop.
-        }
+        notice(claimed, `failed after ${attempt.attemptCount} attempts: ${errorMessage}`, now);
       }
       if (attempt.outcome !== "ignored") {
         progressed = true;

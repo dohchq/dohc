@@ -5,6 +5,7 @@ import {
   type ShareAccess,
 } from "@dohc/security-contract/share-selector";
 import { createDatasetAutomations, createDatasetAutomationAuthority } from "./datasetAutomations";
+import { createDatasetWebhooks } from "./datasetWebhooks";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mkdir, realpath } from "node:fs/promises";
@@ -285,6 +286,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     if (closing) throw new Error("Dataset host is closed.");
   }
   const automationAuthority = createDatasetAutomationAuthority(current, storage);
+  let webhooks!: ReturnType<typeof createDatasetWebhooks>;
   const automationListeners = new Set<(workspaceId: string, failed: boolean) => void>();
   function account(workspaceId: string, datasetId: string, bytes: number, create = false): void {
     current();
@@ -1148,6 +1150,13 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     current();
     const automation = automationAuthority.resolve(auth, request.workspaceId, request.access.kind);
     if (automation !== null) return automation;
+    const webhook = webhooks.resolve(
+      auth,
+      request.workspaceId,
+      request.datasetId,
+      request.access.kind,
+    );
+    if (webhook !== null) return webhook;
     if (request.access.kind === "app") {
       if (!request.datasetId) throw notFound();
       return app(auth, request.workspaceId, request.datasetId, request.access.appId).authority;
@@ -1467,9 +1476,35 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           .prepare("DELETE FROM sync_relay_dataset_usage WHERE workspace_id=? AND dataset_id=?")
           .run(key.workspaceId, key.datasetId);
       },
-      operationResources(_auth, request) {
+      operationResources(auth, request) {
         enroll(request.workspaceId, request.datasetId, request.authority);
-        return files.resources(request, request.authority, request.input);
+        const resources = files.resources(request, request.authority, request.input);
+        const settle = webhooks.settle(auth);
+        // Before the commit counts its bytes, so the delivery's body and the change never count together.
+        return settle
+          ? {
+              ...resources,
+              accountAndAttach(allocation) {
+                settle();
+                resources.accountAndAttach(allocation);
+              },
+            }
+          : resources;
+      },
+    });
+    webhooks = createDatasetWebhooks({
+      host,
+      storage,
+      current,
+      nowMs,
+      fileMissing(workspaceId, datasetId) {
+        try {
+          requireCollectionFile(workspaceId, datasetId);
+          return false;
+        } catch (error) {
+          if (error instanceof RelayError && error.code === "app_collection_missing") return true;
+          throw error;
+        }
       },
     });
     storage.tx(() =>
@@ -1817,6 +1852,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         storage.db
           .prepare("SELECT 1 FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?")
           .get(workspaceId, datasetId) !== undefined,
+      webhooks,
       automations: createDatasetAutomations({
         host,
         storage,
@@ -2870,7 +2906,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             revision: approved.revision,
             revisionSha256: approved.revisionSha256,
             actions: approved.definition.operations
-              .filter((operation) => operation.access !== "owner")
+              .filter((operation) => operation.access !== "owner" && operation.access !== "webhook")
               .map(({ operationId, name, readOnly }) => ({ operationId, name, readOnly })),
           },
         };
@@ -2902,7 +2938,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
               const operation = approved.definition.operations.find(
                 (operation) => operation.operationId === operationId,
               );
-              if (!operation || operation.access === "owner")
+              if (!operation || operation.access === "owner" || operation.access === "webhook")
                 throw badRequest("Choose actions this Collection offers to members.");
               if (level !== "edit" && !operation.readOnly)
                 throw badRequest(

@@ -181,7 +181,7 @@ export interface ReachDatasetOperation {
   name: string;
   /** What the app calls the operation. */
   label: string;
-  access: "owner" | "helper" | "link";
+  access: "owner" | "helper" | "link" | "webhook";
 }
 
 /** A dataset's current data grants: the operations each principal may use. */
@@ -352,7 +352,7 @@ export function personHoldsOperation(
   if (roster.kind !== "owner" || userId === null) return false;
   if (userId === roster.ownerUserId || userId === roster.localPersonId || userId === localPersonId)
     return true;
-  if (step.operation.access === "owner") return false;
+  if (step.operation.access === "owner" || step.operation.access === "webhook") return false;
   return holdsDatasetGrant(
     {
       userId,
@@ -511,7 +511,7 @@ function checkOwnerStep(
       if (other === undefined) return ALLOWED;
       const { operation, collection: target } = step;
       const label = datasetOperationLabel(operation, step.operations);
-      if (operation.access === "owner") {
+      if (operation.access === "owner" || operation.access === "webhook") {
         return stop(
           `Only you can use ${label} in ${target.name}, and ${nameOf(other)} can also edit these automations.`,
           nameOf(other),

@@ -1608,6 +1608,12 @@ export async function startAutomationServer(options: AutomationServerOptions) {
             ws.executor.notifyClaimed();
           },
           onError: options.onError,
+          ...(options.datasetHost
+            ? {
+                deliverDataset: (claimed, lease) =>
+                  options.datasetHost!.webhooks.deliver(claimed, lease, replica.signal),
+              }
+            : {}),
         })
           .then(({ settled, progressed }) => {
             ws.drainingWebhooks = false;

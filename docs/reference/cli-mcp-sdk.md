@@ -704,7 +704,7 @@ Only the owner's own agents set up the workspace. Shared profiles do not offer t
 
 No arguments.
 
-Returns `{ kind: "none" } | { kind: "unavailable", message } | { kind: "ready", serverOrigin, webhooks: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, pendingCount, recentDeliveries }[], limit }`.
+Returns `{ kind: "none" } | { kind: "unavailable", message } | { kind: "ready", serverOrigin, webhooks: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, dataset?, pendingCount, recentDeliveries }[], limit }`.
 
 ### `dohc_use_server_for_automations`
 
@@ -718,7 +718,7 @@ Returns `{ ok: true, outcome, generation, handoverFrom } | { ok: false, reason }
 
 ### `dohc_create_incoming_webhook`
 
-Create an incoming webhook for a private Collection in a synced workspace the person you work for owns. collection is the Collection's folder, relative to the workspace root. Returns the address once, as endpointUrl. It is a secret: anyone who has it can add records, so give it only to the person you work for or the site that posts to it. For a service that signs its posts, pass signing with scheme stripe, github, or hmac-sha256 and the secret the service gives you (Stripe's whsec_ value), and optionally eventTypes to keep, such as ["checkout.session.completed"]. For an address that a public web page posts to, pass form.fields with the field names to keep, such as ["email", "source"]: it then takes only form posts, drops every other field, and allows each network a few posts a day. If you don't know whether a create worked, list incoming webhooks before you try again. Creating needs the server to run the workspace's automations (dohc_use_server_for_automations) with no handover waiting. Pause, rename, rotate, or delete it with the other incoming webhook tools.
+Create an incoming webhook in a synced workspace the person you work for owns. Each post adds a record to a private Collection or, with action, runs one action of a Collection the server hosts. collection is the Collection's folder, relative to the workspace root. Returns the address once, as endpointUrl. It is a secret: anyone who has it can add records or run the action, so give it only to the person you work for or the site that posts to it. For a service that signs its posts, pass signing with scheme stripe, github, or hmac-sha256 and the secret the service gives you (Stripe's whsec_ value), and optionally eventTypes to keep, such as ["checkout.session.completed"]. For an action, pass action with the action's name; its "access" must be "webhook". Each post's JSON body is the action's input, even on a shared Collection, and the address takes only JSON, so tell the person to set the sender to post JSON (GitHub posts forms by default). For an address that a public web page posts to, pass form.fields with the field names to keep, such as ["email", "source"]: it then takes only form posts, drops every other field, and allows each network a few posts a day. If you don't know whether a create worked, list incoming webhooks before you try again. Creating needs the server to run the workspace's automations (dohc_use_server_for_automations) with no handover waiting. Pause, rename, rotate, or delete it with the other incoming webhook tools.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -727,8 +727,9 @@ Changes the workspace, so a shared view does not offer it.
 - `form`: `{ fields: string[] }`
 - `signing`: `{ scheme: "stripe" | "github" | "hmac-sha256", secret: string, toleranceSeconds?: integer }`
 - `eventTypes`: `string[]`
+- `action`: `string`
 
-Returns `{ ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, pendingCount, recentDeliveries }, endpointUrl } | { ok: false, reason }`.
+Returns `{ ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, dataset?, pendingCount, recentDeliveries }, endpointUrl } | { ok: false, reason }`.
 
 ### `dohc_update_incoming_webhook`
 
@@ -742,7 +743,7 @@ Changes the workspace, so a shared view does not offer it.
 - `signing`: `{ scheme: "stripe" | "github" | "hmac-sha256", secret: string, toleranceSeconds?: integer } | null`
 - `eventTypes`: `string[] | null`
 
-Returns `{ ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, pendingCount, recentDeliveries } } | { ok: false, reason }`.
+Returns `{ ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, dataset?, pendingCount, recentDeliveries } } | { ok: false, reason }`.
 
 ### `dohc_rotate_incoming_webhook`
 
@@ -752,7 +753,7 @@ Changes the workspace, so a shared view does not offer it.
 
 - `webhookId`: `string`. Required.
 
-Returns `{ ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, pendingCount, recentDeliveries }, endpointUrl } | { ok: false, reason }`.
+Returns `{ ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, dataset?, pendingCount, recentDeliveries }, endpointUrl } | { ok: false, reason }`.
 
 ### `dohc_delete_incoming_webhook`
 
@@ -1515,7 +1516,7 @@ dohc webhook list [options]
 
 List this workspace's incoming webhooks and their recent deliveries.
 
-With `--json`, prints `{ schemaVersion, kind: "none" }` or `{ schemaVersion, kind: "unavailable", message }` or `{ schemaVersion, kind: "ready", serverOrigin, webhooks: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, pendingCount, recentDeliveries }[], limit }`.
+With `--json`, prints `{ schemaVersion, kind: "none" }` or `{ schemaVersion, kind: "unavailable", message }` or `{ schemaVersion, kind: "ready", serverOrigin, webhooks: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, dataset?, pendingCount, recentDeliveries }[], limit }`.
 
 #### `dohc webhook create`
 
@@ -1523,17 +1524,18 @@ With `--json`, prints `{ schemaVersion, kind: "none" }` or `{ schemaVersion, kin
 dohc webhook create <name> [options]
 ```
 
-Create an incoming webhook address that adds records to a private Collection.
+Create an incoming webhook address that adds records to a private Collection or runs one Collection action.
 
-The address is a secret: anyone who has it can add records. dohc shows it once. A website form address goes in a public page. It takes only form posts, keeps only the named fields, and allows each network a few posts a day. If you don't know whether a create worked, run dohc webhook list before you try again. Creating needs the server to run this workspace's automations, with no handover waiting, and a synced Collection. A signed address answers 401 to a post whose signature doesn't match its exact bytes, and queues each Stripe event or GitHub delivery once.
+The address is a secret: anyone who has it can add records or run the action. dohc shows it once. A website form address goes in a public page. It takes only form posts, keeps only the named fields, and allows each network a few posts a day. If you don't know whether a create worked, run dohc webhook list before you try again. Creating needs the server to run this workspace's automations, with no handover waiting, and a synced Collection. A signed address answers 401 to a post whose signature doesn't match its exact bytes, and queues each Stripe event or GitHub delivery once. With --action, the address runs that action even on a shared Collection. It takes only JSON, so set the sender to post JSON (GitHub posts forms by default).
 
 - `--collection <path>`: Required. The Collection's folder, relative to the workspace root.
 - `--form-fields <names>`: Make a website form address. Comma-separated field names to keep, such as email,source. dohc drops every other field.
+- `--action <name>`: Run this action of the Collection with each post's JSON body as its input. The action's "access" must be "webhook".
 - `--signing <scheme>`: Take only posts signed by the sender: stripe, github, or hmac-sha256. dohc reads the secret from DOHC_WEBHOOK_SIGNING_SECRET.
 - `--tolerance <seconds>`: With --signing stripe, how old a signature may be, up to 3600. Default 300.
 - `--event-types <types>`: Comma-separated event types to keep, such as checkout.session.completed. dohc answers others and drops them.
 
-With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, pendingCount, recentDeliveries }, endpointUrl }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, dataset?, pendingCount, recentDeliveries }, endpointUrl }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc webhook update`
 
@@ -1554,7 +1556,7 @@ Pausing can drop deliveries that haven't reached the Collection yet, and resumin
 - `--no-signing`: Take unsigned posts again.
 - `--all-events`: Keep every event type again.
 
-With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, pendingCount, recentDeliveries } }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, dataset?, pendingCount, recentDeliveries } }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc webhook rotate`
 
@@ -1566,7 +1568,7 @@ Replace an incoming webhook's address with a new one.
 
 The old address stops working at once, so whatever posts to it breaks until it gets the new one. dohc shows the new address once. If you don't see the new address, the old one may already be gone: rotate again and give the sender that address. dohc webhook list shows each webhook's id.
 
-With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, pendingCount, recentDeliveries }, endpointUrl }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, dataset?, pendingCount, recentDeliveries }, endpointUrl }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc webhook delete`
 

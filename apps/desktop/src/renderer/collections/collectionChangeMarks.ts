@@ -80,6 +80,7 @@ function classifyDatasetEntry(
   }
   if (!entry.by) return null;
   if (entry.by.kind === "agent") return { author: entry.by.name, actorKind: "agent" };
+  if (entry.by.kind === "webhook") return { author: entry.by.name, actorKind: "automation" };
   if (entry.by.kind === "link" || (entry.by.kind === "person" && entry.by.name !== "You"))
     return { author: entry.by.name, actorKind: "collaborator" };
   return null;

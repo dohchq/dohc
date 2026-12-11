@@ -3139,6 +3139,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return incomingWebhookStorage.settleIncomingWebhookDelivery(this, input);
   }
 
+  pauseIncomingWebhook(input: Parameters<typeof incomingWebhookStorage.pauseIncomingWebhook>[1]) {
+    return incomingWebhookStorage.pauseIncomingWebhook(this, input);
+  }
+
   releaseAcceptedIncomingWebhookDelivery(
     input: Parameters<typeof incomingWebhookStorage.releaseAcceptedIncomingWebhookDelivery>[1],
   ) {

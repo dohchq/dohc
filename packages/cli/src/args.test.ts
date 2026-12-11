@@ -106,6 +106,12 @@ describe("parseCliArguments", () => {
     ).toMatchObject({ verb: "webhookCreate", name: "Waitlist", collection: "forms/waitlist" });
     expect(
       parseCliArguments(
+        ["webhook", "create", "Orders", "--collection", "orders", "--action", "record_payment"],
+        {},
+      ),
+    ).toMatchObject({ verb: "webhookCreate", collection: "orders", action: "record_payment" });
+    expect(
+      parseCliArguments(
         [
           "webhook",
           "create",

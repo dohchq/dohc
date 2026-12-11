@@ -69,13 +69,15 @@ export function parseDatasetBinding(
     fail(
       `dataset binding revision (${result.revision}) or revisionSha256 does not match the approved revision (${approved.revision}). Remove revision and revisionSha256 from app.publish.json (or update them) and prepare again.`,
     );
-  const operations = new Set(
-    approved.definition.operations.map((operation) => operation.operationId),
+  const operations = new Map(
+    approved.definition.operations.map((operation) => [operation.operationId, operation]),
   );
   if (result.operationIds.some((id) => !operations.has(id)))
     fail(
       "dataset binding operationIds contains an operationId that is not in the approved revision. Run describe to list valid operationIds.",
     );
+  if (result.operationIds.some((id) => operations.get(id)!.access === "webhook"))
+    fail("dataset binding operationIds names a webhook action. Only incoming webhooks run it.");
   if (result.linkReads?.length && !hasGeneratedDatasetRevision(approved, lookup))
     fail("dataset binding linkReads is only allowed for generated Collection revisions.");
   for (const read of result.linkReads ?? []) {
@@ -428,6 +430,12 @@ export function assessAppDatasetDrift(
         const names = fieldNamesLabel(allTables, next.tableId, removed);
         push(`Action "${label}" no longer returns ${names || "some fields"}.`);
       }
+    }
+    // No app may run a webhook action, whatever its scope. This stays above the link checks:
+    // the action is already incompatible, so its fields need no check.
+    if (next.access === "webhook") {
+      push(`Action "${label}" changed who can run it.`);
+      continue;
     }
     if (options.scope !== "link") continue;
     if (prev.access === "link" && next.access !== "link")

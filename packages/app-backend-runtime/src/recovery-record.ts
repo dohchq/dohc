@@ -20,7 +20,13 @@ export function parseRecoveryHistoryRecord(
   const record = parseRecoveryJournalRecord(event, maxEventBytes);
   if ((author as { role?: unknown } | null)?.role !== undefined) {
     const { role } = recoveryObject(author, ["role"]);
-    if (role !== "owner" && role !== "named" && role !== "link" && role !== "agent")
+    if (
+      role !== "owner" &&
+      role !== "named" &&
+      role !== "link" &&
+      role !== "agent" &&
+      role !== "webhook"
+    )
       return invalidRecovery("invalid recovery author role.");
     return { ...record, author: { role } };
   }

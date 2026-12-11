@@ -28,8 +28,9 @@ import {
   parseIncomingWebhookContentType,
   type IncomingWebhookAllowedContentType,
 } from "@dohc/workspace-contracts/incoming-webhooks";
-import { cutText } from "@dohc/workspace-contracts/names";
-import { NOTICE_TITLE_MAX_CHARS } from "@dohc/workspace-contracts/relay";
+import { APP_BACKEND_INPUT_BYTES, appBackendLimit } from "@dohc/security-contract/app-backend";
+import type { RelayDatasetHost } from "./datasetHost";
+import { postIncomingWebhookNotice } from "./incomingWebhookDrain";
 import type { AutomationServer } from "./storage/automationHosts";
 import { badRequest, notFound, relayError } from "./errors";
 import type { SyncRelayStorage } from "./storage";
@@ -125,8 +126,8 @@ function opaqueNotFound(): Response {
 }
 
 class PayloadTooLargeError extends Error {
-  constructor() {
-    super(`Payload exceeds ${MAX_INCOMING_WEBHOOK_BODY_BYTES} bytes.`);
+  constructor(maxBytes: number, usedBytes: number, partial: boolean) {
+    super(appBackendLimit("Webhook body", maxBytes, usedBytes, "bytes", partial));
     this.name = "PayloadTooLargeError";
   }
 }
@@ -157,7 +158,7 @@ async function readStreamingBoundedBody(
   if (declaredLength !== null && /^\d+$/u.test(declaredLength.trim())) {
     const parsed = Number(declaredLength.trim());
     if (Number.isFinite(parsed) && parsed > maxBytes) {
-      throw new PayloadTooLargeError();
+      throw new PayloadTooLargeError(maxBytes, parsed, false);
     }
   }
   const stream = request.body;
@@ -188,7 +189,7 @@ async function readStreamingBoundedBody(
       total += chunk.byteLength;
       if (total > maxBytes) {
         await reader.cancel().catch(() => undefined);
-        throw new PayloadTooLargeError();
+        throw new PayloadTooLargeError(maxBytes, total, true);
       }
       chunks.push(chunk);
     }
@@ -242,6 +243,8 @@ export function createIncomingWebhookRoutes(options: {
   readonly limiters: ReturnType<typeof createIncomingWebhookLimiters>;
   readonly automationServer: AutomationServer | null;
   readonly secretKeyring: WorkspaceSecretKeyring | null;
+  /** Without it, webhooks can't run a Collection action. */
+  readonly datasetWebhooks?: Pick<RelayDatasetHost["webhooks"], "target" | "problem">;
 }) {
   const automationServerEnabled = options.automationServer !== null;
 
@@ -274,29 +277,15 @@ export function createIncomingWebhookRoutes(options: {
     readonly nowMs: number;
   }): void {
     const utcDay = new Date(input.nowMs).toISOString().slice(0, 10);
-    const noticeId = `incoming-webhook-cap:${input.webhookId}:${utcDay}`;
-    try {
-      options.storage.postNotice({
-        noticeId,
-        recipientUserId: input.ownerUserId,
-        reach: { workspaceId: input.workspaceId },
-        kind: "automation-failed",
-        title: cutText(
-          `Incoming webhook "${input.webhookName}" hit its daily limit`,
-          NOTICE_TITLE_MAX_CHARS,
-        ),
-        body: `This webhook reached ${INCOMING_WEBHOOK_DAILY_DELIVERY_CAP} deliveries/day. Additional deliveries are rejected with HTTP 429 until tomorrow UTC.`,
-        target: {
-          path: input.collectionPath,
-        },
-        originInstallId: "sync-relay",
-        senderUserId: input.ownerUserId,
-        senderLabel: "dohc server",
-        nowMs: input.nowMs,
-      });
-    } catch {
-      // Notice delivery failure must never mask the 429 webhook refusal.
-    }
+    postIncomingWebhookNotice(options.storage, {
+      noticeId: `incoming-webhook-cap:${input.webhookId}:${utcDay}`,
+      ownerUserId: input.ownerUserId,
+      workspaceId: input.workspaceId,
+      title: `Incoming webhook "${input.webhookName}" hit its daily limit`,
+      body: `This webhook reached ${INCOMING_WEBHOOK_DAILY_DELIVERY_CAP} deliveries/day. Additional deliveries are rejected with HTTP 429 until tomorrow UTC.`,
+      path: input.collectionPath,
+      nowMs: input.nowMs,
+    });
   }
 
   /**
@@ -344,7 +333,6 @@ export function createIncomingWebhookRoutes(options: {
         503,
       );
     }
-
     const form = resolved.form;
     if (form) {
       const sender = senderAddressKey(request.headers.get("x-dohc-relay-client-ip") ?? "");
@@ -357,6 +345,26 @@ export function createIncomingWebhookRoutes(options: {
     if (!options.limiters.endpoint.allow(resolved.webhookId, now)) {
       return webhookJson({ ok: false, error: "webhook rate limit exceeded" }, 429);
     }
+    // A webhook whose action can't run pauses before it takes an event, so the sender keeps retrying it.
+    const broken =
+      resolved.dataset &&
+      options.datasetWebhooks?.problem({ ...resolved, dataset: resolved.dataset });
+    if (broken) {
+      const { workspaceId, webhookId } = resolved;
+      if (
+        options.storage.pauseIncomingWebhook({ workspaceId, webhookId, reason: broken, nowMs: now })
+      )
+        postIncomingWebhookNotice(options.storage, {
+          noticeId: `incoming-webhook-paused:${webhookId}:${now}`,
+          ownerUserId: resolved.ownerUserId,
+          workspaceId,
+          title: `Incoming webhook "${resolved.name}" paused`,
+          body: broken,
+          path: resolved.collectionPath,
+          nowMs: now,
+        });
+      return opaqueNotFound();
+    }
 
     async function readPayload(): Promise<
       Response | { contentType: IncomingWebhookAllowedContentType; bytes: Uint8Array }
@@ -365,6 +373,16 @@ export function createIncomingWebhookRoutes(options: {
       if (form && contentType !== "application/x-www-form-urlencoded") {
         return webhookJson(
           { ok: false, error: "unsupported content-type; use application/x-www-form-urlencoded" },
+          415,
+        );
+      }
+      if (resolved!.dataset && contentType !== "application/json") {
+        return webhookJson(
+          {
+            ok: false,
+            error:
+              "unsupported content-type; this webhook runs a Collection action, so use application/json",
+          },
           415,
         );
       }
@@ -380,7 +398,9 @@ export function createIncomingWebhookRoutes(options: {
       }
       const maxBodyBytes = form
         ? MAX_INCOMING_WEBHOOK_FORM_BODY_BYTES
-        : MAX_INCOMING_WEBHOOK_BODY_BYTES;
+        : resolved!.dataset
+          ? APP_BACKEND_INPUT_BYTES
+          : MAX_INCOMING_WEBHOOK_BODY_BYTES;
       try {
         return {
           contentType,
@@ -392,7 +412,7 @@ export function createIncomingWebhookRoutes(options: {
         };
       } catch (error) {
         if (error instanceof PayloadTooLargeError) {
-          return webhookJson({ ok: false, error: `payload exceeds ${maxBodyBytes} bytes` }, 413);
+          return webhookJson({ ok: false, error: error.message }, 413);
         }
         if (error instanceof BodyReadTimeoutError) {
           return webhookJson({ ok: false, error: "request body timed out" }, 408);
@@ -659,6 +679,25 @@ export function createIncomingWebhookRoutes(options: {
           throw badRequest(parsed.error.issues[0]?.message ?? "Invalid webhook payload.");
         }
         await recheckAuthority();
+        const { action } = parsed.data;
+        if (action && parsed.data.form)
+          throw badRequest("A website form webhook can't run a Collection action.");
+        if (action && !options.datasetWebhooks)
+          return webhookJson(
+            {
+              ok: false,
+              error: "Webhooks that run a Collection action need this server to host Collections.",
+            },
+            503,
+          );
+        const dataset = action
+          ? options.datasetWebhooks!.target(
+              { kind: "named", workspaceId: route.workspaceId, userId: ownerUserId },
+              route.workspaceId,
+              parsed.data.collectionPath,
+              action,
+            )
+          : null;
         const token = mintIncomingWebhookToken();
         const tokenHash = hashIncomingWebhookToken(options.linkKey, token);
         const webhookId = mintIncomingWebhookId();
@@ -675,6 +714,7 @@ export function createIncomingWebhookRoutes(options: {
               ? sealSigning(route.workspaceId, webhookId, parsed.data.signing)
               : null,
             eventTypes: parsed.data.eventTypes ?? null,
+            dataset,
             tokenHash,
             nowMs: options.nowMs(),
             automationServer: options.automationServer,
@@ -826,10 +866,13 @@ export function createIncomingWebhookRoutes(options: {
           : {}),
         ...(parsed.data.eventTypes !== undefined ? { eventTypes: parsed.data.eventTypes } : {}),
         automationServerEnabled,
+        ...(options.datasetWebhooks ? { datasetProblem: options.datasetWebhooks.problem } : {}),
         nowMs: options.nowMs(),
       });
       if (!updated.ok) {
         switch (updated.reason) {
+          case "dataset-problem":
+            return webhookJson({ ok: false, error: updated.problem }, 409);
           case "form-signing":
             throw badRequest(FORM_SIGNING_ERROR);
           case "collection-shared":

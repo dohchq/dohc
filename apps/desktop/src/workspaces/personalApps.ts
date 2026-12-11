@@ -263,7 +263,7 @@ export function memberDatasetCapability(
     const found = description.operations.find(
       (operation) => (byId ? operation.operationId : operation.name) === key,
     );
-    if (!found || found.access === "owner")
+    if (!found || found.access === "owner" || found.access === "webhook")
       throw new Error(`${key} is not an action you can use in ${description.name}.`);
     if (!found.readOnly && !edits)
       throw new Error(

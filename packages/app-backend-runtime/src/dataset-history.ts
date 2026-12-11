@@ -18,10 +18,11 @@ export const historyActivitySql = `(SELECT recorded_at_ms FROM (
 
 /** Who made a change, as `recordCommit` kept it. */
 export interface DatasetHistoryActor {
-  kind: "owner" | "named" | "link" | "agent";
+  kind: "owner" | "named" | "link" | "agent" | "webhook";
   userId?: string;
   appId?: string;
   agentId?: string;
+  webhookId?: string;
 }
 
 const recoveryRoleNames: Record<RecoveryRole, string> = {
@@ -29,6 +30,7 @@ const recoveryRoleNames: Record<RecoveryRole, string> = {
   named: "Member",
   agent: "Agent",
   link: "Link holder",
+  webhook: "Webhook",
 };
 
 function historyAutomation(automationId: string, depth: number) {
@@ -139,7 +141,9 @@ export function readDatasetHistory(
       actor?.kind === "recovered"
         ? {
             kind:
-              actor.role === "agent" || actor.role === "link" ? actor.role : ("person" as const),
+              actor.role === "agent" || actor.role === "link" || actor.role === "webhook"
+                ? actor.role
+                : ("person" as const),
             name: `${recoveryRoleNames[actor.role]} · From recovery file`,
           }
         : undefined;
