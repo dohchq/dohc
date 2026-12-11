@@ -3468,7 +3468,7 @@ pub fn read_pristine_seed_lineage_source(
     store.read_with(|conn| pristine_seed_lineage_source(conn, key))
 }
 
-pub(crate) fn last_settled_sha(
+pub fn last_settled_sha(
     conn: &Connection,
     key: &DocKey,
 ) -> Result<Option<String>, CollabError> {

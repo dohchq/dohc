@@ -552,3 +552,73 @@ async fn a_checkpoint_from_another_serializer_is_refused_and_kept() {
     let outcome = import(&rich.actor, rich.scratch.path(), input).await;
     assert_eq!(assert_typing_kept(rich, &text, outcome).await, "refused");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_recorded_after_the_engines_last_settle_replays_over_that_file() {
+    // Main quits while a settle holds the note. The engine finishes that settle
+    // after main exits and records more of the typing, so the file holds an
+    // earlier settle than the engine's document.
+    for outside in [false, true] {
+        let (scratch, db, supervisor, actor, state, doc, _) = setup().await;
+        let mut input = checkpoint_at(&state, FILE, &doc, hex_sha256(b"base\n"));
+        let q = doc.plaintext_insert(5, "Q");
+        let u = doc.plaintext_insert(6, "U");
+        let it = doc.plaintext_insert(7, "IT");
+        let root = scratch.path();
+        record(
+            &actor,
+            &state,
+            FILE,
+            ContentKind::Plaintext,
+            q.clone(),
+            "typed-q",
+            4,
+        )
+        .await;
+        settle(&actor, root, &state, FILE, ContentKind::Plaintext, 5).await;
+        assert_eq!(disk(root, FILE), b"base\nQ");
+        record(
+            &actor,
+            &state,
+            FILE,
+            ContentKind::Plaintext,
+            u.clone(),
+            "typed-u",
+            6,
+        )
+        .await;
+        if outside {
+            std::fs::write(root.join(FILE), "base\nQ outside").unwrap();
+        }
+        input.updates = vec![
+            typed("typed-q", q),
+            typed("typed-u", u),
+            typed("typed-it", it),
+        ];
+        input.text = doc.plaintext_string();
+        input.state = doc.encode_full_state();
+        let outcome = import(&actor, root, input).await.unwrap();
+        let recoveries = actor.capture_recoveries(WS.into()).await.unwrap();
+        if outside {
+            // A real outside change still goes to History.
+            assert!(matches!(outcome, RecoveryImportOutcome::Imported { .. }));
+            assert_eq!(recoveries.len(), 1);
+        } else {
+            assert_eq!(outcome, RecoveryImportOutcome::Replayed);
+            assert!(recoveries.is_empty());
+        }
+        supervisor.close(&db).unwrap();
+        let projected = inspect(&db, |store| {
+            store
+                .read_with(|c| {
+                    Ok::<_, StorageError>(
+                        dohc_engine_collab::load_doc_in(c, &state.key)
+                            .unwrap()
+                            .plaintext_string(),
+                    )
+                })
+                .unwrap()
+        });
+        assert_eq!(projected, if outside { "base\nQU" } else { "base\nQUIT" });
+    }
+}
