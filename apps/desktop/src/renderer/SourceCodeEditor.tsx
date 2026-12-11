@@ -6,7 +6,10 @@ import {
   historyKeymap,
   indentWithTab,
   isolateHistory,
+  redo,
+  undo,
 } from "@codemirror/commands";
+import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 import { css } from "@codemirror/lang-css";
 import { html } from "@codemirror/lang-html";
 import { javascript } from "@codemirror/lang-javascript";
@@ -210,6 +213,17 @@ export function SourceCodeEditor(props: {
                 return true;
               }
               return false;
+            },
+            // Edit > Undo and Redo run this editor's history, as its keys do.
+            [EDIT_HISTORY_EVENTS.undo](event, view) {
+              event.preventDefault();
+              undo(view);
+              return true;
+            },
+            [EDIT_HISTORY_EVENTS.redo](event, view) {
+              event.preventDefault();
+              redo(view);
+              return true;
             },
           }),
           EditorView.updateListener.of((update) => {

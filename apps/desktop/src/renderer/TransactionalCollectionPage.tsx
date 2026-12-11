@@ -700,8 +700,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const setPageAnchor = useCallback((node: HTMLDivElement | null) => {
     pageAnchorRef.current = node;
     stopUndoKeys.current?.();
-    stopUndoKeys.current = node
-      ? onEditHistory(node, (command) => command === "undo" && undoByKey.current())
+    // The frame holds the record panel too, where an edit can leave focus.
+    const frame = node?.closest("section");
+    stopUndoKeys.current = frame
+      ? onEditHistory(frame, (command) => command === "undo" && undoByKey.current())
       : null;
   }, []);
   const openRecordRead = useRef<AbortController | null>(null);

@@ -86,6 +86,29 @@ it.each([
   }
 });
 
+it("takes Edit > Undo in a read-only page and changes nothing", () => {
+  const doc = markdownToYDoc("");
+  const editor = new Editor({
+    element: document.createElement("div"),
+    extensions: [
+      StarterKit.configure({ undoRedo: false, trailingNode: false }),
+      noteHistory(doc),
+      HistoryInput,
+    ],
+  });
+  try {
+    editor.commands.insertContent("Hello");
+    editor.setEditable(false);
+    const undo = new Event(EDIT_HISTORY_EVENTS.undo, { bubbles: true, cancelable: true });
+    editor.view.dom.dispatchEvent(undo);
+    expect(undo.defaultPrevented).toBe(true);
+    expect(editor.getText()).toBe("Hello");
+  } finally {
+    editor.destroy();
+    doc.destroy();
+  }
+});
+
 async function desktop(baseline: Uint8Array) {
   const shipped: Uint8Array[] = [];
   let remote: ((update: Uint8Array, generation: number) => void) | null = null;

@@ -680,6 +680,22 @@ describe("a Data Collection's record panel and forms", () => {
     expect(sent(invoke, edit)).toHaveLength(1);
   });
 
+  it("reverses an edit made in the record panel with Edit > Undo from the panel", async () => {
+    const { invoke } = setup();
+    await screen.findByText("Alice");
+    openPanel();
+    typeName("Alicia");
+    fireEvent.blur(within(panel()).getByRole("textbox", { name: "Name" }));
+    await screen.findByRole("button", { name: "Undo last edit" });
+    const menu = new Event(EDIT_HISTORY_EVENTS.undo, { bubbles: true, cancelable: true });
+    act(() => void within(panel()).getByRole("heading").dispatchEvent(menu));
+    expect(menu.defaultPrevented).toBe(true);
+    await waitFor(() => expect(sent(invoke, edit)).toHaveLength(2));
+    expect((sent(invoke, edit)[1]!.input as { values: unknown }).values).toEqual({
+      [name]: "Alice",
+    });
+  });
+
   describe("a record that is not among the table's", () => {
     const keyed = () => {
       const description = dataset();

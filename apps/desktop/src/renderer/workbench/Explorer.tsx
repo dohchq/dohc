@@ -267,7 +267,8 @@ export interface ExplorerProps {
   ) => void;
   // A finished rename, move or delete: a toast and a Notices row, with Undo
   // while main can still reverse it.
-  onNotice: (message: string, undo?: () => void) => void;
+  // It returns what dismisses that notice.
+  onNotice: (message: string, undo?: () => void) => (() => void) | void;
   // "New collection…" from the main-owned context menu: opens the shell's
   // new-collection dialog seeded with the folder that was right-clicked
   // ("" = root).
@@ -1812,8 +1813,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     [onError, onNotice, runChanges, workspaceId],
   );
 
-  // The tree's changes main can still undo, oldest first.
-  const undoable = useRef<(() => void)[]>([]);
+  // The tree's latest change, while main can still undo it. Older ones stay
+  // with their notices: main refuses an older rename of a file renamed since.
+  const undoable = useRef<(() => void) | null>(null);
   // A finished rename, move or delete says so, with Undo while main can
   // reverse every change in it. Results that are not History operations,
   // such as a share view's, say nothing new.
@@ -1827,31 +1829,33 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       if (recorded.length === 0) return;
       const notice = doneNotice(recorded);
       if (!notice.undoable) {
+        undoable.current = null;
         onNotice(notice.message);
         return;
       }
-      // The notice's Undo and ⌘Z each undo the change once.
+      // The notice's Undo and ⌘Z undo the change once, and either ends the notice.
+      let used = false;
       const undo = () => {
-        const at = undoable.current.indexOf(undo);
-        if (at === -1) return;
-        undoable.current.splice(at, 1);
+        if (used) return;
+        used = true;
+        if (undoable.current === undo) undoable.current = null;
+        dismiss?.();
         undoChanges(recorded);
       };
-      undoable.current.push(undo);
-      onNotice(notice.message, undo);
+      undoable.current = undo;
+      const dismiss = onNotice(notice.message, undo);
     },
     [onNotice, undoChanges],
   );
 
-  // ⌘Z and Edit > Undo in the tree undo its last rename, move, or delete
-  // still undoable, latest first, as Finder does.
+  // ⌘Z and Edit > Undo in the tree undo its last rename, move, or delete.
   useEffect(() => {
     const tree = fileTreeRef.current;
     if (!tree) return;
     return onEditHistory(tree, (command) => {
-      const undo = command === "undo" ? undoable.current.at(-1) : undefined;
+      const undo = command === "undo" ? undoable.current : null;
       undo?.();
-      return undo !== undefined;
+      return undo !== null;
     });
   }, []);
 

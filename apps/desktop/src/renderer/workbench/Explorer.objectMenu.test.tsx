@@ -228,7 +228,7 @@ describe("Undo after a rename, a move or a delete", () => {
     ]);
   });
 
-  it("undoes the tree's changes with Ctrl+Z and Edit > Undo, latest first, each once", async () => {
+  it("undoes the tree's latest change once with Ctrl+Z or Edit > Undo, and ends its notice", async () => {
     const SECOND = "dohc-operation:33333333-3333-4333-8333-333333333333";
     bridge.moveWorkspacePath
       .mockImplementationOnce(async (payload: { toPath: string }) => ({
@@ -242,6 +242,8 @@ describe("Undo after a rename, a move or a delete", () => {
         undo: { available: true },
       }));
     const props = explorerProps();
+    const dismissed: string[] = [];
+    vi.mocked(props.onNotice).mockImplementation((message) => () => void dismissed.push(message));
     render(<Explorer {...props} />);
     await renameTo("notes.md", "ideas");
     const first = await noticeWithUndo(props, "Renamed notes to ideas");
@@ -259,17 +261,33 @@ describe("Undo after a rename, a move or a delete", () => {
     const key = await waitFor(() => row("goals.md"));
     expect(fireEvent.keyDown(key, { key: "z", ctrlKey: true })).toBe(false);
     await waitFor(() => expect(undone()).toEqual([SECOND]));
+    expect(dismissed).toEqual(["Renamed plan to goals"]);
 
+    // Only the latest change undoes by key or menu; the earlier one keeps its notice's Undo.
     const menu = new Event(EDIT_HISTORY_EVENTS.undo, { bubbles: true, cancelable: true });
     act(() => void row("ideas.md").dispatchEvent(menu));
-    expect(menu.defaultPrevented).toBe(true);
+    expect(menu.defaultPrevented).toBe(false);
+    expect(fireEvent.keyDown(row("ideas.md"), { key: "z", ctrlKey: true })).toBe(true);
+    act(() => first());
     await waitFor(() => expect(undone()).toEqual([SECOND, RENAMED]));
-
-    // Nothing is left, so the key goes on, and the notice's Undo does not run it again.
-    expect(fireEvent.keyDown(row("notes.md"), { key: "z", ctrlKey: true })).toBe(true);
     act(() => first());
     await act(async () => {});
     expect(undone()).toEqual([SECOND, RENAMED]);
+  });
+
+  it("undoes a change with Edit > Undo from the tree", async () => {
+    const props = explorerProps();
+    render(<Explorer {...props} />);
+    await renameTo("notes.md", "ideas");
+    await noticeWithUndo(props, "Renamed notes to ideas");
+    const menu = new Event(EDIT_HISTORY_EVENTS.undo, { bubbles: true, cancelable: true });
+    act(() => void row("ideas.md").dispatchEvent(menu));
+    expect(menu.defaultPrevented).toBe(true);
+    await waitFor(() =>
+      expect(bridge.undoHistoryOperation).toHaveBeenCalledWith(
+        expect.objectContaining({ operationId: RENAMED }),
+      ),
+    );
   });
 
   it("files a refused Undo with Try again, which asks main again", async () => {

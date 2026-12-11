@@ -5511,9 +5511,8 @@ function WorkspaceShell(props: {
       ) => {
         if (current()) reportExplorerError(message, cause, whileCurrent(retry), change, livePage);
       },
-      onNotice: (message: string, undo?: () => void) => {
-        if (current()) showSuccessNotice(message, whileCurrent(undo));
-      },
+      onNotice: (message: string, undo?: () => void) =>
+        current() ? showSuccessNotice(message, whileCurrent(undo)) : undefined,
     };
   }, [workspaceId, reportExplorerError, showSuccessNotice]);
   // The Chats sidebar's notices, held to their workspace like the Explorer's:
