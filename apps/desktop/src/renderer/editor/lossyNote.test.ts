@@ -40,7 +40,7 @@ it("gives up on a check past its deadline, and remembers no verdict", async () =
 });
 
 describe("useBoundNoteCheck", () => {
-  const LOSSY = "# Note\n\n1. Run this:\n\n       pnpm install\n\n2. Done\n";
+  const LOSSY = "# Note\n\n1. Run this:\n\n   ![step](/docs/step.png)\n\n2. Done\n";
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   // A session seeded from LOSSY, with the witness the desktop records.
   function seeded(): Y.Doc {

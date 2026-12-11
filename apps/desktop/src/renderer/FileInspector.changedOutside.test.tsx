@@ -241,7 +241,7 @@ describe("FileInspector when an open note changed outside dohc", () => {
   });
 
   it.each(["workspace"])("drops a stale-pane reread after its %s changes", async (changed) => {
-    const versionA = "# Readme\n\n1. Version A.\n\n       pnpm install\n\n2. Done\n";
+    const versionA = "# Readme\n\n1. Version A.\n\n   ![step](/docs/step.png)\n\n2. Done\n";
     const versionB = versionA.replace("Version A.", "Version B, from another app.");
     const other = "# Other note\n\nCurrent text.\n";
     const bridge = makeBridge();

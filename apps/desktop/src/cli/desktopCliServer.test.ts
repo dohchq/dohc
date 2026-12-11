@@ -1291,7 +1291,7 @@ describe("desktop CLI workspace context", () => {
 
   it("reads a lossy note as its file, and refuses to edit it before any session opens", async () => {
     const root = await mkdtemp(join(tmpdir(), "dohc-cli-lossy-"));
-    const lossy = "# Readme\n\n1. Run this:\n\n       pnpm install\n\n2. Done\n";
+    const lossy = "# Readme\n\n1. Run this:\n\n   ![step](/docs/step.png)\n\n2. Done\n";
     try {
       await writeFile(join(root, "readme.md"), lossy);
       await writeFile(join(root, "plan.md"), "# Plan\n\nText.\n");

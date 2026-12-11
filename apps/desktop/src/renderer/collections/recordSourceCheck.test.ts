@@ -17,7 +17,7 @@ const RECORD = "---\nid: rec-1\nstatus: draft\n---\n\nBody\n";
 describe("useRecordSourceCheck", () => {
   it("finds a lossy note", async () => {
     readsAs(async () => ({
-      text: `${RECORD}\n1. Run this:\n\n       pnpm install\n\n2. Done\n`,
+      text: `${RECORD}\n1. Run this:\n\n   ![step](/docs/step.png)\n\n2. Done\n`,
       contentHash: "5b".repeat(32),
       truncated: false,
     }));

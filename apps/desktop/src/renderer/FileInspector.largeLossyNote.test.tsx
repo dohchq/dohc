@@ -65,7 +65,7 @@ const FILLER = Array.from(
   { length: 8 },
   (_, index) => `Paragraph ${index + 1} of plain text, long enough to fill the note.`,
 ).join("\n\n");
-const LARGE_LOSSY = `# Notes\n\n1. Run this:\n\n       pnpm install\n\n2. Done\n\n${FILLER}\n`;
+const LARGE_LOSSY = `# Notes\n\n1. Run this:\n\n   ![step](/docs/step.png)\n\n2. Done\n\n${FILLER}\n`;
 
 function bridgeFor(text: string, engine: "record" | "no-record") {
   const bridgeMock = {
