@@ -61,7 +61,6 @@ import type {
   DesktopUserSettingsResult,
   EngineStoreRefusal,
   ImportWorkspaceFilesResult,
-  CloudStatusResult,
   MyShareChangeRow,
   RebuildEngineStoreResult,
   RelayShareReceivedRow,
@@ -242,6 +241,7 @@ import {
 } from "./UpdateButton";
 import { useTabTitles } from "./shell/useTabTitles";
 import { useWorkspaceListing } from "./shell/useWorkspaceListing";
+import { useShareAfterSetup } from "./shell/useShareAfterSetup";
 import { readNewestMomentOrder, useHistoryPage } from "./shell/useHistoryPage";
 import type { RefreshSharedViewPayload, SearchResultsEventEntry } from "../ipc/bridgeContract";
 import {
@@ -252,7 +252,6 @@ import {
 } from "../performance/rendererMarks";
 import { bridge } from "./bridge";
 import { useAsyncResponseEffect } from "./useAsyncResponseEffect";
-import type { RelayShareTarget } from "./RelayShareDialog";
 import { useSnapshotLane } from "./snapshotLane";
 import { CloudLogin } from "./CloudLogin";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -538,7 +537,7 @@ import {
   type AppReviewHost,
   type AppReviewOpenRequest,
 } from "./appReviewCollectionContext";
-import { accessReasonForLane, type AccessContext } from "./workbench/accessReason";
+import type { AccessContext } from "./workbench/accessReason";
 import type { SharingFocus } from "./workbench/SharingView";
 import { usePinnedApps } from "./workbench/pinnedApps";
 import { pinnedAppsFor } from "../settings/pinnedApps";
@@ -1046,34 +1045,6 @@ function WorkspaceShell(props: {
     },
     [isShareView, setDialog],
   );
-  const [pendingShareResume, setPendingShareResume] = useState<{
-    workspaceId: string;
-    target: RelayShareTarget;
-  } | null>(null);
-  const pendingShareResumeRef = useRef(pendingShareResume);
-  pendingShareResumeRef.current = pendingShareResume;
-  const pendingShareTokenRef = useRef(0);
-  const [pendingShareVersionCheck, setPendingShareVersionCheck] = useState<{
-    token: number;
-    owner: string;
-    target: Extract<RelayShareTarget, { kind: "version" }>;
-  } | null>(null);
-  const cancelPendingShare = useCallback(() => {
-    pendingShareTokenRef.current += 1;
-    pendingShareResumeRef.current = null;
-    setPendingShareResume(null);
-    setPendingShareVersionCheck(null);
-  }, []);
-  const openShareDialog = useCallback((target: RelayShareTarget) => {
-    pendingShareTokenRef.current += 1;
-    pendingShareResumeRef.current = null;
-    setPendingShareResume(null);
-    setPendingShareVersionCheck(null);
-    setDialog("share", target);
-  }, []);
-  const settlePendingShareOnCloseRef = useRef<
-    (statusPromise: Promise<CloudStatusResult | null>) => void
-  >(() => undefined);
   const [openAppReview, setOpenAppReview] = useState<AppReviewSession | null>(null);
   const openAppReviewRef = useRef(openAppReview);
   openAppReviewRef.current = openAppReview;
@@ -1146,30 +1117,6 @@ function WorkspaceShell(props: {
         : null;
     });
   }, []);
-
-  const showSettings = useCallback(
-    (section: SettingsSectionId, focus: CustomizePart | null, agent: AgentsOpen | null = null) => {
-      if (section !== "cloud") cancelPendingShare();
-      setDialog("settings", { section, focus, agent });
-    },
-    [cancelPendingShare, setDialog],
-  );
-  const openSettings = useCallback(
-    (section: SettingsSectionId = DEFAULT_SETTINGS_SECTION) => showSettings(section, null),
-    [showSettings],
-  );
-  const customize = useCallback(
-    (part: CustomizePart) => showSettings(CUSTOMIZE_TARGETS[part].section, part),
-    [showSettings],
-  );
-  const openAgentSettings = useCallback(
-    (agentId?: string) => showSettings("agents", null, agentId ? { agentId } : null),
-    [showSettings],
-  );
-  const openAddAgent = useCallback(
-    () => showSettings("agents", null, { add: true }),
-    [showSettings],
-  );
 
   const workspaceId = props.workspace.workspaceId;
   const focusRoot = useRef<HTMLDivElement>(null);
@@ -1889,6 +1836,53 @@ function WorkspaceShell(props: {
     );
   }, [openPageKeys, shownPageKeys]);
   useEffect(() => () => keepEngineDocHistories(new Set(), new Set()), []);
+  // Sharing can start: signed in, and this workspace syncs with that account.
+  const shareReady =
+    !isShareView &&
+    cloudStatus?.connected === true &&
+    cloudStatus.workspaceSynced === true &&
+    cloudStatus.workspaceSyncConnected === true;
+  const {
+    open: openShareDialog,
+    startSetup: startShareSetup,
+    cancel: cancelPendingShare,
+    settle: settlePendingShare,
+  } = useShareAfterSetup({
+    workspaceId,
+    session: workspaceSession,
+    stopped: workspaceStoppedRef,
+    ready: shareReady,
+    setupOpen: cloudOpen || settingsSection === "cloud",
+    shareView: isShareView,
+    setDialog,
+    refreshFiles,
+    reportShellError,
+    showWarningNotice,
+  });
+
+  const showSettings = useCallback(
+    (section: SettingsSectionId, focus: CustomizePart | null, agent: AgentsOpen | null = null) => {
+      if (section !== "cloud") cancelPendingShare();
+      setDialog("settings", { section, focus, agent });
+    },
+    [cancelPendingShare, setDialog],
+  );
+  const openSettings = useCallback(
+    (section: SettingsSectionId = DEFAULT_SETTINGS_SECTION) => showSettings(section, null),
+    [showSettings],
+  );
+  const customize = useCallback(
+    (part: CustomizePart) => showSettings(CUSTOMIZE_TARGETS[part].section, part),
+    [showSettings],
+  );
+  const openAgentSettings = useCallback(
+    (agentId?: string) => showSettings("agents", null, agentId ? { agentId } : null),
+    [showSettings],
+  );
+  const openAddAgent = useCallback(
+    () => showSettings("agents", null, { add: true }),
+    [showSettings],
+  );
   const {
     start: startAccountDeletion,
     reviewing: reviewingAccountDeletion,
@@ -1903,15 +1897,15 @@ function WorkspaceShell(props: {
   const closeSettings = useCallback(() => {
     const statusPromise = settingsOpen ? refreshCloudStatus() : Promise.resolve(null);
     setDialog("settings", null);
-    if (!cloudOpen) settlePendingShareOnCloseRef.current(statusPromise);
-  }, [cloudOpen, refreshCloudStatus, setDialog, settingsOpen]);
+    if (!cloudOpen) settlePendingShare(statusPromise);
+  }, [cloudOpen, refreshCloudStatus, setDialog, settingsOpen, settlePendingShare]);
   const closeCloud = useCallback(() => {
     setDialog("cloud", null);
     // A sign-in/out inside the dialog changes the relay session —
     // refresh so Chats presence lights up (or goes dormant) at once.
     const statusPromise = refreshCloudStatus();
-    if (settingsSection !== "cloud") settlePendingShareOnCloseRef.current(statusPromise);
-  }, [refreshCloudStatus, setDialog, settingsSection]);
+    if (settingsSection !== "cloud") settlePendingShare(statusPromise);
+  }, [refreshCloudStatus, setDialog, settingsSection, settlePendingShare]);
   // The Cloud dialog, left as it is when already open.
   const showCloud = useCallback(
     () => setDialog("cloud", (current) => current ?? { serverUrl: "", renew: false }),
@@ -9748,129 +9742,6 @@ function WorkspaceShell(props: {
     setPausedAppReview(null);
     closeRecordHistory();
   }, [cancelPendingShare, closeRecordHistory, stopDialogs, workspaceStopped]);
-  const canResumeShare =
-    !workspaceStopped &&
-    !isShareView &&
-    typeof accessContext.facts.cloud === "object" &&
-    accessReasonForLane(accessContext.facts, "granted") === "unexplained";
-  const resumeVersionQuery = useWorkspaceQuery(workspaceSession, {
-    key: pendingShareVersionCheck
-      ? `${workspaceId}:${pendingShareVersionCheck.token}:${pendingShareVersionCheck.target.versionId}`
-      : `${workspaceId}:idle`,
-    manual: pendingShareVersionCheck === null,
-    load: () => bridge().listWorkspaceVersions({ workspaceId }),
-  });
-  const handledVersionCheckRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!pendingShareVersionCheck || resumeVersionQuery.pending) return;
-    const { token, target } = pendingShareVersionCheck;
-    const stillCurrent = pendingShareTokenRef.current === token && !workspaceStoppedRef.current;
-    if (!stillCurrent) {
-      setPendingShareVersionCheck(null);
-      return;
-    }
-    if (resumeVersionQuery.error !== null) {
-      const errorKey = `${token}:${String(resumeVersionQuery.error)}`;
-      if (handledVersionCheckRef.current === errorKey) return;
-      handledVersionCheckRef.current = errorKey;
-      reportShellError(
-        "dohc could not check the version to resume sharing.",
-        resumeVersionQuery.error,
-        () => {
-          if (pendingShareTokenRef.current !== token) return;
-          handledVersionCheckRef.current = null;
-          void resumeVersionQuery.retry();
-        },
-      );
-      return;
-    }
-    if (!resumeVersionQuery.value) return;
-    setPendingShareVersionCheck(null);
-    if (!resumeVersionQuery.value.versions.some((version) => version.id === target.versionId)) {
-      showWarningNotice("That version is no longer in this workspace.");
-      return;
-    }
-    setDialog("share", target);
-  }, [pendingShareVersionCheck, reportShellError, resumeVersionQuery, showWarningNotice]);
-  const resumePendingShare = useCallback(
-    async (target: RelayShareTarget, owner: string, token: number) => {
-      const stillCurrent = () =>
-        pendingShareTokenRef.current === token && !workspaceStoppedRef.current;
-      if (!stillCurrent()) return;
-      if (target.kind === "paths") {
-        let fresh: Awaited<ReturnType<typeof refreshFiles>>;
-        try {
-          fresh = await refreshFiles();
-        } catch (error) {
-          if (!stillCurrent()) return;
-          reportShellError(
-            "dohc could not check the selection to resume sharing.",
-            error,
-            () => void resumePendingShare(target, owner, token),
-          );
-          return;
-        }
-        if (!stillCurrent()) return;
-        const listedFiles = fresh.files;
-        const listedFolders = fresh.folders ?? [];
-        const allPresent = target.paths.every(
-          (path) =>
-            listedFiles.some((file) => file.path === path || file.path.startsWith(`${path}/`)) ||
-            listedFolders.includes(path),
-        );
-        if (!allPresent) {
-          showWarningNotice(
-            target.paths.length === 1
-              ? "The item you selected to share is no longer in this workspace."
-              : "Some of the items you selected to share are no longer in this workspace.",
-          );
-          return;
-        }
-        setDialog("share", target);
-        return;
-      }
-      handledVersionCheckRef.current = null;
-      setPendingShareVersionCheck({ token, owner, target });
-    },
-    [refreshFiles, reportShellError, showWarningNotice],
-  );
-  settlePendingShareOnCloseRef.current = (statusPromise) => {
-    const pending = pendingShareResumeRef.current;
-    if (!pending || pending.workspaceId !== workspaceId) return;
-    const owner = workspaceId;
-    const target = pending.target;
-    const token = ++pendingShareTokenRef.current;
-    pendingShareResumeRef.current = null;
-    setPendingShareResume(null);
-    if (workspaceStoppedRef.current || isShareView) return;
-    void statusPromise.then(() => {
-      if (pendingShareTokenRef.current !== token || workspaceStoppedRef.current) return;
-      void resumePendingShare(target, owner, token);
-    });
-  };
-  useEffect(() => {
-    if (
-      !pendingShareResume ||
-      pendingShareResume.workspaceId !== workspaceId ||
-      (!cloudOpen && settingsSection !== "cloud") ||
-      !canResumeShare
-    )
-      return;
-    const token = ++pendingShareTokenRef.current;
-    const target = pendingShareResume.target;
-    pendingShareResumeRef.current = null;
-    setPendingShareResume(null);
-    setDialog("cloud", null);
-    setDialog("settings", null);
-    void resumePendingShare(target, workspaceId, token);
-  }, [
-    canResumeShare,
-    cloudOpen,
-    pendingShareResume,
-    resumePendingShare,
-    settingsSection,
-    workspaceId,
-  ]);
   // The live-delivery retry is main's own command, not a repaint: nothing
   // here decides that delivery recovered. Main reports that by pushing a new
   // status, so an accepted command needs no follow-up read. A refusal becomes
@@ -10338,7 +10209,7 @@ function WorkspaceShell(props: {
   const currentVersionId = versionPreview?.id ?? "main";
   // Resolve the share link URL for every visible workspace-owned app (including unfocused split panes).
   const nextUncachedAppRoot =
-    canResumeShare && !versionPending
+    !workspaceStopped && shareReady && !versionPending
       ? (keptApps.find((entry) => {
           if (!entry.shown || !pathAllows(shareWindow, entry.siteRoot).shareable) return false;
           const key = `${workspaceId}\0${currentVersionId}\0${entry.siteRoot}`;
@@ -12976,7 +12847,7 @@ function WorkspaceShell(props: {
                                 // is left to do.
                                 if (cloudRenew) {
                                   if (settingsSection !== "cloud") {
-                                    settlePendingShareOnCloseRef.current(statusPromise);
+                                    settlePendingShare(statusPromise);
                                   }
                                 } else {
                                   openSettings("cloud");
@@ -13034,10 +12905,7 @@ function WorkspaceShell(props: {
                                 workspaceId={workspaceId}
                                 target={shareTarget}
                                 onClose={() => setDialog("share", null)}
-                                onStartSetup={() => {
-                                  pendingShareTokenRef.current += 1;
-                                  setPendingShareResume({ workspaceId, target: shareTarget });
-                                }}
+                                onStartSetup={() => startShareSetup(shareTarget)}
                                 shareRemovals={shareRemovals}
                                 disconnectedAgents={disconnectedLinkAgents}
                                 accessContext={aboutAccessContext}
