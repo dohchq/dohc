@@ -101,7 +101,6 @@ function useLocalNotices() {
   return useMemo(() => ({ notices, add, remove, readAll }), [notices, add, remove, readAll]);
 }
 
-
 const NO_NOTICES: NoticeListState = {
   notices: [],
   confirmed: false,

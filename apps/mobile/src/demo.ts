@@ -11,20 +11,6 @@ export const demoMode: string | null = (() => {
   return typeof value === "string" ? value : null;
 })();
 
-// Design review only: in band-half-fold, how far past its resting place the list starts, in points (`-dohcBandScroll
-// <pt>`): 30 by default, or a fraction of the fold for the partway checks.
-export const demoScroll: number = (() => {
-  if (demoMode !== "band-half-fold") return 30;
-  // A pull-down, by its own setting (`-dohcBandPull <pt>`), since a negative launch value reads as a new flag.
-  const pull: unknown = Settings.get("dohcBandPull");
-  const pulled = typeof pull === "number" ? pull : typeof pull === "string" ? Number(pull) : NaN;
-  if (Number.isFinite(pulled)) return -pulled;
-  const value: unknown = Settings.get("dohcBandScroll");
-  const points =
-    typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
-  return Number.isFinite(points) ? points : 30;
-})();
-
 export const syncProblem: SyncProblem | null =
   demoMode === "band" ||
   demoMode === "band-empty" ||

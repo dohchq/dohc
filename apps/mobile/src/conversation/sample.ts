@@ -208,7 +208,10 @@ const novaAsks: readonly ChatMessage[] = [
   ),
 ];
 
-/** #planning's messages, with `talk-decisions`'s open poll and question before Nova's last. */
+/**
+ * #planning's messages: `talk-wakes`'s own, `talk-decisions`'s open poll and question before Nova's last, or
+ * `notices-answer`'s two open questions from Nova after them.
+ */
 const planningFor = (demo: string | null): readonly ChatMessage[] =>
   demo === "talk-wakes"
     ? wakeMessages
