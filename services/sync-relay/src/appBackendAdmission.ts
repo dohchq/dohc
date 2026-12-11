@@ -69,6 +69,8 @@ export function createAppBackendAdmission(overrides: Partial<AppBackendAdmission
     organizerGlobal = bucket(limits.organizerGlobal, 1);
   // Only admitted requests occupy this map; entries disappear when their last request completes.
   const participants = new Map<string, number>();
+  // An upload holds only its upload slot while its body arrives, one per participant.
+  const uploaders = new Set<string>();
   let pending = 0,
     organizerPending = 0,
     uploads = 0,
@@ -83,11 +85,12 @@ export function createAppBackendAdmission(overrides: Partial<AppBackendAdmission
       throw relayError("link_read_rate_limited");
     };
     if (
-      count >= limits.maxParticipantPending ||
-      (scope.organizer
-        ? organizerPending >= limits.maxOrganizerPending
-        : pending >= limits.maxPending) ||
-      (uploading && uploads >= limits.maxUploads) ||
+      (uploading
+        ? uploads >= limits.maxUploads || uploaders.has(scope.participant)
+        : count >= limits.maxParticipantPending ||
+          (scope.organizer
+            ? organizerPending >= limits.maxOrganizerPending
+            : pending >= limits.maxPending)) ||
       (recovering && recovery >= limits.maxRecovery)
     )
       refuse();
@@ -101,21 +104,29 @@ export function createAppBackendAdmission(overrides: Partial<AppBackendAdmission
       !global.allow("global", nowMs)
     )
       refuse();
-    participants.set(participantKey, count + 1);
-    if (scope.organizer) organizerPending++;
-    else pending++;
-    if (uploading) uploads++;
+    if (uploading) {
+      uploads++;
+      uploaders.add(scope.participant);
+    } else {
+      participants.set(participantKey, count + 1);
+      if (scope.organizer) organizerPending++;
+      else pending++;
+    }
     if (recovering) recovery++;
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      const remaining = participants.get(participantKey)! - 1;
-      if (remaining) participants.set(participantKey, remaining);
-      else participants.delete(participantKey);
-      if (scope.organizer) organizerPending--;
-      else pending--;
-      if (uploading) uploads--;
+      if (uploading) {
+        uploads--;
+        uploaders.delete(scope.participant);
+      } else {
+        const remaining = participants.get(participantKey)! - 1;
+        if (remaining) participants.set(participantKey, remaining);
+        else participants.delete(participantKey);
+        if (scope.organizer) organizerPending--;
+        else pending--;
+      }
       if (recovering) recovery--;
     };
   };

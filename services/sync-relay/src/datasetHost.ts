@@ -19,7 +19,11 @@ import {
   type DatasetDataGrant,
   type DatasetGovernor,
 } from "@dohc/app-backend-runtime/dataset-host";
-import type { AppBackendJson, AppBackendUploadRequest } from "@dohc/security-contract/app-backend";
+import type {
+  AppBackendBinaryUploadMeta,
+  AppBackendJson,
+  AppBackendUploadRequest,
+} from "@dohc/security-contract/app-backend";
 import type { PublicEditRelease } from "@dohc/security-contract";
 import { createDatasetJournal } from "@dohc/app-backend-runtime/journal";
 import { createDatasetAttempts } from "@dohc/app-backend-runtime/dataset-attempts";
@@ -146,6 +150,12 @@ type Defaults = CollectionWorkspaceDefaults;
 
 /** What an app's row on the server holds besides the app itself, counted as a binding's is. */
 const localAppBytes = (appId: string) => Buffer.byteLength(appId) + 256;
+/** A parsed base64 upload, as the streamed upload's metadata and bytes. */
+function decodedUpload(input: Omit<AppBackendUploadRequest, "authorityRevision">) {
+  const bytes = Buffer.from(input.bytesBase64, "base64");
+  const { idempotencyKey, name, contentType } = input;
+  return [{ idempotencyKey, name, contentType, byteLength: bytes.byteLength }, [bytes]] as const;
+}
 
 /** The existing relay connection owns every authoritative dataset transaction. */
 const outsideAppRoot = (candidate: AppPublicationCandidate) =>
@@ -2047,10 +2057,14 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           },
         );
       },
+      /**
+       * Authorizes an app's upload and checks its declared size, before any
+       * byte arrives. `check` authorizes again, for each chunk.
+       */
       upload(
         auth: AppBackendAuth,
         publicationId: string,
-        input: AppBackendUploadRequest,
+        input: AppBackendBinaryUploadMeta,
         signal?: AbortSignal,
       ) {
         const published = publication(auth, publicationId);
@@ -2078,8 +2092,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         if (!permitted) throw notFound();
         const captured = permitted;
         enroll(workspaceId, datasetId, captured.authority);
-        const { dataset: _dataset, ...uploadInput } = input;
-        return files.upload(scope, captured.authority, uploadInput, () => {
+        const { dataset: _dataset, authorityRevision: _revision, ...meta } = input;
+        files.admitUpload(scope, captured.authority, meta.byteLength, meta.idempotencyKey);
+        const check = () => {
           signal?.throwIfAborted();
           current();
           const checked = host.authorize(auth, {
@@ -2099,7 +2114,12 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             head.approved_revision_hash !== checked.revision.revisionSha256
           )
             throw notFound();
-        });
+        };
+        return {
+          check,
+          write: (bytes: AsyncIterable<Uint8Array>) =>
+            files.upload(scope, captured.authority, meta, bytes, check),
+        };
       },
       ownerUpload(
         auth: AppBackendAuth,
@@ -2134,18 +2154,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             );
           return authority;
         };
-        return files.upload(
-          scope,
-          authorize(),
-          {
-            authorityRevision: input.revision,
-            idempotencyKey: input.idempotencyKey,
-            name: input.name,
-            contentType: input.contentType,
-            bytesBase64: input.bytesBase64,
-          },
-          authorize,
-        );
+        return files.upload(scope, authorize(), ...decodedUpload(input), authorize);
       },
       dataUpload(
         auth: AppBackendAuth,
@@ -2174,37 +2183,26 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           operationId: operation.operationId,
         };
         const admitted = host.authorize(auth, request);
-        return files.upload(
-          scope,
-          admitted.authority,
-          {
-            authorityRevision: input.revision,
-            idempotencyKey: input.idempotencyKey,
-            name: input.name,
-            contentType: input.contentType,
-            bytesBase64: input.bytesBase64,
-          },
-          () => {
-            signal?.throwIfAborted();
-            current();
-            if (
-              JSON.stringify(host.authorize(auth, request).authority) !==
-              JSON.stringify(admitted.authority)
+        return files.upload(scope, admitted.authority, ...decodedUpload(input), () => {
+          signal?.throwIfAborted();
+          current();
+          if (
+            JSON.stringify(host.authorize(auth, request).authority) !==
+            JSON.stringify(admitted.authority)
+          )
+            throw notFound();
+          const head = storage.db
+            .prepare(
+              "SELECT active,approved_revision_hash FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
             )
-              throw notFound();
-            const head = storage.db
-              .prepare(
-                "SELECT active,approved_revision_hash FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
-              )
-              .get(scope.workspaceId, scope.datasetId);
-            if (
-              !head ||
-              head.active !== 1 ||
-              head.approved_revision_hash !== host.authorize(auth, request).revision.revisionSha256
-            )
-              throw notFound();
-          },
-        );
+            .get(scope.workspaceId, scope.datasetId);
+          if (
+            !head ||
+            head.active !== 1 ||
+            head.approved_revision_hash !== host.authorize(auth, request).revision.revisionSha256
+          )
+            throw notFound();
+        });
       },
       dataReadFile(
         auth: AppBackendAuth,
@@ -2307,15 +2305,26 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           datasetId = capability.datasetId,
           operation = capability.operations.find((operation) => operation.name === input.operation);
         if (!operation?.readOnly) throw notFound();
-        host.authorize(auth, {
+        const scope = {
           workspaceId,
           datasetId,
           revision: capability.revision,
           revisionSha256: capability.revisionSha256,
           operationId: operation.operationId,
-          access: { kind: "app", appId: publicationId },
-        });
-        return host.readOperation(
+          access: { kind: "app" as const, appId: publicationId },
+        };
+        const { authority } = host.authorize(auth, scope);
+        // Access as the read found it, checked again before each chunk leaves.
+        const permitted = () => {
+          current();
+          if (
+            publication(auth, publicationId)?.authorityRevision !== input.authorityRevision ||
+            JSON.stringify(host.authorize(auth, scope).authority) !== JSON.stringify(authority)
+          )
+            throw notFound();
+        };
+        let opened: ReturnType<typeof files.openAttached> | undefined;
+        const read = host.readOperation(
           auth,
           {
             workspaceId,
@@ -2328,7 +2337,15 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             access: { kind: "app", appId: publicationId },
             signal: AbortSignal.any([storage.unavailable, ...(signal ? [signal] : [])]),
           },
-          (result) => files.readAttached({ workspaceId, datasetId }, input.fileId, result),
+          (result) =>
+            (opened = files.openAttached({ workspaceId, datasetId }, input.fileId, result)),
+        );
+        return read.then(
+          (file) => ({ ...file, permitted }),
+          async (error: unknown) => {
+            await opened?.bytes.return?.();
+            throw error;
+          },
         );
       },
       /** Binds every Collection a shared publication names, together, and returns their ids. */

@@ -75,9 +75,11 @@ export interface AppBackendBinaryUploadMeta {
   idempotencyKey: string;
   name: string;
   contentType: string;
+  /** The body's exact length, known before it is read. */
+  byteLength: number;
   dataset?: string;
 }
-export interface AppBackendUploadRequest extends AppBackendBinaryUploadMeta {
+export interface AppBackendUploadRequest extends Omit<AppBackendBinaryUploadMeta, "byteLength"> {
   bytesBase64: string;
 }
 export interface AppBackendFile {
@@ -353,14 +355,18 @@ export function assertAppBackendUploadBytes(byteLength: number): void {
 export function parseAppBackendUploadMeta(value: unknown): AppBackendBinaryUploadMeta {
   const row = exact(
     value,
-    ["authorityRevision", "idempotencyKey", "name", "contentType"],
+    ["authorityRevision", "idempotencyKey", "name", "contentType", "byteLength"],
     ["dataset"],
   );
+  const byteLength = Number(row.byteLength);
+  if (typeof row.byteLength !== "number") throw new Error("Invalid attachment upload length.");
+  assertAppBackendUploadBytes(byteLength);
   return {
     authorityRevision: revision(row.authorityRevision),
     idempotencyKey: idempotencyKey(row.idempotencyKey),
     name: filename(row.name),
     contentType: contentType(row.contentType),
+    byteLength,
     ...(Object.hasOwn(row, "dataset") ? { dataset: datasetAlias(row.dataset) } : {}),
   };
 }

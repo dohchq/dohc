@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,7 +56,7 @@ async function computerWithApp(latencyMs = 0) {
     late?: (trip: string) => Promise<void>;
   } = {};
   const deliveries: Array<Promise<unknown>> = [];
-  const server = createServerCollectionsTransport("w", async (path, body, signal) => {
+  const server = createServerCollectionsTransport("w", async (path, body, signal, bytes) => {
     const trip = path.replace(/^\/sync\/w\/[^/]+\/[^/]+\//, "");
     trips.push(trip);
     const lookup = gate.lookup?.(trip);
@@ -64,11 +65,20 @@ async function computerWithApp(latencyMs = 0) {
       await lookup;
     }
     if (latencyMs) await new Promise((resolve) => setTimeout(resolve, latencyMs));
+    // As main's transport sends it: an upload's bytes as the body, after their metadata.
     const send = (signal?: AbortSignal) =>
       fetch(`${relay.origin}${path}`, {
         method: "POST",
-        headers: { authorization: "Bearer owner", "content-type": "application/json" },
-        body: JSON.stringify(body),
+        headers: {
+          authorization: "Bearer owner",
+          ...(bytes
+            ? {
+                "content-type": "application/octet-stream",
+                "x-dohc-app-meta": encodeURIComponent(JSON.stringify(body)),
+              }
+            : { "content-type": "application/json" }),
+        },
+        body: bytes ? new Uint8Array(bytes) : JSON.stringify(body),
         ...(signal ? { signal } : {}),
       });
     const delivery = (async () => {
@@ -246,6 +256,36 @@ it("previews a non-Main version's app through the owner's reads, never approving
     );
   expect(f.trips).toEqual(["invoke"]);
   expect(await f.names()).toEqual(["Alex"]);
+}, 60_000);
+
+it("sends an app's upload to the server as its bytes, and refuses bytes that differ from its length", async () => {
+  const f = await computerWithApp();
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+  const upload = {
+    authorityRevision: f.published.authorityRevision,
+    idempotencyKey: "photo",
+    name: "photo.png",
+    contentType: "image/png",
+    byteLength: png.byteLength,
+    bytes: png,
+  };
+  expect(await f.host.apps.request(f.published.publicationId, "upload", upload)).toMatchObject({
+    file: {
+      name: "photo.png",
+      byteLength: png.byteLength,
+      sha256: createHash("sha256").update(png).digest("hex"),
+    },
+    replayed: false,
+  });
+  expect(f.trips.filter((trip) => trip.endsWith("upload"))).toEqual(["backend/upload"]);
+  await expect(
+    f.host.apps.request(f.published.publicationId, "upload", {
+      ...upload,
+      idempotencyKey: "short",
+      byteLength: png.byteLength + 1,
+    }),
+  ).rejects.toThrow("Invalid app upload.");
+  expect(f.trips.filter((trip) => trip.endsWith("upload"))).toEqual(["backend/upload"]);
 }, 60_000);
 
 it("tells an app on this computer why the server refused its change", async () => {

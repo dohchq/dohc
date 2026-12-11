@@ -11,7 +11,6 @@ import { isShareablePath } from "@dohc/security-contract/share-selector";
 import {
   APP_BACKEND_OPERATION_FILES,
   APP_BACKEND_UPLOAD_BYTES,
-  assertAppBackendUploadBytes,
   parseAppBackendUploadMeta,
   parseAppBackendUploadRequest,
   parseAppBackendFile,
@@ -1530,12 +1529,12 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             let parsed: { idempotencyKey: string; name: string; contentType: string };
             let bytes: Uint8Array;
             if ("bytes" in input && input.bytes instanceof Uint8Array) {
-              assertAppBackendUploadBytes(input.bytes.byteLength);
               parsed = parseAppBackendUploadMeta({
                 authorityRevision: input.revision,
                 idempotencyKey: input.idempotencyKey,
                 name: input.name,
                 contentType: input.contentType,
+                byteLength: input.bytes.byteLength,
               });
               bytes = input.bytes;
             } else {

@@ -2,14 +2,16 @@ import { randomBytes } from "node:crypto";
 import {
   APP_BACKEND_OPERATION_FILES,
   APP_BACKEND_UPLOAD_BYTES,
+  AppBackendLimitError,
+  appBackendLimit,
   parseAppBackendFile,
-  parseAppBackendUploadRequest,
+  type AppBackendBinaryUploadMeta,
   type AppBackendFile,
-  type AppBackendUploadRequest,
 } from "@dohc/security-contract/app-backend";
 import type { DatasetAuthority } from "@dohc/app-backend-runtime/dataset-host";
 import type { DatasetBlobStore } from "@dohc/app-backend-runtime/dataset-blobs";
 import type { StorageContext } from "./context";
+import { assertWorkspaceQuota } from "./workspaces";
 import { badRequest, notFound, relayError } from "../errors";
 
 interface Scope {
@@ -24,6 +26,9 @@ interface FileRow {
   expires_at_ms: number;
 }
 const fileIdPattern = /^[A-Za-z0-9_-]{16,128}$/;
+/** The most bytes one participant's unsubmitted uploads hold in a Collection. */
+export const PENDING_UPLOAD_BYTES = 256 * 1024 * 1024;
+type UploadMeta = Omit<AppBackendBinaryUploadMeta, "authorityRevision" | "dataset">;
 
 /** Rows, journal commits and quota accounting share the relay's transaction. Bytes live in `blobs`, named by `metadata.sha256`. */
 export function createDatasetFiles(
@@ -65,22 +70,76 @@ export function createDatasetFiles(
     }
     return { file, bytesBase64: Buffer.from(content).toString("base64") };
   }
+  function attached(scope: Scope, fileId: string, result: unknown) {
+    if (
+      !result ||
+      typeof result !== "object" ||
+      Array.isArray(result) ||
+      Object.keys(result).length !== 1 ||
+      (result as { fileId?: unknown }).fileId !== fileId
+    )
+      throw notFound();
+    const row = read(scope, fileId);
+    if (!row || row.attached_revision === null) throw notFound();
+    return row;
+  }
+  /**
+   * Refuses an upload of `byteLength` past the workspace quota or the
+   * participant's pending files, unless `retryKey` already names one.
+   */
+  function admitUpload(
+    scope: Scope,
+    authority: DatasetAuthority,
+    byteLength: number,
+    retryKey?: string,
+  ) {
+    const owner = [
+      scope.workspaceId,
+      scope.datasetId,
+      authority.principalKey,
+      authority.appId ?? "",
+    ];
+    if (
+      retryKey !== undefined &&
+      storage.db
+        .prepare(
+          "SELECT 1 FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND principal_key=? AND app_id=? AND retry_key=?",
+        )
+        .get(...owner, retryKey)
+    )
+      return;
+    assertWorkspaceQuota(storage, scope.workspaceId, byteLength);
+    const pending = storage.db
+      .prepare(
+        "SELECT count(*) AS count,coalesce(sum(json_extract(metadata,'$.byteLength')),0) AS bytes FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND principal_key=? AND app_id=? AND attached_revision IS NULL AND expires_at_ms>?",
+      )
+      .get(...owner, nowMs())!;
+    if (Number(pending.count) >= APP_BACKEND_OPERATION_FILES)
+      throw relayError("conflict", "Submit pending uploads before uploading more files.");
+    const used = Number(pending.bytes) + byteLength;
+    if (used > PENDING_UPLOAD_BYTES)
+      throw new AppBackendLimitError(
+        appBackendLimit("Unsubmitted uploads", PENDING_UPLOAD_BYTES, used, "bytes"),
+      );
+  }
   return {
+    admitUpload,
     async upload(
       scope: Scope,
       authority: DatasetAuthority,
-      raw: AppBackendUploadRequest,
+      input: UploadMeta,
+      source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
       authorize: () => void,
     ) {
-      const input = parseAppBackendUploadRequest(raw);
       let blob;
       try {
-        blob = await blobs.write(scope.workspaceId, [Buffer.from(input.bytesBase64, "base64")], {
-          maxBytes: APP_BACKEND_UPLOAD_BYTES,
+        blob = await blobs.write(scope.workspaceId, source, {
+          maxBytes: Math.min(input.byteLength, APP_BACKEND_UPLOAD_BYTES),
           contentType: input.contentType,
         });
       } catch (error) {
-        if (error instanceof Error && error.message === "File content does not match its type.")
+        // The store's own refusals are plain errors; disk failures carry a code.
+        if (error instanceof Error && error.constructor === Error && !("code" in error))
           throw badRequest(error.message);
         throw error;
       }
@@ -127,13 +186,7 @@ export function createDatasetFiles(
             authorize();
             return { file, replayed: true };
           }
-          const count = storage.db
-            .prepare(
-              "SELECT count(*) AS count FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND principal_key=? AND app_id=? AND attached_revision IS NULL",
-            )
-            .get(scope.workspaceId, scope.datasetId, authority.principalKey, appId)!.count;
-          if (Number(count) >= APP_BACKEND_OPERATION_FILES)
-            throw relayError("conflict", "Submit pending uploads before uploading more files.");
+          admitUpload(scope, authority, byteLength);
           const file: AppBackendFile = {
             fileId: randomBytes(24).toString("base64url"),
             name: input.name,
@@ -209,17 +262,19 @@ export function createDatasetFiles(
     },
     /** Call only from the host's authorized read-operation disclosure transaction. */
     readAttached(scope: Scope, fileId: string, result: unknown) {
-      if (
-        !result ||
-        typeof result !== "object" ||
-        Array.isArray(result) ||
-        Object.keys(result).length !== 1 ||
-        (result as { fileId?: unknown }).fileId !== fileId
-      )
-        throw notFound();
-      const row = read(scope, fileId);
-      if (!row || row.attached_revision === null) throw notFound();
-      return bytes(scope, row);
+      return bytes(scope, attached(scope, fileId, result));
+    },
+    /**
+     * Like `readAttached`, but opens the bytes there, so they stay readable
+     * after the transaction. The caller streams or returns them.
+     */
+    openAttached(scope: Scope, fileId: string, result: unknown) {
+      const file = parseAppBackendFile(JSON.parse(attached(scope, fileId, result).metadata));
+      try {
+        return { file, bytes: blobs.open(scope.workspaceId, file) };
+      } catch {
+        throw relayError("conflict", "This Collection file is unavailable.");
+      }
     },
     /** The authenticated workspace owner can inspect pending as well as attached files. */
     readOwner(scope: Scope, fileId: string) {

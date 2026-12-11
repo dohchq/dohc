@@ -20,7 +20,6 @@ import {
   APP_BACKEND_UPLOAD_BYTES,
   AppBackendLimitError,
   appBackendLimit,
-  assertAppBackendUploadBytes,
   parseAppBackendFile,
   parseAppBackendInvokeRequest,
   parseAppBackendUploadMeta,
@@ -742,22 +741,27 @@ export async function createLocalAppLaunchHost(options: {
                 return reply(response, 400);
               }
               if (
-                !exact(meta, ["id", "op", "idempotencyKey", "name", "contentType"], ["dataset"]) ||
+                !exact(
+                  meta,
+                  ["id", "op", "idempotencyKey", "name", "contentType", "byteLength"],
+                  ["dataset"],
+                ) ||
                 meta.op !== "backend.upload" ||
                 typeof meta.id !== "string" ||
                 meta.id.length > 64 ||
                 !/^[A-Za-z0-9_-]+$/.test(meta.id)
               )
                 return reply(response, 400);
-              const bytes = await readBinary(request, APP_BACKEND_UPLOAD_BYTES, activeSignal);
-              assertAppBackendUploadBytes(bytes.byteLength);
               const input = parseAppBackendUploadMeta({
                 authorityRevision,
                 idempotencyKey: meta.idempotencyKey,
                 name: meta.name,
                 contentType: meta.contentType,
+                byteLength: meta.byteLength,
                 ...(Object.hasOwn(meta, "dataset") ? { dataset: meta.dataset } : {}),
               });
+              const bytes = await readBinary(request, input.byteLength, activeSignal);
+              if (bytes.byteLength !== input.byteLength) return reply(response, 400);
               const uploaded = await options.backend.request(
                 publicationId,
                 "upload",

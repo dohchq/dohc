@@ -64,8 +64,7 @@ function forward(
     typeof body === "object" &&
     !Array.isArray(body) &&
     (body as Record<string, unknown>).op === "backend.upload" &&
-    "bytes" in body &&
-    (body as Record<string, unknown>).bytes instanceof Uint8Array;
+    "bytes" in body;
   let requestBody: BodyInit;
   const headers: Record<string, string> = {
     "content-type": isBinaryUpload ? "application/octet-stream" : contentType,
@@ -74,9 +73,13 @@ function forward(
     authorization: "Bearer attacker",
   };
   if (isBinaryUpload) {
-    const { bytes, ...meta } = body as Record<string, unknown> & { bytes: Uint8Array };
-    headers["x-dohc-app-meta"] = encodeURIComponent(JSON.stringify(meta));
-    requestBody = Buffer.from(bytes);
+    // Like the broker, the sender names the body's length; a stream's is given.
+    const { bytes, ...meta } = body as Record<string, unknown> & {
+      bytes: Uint8Array | ReadableStream<Uint8Array>;
+    };
+    const byteLength = bytes instanceof Uint8Array ? bytes.byteLength : undefined;
+    headers["x-dohc-app-meta"] = encodeURIComponent(JSON.stringify({ byteLength, ...meta }));
+    requestBody = bytes instanceof Uint8Array ? Buffer.from(bytes) : bytes;
   } else {
     requestBody = JSON.stringify(body);
   }
@@ -84,8 +87,9 @@ function forward(
     request: new Request(`https://app.example.net/${fileRoute ? "file" : "backend"}`, {
       method: "POST",
       body: requestBody,
+      duplex: "half",
       headers,
-    }),
+    } as RequestInit),
     relayUrl: "https://relay.example.org",
     publicationId: "a".repeat(64),
     authorityRevision: 7,
@@ -116,29 +120,6 @@ it("forwards to fixed backend routes with launch authority and no browser creden
       { result: { registrationId: "registration-1" }, revision: 1, replayed: false },
     ],
     [
-      upload,
-      "upload",
-      {
-        authorityRevision: 7,
-        idempotencyKey: "upload-1",
-        name: file.name,
-        contentType: file.contentType,
-        bytesBase64: "JVBERg==",
-      },
-      { file, replayed: false },
-    ],
-    [
-      readFile,
-      "file",
-      {
-        authorityRevision: 7,
-        fileId: file.fileId,
-        operation: "receipt.read",
-        input: readFile.input,
-      },
-      { file, bytesBase64: "JVBERg==" },
-    ],
-    [
       { id: "one", op: "backend.external", operation: "count", input: { day: "2026-11-26" } },
       "external",
       { authorityRevision: 7, operation: "count", input: { day: "2026-11-26" } },
@@ -160,17 +141,102 @@ it("forwards to fixed backend routes with launch authority and no browser creden
       return Response.json(reply);
     });
     expect(response.status).toBe(200);
-    if (action === "file") {
-      expect(response.headers.get("content-type")).toBe("application/octet-stream");
-      expect(JSON.parse(decodeURIComponent(response.headers.get("x-dohc-app-file")!))).toEqual(
-        file,
-      );
-      expect(Buffer.from(await response.arrayBuffer())).toEqual(Buffer.from("%PDF"));
-    } else {
-      expect(await response.json()).toEqual(reply);
-    }
+    expect(await response.json()).toEqual(reply);
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(response.headers.has("content-disposition")).toBe(false);
+  }
+});
+
+/** A body that sends "%P" now and "DF" when `finish` runs. */
+function halfSent() {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const bytes = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+      c.enqueue(Buffer.from("%P"));
+    },
+  });
+  return {
+    bytes,
+    finish() {
+      controller.enqueue(Buffer.from("DF"));
+      controller.close();
+    },
+  };
+}
+
+it("streams an upload's bytes to the relay as they arrive, with its metadata in a header", async () => {
+  const body = halfSent();
+  const response = await forward(
+    { ...upload, bytes: body.bytes, byteLength: 4 },
+    async (request) => {
+      expect(request.url).toBe(
+        `https://relay.example.org/sync/link/app-publications/${"a".repeat(64)}/backend/upload`,
+      );
+      expect(Object.fromEntries(request.headers)).toEqual({
+        authorization: "LinkCapability server-cap",
+        "content-type": "application/octet-stream",
+        "x-dohc-link-profile-secret": "server-profile",
+        "x-dohc-app-meta": encodeURIComponent(
+          JSON.stringify({
+            authorityRevision: 7,
+            idempotencyKey: "upload-1",
+            name: file.name,
+            contentType: file.contentType,
+            byteLength: 4,
+          }),
+        ),
+      });
+      // The relay has the request before the sender's last bytes exist.
+      body.finish();
+      expect(Buffer.from(await request.arrayBuffer())).toEqual(Buffer.from("%PDF"));
+      return Response.json({ file, replayed: false });
+    },
+  );
+  expect(await response.json()).toEqual({ file, replayed: false });
+  const relay = vi.fn(async () => Response.json({}));
+  const open = new AbortController().signal;
+  const over = { ...upload, byteLength: 20 * 1024 * 1024 + 1 };
+  const refused = await forward(over, relay, "application/json", open, false);
+  expect(refused.status).toBe(413);
+  expect((await refused.json()).error).toMatch(/20971520 bytes/);
+  expect(relay).not.toHaveBeenCalled();
+});
+
+it("pipes a file read's bytes from the relay, and refuses bytes that are not the named file", async () => {
+  const fileHeaders = (named = file, length = String(named.byteLength)) => ({
+    "content-type": "application/octet-stream",
+    "content-length": length,
+    "x-dohc-app-file": encodeURIComponent(JSON.stringify(named)),
+  });
+  const body = halfSent();
+  const response = await forward(readFile, async (request) => {
+    expect(await request.json()).toEqual({
+      authorityRevision: 7,
+      fileId: file.fileId,
+      operation: "receipt.read",
+      input: readFile.input,
+    });
+    return new Response(body.bytes, { headers: fileHeaders() });
+  });
+  // The answer leaves before the relay's last bytes arrive.
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  expect(JSON.parse(decodeURIComponent(response.headers.get("x-dohc-app-file")!))).toEqual(file);
+  body.finish();
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(Buffer.from("%PDF"));
+  for (const headers of [
+    fileHeaders({ ...file, fileId: "file_fedcba9876543210" }),
+    fileHeaders(file, "5"),
+    { ...fileHeaders(), "content-type": "application/json" },
+  ]) {
+    let cancelled = false;
+    const refused = await forward(
+      readFile,
+      async () =>
+        new Response(new ReadableStream({ cancel: () => void (cancelled = true) }), { headers }),
+    );
+    expect(refused.status).toBe(404);
+    expect(cancelled).toBe(true);
   }
 });
 

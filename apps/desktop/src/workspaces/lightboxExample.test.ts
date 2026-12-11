@@ -131,6 +131,7 @@ it("stages the Lightbox studio and client portal, and a portal can read a photo 
     idempotencyKey: "photo",
     name: "IMG_2041.jpg",
     contentType: "image/jpeg",
+    byteLength: jpeg.byteLength,
     bytes: Uint8Array.from(jpeg),
   })) as { file: { fileId: string } };
   const preview = Uint8Array.from([...jpeg.subarray(0, 11), 2, 0xff, 0xd9]);
@@ -139,6 +140,7 @@ it("stages the Lightbox studio and client portal, and a portal can read a photo 
     idempotencyKey: "photo-preview",
     name: "IMG_2041-preview.jpg",
     contentType: "image/jpeg",
+    byteLength: preview.byteLength,
     bytes: preview,
   })) as { file: { fileId: string } };
   const asset = await call<{ id: string; published: boolean }>(studio, "uploadAsset", {

@@ -230,13 +230,20 @@ describe("share-web Node request adapter", () => {
     expect(discussions).toHaveLength(2);
   });
 
-  it("streams authenticated app binary uploads larger than the 16 KiB default cap on /backend", async () => {
+  it("streams authenticated app binary uploads and file reads through the relay", async () => {
     const publicationId = "b".repeat(64);
     const bundleBytes = Buffer.from("console.log('ready');");
     const bundleSha = createHash("sha256").update(bundleBytes).digest("hex");
     const payload = Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.alloc(64 * 1024, 0x41)]);
     const payloadSha = createHash("sha256").update(payload).digest("hex");
-    let relayUploadBodies: Array<Record<string, unknown>> = [];
+    const relayUploadBodies: Array<{ meta: Record<string, unknown>; bytes: Buffer }> = [];
+    const storedFile = {
+      fileId: "file_0123456789abcdef",
+      name: "large.pdf",
+      contentType: "application/pdf",
+      byteLength: payload.byteLength,
+      sha256: payloadSha,
+    };
     const relayServer = createServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
@@ -287,24 +294,24 @@ describe("share-web Node request adapter", () => {
           request.method === "POST" &&
           request.url === `/sync/link/app-publications/${publicationId}/backend/upload`
         ) {
-          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
-            string,
-            unknown
-          >;
-          relayUploadBodies.push(body);
+          relayUploadBodies.push({
+            meta: JSON.parse(decodeURIComponent(String(request.headers["x-dohc-app-meta"]))),
+            bytes: Buffer.concat(chunks),
+          });
           response.setHeader("content-type", "application/json");
-          response.end(
-            JSON.stringify({
-              file: {
-                fileId: "file_0123456789abcdef",
-                name: body.name,
-                contentType: body.contentType,
-                byteLength: payload.byteLength,
-                sha256: payloadSha,
-              },
-              replayed: false,
-            }),
-          );
+          response.end(JSON.stringify({ file: storedFile, replayed: false }));
+          return;
+        }
+        if (
+          request.method === "POST" &&
+          request.url === `/sync/link/app-publications/${publicationId}/backend/file`
+        ) {
+          response.writeHead(200, {
+            "content-type": "application/octet-stream",
+            "content-length": payload.byteLength,
+            "x-dohc-app-file": encodeURIComponent(JSON.stringify(storedFile)),
+          });
+          response.end(payload);
           return;
         }
         response.statusCode = 404;
@@ -385,6 +392,7 @@ describe("share-web Node request adapter", () => {
         idempotencyKey: "k-64k",
         name: "large.pdf",
         contentType: "application/pdf",
+        byteLength: payload.byteLength,
       }),
     );
 
@@ -421,8 +429,44 @@ describe("share-web Node request adapter", () => {
       replayed: false,
       file: { fileId: "file_0123456789abcdef", byteLength: payload.byteLength },
     });
-    expect(relayUploadBodies).toHaveLength(1);
-    expect(Buffer.from(String(relayUploadBodies[0]!.bytesBase64), "base64")).toEqual(payload);
+    expect(relayUploadBodies).toEqual([
+      {
+        meta: {
+          authorityRevision: 1,
+          idempotencyKey: "k-64k",
+          name: "large.pdf",
+          contentType: "application/pdf",
+          byteLength: payload.byteLength,
+        },
+        bytes: payload,
+      },
+    ]);
+    const readBody = JSON.stringify({
+      id: "read-64k",
+      op: "backend.file",
+      fileId: storedFile.fileId,
+      operation: "receipt",
+      input: {},
+    });
+    const read = await sendHttpRequest(server.port, "/file", {
+      method: "POST",
+      headers: {
+        host: appHost,
+        origin: appUrl.origin,
+        cookie: appCookie,
+        "x-dohc-app-proof": proof!,
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(readBody),
+      },
+      body: readBody,
+    });
+    expect(read.statusCode).toBe(200);
+    expect(JSON.parse(decodeURIComponent(String(read.headers["x-dohc-app-file"])))).toEqual(
+      storedFile,
+    );
+    const chunks: Buffer[] = [];
+    for await (const chunk of read) chunks.push(chunk as Buffer);
+    expect(Buffer.concat(chunks)).toEqual(payload);
   });
 });
 

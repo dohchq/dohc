@@ -480,6 +480,7 @@ describe("verifyLocalAppFrontend", () => {
               idempotencyKey: "k4",
               name: "a.txt",
               contentType: "text/plain",
+              byteLength: 1,
             };
             const uploadRes = await fetch(new URL("/backend", started.url), {
               method: "POST",

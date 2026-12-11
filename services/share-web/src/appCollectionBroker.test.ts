@@ -305,7 +305,8 @@ it("forwards backend operations, uploads, and file reads while rejecting supplie
     ])
       expect((await f.request(body)).status).toBe(400);
     expect((await f.request({ ...attempt, principalKey: "other" })).status).toBe(400);
-    expect(calls).toEqual([invoke, upload, attempt]);
+    // An upload names its length ahead of its bytes.
+    expect(calls).toEqual([invoke, { ...upload, byteLength: 4 }, attempt]);
   } finally {
     f.close();
   }

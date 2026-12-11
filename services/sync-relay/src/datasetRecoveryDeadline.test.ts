@@ -62,7 +62,10 @@ it("cancels a stalled body and never completes installation", async () => {
   });
   const result = handle(request(new ReadableStream({ cancel }))).catch((error) => error);
   await vi.advanceTimersByTimeAsync(120_000);
-  expect(await result).toMatchObject({ name: "TimeoutError" });
+  expect(await result).toMatchObject({
+    code: "server_busy",
+    message: "No bytes arrived for 120000 ms.",
+  });
   expect(cancel).toHaveBeenCalledOnce();
 });
 
@@ -96,6 +99,9 @@ it("bounds processing after a progressing body has finished", async () => {
   await vi.advanceTimersByTimeAsync(119_999);
   expect(settled).toBe(false);
   await vi.advanceTimersByTimeAsync(1);
-  expect(await result).toMatchObject({ name: "TimeoutError" });
+  expect(await result).toMatchObject({
+    code: "server_busy",
+    message: "No bytes arrived for 120000 ms.",
+  });
   expect(vi.getTimerCount()).toBe(0);
 });

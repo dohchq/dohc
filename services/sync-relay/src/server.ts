@@ -527,6 +527,13 @@ export function createSyncRelayHandler({
     const session = await bearerAccountSession(storage, sessionResolver, request);
     return session.clientKind === "desktop" && session.userId === userId;
   };
+  const {
+    admitLinkBlobBytes,
+    registerLinkStream,
+    respondWithLinkBytes,
+    terminateLinkStreamsForGrant,
+    terminateLinkStreamsForShare,
+  } = createLinkResponseStreams(nowMs, inFlightBlobBudget);
   const respondToDatasetApp = datasetHost
     ? createDatasetAppRoutes(datasetHost, storage, {
         limits: appBackendAdmissionLimits,
@@ -534,6 +541,7 @@ export function createSyncRelayHandler({
         shareSenderLabel,
         publications: appPublicationLimits !== undefined,
         events: appEventWaits,
+        registerLinkStream,
         external: createAppExternalCalls({
           storage,
           keyring: secretKeyring,
@@ -621,13 +629,6 @@ export function createSyncRelayHandler({
     !!relayExchangeKeyHash &&
     request.headers.get("origin") === shareWebOrigin &&
     hasValidRelayExchangeKey(request);
-
-  const {
-    admitLinkBlobBytes,
-    respondWithLinkBytes,
-    terminateLinkStreamsForGrant,
-    terminateLinkStreamsForShare,
-  } = createLinkResponseStreams(nowMs, inFlightBlobBudget);
 
   const {
     chatResolverFor,

@@ -6,7 +6,6 @@ import {
 } from "@dohc/security-contract/app-publication";
 import {
   AppBackendLimitError,
-  assertAppBackendUploadBytes,
   parseAppBackendFile,
   parseAppBackendInvokeRequest,
   parseAppBackendUploadMeta,
@@ -77,7 +76,8 @@ export interface ServerCollectionsTransport {
 /** The owner's server's Collection routes this computer uses, over one way to send it a request. */
 export function createServerCollectionsTransport(
   workspaceId: string,
-  post: (path: string, body: unknown, signal?: AbortSignal) => Promise<unknown>,
+  /** With `bytes`, sends them as the body and `body` as their metadata. */
+  post: (path: string, body: unknown, signal?: AbortSignal, bytes?: Uint8Array) => Promise<unknown>,
 ): ServerCollectionsTransport {
   const workspacePath = `/sync/${encodeURIComponent(workspaceId)}`;
   const dataset = (datasetId: string) =>
@@ -125,11 +125,12 @@ export function createServerCollectionsTransport(
         signal,
       );
     },
-    request: (publicationId, action, body, signal) =>
+    request: (publicationId, action, { bytes, ...body }, signal) =>
       post(
         `${workspacePath}/app-publications/${encodeURIComponent(publicationId)}/backend/${action}`,
         body,
         signal,
+        bytes as Uint8Array | undefined,
       ),
     owner: (datasetId, route, body, signal) => post(`${dataset(datasetId)}/${route}`, body, signal),
   };
@@ -753,8 +754,8 @@ export function createServerDatasetApps(options: {
         )
           throw new Error("Invalid app upload.");
         const { bytes, ...meta } = raw as Record<string, unknown> & { bytes: Uint8Array };
-        assertAppBackendUploadBytes(bytes.byteLength);
         const { authorityRevision, ...upload } = parseAppBackendUploadMeta(meta);
+        if (upload.byteLength !== bytes.byteLength) throw new Error("Invalid app upload.");
         const cap = selectDatasetCapability(
           current(publicationId, authorityRevision).capabilities,
           upload.dataset,
@@ -765,7 +766,7 @@ export function createServerDatasetApps(options: {
           publicationId,
           authorityRevision,
           "upload",
-          { ...upload, bytesBase64: Buffer.from(bytes).toString("base64") },
+          { ...upload, bytes },
           signal,
           cap.datasetId,
         );
@@ -896,20 +897,10 @@ export function createServerDatasetApps(options: {
         signal,
         cap.datasetId,
       ).then((reply) => {
-        if (
-          !reply ||
-          typeof reply !== "object" ||
-          Array.isArray(reply) ||
-          !("file" in reply) ||
-          !("bytesBase64" in reply) ||
-          typeof reply.bytesBase64 !== "string"
-        )
-          throw new Error("Invalid Collection file response.");
-        const file = parseAppBackendFile(reply.file);
-        const bytes = Buffer.from(reply.bytesBase64, "base64");
-        if (bytes.byteLength !== file.byteLength)
-          throw new Error("Invalid Collection file response.");
-        return { file, bytes };
+        // readDatasetResponse checked the bytes against `file`.
+        const { file, bytes } = (reply ?? {}) as { file?: unknown; bytes?: unknown };
+        if (!(bytes instanceof Uint8Array)) throw new Error("Invalid Collection file response.");
+        return { file: parseAppBackendFile(file), bytes };
       });
     },
   };

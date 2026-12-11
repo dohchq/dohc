@@ -107,6 +107,28 @@ describe("withConnectRetry", () => {
     ]);
   });
 
+  it("sends a body only once when retryRequestBody refuses that request", async () => {
+    let attempts = 0;
+    const retrying = withConnectRetry(
+      async () => {
+        attempts += 1;
+        throw connectError("ECONNREFUSED");
+      },
+      {
+        timeoutMs: 2_000,
+        intervalMs: 5,
+        retryRequestBody: (request) => !request.headers.has("x-once"),
+      },
+    );
+    const once = new Request("http://sync-relay:1788/sync", {
+      method: "POST",
+      body: "data",
+      headers: { "x-once": "1" },
+    });
+    await expect(retrying(once)).rejects.toThrow("fetch failed");
+    expect(attempts).toBe(1);
+  });
+
   it("retries bodyless Request objects and stops immediately when signal aborts", async () => {
     const controller = new AbortController();
     let attempts = 0;

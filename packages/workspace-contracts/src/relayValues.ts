@@ -40,9 +40,11 @@ export function relayUrlsMatch(left: string, right: string): boolean {
 // reads notes in body format 2, or keeps them and refuses them note by note,
 // and takes part in the format-2 reset. Phones send no version, and share-web
 // sends this one without that promise. The relay can require version 2 on the
-// engine's routes with DOHC_RELAY_ENGINE_API_MIN.
+// engine's routes with DOHC_RELAY_ENGINE_API_MIN. Version 4 sends an app's
+// Collection file upload as its bytes, with its metadata in `x-dohc-app-meta`,
+// and reads an app's file the same way, so a relay before it refuses the client.
 export const RELAY_API_VERSION_HEADER = "x-dohc-api-version";
-export const RELAY_API_VERSION = 2;
+export const RELAY_API_VERSION = 4;
 
 // Desktops before format 1 was removed write new notes in format 2 only when an answer carries it.
 export const FORMAT_TWO_NOTES_HEADER = "x-dohc-format-two-notes";
