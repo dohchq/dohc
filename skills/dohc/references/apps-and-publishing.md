@@ -155,7 +155,7 @@ Every app runs in a sandboxed `srcdoc` iframe with an opaque origin (`window.ori
 Pass `{ request: { action, ... } }` to `dohc_publish_app`:
 
 - **App-only local approval**:
-  1. `{ action: "prepareLocal", workspaceId, appRoot }` -> returns `approvalId`, `candidateDigest`.
+  1. `{ action: "prepareLocal", workspaceId, appRoot }` -> returns `approvalId`, `candidateDigest`. On Main, an app whose bound Collection is not set up yet answers `{ kind: "staged", stage }` instead: it saved a staged review, which `approveStaged` approves as below.
   2. `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> returns `publicationId`.
   3. `{ action: "launchLocal", workspaceId, publicationId }` -> returns a local `url` while dohc is open.
 - **Combined app + Collection staging** (creates or migrates bound Collections and approves the local app in one review):
