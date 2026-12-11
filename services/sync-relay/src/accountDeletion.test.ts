@@ -647,19 +647,21 @@ async function fixture() {
       },
     );
   }
-  await host.ownerUpload(
-    { kind: "named", userId: deleted, workspaceId: workspace },
-    {
-      workspaceId: workspace,
-      datasetId: definition.datasetId,
-      revision: 1,
-      revisionSha256: revision.revisionSha256,
-      idempotencyKey: "upload-proof",
-      name: email,
-      contentType: "text/plain",
-      bytesBase64: Buffer.from(email).toString("base64"),
-    },
-  );
+  await host
+    .ownerUpload(
+      { kind: "named", userId: deleted, workspaceId: workspace },
+      {
+        workspaceId: workspace,
+        datasetId: definition.datasetId,
+        revision: 1,
+        revisionSha256: revision.revisionSha256,
+        idempotencyKey: "upload-proof",
+        name: email,
+        contentType: "text/plain",
+        byteLength: Buffer.byteLength(email),
+      },
+    )
+    .write([Buffer.from(email)]);
   expect(
     storage.db
       .prepare("SELECT count(*) AS n FROM sync_relay_dataset_files WHERE workspace_id=?")

@@ -42,15 +42,17 @@ it("transfers a recovery archive over 21 MiB through the production HTTP adapter
   for (let index = 0; index < 6; index++) {
     const bytes = Buffer.alloc(4 * 1024 * 1024, 0x61 + index);
     bytes.write("%PDF-");
-    const uploaded = await source.host.ownerUpload(owner, {
-      ...scope,
-      revision: 1,
-      revisionSha256: revision.revisionSha256,
-      idempotencyKey: `large-file-${index}`,
-      name: "receipt.pdf",
-      contentType: "application/pdf",
-      bytesBase64: bytes.toString("base64"),
-    });
+    const uploaded = await source.host
+      .ownerUpload(owner, {
+        ...scope,
+        revision: 1,
+        revisionSha256: revision.revisionSha256,
+        idempotencyKey: `large-file-${index}`,
+        name: "receipt.pdf",
+        contentType: "application/pdf",
+        byteLength: bytes.byteLength,
+      })
+      .write([bytes]);
     await source.host.invoke(owner, {
       ...scope,
       revision: 1,
@@ -1119,7 +1121,19 @@ it("restricts lifecycle management and archived discovery to owners and rejects 
 });
 
 it("mediates named native file uploads and downloads through explicitly granted attachment actions", async () => {
-  const f = await httpFixture();
+  let signedOut = false;
+  let ownerSignedOut = false;
+  const f = await httpFixture(undefined, true, limits, definition, {
+    resolveActor(request, workspaceId) {
+      const credential = request.headers.get("authorization");
+      if (
+        (credential === "Bearer owner" && !ownerSignedOut) ||
+        (credential === "Bearer helper" && !signedOut)
+      )
+        return { workspaceId, userId: credential.slice(7) };
+      throw new UnauthorizedError();
+    },
+  });
   const nativeDefinition = structuredClone(definition);
   nativeDefinition.datasetId = id(20);
   nativeDefinition.operations[0]!.fieldIds.push(id(7));
@@ -1153,21 +1167,30 @@ it("mediates named native file uploads and downloads through explicitly granted 
       .run(),
   );
   const pinned = { revision: 1, revisionSha256: nativeRevision.revisionSha256 };
-  const bytesBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]).toString("base64");
+  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
   const upload = {
     ...pinned,
     fieldId: id(7),
     name: "receipt.png",
     contentType: "image/png",
-    bytesBase64,
     idempotencyKey: "native-upload",
   };
-  expect((await f.http(`${namedPath}/upload`, upload, headers)).status).toBe(404);
+  const put = (meta: object, body: UploadBody["bytes"] = bytes) =>
+    sendUpload(f.handler, `${namedPath}/upload`, { ...meta, bytes: body }, headers);
+  expect((await put(upload)).status).toBe(404);
   await f.http(`${ownerPath}/grants`, {
     grantId: "native-files",
     grant: { ...pinned, operationIds: [id(5), id(6)], discover: true },
   });
-  const response = await f.http(`${namedPath}/upload`, upload, headers);
+  const response = await put(
+    { ...upload, byteLength: bytes.byteLength },
+    new ReadableStream({
+      start(controller) {
+        for (const at of [0, 3, 6]) controller.enqueue(bytes.subarray(at, at + 3));
+        controller.close();
+      },
+    }),
+  );
   expect(response.status).toBe(200);
   const { file } = await response.json();
   const read = {
@@ -1190,10 +1213,23 @@ it("mediates named native file uploads and downloads through explicitly granted 
       )
     ).status,
   ).toBe(200);
-  expect(await (await f.http(`${namedPath}/file`, read, headers)).json()).toEqual({
-    file,
-    bytesBase64,
-  });
+  const answered = await f.http(`${namedPath}/file`, read, headers);
+  expect(answered.headers.get("content-type")).toBe("application/octet-stream");
+  expect(answered.headers.get("x-dohc-dataset-access")).toMatch(/^[a-f0-9]{64}$/);
+  expect(JSON.parse(decodeURIComponent(answered.headers.get("x-dohc-app-file")!))).toEqual(file);
+  expect(Buffer.from(await answered.arrayBuffer())).toEqual(bytes);
+  // A member who signs out while a file streams gets no more of it.
+  const reading = await f.http(`${namedPath}/file`, read, headers);
+  expect(reading.status).toBe(200);
+  signedOut = true;
+  await expect(reading.arrayBuffer()).rejects.toThrow();
+  signedOut = false;
+  // So does the owner reading their own workspace's file.
+  const owned = await f.http(`${ownerPath}/file`, { ...pinned, fileId: file.fileId });
+  expect(owned.status).toBe(200);
+  ownerSignedOut = true;
+  await expect(owned.arrayBuffer()).rejects.toThrow();
+  ownerSignedOut = false;
   expect(
     (
       await f.http(
@@ -1203,11 +1239,65 @@ it("mediates named native file uploads and downloads through explicitly granted 
       )
     ).status,
   ).toBe(404);
-  expect((await f.http(`${namedPath}/upload`, { ...upload, fieldId: id(4) }, headers)).status).toBe(
-    404,
+  expect((await put({ ...upload, fieldId: id(4) })).status).toBe(404);
+  // Access that ends while the bytes arrive ends the upload, and keeps nothing.
+  const blobs = await f.blobs();
+  const held = heldBody(bytes.subarray(0, 4));
+  const pending = put(
+    { ...upload, idempotencyKey: "revoked", byteLength: bytes.byteLength },
+    held.bytes,
   );
+  await held.reading;
   await f.http(`${ownerPath}/grants`, { grantId: "native-files", grant: null });
+  held.controller().enqueue(bytes.subarray(4));
+  held.controller().close();
+  expect((await pending).status).toBe(404);
+  expect(await f.blobs()).toEqual(blobs);
   expect((await f.http(`${namedPath}/file`, read, headers)).status).toBe(404);
+});
+
+it("streams the owner's Collection files both ways, refusing a body past its declared length and erroring a damaged file's stream", async () => {
+  const f = await httpFixture();
+  await f.activate();
+  const meta = {
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    idempotencyKey: "owner-upload",
+    name: "receipt.png",
+    contentType: "image/png",
+  };
+  const held = heldBody(png.subarray(0, 4));
+  const pending = sendUpload(f.handler, `${f.path}/upload`, {
+    ...meta,
+    bytes: held.bytes,
+    byteLength: png.byteLength,
+  });
+  await held.reading;
+  held.controller().enqueue(png.subarray(4));
+  held.controller().close();
+  const uploaded = await pending;
+  expect(uploaded.status).toBe(200);
+  const { file } = await uploaded.json();
+  const [stored] = await f.blobs();
+  expect(await readFile(stored!)).toEqual(png);
+  const read = { revision: 1, revisionSha256: revision.revisionSha256, fileId: file.fileId };
+  const answered = await f.http(`${f.path}/file`, read);
+  expect(JSON.parse(decodeURIComponent(answered.headers.get("x-dohc-app-file")!))).toEqual(file);
+  expect(Buffer.from(await answered.arrayBuffer())).toEqual(png);
+  // A body that runs past its declared length is refused once it does.
+  const long = heldBody(png);
+  const refused = sendUpload(f.handler, `${f.path}/upload`, {
+    ...meta,
+    idempotencyKey: "long",
+    bytes: long.bytes,
+    byteLength: 8,
+  });
+  expect((await refused).status).toBe(413);
+  expect(await f.blobs()).toEqual([stored]);
+  await writeFile(stored!, Buffer.from(png).fill(0, 8));
+  const damaged = await f.http(`${f.path}/file`, read);
+  expect(damaged.status).toBe(200);
+  await expect(damaged.body!.getReader().read()).rejects.toThrow();
 });
 
 it("rejects ambient credentials and forged request authority before changing data", async () => {
@@ -1264,6 +1354,29 @@ const upload: Record<string, unknown> = {
   contentType: "image/png",
 };
 type UploadBody = { bytes?: Uint8Array | ReadableStream<Uint8Array>; byteLength?: number };
+/** Sends `bytes` (default: a small PNG) as an upload's body and the rest as its metadata. */
+function sendUpload(
+  handler: (request: Request) => Promise<Response>,
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+) {
+  const { bytes = png, ...meta } = body as UploadBody;
+  const byteLength = bytes instanceof Uint8Array ? bytes.byteLength : undefined;
+  return handler(
+    new Request(`https://relay/sync/${path}`, {
+      method: "POST",
+      duplex: "half",
+      headers: {
+        authorization: "Bearer owner",
+        ...headers,
+        "content-type": "application/octet-stream",
+        "x-dohc-app-meta": encodeURIComponent(JSON.stringify({ byteLength, ...meta })),
+      },
+      body: bytes,
+    } as RequestInit),
+  );
+}
 async function attachmentsFixture(
   appDefinition = definition,
   handlerOptions: Parameters<typeof httpFixture>[4] = {},
@@ -1271,25 +1384,8 @@ async function attachmentsFixture(
   const f = await httpFixture(undefined, true, limits, appDefinition, handlerOptions);
   await f.activate();
   const publicationId = f.publish();
-  // An upload sends `bytes` (default: a small PNG) as the body and the rest as its metadata.
-  const send = (path: string, action: string, body: unknown, headers: Record<string, string>) => {
-    if (action !== "upload") return f.http(path, body, headers);
-    const { bytes = png, ...meta } = body as UploadBody;
-    const byteLength = bytes instanceof Uint8Array ? bytes.byteLength : undefined;
-    return f.handler(
-      new Request(`https://relay/sync/${path}`, {
-        method: "POST",
-        duplex: "half",
-        headers: {
-          authorization: "Bearer owner",
-          ...headers,
-          "content-type": "application/octet-stream",
-          "x-dohc-app-meta": encodeURIComponent(JSON.stringify({ byteLength, ...meta })),
-        },
-        body: bytes,
-      } as RequestInit),
-    );
-  };
+  const send = (path: string, action: string, body: unknown, headers: Record<string, string>) =>
+    action === "upload" ? sendUpload(f.handler, path, body, headers) : f.http(path, body, headers);
   const app = (action: string, body: unknown, headers = f.publicHeaders) =>
     send(`link/app-publications/${publicationId}/backend/${action}`, action, body, headers);
   const named = (action: string, body: unknown, headers: Record<string, string> = {}) =>

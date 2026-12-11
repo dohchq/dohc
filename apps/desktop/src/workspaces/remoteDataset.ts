@@ -4,6 +4,7 @@ import {
   DatasetCursor as CursorSchema,
   DatasetInvocationResult,
   DatasetResult,
+  DesktopDatasetResult,
   DatasetPermissionsPage,
   DatasetHistoryPage,
   DatasetHistoryRevision,
@@ -141,7 +142,7 @@ export interface OwnerDatasetData {
   ): Promise<{ file: AppBackendFile; replayed: boolean }>;
   file(
     input: Extract<DatasetRequest, { action: "file" }> & { signal?: AbortSignal },
-  ): Promise<{ file: AppBackendFile; bytesBase64: string }>;
+  ): Promise<{ file: AppBackendFile; bytes: Uint8Array }>;
   permissions?(
     input: Extract<DatasetRequest, { action: "permissions" }>,
   ): Promise<DatasetPermissionsPage>;
@@ -282,6 +283,7 @@ export function createRemoteDatasetData(input: {
     body?: unknown,
     signal = input.signal,
     headers: Record<string, string> = {},
+    bytes?: Uint8Array,
   ) =>
     session.run(async () => {
       signal.throwIfAborted();
@@ -290,10 +292,19 @@ export function createRemoteDatasetData(input: {
         method: body === undefined ? "GET" : "POST",
         ...(body === undefined
           ? {}
-          : {
-              headers: { "content-type": "application/json", ...headers },
-              body: JSON.stringify(body),
-            }),
+          : bytes
+            ? {
+                // A file goes as its bytes, with what it is in a header.
+                headers: {
+                  "content-type": "application/octet-stream",
+                  "x-dohc-app-meta": encodeURIComponent(JSON.stringify(body)),
+                },
+                body: new Uint8Array(bytes),
+              }
+            : {
+                headers: { "content-type": "application/json", ...headers },
+                body: JSON.stringify(body),
+              }),
       });
       signal.throwIfAborted();
       return value;
@@ -713,20 +724,21 @@ export function createRemoteDatasetData(input: {
             idempotencyKey: upload.idempotencyKey,
             name: upload.name,
             contentType: upload.contentType,
-            bytesBase64: upload.bytesBase64,
+            byteLength: upload.bytes.byteLength,
             ...(input.shareId !== undefined ? { fieldId: upload.fieldId } : {}),
           },
           signal,
+          {},
+          upload.bytes,
         )) as object),
         kind: "uploaded",
       });
       if (result.kind !== "uploaded") throw new Error("Invalid Collection upload result.");
-      const bytes = Buffer.from(upload.bytesBase64, "base64");
       if (
         result.file.name !== upload.name ||
         result.file.contentType !== upload.contentType ||
-        result.file.byteLength !== bytes.byteLength ||
-        result.file.sha256 !== createHash("sha256").update(bytes).digest("hex")
+        result.file.byteLength !== upload.bytes.byteLength ||
+        result.file.sha256 !== createHash("sha256").update(upload.bytes).digest("hex")
       )
         throw new Error("The server returned a different Collection file.");
       return { file: result.file, replayed: result.replayed };
@@ -735,7 +747,7 @@ export function createRemoteDatasetData(input: {
       if (input.shareId !== undefined && !file.read)
         throw new Error("Choose an approved Collection read action to open this file.");
       const signal = file.signal ? AbortSignal.any([input.signal, file.signal]) : input.signal;
-      const result = DatasetResult.parse({
+      const result = DesktopDatasetResult.parse({
         ...((await request(
           `${path(file.datasetId)}/file`,
           {
@@ -749,15 +761,13 @@ export function createRemoteDatasetData(input: {
         kind: "file",
       });
       if (result.kind !== "file") throw new Error("Invalid Collection file result.");
-      const bytes = Buffer.from(result.bytesBase64, "base64");
       if (
         result.file.fileId !== file.fileId ||
-        bytes.toString("base64") !== result.bytesBase64 ||
-        result.file.byteLength !== bytes.byteLength ||
-        result.file.sha256 !== createHash("sha256").update(bytes).digest("hex")
+        result.file.byteLength !== result.bytes.byteLength ||
+        result.file.sha256 !== createHash("sha256").update(result.bytes).digest("hex")
       )
         throw new Error("The server returned a different Collection file.");
-      return { file: result.file, bytesBase64: result.bytesBase64 };
+      return { file: result.file, bytes: result.bytes };
     },
   };
 }

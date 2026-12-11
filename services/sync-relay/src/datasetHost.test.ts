@@ -720,20 +720,34 @@ const receipts = {
   schemaSql: receiptSchemaSql,
   operationSource: receiptSource,
 };
-const receiptBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]).toString("base64");
+const receiptBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+/** The bytes the owner reads back for `fileId`. */
+async function ownerFileBytes(host: RelayDatasetHost, fileId: string) {
+  const parts: Uint8Array[] = [];
+  const read = host.ownerReadFile(owner, {
+    ...scope,
+    revision: 1,
+    revisionSha256: receipts.revision.revisionSha256,
+    fileId,
+  });
+  for await (const part of read.bytes) parts.push(part);
+  return Buffer.concat(parts);
+}
 
 async function movingCollection() {
   const source = await fixture(false, receipts);
   await source.activate();
-  const { file } = await source.host.ownerUpload(owner, {
-    ...scope,
-    revision: 1,
-    revisionSha256: receipts.revision.revisionSha256,
-    idempotencyKey: "receipt-upload",
-    name: "receipt.png",
-    contentType: "image/png",
-    bytesBase64: receiptBytes,
-  });
+  const { file } = await source.host
+    .ownerUpload(owner, {
+      ...scope,
+      revision: 1,
+      revisionSha256: receipts.revision.revisionSha256,
+      idempotencyKey: "receipt-upload",
+      name: "receipt.png",
+      contentType: "image/png",
+      byteLength: receiptBytes.byteLength,
+    })
+    .write([receiptBytes]);
   await source.invoke(owner, id(5), { name: "Kept", fileId: file.fileId });
   const journal = createDatasetJournal({
     db: source.storage.db,
@@ -782,15 +796,17 @@ it("keeps attached file bytes on disk until the Collection's delete commits, and
     (await readdir(blobs, { recursive: true })).filter(
       (name) => name.split(/[\\/]/).length === 3 && /[a-f0-9]{64}$/.test(name),
     );
-  const { file } = await f.host.ownerUpload(owner, {
-    ...scope,
-    revision: 1,
-    revisionSha256: receipts.revision.revisionSha256,
-    idempotencyKey: "receipt-upload",
-    name: "receipt.png",
-    contentType: "image/png",
-    bytesBase64: receiptBytes,
-  });
+  const { file } = await f.host
+    .ownerUpload(owner, {
+      ...scope,
+      revision: 1,
+      revisionSha256: receipts.revision.revisionSha256,
+      idempotencyKey: "receipt-upload",
+      name: "receipt.png",
+      contentType: "image/png",
+      byteLength: receiptBytes.byteLength,
+    })
+    .write([receiptBytes]);
   await f.invoke(owner, id(5), { name: "Kept", fileId: file.fileId });
   expect(await stored()).toHaveLength(1);
   // A crash between an upload's rename and its commit leaves bytes no row names, and a temp part.
@@ -816,15 +832,17 @@ it("keeps attached file bytes on disk until the Collection's delete commits, and
 it("moves file bytes an older relay kept in its database to disk when it starts", async () => {
   const f = await fixture(true, receipts);
   await f.activate();
-  const { file } = await f.host.ownerUpload(owner, {
-    ...scope,
-    revision: 1,
-    revisionSha256: receipts.revision.revisionSha256,
-    idempotencyKey: "receipt-upload",
-    name: "receipt.png",
-    contentType: "image/png",
-    bytesBase64: receiptBytes,
-  });
+  const { file } = await f.host
+    .ownerUpload(owner, {
+      ...scope,
+      revision: 1,
+      revisionSha256: receipts.revision.revisionSha256,
+      idempotencyKey: "receipt-upload",
+      name: "receipt.png",
+      contentType: "image/png",
+      byteLength: receiptBytes.byteLength,
+    })
+    .write([receiptBytes]);
   await f.invoke(owner, id(5), { name: "Kept", fileId: file.fileId });
   // The older relay's layout: bytes in a content column, none on disk.
   f.storage.tx(() => {
@@ -832,7 +850,7 @@ it("moves file bytes an older relay kept in its database to disk when it starts"
       f.storage.db.exec(`ALTER TABLE ${table} ADD COLUMN content BLOB NOT NULL DEFAULT x''`);
     f.storage.db
       .prepare("UPDATE sync_relay_dataset_files SET content=? WHERE file_id=?")
-      .run(Buffer.from(receiptBytes, "base64"), file.fileId);
+      .run(receiptBytes, file.fileId);
   });
   await rm(join(f.directory, "blobs"), { recursive: true, force: true });
   await f.reopen();
@@ -843,14 +861,7 @@ it("moves file bytes an older relay kept in its database to disk when it starts"
         .all()
         .map((column) => column.name),
     ).not.toContain("content");
-  expect(
-    f.host.ownerReadFile(owner, {
-      ...scope,
-      revision: 1,
-      revisionSha256: receipts.revision.revisionSha256,
-      fileId: file.fileId,
-    }).bytesBase64,
-  ).toBe(receiptBytes);
+  expect(await ownerFileBytes(f.host, file.fileId)).toEqual(receiptBytes);
 });
 
 it("finishes a move whose import stopped when the relay stopped, once the relay starts again (#2903)", async () => {
@@ -914,14 +925,7 @@ it("finishes a move whose import stopped when the relay stopped, once the relay 
   expect((await target.invoke(owner, id(6))).result).toMatchObject([
     { name: "Kept", receipt: moved.fileId },
   ]);
-  expect(
-    target.host.ownerReadFile(owner, {
-      ...scope,
-      revision: 1,
-      revisionSha256: receipts.revision.revisionSha256,
-      fileId: moved.fileId,
-    }),
-  ).toMatchObject({ bytesBase64: receiptBytes });
+  expect(await ownerFileBytes(target.host, moved.fileId)).toEqual(receiptBytes);
 });
 
 const collectionFile = (path = "registrations/dataset.json") => ({

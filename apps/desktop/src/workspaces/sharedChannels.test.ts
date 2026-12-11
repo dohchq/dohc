@@ -279,6 +279,63 @@ describe("relayFetchWithTimeout", () => {
       expect(caller.signal.aborted).toBe(false);
     },
   );
+
+  // The answer limit here is 150 ms. A file whose bytes keep moving takes longer than that.
+  it("lets a file's download outlast its answer limit while bytes arrive, and gives up once they stop", async () => {
+    await using server = await silentServer((path, response) => {
+      response.writeHead(200, { "content-type": "application/octet-stream" });
+      let left = path.includes("/moving/") ? 8 : 2;
+      const tick = setInterval(() => {
+        response.write(Buffer.from([1]));
+        if (--left) return;
+        clearInterval(tick);
+        if (path.includes("/moving/")) response.end();
+      }, 50);
+    });
+    const read = (name: string) =>
+      relayFetchWithTimeout(
+        100,
+        fetch,
+        150,
+      )(server.url(`/sync/ws-1/datasets/${name}/file`), {
+        method: "POST",
+        body: "{}",
+        signal: new AbortController().signal,
+      });
+    expect(Buffer.from(await (await read("moving")).arrayBuffer())).toEqual(Buffer.alloc(8, 1));
+    await expect((await read("stalled")).arrayBuffer()).rejects.toThrow();
+  });
+
+  it("lets a file's upload outlast its answer limit while bytes go out, and gives up once they stop", async () => {
+    const sent =
+      (stallAfter: number): typeof fetch =>
+      async (_input, init) => {
+        const reader = (init!.body as ReadableStream<Uint8Array>).getReader();
+        let size = 0;
+        for (let chunk = 0; ; chunk++) {
+          // The network takes 50 ms a chunk, and stops after `stallAfter` of them.
+          await new Promise((resolve, reject) => {
+            if (chunk < stallAfter) setTimeout(resolve, 50);
+            init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason));
+          });
+          const { done, value } = await reader.read();
+          if (done) return Response.json({ size });
+          size += value.byteLength;
+        }
+      };
+    const upload = (fetch: typeof globalThis.fetch) =>
+      relayFetchWithTimeout(
+        100,
+        fetch,
+        150,
+      )("http://relay.test/sync/ws-1/datasets/d/upload", {
+        method: "POST",
+        body: new Uint8Array(6 * 65_536),
+        signal: new AbortController().signal,
+      });
+    expect(await (await upload(sent(Infinity))).json()).toEqual({ size: 6 * 65_536 });
+    await expect(upload(sent(2))).rejects.toBeInstanceOf(TypeError);
+  });
 });
 
 describe("relayApiFetch", () => {

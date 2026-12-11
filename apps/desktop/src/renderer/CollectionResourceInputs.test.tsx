@@ -105,7 +105,7 @@ describe("Collection file controls", () => {
     });
     const read = vi.fn<NonNullable<CollectionResources["readFile"]>>(async () => ({
       file: stored,
-      bytesBase64: "YWJj",
+      bytes: Uint8Array.from([97, 98, 99]),
     }));
     render(
       <CollectionAttachmentCell
@@ -125,7 +125,7 @@ describe("Collection file controls", () => {
     expect(() =>
       downloadCollectionFile(stored.fileId, {
         file: { ...stored, fileId: "differentfile12345" },
-        bytesBase64: "YWJj",
+        bytes: Uint8Array.from([97, 98, 99]),
       }),
     ).toThrow("invalid file");
   });

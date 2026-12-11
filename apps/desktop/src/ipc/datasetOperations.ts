@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { DATASET_CAPABILITIES, DatasetRequest, DatasetResult } from "@dohc/cli/dataset";
+import {
+  DATASET_CAPABILITIES,
+  DesktopDatasetRequest,
+  DesktopDatasetResult,
+} from "@dohc/cli/dataset";
 import { WorkspaceIdPayload } from "./bridgeContract";
 import type { OperationTable } from "./operationTable";
 
@@ -7,8 +11,8 @@ export const datasetOperations = {
   dataset: {
     capabilityIdsByAction: DATASET_CAPABILITIES,
     channel: "desktop:dataset",
-    payload: DatasetRequest,
-    result: DatasetResult,
+    payload: DesktopDatasetRequest,
+    result: DesktopDatasetResult,
     guard: "trusted-sender",
     scope: "workspace",
     handlerCheck: {

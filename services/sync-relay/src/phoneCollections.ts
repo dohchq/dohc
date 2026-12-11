@@ -860,19 +860,23 @@ export function createPhoneCollections(options: {
       )
         return refusedHere;
       try {
-        const uploaded = await host.dataUpload(
-          visibleAuth(datasetId),
-          {
-            workspaceId,
-            datasetId,
-            ...stamp,
-            fieldId,
-            name: upload.name,
-            contentType: upload.contentType,
-            bytesBase64: upload.bytesBase64,
-          },
-          input.signal,
-        );
+        // The phone's op still carries base64 until it streams.
+        const bytes = Buffer.from(upload.bytesBase64, "base64");
+        const uploaded = await host
+          .dataUpload(
+            visibleAuth(datasetId),
+            {
+              workspaceId,
+              datasetId,
+              ...stamp,
+              fieldId,
+              name: upload.name,
+              contentType: upload.contentType,
+              byteLength: bytes.byteLength,
+            },
+            input.signal,
+          )
+          .write([bytes]);
         await answers(datasetId);
         return uploaded;
       } catch (error) {
@@ -920,6 +924,10 @@ export function createPhoneCollections(options: {
         },
         input.signal,
       );
+      // The phone's op still reads the whole file until it streams.
+      const parts: Uint8Array[] = [];
+      for await (const part of loaded.bytes) parts.push(part);
+      const bytes = Buffer.concat(parts);
       const fresh = await answers(datasetId);
       const freshRead = readOperation(fresh, tableId);
       if (
@@ -932,7 +940,6 @@ export function createPhoneCollections(options: {
           ?.fields.find((item) => item.fieldId === fieldId)?.type !== "attachment"
       )
         throw notFound();
-      const bytes = Buffer.from(loaded.bytesBase64, "base64");
       return new Response(bytes, {
         status: 200,
         headers: {

@@ -515,10 +515,10 @@ export function createServerDatasetApps(options: {
       );
     })) as Record<string, unknown> | null;
     current(publicationId, input.authorityRevision);
-    if (!reply || typeof reply.bytesBase64 !== "string")
+    if (!reply || !(reply.bytes instanceof Uint8Array))
       throw new Error("Invalid Collection file response.");
     const file = parseAppBackendFile(reply.file);
-    const bytes = Buffer.from(reply.bytesBase64, "base64");
+    const { bytes } = reply;
     if (bytes.byteLength !== file.byteLength || file.fileId !== fileId)
       throw new Error("Invalid Collection file response.");
     return { file, bytes };

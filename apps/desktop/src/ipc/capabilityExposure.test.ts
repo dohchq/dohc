@@ -5,7 +5,11 @@ import {
   cliRequestSchema,
 } from "@dohc/cli/protocol";
 import { CLI_COMMANDS, parseCliArguments } from "@dohc/cli/args";
-import { DATASET_CAPABILITIES, DatasetRequest, DatasetResult } from "@dohc/cli/dataset";
+import {
+  DATASET_CAPABILITIES,
+  DesktopDatasetRequest,
+  DesktopDatasetResult,
+} from "@dohc/cli/dataset";
 import { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { renderCliHelp } from "@dohc/cli/help";
 import { advertisedCapabilityTools as advertisedTools } from "@dohc/mcp/capability-exposure-fixture";
@@ -273,7 +277,7 @@ describe("capability identities and exposure", () => {
     const row = datasetRows[0]!;
     expect(row).toMatchObject({
       capabilityIdsByAction: DATASET_CAPABILITIES,
-      payload: DatasetRequest,
+      payload: DesktopDatasetRequest,
       guard: "trusted-sender",
       scope: "workspace",
       handlerCheck: { check: "datasetHandler.withRendererWorkspaceOperation" },
@@ -281,10 +285,10 @@ describe("capability identities and exposure", () => {
     expect(row).not.toHaveProperty("capabilityId");
     expect(row).not.toHaveProperty("inactiveMessage");
     expect(row.capabilityIdsByAction).toBe(DATASET_CAPABILITIES);
-    expect(row.payload).toBe(DatasetRequest);
-    expect(row.result).toBe(DatasetResult);
+    expect(row.payload).toBe(DesktopDatasetRequest);
+    expect(row.result).toBe(DesktopDatasetResult);
     expect(Object.keys(row.capabilityIdsByAction!).sort()).toEqual(
-      DatasetRequest.options.map((option) => option.shape.action.value).sort(),
+      DesktopDatasetRequest.options.map((option) => option.shape.action.value).sort(),
     );
     expect(Object.values(row.capabilityIdsByAction!)).toHaveLength(42);
     assertAdmission(row);

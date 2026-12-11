@@ -193,14 +193,14 @@ it("manages the authoritative relay Collection through the desktop owner adapter
       revision: 1,
       revisionSha256: revision.revisionSha256,
     };
-    const bytesBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]).toString("base64");
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
     const upload = {
       ...pinned,
       action: "upload" as const,
       fieldId: id(5),
       name: "receipt.png",
       contentType: "image/png",
-      bytesBase64,
+      bytes,
       idempotencyKey: "receipt",
     };
     const { file } = await data.upload(upload);
@@ -216,10 +216,9 @@ it("manages the authoritative relay Collection through the desktop owner adapter
     expect(
       await data.invoke({ ...pinned, operationId: id(7), input: {}, idempotencyKey: "read" }),
     ).toMatchObject({ result: [{ name: "Mom", receipt: file.fileId }] });
-    expect(await data.file({ ...pinned, action: "file", fileId: file.fileId })).toEqual({
-      file,
-      bytesBase64,
-    });
+    const read = await data.file({ ...pinned, action: "file", fileId: file.fileId });
+    expect(read.file).toEqual(file);
+    expect(Buffer.from(read.bytes)).toEqual(bytes);
     await expect(
       data.invoke({ ...submit, input: {}, idempotencyKey: "missing" }),
     ).rejects.toMatchObject({ refusal: { code: "name_required", message: "Enter your name." } });

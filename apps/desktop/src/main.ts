@@ -259,7 +259,12 @@ import { localStateOpened, LocalStateUnavailableError } from "./workspaces/works
 import { createRemoteDatasetReplicaSource } from "./workspaces/remoteDatasetReplica";
 import { createDatasetHandler } from "./ipc/datasetIpc";
 import { datasetOperations } from "./ipc/datasetOperations";
-import { type DatasetPlace, type DatasetRequest, DatasetResult } from "@dohc/cli/dataset";
+import {
+  type DatasetPlace,
+  type DatasetRequest,
+  type DatasetResult,
+  runDesktopDataset,
+} from "@dohc/cli/dataset";
 import { createHash } from "node:crypto";
 import {
   createDatasetSources,
@@ -793,6 +798,7 @@ import {
 import {
   RELAY_FETCH_TIMEOUT_MS,
   joinedSharedChannelForWireId,
+  isCollectionFilePath,
   relayFetchWithTimeout,
 } from "./workspaces/sharedChannels";
 import {
@@ -2422,7 +2428,7 @@ async function relayShareResponseWithCredentials(
       credentials: "omit",
     });
   const response = await (classifyNamedOffline
-    ? namedDatasetFetch(fetchResponse, init.signal)
+    ? namedDatasetFetch(fetchResponse, init.signal, isCollectionFilePath(path) ? null : undefined)
     : fetchResponse());
   if (response.status === 401) {
     await handleRelayUnauthorized({
@@ -12344,8 +12350,8 @@ function registerIpcHandlers(): void {
       );
     },
   });
-  datasetForCli = async (input, agent) =>
-    DatasetResult.parse(await cliDataset(input.workspaceId, input, agent));
+  datasetForCli = (input, agent) =>
+    runDesktopDataset(input, (request) => cliDataset(input.workspaceId, request, agent));
   // Buttons read a Collection whose move hasn't finished from this computer, so reading them never resumes a stopped move.
   const buttonDatasetDependencies = {
     namedDataForWorkspace: datasetDependencies.namedDataForWorkspace,

@@ -9,7 +9,7 @@ import {
 } from "../workspaces/datasetSourceCreation";
 import {
   DATASET_ADMIN_ACTIONS,
-  DatasetRequest,
+  DesktopDatasetRequest,
   DatasetHistoryRevision,
   DatasetInvocationResult,
   DatasetPreparation,
@@ -246,7 +246,7 @@ export function createDatasetHandler<
    * and carries its run's chain on.
    */
   return async (caller: Caller, raw: unknown, agent: LocalDatasetAgent | null = null) => {
-    const request = DatasetRequest.parse(raw);
+    const request = DesktopDatasetRequest.parse(raw);
     if (request.action === "cancelInvoke") {
       // A dialog can unmount after its window switches workspaces. Only signal a request this sender registered.
       const running = invocations.get(request.invocationId);

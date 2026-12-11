@@ -316,7 +316,7 @@ describe("remote Collection authority", () => {
       }),
     ).rejects.toThrow(/rules changed/);
   });
-  it("uploads and retrieves owner files through the same remote authority and verifies returned bytes", async () => {
+  it("sends and reads owner files as bytes through the same remote authority and verifies them", async () => {
     const f = fixture(),
       bytes = Buffer.from("receipt");
     const file = {
@@ -335,11 +335,25 @@ describe("remote Collection authority", () => {
         fieldId: id(3),
         name: file.name,
         contentType: file.contentType,
-        bytesBase64: bytes.toString("base64"),
+        bytes,
       }),
     ).toEqual({ file, replayed: false });
-    expect(f.relay.mock.calls.at(-1)![1]).toMatch(/\/upload$/);
-    f.relay.mockResolvedValueOnce({ file, bytesBase64: bytes.toString("base64") });
+    const [, path, init] = f.relay.mock.calls.at(-1)!;
+    expect(path).toMatch(/\/upload$/);
+    // The bytes are the body; what they are rides in a header.
+    expect(init.headers).toMatchObject({ "content-type": "application/octet-stream" });
+    expect(Buffer.from(init.body as Uint8Array)).toEqual(bytes);
+    expect(
+      JSON.parse(decodeURIComponent((init.headers as Record<string, string>)["x-dohc-app-meta"]!)),
+    ).toEqual({
+      revision: invocation.revision,
+      revisionSha256: invocation.revisionSha256,
+      idempotencyKey: invocation.idempotencyKey,
+      name: file.name,
+      contentType: file.contentType,
+      byteLength: bytes.length,
+    });
+    f.relay.mockResolvedValueOnce({ file, bytes });
     expect(
       await f.data.file({
         action: "file",
@@ -347,8 +361,8 @@ describe("remote Collection authority", () => {
         ...invocation,
         fileId: file.fileId,
       }),
-    ).toEqual({ file, bytesBase64: bytes.toString("base64") });
-    f.relay.mockResolvedValueOnce({ file, bytesBase64: Buffer.from("wrong").toString("base64") });
+    ).toEqual({ file, bytes });
+    f.relay.mockResolvedValueOnce({ file, bytes: Buffer.from("wrong!!") });
     await expect(
       f.data.file({ action: "file", workspaceId: "workspace", ...invocation, fileId: file.fileId }),
     ).rejects.toThrow(/different Collection file/);

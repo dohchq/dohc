@@ -1575,13 +1575,11 @@ export function createSyncRelayHandler({
           !/^Bearer [^\s]+$/.test(authorization ?? "")
         )
           throw notFound();
-        const actor = await resolveActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          "",
-        );
+        const actorRequest = new Request(request.url, {
+          headers: { authorization: authorization! },
+          signal: request.signal,
+        });
+        const actor = await resolveActor(actorRequest, "");
         const granted = requireShareAction(route.shareId, actor.userId, "read");
         if (
           granted.grant.principalKind !== "user" ||
@@ -1605,6 +1603,10 @@ export function createSyncRelayHandler({
             named: true,
           },
           auth,
+          undefined,
+          async () => {
+            if ((await resolveActor(actorRequest, "")).userId !== actor.userId) throw notFound();
+          },
         );
         const currentFingerprint = datasetHost!.offlineAccessFingerprint(auth);
         if (fingerprint !== currentFingerprint) {
@@ -1660,6 +1662,11 @@ export function createSyncRelayHandler({
               ...(grant === null ? {} : { grantId: parseShareId(grant) }),
             },
             fromDesktop(request, actor.userId),
+            async () => {
+              const again = await callers.bearer(request, route.workspaceId);
+              if (again.workspaceId !== route.workspaceId || again.userId !== actor.userId)
+                throw notFound();
+            },
           );
         }
       : undefined;

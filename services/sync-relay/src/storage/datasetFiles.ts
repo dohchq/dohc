@@ -60,15 +60,14 @@ export function createDatasetFiles(
     (row.attached_revision !== null || row.expires_at_ms > nowMs()) &&
     (authority.caller.kind === "owner" ||
       (row.principal_key === authority.principalKey && row.app_id === (authority.appId ?? "")));
-  function bytes(scope: Scope, row: FileRow) {
+  /** Opens a row's bytes now, so they stay readable after the transaction. The caller streams them. */
+  function opened(scope: Scope, row: FileRow) {
     const file = parseAppBackendFile(JSON.parse(row.metadata));
-    let content: Uint8Array;
     try {
-      content = blobs.readSync(scope.workspaceId, file);
+      return { file, bytes: blobs.open(scope.workspaceId, file) };
     } catch {
-      throw relayError("conflict", "File integrity check failed.");
+      throw relayError("conflict", "This Collection file is unavailable.");
     }
-    return { file, bytesBase64: Buffer.from(content).toString("base64") };
   }
   function attached(scope: Scope, fileId: string, result: unknown) {
     if (
@@ -271,27 +270,15 @@ export function createDatasetFiles(
       };
     },
     /** Call only from the host's authorized read-operation disclosure transaction. */
-    readAttached(scope: Scope, fileId: string, result: unknown) {
-      return bytes(scope, attached(scope, fileId, result));
-    },
-    /**
-     * Like `readAttached`, but opens the bytes there, so they stay readable
-     * after the transaction. The caller streams or returns them.
-     */
     openAttached(scope: Scope, fileId: string, result: unknown) {
-      const file = parseAppBackendFile(JSON.parse(attached(scope, fileId, result).metadata));
-      try {
-        return { file, bytes: blobs.open(scope.workspaceId, file) };
-      } catch {
-        throw relayError("conflict", "This Collection file is unavailable.");
-      }
+      return opened(scope, attached(scope, fileId, result));
     },
     /** The authenticated workspace owner can inspect pending as well as attached files. */
-    readOwner(scope: Scope, fileId: string) {
+    openOwner(scope: Scope, fileId: string) {
       const row = read(scope, fileId);
       if (!row || (row.attached_revision === null && row.expires_at_ms <= nowMs()))
         throw notFound();
-      return bytes(scope, row);
+      return opened(scope, row);
     },
   };
 }

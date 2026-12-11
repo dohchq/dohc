@@ -8,13 +8,13 @@ import {
 } from "./relayValues";
 
 describe("API wire version parsing", () => {
-  it("names relay version 4, the same in the Rust relay client", () => {
+  it("names relay version 5, the same in the Rust relay client", () => {
     const rust = readFileSync(
       new URL("../../../crates/dohc-engine-sync-http/src/lib.rs", import.meta.url),
       "utf8",
     );
     const named = /^const RELAY_API_VERSION: &str = "(\d+)";\r?$/m.exec(rust)?.[1];
-    expect([RELAY_API_VERSION, named]).toEqual([4, "4"]);
+    expect([RELAY_API_VERSION, named]).toEqual([5, "5"]);
   });
   it("keeps the relay and share-web counters separate", () => {
     expect(RELAY_API_VERSION_HEADER).not.toBe(SHARE_WEB_API_VERSION_HEADER);

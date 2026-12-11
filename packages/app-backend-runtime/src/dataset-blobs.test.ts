@@ -17,6 +17,11 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 const sha = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+const read = async (chunks: AsyncIterable<Uint8Array>) => {
+  const parts: Uint8Array[] = [];
+  for await (const chunk of chunks) parts.push(chunk);
+  return Buffer.concat(parts);
+};
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 1, 2]);
 
 async function store(refs = new Set<string>(), busy = { now: false }) {
@@ -46,7 +51,7 @@ it("names synced bytes by their hash under the workspace before the caller commi
   expect(f.exists(file)).toBe(true);
   if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
   expect(readdirSync(join(f.root, "tmp"))).toEqual([]);
-  expect(Buffer.from(f.blobs.readSync("w", blob))).toEqual(PNG);
+  expect(await read(f.blobs.open("w", blob))).toEqual(PNG);
   f.refs.add(`w/${blob.sha256}`);
   blob.release();
   expect(f.exists(file)).toBe(true);
@@ -115,7 +120,7 @@ it("scopes bytes to their workspace: one workspace's delete leaves another's cop
   b.release();
   expect(f.exists(f.path("a", a.sha256))).toBe(false);
   expect(f.exists(f.path("b", b.sha256))).toBe(true);
-  expect(() => f.blobs.readSync("a", a)).toThrow("unavailable");
+  expect(() => f.blobs.open("a", a)).toThrow("unavailable");
 });
 
 it("cleans only the workspace it names, so another's first upload committing meanwhile keeps its bytes", async () => {
@@ -175,7 +180,6 @@ it("streams bytes in 1 MiB chunks and refuses changed bytes", async () => {
   await expect(async () => {
     for await (const _ of f.blobs.open("w", blob));
   }).rejects.toThrow("integrity");
-  expect(() => f.blobs.readSync("w", blob)).toThrow("integrity");
 });
 
 it("opens the bytes when called, so they stay readable after an unlink", async () => {
@@ -238,7 +242,7 @@ it("moves bytes an older store kept inline, then drops the column, once", async 
       .all()
       .map((column) => column.name),
   ).toEqual(["workspace_id", "metadata"]);
-  expect(
-    Buffer.from(f.blobs.readSync("w", { sha256: sha(PNG), byteLength: PNG.byteLength })),
-  ).toEqual(PNG);
+  expect(await read(f.blobs.open("w", { sha256: sha(PNG), byteLength: PNG.byteLength }))).toEqual(
+    PNG,
+  );
 });

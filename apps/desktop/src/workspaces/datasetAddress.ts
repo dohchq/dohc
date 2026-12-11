@@ -1,9 +1,9 @@
-import type { DatasetRequest } from "@dohc/cli/dataset";
+import type { DesktopDatasetRequest } from "@dohc/cli/dataset";
 import { createHash } from "node:crypto";
 import { parseDatasetPath, type DatasetDescription } from "@dohc/security-contract/dataset";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 
-export type ResolvedDatasetRequest<T = DatasetRequest> = T extends { datasetPath: string }
+export type ResolvedDatasetRequest<T = DesktopDatasetRequest> = T extends { datasetPath: string }
   ? Omit<T, "datasetPath" | "expectedDatasetId"> & { datasetId: string }
   : T;
 type Adapter = Pick<
