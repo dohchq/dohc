@@ -323,7 +323,9 @@ function treeNameError(
   if (from !== null && fold(from.path) === target) return null;
   if (![...listed].some((path) => fold(path) === target)) return null;
   const folder = dirnameOf(destination);
-  return `"${basenameOf(destination)}" already exists${folder ? ` in ${folder}` : ""}. Choose another name.`;
+  const name =
+    from === null || from.isFolder ? basenameOf(destination) : fileDisplayName(destination);
+  return `"${name}" already exists${folder ? ` in ${folder}` : ""}. Choose another name.`;
 }
 
 const GLYPH_SIZE = 15;

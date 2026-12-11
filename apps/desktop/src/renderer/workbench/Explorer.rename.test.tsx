@@ -160,8 +160,8 @@ describe("Explorer rename", () => {
   it.each([
     ["..", 'A name cannot be "..". Choose another name.'],
     ["drafts/../x", 'A name cannot be "..". Choose another name.'],
-    ["CLASH", '"CLASH.md" already exists. Choose another name.'],
-    ["drafts", '"drafts.md" already exists. Choose another name.'],
+    ["CLASH", '"CLASH" already exists. Choose another name.'],
+    ["drafts", '"drafts" already exists. Choose another name.'],
     ["notes.txt", "A page keeps its .md ending. Choose a name without another ending."],
   ])("keeps the typed name %s open beside its error", async (name, message) => {
     const props = {
