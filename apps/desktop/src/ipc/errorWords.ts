@@ -237,6 +237,8 @@ export const ERROR_WORDS: Readonly<Record<string, Readonly<Record<string, Words>
   },
   EngineWorkspaceShuttingDownError: { "*": "dohc is quitting." },
   EngineWorkspaceFolderTimeoutError: { "*": "dohc could not reach this workspace's folder." },
+  // Its message names the workspace's ID, for Copy details only.
+  EngineCaptureNotSettledError: { "*": UPDATING },
   EngineWorkspaceRebindError: { "*": null },
   EngineWorkspaceSessionsClosedError: { "*": null },
   EngineRequestError: { "*": null },

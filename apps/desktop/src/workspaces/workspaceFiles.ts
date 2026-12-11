@@ -36,7 +36,7 @@ import {
   type WorkspaceFileListingScope,
 } from "@dohc/workspace-contracts/workspace-paths";
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type Dirent } from "node:fs";
 import {
   copyFile,
   link,
@@ -377,7 +377,16 @@ export async function listFiles(
   const folders: string[] = [];
 
   async function walk(dir: string, prefix: string): Promise<void> {
-    const dirents = await runDirectoryRead(() => readdir(dir, { withFileTypes: true }));
+    let dirents: Dirent[];
+    try {
+      dirents = await runDirectoryRead(() => readdir(dir, { withFileTypes: true }));
+    } catch (error) {
+      // A folder dohc may not read stays listed, empty: opening it says so,
+      // and the rest of the workspace lists as usual.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (prefix && (code === "EACCES" || code === "EPERM")) return;
+      throw error;
+    }
     const pending: Promise<void>[] = [];
     for (const dirent of dirents) {
       const rel = prefix ? `${prefix}/${dirent.name}` : dirent.name;
