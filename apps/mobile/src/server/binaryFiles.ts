@@ -11,6 +11,8 @@ import { newFileRequestId } from "./fileWrites";
 
 export const MAX_WORKSPACE_UPLOAD_BYTES = MAX_VERSIONED_BINARY_FILE_BYTES;
 export const MAX_ATTACHMENT_UPLOAD_BYTES = 20 * 1024 * 1024;
+/** The largest workspace file the server sends, read whole for its preview. */
+export const MAX_WORKSPACE_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
 export const BINARY_CACHE_DIR = "dohc-files";
 
@@ -42,12 +44,17 @@ const extensionOf = (name: string): string => {
   return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "";
 };
 
-export function classifyFilePreview(name: string, bytes: Uint8Array): FilePreview {
+/** `bytes` may be only the first ones of a file of `size` past the text preview's limit. */
+export function classifyFilePreview(
+  name: string,
+  bytes: Uint8Array,
+  size = bytes.byteLength,
+): FilePreview {
   const ext = extensionOf(name);
   if (IMAGE_EXTS.has(ext)) return { kind: "image" };
   if (ext === "pdf") return isPdfMagic(bytes) ? { kind: "pdf" } : { kind: "other" };
   if (NON_TEXT_EXTS.has(ext)) return { kind: "other" };
-  if (bytes.byteLength > MAX_TEXT_PREVIEW_BYTES)
+  if (size > MAX_TEXT_PREVIEW_BYTES)
     return TEXT_EXTS.has(ext) ? { kind: "other", reason: "too-large" } : { kind: "other" };
   if (bytes.includes(0)) return { kind: "other" };
   try {
@@ -155,10 +162,8 @@ export function safeCachedFileName(rawName: string): string {
   return safeExt ? `file.${safeExt}` : "file";
 }
 
-export async function writeCachedBinary(
-  name: string,
-  bytes: Uint8Array,
-): Promise<{ readonly uri: string; readonly file: File; remove(): void } | null> {
+/** A new file in its own cache folder, and whether the cache was cleared since. */
+function cacheSlot(name: string) {
   const gen = cacheGeneration;
   const dir = cacheDirectory();
   dir.create({ idempotent: true, intermediates: true });
@@ -171,13 +176,21 @@ export async function writeCachedBinary(
       else if (file.exists) file.delete();
     } catch {}
   };
+  return { file, remove, cleared: () => cacheGeneration !== gen };
+}
+
+export async function writeCachedBinary(
+  name: string,
+  bytes: Uint8Array,
+): Promise<{ readonly uri: string; readonly file: File; remove(): void } | null> {
+  const { file, remove, cleared } = cacheSlot(name);
   try {
     await file.write(bytes);
   } catch (error) {
     remove();
     throw error;
   }
-  if (cacheGeneration !== gen) {
+  if (cleared()) {
     remove();
     return null;
   }
@@ -254,10 +267,14 @@ export const downloadWorkspaceFile = (
     "GET",
     `/sync/${segment(workspaceId)}/ops/fileBytes?path=${encodeURIComponent(path)}`,
     undefined,
-    { signal, timeoutMs: 60_000, maxBytes: MAX_ATTACHMENT_UPLOAD_BYTES },
+    { signal, timeoutMs: 60_000, maxBytes: MAX_WORKSPACE_DOWNLOAD_BYTES },
   );
 
-export const downloadCollectionAttachment = (
+/**
+ * A Collection file written to the cache as it arrives, so it is never whole in JS, and its preview read from its
+ * first bytes alone unless it is small enough to show as text. Null once the cache was cleared.
+ */
+export async function downloadCollectionAttachment(
   client: ServerClient,
   workspaceId: string,
   input: {
@@ -267,13 +284,50 @@ export const downloadCollectionAttachment = (
     readonly fieldId: string;
     readonly fileId: string;
   },
+  name: string,
   signal?: AbortSignal,
-) =>
-  client.bytes("POST", `/sync/${segment(workspaceId)}/ops/collectionAttachmentRead`, input, {
-    signal,
-    timeoutMs: 60_000,
-    maxBytes: MAX_ATTACHMENT_UPLOAD_BYTES,
-  });
+) {
+  const { file, remove, cleared } = cacheSlot(name);
+  let size = 0,
+    preview: FilePreview;
+  try {
+    file.create();
+    const writing = file.open(FileMode.WriteOnly);
+    try {
+      await client.bytes(
+        "POST",
+        `/sync/${segment(workspaceId)}/ops/collectionAttachmentRead`,
+        input,
+        {
+          signal,
+          timeoutMs: 60_000,
+          maxBytes: MAX_ATTACHMENT_UPLOAD_BYTES,
+          onChunk: async (chunk) => {
+            await writing.writeBytes(chunk);
+            size += chunk.byteLength;
+          },
+        },
+      );
+    } finally {
+      writing.close();
+    }
+    const reading = file.open(FileMode.ReadOnly);
+    try {
+      const head = await reading.readBytes(size > MAX_TEXT_PREVIEW_BYTES ? SIGNATURE_BYTES : size);
+      preview = classifyFilePreview(name, head, size);
+    } finally {
+      reading.close();
+    }
+  } catch (error) {
+    remove();
+    throw error;
+  }
+  if (cleared()) {
+    remove();
+    return null;
+  }
+  return { uri: file.uri, file, remove, size, preview };
+}
 
 export type PickedDocument =
   | {
@@ -298,7 +352,20 @@ const SIGNATURE_BYTES = 16;
 export const base64ByteLength = (base64: string): number =>
   (base64.length / 4) * 3 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
 
-export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
+/** A file picked to attach in a Collection, left in the picker's copy for the upload to send from disk. */
+export type PickedAttachment =
+  | {
+      readonly ok: true;
+      readonly name: string;
+      readonly mimeType: string;
+      /** The caller deletes it once the upload is done with it. */
+      readonly file: File;
+      readonly size: number;
+    }
+  | Exclude<PickedDocument, { readonly ok: true }>;
+
+/** Only the first bytes are read, to decide the content type. */
+export async function pickAttachment(maxBytes: number): Promise<PickedAttachment> {
   let temp: File | null = null;
   try {
     const result = await DocumentPicker.getDocumentAsync({
@@ -307,12 +374,11 @@ export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
     });
     if (result.canceled || !result.assets?.[0]) return { ok: false, reason: "canceled" };
     const asset = result.assets[0];
+    const name = asset.name || "file";
     temp = new File(asset.uri);
-    const knownSize = typeof asset.size === "number" ? asset.size : temp.size;
-    if (typeof knownSize === "number" && knownSize > maxBytes)
-      return { ok: false, reason: "too-large", name: asset.name || "file", size: knownSize };
-    // Only the first bytes decide the content type, and the native side encodes the rest, so a 20 MB file never
-    // passes through a JS-thread loop.
+    const size = temp.size ?? 0;
+    if (size === 0) return { ok: false, reason: "empty" };
+    if (size > maxBytes) return { ok: false, reason: "too-large", name, size };
     const handle = temp.open(FileMode.ReadOnly);
     let header: Uint8Array;
     try {
@@ -320,22 +386,39 @@ export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
     } finally {
       handle.close();
     }
-    const bytesBase64 = await temp.base64();
-    const size = base64ByteLength(bytesBase64);
-    if (size === 0) return { ok: false, reason: "empty" };
-    if (size > maxBytes)
-      return { ok: false, reason: "too-large", name: asset.name || "file", size };
-    return {
-      ok: true,
-      name: asset.name || "file",
+    const picked = {
+      ok: true as const,
+      name,
       mimeType: safeUploadContentType(asset.mimeType, header),
-      bytesBase64,
+      file: temp,
+      size,
     };
+    temp = null;
+    return picked;
   } catch {
     return { ok: false, reason: "unreadable" };
   } finally {
     try {
       if (temp?.exists) temp.delete();
+    } catch {}
+  }
+}
+
+/** A workspace upload's file as base64, the native side encoding it so it never passes through a JS-thread loop. */
+export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
+  const picked = await pickAttachment(maxBytes);
+  if (!picked.ok) return picked;
+  try {
+    const bytesBase64 = await picked.file.base64();
+    const size = base64ByteLength(bytesBase64);
+    if (size === 0) return { ok: false, reason: "empty" };
+    if (size > maxBytes) return { ok: false, reason: "too-large", name: picked.name, size };
+    return { ok: true, name: picked.name, mimeType: picked.mimeType, bytesBase64 };
+  } catch {
+    return { ok: false, reason: "unreadable" };
+  } finally {
+    try {
+      if (picked.file.exists) picked.file.delete();
     } catch {}
   }
 }

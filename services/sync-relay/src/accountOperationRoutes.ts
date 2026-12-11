@@ -1,5 +1,4 @@
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
-import { APP_BACKEND_UPLOAD_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
 import {
   jsonResponse,
   matchesIfNoneMatch,
@@ -91,13 +90,11 @@ export type AccountOperationRoute = {
 const ACCOUNT_OPERATION_MAX_BODY_BYTES = 256 * 1024;
 
 export function accountOperationMaxBodyBytes(operation: string): number {
-  return operation === "collectionAttachmentUpload"
-    ? APP_BACKEND_UPLOAD_REQUEST_BYTES
-    : operation === "uploadFile"
-      ? UPLOAD_FILE_MAX_BODY_BYTES
-      : operation === "saveSketch"
-        ? SAVE_SKETCH_MAX_BODY_BYTES
-        : ACCOUNT_OPERATION_MAX_BODY_BYTES;
+  return operation === "uploadFile"
+    ? UPLOAD_FILE_MAX_BODY_BYTES
+    : operation === "saveSketch"
+      ? SAVE_SKETCH_MAX_BODY_BYTES
+      : ACCOUNT_OPERATION_MAX_BODY_BYTES;
 }
 // How long the arguments take to arrive.
 const BODY_RECEIPT_MS = 10_000;
@@ -539,9 +536,23 @@ export function createAccountOperationRoute(options: {
         if (!streamed) releaseBytes();
       }
     }
+    // A Collection file's bytes are its body, read only after the checks above and the host's own.
+    if (collection && route.operation === "collectionAttachmentUpload") {
+      await authorize();
+      return await options.phoneCollections!.respond({
+        caller,
+        member,
+        workspaceId: route.workspaceId,
+        operation: route.operation,
+        args: undefined,
+        upload: request,
+        authorize,
+        signal: request.signal,
+      });
+    }
     const maxBodyBytes = accountOperationMaxBodyBytes(route.operation);
     const bodyReceiptMs =
-      route.operation === "collectionAttachmentUpload" || route.operation === "uploadFile"
+      route.operation === "uploadFile"
         ? UPLOAD_BODY_RECEIPT_MS
         : route.operation === "saveSketch"
           ? SAVE_SKETCH_BODY_RECEIPT_MS

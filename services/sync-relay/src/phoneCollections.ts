@@ -10,22 +10,25 @@ import {
   APP_BACKEND_INPUT_BYTES,
   AppBackendLimitError,
   parseAppBackendJson,
-  parseAppBackendUploadRequest,
+  parseAppBackendUploadMeta,
   type AppBackendJson,
 } from "@dohc/security-contract/app-backend";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
-import { jsonResponse } from "@dohc/service-http";
+import { DRAIN_TIMEOUT_HEADER, jsonResponse } from "@dohc/service-http";
 import type { AccountSession } from "@dohc/workspace-auth/session";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import { hiddenFile } from "./accountFeed";
+import { createAppBackendAdmission } from "./appBackendAdmission";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { PhoneMember } from "./phoneMember";
 import type { RelayDatasetHost } from "./datasetHost";
 import { badRequest, notFound, RelayError, relayError, RELAY_ERROR_MESSAGES } from "./errors";
 import type { SyncRelayStorage } from "./storage";
 import { accountIsFenced } from "./storage/accountDeletion";
+import { guardedStreamResponse } from "./linkResponseStreams";
 import { collectionFilePaths } from "./storage/collectionFilePresence";
 import type { StorageContext } from "./storage/context";
+import { streamedBody } from "./streamedBody";
 
 // The phone reads its account's transactional Collections through each table's own read operation, changes one
 // field of a record through the field's edit operation, and adds and deletes records through the table's create and
@@ -191,6 +194,8 @@ export function createPhoneCollections(options: {
     | undefined;
 }) {
   const storage = options.storage as StorageContext;
+  // One upload a person at a time, and a few file reads, as the dataset routes admit them.
+  const admit = createAppBackendAdmission();
 
   // The fence, the person's place in the workspace and their Show on phone. Plain reads, so the dataset host runs this
   // inside the read too.
@@ -412,6 +417,8 @@ export function createPhoneCollections(options: {
     args: unknown;
     authorize(): Promise<void>;
     signal: AbortSignal;
+    /** An attachment upload's request: what the file is in `x-dohc-app-meta`, its bytes as the body. */
+    upload?: Request;
   }): Promise<unknown> {
     const { caller, workspaceId, operation, authorize } = input;
     const userId = caller.userId;
@@ -821,7 +828,12 @@ export function createPhoneCollections(options: {
       return { options, nextCursor: page.nextCursor };
     }
     if (operation === "collectionAttachmentUpload") {
-      const body = args(input.args, [
+      const raw = input.upload?.headers.get("x-dohc-app-meta");
+      let meta: unknown;
+      try {
+        if (raw && raw.length <= 4096) meta = JSON.parse(decodeURIComponent(raw));
+      } catch {}
+      const body = args(meta, [
         "datasetId",
         "tableId",
         "fieldId",
@@ -830,20 +842,20 @@ export function createPhoneCollections(options: {
         "idempotencyKey",
         "name",
         "contentType",
-        "bytesBase64",
+        "byteLength",
       ]);
       const datasetId = id(body.datasetId),
         tableId = id(body.tableId),
         fieldId = id(body.fieldId),
         stamp = stamped(body);
-      let upload: ReturnType<typeof parseAppBackendUploadRequest>;
+      let upload: ReturnType<typeof parseAppBackendUploadMeta>;
       try {
-        upload = parseAppBackendUploadRequest({
+        upload = parseAppBackendUploadMeta({
           authorityRevision: stamp.revision,
           idempotencyKey: stamp.idempotencyKey,
           name: body.name,
           contentType: body.contentType,
-          bytesBase64: body.bytesBase64,
+          byteLength: body.byteLength,
         });
       } catch (error) {
         if (isLimitError(error)) throw error;
@@ -859,27 +871,46 @@ export function createPhoneCollections(options: {
         !createSpec(host, auth, workspaceId, description, tableId)?.allowedFieldIds.has(fieldId)
       )
         return refusedHere;
+      // The body arrives at no less than 128 KiB/s after a minute's grace, read only once the host has checked the
+      // quota and admitted it, and the sign-in is checked again before each part goes on.
+      const deadline = AbortSignal.timeout(60_000 + Math.ceil(upload.byteLength / 131.072));
+      const signal = AbortSignal.any([input.signal, storage.unavailable, deadline]);
+      let release: (() => void) | undefined, arriving: ReturnType<typeof streamedBody> | undefined;
       try {
-        // The phone's op still carries base64 until it streams.
-        const bytes = Buffer.from(upload.bytesBase64, "base64");
-        const uploaded = await host
-          .dataUpload(
-            visibleAuth(datasetId),
-            {
-              workspaceId,
-              datasetId,
-              ...stamp,
-              fieldId,
-              name: upload.name,
-              contentType: upload.contentType,
-              byteLength: bytes.byteLength,
-            },
-            input.signal,
-          )
-          .write([bytes]);
+        const writer = host.dataUpload(
+          visibleAuth(datasetId),
+          { workspaceId, datasetId, ...stamp, fieldId, ...upload },
+          signal,
+        );
+        release = admit(
+          {
+            dataset: JSON.stringify([workspaceId, datasetId]),
+            participant: userId,
+            organizer: input.member === null,
+          },
+          "upload",
+          Date.now(),
+        );
+        arriving = streamedBody(input.upload!, {
+          refusal: "Invalid attachment upload.",
+          idleMs: 30_000,
+          byteLength: upload.byteLength,
+          signal,
+          check: writer.check,
+        });
+        const parts = arriving.chunks;
+        const uploaded = await writer.write(
+          (async function* () {
+            for await (const part of parts) {
+              await authorize();
+              yield part;
+            }
+          })(),
+        );
         await answers(datasetId);
         return uploaded;
       } catch (error) {
+        if (deadline.aborted && error === deadline.reason) throw relayError("server_busy");
         if (
           error instanceof DatasetHostError &&
           error.code === "conflict" &&
@@ -889,6 +920,9 @@ export function createPhoneCollections(options: {
           return { rulesChanged: true };
         }
         throw error;
+      } finally {
+        arriving?.end();
+        release?.();
       }
     }
     if (operation === "collectionAttachmentRead") {
@@ -910,45 +944,72 @@ export function createPhoneCollections(options: {
         !read.fieldIds.includes(key)
       )
         throw notFound();
-      const loaded = await host.dataReadFile(
-        visibleAuth(datasetId),
+      const release = admit(
         {
-          workspaceId,
-          datasetId,
-          revision: description.revision,
-          revisionSha256: description.revisionSha256,
-          fileId,
-          fieldId,
-          operationId: read.operationId,
-          input: { limit: 1, filters: [{ fieldId: key, value: recordId }] },
+          dataset: JSON.stringify([workspaceId, datasetId]),
+          participant: userId,
+          organizer: input.member === null,
         },
-        input.signal,
+        "app-file",
+        Date.now(),
       );
-      // The phone's op still reads the whole file until it streams.
-      const parts: Uint8Array[] = [];
-      for await (const part of loaded.bytes) parts.push(part);
-      const bytes = Buffer.concat(parts);
-      const fresh = await answers(datasetId);
-      const freshRead = readOperation(fresh, tableId);
-      if (
-        fresh.revision !== description.revision ||
-        fresh.revisionSha256 !== description.revisionSha256 ||
-        freshRead?.operationId !== read.operationId ||
-        !freshRead.fieldIds.includes(fieldId) ||
-        fresh.tables
-          .find((item) => item.tableId === tableId)
-          ?.fields.find((item) => item.fieldId === fieldId)?.type !== "attachment"
-      )
-        throw notFound();
-      return new Response(bytes, {
-        status: 200,
-        headers: {
-          "content-type": "application/octet-stream",
-          "x-content-type-options": "nosniff",
-          "cache-control": "private, no-store",
-          "content-length": String(bytes.byteLength),
-        },
-      });
+      let streaming = false;
+      try {
+        const loaded = await host.dataReadFile(
+          visibleAuth(datasetId),
+          {
+            workspaceId,
+            datasetId,
+            revision: description.revision,
+            revisionSha256: description.revisionSha256,
+            fileId,
+            fieldId,
+            operationId: read.operationId,
+            input: { limit: 1, filters: [{ fieldId: key, value: recordId }] },
+          },
+          input.signal,
+        );
+        try {
+          const fresh = await answers(datasetId);
+          const freshRead = readOperation(fresh, tableId);
+          if (
+            fresh.revision !== description.revision ||
+            fresh.revisionSha256 !== description.revisionSha256 ||
+            freshRead?.operationId !== read.operationId ||
+            !freshRead.fieldIds.includes(fieldId) ||
+            fresh.tables
+              .find((item) => item.tableId === tableId)
+              ?.fields.find((item) => item.fieldId === fieldId)?.type !== "attachment"
+          )
+            throw notFound();
+        } catch (error) {
+          await loaded.bytes.return?.();
+          throw error;
+        }
+        streaming = true;
+        // The phone's sign-in and reach are checked again before each part leaves.
+        return guardedStreamResponse(
+          loaded.bytes,
+          {
+            "content-type": "application/octet-stream",
+            "x-content-type-options": "nosniff",
+            "cache-control": "private, no-store",
+            "content-length": String(loaded.file.byteLength),
+            "x-dohc-app-file": encodeURIComponent(JSON.stringify(loaded.file)),
+            [DRAIN_TIMEOUT_HEADER]: "1",
+          },
+          {
+            register: () => () => undefined,
+            release,
+            terminatedMessage: "Collection file access changed during stream",
+            refresh: authorize,
+            guard: loaded.permitted,
+            signal: AbortSignal.any([input.signal, storage.unavailable]),
+          },
+        );
+      } finally {
+        if (!streaming) release();
+      }
     }
     const body = args(
       input.args,

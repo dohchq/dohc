@@ -10,7 +10,7 @@ import {
   text,
   type Model,
 } from "./api";
-import type { ServerClient } from "./client";
+import type { ServerClient, UploadSource } from "./client";
 
 // The account operations for a workspace's transactional Collections (the relay's phoneCollections.ts): reads, a
 // change to one field of a record, and a new record or a deletion.
@@ -111,7 +111,9 @@ export interface AttachmentUpload extends RulesStamp {
   readonly idempotencyKey: string;
   readonly name: string;
   readonly contentType: string;
-  readonly bytesBase64: string;
+  readonly byteLength: number;
+  /** Sent from disk as the body. */
+  readonly file: UploadSource;
 }
 
 export interface UploadedAttachment {
@@ -520,18 +522,22 @@ export function collectionOperations(
 
     remove: (remove: RecordDelete) => run("collectionDelete", remove, readDeleteAnswer),
 
-    uploadAttachment: (upload: AttachmentUpload, requestSignal?: AbortSignal) =>
-      client.send(
-        "POST",
+    uploadAttachment: ({ file, ...meta }: AttachmentUpload, requestSignal?: AbortSignal) =>
+      client.uploadFile(
         `/sync/${segment(workspaceId)}/ops/collectionAttachmentUpload`,
         (body) => {
           const answer = okAnswer(body);
           return answer ? readUploadAnswer(answer.result) : null;
         },
-        upload,
+        file,
+        {
+          "content-type": "application/octet-stream",
+          "x-dohc-app-meta": encodeURIComponent(JSON.stringify(meta)),
+        },
         {
           signal: requestSignal ? AbortSignal.any([signal, requestSignal]) : signal,
-          timeoutMs: 60_000,
+          // As the server waits: a minute, and the file at 128 KiB/s.
+          timeoutMs: 60_000 + Math.ceil(meta.byteLength / 131.072),
         },
       ),
   };

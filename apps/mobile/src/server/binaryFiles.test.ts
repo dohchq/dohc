@@ -12,6 +12,10 @@ let beforeFileWrite: ((uri: string, bytes: Uint8Array) => void) | null = null;
 let mockFileSizeOverride: number | undefined;
 let bytesReadCount = 0;
 let headerReads: number[] = [];
+let writtenParts: number[] = [];
+/** Each native upload: the file it sent, where, and how; and what the server answers, in turn. */
+const nativeUploads: Array<{ uri: string; url: string; options: Record<string, unknown> }> = [];
+const uploadAnswers: Array<{ status: number; body: string } | "offline"> = [];
 
 vi.mock("expo-file-system", () => {
   class MockFile {
@@ -42,7 +46,30 @@ vi.mock("expo-file-system", () => {
       if (!data) throw new Error("missing");
       return Buffer.from(data).toString("base64");
     }
+    create() {
+      files.set(this.uri, new Uint8Array());
+    }
+    async upload(url: string, options: Record<string, unknown>) {
+      nativeUploads.push({ uri: this.uri, url, options });
+      const answer = uploadAnswers.shift();
+      if (!answer || answer === "offline") throw new Error("Network request failed");
+      return { ...answer, headers: {} };
+    }
     open(mode: string) {
+      if (mode === "w") {
+        const uri = this.uri;
+        return {
+          async writeBytes(part: Uint8Array) {
+            writtenParts.push(part.byteLength);
+            const had = files.get(uri) ?? new Uint8Array();
+            const next = new Uint8Array(had.byteLength + part.byteLength);
+            next.set(had);
+            next.set(part, had.byteLength);
+            files.set(uri, next);
+          },
+          close() {},
+        };
+      }
       const data = files.get(this.uri);
       if (!data || mode !== "r") throw new Error("cannot open");
       let offset = 0;
@@ -82,7 +109,7 @@ vi.mock("expo-file-system", () => {
   return {
     Directory: MockDirectory,
     File: MockFile,
-    FileMode: { ReadOnly: "r", ReadWrite: "rw" },
+    FileMode: { ReadOnly: "r", ReadWrite: "rw", WriteOnly: "w" },
     Paths: { cache: { uri: "file:///cache" } },
   };
 });
@@ -107,6 +134,7 @@ import {
   encodeBase64,
   isPdfMagic,
   MAX_TEXT_PREVIEW_BYTES,
+  pickAttachment,
   pickDocument,
   safeUploadContentType,
   sanitizeUploadFileName,
@@ -121,6 +149,9 @@ beforeEach(() => {
   mockFileSizeOverride = undefined;
   bytesReadCount = 0;
   headerReads = [];
+  writtenParts = [];
+  nativeUploads.length = 0;
+  uploadAnswers.length = 0;
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -384,14 +415,19 @@ describe("Bearer-header-only binary downloads and idempotent upload retries", ()
       status: 200,
       bytes: pdfBytes,
     });
-    const gotAttachment = await downloadCollectionAttachment(client, "w1", {
-      datasetId: "ds-1",
-      tableId: "tb-1",
-      recordId: "r-1",
-      fieldId: "f-1",
-      fileId: "file-1234567890abcdef",
-    });
-    expect(gotAttachment).toEqual(pdfBytes);
+    const gotAttachment = await downloadCollectionAttachment(
+      client,
+      "w1",
+      {
+        datasetId: "ds-1",
+        tableId: "tb-1",
+        recordId: "r-1",
+        fieldId: "f-1",
+        fileId: "file-1234567890abcdef",
+      },
+      "report.pdf",
+    );
+    expect(files.get(gotAttachment!.uri)).toEqual(pdfBytes);
     expect(server.calls[1]!.path).not.toContain("secret-bearer-token-123");
     expect(server.calls[1]!.headers.authorization).toBe("Bearer secret-bearer-token-123");
     expect(rawInits[1]!.credentials).toBe("omit");
@@ -433,20 +469,38 @@ describe("Bearer-header-only binary downloads and idempotent upload retries", ()
     expect(server.calls[0]!.body).toEqual(payload);
     expect(server.calls[1]!.body).toEqual(payload);
 
-    const attachmentPayload = {
+    files.set("file:///cache/picked/receipt.pdf", new TextEncoder().encode("%PDF-1.7"));
+    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        {
+          name: "receipt.pdf",
+          uri: "file:///cache/picked/receipt.pdf",
+          mimeType: "application/pdf",
+          lastModified: 1,
+        },
+      ],
+    });
+    const picked = await pickAttachment(20 * 1024 * 1024);
+    if (!picked.ok) throw new Error("not picked");
+    // Only the signature is read; the picked copy stays on disk for the upload and its retry.
+    expect(bytesReadCount).toBe(0);
+    expect(headerReads).toEqual([16]);
+    expect(files.has("file:///cache/picked/receipt.pdf")).toBe(true);
+    const meta = {
       datasetId: "ds-1",
       tableId: "tb-1",
       fieldId: "f-1",
       revision: 1,
       revisionSha256: "a".repeat(64),
       idempotencyKey: "11111111-1111-4111-8111-111111111111",
-      name: "receipt.pdf",
-      contentType: "application/pdf",
-      bytesBase64: encodeBase64(new TextEncoder().encode("%PDF-1.7")),
+      name: picked.name,
+      contentType: picked.mimeType,
+      byteLength: picked.size,
     };
-    server.on("POST", "/sync/w1/ops/collectionAttachmentUpload", "offline", {
+    uploadAnswers.push("offline", {
       status: 200,
-      body: {
+      body: JSON.stringify({
         ok: true,
         result: {
           file: {
@@ -458,19 +512,73 @@ describe("Bearer-header-only binary downloads and idempotent upload retries", ()
           },
           replayed: true,
         },
-      },
+      }),
     });
     const colOps = collectionOperations(client, "w1", controller.signal);
-    await expect(colOps.uploadAttachment(attachmentPayload)).rejects.toMatchObject({
+    await expect(colOps.uploadAttachment({ ...meta, file: picked.file })).rejects.toMatchObject({
       problem: "offline",
     });
-    const uploaded = await colOps.uploadAttachment(attachmentPayload);
+    const uploaded = await colOps.uploadAttachment({ ...meta, file: picked.file });
     expect(uploaded).toMatchObject({
       kind: "uploaded",
       replayed: true,
       file: { fileId: "file-1234567890abcdef", name: "receipt.pdf" },
     });
-    expect(server.calls[2]!.body).toEqual(attachmentPayload);
-    expect(server.calls[3]!.body).toEqual(attachmentPayload);
+    // The file itself is the body both times, with what it is in a header.
+    expect(nativeUploads).toHaveLength(2);
+    for (const sent of nativeUploads) {
+      expect(sent).toMatchObject({
+        uri: "file:///cache/picked/receipt.pdf",
+        url: `${server.origin}/sync/w1/ops/collectionAttachmentUpload`,
+        options: { httpMethod: "POST" },
+      });
+      const headers = sent.options.headers as Record<string, string>;
+      expect(headers.authorization).toBe("Bearer tok");
+      expect(headers["content-type"]).toBe("application/octet-stream");
+      expect(JSON.parse(decodeURIComponent(headers["x-dohc-app-meta"]!))).toEqual(meta);
+    }
+    expect(bytesReadCount).toBe(0);
+  });
+
+  it("writes a Collection file to the cache as it arrives, and classifies it from its first bytes", async () => {
+    const server = testServer();
+    const big = new Uint8Array(900_000);
+    expect(big.byteLength).toBeGreaterThan(MAX_TEXT_PREVIEW_BYTES);
+    big.set(new TextEncoder().encode("%PDF-1.7\n"));
+    const parts = [big.subarray(0, 300_000), big.subarray(300_000, 600_000), big.subarray(600_000)];
+    const streaming: typeof server.fetch = async (url, init) => {
+      if (!url.endsWith("/collectionAttachmentRead")) return server.fetch(url, init);
+      let n = 0;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (n === parts.length) controller.close();
+            else controller.enqueue(parts[n++]!);
+          },
+        }),
+        { status: 200, headers: { "content-length": String(big.byteLength) } },
+      );
+    };
+    const client = createServerClient({
+      origin: server.origin,
+      token: "tok",
+      fetch: streaming,
+      signal: new AbortController().signal,
+    });
+    const input = {
+      datasetId: "ds-1",
+      tableId: "tb-1",
+      recordId: "r-1",
+      fieldId: "f-1",
+      fileId: "file-1234567890abcdef",
+    };
+    const loaded = await downloadCollectionAttachment(client, "w1", input, "scan.pdf");
+    expect(writtenParts).toEqual(parts.map((part) => part.byteLength));
+    expect(loaded).toMatchObject({ size: big.byteLength, preview: { kind: "pdf" } });
+    expect(files.get(loaded!.uri)).toEqual(big);
+    expect(bytesReadCount).toBe(0);
+    expect(headerReads).toEqual([16]);
+    loaded!.remove();
+    expect(files.has(loaded!.uri)).toBe(false);
   });
 });
