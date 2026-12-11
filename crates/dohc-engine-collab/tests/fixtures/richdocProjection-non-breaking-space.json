@@ -27,6 +27,6 @@
   ]
  },
  "expected": {
-  "markdown": "a&#160;b\n\n&#160;starts a paragraph\n\n**bold&#160;text**\n\n`code span`\n\n\\\n&#160;\n\nx  \n\\\n&#160;\n\nline\n&#160;- after a newline\n\n[](https://e.example \"a b\")\n\nx [](a b) &#160;y\n\n[](a&b) &#160; [](c&d)\n\n[](&)&#160;[](&)\n\n-&#160;dash\n\n#&#160;hash\n\n1.&#160;one\n\nline\n-&#160;dash after a newline\n\n-&#13;carriage return\n\n~~**a&#160;b**c~~\n\n**a&#160;**b\n\n## heading text\n\n- &#160;in a list item\n\n- [ ] &#160;in a task item\n"
+  "markdown": "a&#160;b\n\n&#160;starts a paragraph\n\n**bold&#160;text**\n\n`code span`\n\n\\\n&#160;\n\nx  \n\\\n&#160;\n\nline\n&#160;- after a newline\n\n[](https://e.example \"a b\")\n\nx [](a b) &#160;y\n\n[](a&b) &#160; [](c&d)\n\n[](&)&#160;[](&)\n\n-&#160;dash\n\n#&#160;hash\n\n1.&#160;one\n\nline\n-&#160;dash after a newline\n\n-&#13;carriage return\n\n~~**a&#160;b**c~~\n\n**a&#160;**b\n\n## heading text\n\n- &#160;in a list item\n- [ ] &#160;in a task item\n"
  }
 }

@@ -114,20 +114,11 @@ it.each([
   ["- [x] call mum\n- buy milk\n- [ ] pay rent\n"],
   ["# Shopping\n\n- buy milk\n- [ ] call mum\n\nDone.\n"],
   ["- trip\n  - buy milk\n  - [ ] call mum\n"],
+  ["> - buy milk\n> - [ ] call mum\n"],
+  ["> [!note]\n> - buy milk\n> - [ ] call mum\n"],
 ])("writes a list mixing plain and task items as the one list it is: %j", (markdown) => {
   expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
   expect(isLossyMarkdown(markdown)).toBe(false);
-});
-
-it("keeps a loose list mixing plain and task items loose", () => {
-  const markdown = "- buy milk\n\n- [ ] call mum\n";
-  expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
-  expect(isLossyMarkdown(markdown)).toBe(false);
-  const spaced = "- buy milk\n- buy eggs\n\n- [ ] call mum\n";
-  expect(yDocToMarkdown(markdownToYDoc(spaced))).toBe(
-    "- buy milk\n\n- buy eggs\n\n- [ ] call mum\n",
-  );
-  expect(isLossyMarkdown(spaced)).toBe(false);
 });
 
 it("does not flag a respelling that keeps the meaning", () => {

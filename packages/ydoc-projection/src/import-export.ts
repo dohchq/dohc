@@ -1658,9 +1658,11 @@ export function serializeRichdocBody(root: JSONContent): string {
 // A list that mixes plain items and task items, as `- buy milk\n- [ ] call mum`,
 // reads as a bullet list and a task list side by side. Written apart, the blank
 // line between them would make them one loose list, so a run of tight ones is
-// written as the one tight list it was.
+// written as the one tight list it was. A list item already writes its lists
+// that way.
 function joinMixedLists(node: JSONContent): JSONContent {
   if (!node.content) return node;
+  const joins = node.type === "doc" || node.type === "blockquote" || node.type === "callout";
   const content: JSONContent[] = [];
   let tail: string | undefined;
   for (const child of node.content.map(joinMixedLists)) {
@@ -1669,7 +1671,7 @@ function joinMixedLists(node: JSONContent): JSONContent {
         ? child.type
         : undefined;
     const previous = content.at(-1);
-    if (previous && tail && kind && kind !== tail) {
+    if (joins && previous && tail && kind && kind !== tail) {
       content[content.length - 1] = {
         ...previous,
         type: "bulletList",

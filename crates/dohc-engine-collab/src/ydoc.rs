@@ -8557,6 +8557,29 @@ fn empty_link_ranges(text: &str) -> Vec<(usize, usize)> {
     }
 }
 
+fn tight_bullet_or_task_list(node: &MarkdownNode) -> Option<&str> {
+    match node {
+        MarkdownNode::Element { tag, attrs, .. }
+            if matches!(tag.as_str(), "bulletList" | "taskList")
+                && attr_bool(attrs, "loose") != Some(true) =>
+        {
+            Some(tag)
+        }
+        _ => None,
+    }
+}
+
+// A list that mixes plain items and task items, as `- buy milk\n- [ ] call mum`,
+// reads as a bullet list and a task list side by side. Written apart, the blank
+// line between them would make them one loose list, so they are written as the
+// one tight list they were. A list item already writes its lists that way.
+fn joins_mixed_list(previous: &MarkdownNode, node: &MarkdownNode) -> bool {
+    matches!(
+        (tight_bullet_or_task_list(previous), tight_bullet_or_task_list(node)),
+        (Some(previous), Some(node)) if previous != node
+    )
+}
+
 fn render_nodes(
     nodes: &[MarkdownNode],
     parent_tag: &str,
@@ -8566,7 +8589,9 @@ fn render_nodes(
 ) -> ProjectionResult<String> {
     let mut output = ProjectionBuffer::new();
     for (index, node) in nodes.iter().enumerate() {
-        if index != 0 {
+        if index != 0 && parent_tag == "doc" && joins_mixed_list(&nodes[index - 1], node) {
+            output.push('\n')?;
+        } else if index != 0 {
             output.push_str(separator)?;
         }
         let rendered = render_node(
@@ -8717,7 +8742,9 @@ fn render_prefixed_blocks(
                 table_cell,
             },
         )?;
-        if index != 0 {
+        if index != 0 && joins_mixed_list(&children[index - 1], child) {
+            body.push('\n')?;
+        } else if index != 0 {
             body.push_str(&separator)?;
         }
         body.push_str(&prefix_lines(&rendered, prefix)?)?;
@@ -9128,7 +9155,9 @@ fn render_callout(
             },
         )?;
         has_body |= !trim_js(&rendered).is_empty();
-        if index != 0 {
+        if index != 0 && joins_mixed_list(&children[index - 1], child) {
+            blocks.push('\n')?;
+        } else if index != 0 {
             blocks.push_str("\n>\n")?;
         }
         blocks.push_str(&prefix_lines(&rendered, ">")?)?;

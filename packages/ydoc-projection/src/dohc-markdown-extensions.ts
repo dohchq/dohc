@@ -1281,19 +1281,9 @@ function markdownLists(projected = false) {
       if (token.type !== "list") return [];
       const lists: JSONContent[] = [];
       let separate = false;
-      const isTask = (item: { raw?: string; task?: boolean }) =>
-        !!item.task || /^[ ]*[-+*] \[[ xX]\] *\n?$/u.test(item.raw ?? "");
-      // A loose list that mixes plain and task items reads as lists side by
-      // side, each loose, so they are written with the blank lines between
-      // their items that made the one list loose.
-      const looseParts =
-        !projected &&
-        !token.ordered &&
-        token.loose === true &&
-        new Set((token.items ?? []).map(isTask)).size > 1;
       for (const item of token.items ?? []) {
         const emptyTask = /^[ ]*[-+*] \[([ xX])\] *\n?$/u.exec(item.raw ?? "");
-        const task = isTask(item);
+        const task = item.task || !!emptyTask;
         const type = token.ordered ? "orderedList" : task ? "taskList" : "bulletList";
         let list = lists.at(-1);
         if (list?.type !== type || (projected && separate)) {
@@ -1309,9 +1299,7 @@ function markdownLists(projected = false) {
                     ),
                   },
                 }
-              : looseParts
-                ? { attrs: { loose: true } }
-                : {}),
+              : {}),
             content: [],
           };
           lists.push(list);

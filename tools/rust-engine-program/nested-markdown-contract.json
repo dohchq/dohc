@@ -188,7 +188,7 @@
     {
       "name": "task-checkbox-tab",
       "source": "- normal\n- [X]\ttask\n",
-      "canonical": "- normal\n\n- [x] task\n",
+      "canonical": "- normal\n- [x] task\n",
       "exactSource": true,
       "fileFold": true,
       "rustBase64": "AQzy8PCSyKPABAAoAQRtZXRhDXNjaGVtYVZlcnNpb24BfQEHAQRib2R5AwpidWxsZXRMaXN0BwDy8PCSyKPABAEDCGxpc3RJdGVtBwDy8PCSyKPABAIDCXBhcmFncmFwaAcA8vDwksijwAQDBgQA8vDwksijwAQEBm5vcm1hbIfy8PCSyKPABAEDCHRhc2tMaXN0BwDy8PCSyKPABAsDCHRhc2tJdGVtKADy8PCSyKPABAwHY2hlY2tlZAF4BwDy8PCSyKPABAwDCXBhcmFncmFwaAcA8vDwksijwAQOBgQA8vDwksijwAQPBHRhc2sA"
@@ -1605,17 +1605,17 @@
     {
       "name": "r24-bullet-task-spaces",
       "source": "- A  \n- [ ] B",
-      "canonical": "- A  \n\n- [ ] B\n",
+      "canonical": "- A  \n- [ ] B\n",
       "fileFold": true,
-      "projectedCanonical": "- A  \n\n- [ ] B\n",
+      "projectedCanonical": "- A  \n- [ ] B\n",
       "rustBase64": "AQzprpr7jLXYCwAoAQRtZXRhDXNjaGVtYVZlcnNpb24BfQEHAQRib2R5AwpidWxsZXRMaXN0BwDprpr7jLXYCwEDCGxpc3RJdGVtBwDprpr7jLXYCwIDCXBhcmFncmFwaAcA6a6a+4y12AsDBgQA6a6a+4y12AsEA0EgIIfprpr7jLXYCwEDCHRhc2tMaXN0BwDprpr7jLXYCwgDCHRhc2tJdGVtKADprpr7jLXYCwkHY2hlY2tlZAF5BwDprpr7jLXYCwkDCXBhcmFncmFwaAcA6a6a+4y12AsLBgQA6a6a+4y12AsMAUIA"
     },
     {
       "name": "r24-task-bullet-spaces",
       "source": "- [ ] A  \n- B",
-      "canonical": "- [ ] A  \n\n- B\n",
+      "canonical": "- [ ] A  \n- B\n",
       "fileFold": true,
-      "projectedCanonical": "- [ ] A  \n\n- B\n",
+      "projectedCanonical": "- [ ] A  \n- B\n",
       "rustBase64": "AQyhzYSgvr+qCgAoAQRtZXRhDXNjaGVtYVZlcnNpb24BfQEHAQRib2R5Awh0YXNrTGlzdAcAoc2EoL6/qgoBAwh0YXNrSXRlbSgAoc2EoL6/qgoCB2NoZWNrZWQBeQcAoc2EoL6/qgoCAwlwYXJhZ3JhcGgHAKHNhKC+v6oKBAYEAKHNhKC+v6oKBQNBICCHoc2EoL6/qgoBAwpidWxsZXRMaXN0BwChzYSgvr+qCgkDCGxpc3RJdGVtBwChzYSgvr+qCgoDCXBhcmFncmFwaAcAoc2EoL6/qgoLBgQAoc2EoL6/qgoMAUIA"
     },
     {
@@ -1720,8 +1720,8 @@
     {
       "name": "r24-blank-task-spaces",
       "source": "- A  \n\n- [ ] B",
-      "canonical": "- A  \n\n- [ ] B\n",
-      "projectedCanonical": "- A  \n\n- [ ] B\n",
+      "canonical": "- A  \n- [ ] B\n",
+      "projectedCanonical": "- A  \n- [ ] B\n",
       "rustBase64": "AQz5tquT7ciKAgAoAQRtZXRhDXNjaGVtYVZlcnNpb24BfQEHAQRib2R5AwpidWxsZXRMaXN0BwD5tquT7ciKAgEDCGxpc3RJdGVtBwD5tquT7ciKAgIDCXBhcmFncmFwaAcA+bark+3IigIDBgQA+bark+3IigIEA0EgIIf5tquT7ciKAgEDCHRhc2tMaXN0BwD5tquT7ciKAggDCHRhc2tJdGVtKAD5tquT7ciKAgkHY2hlY2tlZAF5BwD5tquT7ciKAgkDCXBhcmFncmFwaAcA+bark+3IigILBgQA+bark+3IigIMAUIA"
     },
     {
@@ -1811,8 +1811,8 @@
     {
       "name": "r25-dedent-task",
       "source": " - A  \n- [ ] B",
-      "canonical": "- A  \n\n- [ ] B\n",
-      "projectedCanonical": "- A  \n\n- [ ] B\n",
+      "canonical": "- A  \n- [ ] B\n",
+      "projectedCanonical": "- A  \n- [ ] B\n",
       "rustBase64": "AQzEw8PHwcvVCAAoAQRtZXRhDXNjaGVtYVZlcnNpb24BfQEHAQRib2R5AwpidWxsZXRMaXN0BwDEw8PHwcvVCAEDCGxpc3RJdGVtBwDEw8PHwcvVCAIDCXBhcmFncmFwaAcAxMPDx8HL1QgDBgQAxMPDx8HL1QgEA0EgIIfEw8PHwcvVCAEDCHRhc2tMaXN0BwDEw8PHwcvVCAgDCHRhc2tJdGVtKADEw8PHwcvVCAkHY2hlY2tlZAF5BwDEw8PHwcvVCAkDCXBhcmFncmFwaAcAxMPDx8HL1QgLBgQAxMPDx8HL1QgMAUIA"
     },
     {
