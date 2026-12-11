@@ -276,6 +276,7 @@ it("reports share-URL lookup failures with Try again without blocking another vi
             url: "http://127.0.0.1:41235/",
             partition: "persist:app-test",
             publicationId: "local-1",
+            liveReload: false,
           }
         : { kind: "closed" },
     ),

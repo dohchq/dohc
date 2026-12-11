@@ -4555,6 +4555,8 @@ export const AppViewRequest = z.discriminatedUnion("action", [
     })
     .strict(),
   z.object({ ...AppViewTarget, action: z.literal("close") }).strict(),
+  // Only the window turns it on: no CLI or MCP route reaches this channel.
+  z.strictObject({ ...AppViewTarget, action: z.literal("liveReload"), on: z.boolean() }),
   z
     .object({
       action: z.literal("colorScheme"),
@@ -4572,11 +4574,13 @@ export const AppViewResult = z.discriminatedUnion("kind", [
       publicationId: z.string(),
       url: z.string(),
       partition: z.string(),
+      liveReload: z.boolean(),
     })
     .strict(),
   z.object({ kind: z.literal("unapproved"), viewId: AppViewId }).strict(),
   z.object({ kind: z.literal("closed"), viewId: AppViewId }).strict(),
   z.object({ kind: z.literal("colorScheme") }).strict(),
+  z.strictObject({ kind: z.literal("liveReload"), viewId: AppViewId, on: z.boolean() }),
 ]);
 export type AppViewResult = z.infer<typeof AppViewResult>;
 const AppPreviewTitle = z
@@ -4634,6 +4638,14 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.strictObject({ viewId: AppViewId, kind: z.literal("app-open-access") }),
+  z.strictObject({ viewId: AppViewId, kind: z.literal("live-reloaded") }),
+  z.strictObject({ viewId: AppViewId, kind: z.literal("live-needs-review") }),
+  // A build's errors span lines.
+  z.strictObject({
+    viewId: AppViewId,
+    kind: z.literal("live-error"),
+    message: z.string().min(1).max(4000),
+  }),
   z.strictObject({
     viewId: AppViewId,
     kind: z.literal("app-agent-setup"),

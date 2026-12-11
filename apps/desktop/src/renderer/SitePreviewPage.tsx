@@ -13,6 +13,7 @@ import {
   RefreshCcw,
   Share2,
   Square,
+  RefreshCcwDot,
   Terminal,
   X,
 } from "lucide-react";
@@ -1008,6 +1009,8 @@ export function SitePreviewPage(props: {
   useEffect(() => {
     if (arrival === "leaving" && props.visible === false) setArrival(null);
   }, [arrival, props.visible]);
+  // Main says where it allows live reload: the owner's Main tab, in a workspace no one else edits.
+  const canLiveReload = appView.state.status === "open" && appView.state.liveReload;
   const showPublication = isWorkspaceOwner;
   const showDataButton = isWorkspaceOwner && declaresApp;
   const showCopyShareLink = isWorkspaceOwner && !!activeShareUrl;
@@ -1398,6 +1401,22 @@ export function SitePreviewPage(props: {
                   className="size-7"
                 >
                   <FolderCode size={13} aria-hidden />
+                </IconButton>
+              ) : null}
+              {canLiveReload ? (
+                <IconButton
+                  data-testid="app-view-live-reload"
+                  aria-label="Live reload"
+                  aria-pressed={appView.liveReload}
+                  title={
+                    appView.liveReload
+                      ? "Live reload is on: this tab runs your saved source before review. Phones, share links and other tabs run the approved app."
+                      : "Live reload: rebuild this tab each time you save, within the access you approved"
+                  }
+                  onClick={() => void appView.toggleLiveReload()}
+                  className="size-7"
+                >
+                  <RefreshCcwDot size={13} aria-hidden />
                 </IconButton>
               ) : null}
               {isOwnerLocalApp ? (

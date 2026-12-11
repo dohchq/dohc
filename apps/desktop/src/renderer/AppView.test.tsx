@@ -30,7 +30,14 @@ type AppViewRequest =
   | { action: "close"; workspaceId: string; viewId: string }
   | { action: "colorScheme"; workspaceId: string; colorScheme: "light" | "dark" };
 type AppViewResult =
-  | { kind: "opened"; viewId: string; publicationId: string; url: string; partition: string }
+  | {
+      kind: "opened";
+      viewId: string;
+      publicationId: string;
+      url: string;
+      partition: string;
+      liveReload: boolean;
+    }
   | { kind: "unapproved"; viewId: string }
   | { kind: "closed"; viewId: string }
   | { kind: "colorScheme" };
@@ -109,6 +116,7 @@ const opened = (request: OpenRequest): AppViewResult => ({
   publicationId,
   url: `http://127.0.0.1:4310${++launches}/`,
   partition: `dohc-app-view-${request.viewId}`,
+  liveReload: request.inEditorTab,
 });
 const appView = vi.fn(async (request: AppViewRequest): Promise<AppViewResult> => {
   if (request.action === "open")
@@ -475,9 +483,44 @@ describe("an owner app in its tab", () => {
         publicationId,
         url: "http://127.0.0.1:49999/",
         partition: "stale",
+        liveReload: false,
       }),
     );
     expect(webview().getAttribute("src")).toBe(fresh);
     expect(toolbar().getByText("Preorders")).toBeTruthy();
+  });
+
+  it("turns live reload on in the owner's tab and shows why a save didn't run", async () => {
+    const { unmount } = render(<Page />);
+    await openedView();
+    expect(screen.queryByTestId("app-view-live-reload")).toBeNull();
+    unmount();
+    appView.mockClear();
+    render(<Page onOpenCollection={() => undefined} />);
+    const toggle = await screen.findByTestId("app-view-live-reload");
+    const user = userEvent.setup();
+    await user.click(toggle);
+    const viewId = viewIdOf();
+    expect(appView).toHaveBeenLastCalledWith({
+      action: "liveReload",
+      workspaceId: "ws-shop",
+      viewId,
+      on: true,
+    });
+    await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
+    emit({ viewId, kind: "live-error", message: 'main.tsx:3:1: Expected ";"' } as never);
+    expect(screen.getByTestId("app-view-live-issue").textContent).toContain(
+      'main.tsx:3:1: Expected ";"',
+    );
+    emit({ viewId, kind: "live-reloaded" } as never);
+    expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
+    emit({ viewId, kind: "live-needs-review" } as never);
+    expect(
+      within(screen.getByTestId("app-view-live-issue")).getByRole("button", { name: "Review" }),
+    ).toBeTruthy();
+    await user.click(toggle);
+    expect(appView).toHaveBeenLastCalledWith(expect.objectContaining({ on: false }));
+    await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));
+    expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
   });
 });

@@ -275,7 +275,10 @@ import {
   writePersonalTypes,
 } from "./workspaces/personalApps";
 import { createSharedAppVerifier } from "./workspaces/sharedAppVerifier";
-import { appFileInside, registerAppViews } from "./window/appViews";
+import { appFileInside, LIVE_RELOAD_UNAVAILABLE, registerAppViews } from "./window/appViews";
+import { prepareLocalAppPublication } from "./workspaces/ownerAppPublication";
+import type { LocalAppPrepared } from "./workspaces/localAppStore";
+import { diffAppCapabilities } from "@dohc/security-contract/app-publication";
 import { askAgentFromApp } from "./workspaces/appAskAgent";
 import { createDesktopAppRuntimeLauncher } from "./workspaces/localAppBackendRuntime";
 import {
@@ -4106,15 +4109,15 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
   onWatcherBatch: (workspace, events) => {
     onWatcherBatch(workspace, events);
     withWorkspaceAttachment(workspace, () => folderAppDetection.settledEvents(workspace, events));
-    phoneAppSender?.filesChanged(
-      workspace.workspaceId,
-      events.map((event) => event.path),
-    );
+    const paths = events.map((event) => event.path);
+    phoneAppSender?.filesChanged(workspace.workspaceId, paths);
+    appViews?.filesChanged(workspace.workspaceId, paths);
   },
   onObservationResync: async (workspace) => {
     await onObservationResync(workspace);
     folderAppDetection.invalidate(workspace);
     phoneAppSender?.schedule(workspace.workspaceId);
+    appViews?.filesChanged(workspace.workspaceId, null);
   },
   observationFor: (workspace, callbacks) => {
     const daemon = desktopEngine.daemon;
@@ -12564,6 +12567,11 @@ function registerIpcHandlers(): void {
       return { deferredWrites: settled.unjournalablePaths.map((entry) => entry.path) };
     },
   });
+  // Only where no one else edits the app's source, so no one else's change runs unreviewed with the owner's access.
+  const liveReloadAllowed = (workspaceId: string) => {
+    const entry = findWorkspace(workspaceId);
+    return !!entry && !entry.remote && !entry.pausedRemote && !shareViewIsPresent(entry.shareView);
+  };
   appViews = registerAppViews<DesktopRendererWorkspaceOperation["workspace"]>({
     activePublication: async (operation, appRoot, versionId) => {
       const listed = await localPublication(
@@ -12617,6 +12625,64 @@ function registerIpcHandlers(): void {
         operation.signal,
         { keepAlive: true, ...actions },
       ),
+    liveReloadAllowed: (workspace) => liveReloadAllowed(workspace.workspaceId),
+    liveLaunch: ({ workspaceId, appRoot, publicationId, actions, build, after, onSelected }) =>
+      workspaceAuthorities.withOperation(workspaceId, async (operation) => {
+        const { workspace, signal } = operation;
+        const current = () => operation.assertCurrent();
+        // Only a build runs unreviewed source. Going back to the approved app works even once the workspace syncs.
+        if (build && !liveReloadAllowed(workspaceId)) throw new Error(LIVE_RELOAD_UNAVAILABLE);
+        let built: { files: LocalAppPrepared["files"]; sourceRevision: string } | undefined;
+        if (build) {
+          const approved = (
+            await localDatasetHostFor(workspace, signal)
+          ).apps.verificationPublication(publicationId).candidate;
+          const scrub = createDiagnosticScrubber(workspace.rootPath ?? []);
+          const prepared = await (async () => {
+            const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
+            current();
+            return withEngineAdapter(workspace, (adapter) =>
+              prepareLocalAppPublication(
+                { workspaceId, appRoot, versionId: "main" },
+                {
+                  adapter,
+                  datasetAdapter: adapter,
+                  signal,
+                  assertCurrent: current,
+                  compile: ownerPublicationDependencies.compile,
+                  deferredWrites,
+                  onSelected,
+                  resolveDatasetRevision: async ({ datasetId }) => {
+                    const data = await datasetDependencies.dataForWorkspace(workspace, signal);
+                    const found = await data.approvedArtifacts(datasetId);
+                    if (!found.active)
+                      throw new Error("This Collection is unavailable on this device.");
+                    return found.revision;
+                  },
+                },
+              ),
+            );
+          })().catch((error: unknown) => {
+            throw new Error(scrub(error instanceof Error ? error.message : String(error)));
+          });
+          current();
+          if (!prepared)
+            throw new Error("dohc could not capture this app. Restart dohc and try again.");
+          if (!diffAppCapabilities(approved, prepared.candidate).unchanged)
+            return { kind: "needs-review" as const };
+          if (prepared.candidate.sourceRevision === (after ?? approved.sourceRevision))
+            return { kind: "unchanged" as const };
+          built = { files: prepared.files, sourceRevision: prepared.candidate.sourceRevision };
+        }
+        const launch = await (
+          await localAppLauncher(workspace, signal)
+        ).launchSession(publicationId, signal, {
+          keepAlive: true,
+          ...actions,
+          ...(built && { files: built.files }),
+        });
+        return { kind: "launched" as const, launch, sourceRevision: built?.sourceRevision };
+      }),
   });
   registerOperations(operationBoundary, appViewOperations, {
     appView: appViews.appView,

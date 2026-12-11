@@ -36,6 +36,8 @@ export const APP_SESSION_ENDED = "This app lost its connection to dohc.";
 export const APP_DOWNLOAD_BLOCKED =
   "Apps in dohc cannot save files. Download it from your browser.";
 const BROWSER_OPEN_FAILED = "dohc could not open this app in your browser.";
+const LIVE_RELOAD_FAILED = "dohc could not turn on live reload.";
+type LiveIssue = { kind: "error"; message: string } | { kind: "review" };
 // A load the app replaced before it finished, such as a second click.
 const LOAD_ABORTED = -3;
 
@@ -54,7 +56,7 @@ type ViewState =
   // `ended`: this view had opened the app, so its approval ended since.
   | { status: "unapproved"; ended: boolean }
   // `launch` keys the webview, so each launch gets a new guest.
-  | { status: "open"; url: string; partition: string; launch: number }
+  | { status: "open"; url: string; partition: string; launch: number; liveReload: boolean }
   | { status: "failed"; message: string };
 
 export type AppView = ReturnType<typeof useAppView>;
@@ -97,6 +99,9 @@ export function useAppView(options: {
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [publicationId, setPublicationId] = useState<string | null>(null);
+  // Live reload is per tab and never remembered: each open starts with it off.
+  const [liveReload, setLiveReload] = useState(false);
+  const [liveIssue, setLiveIssue] = useState<LiveIssue | null>(null);
   const theme = useColorScheme();
   const webview = useRef<Electron.WebviewTag | null>(null);
   const toolbarStart = useRef<HTMLButtonElement | null>(null);
@@ -154,6 +159,8 @@ export function useAppView(options: {
     setEnded(false);
     setCanGoBack(false);
     setCanGoForward(false);
+    setLiveReload(false);
+    setLiveIssue(null);
     try {
       const result = await bridge().appView({
         action: "open",
@@ -182,6 +189,7 @@ export function useAppView(options: {
         url: result.url,
         partition: result.partition,
         launch: ++launches.current,
+        liveReload: result.liveReload,
       });
     } catch (error) {
       if (!current()) return;
@@ -234,6 +242,24 @@ export function useAppView(options: {
   }, [publicationId]);
   const openInBrowserRef = useRef(openInBrowser);
   openInBrowserRef.current = openInBrowser;
+
+  const toggleLiveReload = useCallback(async () => {
+    if (!alive.current || stateRef.current.status !== "open") return;
+    const mine = request.current;
+    const { workspaceId, reportError } = latest.current;
+    const on = !liveReload;
+    try {
+      await bridge().appView({ action: "liveReload", workspaceId, viewId, on });
+      if (!alive.current || mine !== request.current) return;
+      setLiveReload(on);
+      setLiveIssue(null);
+    } catch (cause) {
+      if (!alive.current || mine !== request.current) return;
+      // Turning it off closed the tab's app when the approved one couldn't open again.
+      if (on) reportError?.(LIVE_RELOAD_FAILED, cause, null);
+      else fail(APP_OPEN_FAILED, cause);
+    }
+  }, [fail, liveReload, viewId]);
 
   const navigate = useCallback((direction: "back" | "forward") => {
     const element = webview.current;
@@ -318,6 +344,12 @@ export function useAppView(options: {
           message: event.message,
           ...(event.detail ? { detail: event.detail } : {}),
         });
+      } else if (event.kind === "live-reloaded") {
+        setLiveIssue(null);
+      } else if (event.kind === "live-error") {
+        setLiveIssue({ kind: "error", message: event.message });
+      } else if (event.kind === "live-needs-review") {
+        setLiveIssue({ kind: "review" });
       } else if (event.kind === "app-open-collection") {
         // Main sends it only for a press in this app while it has focus, which leaves `focused` as it was.
         if (latest.current.visible && !hasBlockingModal()) latest.current.onOpenCollection?.(event);
@@ -489,6 +521,9 @@ export function useAppView(options: {
     relaunch: () => void launch(),
     openInBrowser,
     navigate,
+    liveReload,
+    liveIssue,
+    toggleLiveReload,
   };
 }
 
@@ -539,6 +574,33 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
   }
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
+      {view.liveIssue ? (
+        <div
+          role="status"
+          data-testid="app-view-live-issue"
+          className="flex items-start gap-2 border-b border-line bg-bg px-3 py-1.5 text-xs"
+        >
+          <TriangleAlert size={13} aria-hidden className="mt-0.5 shrink-0 text-danger" />
+          {view.liveIssue.kind === "review" ? (
+            <>
+              <span className="flex-1">
+                This change needs different access, so it needs review. The tab shows the last
+                version that fit.
+              </span>
+              <SecondaryButton size="compact" onClick={props.onReview}>
+                Review
+              </SecondaryButton>
+            </>
+          ) : (
+            <div className="min-w-0 flex-1">
+              <p>dohc could not build your change. The tab shows the last version that built.</p>
+              <pre className="mt-1 max-h-32 overflow-auto font-mono whitespace-pre-wrap text-subtle select-text">
+                {view.liveIssue.message}
+              </pre>
+            </div>
+          )}
+        </div>
+      ) : null}
       {/* Main attaches only this view's loopback address in this view's partition. */}
       <webview
         key={state.launch}

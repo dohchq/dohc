@@ -29,6 +29,8 @@ import {
 import type { AppAskAgentAnswer } from "../workspaces/appAskAgent";
 
 type ColorScheme = "light" | "dark";
+export const LIVE_RELOAD_UNAVAILABLE =
+  "Live reload works only for Main, in the app's own tab, in a workspace that doesn't sync.";
 // One partition per app: every launch is on 127.0.0.1, so apps sharing one would share its cache and cookies.
 export function appViewPartition(workspaceId: string, appRoot: string, versionId: string): string {
   return `dohc-app:${createHash("sha256")
@@ -190,6 +192,19 @@ interface AppViewOperation<Workspace> {
   signal: AbortSignal;
   assertCurrent(): void;
 }
+/** Live reload in one tab: what its last build read, and the source it runs once a build replaced the approved one. */
+interface Live {
+  inputs: Set<string>;
+  revision?: string;
+  timer?: ReturnType<typeof setTimeout>;
+  running: boolean;
+  again: boolean;
+}
+export type LiveLaunch =
+  | { kind: "launched"; launch: LocalAppLaunchSession; sourceRevision?: string }
+  | { kind: "unchanged" }
+  | { kind: "needs-review" };
+const LIVE_RELOAD_DEBOUNCE_MS = 300;
 interface Entry {
   owner: WebContents;
   workspaceId: string;
@@ -199,6 +214,8 @@ interface Entry {
   partition: string;
   colorScheme: ColorScheme;
   launch?: LocalAppLaunchSession;
+  actions?: AppLaunchActions;
+  live?: Live;
   guest?: WebContents;
   lastPress?: number;
   // The last press, when it was a pointer, Enter or Space. Arrow keys in a game don't message an agent.
@@ -303,6 +320,18 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     publicationId: string,
     actions: AppLaunchActions,
   ): Promise<LocalAppLaunchSession>;
+  /** Whether the owner can turn on live reload in this workspace. */
+  liveReloadAllowed?(workspace: Workspace): boolean;
+  /** Launches the approved app again, or with `build`, a build of its current source within what its approval allows. */
+  liveLaunch?(input: {
+    workspaceId: string;
+    appRoot: string;
+    publicationId: string;
+    actions: AppLaunchActions;
+    build: boolean;
+    after: string | undefined;
+    onSelected(paths: readonly string[]): void;
+  }): Promise<LiveLaunch>;
 }) {
   const partitions = new Map<string, Map<number, Entry>>();
   const pendingByView = new Map<string, Promise<AppViewResult>>();
@@ -320,6 +349,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   const close = (entry: Entry): Promise<void> => {
     if (entry.closing) return entry.closing;
     entry.closed = true;
+    clearTimeout(entry.live?.timer);
+    entry.live = undefined;
     if (issuedByOwner.get(entry.owner.id)?.get(entry.viewId) === entry)
       issuedByOwner.get(entry.owner.id)?.delete(entry.viewId);
     if (admitted === entry) admitted = undefined;
@@ -535,6 +566,95 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     guest.debugger.on("detach", () => entry.frames.clear());
     void theme(entry);
   });
+  // The owner's Main tab in the editor, in a workspace no one else edits.
+  const liveReloadable = (entry: Entry, workspace: Workspace) =>
+    !!entry.actions?.workSummary &&
+    !!dependencies.liveLaunch &&
+    !!dependencies.liveReloadAllowed?.(workspace);
+  // An ended approval removes the page. Any other ending keeps it on screen until the tab reloads or closes. A session
+  // live reload replaced ends quietly.
+  const watchEnd = (entry: Entry, launch: LocalAppLaunchSession) => {
+    const ended = () => {
+      if (entry.launch !== launch) return;
+      const approval = launch.ended.reason === "needs-approval";
+      emit(entry, { kind: approval ? "approval-ended" : "session-ended", viewId: entry.viewId });
+      if (approval) void close(entry);
+    };
+    launch.ended.addEventListener("abort", ended, { once: true });
+    return ended;
+  };
+  // A new session gets its own origin and policy, so the tab moves to it rather than changing the running one.
+  const relaunch = async (entry: Entry, live: Live, build: boolean) => {
+    const inputs = new Set<string>();
+    const result = await dependencies.liveLaunch!({
+      workspaceId: entry.workspaceId,
+      appRoot: entry.appRoot,
+      publicationId: entry.publicationId,
+      actions: entry.actions!,
+      build,
+      after: live.revision,
+      // Watched from the moment the build picks them, so a save while it compiles rebuilds again.
+      onSelected: (paths) =>
+        paths.forEach((path) => {
+          inputs.add(path);
+          live.inputs.add(path);
+        }),
+    }).finally(() => {
+      if (inputs.size) live.inputs = inputs;
+    });
+    // The tab keeps its running app until a later save fits the approval again, or the owner reviews it.
+    if (result.kind === "needs-review" && entry.live === live)
+      emit(entry, { kind: "live-needs-review", viewId: entry.viewId });
+    // Saved back to what the tab runs, so an earlier error or review no longer applies.
+    if (result.kind === "unchanged" && entry.live === live)
+      emit(entry, { kind: "live-reloaded", viewId: entry.viewId });
+    if (result.kind !== "launched") return;
+    const next = result.launch;
+    const url = appViewLaunchUrl(next.url);
+    const guest = entry.guest;
+    if (entry.closed || (build && entry.live !== live) || !url || !guest || guest.isDestroyed()) {
+      await next.stop();
+      return;
+    }
+    const previous = entry.launch;
+    entry.launch = next;
+    live.revision = result.sourceRevision;
+    watchEnd(entry, next);
+    entry.lastPress = entry.lastAskPress = undefined;
+    // The old origin is gone, so Back has nowhere to go.
+    void guest.loadURL(url).then(
+      () => guest.isDestroyed() || guest.navigationHistory.clear(),
+      () => {},
+    );
+    emit(entry, { kind: "live-reloaded", viewId: entry.viewId });
+    await previous?.stop();
+  };
+  const rebuild = async (entry: Entry, live: Live) => {
+    if (live.running) return void (live.again = true);
+    live.running = true;
+    try {
+      do {
+        live.again = false;
+        await relaunch(entry, live, true).catch((error: unknown) => {
+          if (entry.live !== live) return;
+          const message = error instanceof Error ? error.message : String(error);
+          emit(entry, {
+            kind: "live-error",
+            viewId: entry.viewId,
+            message: message.slice(0, 4000) || "The build stopped without a message.",
+          });
+        });
+      } while (live.again && entry.live === live);
+    } finally {
+      live.running = false;
+    }
+  };
+  const schedule = (entry: Entry) => {
+    const live = entry.live;
+    if (!live) return;
+    clearTimeout(live.timer);
+    live.timer = setTimeout(() => void rebuild(entry, live), LIVE_RELOAD_DEBOUNCE_MS);
+  };
   // The desktop:app-view row's handler. The row admits only a trusted sender, inside the workspace open in its window.
   const appView = async (
     input: AppViewRequest,
@@ -555,6 +675,30 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       );
       operation.assertCurrent();
       return { kind: "colorScheme" };
+    }
+    if (input.action === "liveReload") {
+      const entry = entries.get(input.viewId);
+      if (!entry || entry.closed || entry.workspaceId !== input.workspaceId || !entry.launch)
+        throw Error("Open this app before turning on live reload.");
+      const live = entry.live;
+      if (input.on && !live) {
+        if (!entry.guest || !liveReloadable(entry, operation.workspace))
+          throw Error(LIVE_RELOAD_UNAVAILABLE);
+        entry.live = { inputs: new Set(), running: false, again: false };
+        void rebuild(entry, entry.live);
+      } else if (!input.on && live) {
+        entry.live = undefined;
+        clearTimeout(live.timer);
+        // The tab goes back to the approved app, or closes, so no unreviewed source runs once the switch is off.
+        if (live.revision !== undefined)
+          await relaunch(entry, live, false).catch(async (error: unknown) => {
+            await close(entry);
+            throw Error("dohc could not open the approved app again. Open it again.", {
+              cause: error,
+            });
+          });
+      }
+      return { kind: "liveReload", viewId: input.viewId, on: input.on };
     }
     const execute = async (): Promise<AppViewResult> => {
       operation.assertCurrent();
@@ -606,7 +750,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         // A press comes after this open's operation ends, when its workspace can no longer be read. Main checks
         // this one is still attached before it writes.
         const workspace = operation.workspace;
-        const launch = await dependencies.launch(operation, publicationId, {
+        const actions: AppLaunchActions = {
           onNotice: (notice) =>
             emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
           ...(active.versionId === "main" &&
@@ -670,7 +814,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
                   },
                 }),
             }),
-        });
+        };
+        entry.actions = actions;
+        const launch = await dependencies.launch(operation, publicationId, actions);
         entry.launch = launch;
         if (entry.closed) {
           await launch.stop();
@@ -680,16 +826,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         const url = appViewLaunchUrl(launch.url);
         if (!url) throw Error("The app address is not on this computer. Open the app again.");
         entry.publicationId = publicationId;
-        // An ended approval removes the page. Any other ending keeps it on screen until the tab reloads or closes.
-        const ended = () => {
-          const approval = launch.ended.reason === "needs-approval";
-          emit(entry, {
-            kind: approval ? "approval-ended" : "session-ended",
-            viewId: entry.viewId,
-          });
-          if (approval) void close(entry);
-        };
-        launch.ended.addEventListener("abort", ended, { once: true });
+        const ended = watchEnd(entry, launch);
         if (!launch.isAlive()) {
           ended();
           throw Error("This app's approval changed. Review the app again.");
@@ -700,6 +837,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           publicationId,
           url,
           partition: entry.partition,
+          liveReload: liveReloadable(entry, operation.workspace),
         };
       } catch (error) {
         await close(entry);
@@ -727,6 +865,20 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   return {
     appView,
     closeOwner,
+    /** Rebuilds each live-reloading app whose source changed. No paths: anything may have changed. */
+    filesChanged(workspaceId: string, paths: readonly string[] | null) {
+      for (const entries of issuedByOwner.values())
+        for (const entry of entries.values()) {
+          const live = entry.live;
+          if (
+            live &&
+            entry.workspaceId === workspaceId &&
+            (!paths ||
+              paths.some((path) => live.inputs.has(path) || path.startsWith(`${entry.appRoot}/`)))
+          )
+            schedule(entry);
+        }
+    },
     async closeWorkspace(workspaceId: string) {
       await Promise.all(
         [...issuedByOwner.values()]
