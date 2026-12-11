@@ -22,6 +22,7 @@ const answer = (
   ready: true,
   resync: false,
   facts: [],
+  foldersChanged: false,
   ...extra,
 });
 function fixture(read: Parameters<typeof observeWorkspaceFiles>[0]["read"]) {
@@ -29,6 +30,7 @@ function fixture(read: Parameters<typeof observeWorkspaceFiles>[0]["read"]) {
   let capture = () => {};
   const callbacks: WorkspaceObservationCallbacks = {
     facts: vi.fn(),
+    foldersChanged: vi.fn(),
     resync: vi.fn(async () => {}),
     captured: vi.fn(),
     pulled: vi.fn(),
@@ -50,6 +52,18 @@ function fixture(read: Parameters<typeof observeWorkspaceFiles>[0]["read"]) {
 afterEach(() => vi.useRealTimers());
 
 describe("workspace file observation", () => {
+  it("tells its consumer when only folders changed", async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(answer(1))
+      .mockResolvedValue(answer(2, { foldersChanged: true }));
+    const f = fixture(read);
+    await f.handle.ready;
+    f.wake();
+    await vi.waitFor(() => expect(f.callbacks.foldersChanged).toHaveBeenCalledOnce());
+    expect(f.callbacks.facts).not.toHaveBeenCalled();
+  });
+
   it("retries failed reads with backoff and stops retrying after success", async () => {
     vi.useFakeTimers();
     const read = vi
@@ -213,6 +227,7 @@ describe("workspace file observation", () => {
     } as unknown as EngineWorkspaceSessions;
     const callbacks: WorkspaceObservationCallbacks = {
       facts: vi.fn(),
+      foldersChanged: vi.fn(),
       resync: vi.fn(async () => {}),
       captured: vi.fn(),
       pulled: vi.fn(),
@@ -286,6 +301,7 @@ describe("workspace file observation", () => {
                   ready: true,
                   resync: false,
                   facts: [],
+                  foldersChanged: false,
                 };
         return { id: request.id, result };
       },
@@ -294,6 +310,7 @@ describe("workspace file observation", () => {
     const daemon = { onEvent: () => () => {}, onClientChanged: () => () => {} };
     const handle = startWorkspaceFileObservation(workspace, sessions, daemon, {
       facts: vi.fn(),
+      foldersChanged: vi.fn(),
       resync: vi.fn(async () => {}),
       captured: vi.fn(),
       pulled: vi.fn(),

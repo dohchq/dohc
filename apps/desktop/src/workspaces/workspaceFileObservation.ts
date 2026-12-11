@@ -28,6 +28,7 @@ export interface WorkspaceObservationHandle {
 
 export interface WorkspaceObservationCallbacks {
   facts(facts: readonly FileObservationFact[]): void;
+  foldersChanged(): void;
   resync(): Promise<void>;
   captured(paths?: readonly string[]): void;
   pulled(paths: readonly string[]): void;
@@ -76,6 +77,7 @@ export function observeWorkspaceFiles(options: {
     if (drainTimedOut) return;
     if (pulling) for (const fact of changes.facts) observedPaths.add(fact.path);
     if (changes.facts.length) options.callbacks.facts(changes.facts);
+    if (changes.foldersChanged) options.callbacks.foldersChanged();
     cursor = changes.cursor;
     options.callbacks.degraded(changes.degraded ? "unavailable" : null);
     if (changes.ready) {

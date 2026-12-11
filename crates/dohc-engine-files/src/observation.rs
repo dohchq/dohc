@@ -149,6 +149,7 @@ impl ObservationWalker {
         };
         let root_folder = Folder::root(root).map_err(|error| root_error(&error))?;
         let mut listing = Vec::with_capacity(previous_len);
+        let mut folder_paths = Vec::new();
         let mut failed = Vec::new();
         let mut digests = BTreeMap::new();
         let mut stack: Vec<(Option<Pending>, String)> = vec![(None, String::new())];
@@ -234,6 +235,7 @@ impl ObservationWalker {
                     }
                 };
                 if kind == Kind::Folder {
+                    folder_paths.push(path.clone());
                     folders.push((path, child));
                     continue;
                 }
@@ -288,8 +290,14 @@ impl ObservationWalker {
             &mut failed,
             &mut digests,
         );
-        self.feed
-            .publish(listing, digests, &failed, self.bounds.max_files, folds)?;
+        self.feed.publish(
+            listing,
+            folder_paths,
+            digests,
+            &failed,
+            self.bounds.max_files,
+            folds,
+        )?;
         Ok(true)
     }
 }
@@ -491,16 +499,22 @@ pub struct ObservationChanges {
     pub ready: bool,
     pub resync: bool,
     pub facts: Vec<FileChange>,
+    /// Whether a folder appeared, disappeared, or was renamed since the
+    /// cursor. Folders have no facts, so an empty one shows only here.
+    pub folders_changed: bool,
 }
 
 struct Batch {
     revision: u64,
     facts: Vec<FileChange>,
+    folders_changed: bool,
     bytes: usize,
 }
 
 struct State {
     listing: Vec<ObservedEntry>,
+    /// The listing's folder paths, sorted.
+    folders: Vec<String>,
     /// Digests of the listing's files whose times were recent when read.
     racy: BTreeMap<String, [u8; 32]>,
     listing_valid: bool,
@@ -547,6 +561,7 @@ impl ObservationFeed {
             generation,
             state: Arc::new(Mutex::new(State {
                 listing: Vec::new(),
+                folders: Vec::new(),
                 racy: BTreeMap::new(),
                 listing_valid: false,
                 ready: false,
@@ -574,6 +589,12 @@ impl ObservationFeed {
                 || c.revision < state.floor
                 || c.revision > state.revision
         });
+        let unread = || {
+            state
+                .ring
+                .iter()
+                .filter(|b| b.revision > cursor.expect("validated cursor").revision)
+        };
         ObservationChanges {
             cursor: ObservationCursor {
                 generation: self.generation.clone(),
@@ -584,13 +605,9 @@ impl ObservationFeed {
             facts: if resync {
                 Vec::new()
             } else {
-                state
-                    .ring
-                    .iter()
-                    .filter(|b| b.revision > cursor.expect("validated cursor").revision)
-                    .flat_map(|b| b.facts.iter().cloned())
-                    .collect()
+                unread().flat_map(|b| b.facts.iter().cloned()).collect()
             },
+            folders_changed: !resync && unread().any(|b| b.folders_changed),
         }
     }
 
@@ -600,6 +617,7 @@ impl ObservationFeed {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.listing.clear();
+        state.folders.clear();
         state.racy.clear();
         state.listing_valid = false;
         state.ready = true;
@@ -619,6 +637,7 @@ impl ObservationFeed {
     pub(crate) fn publish(
         &self,
         mut listing: Vec<ObservedEntry>,
+        mut folders: Vec<String>,
         digests: BTreeMap<String, ContentCheck>,
         failed: &[FailedPath],
         cap: usize,
@@ -722,7 +741,10 @@ impl ObservationFeed {
                 }
             }
         }
+        folders.sort_unstable();
+        let folders_changed = state.listing_valid && state.folders != folders;
         state.listing = listing;
+        state.folders = folders;
         state.racy = digests
             .into_iter()
             .filter_map(|(path, check)| Some((path, check.digest.filter(|_| check.recent)?)))
@@ -730,7 +752,7 @@ impl ObservationFeed {
         let baseline = !state.listing_valid;
         state.listing_valid = true;
         state.ready = true;
-        if baseline || overflow || !changes.is_empty() {
+        if baseline || overflow || folders_changed || !changes.is_empty() {
             state.revision += 1;
             if baseline || overflow {
                 state.ring.clear();
@@ -742,12 +764,15 @@ impl ObservationFeed {
                     .into_iter()
                     .map(|(path, kind)| FileChange { path, kind })
                     .collect();
+                // A batch with only a folder change still takes room in the ring.
+                let bytes = bytes + if folders_changed { fact_bytes("") } else { 0 };
                 state.facts += facts.len();
                 state.bytes += bytes;
                 let revision = state.revision;
                 state.ring.push_back(Batch {
                     revision,
                     facts,
+                    folders_changed,
                     bytes,
                 });
                 while state.facts > MAX_RING_FACTS || state.bytes > MAX_RING_BYTES {
@@ -1014,6 +1039,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn observation_reports_an_empty_folder_appearing_renamed_and_removed() {
+        let f = Fixture::new();
+        let folder = f.root.path().join("empty");
+        let cursor = f.cursor();
+        std::fs::create_dir(&folder).unwrap();
+        let made = f.observe(&cursor);
+        assert!(made.folders_changed && made.facts.is_empty());
+        // A reader that has not caught up still learns of it after another scan.
+        assert!(f.observe(&cursor).folders_changed);
+        assert!(!f.observe(&made.cursor).folders_changed);
+        let cursor = f.cursor();
+        f.write("empty/a.md", "a");
+        let written = f.observe(&cursor);
+        assert!(!written.folders_changed);
+        assert_eq!(
+            written.facts,
+            vec![fact("empty/a.md", FileChangeKind::Appeared)]
+        );
+        std::fs::remove_file(folder.join("a.md")).unwrap();
+        let cursor = f.cursor();
+        f.scan(&cursor);
+        let cursor = f.cursor();
+        std::fs::rename(&folder, f.root.path().join("renamed")).unwrap();
+        assert!(f.observe(&cursor).folders_changed);
+        let cursor = f.cursor();
+        std::fs::remove_dir(f.root.path().join("renamed")).unwrap();
+        assert!(f.observe(&cursor).folders_changed);
+    }
+
     /// Runs `swap` once, when the walk has seen `relative` and is about to
     /// open it.
     fn swap_before_open(relative: &str, swap: impl FnOnce() + 'static) {
@@ -1079,10 +1134,11 @@ mod tests {
             #[cfg(any(windows, target_vendor = "apple"))]
             key: "dir/a".to_owned(),
         };
-        feed.publish(vec![entry], BTreeMap::new(), &[], 200_000, FOLDS)
+        feed.publish(vec![entry], vec![], BTreeMap::new(), &[], 200_000, FOLDS)
             .unwrap();
         let cursor = feed.changes_since(None).cursor;
         feed.publish(
+            vec![],
             vec![],
             BTreeMap::new(),
             &[FailedPath {
@@ -1094,7 +1150,7 @@ mod tests {
         )
         .unwrap();
         assert!(feed.changes_since(Some(&cursor)).facts.is_empty());
-        feed.publish(vec![], BTreeMap::new(), &[], 200_000, FOLDS)
+        feed.publish(vec![], vec![], BTreeMap::new(), &[], 200_000, FOLDS)
             .unwrap();
         assert_eq!(
             feed.changes_since(Some(&cursor)).facts,
@@ -1159,7 +1215,14 @@ mod tests {
         let start = std::time::Instant::now();
         for _ in 0..100 {
             f.feed
-                .publish(listing.clone(), BTreeMap::new(), &[], 200_000, FOLDS)
+                .publish(
+                    listing.clone(),
+                    vec![],
+                    BTreeMap::new(),
+                    &[],
+                    200_000,
+                    FOLDS,
+                )
                 .unwrap();
         }
         eprintln!(

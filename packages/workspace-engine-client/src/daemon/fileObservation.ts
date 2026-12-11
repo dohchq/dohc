@@ -20,6 +20,8 @@ const Changes = Schema.Struct({
   ready: Schema.Boolean,
   resync: Schema.Boolean,
   facts: Schema.Array(Fact),
+  // Folders have no facts, so an empty one appearing or going shows only here.
+  foldersChanged: Schema.Boolean,
 });
 const Wake = Schema.Struct({ workspaceId: Schema.String, cursor: Cursor });
 

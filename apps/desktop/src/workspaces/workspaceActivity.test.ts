@@ -197,6 +197,7 @@ describe("workspaceActivity capture hooks", () => {
         ready: true,
         resync: false,
         facts: [],
+        foldersChanged: false,
       });
       const activity = createPhysicalWorkspaceActivity(notify, {
         observationFor: (_w, callbacks) =>
@@ -246,6 +247,7 @@ describe("workspaceActivity capture hooks", () => {
         ready: true,
         resync: false,
         facts: [{ path: "automation.ts", kind: "changed" }],
+        foldersChanged: false,
       });
       wake();
       await vi.waitFor(() => expect(observeFileEvents).toHaveBeenCalledOnce());
