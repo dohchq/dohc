@@ -1,9 +1,11 @@
 import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
+import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import { sampleWorkspaces } from "../chats/sample";
 import type { ChatKind } from "../chats/types";
 import type { WakeTarget } from "../server/chatWakes";
 import type { ChatWrite } from "../server/chatWrites";
 import { OutboxError, type OutboxState } from "../server/outbox";
+import type { SampleOps } from "../server/sample";
 import type { FeedState, View, ViewState, WorkspaceData } from "../server/workspaceData";
 import type {
   ChatGroup,
@@ -186,13 +188,35 @@ const wakeMessages: readonly ChatMessage[] = [
   asking("k7", 55, "@Iris draft the dinner menu."),
 ];
 
+/** Design review only: Nova's open poll and question, last in #planning, which `notices-answer`'s Notices name. */
+const novaAsks: readonly ChatMessage[] = [
+  message(
+    "q-return",
+    PLANNING_THREAD,
+    nova,
+    today(9, 42),
+    "Which return train should the itinerary use?",
+    { needsDecision: true, decisionState: "open", options: ["17:52", "19:52", "21:07"] },
+  ),
+  message(
+    "q-album",
+    PLANNING_THREAD,
+    nova,
+    today(9, 43),
+    "What should I call the shared photo album?",
+    { needsDecision: true, decisionState: "open" },
+  ),
+];
+
 /** #planning's messages, with `talk-decisions`'s open poll and question before Nova's last. */
 const planningFor = (demo: string | null): readonly ChatMessage[] =>
   demo === "talk-wakes"
     ? wakeMessages
     : demo === "talk-decisions"
       ? [...planning.slice(0, -1), ...openDecisions, ...planning.slice(-1)]
-      : planning;
+      : demo === "notices-answer"
+        ? [...planning, ...novaAsks]
+        : planning;
 
 const portoThread: readonly ChatMessage[] = [
   portoAsk,
@@ -378,6 +402,74 @@ function sampleReads(demo: string | null): ReadonlyMap<string, unknown> {
   for (const [id, messages] of threads)
     reads.set(`thread:${id}`, { kind: "thread", id, title: "", messages } satisfies ChatThread);
   return reads;
+}
+
+/** A message as the server sends it: its author's name as shown, and an absent field for each null. */
+const wireMessage = ({
+  authorName,
+  authorUserId,
+  parentMessageId,
+  attachments,
+  decisionState,
+  options,
+  optionDetails,
+  chosenOption,
+  resolvedByMessageId,
+  reactions,
+  ...message
+}: ChatMessage) => ({
+  ...message,
+  authorDisplayName: authorName,
+  options: [...options],
+  ...(authorUserId === undefined ? {} : { authorUserId }),
+  ...(parentMessageId === null ? {} : { parentMessageId }),
+  attachments: attachments.map(({ objectId, pathHint }) => ({
+    ...(objectId === null ? {} : { objectId }),
+    ...(pathHint === null ? {} : { pathHint }),
+  })),
+  ...(decisionState === null ? {} : { decisionState }),
+  ...(optionDetails.length === 0 ? {} : { optionDetails: [...optionDetails] }),
+  ...(chosenOption === null ? {} : { chosenOption }),
+  ...(resolvedByMessageId === null ? {} : { resolvedByMessageId }),
+  reactions: reactions.map(({ authorName: name, ...reaction }) => ({
+    ...reaction,
+    authorDisplayName: name,
+  })),
+});
+
+/**
+ * The sample server's answers to the chat reads Notices makes, from the same reads the sample's chat screens show: the
+ * chat list, with each thread's lane, and each thread by its ID.
+ */
+export function sampleChatOps(demo: string | null): SampleOps {
+  const reads = sampleReads(demo);
+  return (name, args) => {
+    if (name === "groupsFull")
+      return phoneWire("groupsFull", {
+        ok: true,
+        groups: (reads.get("chats") as readonly ChatGroup[]).map((group) => ({
+          id: group.id,
+          name: group.name,
+          kind: group.kind,
+          threads: group.threadIds.map((id) => ({
+            id,
+            title: group.postTitles?.[id] ?? "",
+            lane: group.postThreadIds?.includes(id) ? ("posts" as const) : ("chat" as const),
+            unreadCount: 0,
+            messageCount: 0,
+          })),
+        })),
+      });
+    if (name !== "chat" || typeof args.threadId !== "string") return undefined;
+    const thread = reads.get(`thread:${args.threadId}`) as ChatThread | undefined;
+    return thread
+      ? phoneWire("chatThread", {
+          ok: true,
+          thread: { id: thread.id, title: thread.title },
+          messages: thread.messages.map(wireMessage),
+        })
+      : phoneWire("chatThread", { ok: false, refusal: "missing" });
+  };
 }
 
 const nothing = () => undefined;

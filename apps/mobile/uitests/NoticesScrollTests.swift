@@ -1,9 +1,9 @@
 import XCTest
 
 // Notices with its native large title. Scrolling folds the title into the bar, following the finger; scrolling back
-// expands it; the last row ends at the tab bar with the same gap as
-// between rows; Mark all read stays put. The bar's own frame doesn't follow a collapse on iOS 27, so these read the
-// title's frame instead. Frames are kept for review.
+// expands it; the last row ends 24 pt above the tab bar, past the gap between rows; Mark all read stays put. The
+// bar's own frame doesn't follow a collapse on iOS 27, so these read the title's frame instead. Frames are kept for
+// review.
 final class NoticesScrollTests: XCTestCase {
   private func keep(_ app: XCUIApplication, _ name: String) {
     let theme = XCUIDevice.shared.appearance == .dark ? "dark" : "light"
@@ -51,7 +51,7 @@ final class NoticesScrollTests: XCTestCase {
 
   @MainActor
   func testDraggingFoldsTheTitleAndScrollingBackExpandsIt() {
-    let app = launch(demo: "notices-frames")
+    let app = launch(demo: "")
     let last = row(app, "Nova finished updating the packing list")
     let previous = row(app, "Sam Ortiz commented on itinerary/days.md")
     let markAllRead = app.navigationBars.firstMatch.buttons["Mark all read"]
@@ -66,7 +66,7 @@ final class NoticesScrollTests: XCTestCase {
     XCTAssertTrue(waitUntil(5) { !last.frame.isEmpty && last.frame.maxY <= tabBar.frame.minY + 2 }, "The last row should end at the tab bar")
     let rowGap = last.frame.minY - previous.frame.maxY
     let endGap = tabBar.frame.minY - last.frame.maxY
-    XCTAssertEqual(endGap, rowGap, accuracy: 2, "The last row's gap to the tab bar should equal the gap between rows")
+    XCTAssertEqual(endGap, rowGap + 24, accuracy: 2, "The list should end 24 pt past the gap between rows, above the tab bar")
     XCTAssertEqual(markAllRead.frame.midX, button.midX, accuracy: 1, "Mark all read should stay at the bar's trailing edge")
     keep(app, "07-notices-end-dragged")
     // The element tree after the drag, with every frame, for the record if the title didn't fold.

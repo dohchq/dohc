@@ -37,14 +37,6 @@ export interface PhoneNotice {
    * agent's question an agent-run Notice names, in the row.
    */
   readonly open?: "open" | "openNote" | "reply" | "answer";
-  /** Where Open or Reply goes, in a sample build: a chat, or a thread with a message chosen to reply to. */
-  readonly openChat?: {
-    readonly id: string;
-    readonly name?: string;
-    readonly thread?: "1";
-    readonly reply?: string;
-    readonly workspace?: string;
-  };
   /** What Open or Reply does, for a Notice from the server whose target the phone shows. */
   readonly onOpen?: () => void;
   /** The read that would offer Reply failed: the row says so, and this is its Try again. */

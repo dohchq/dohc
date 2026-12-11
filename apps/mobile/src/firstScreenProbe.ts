@@ -83,39 +83,3 @@ function useFirstScreenProbe(list: RefObject<Scrollable | null>) {
     // Once, at the first draw.
   }, []);
 }
-
-/** Design review only: records UI-thread frame intervals for 10 s from the first draw of Notices, written to
- * notices-frames.json. Rendered only in the demo "notices-frames", so no other build creates its frame callback. */
-export function NoticesFrameProbe() {
-  useNoticesFrameProbe();
-  return null;
-}
-
-function useNoticesFrameProbe() {
-  const stats = useSharedValue({ frames: 0, over25: 0, over33: 0, max: 0, total: 0 });
-  const frames = useFrameCallback((info) => {
-    "worklet";
-    const gap = info.timeSincePreviousFrame;
-    if (gap === null) return;
-    const s = stats.value;
-    stats.value = {
-      frames: s.frames + 1,
-      over25: s.over25 + (gap > 25 ? 1 : 0),
-      over33: s.over33 + (gap > 33 ? 1 : 0),
-      max: Math.max(s.max, gap),
-      total: s.total + gap,
-    };
-  }, false);
-  useEffect(() => {
-    frames.setActive(true);
-    const timer = setTimeout(() => {
-      frames.setActive(false);
-      const s = stats.value;
-      void new File(Paths.document, "notices-frames.json").write(
-        JSON.stringify({ ...s, mean: s.frames ? s.total / s.frames : 0 }),
-      );
-    }, 10000);
-    return () => clearTimeout(timer);
-    // Once, at the first draw.
-  }, []);
-}
