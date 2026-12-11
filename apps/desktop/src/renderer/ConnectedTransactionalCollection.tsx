@@ -51,7 +51,14 @@ import {
 import { PendingState } from "./ui/PendingState";
 import { CreateDatasetFormDialog } from "./CreateDatasetFormDialog";
 import { DeleteCollectionRecordDialog } from "./DeleteCollectionRecordDialog";
-import { CollectionMigrationReviewDialog } from "./CollectionMigrationReviewDialog";
+import {
+  CollectionMigrationReviewDialog,
+  type CollectionMigrationReviewDialogProps,
+} from "./CollectionMigrationReviewDialog";
+import {
+  approveCollectionChange,
+  discardCollectionChange,
+} from "./collections/collectionChangeFlow";
 import type { MigrationDataPreviewProps } from "./CollectionMigrationDataPreview";
 import { DatasetTransferDialog } from "./DatasetTransferDialog";
 import { CollectionHistoryPanel } from "./CollectionHistoryPanel";
@@ -671,6 +678,20 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     if (result.kind !== "exported") throw Error("dohc could not save this recovery file.");
     return result.savedPath;
   }
+  // A change is approved even if its review closed or the page read the
+  // Collection again meanwhile, as it does when the change applies, so what
+  // follows it still happens, but only while this page is open.
+  const approveChange =
+    (failure?: string, then?: () => void): CollectionMigrationReviewDialogProps["onApprove"] =>
+    async (input, signal) => {
+      signal.throwIfAborted();
+      await approveCollectionChange(bridge(), input, failure);
+      if (!pageOpen.current) throw new DOMException("The Collection closed.", "AbortError");
+      then?.();
+      await refresh();
+    };
+  const discardChange: CollectionMigrationReviewDialogProps["onDiscard"] = (input, signal) =>
+    discardCollectionChange(bridge(), input, signal);
   if (deleted)
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted">
@@ -1252,23 +1273,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
               throw Error("dohc could not prepare this field change.");
             return result;
           }}
-          onApprove={async (input, signal) => {
-            signal.throwIfAborted();
-            const result = await bridge().dataset({ ...input, action: "approveMigration" });
-            if (result.kind !== "migrated")
-              throw Error("dohc could not confirm this change. Refresh the Collection.");
-            // The change is approved even if its review closed meanwhile, so what
-            // follows it still happens, but only while this page is open.
-            if (!pageOpen.current) throw new DOMException("The Collection closed.", "AbortError");
-            await refresh();
-          }}
-          onDiscard={async (input, signal) => {
-            signal.throwIfAborted();
-            const result = await bridge().dataset({ ...input, action: "discardMigration" });
-            signal.throwIfAborted();
-            if (result.kind !== "migration-discarded")
-              throw Error("dohc could not discard this review. Try again.");
-          }}
+          onApprove={approveChange()}
+          onDiscard={discardChange}
         />
       )}
       {reviewingSchema && (
@@ -1296,23 +1302,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
               throw Error("dohc could not prepare this change.");
             return result;
           }}
-          onApprove={async (input, signal) => {
-            signal.throwIfAborted();
-            const result = await bridge().dataset({ ...input, action: "approveMigration" });
-            if (result.kind !== "migrated")
-              throw Error("dohc could not confirm this change. Refresh the Collection.");
-            // The change is approved even if its review closed meanwhile, so what
-            // follows it still happens, but only while this page is open.
-            if (!pageOpen.current) throw new DOMException("The Collection closed.", "AbortError");
-            await refresh();
-          }}
-          onDiscard={async (input, signal) => {
-            signal.throwIfAborted();
-            const result = await bridge().dataset({ ...input, action: "discardMigration" });
-            signal.throwIfAborted();
-            if (result.kind !== "migration-discarded")
-              throw Error("dohc could not discard this review. Try again.");
-          }}
+          onApprove={approveChange()}
+          onDiscard={discardChange}
         />
       )}
       {deletion && (
@@ -1386,24 +1377,11 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
               throw Error("dohc could not prepare these choices.");
             return result;
           }}
-          onApproveChoices={async (input, signal) => {
-            signal.throwIfAborted();
-            const result = await bridge().dataset({ ...input, action: "approveMigration" });
-            if (result.kind !== "migrated")
-              throw Error("dohc could not confirm these choices. Refresh the Collection.");
-            // The choices are approved even if the page read the Collection again
-            // meanwhile, as it does when they apply, so what follows still happens.
-            if (!pageOpen.current) throw new DOMException("The Collection closed.", "AbortError");
-            setCreatingForm(false);
-            await refresh();
-          }}
-          onDiscardChoices={async (input, signal) => {
-            signal.throwIfAborted();
-            const result = await bridge().dataset({ ...input, action: "discardMigration" });
-            signal.throwIfAborted();
-            if (result.kind !== "migration-discarded")
-              throw Error("dohc could not discard this review. Try again.");
-          }}
+          onApproveChoices={approveChange(
+            "dohc could not confirm these choices. Refresh the Collection.",
+            () => setCreatingForm(false),
+          )}
+          onDiscardChoices={discardChange}
           onCreate={async (input, signal) => {
             signal.throwIfAborted();
             const sequence = request.current;
