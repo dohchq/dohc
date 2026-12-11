@@ -683,6 +683,10 @@ export function createWorkspaceActivity(
             pathSetChanged: facts.some((fact) => fact.kind !== "changed"),
           });
         },
+        foldersChanged() {
+          if (state.entry !== entry) return;
+          notify({ workspaceId: workspace.workspaceId, pathSetChanged: true });
+        },
         async resync() {
           if (state.entry !== entry && state.entry !== null) return;
           await entry.capture?.resyncFileObservation();

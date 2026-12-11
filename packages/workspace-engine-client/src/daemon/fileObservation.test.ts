@@ -21,6 +21,7 @@ describe("engine file observation contract", () => {
               ready: true,
               resync: false,
               facts: [{ path: "note.md", kind: "changed" }],
+              foldersChanged: false,
             },
           };
         },
@@ -30,6 +31,7 @@ describe("engine file observation contract", () => {
     expect(await feed.changesSince(cursor)).toMatchObject({
       resync: false,
       facts: [{ kind: "changed" }],
+      foldersChanged: false,
     });
     await feed.drain(cursor);
     expect(
@@ -42,7 +44,13 @@ describe("engine file observation contract", () => {
 
   it("decodes readiness and relaunch resync without inventing facts", () => {
     expect(
-      decodeFileObservationChanges({ cursor, ready: false, resync: true, facts: [] }),
+      decodeFileObservationChanges({
+        cursor,
+        ready: false,
+        resync: true,
+        facts: [],
+        foldersChanged: false,
+      }),
     ).toMatchObject({ ready: false, resync: true });
     expect(decodeFileObservationWake({ workspaceId: "a", cursor })).toEqual({
       workspaceId: "a",
@@ -55,6 +63,7 @@ describe("engine file observation contract", () => {
           ready: true,
           resync: false,
           facts: [],
+          foldersChanged: false,
         }),
       ).toThrow();
     }
@@ -64,6 +73,7 @@ describe("engine file observation contract", () => {
         ready: true,
         resync: false,
         facts: [{ path: "a", kind: "rename" }],
+        foldersChanged: false,
       }),
     ).toThrow();
   });
