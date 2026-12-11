@@ -551,8 +551,8 @@ export class Game {
     if (!walkable(next.x, next.y, ground, v.tile)) {
       v.path = [];
       v.arrival = null;
-      // Each press into something bumps it once; a key held against it doesn't keep knocking.
-      if (tap === undefined) return;
+      // Walking or pressing into something bumps it once; a key held against it doesn't keep knocking.
+      if (tap === undefined && v.bumped >= v.moveEnd) return;
       v.bumped = now;
       this.emit({ kind: "sfx", name: "bump" });
       if (next.x === GATE_TILE.x && next.y === GATE_TILE.y)

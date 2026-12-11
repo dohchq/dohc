@@ -1357,6 +1357,7 @@ function App() {
         k.alpha = 0;
         k.x = beat.at.x * TILE + 8;
         k.y = beat.at.y * TILE + 8;
+        k.next = 0;
       }
     }
     const step = stepOf(BEATS[current]!, settled, state.opened);

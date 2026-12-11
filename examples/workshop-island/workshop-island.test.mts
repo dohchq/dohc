@@ -65,6 +65,7 @@ import { islandView } from "../../apps/desktop/src/renderer/islandView.ts";
 import { parseDatasetDefinition } from "../../packages/security-contract/src/dataset.ts";
 import {
   HEIGHT,
+  GATE_TILE,
   LANDINGS,
   SPOT_TILES,
   TILE,
@@ -812,6 +813,24 @@ describe("Workshop Island visitor", () => {
     expect(Math.max(...leans)).toBeGreaterThan(1);
     expect(leans.at(-1)).toBe(0);
     game.release(blocked!);
+  });
+
+  it("says the gate is locked when a held key walks the visitor into it", () => {
+    const things = seeds();
+    const game = new Game(things, world, { send: async () => {}, read: async () => things });
+    const heard: string[] = [];
+    game.emit = (event) =>
+      void heard.push(
+        event.kind === "say" ? `say:${event.topic}` : event.kind === "sfx" ? event.name : "",
+      );
+    game.update(0, 16);
+    game.visitor.tile = { x: GATE_TILE.x, y: GATE_TILE.y - 2 };
+    game.visitor.from = game.visitor.tile;
+    game.visitor.facing = "down";
+    game.press("down");
+    for (let now = 16; now < 1000; now += 16) game.update(now, 16);
+    expect(heard.filter((what) => what === "say:gate-shut")).toHaveLength(1);
+    expect(heard.filter((what) => what === "bump")).toHaveLength(1);
   });
 
   it("picks up only what's within reach, whatever is pointed at", () => {
