@@ -291,17 +291,20 @@ function planBlockEdit(
   replacement: string,
 ): () => void {
   if (splitsPair(layout.body, start) || splitsPair(layout.body, end)) throw new Error(HALF_REFUSAL);
-  let first = layout.chunks.findIndex((chunk) => chunk.end >= start);
-  let last = first;
+  const matched = layout.chunks.findIndex((chunk) => chunk.end >= start);
+  let last = matched;
   while (last + 1 < layout.chunks.length && layout.chunks[last + 1]!.start <= end) last += 1;
-  // The halves of a tight mixed list are read again as the one list they are.
+  const match = { first: matched, last, start, end };
+  // The halves of a tight mixed list are read again as the one list they are,
+  // while the text outside the match stays guarded as before.
   const { blocks } = layout;
+  let first = matched;
   while (first > 0 && joinsMixedList(blocks[first - 1]!, blocks[first]!)) first -= 1;
   while (last + 1 < blocks.length && joinsMixedList(blocks[last]!, blocks[last + 1]!)) last += 1;
   const from = Math.min(layout.chunks[first]!.start, start);
   const to = Math.max(layout.chunks[last]!.end, end);
   const markdown = layout.body.slice(from, start) + replacement + layout.body.slice(end, to);
-  return blockChange(layout, writing, first, last, markdown, start, end);
+  return blockChange(layout, writing, first, last, markdown, match);
 }
 
 // Replaces blocks first..last with the blocks `markdown` parses to; with
@@ -312,8 +315,7 @@ function blockChange(
   first: number,
   last: number,
   markdown: string,
-  start = -1,
-  end = -1,
+  match: Match = { first, last, start: -1, end: -1 },
 ): () => void {
   const schema = getDohcProseMirrorSchema();
   const note = [
@@ -346,7 +348,7 @@ function blockChange(
   const literal = schema.marks[LITERAL_PUNCTUATION]!;
   const typed = layout.root.rangeHasMark(0, layout.root.content.size, literal);
   const targets = typed ? [targetOf(true), targetOf(false)] : [targetOf(false)];
-  return () => writeSequenceEdit(writing, layout, targets, { first, last, start, end });
+  return () => writeSequenceEdit(writing, layout, targets, match);
 }
 
 function writeSequenceEdit(

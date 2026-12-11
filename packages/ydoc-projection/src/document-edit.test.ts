@@ -69,6 +69,16 @@ describe("documentMarkdown", () => {
     },
   );
 
+  test.each([
+    ["- a *b*\n- [ ] c\n", "a *", "a "],
+    ["- a\n- [ ] *b* c\n", "* c", " c"],
+    ["- a\n- [ ] [x](https://a.test)\n", "https://a.test", "https://b.test"],
+  ])("refuses an edit to %j that changes text outside it", (markdown, find, replacement) => {
+    const doc = markdownToYDoc(markdown);
+    expect(() => documentEditUpdate(state(doc), { find, replacement }, open)).toThrow();
+    expect(yDocToMarkdown(doc)).toBe(markdown);
+  });
+
   test("refuses settled Markdown with inline code under a link", () => {
     expect(() => settledDocumentMarkdown("[`code`](/reference)")).toThrow(
       "formatting together that a note can't hold",
