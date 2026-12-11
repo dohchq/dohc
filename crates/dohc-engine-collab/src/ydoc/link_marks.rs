@@ -82,23 +82,26 @@ impl Letters {
     }
 }
 
-/// Each run of `letters` inside one stretch of like formatting.
+/// Each run of `letters` inside one stretch of like formatting. A stretch
+/// can be stored in several pieces, such as after a typo was fixed inside it.
 fn find_letters<T: ReadTxn, X: Text>(
     txn: &T,
     text: &X,
     letters: &str,
     mut found: impl FnMut(Range<u32>, &Attrs),
 ) {
-    let units = letters.encode_utf16().count() as u32;
+    let mut stretches: Vec<(u32, String, Attrs)> = Vec::new();
     let mut at = 0;
     let _ = text.try_visit_diff(txn, |chunk| {
         match chunk {
             TextDiffChunk::Text {
-                text, attributes, ..
+                text,
+                attributes,
+                continues_previous,
             } => {
-                for (index, _) in text.match_indices(letters) {
-                    let start = at + text[..index].encode_utf16().count() as u32;
-                    found(start..start + units, attributes);
+                match stretches.last_mut() {
+                    Some((_, stretch, _)) if continues_previous => stretch.push_str(text),
+                    _ => stretches.push((at, text.to_owned(), attributes.clone())),
                 }
                 at += text.encode_utf16().count() as u32;
             }
@@ -106,6 +109,19 @@ fn find_letters<T: ReadTxn, X: Text>(
         }
         Ok::<_, ()>(())
     });
+    let units = letters.encode_utf16().count() as u32;
+    // A link written in a short form, such as a bare URL, shows its address
+    // as its text, which holds no typed link.
+    let short = |attrs: &Attrs| {
+        matches!(attrs.get("link"), Some(Any::Map(link))
+            if matches!(link.get("spelling"), Some(Any::String(_))))
+    };
+    for (at, stretch, attrs) in stretches.iter().filter(|(_, _, attrs)| !short(attrs)) {
+        for (index, _) in stretch.match_indices(letters) {
+            let start = at + stretch[..index].encode_utf16().count() as u32;
+            found(start..start + units, attrs);
+        }
+    }
 }
 
 fn collect<T: ReadTxn>(txn: &T, holder: Holder, links: &mut Vec<LinkMark>) {
@@ -401,6 +417,49 @@ mod tests {
             doc.project(ContentKind::Richdoc).unwrap().content,
             "See **bold** here [[new]] mXid [[new]]\n"
         );
+    }
+
+    #[test]
+    fn typed_letters_stored_in_pieces_take_a_new_target() {
+        // `[[Alpj`, Backspace, `ha]]`: the target's letters sit either side
+        // of a deleted letter.
+        let doc = crate::ydoc::format_two_note_for_test("See here\n");
+        let (sequence, _) = doc.body_sequence_roots().unwrap();
+        let end = sequence.len(&doc.doc.transact());
+        sequence.insert(&mut doc.doc.transact_mut(), end, " [[Alpj");
+        sequence.remove_range(&mut doc.doc.transact_mut(), end + 6, 1);
+        sequence.insert(&mut doc.doc.transact_mut(), end + 6, "ha]]");
+        let before = doc.project(ContentKind::Richdoc).unwrap().content;
+        assert_eq!(before, "See here [[Alpha]]\n");
+        let (_, spans) = doc.letter_spans("Alpha").unwrap();
+        let [(range, ordinal)] = &spans[..] else {
+            panic!("one run: {spans:?}");
+        };
+        assert_eq!(&before[range.clone()], "Alpha");
+        let after = before.replace("Alpha", "Beta");
+        doc.stage_link_targets(
+            &after,
+            &[],
+            &[],
+            &[("Alpha".into(), *ordinal, "Beta".into())],
+        )
+        .unwrap();
+        assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, after);
+    }
+
+    #[test]
+    fn typed_letters_skip_a_bare_web_address_holding_them() {
+        let doc = crate::ydoc::format_two_note_for_test("See https://example.com/old here\n");
+        let (sequence, _) = doc.body_sequence_roots().unwrap();
+        let end = sequence.len(&doc.doc.transact());
+        sequence.insert(&mut doc.doc.transact_mut(), end, " [[old]]");
+        let before = doc.project(ContentKind::Richdoc).unwrap().content;
+        assert_eq!(before, "See https://example.com/old here [[old]]\n");
+        let (_, spans) = doc.letter_spans("old").unwrap();
+        let [(range, _)] = &spans[..] else {
+            panic!("only the typed link: {spans:?}");
+        };
+        assert_eq!(range.start, before.rfind("old").unwrap());
     }
 
     #[test]
