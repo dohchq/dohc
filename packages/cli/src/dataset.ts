@@ -585,6 +585,15 @@ const DATASET_ADMIN_OPTIONS = [
   DATASET_RULE_OPTIONS.approveMigration,
   DATASET_RULE_OPTIONS.discardMigration,
 ] as const;
+const uploadFields = {
+  ...pinned,
+  action: z.literal("upload"),
+  fieldId: identity,
+  idempotencyKey: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
+  name: z.string().min(1).max(255),
+  contentType: z.string().min(1).max(128),
+};
+const uploadRequest = datasetAction({ ...uploadFields, bytesBase64: fileBytes });
 const DATASET_REQUEST_OPTIONS = [
   datasetAction({
     ...workspace,
@@ -671,15 +680,7 @@ const DATASET_REQUEST_OPTIONS = [
     savePath: z.string().min(1).max(4096).optional(),
     overwrite: z.boolean().optional(),
   }),
-  datasetAction({
-    ...pinned,
-    action: z.literal("upload"),
-    fieldId: identity,
-    idempotencyKey: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
-    name: z.string().min(1).max(255),
-    contentType: z.string().min(1).max(128),
-    bytesBase64: fileBytes,
-  }),
+  uploadRequest,
   datasetAction({
     ...pinned,
     action: z.literal("file"),
@@ -761,6 +762,19 @@ export const DatasetRequest = z.discriminatedUnion("action", DATASET_REQUEST_OPT
       : undefined,
 });
 export type DatasetRequest = z.infer<typeof DatasetRequest>;
+const rawBytes = z.custom<Uint8Array>(
+  (value) => value instanceof Uint8Array && value.byteLength <= APP_BACKEND_UPLOAD_BYTES,
+  "Invalid Collection file bytes.",
+);
+/** The desktop window's requests, which carry a file's bytes rather than base64. */
+export const DesktopDatasetRequest = z.discriminatedUnion("action", [
+  datasetAction({ ...uploadFields, bytes: rawBytes }),
+  ...DATASET_REQUEST_OPTIONS.filter(
+    (option): option is Exclude<(typeof DATASET_REQUEST_OPTIONS)[number], typeof uploadRequest> =>
+      option !== uploadRequest,
+  ),
+]);
+export type DesktopDatasetRequest = z.infer<typeof DesktopDatasetRequest>;
 const preparationWarnings = z.array(z.string().min(1).max(512)).max(64).optional();
 export const DatasetPreparation = z
   .object({
@@ -1009,6 +1023,7 @@ export const DatasetApproval = z
   })
   .strict();
 export type DatasetApproval = z.infer<typeof DatasetApproval>;
+const fileResult = z.object({ kind: z.literal("file"), file, bytesBase64: fileBytes }).strict();
 export const DatasetResult = z.discriminatedUnion("kind", [
   DatasetApproval.extend({ kind: z.literal("approval") }).strict(),
   z.object({ kind: z.literal("invoke-cancel-requested"), outcome: z.literal("unknown") }).strict(),
@@ -1111,7 +1126,7 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.object({ kind: z.literal("uploaded"), file, replayed: z.boolean() }).strict(),
-  z.object({ kind: z.literal("file"), file, bytesBase64: fileBytes }).strict(),
+  fileResult,
   z.object({ kind: z.literal("discarded") }).strict(),
   DatasetMigrationPreparation.extend({ kind: z.literal("migration-prepared") }).strict(),
   DatasetMigrationPreviewPage.extend({ kind: z.literal("migration-preview-page") }).strict(),
@@ -1126,6 +1141,15 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 export type DatasetResult = z.infer<typeof DatasetResult>;
+/** The desktop window's answers, which carry a file's bytes rather than base64. */
+export const DesktopDatasetResult = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("file"), file, bytes: rawBytes }).strict(),
+  ...DatasetResult.options.filter(
+    (option): option is Exclude<(typeof DatasetResult.options)[number], typeof fileResult> =>
+      option !== fileResult,
+  ),
+]);
+export type DesktopDatasetResult = z.infer<typeof DesktopDatasetResult>;
 
 // Local metadata only. These ids never enter a request or its authorship.
 export const DATASET_CAPABILITIES = {

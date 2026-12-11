@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, openSync, read, readFileSync, unlinkSync } from "node:fs";
+import { closeSync, openSync, read, unlinkSync } from "node:fs";
 import { promisify } from "node:util";
 import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -180,18 +180,6 @@ export function createDatasetBlobStore(options: DatasetBlobStoreOptions) {
       for (const dir of await list(options.root))
         if (dir !== "tmp") for (const sha of await stored(dir)) drop(dir, sha, owners.get(dir));
     },
-    /** Whole bytes, checked against their row. For callers inside a transaction. */
-    readSync(workspaceId: string, file: DatasetBlobRef): Uint8Array {
-      let bytes: Buffer;
-      try {
-        bytes = readFileSync(path(scopeDir(workspaceId), file.sha256));
-      } catch {
-        throw new Error("This Collection file is unavailable.");
-      }
-      if (bytes.byteLength !== file.byteLength || digest(bytes) !== file.sha256)
-        throw new Error("Collection file integrity check failed.");
-      return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    },
     /**
      * 1 MiB chunks, checked against their row as they stream. Opens the file
      * now, so a caller inside a transaction holds these bytes, and keeps the
@@ -308,7 +296,6 @@ export function datasetBlobPath(root: string, workspaceId: string, sha256: strin
   return join(root, dir, sha256.slice(0, 2), sha256);
 }
 
-const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 async function list(dir: string): Promise<string[]> {
   return readdir(dir).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];

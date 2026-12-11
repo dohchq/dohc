@@ -20,10 +20,11 @@ it("preserves an operation correction but never confuses an authorization error 
   );
 });
 
-it("allows file and artifact bodies without relaxing operation or error response limits", async () => {
+it("allows artifact bodies without relaxing file, operation or error response limits", async () => {
   const body = JSON.stringify({ bytes: "a".repeat(2 * 1024 * 1024) }),
     signal = new AbortController().signal;
-  expect(await readDatasetResponse(new Response(body), "file", signal)).toEqual(JSON.parse(body));
+  // A file arrives as its bytes, so a JSON answer to a file read is held to the usual limit.
+  await expect(readDatasetResponse(new Response(body), "file", signal)).rejects.toThrow(/limit/);
   expect(await readDatasetResponse(new Response(body), "artifacts", signal)).toEqual(
     JSON.parse(body),
   );

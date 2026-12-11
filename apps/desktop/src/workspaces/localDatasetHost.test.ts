@@ -305,7 +305,7 @@ describe("local dataset owner adapter", () => {
       idempotencyKey: "delete-file",
       name: "receipt.pdf",
       contentType: "application/pdf",
-      bytesBase64: Buffer.from("%PDF-delete").toString("base64"),
+      bytes: Buffer.from("%PDF-delete"),
     });
     await first.host.action(
       call(approved, id(6), "delete-write", { name: "Saved", fileId: uploaded.file.fileId }),
@@ -549,7 +549,7 @@ describe("local dataset owner adapter", () => {
       idempotencyKey: "upload",
       name: "receipt.pdf",
       contentType: "application/pdf",
-      bytesBase64: Buffer.from("%PDF-synthetic").toString("base64"),
+      bytes: Buffer.from("%PDF-synthetic"),
     };
     const staged = await host.upload(upload);
     await expect(
@@ -584,20 +584,14 @@ describe("local dataset owner adapter", () => {
       idempotencyKey: "upload",
       name: "receipt.pdf",
       contentType: "application/pdf",
-      bytesBase64: Buffer.from("%PDF-synthetic").toString("base64"),
+      bytes: Buffer.from("%PDF-synthetic"),
     };
-    for (const bytesBase64 of [
-      "broken",
-      Buffer.from("wrong signature").toString("base64"),
-      Buffer.alloc(20 * 1024 * 1024 + 1).toString("base64"),
-    ]) {
-      await expect(host.upload({ ...input, bytesBase64 })).rejects.toThrow();
+    for (const bytes of [Buffer.from("wrong signature"), Buffer.alloc(20 * 1024 * 1024 + 1)]) {
+      await expect(host.upload({ ...input, bytes })).rejects.toThrow();
     }
     const huge = Buffer.alloc(1024 * 1024, 32);
     huge.write("%PDF-");
-    await expect(host.upload({ ...input, bytesBase64: huge.toString("base64") })).rejects.toThrow(
-      /storage is full/,
-    );
+    await expect(host.upload({ ...input, bytes: huge })).rejects.toThrow(/storage is full/);
     await expect(host.upload({ ...input, datasetId: id(10) })).rejects.toThrow(/access/);
     await expect(host.upload({ ...input, revisionSha256: "0".repeat(64) })).rejects.toThrow(
       /Its owner must approve this access again/,

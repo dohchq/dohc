@@ -423,20 +423,18 @@ export function createPersonalApps(options: {
             idempotencyKey: body.idempotencyKey as string,
             name: body.name as string,
             contentType: body.contentType as string,
-            // Named Collection routes still carry base64 until they stream.
-            bytesBase64: Buffer.from(body.bytes as Uint8Array).toString("base64"),
+            bytes: body.bytes as Uint8Array,
           });
         }
         let failure: unknown = new Error("Choose an approved read action for this file.");
         for (const fieldId of attachmentFields(description, [operation!.operationId])) {
           try {
-            const { file, bytesBase64 } = await member.file({
+            return await member.file({
               ...pinned,
               action: "file",
               fileId: body.fileId as string,
               read: { operationId: operation!.operationId, fieldId, input: body.input as never },
             });
-            return { file, bytes: Buffer.from(bytesBase64, "base64") };
           } catch (error) {
             failure = error;
           }

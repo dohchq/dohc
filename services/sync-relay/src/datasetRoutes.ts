@@ -23,11 +23,10 @@ import {
   AppBackendLimitError,
   APP_BACKEND_CATCH_UP_BYTES,
   APP_BACKEND_CATCH_UP_HEADER,
-  APP_BACKEND_UPLOAD_REQUEST_BYTES,
   parseAppBackendJson,
   parseAppBackendInvokeRequest,
   parseAppBackendUploadMeta,
-  parseAppBackendUploadRequest,
+  type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
 import { DATASET_AUTOMATION_CHAIN_DEPTH } from "@dohc/app-backend-runtime/dataset-automation-claims";
 import { CHAIN_STOPPED_PRESS } from "@dohc/automation-executor/automation-failed-notice";
@@ -50,14 +49,12 @@ import { streamedBody } from "./streamedBody";
 /** The largest JSON body a dataset action reads. */
 export function datasetRequestBytes(action: DatasetRoute["action"], owner = false): number {
   if (action === "invoke" && owner) return APP_BACKEND_BULK_LIMITS.requestBytes;
-  return action === "upload"
-    ? APP_BACKEND_UPLOAD_REQUEST_BYTES
-    : action === "activate" || action === "prepare-migration"
-      ? 1024 * 1024
-      : // An app candidate up to its bound, inside the `localApp` wrapper.
-        action === "binding" || action === "local-app"
-        ? APP_PUBLICATION_MAX_METADATA_BYTES + 1024
-        : APP_BACKEND_REQUEST_BYTES;
+  return action === "activate" || action === "prepare-migration"
+    ? 1024 * 1024
+    : // An app candidate up to its bound, inside the `localApp` wrapper.
+      action === "binding" || action === "local-app"
+      ? APP_PUBLICATION_MAX_METADATA_BYTES + 1024
+      : APP_BACKEND_REQUEST_BYTES;
 }
 
 /**
@@ -210,16 +207,55 @@ function cursor(value: unknown, scope: { workspaceId: string; datasetId: string 
     digest: digest(row.digest),
   };
 }
-/** An app upload's metadata, sent ahead of its bytes in `x-dohc-app-meta`. */
-function uploadMeta(request: Request) {
+/** An upload's metadata, sent ahead of its bytes in `x-dohc-app-meta`. */
+function uploadMeta<T>(request: Request, parse: (value: unknown) => T): T {
   const raw = request.headers.get("x-dohc-app-meta");
   if (!raw || raw.length > 4096) throw badRequest("Invalid app upload.");
   try {
-    return parseAppBackendUploadMeta(JSON.parse(decodeURIComponent(raw)));
+    return parse(JSON.parse(decodeURIComponent(raw)));
   } catch (error) {
     if (error instanceof AppBackendLimitError) throw relayError("payload_too_large", error.message);
     throw badRequest("Invalid app upload.");
   }
+}
+/** An owner or named upload's metadata: an app upload's, pinned to the Collection's revision. */
+const datasetUploadMeta = (named?: boolean) => (value: unknown) => {
+  const { revision, revisionSha256, fieldId, ...file } = record(value, [
+    "revision",
+    "revisionSha256",
+    "idempotencyKey",
+    "name",
+    "contentType",
+    "byteLength",
+    ...(named ? ["fieldId"] : []),
+  ]);
+  const { authorityRevision, ...meta } = parseAppBackendUploadMeta({
+    ...file,
+    authorityRevision: revision,
+  });
+  return {
+    ...meta,
+    revision: authorityRevision,
+    revisionSha256: digest(revisionSha256),
+    fieldId: named ? datasetId(text(fieldId)) : "",
+  };
+};
+/** A Collection file's bytes as they stream, named in `x-dohc-app-file`. */
+function fileResponse(
+  read: { file: AppBackendFile; bytes: AsyncIterable<Uint8Array> },
+  options: Parameters<typeof guardedStreamResponse>[2],
+) {
+  return guardedStreamResponse(
+    read.bytes,
+    {
+      ...headers,
+      "content-type": "application/octet-stream",
+      "content-length": String(read.file.byteLength),
+      "x-dohc-app-file": encodeURIComponent(JSON.stringify(read.file)),
+      [DRAIN_TIMEOUT_HEADER]: "1",
+    },
+    options,
+  );
 }
 function input(value: unknown) {
   try {
@@ -461,14 +497,36 @@ export function createDatasetRoutes(
       (query.has("includeArchived") && !["true", "false"].includes(query.get("includeArchived")!))
     )
       throw badRequest("Invalid dataset query.");
-    const deadline = AbortSignal.timeout(30_000);
-    const signal = AbortSignal.any([request.signal, storage.unavailable, deadline]);
+    const meta =
+      route.action === "upload" && request.method === "POST"
+        ? uploadMeta(request, datasetUploadMeta(route.named))
+        : undefined;
+    // An upload's body arrives at no less than 128 KiB/s, after a minute's grace.
+    const deadline = AbortSignal.timeout(
+      meta ? 60_000 + Math.ceil(meta.byteLength / 131.072) : 30_000,
+    );
+    const live = AbortSignal.any([request.signal, storage.unavailable]);
+    const signal = AbortSignal.any([live, deadline]);
     const scope = { workspaceId: route.workspaceId, datasetId: route.datasetId! };
-    // Read before admission, so a slow sender holds no slot.
+    // Read before admission, so a slow sender holds no slot. An upload's body
+    // streams after it, bounded by its deadlines and one upload per participant.
     const owner = !auth.grantId && storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId);
-    const { raw, requestBytes } = read
-      ? { raw: undefined, requestBytes: undefined }
-      : await json(request, signal, datasetRequestBytes(route.action, owner));
+    const { raw, requestBytes } =
+      read || meta
+        ? { raw: undefined, requestBytes: undefined }
+        : await json(request, signal, datasetRequestBytes(route.action, owner));
+    let upload: ReturnType<RelayDatasetHost["ownerUpload"]> | undefined;
+    if (meta) {
+      const refused = await response(
+        () =>
+          (upload = route.named
+            ? host.dataUpload(auth, { ...scope, ...meta }, signal)
+            : host.ownerUpload(auth, { ...scope, ...meta }, signal)) && null,
+      );
+      if (!upload) return refused;
+    }
+    let streamed = false,
+      uploaded: ReturnType<typeof streamedBody> | undefined;
     const release = admit(
       {
         dataset: JSON.stringify([route.workspaceId, route.datasetId ?? "catalog"]),
@@ -481,6 +539,14 @@ export function createDatasetRoutes(
       options.nowMs(),
     );
     try {
+      if (upload)
+        uploaded = streamedBody(request, {
+          refusal: "Invalid dataset upload.",
+          idleMs: 30_000,
+          byteLength: meta!.byteLength,
+          signal,
+          check: upload.check,
+        });
       return await response(async () => {
         signal.throwIfAborted();
         const page = {
@@ -628,47 +694,7 @@ export function createDatasetRoutes(
             ? host.archiveDataset(auth, scope)
             : host.restoreDataset(auth, scope);
         }
-        if (route.action === "upload") {
-          const body = record(raw, [
-            "revision",
-            "revisionSha256",
-            "idempotencyKey",
-            "name",
-            "contentType",
-            "bytesBase64",
-            ...(route.named ? ["fieldId"] : []),
-          ]);
-          let parsed;
-          try {
-            parsed = parseAppBackendUploadRequest({
-              authorityRevision: positive(body.revision),
-              idempotencyKey: body.idempotencyKey,
-              name: body.name,
-              contentType: body.contentType,
-              bytesBase64: body.bytesBase64,
-            });
-          } catch {
-            throw badRequest("Invalid dataset upload.");
-          }
-          const { authorityRevision: revision, ...file } = parsed;
-          return route.named
-            ? host.dataUpload(
-                auth,
-                {
-                  ...scope,
-                  ...file,
-                  revision,
-                  revisionSha256: digest(body.revisionSha256),
-                  fieldId: datasetId(text(body.fieldId)),
-                },
-                signal,
-              )
-            : host.ownerUpload(
-                auth,
-                { ...scope, ...file, revision, revisionSha256: digest(body.revisionSha256) },
-                signal,
-              );
-        }
+        if (upload) return await upload.write(uploaded!.chunks);
         if (route.action === "file") {
           const body = record(raw, [
             "revision",
@@ -676,32 +702,41 @@ export function createDatasetRoutes(
             "fileId",
             ...(route.named ? ["read"] : []),
           ]);
+          const pinned = {
+            ...scope,
+            revision: positive(body.revision),
+            revisionSha256: digest(body.revisionSha256),
+            fileId: text(body.fileId, 128),
+          };
           if (route.named) {
             const read = record(body.read, ["operationId", "fieldId", "input"]);
-            return host.dataReadFile(
+            const opened = await host.dataReadFile(
               auth,
               {
-                ...scope,
-                revision: positive(body.revision),
-                revisionSha256: digest(body.revisionSha256),
-                fileId: text(body.fileId, 128),
+                ...pinned,
                 operationId: datasetId(text(read.operationId)),
                 fieldId: datasetId(text(read.fieldId)),
                 input: input(read.input),
               },
               signal,
             );
+            streamed = true;
+            return fileResponse(opened, {
+              register: () => () => undefined,
+              release,
+              terminatedMessage: "Collection file access changed during stream",
+              guard: opened.permitted,
+              signal: live,
+            });
           }
-          return host.ownerReadFile(
-            auth,
-            {
-              ...scope,
-              revision: positive(body.revision),
-              revisionSha256: digest(body.revisionSha256),
-              fileId: text(body.fileId, 128),
-            },
-            signal,
-          );
+          const opened = host.ownerReadFile(auth, pinned, signal);
+          streamed = true;
+          return fileResponse(opened, {
+            register: () => () => undefined,
+            release,
+            terminatedMessage: "Collection file access changed during stream",
+            signal: live,
+          });
         }
         if (route.action === "activate" || route.action === "prepare-migration") {
           const body = record(
@@ -944,7 +979,8 @@ export function createDatasetRoutes(
         throw relayError("dataset_kept_by_owner");
       throw error;
     } finally {
-      release();
+      uploaded?.end();
+      if (!streamed) release();
     }
   };
 }
@@ -1105,7 +1141,9 @@ export function createDatasetAppRoutes(
     const { authority, workspaceId, authorityRevision, capabilities } = published;
     const owner = authority.caller.kind === "owner";
     const meta =
-      route.action === "upload" && request.method === "POST" ? uploadMeta(request) : undefined;
+      route.action === "upload" && request.method === "POST"
+        ? uploadMeta(request, parseAppBackendUploadMeta)
+        : undefined;
     // An upload's body arrives at no less than 128 KiB/s, after a minute's grace.
     const deadline = AbortSignal.timeout(
       meta ? 60_000 + Math.ceil(meta.byteLength / 131.072) : 30_000,
@@ -1356,37 +1394,27 @@ export function createDatasetAppRoutes(
           const caller = authority.caller;
           const grant = caller.kind === "link" ? caller.grantId : undefined;
           streamed = true;
-          return guardedStreamResponse(
-            read.bytes,
-            {
-              ...headers,
-              "content-type": "application/octet-stream",
-              "content-length": String(read.file.byteLength),
-              "x-dohc-app-file": encodeURIComponent(JSON.stringify(read.file)),
-              [DRAIN_TIMEOUT_HEADER]: "1",
-            },
-            {
-              register: (terminate) =>
-                grant && options.registerLinkStream
-                  ? options.registerLinkStream(grant, {
-                      shareId: storage.getShareGrant(grant)?.shareId ?? "",
-                      terminate,
-                    })
-                  : () => undefined,
-              release,
-              terminatedMessage: "app file access changed during stream",
-              ...(owner
-                ? {}
-                : {
-                    refresh: async () => {
-                      if (auth.kind === "named")
-                        await (auth.launch ? auth.launch.recheck() : signedIn?.());
-                    },
-                    guard: read.permitted,
-                  }),
-              signal: live,
-            },
-          );
+          return fileResponse(read, {
+            register: (terminate) =>
+              grant && options.registerLinkStream
+                ? options.registerLinkStream(grant, {
+                    shareId: storage.getShareGrant(grant)?.shareId ?? "",
+                    terminate,
+                  })
+                : () => undefined,
+            release,
+            terminatedMessage: "app file access changed during stream",
+            ...(owner
+              ? {}
+              : {
+                  refresh: async () => {
+                    if (auth.kind === "named")
+                      await (auth.launch ? auth.launch.recheck() : signedIn?.());
+                  },
+                  guard: read.permitted,
+                }),
+            signal: live,
+          });
         }
         if (route.action !== "invoke") throw notFound();
         // The owner's computer names the agent that drives an app the owner approved there.

@@ -6,7 +6,6 @@ import {
   APP_BACKEND_CATCH_UP_BYTES,
   APP_BACKEND_PROFILE_HEADER,
   APP_BACKEND_RESULT_BYTES,
-  APP_BACKEND_UPLOAD_BYTES,
   parseAppBackendFile,
 } from "@dohc/security-contract/app-backend";
 
@@ -59,23 +58,21 @@ export async function readDatasetResponse(
     profile === "bulk" ? APP_BACKEND_BULK_LIMITS.resultBytes : APP_BACKEND_RESULT_BYTES;
   const limit = !response.ok
     ? 8192
-    : action === "file"
-      ? Math.ceil(APP_BACKEND_UPLOAD_BYTES / 3) * 4 + 8192
-      : action === "artifacts"
-        ? 8 * 1024 * 1024
-        : action === "list" ||
-            action === "describe" ||
-            action === "permissions" ||
-            action === "lifecycle" ||
-            action === "delete-preview" ||
-            action === "prepare-migration" ||
-            action === "migration-preview-page" ||
-            action === "history-revision" ||
-            action === "pending-attempts"
-          ? 2 * 1024 * 1024
-          : action === "invoke"
-            ? resultBytes + APP_BACKEND_CATCH_UP_BYTES + 4096
-            : APP_BACKEND_RESULT_BYTES + 4096;
+    : action === "artifacts"
+      ? 8 * 1024 * 1024
+      : action === "list" ||
+          action === "describe" ||
+          action === "permissions" ||
+          action === "lifecycle" ||
+          action === "delete-preview" ||
+          action === "prepare-migration" ||
+          action === "migration-preview-page" ||
+          action === "history-revision" ||
+          action === "pending-attempts"
+        ? 2 * 1024 * 1024
+        : action === "invoke"
+          ? resultBytes + APP_BACKEND_CATCH_UP_BYTES + 4096
+          : APP_BACKEND_RESULT_BYTES + 4096;
   const value: unknown = await readBoundedJson(response, limit, signal);
   if (profile === "bulk" && response.ok && value && typeof value === "object" && "result" in value)
     return { ...value, profile };

@@ -23,7 +23,6 @@ import {
 import type {
   AppBackendBinaryUploadMeta,
   AppBackendJson,
-  AppBackendUploadRequest,
 } from "@dohc/security-contract/app-backend";
 import type { PublicEditRelease } from "@dohc/security-contract";
 import { createDatasetJournal } from "@dohc/app-backend-runtime/journal";
@@ -149,14 +148,10 @@ export type CollectionWorkspaceDefaults = Record<(typeof DEFAULT_LEVELS)[number]
 };
 type Defaults = CollectionWorkspaceDefaults;
 
+/** An owner or named upload's metadata, sent ahead of its bytes. */
+type DatasetUploadMeta = Omit<AppBackendBinaryUploadMeta, "authorityRevision" | "dataset">;
 /** What an app's row on the server holds besides the app itself, counted as a binding's is. */
 const localAppBytes = (appId: string) => Buffer.byteLength(appId) + 256;
-/** A parsed base64 upload, as the streamed upload's metadata and bytes. */
-function decodedUpload(input: Omit<AppBackendUploadRequest, "authorityRevision">) {
-  const bytes = Buffer.from(input.bytesBase64, "base64");
-  const { idempotencyKey, name, contentType } = input;
-  return [{ idempotencyKey, name, contentType, byteLength: bytes.byteLength }, [bytes]] as const;
-}
 
 /** The existing relay connection owns every authoritative dataset transaction. */
 const outsideAppRoot = (candidate: AppPublicationCandidate) =>
@@ -2159,9 +2154,10 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           },
         };
       },
+      /** Like `upload`, for the workspace owner's own Collection upload. */
       ownerUpload(
         auth: AppBackendAuth,
-        input: Omit<AppBackendUploadRequest, "authorityRevision"> & {
+        input: DatasetUploadMeta & {
           workspaceId: string;
           datasetId: string;
           revision: number;
@@ -2192,11 +2188,20 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             );
           return authority;
         };
-        return files.upload(scope, authorize(), ...decodedUpload(input), authorize);
+        const authority = authorize();
+        files.admitUpload(scope, authority, input.byteLength, input.idempotencyKey);
+        return {
+          check: () => {
+            authorize();
+          },
+          write: (bytes: AsyncIterable<Uint8Array> | Iterable<Uint8Array>) =>
+            files.upload(scope, authority, input, bytes, authorize),
+        };
       },
+      /** Like `upload`, for a person's upload through their Collection access. */
       dataUpload(
         auth: AppBackendAuth,
-        input: Omit<AppBackendUploadRequest, "authorityRevision"> & {
+        input: DatasetUploadMeta & {
           workspaceId: string;
           datasetId: string;
           revision: number;
@@ -2221,7 +2226,8 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           operationId: operation.operationId,
         };
         const admitted = host.authorize(auth, request);
-        return files.upload(scope, admitted.authority, ...decodedUpload(input), () => {
+        files.admitUpload(scope, admitted.authority, input.byteLength, input.idempotencyKey);
+        const check = () => {
           signal?.throwIfAborted();
           current();
           if (
@@ -2240,7 +2246,12 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             head.approved_revision_hash !== host.authorize(auth, request).revision.revisionSha256
           )
             throw notFound();
-        });
+        };
+        return {
+          check,
+          write: (bytes: AsyncIterable<Uint8Array> | Iterable<Uint8Array>) =>
+            files.upload(scope, admitted.authority, input, bytes, check),
+        };
       },
       dataReadFile(
         auth: AppBackendAuth,
@@ -2267,7 +2278,17 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           field?.type !== "attachment"
         )
           throw notFound();
-        return host.readOperation(
+        // Access as the read found it, checked again before each chunk leaves.
+        const permitted = () => {
+          current();
+          if (
+            JSON.stringify(host.authorize(auth, input).authority) !==
+            JSON.stringify(admitted.authority)
+          )
+            throw notFound();
+        };
+        let opened: ReturnType<typeof files.openAttached> | undefined;
+        const read = host.readOperation(
           auth,
           {
             ...input,
@@ -2294,7 +2315,14 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
               })
             )
               throw notFound();
-            return files.readAttached(input, input.fileId, { fileId: input.fileId });
+            return (opened = files.openAttached(input, input.fileId, { fileId: input.fileId }));
+          },
+        );
+        return read.then(
+          (file) => ({ ...file, permitted }),
+          async (error: unknown) => {
+            await opened?.bytes.return?.();
+            throw error;
           },
         );
       },
@@ -2321,7 +2349,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
               "conflict",
               "Dataset revision is stale. Reload it before reading.",
             );
-          return files.readOwner(input, input.fileId);
+          return files.openOwner(input, input.fileId);
         });
       },
       readFile(

@@ -1,7 +1,4 @@
-import {
-  APP_BACKEND_BULK_LIMITS,
-  APP_BACKEND_UPLOAD_REQUEST_BYTES,
-} from "@dohc/security-contract/app-backend";
+import { APP_BACKEND_BULK_LIMITS } from "@dohc/security-contract/app-backend";
 import { APP_COLLECTION_REQUEST_BYTES } from "@dohc/security-contract/app-publication";
 import { LAST_SEEN_MAX_BODY_BYTES } from "@dohc/workspace-contracts/last-seen";
 import {
@@ -169,8 +166,7 @@ export const RELAY_ROUTES = {
   "named-dataset": {
     tier: "handler",
     pattern: "/sync/shares/:shareId/datasets/*",
-    body: (route) =>
-      route.action === "upload" ? APP_BACKEND_UPLOAD_REQUEST_BYTES : DEFAULT_BODY_BYTES,
+    streams: (route, method) => route.action === "upload" && method === "POST",
   },
   share: { tier: "signed-in", pattern: "/sync/shares/:shareId" },
   "share-access": { tier: "signed-in", pattern: "/sync/shares/:shareId/access" },
@@ -253,7 +249,8 @@ export const RELAY_ROUTES = {
     tier: "bearer",
     pattern: "/sync/:workspaceId/datasets/*",
     body: (route) => Math.max(datasetRequestBytes(route.action, true), DEFAULT_BODY_BYTES),
-    streams: (route, method) => route.action === "import" && method === "POST",
+    streams: (route, method) =>
+      (route.action === "import" || route.action === "upload") && method === "POST",
   },
   "dataset-replica": {
     tier: "bearer",

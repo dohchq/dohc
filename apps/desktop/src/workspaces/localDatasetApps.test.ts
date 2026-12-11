@@ -474,7 +474,7 @@ describe("local approved dataset apps", () => {
       idempotencyKey: "owner-file",
       name: "receipt.pdf",
       contentType: "application/pdf",
-      bytesBase64: "JVBERi0=",
+      bytes: Buffer.from("%PDF-"),
     });
     await f.host.action({
       ...native,

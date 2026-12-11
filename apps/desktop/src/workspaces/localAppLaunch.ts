@@ -243,11 +243,13 @@ async function readBinary(
   request: IncomingMessage,
   maxBytes: number,
   signal: AbortSignal,
+  onChunk: () => void,
 ): Promise<Uint8Array> {
   const parts: Buffer[] = [];
   let size = 0;
   for await (const part of request) {
     signal.throwIfAborted();
+    onChunk();
     size += part.length;
     if (size > maxBytes)
       throw new AppBackendLimitError(
@@ -547,12 +549,28 @@ export async function createLocalAppLaunchHost(options: {
             };
           request.once("aborted", requestAborted);
           response.once("close", responseClosed);
-          const timeoutMs =
-            request.url === "/backend" &&
-            request.headers["content-type"] === "application/octet-stream"
-              ? 90_000
-              : 15_000;
-          let timeoutSignal = AbortSignal.timeout(timeoutMs);
+          // A file can take longer than any fixed limit. Its request waits at most 15 s between chunks, and then
+          // only on the backend, whose server answers are limited the same way.
+          const streamed =
+            request.url === "/file" ||
+            (request.url === "/backend" &&
+              request.headers["content-type"] === "application/octet-stream");
+          const idle = new AbortController();
+          let idleTimer: NodeJS.Timeout | undefined;
+          const renew = () => {
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(
+              () => idle.abort(new DOMException("The app request timed out.", "TimeoutError")),
+              15_000,
+            );
+          };
+          if (streamed) renew();
+          // Node's own request limit is off, so a body that stops arriving ends here.
+          const stalled = () => {
+            if (!request.complete) request.destroy();
+          };
+          let timeoutSignal = streamed ? idle.signal : AbortSignal.timeout(15_000);
+          timeoutSignal.addEventListener("abort", stalled, { once: true });
           let activeSignal = AbortSignal.any([requestSignal, abort.signal, timeoutSignal]);
           let admitted = false,
             eventsAdmitted = false;
@@ -641,6 +659,7 @@ export async function createLocalAppLaunchHost(options: {
               eventsPending++;
               eventsAdmitted = true;
               timeoutSignal = AbortSignal.timeout(MAX_EVENTS_HOLD_MS + 5_000);
+              timeoutSignal.addEventListener("abort", stalled, { once: true });
               activeSignal = AbortSignal.any([requestSignal, abort.signal, timeoutSignal]);
               const parsed = parseEventsRequest(await readJson(request, 4096, activeSignal));
               if (!parsed) return reply(response, 400);
@@ -767,7 +786,8 @@ export async function createLocalAppLaunchHost(options: {
                 byteLength: meta.byteLength,
                 ...(Object.hasOwn(meta, "dataset") ? { dataset: meta.dataset } : {}),
               });
-              const bytes = await readBinary(request, input.byteLength, activeSignal);
+              const bytes = await readBinary(request, input.byteLength, activeSignal, renew);
+              clearTimeout(idleTimer);
               if (bytes.byteLength !== input.byteLength) return reply(response, 400);
               const uploaded = await options.backend.request(
                 publicationId,
@@ -788,6 +808,7 @@ export async function createLocalAppLaunchHost(options: {
               APP_BACKEND_BULK_LIMITS.requestBytes,
               activeSignal,
             );
+            if (fileRoute) clearTimeout(idleTimer);
             if (!body || typeof body !== "object" || Array.isArray(body))
               return reply(response, 400);
             const row = body as Record<string, unknown>;
@@ -1027,13 +1048,14 @@ export async function createLocalAppLaunchHost(options: {
               );
             }
           } finally {
+            clearTimeout(idleTimer);
             request.removeListener("aborted", requestAborted);
             response.removeListener("close", responseClosed);
             if (admitted) pending--;
             if (eventsAdmitted) eventsPending--;
           }
         });
-        server.requestTimeout = 15_000;
+        server.requestTimeout = 0;
         server.headersTimeout = 10_000;
         server.maxConnections = highBudget ? 24 : 16;
         let stopped: Promise<void> | undefined;

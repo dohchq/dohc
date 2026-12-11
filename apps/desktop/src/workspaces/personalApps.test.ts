@@ -17,6 +17,7 @@ import { createNamedDatasetData } from "./namedDataset";
 import { createPersonalAppPublication, createPersonalApps, personalAppEdits } from "./personalApps";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import type { AppFrontendBrowserVerifyInput } from "../window/appFrontendVerifyBrowser";
+import { readDatasetResponse } from "../ipc/readDatasetResponse";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const reads = vi.hoisted(() => [] as string[]);
@@ -204,9 +205,9 @@ async function memberWorkspace() {
             authorization: `Bearer ${account.token}`,
           },
         });
-        const body: unknown = await response.json().catch(() => null);
-        if (!response.ok) throw new Error(`The relay refused: ${JSON.stringify(body)}`);
-        return body;
+        if (!response.ok)
+          throw new Error(`The relay refused: ${JSON.stringify(await response.json())}`);
+        return readDatasetResponse(response, path.split("/").at(-1)!, AbortSignal.timeout(30_000));
       },
     });
   const data = () => {

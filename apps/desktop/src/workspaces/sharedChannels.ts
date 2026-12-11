@@ -38,8 +38,10 @@ export const RELAY_FETCH_TIMEOUT_MS = 15_000;
 // answer, which is short; a change the server takes longer to finish may still
 // be saved there, which the copy shows once it comes up to date. Other POSTs
 // send or prepare files, or migrate, and a named recipient's keep their earlier
-// limit, so they wait until just past the server's own 30 s deadline. A recovery export or import is answered
-// only once it is prepared or installed, under the server's own longer
+// limit, so they wait until just past the server's own 30 s deadline. A file's
+// upload or download can take longer, so its limit restarts with each chunk
+// sent or received, until the answer starts or the bytes end. A recovery
+// export or import is answered only once it is prepared or installed, under the server's own longer
 // deadline, so it keeps waiting, as do long-polls and other requests with
 // their own signal.
 const COLLECTION_POST_ANSWER_MS = 35_000;
@@ -47,6 +49,7 @@ const COLLECTION_POST_ANSWER_MS = 35_000;
 export function relayFetchWithTimeout(
   timeoutMs: number,
   baseFetch: typeof fetch = fetch,
+  answerMs = COLLECTION_POST_ANSWER_MS,
 ): typeof fetch {
   const request = relayApiFetch(baseFetch);
   return async (input, init) => {
@@ -55,18 +58,58 @@ export function relayFetchWithTimeout(
       read = (init.method ?? "GET").toUpperCase() === "GET" || REPLICA_PATH.test(path);
     if (!COLLECTION_PATH.test(path) || (read ? EXPORT_PATH : IMPORT_PATH).test(path))
       return request(input, init);
-    const change = !read && CHANGE_PATH.test(path);
+    const change = !read && CHANGE_PATH.test(path),
+      file = !read && isCollectionFilePath(path);
     const deadline = new AbortController();
-    const timer = setTimeout(
-      () => deadline.abort(new TypeError("The server did not answer in time.")),
-      read || change ? timeoutMs : COLLECTION_POST_ANSWER_MS,
-    );
-    timer.unref?.();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const renew = () => {
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => deadline.abort(new TypeError("The server did not answer in time.")),
+        read || change ? timeoutMs : answerMs,
+      );
+      timer.unref?.();
+    };
+    renew();
     try {
+      const bytes: Uint8Array | null = file && init.body instanceof Uint8Array ? init.body : null;
+      let offset = 0;
       const response = await request(input, {
         ...init,
         signal: AbortSignal.any([init.signal, deadline.signal]),
-      });
+        ...(bytes && {
+          body: new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                renew();
+                if (offset >= bytes.byteLength) return controller.close();
+                controller.enqueue(bytes.slice(offset, (offset += 65_536)));
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          duplex: "half",
+        }),
+      } as RequestInit);
+      if (
+        file &&
+        response.body &&
+        response.headers.get("content-type") === "application/octet-stream"
+      ) {
+        renew();
+        return new Response(
+          response.body.pipeThrough(
+            new TransformStream<Uint8Array, Uint8Array>({
+              transform(chunk, controller) {
+                renew();
+                controller.enqueue(chunk);
+              },
+              flush: () => clearTimeout(timer),
+            }),
+          ),
+          response,
+        );
+      }
       // A change's limit runs on until its answer has arrived; it ends nothing once it has.
       if (!change) clearTimeout(timer);
       return response;
@@ -87,6 +130,10 @@ const REPLICA_PATH = /\/datasets\/[^/]+\/replica\/[a-z]+$/;
 // A GET of the import path only asks for its status, so it keeps the read limit.
 const EXPORT_PATH = /\/datasets\/[^/]+\/export$/;
 const IMPORT_PATH = /\/datasets\/[^/]+\/imports\/[^/]+$/;
+const FILE_PATH = /\/(?:datasets\/[^/]+|app-publications\/[^/]+\/backend)\/(?:upload|file)$/;
+/** A Collection file's upload or download, whose limit restarts as its bytes move. */
+export const isCollectionFilePath = (path: string) =>
+  COLLECTION_PATH.test(path) && FILE_PATH.test(path);
 
 function requestPath(input: string | URL | Request): string {
   return new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url)

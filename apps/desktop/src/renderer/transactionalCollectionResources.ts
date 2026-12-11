@@ -37,7 +37,7 @@ export interface CollectionResources {
   readFile?(
     request: CollectionFileRequest,
     signal: AbortSignal,
-  ): Promise<{ file: AppBackendFile; bytesBase64: string }>;
+  ): Promise<{ file: AppBackendFile; bytes: Uint8Array }>;
   resolveRelation?(
     request: CollectionRelationRequest,
     signal: AbortSignal,
@@ -52,21 +52,21 @@ export type CollectionResourceError = (
 /** Download only returned bytes; never navigate to authored paths, URLs, or file content. */
 export function downloadCollectionFile(
   expectedId: string,
-  response: { file: AppBackendFile; bytesBase64: string },
+  response: { file: AppBackendFile; bytes: Uint8Array },
 ): void {
   const file = parseAppBackendFile(response.file);
+  const { bytes } = response;
   if (
     file.fileId !== expectedId ||
-    typeof response.bytesBase64 !== "string" ||
-    response.bytesBase64.length > Math.ceil(APP_BACKEND_UPLOAD_BYTES / 3) * 4 ||
-    response.bytesBase64.length % 4 !== 0 ||
-    !/^[A-Za-z0-9+/]*={0,2}$/.test(response.bytesBase64)
+    !(bytes instanceof Uint8Array) ||
+    bytes.byteLength > APP_BACKEND_UPLOAD_BYTES
   )
     throw new Error("The Collection returned an invalid file.");
-  const bytes = Uint8Array.from(atob(response.bytesBase64), (char) => char.charCodeAt(0));
   if (bytes.byteLength !== file.byteLength)
     throw new Error("The Collection returned an incomplete file.");
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  const url = URL.createObjectURL(
+    new Blob([new Uint8Array(bytes)], { type: "application/octet-stream" }),
+  );
   const link = document.createElement("a");
   link.href = url;
   link.download = file.name;

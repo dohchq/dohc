@@ -998,15 +998,12 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             signal.throwIfAborted();
             const bytes = new Uint8Array(await file.arrayBuffer());
             signal.throwIfAborted();
-            let binary = "";
-            for (let offset = 0; offset < bytes.length; offset += 16_384)
-              binary += String.fromCharCode(...bytes.subarray(offset, offset + 16_384));
             const result = await bridge().dataset({
               ...addressInput(input),
               action: "upload",
               name: file.name,
               contentType: file.type,
-              bytesBase64: btoa(binary),
+              bytes,
             });
             signal.throwIfAborted();
             if (result.kind !== "uploaded") throw Error("dohc could not confirm the file upload.");

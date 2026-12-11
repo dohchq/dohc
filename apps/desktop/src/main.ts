@@ -260,6 +260,7 @@ import { createRemoteDatasetReplicaSource } from "./workspaces/remoteDatasetRepl
 import { createDatasetHandler } from "./ipc/datasetIpc";
 import { datasetOperations } from "./ipc/datasetOperations";
 import { type DatasetPlace, type DatasetRequest, DatasetResult } from "@dohc/cli/dataset";
+import { parseAppBackendUploadRequest } from "@dohc/security-contract/app-backend";
 import { createHash } from "node:crypto";
 import {
   createDatasetSources,
@@ -793,6 +794,7 @@ import {
 import {
   RELAY_FETCH_TIMEOUT_MS,
   joinedSharedChannelForWireId,
+  isCollectionFilePath,
   relayFetchWithTimeout,
 } from "./workspaces/sharedChannels";
 import {
@@ -2422,7 +2424,7 @@ async function relayShareResponseWithCredentials(
       credentials: "omit",
     });
   const response = await (classifyNamedOffline
-    ? namedDatasetFetch(fetchResponse, init.signal)
+    ? namedDatasetFetch(fetchResponse, init.signal, isCollectionFilePath(path) ? null : undefined)
     : fetchResponse());
   if (response.status === 401) {
     await handleRelayUnauthorized({
@@ -12344,8 +12346,31 @@ function registerIpcHandlers(): void {
       );
     },
   });
-  datasetForCli = async (input, agent) =>
-    DatasetResult.parse(await cliDataset(input.workspaceId, input, agent));
+  // The CLI carries a file as base64, so its bytes convert once here.
+  datasetForCli = async (input, agent) => {
+    let request;
+    if (input.action === "upload") {
+      const { bytesBase64, ...rest } = input;
+      const checked = parseAppBackendUploadRequest({
+        authorityRevision: input.revision,
+        idempotencyKey: input.idempotencyKey,
+        name: input.name,
+        contentType: input.contentType,
+        bytesBase64,
+      });
+      request = { ...rest, bytes: Buffer.from(checked.bytesBase64, "base64") };
+    } else request = input;
+    const result = await cliDataset(input.workspaceId, request, agent);
+    return DatasetResult.parse(
+      result.kind === "file"
+        ? {
+            kind: "file",
+            file: result.file,
+            bytesBase64: Buffer.from(result.bytes).toString("base64"),
+          }
+        : result,
+    );
+  };
   // Buttons read a Collection whose move hasn't finished from this computer, so reading them never resumes a stopped move.
   const buttonDatasetDependencies = {
     namedDataForWorkspace: datasetDependencies.namedDataForWorkspace,

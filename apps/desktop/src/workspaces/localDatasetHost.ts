@@ -12,7 +12,6 @@ import {
   APP_BACKEND_OPERATION_FILES,
   APP_BACKEND_UPLOAD_BYTES,
   parseAppBackendUploadMeta,
-  parseAppBackendUploadRequest,
   parseAppBackendFile,
   type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
@@ -255,8 +254,9 @@ export type LocalDatasetUpload = {
   idempotencyKey: string;
   name: string;
   contentType: string;
+  bytes: Uint8Array;
   signal?: AbortSignal;
-} & ({ bytes: Uint8Array; bytesBase64?: never } | { bytesBase64: string; bytes?: never });
+};
 export interface LocalDatasetFileRequest {
   datasetId: string;
   revision: number;
@@ -946,7 +946,17 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       )
         throw new Error("This Collection file is unavailable.");
       const file = parseAppBackendFile(JSON.parse(row.metadata));
-      return { file, bytes: blobs.readSync(workspaceId, file) };
+      return { file, bytes: blobs.open(workspaceId, file) };
+    }
+    // The file opens inside the transaction and is read after it.
+    async function collected(opened: ReturnType<typeof readFileBytes>) {
+      const parts: Uint8Array[] = [];
+      for await (const part of opened.bytes) parts.push(part);
+      const bytes = Buffer.concat(parts);
+      return {
+        file: opened.file,
+        bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length),
+      };
     }
     const exclusiveDatasets = new Map<string, symbol>();
     const activeDatasetOperations = new Map<string, Set<Promise<void>>>();
@@ -1526,29 +1536,16 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                 : ownerId;
             };
             const principal = authorize();
-            let parsed: { idempotencyKey: string; name: string; contentType: string };
-            let bytes: Uint8Array;
-            if ("bytes" in input && input.bytes instanceof Uint8Array) {
-              parsed = parseAppBackendUploadMeta({
-                authorityRevision: input.revision,
-                idempotencyKey: input.idempotencyKey,
-                name: input.name,
-                contentType: input.contentType,
-                byteLength: input.bytes.byteLength,
-              });
-              bytes = input.bytes;
-            } else {
-              const decoded = parseAppBackendUploadRequest({
-                authorityRevision: input.revision,
-                idempotencyKey: input.idempotencyKey,
-                name: input.name,
-                contentType: input.contentType,
-                bytesBase64: input.bytesBase64,
-              });
-              parsed = decoded;
-              bytes = Buffer.from(decoded.bytesBase64, "base64");
-            }
-            const blob = await blobs.write(workspaceId, [bytes], {
+            if (!(input.bytes instanceof Uint8Array))
+              throw new Error("Invalid Collection file bytes.");
+            const parsed = parseAppBackendUploadMeta({
+              authorityRevision: input.revision,
+              idempotencyKey: input.idempotencyKey,
+              name: input.name,
+              contentType: input.contentType,
+              byteLength: input.bytes.byteLength,
+            });
+            const blob = await blobs.write(workspaceId, [input.bytes], {
               maxBytes: APP_BACKEND_UPLOAD_BYTES,
               contentType: parsed.contentType,
             });
@@ -1646,10 +1643,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         return tracked(async () => {
           signal(input.signal).throwIfAborted();
           checkRevision(input);
-          return transaction(() => {
-            const { file, bytes } = readFileBytes(input, false);
-            return { file, bytesBase64: Buffer.from(bytes).toString("base64") };
-          });
+          return collected(transaction(() => readFileBytes(input, false)));
         });
       },
       invoke: (input: LocalDatasetInvocation) => invoke(input),
@@ -1971,19 +1965,30 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           ),
         upload: (context, input) => local.upload(input, context),
         readFile: (context, input, fileId) =>
-          tracked(() =>
-            host.readOperation(context, { ...input, signal: signal(input.signal) }, (result) => {
-              if (
-                !result ||
-                typeof result !== "object" ||
-                Array.isArray(result) ||
-                Object.keys(result).length !== 1 ||
-                result.fileId !== fileId
-              )
-                throw new Error("This action does not grant access to the file.");
-              return readFileBytes({ ...input, fileId }, true);
-            }),
-          ),
+          tracked(async () => {
+            let opened: ReturnType<typeof readFileBytes> | undefined;
+            try {
+              opened = await host.readOperation(
+                context,
+                { ...input, signal: signal(input.signal) },
+                (result) => {
+                  if (
+                    !result ||
+                    typeof result !== "object" ||
+                    Array.isArray(result) ||
+                    Object.keys(result).length !== 1 ||
+                    result.fileId !== fileId
+                  )
+                    throw new Error("This action does not grant access to the file.");
+                  return (opened = readFileBytes({ ...input, fileId }, true));
+                },
+              );
+            } catch (error) {
+              await opened?.bytes.return?.();
+              throw error;
+            }
+            return collected(opened);
+          }),
         attempt(context, input, request) {
           const admitted = host.authorize(context, input);
           const authority = admitted.authority;
