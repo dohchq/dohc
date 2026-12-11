@@ -1,11 +1,16 @@
-import type { DirectConversation, DirectMessage } from "@dohc/security-contract/direct-messages";
+import {
+  directShownThrough,
+  type DirectConversation,
+  type DirectMessage,
+} from "@dohc/security-contract/direct-messages";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stageMobileDirectAttachment } from "../direct/directAttachmentActions";
 import { createCacheRows } from "./cacheRows";
-import { createServerClient, type Fetch } from "./client";
+import { createServerClient, shownProblem, type Fetch } from "./client";
 import {
   createDirectStore,
   directDisplayBody,
+  readRefreshedDirectWindow,
   sanitizeDirectAttachmentFilename,
   shouldReloadDirectHistory,
 } from "./directStore";
@@ -340,6 +345,139 @@ describe("DirectStore", () => {
       });
     });
     store.stop();
+  });
+
+  it("keeps cached history live when a history read fails with HTTP 500, and reloads nothing on its own until a read recovers", async () => {
+    const disk = keptDisk();
+    const cacheRows = createCacheRows(disk.cache.launch());
+    const msg1: DirectMessage = {
+      seq: 1,
+      messageId: "m-1",
+      authorId: "user-2",
+      authorName: "Sam",
+      body: "cached message",
+      createdAtMs: 1_700_000_001_000,
+    };
+    const msg2: DirectMessage = {
+      seq: 2,
+      messageId: "m-2",
+      authorId: "user-2",
+      authorName: "Sam",
+      body: "newer message",
+      createdAtMs: 1_700_000_002_000,
+    };
+    let failHistory = false;
+    let historyCalls = 0;
+    const fetch: Fetch = (url) => {
+      if (url.endsWith("/sync/direct/conversations")) {
+        return okJson({
+          revision: 2,
+          conversations: [conversation("c-1", failHistory ? 2 : 1, "newer message", 0)],
+        });
+      }
+      historyCalls += 1;
+      if (failHistory) return Promise.resolve({ status: 500, json: async () => ({}) });
+      return okJson({
+        conversationId: "c-1",
+        messages: historyCalls === 1 ? [msg1] : [msg1, msg2],
+        more: false,
+      });
+    };
+    const store = createDirectStore({ signIn: makeSignIn(fetch), cache: cacheRows });
+    await store.refresh();
+    await store.readMessages("c-1");
+    await cacheRows.flush();
+
+    // The list moves on to seq 2 while the history read fails.
+    failHistory = true;
+    await store.refresh();
+    let caught: unknown;
+    try {
+      await store.readMessages("c-1");
+    } catch (error) {
+      caught = error;
+    }
+    const historyProblem = shownProblem(caught);
+    expect(historyProblem).not.toBeNull();
+    expect(store.state().live).toBe(true);
+    expect(store.state().problem).toBeNull();
+    expect((await store.cachedMessages("c-1"))?.messages).toEqual([msg1]);
+
+    // The list is ahead of what is shown, so only the problem holds the reload back.
+    const behind = {
+      activeId: "c-1",
+      directLive: store.state().live,
+      needsReload: false,
+      lastSeq: 2,
+      shownThrough: 1,
+      endSeq: 1,
+    };
+    expect(shouldReloadDirectHistory({ ...behind, historyProblem })).toBe(false);
+    expect(shouldReloadDirectHistory({ ...behind, historyProblem: null })).toBe(true);
+
+    // Try again reads once, and what it shows is caught up.
+    const callsAfterFailure = historyCalls;
+    failHistory = false;
+    const recovered = await store.readMessages("c-1");
+    expect(historyCalls).toBe(callsAfterFailure + 1);
+    expect(recovered.messages).toEqual([msg1, msg2]);
+    expect(
+      shouldReloadDirectHistory({
+        ...behind,
+        historyProblem: null,
+        shownThrough: directShownThrough(recovered.messages),
+        endSeq: recovered.messages.at(-1)?.seq ?? 0,
+      }),
+    ).toBe(false);
+    await cacheRows.flush();
+    expect((await store.cachedMessages("c-1"))?.messages).toEqual([msg1, msg2]);
+    store.stop();
+  });
+
+  it("refreshes already-loaded older pages on a revision bump, so an attachment deleted on an earlier page goes", async () => {
+    const pagesRead: Array<number | undefined> = [];
+    const refreshed = await readRefreshedDirectWindow(
+      async (before) => {
+        pagesRead.push(before);
+        if (before === undefined) {
+          return {
+            conversationId: "c-1",
+            messages: [
+              {
+                seq: 2,
+                messageId: "m-2",
+                authorId: USER,
+                authorName: null,
+                body: "Newest",
+                createdAtMs: 2000,
+              },
+            ],
+            more: true,
+          };
+        }
+        return {
+          conversationId: "c-1",
+          messages: [
+            {
+              seq: 1,
+              messageId: "m-1",
+              authorId: "user-2",
+              authorName: "Sam",
+              body: "Attachment removed",
+              createdAtMs: 1000,
+            },
+          ],
+          more: false,
+        };
+      },
+      1,
+      () => true,
+    );
+    expect(pagesRead).toEqual([undefined, 2]);
+    expect(refreshed?.messages.map((m) => [m.seq, m.body])).toEqual([
+      [1, "Attachment removed"],
+      [2, "Newest"],
+    ]);
   });
 
   it("uploads, deletes staged, sends via send-attached with attachment-keyed messageIdFor, downloads, deletes, and caches attachments", async () => {

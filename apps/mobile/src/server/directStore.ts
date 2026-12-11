@@ -6,9 +6,11 @@ import {
   DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
   DIRECT_ROUTES,
   directDisplayBody,
+  directShownThrough,
   isDirectAttachmentFilename,
   isDirectAttachmentMimeType,
   isDirectId,
+  mergeDirectPage,
   parseDirectAttachment,
   parseDirectConversation,
   parseDirectConversationList,
@@ -174,28 +176,6 @@ export const directInitials = (name: string): string =>
     .slice(0, 2)
     .map((word) => [...word][0]?.toUpperCase() ?? "")
     .join("");
-
-export function directShownThrough(shown: readonly DirectMessage[]): number {
-  let through = shown[0]?.seq ?? 0;
-  for (const message of shown.slice(1)) {
-    if (message.seq !== through + 1) break;
-    through = message.seq;
-  }
-  return through;
-}
-
-export function mergeDirectPage(
-  shown: readonly DirectMessage[],
-  page: { readonly messages: readonly DirectMessage[] },
-  newest: boolean,
-): DirectMessage[] {
-  if (page.messages.length === 0) return [...shown];
-  if (newest && shown.length > 0 && page.messages[0]!.seq > directShownThrough(shown) + 1)
-    return [...page.messages];
-  const bySeq = new Map(shown.map((m) => [m.seq, m]));
-  for (const m of page.messages) bySeq.set(m.seq, m);
-  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
-}
 
 export function visibleDirectReadSeq(
   shown: readonly DirectMessage[],

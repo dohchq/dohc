@@ -203,6 +203,62 @@ describe("ChatsView direct messages", () => {
     expect(within(view).queryByRole("button", { name: "Mention" })).toBeNull();
   });
 
+  it("refreshes already-loaded older pages on a revision bump, so an attachment deleted on an earlier page goes", async () => {
+    const user = userEvent.setup();
+    const oldDoc = {
+      attachmentId: "att_old",
+      filename: "old.pdf",
+      mimeType: "application/pdf",
+      byteLength: 500,
+      sha256: "f".repeat(64),
+      previewable: false,
+    };
+    let directChanged!: () => void;
+    bridgeMock.onDirectChanged.mockImplementation((listener: () => void) => {
+      directChanged = listener;
+      return () => undefined;
+    });
+    let rev = 1;
+    let deleted = false;
+    bridgeMock.directConversations.mockImplementation(async () => ({
+      available: true,
+      viewerId: VIEWER,
+      scope: SCOPE,
+      revision: rev,
+      conversations: [conversation({ last: sent(2, "sam", "Newest") })],
+    }));
+    bridgeMock.directHistory.mockImplementation(async ({ before }: { before?: number }) => {
+      if (before === 2) {
+        return {
+          conversationId: "conversation-sam",
+          messages: [
+            deleted
+              ? sent(1, "sam", "Attachment removed")
+              : { ...sent(1, "sam", "Attachment: old.pdf"), attachments: [oldDoc] },
+          ],
+          more: false,
+        };
+      }
+      return {
+        conversationId: "conversation-sam",
+        messages: [sent(2, "sam", "Newest")],
+        more: true,
+      };
+    });
+
+    renderView(vi.fn(), vi.fn(), { variant: "panel" });
+    await openSam();
+    await user.click(await screen.findByTestId("chats-dm-older"));
+    expect(await screen.findByText("old.pdf")).toBeTruthy();
+
+    // A delete on the earlier page bumps the revision without a new seq.
+    rev = 2;
+    deleted = true;
+    act(() => directChanged());
+    await waitFor(() => expect(screen.queryByText("old.pdf")).toBeNull());
+    expect(await screen.findByText("Attachment removed")).toBeTruthy();
+  });
+
   it("keeps the words of a send that failed, and Try again resends them with the same message id", async () => {
     const user = userEvent.setup();
     signedIn([conversation()]);
