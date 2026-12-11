@@ -197,6 +197,7 @@ const sameMessage = (a: ChatMessage, b: ChatMessage) =>
 
 const sameItem = (a: StreamItem, b: StreamItem) =>
   a.lane === b.lane &&
+  samePosition(a.position ?? null, b.position ?? null) &&
   a.replyCount === b.replyCount &&
   a.lastReplyAtMs === b.lastReplyAtMs &&
   (a.message === b.message || sameMessage(a.message, b.message));

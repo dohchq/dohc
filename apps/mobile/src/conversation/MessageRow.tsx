@@ -819,16 +819,14 @@ function MessageActions({
               }}
               accessibilityRole="button"
               accessibilityLabel={chatWords.whoReacted}
-              android_ripple={ripple(theme)}
-              style={({ pressed }) => [
-                styles.rosterButton,
-                { borderColor: theme.reactionLine },
-                pressFill(theme, pressed),
-              ]}
+              android_ripple={ripple(theme, true)}
+              style={({ pressed }) => [styles.rosterTouch, pressOpacity(pressed)]}
             >
-              <Text style={[styles.rosterText, { color: theme.muted }]}>
-                {chatWords.whoReacted}
-              </Text>
+              <View style={[styles.rosterPill, { borderColor: theme.reactionLine }]}>
+                <Text style={[styles.rosterText, { color: theme.muted }]}>
+                  {chatWords.whoReacted}
+                </Text>
+              </View>
             </Pressable>
           ) : null}
         </ScrollView>
@@ -1184,11 +1182,14 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   choiceEmoji: { fontSize: 22 },
-  rosterButton: {
-    alignSelf: "center",
+  rosterTouch: {
+    minHeight: TOUCH,
+    marginLeft: 4,
+    justifyContent: "center",
+  },
+  rosterPill: {
     minHeight: 32,
     paddingHorizontal: 10,
-    marginLeft: 4,
     borderRadius: 16,
     borderWidth: 1,
     justifyContent: "center",

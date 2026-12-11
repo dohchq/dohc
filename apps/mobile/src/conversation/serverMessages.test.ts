@@ -491,33 +491,107 @@ describe("the New line", () => {
       ).toBe(false);
   });
 
-  it("finds the stream boundary after readPosition and clamps when readPosition precedes the window", () => {
-    const stream = [
-      entry("m1", "human", "Maya", 0),
-      entry("m2", "human", "Maya", 1),
-      entry("m3", "human", "Maya", 2),
-    ].map((message) => ({
-      lane: "chat" as const,
-      message,
-      position: { lane: "chat" as const, id: message.id, createdAtMs: message.createdAtMs },
-      replyCount: 0,
-      lastReplyAtMs: null,
-    }));
-    expect(streamUnread(stream, null, 0)).toBeNull();
-    expect(streamUnread(stream, null, 3)).toEqual({ firstId: "m1", count: 3 });
-    expect(streamUnread(stream, { lane: "chat", id: "m1", createdAtMs: at }, 2)).toEqual({
+  it("finds the stream boundary per thread and with full stream positions", () => {
+    const chatItem = (id: string, minute: number, threadId = "thread-1", createdAtMs?: number) => {
+      const base = entry(id, "human", "Maya", minute);
+      const message = { ...base, threadId, ...(createdAtMs === undefined ? {} : { createdAtMs }) };
+      return {
+        lane: "chat" as const,
+        message,
+        position: { lane: "chat" as const, id: message.id, createdAtMs: message.createdAtMs },
+        replyCount: 0,
+        lastReplyAtMs: null,
+      };
+    };
+    const postItem = (messageId: string, threadId: string, createdAtMs: number, replyCount = 0) => {
+      const message = { ...entry(messageId, "human", "Maya", 0), threadId, createdAtMs };
+      return {
+        lane: "posts" as const,
+        message,
+        position: { lane: "posts" as const, id: threadId, createdAtMs },
+        replyCount,
+        lastReplyAtMs: null,
+      };
+    };
+
+    const stream = [chatItem("m1", 0), chatItem("m2", 1), chatItem("m3", 2)];
+    expect(streamUnread(stream, null, {})).toBeNull();
+    expect(streamUnread(stream, null, { "thread-1": 3 })).toEqual({ firstId: "m1", count: 3 });
+    expect(
+      streamUnread(stream, { lane: "chat", id: "m1", createdAtMs: at }, { "thread-1": 2 }),
+    ).toEqual({
       firstId: "m2",
       count: 2,
     });
     expect(
-      streamUnread(stream, { lane: "chat", id: "m3", createdAtMs: at + 120_000 }, 1),
+      streamUnread(
+        stream,
+        { lane: "chat", id: "m3", createdAtMs: at + 120_000 },
+        { "thread-1": 1 },
+      ),
     ).toBeNull();
     expect(
-      streamUnread(stream, { lane: "chat", id: "older", createdAtMs: at - 60_000 }, 5),
+      streamUnread(
+        stream,
+        { lane: "chat", id: "older", createdAtMs: at - 60_000 },
+        { "thread-1": 5 },
+      ),
     ).toEqual({
       firstId: "m1",
       count: 3,
     });
+
+    // A newer read post does not hide earlier unread chat messages in the same group.
+    const mixed = [chatItem("m1", 0), chatItem("m2", 1), postItem("pm1", "post-1", at + 120_000)];
+    expect(
+      streamUnread(
+        mixed,
+        { lane: "posts", id: "post-1", createdAtMs: at + 120_000 },
+        { "thread-1": 1 },
+      ),
+    ).toEqual({
+      firstId: "m2",
+      count: 1,
+    });
+
+    // Same-millisecond tie-breakers: posts sort before chat, and IDs break ties within a lane.
+    const sameMsPostAndChat = [postItem("pm1", "post-1", at), chatItem("m1", 0, "thread-1", at)];
+    expect(
+      streamUnread(
+        sameMsPostAndChat,
+        { lane: "posts", id: "post-1", createdAtMs: at },
+        { "thread-1": 1 },
+      ),
+    ).toEqual({ firstId: "m1", count: 1 });
+
+    const sameMsChats = [chatItem("m-a", 0, "thread-1", at), chatItem("m-b", 0, "thread-1", at)];
+    expect(
+      streamUnread(sameMsChats, { lane: "chat", id: "m-a", createdAtMs: at }, { "thread-1": 1 }),
+    ).toEqual({ firstId: "m-b", count: 1 });
+
+    const sameMsPosts = [postItem("pm9", "post-a", at), postItem("pm1", "post-b", at)];
+    expect(
+      streamUnread(sameMsPosts, { lane: "posts", id: "post-a", createdAtMs: at }, { "post-b": 1 }),
+    ).toEqual({ firstId: "pm1", count: 1 });
+
+    // A read post with unread replies inside its thread does not mark the post itself unread in the stream.
+    expect(
+      streamUnread(
+        [postItem("pm1", "post-1", at, 3)],
+        { lane: "posts", id: "post-1", createdAtMs: at },
+        { "post-1": 2 },
+        { "post-1": 4 },
+      ),
+    ).toBeNull();
+
+    // Unread replies inside a single chat thread do not pull the divider back above readPosition.
+    expect(
+      streamUnread(
+        [chatItem("m1", 0), chatItem("m2", 1)],
+        { lane: "chat", id: "m1", createdAtMs: at },
+        { "thread-1": 3 },
+      ),
+    ).toEqual({ firstId: "m2", count: 1 });
   });
 
   it("clamps thread unread counts to the loaded window", () => {

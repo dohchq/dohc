@@ -1011,6 +1011,7 @@ const REPLY_LANES: Lanes = { post: false, send: true };
 /** How long scrolling rests before a thread's read mark follows it. */
 const MARK_SETTLE_MS = 300;
 const EMPTY_MESSAGES: readonly Message[] = [];
+const EMPTY_COUNTS: Readonly<Record<string, number>> = {};
 
 /** Loads thread reads only for resolved post polls without a preset choice, so their resolving reply shows on the feed. */
 function usePostPollThreads(
@@ -1084,7 +1085,8 @@ function Stream({
   const stream = state.value?.kind === "stream" ? state.value : null;
   const { data } = useAccountStores();
   const visible = useVisible();
-  const chats = useView(views.chats).state.value;
+  const chatsState = useView(views.chats).state;
+  const chats = chatsState.value;
   // An agent's chat is named as the chat list names it, after the agent, never by its stored name.
   const listed = chats?.find((group) => group.id === groupId && group.kind === "agent");
   // A Group that only takes posts is a feed, as the desktop's posts lane is.
@@ -1244,9 +1246,11 @@ function Stream({
     () => (shownLane ? <LaneSwitch lane={shownLane} onChoose={chooseLane} /> : null),
     [shownLane, chooseLane],
   );
-  // Take the unread boundary from a fresh read, or immediately from an up-to-date cache when it already holds unread
-  // items (so markShownLanes can't move readPosition past them before useFreshRead lands). Settle immediately when no
-  // live read is pending (same gate as useFreshRead), so later live arrivals never latch a New line.
+  // Take the unread boundary once both the stream and chat list have settled (not stale/loading), or immediately from
+  // an up-to-date cache when it already holds unread items (so markShownLanes can't move readPosition past them before
+  // useFreshRead lands). Settle immediately when no live read is pending (same gate as useFreshRead), so later live
+  // arrivals never latch a New line.
+  const chatsSettled = chats !== null && !chatsState.stale && !chatsState.loading;
   const unread = useUnreadOnce(
     `${data?.workspaceId ?? ""}:${groupId}:${shownLane ?? ""}`,
     !feed &&
@@ -1254,8 +1258,14 @@ function Stream({
       items !== undefined &&
       !state.stale &&
       !state.loading &&
-      chats != null,
-    () => streamUnread(items ?? [], stream?.readPosition ?? null, group?.unreadCount ?? 0),
+      chatsSettled,
+    () =>
+      streamUnread(
+        items ?? [],
+        stream?.readPosition ?? null,
+        group?.unreadByThread ?? EMPTY_COUNTS,
+        group?.messagesByThread ?? EMPTY_COUNTS,
+      ),
     !state.fromCache || (group?.unreadThreadIds.length ?? 0) === 0,
   );
   return (
@@ -1377,10 +1387,11 @@ function Thread({
   const byIdNow = useLatest(byId);
   const answersOf = writes?.answers;
   const answers = useMemo(() => answersOf?.(() => byIdNow.current, noPosts), [answersOf, byIdNow]);
-  // Snapshot the chat list's per-thread unread count once when the thread opens, without subscribing Thread to chat-list updates.
-  // Require a non-stale read (or a cache already containing every message chats knows about) so stale tails never misplace New.
-  // When chats loads after a cached thread, useFreshRead above delivers the next render that reads it.
-  const chatsSnapshot = data?.state(views.chats).value ?? null;
+  // Wait until both the thread and chat list have settled so an in-flight chat-list refresh after a feed change cannot
+  // latch a stale zero count before the new unread total lands.
+  const { state: chatsState } = useView(views.chats);
+  const chatsSnapshot = chatsState.value;
+  const chatsSettled = chatsSnapshot !== null && !chatsState.stale && !chatsState.loading;
   const threadGroup = chatsSnapshot?.find((group) => threadId in group.unreadByThread) ?? null;
   const threadUnreadCount = threadGroup?.unreadByThread[threadId] ?? 0;
   const threadExpected = threadGroup?.messagesByThread[threadId];
@@ -1392,7 +1403,7 @@ function Thread({
   const unread = useUnreadOnce(
     `${data?.workspaceId ?? ""}:${threadId}`,
     thread !== null &&
-      chatsSnapshot !== null &&
+      chatsSettled &&
       !state.stale &&
       !state.loading &&
       (!state.fromCache || cachedThreadComplete),

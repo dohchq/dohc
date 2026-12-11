@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   GroupStream,
   StreamItem,
+  StreamPosition,
 } from "../server/workspaceReads";
 import { decisionOf, type Shown } from "./decisionAnswers";
 import type { PhoneMention } from "./mentionDraft";
@@ -386,23 +387,81 @@ export interface Unread {
   readonly count: number;
 }
 
+const itemPosition = (item: StreamItem): StreamPosition =>
+  item.position ?? {
+    createdAtMs: item.message.createdAtMs,
+    lane: item.lane,
+    id: item.lane === "posts" ? item.message.threadId : item.message.id,
+  };
+
+function compareStreamPosition(left: StreamPosition, right: StreamPosition): number {
+  if (left.createdAtMs !== right.createdAtMs) return left.createdAtMs - right.createdAtMs;
+  if (left.lane !== right.lane) return left.lane === "posts" ? -1 : 1;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
 /**
- * The first shown stream item after the account's read position, or the first when it has read none of an unread chat.
+ * The first unread item in a stream's loaded window, derived per thread so a newer read post cannot hide earlier
+ * unread chat messages, and comparing full stream positions (time, lane, id) when bounding a chat thread by `read`.
  */
 export function streamUnread(
   items: readonly StreamItem[],
   read: GroupStream["readPosition"],
-  unreadCount: number,
+  unreadByThread: Readonly<Record<string, number>>,
+  messagesByThread: Readonly<Record<string, number>> = {},
 ): Unread | null {
-  if (unreadCount <= 0) return null;
-  let index = 0;
-  if (read !== null) {
-    const at = items.findIndex((item) => item.message.id === read.id);
-    index =
-      at >= 0 ? at + 1 : items.findIndex((item) => item.message.createdAtMs > read.createdAtMs);
+  if (items.length === 0) return null;
+  const chatByThread = new Map<string, number[]>();
+  const unreadIndices = new Set<number>();
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]!;
+    if (item.lane === "chat") {
+      const list = chatByThread.get(item.message.threadId);
+      if (list) list.push(index);
+      else chatByThread.set(item.message.threadId, [index]);
+      continue;
+    }
+    const unread = unreadByThread[item.message.threadId] ?? 0;
+    if (unread <= 0) continue;
+    const total = messagesByThread[item.message.threadId];
+    const openingUnread =
+      total !== undefined
+        ? unread >= total
+        : read === null || compareStreamPosition(itemPosition(item), read) > 0;
+    if (openingUnread) unreadIndices.add(index);
   }
-  const first = index >= 0 ? items[index] : undefined;
-  return first ? { firstId: first.message.id, count: items.length - index } : null;
+
+  const readThreadId =
+    read !== null && read.lane === "chat"
+      ? (items.find(
+          (item) => item.lane === "chat" && compareStreamPosition(itemPosition(item), read) === 0,
+        )?.message.threadId ?? null)
+      : null;
+
+  for (const [threadId, indices] of chatByThread) {
+    const unread = unreadByThread[threadId] ?? 0;
+    if (unread <= 0) continue;
+    const boundedByRead =
+      read !== null &&
+      read.lane === "chat" &&
+      (readThreadId === threadId || (readThreadId === null && chatByThread.size === 1));
+    const eligible = boundedByRead
+      ? indices.filter((index) => compareStreamPosition(itemPosition(items[index]!), read) > 0)
+      : indices;
+    const start = Math.max(0, eligible.length - unread);
+    for (let cursor = start; cursor < eligible.length; cursor += 1) {
+      unreadIndices.add(eligible[cursor]!);
+    }
+  }
+
+  if (unreadIndices.size === 0) return null;
+  let firstIndex = items.length;
+  for (const index of unreadIndices) {
+    if (index < firstIndex) firstIndex = index;
+  }
+  const first = items[firstIndex];
+  return first ? { firstId: first.message.id, count: unreadIndices.size } : null;
 }
 
 /** The first unread message in a thread's loaded window, clamped to what is loaded. */

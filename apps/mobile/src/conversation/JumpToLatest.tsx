@@ -8,7 +8,7 @@ import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { haptics } from "../haptics";
 import { useTheme } from "../theme";
-import { pressOpacity, ripple, slopTo, TOUCH } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useLatest } from "../useLatest";
 import { dockOffset } from "./Composer";
 import {
@@ -170,21 +170,28 @@ export function JumpToUnread({ count, onPress }: { count: number; onPress(): voi
           haptics.tick();
           onPress();
         }}
-        hitSlop={slopTo(36)}
         android_ripple={ripple(theme, true)}
-        style={({ pressed }) => [
-          styles.unreadPill,
-          styles.shadow,
-          { backgroundColor: theme.raised, borderColor: theme.raisedLine },
-          pressOpacity(pressed),
-        ]}
+        style={({ pressed }) => [styles.unreadTouch, pressOpacity(pressed)]}
       >
-        <ArrowUp size={15} color={theme.ink} strokeWidth={2.25} />
-        <Text style={[styles.unreadText, { color: theme.ink }]}>{chatWords.unreadPill(count)}</Text>
+        <View
+          style={[
+            styles.unreadPill,
+            styles.shadow,
+            { backgroundColor: theme.raised, borderColor: theme.raisedLine },
+          ]}
+        >
+          <ArrowUp size={15} color={theme.ink} strokeWidth={2.25} />
+          <Text style={[styles.unreadText, { color: theme.ink }]}>
+            {chatWords.unreadPill(count)}
+          </Text>
+        </View>
       </Pressable>
     </View>
   );
 }
+
+const UNREAD_PILL_HEIGHT = 36;
+const UNREAD_PAD = Math.ceil((TOUCH - UNREAD_PILL_HEIGHT) / 2);
 
 const styles = StyleSheet.create({
   sticky: { position: "absolute", right: 16 },
@@ -212,12 +219,23 @@ const styles = StyleSheet.create({
   },
   newRule: { flex: 1, height: StyleSheet.hairlineWidth },
   newText: { fontSize: 12, fontWeight: "600" },
-  unreadAnchor: { position: "absolute", top: 10, left: 0, right: 0, alignItems: "center" },
+  unreadAnchor: {
+    position: "absolute",
+    top: 10 - UNREAD_PAD,
+    left: 0,
+    right: 0,
+    alignItems: "center",
+  },
+  unreadTouch: {
+    minHeight: TOUCH,
+    paddingVertical: UNREAD_PAD,
+    justifyContent: "center",
+  },
   unreadPill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    minHeight: 36,
+    minHeight: UNREAD_PILL_HEIGHT,
     paddingHorizontal: 14,
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
