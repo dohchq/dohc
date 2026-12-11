@@ -64,24 +64,36 @@ function collection(n: number, name: string, folder: string): DatasetDefinition 
             required: true,
             unique: false,
           },
+          {
+            fieldId: id(n + 15),
+            name: "Receipt",
+            sqlColumn: "receipt",
+            type: "attachment",
+            required: false,
+            unique: false,
+          },
         ],
       },
     ],
-    operations: [
-      ["read", "helper", true],
-      ["edit", "helper", false],
-      ["audit", "owner", true],
-      ["remove", "helper", false],
-      ["whoami", "helper", true],
-    ].map(([operation, access, readOnly], index) => ({
+    operations: (
+      [
+        ["read", "helper", true],
+        ["edit", "helper", false],
+        ["audit", "owner", true],
+        ["remove", "helper", false],
+        ["whoami", "helper", true],
+        ["attach", "helper", false, [id(n + 15)]],
+        ["receipt", "helper", true, [id(n + 15)]],
+      ] as const
+    ).map(([operation, access, readOnly, fieldIds], index) => ({
       operationId: id(n + 4 + index),
-      name: operation as string,
-      label: operation as string,
+      name: operation,
+      label: operation,
       tableId: id(n + 1),
       kind: readOnly ? ("read" as const) : ("edit" as const),
-      access: access as "helper" | "owner",
-      readOnly: readOnly as boolean,
-      fieldIds: readOnly ? [id(n + 2), id(n + 3)] : [id(n + 3)],
+      access,
+      readOnly,
+      fieldIds: fieldIds ? [...fieldIds] : readOnly ? [id(n + 2), id(n + 3)] : [id(n + 3)],
     })),
   };
 }
@@ -101,9 +113,9 @@ async function memberWorkspace() {
   });
   cleanups.push(() => host.close());
   const actor = { kind: "named" as const, workspaceId: "w", userId: "owner" };
-  const schemaSql = `CREATE TABLE trips(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL);
-    INSERT INTO trips VALUES('a','Kyoto');`;
-  const operationSource = `globalThis.operations={read(ctx){const rows=ctx.db.query('SELECT id,name FROM trips ORDER BY id');return {rows,count:rows.length,nextCursor:null};},edit(ctx){return {caller:ctx.caller.kind,access:ctx.caller.access};},whoami(ctx){return {caller:ctx.caller.kind,access:ctx.caller.access};},remove(){return null;},audit(){return {rows:[],count:0,nextCursor:null};}};`;
+  const schemaSql = `CREATE TABLE trips(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,receipt TEXT);
+    INSERT INTO trips(id,name) VALUES('a','Kyoto');`;
+  const operationSource = `globalThis.operations={read(ctx){const rows=ctx.db.query('SELECT id,name FROM trips ORDER BY id');return {rows,count:rows.length,nextCursor:null};},edit(ctx){return {caller:ctx.caller.kind,access:ctx.caller.access};},whoami(ctx){return {caller:ctx.caller.kind,access:ctx.caller.access};},remove(){return null;},audit(){return {rows:[],count:0,nextCursor:null};},attach(ctx,input){ctx.files.attach(input.fileId);ctx.db.execute('UPDATE trips SET receipt=? WHERE id=?',[input.fileId,'a']);return {attached:true};},receipt(ctx){const rows=ctx.db.query('SELECT id,receipt FROM trips WHERE receipt IS NOT NULL').map(row=>({id:row.id,values:{'${id(16)}':row.receipt}}));return {rows,count:rows.length,nextCursor:null};}};`;
   const trips = collection(1, "Trips", "trips"),
     budget = collection(21, "Budget", "budget");
   const revisions = [trips, budget].map((definition) =>
@@ -124,7 +136,7 @@ async function memberWorkspace() {
     grant: {
       revision: 1,
       revisionSha256: revisions[0]!.revisionSha256,
-      operationIds: [id(5), id(6), id(9)],
+      operationIds: [id(5), id(6), id(9), id(10), id(11)],
       discover: true,
     },
   });
@@ -404,6 +416,64 @@ it("lets a member compile, approve, and launch a Personal app that runs a grante
     result: { rows: [{ id: "a", name: "Kyoto" }], count: 1 },
   });
   expect(m.localPublication).not.toHaveBeenCalled();
+}, 60_000);
+
+it("lets a member's Personal app upload a file and read it back as bytes through its launched endpoints", async () => {
+  const m = await memberWorkspace();
+  await m.writeApp("receipts", { operations: ["attach", "receipt"] });
+  const { publicationId } = await m.approve("receipts");
+  const launched = await m.invoke({ action: "launchLocal", publicationId });
+  if (launched.kind !== "localLaunched") throw new Error("Not launched");
+  const { origin, hash } = new URL(launched.url);
+  const post = (path: string, body: BodyInit, headers: Record<string, string>) =>
+    fetch(origin + path, { method: "POST", headers: { origin, ...headers }, body });
+  const json = { "content-type": "application/json" };
+  const { proof } = (await (
+    await post("/session", JSON.stringify({ handoff: hash.slice(1) }), json)
+  ).json()) as { proof: string };
+  const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0]);
+  const meta = {
+    id: "upload",
+    op: "backend.upload",
+    idempotencyKey: "receipt-1",
+    name: "receipt.png",
+    contentType: "image/png",
+    byteLength: bytes.byteLength,
+  };
+  const uploaded = await post("/backend", bytes, {
+    "content-type": "application/octet-stream",
+    "x-dohc-app-proof": proof,
+    "x-dohc-app-meta": encodeURIComponent(JSON.stringify(meta)),
+  });
+  expect(uploaded.status).toBe(200);
+  const { file } = (await uploaded.json()) as { file: { fileId: string } };
+  expect(file).toMatchObject({ name: "receipt.png", contentType: "image/png", byteLength: 9 });
+  const attached = await post(
+    "/backend",
+    JSON.stringify({
+      id: "attach",
+      op: "backend.invoke",
+      operation: "attach",
+      idempotencyKey: "attach-1",
+      input: { fileId: file.fileId },
+    }),
+    { ...json, "x-dohc-app-proof": proof },
+  );
+  expect(await attached.json()).toMatchObject({ result: { attached: true } });
+  const read = await post(
+    "/file",
+    JSON.stringify({
+      id: "read",
+      op: "backend.file",
+      fileId: file.fileId,
+      operation: "receipt",
+      input: {},
+    }),
+    { ...json, "x-dohc-app-proof": proof },
+  );
+  expect(read.status).toBe(200);
+  expect(JSON.parse(decodeURIComponent(read.headers.get("x-dohc-app-file")!))).toEqual(file);
+  expect(new Uint8Array(await read.arrayBuffer())).toEqual(bytes);
 }, 60_000);
 
 it("refuses a Personal app actions the member's grant does not show, owner actions, linkReads, and hidden Collections", async () => {

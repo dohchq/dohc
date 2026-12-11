@@ -540,8 +540,9 @@ function attachBroker(
       });
     };
     try {
+      // An upload names its length ahead of its bytes.
       const response = await send(
-        body,
+        upload ? { ...body, byteLength: (body.bytes as ArrayBuffer).byteLength } : body,
         controller.signal,
         upload ? { activated } : { activated, bodyJson: encoded },
       );

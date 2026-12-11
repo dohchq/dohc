@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { readDatasetResponse } from "./readDatasetResponse";
 
@@ -34,4 +35,43 @@ it("allows file and artifact bodies without relaxing operation or error response
   await expect(
     readDatasetResponse(new Response(body, { status: 500 }), "file", signal),
   ).rejects.toThrow(/limit/);
+});
+
+it("reads an app's file bytes only when they are the file their header names", async () => {
+  const signal = new AbortController().signal;
+  const bytes = Buffer.from("%PDF-receipt");
+  const file = {
+    fileId: "file_0123456789abcdef",
+    name: "receipt.pdf",
+    contentType: "application/pdf",
+    byteLength: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  };
+  const answer = (body: Uint8Array, named: unknown = file) =>
+    new Response(new Uint8Array(body), {
+      headers: {
+        "content-type": "application/octet-stream",
+        "x-dohc-app-file": encodeURIComponent(JSON.stringify(named)),
+      },
+    });
+  const read = (await readDatasetResponse(answer(bytes), "file", signal)) as {
+    file: unknown;
+    bytes: Uint8Array;
+  };
+  expect(read.file).toEqual(file);
+  expect(Buffer.from(read.bytes)).toEqual(bytes);
+  for (const [response, action] of [
+    [answer(Buffer.from("%PDF-receipT")), "file"],
+    [answer(bytes.subarray(1)), "file"],
+    [answer(bytes, { ...file, byteLength: bytes.byteLength + 1 }), "file"],
+    [answer(bytes, { ...file, sha256: "x" }), "file"],
+    [answer(bytes), "invoke"],
+  ] as const)
+    await expect(readDatasetResponse(response, action, signal)).rejects.toThrow(
+      "Invalid Collection file response.",
+    );
+  // More bytes than the header names stop at its length.
+  await expect(
+    readDatasetResponse(answer(Buffer.concat([bytes, bytes])), "file", signal),
+  ).rejects.toThrow();
 });

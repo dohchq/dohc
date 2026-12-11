@@ -18,7 +18,7 @@ import {
   UPLOAD_FILE_MAX_BODY_BYTES,
   type AccountFileWriteLiveHost,
 } from "./accountFileWrites";
-import { guardedByteResponse } from "./linkResponseStreams";
+import { guardedStreamResponse } from "./linkResponseStreams";
 import { MAX_BLOB_BYTES } from "./wireLimits";
 import type { LiveRooms } from "./liveRoom";
 import {
@@ -513,7 +513,7 @@ export function createAccountOperationRoute(options: {
       try {
         const bytes = storage.getBlob(route.workspaceId, found.blobSha256);
         if (!bytes || bytes.byteLength !== byteLength) throw notFound();
-        const response = guardedByteResponse(
+        const response = guardedStreamResponse(
           bytes,
           {
             "content-type": "application/octet-stream",

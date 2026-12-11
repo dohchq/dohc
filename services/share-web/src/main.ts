@@ -69,7 +69,10 @@ const application = createShareWebApplication({
   publicHosts: config.publicHosts,
   internalHosts: config.internalHosts,
   viewerAssetsDir,
-  fetchRelay: withConnectRetry(fetch, { retryRequestBody: true }),
+  // A streamed upload's body is sent once.
+  fetchRelay: withConnectRetry(fetch, {
+    retryRequestBody: (request) => !request.headers.has("x-dohc-app-meta"),
+  }),
   fetchAuth: withConnectRetry(fetch, { retryRequestBody: true }),
   accountAuth: config.accountAuth,
   namedBrowserSessionLimits: config.namedBrowserSessionLimits,

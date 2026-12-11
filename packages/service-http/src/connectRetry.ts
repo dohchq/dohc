@@ -10,7 +10,8 @@ const RETRYABLE_CONNECT_CODES = new Set([
 export interface ConnectRetryOptions {
   timeoutMs?: number;
   intervalMs?: number;
-  retryRequestBody?: boolean;
+  /** Resends a request's body, buffering it; a function chooses per request. */
+  retryRequestBody?: boolean | ((request: Request) => boolean);
 }
 
 function isPreConnectError(error: unknown, seen = new Set<unknown>()): boolean {
@@ -54,7 +55,9 @@ export function withConnectRetry(
     const isRequest = input instanceof Request;
     const signal = init?.signal ?? (isRequest ? input.signal : undefined);
     const canRetry = isRequest
-      ? (input.body === null || retryRequestBody) && !input.bodyUsed
+      ? (input.body === null ||
+          (typeof retryRequestBody === "function" ? retryRequestBody(input) : retryRequestBody)) &&
+        !input.bodyUsed
       : !(init?.body instanceof ReadableStream);
     if (!canRetry) return send(input, init);
 

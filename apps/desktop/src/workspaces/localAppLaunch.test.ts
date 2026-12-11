@@ -440,6 +440,7 @@ it("binds binary upload and authorized binary file operations to the same approv
     idempotencyKey: "upload-1",
     name: "receipt.pdf",
     contentType: "application/pdf",
+    byteLength: 4,
   };
   const uploadRes = await fetch(f.origin + "/backend", {
     method: "POST",
@@ -466,7 +467,9 @@ it("binds binary upload and authorized binary file operations to the same approv
     headers: {
       origin: f.origin,
       "content-type": "application/octet-stream",
-      "x-dohc-app-meta": encodeURIComponent(JSON.stringify({ ...meta, id: "oversize" })),
+      "x-dohc-app-meta": encodeURIComponent(
+        JSON.stringify({ ...meta, id: "oversize", byteLength: oversize.byteLength }),
+      ),
       ...headers,
     },
     body: oversize,
@@ -475,6 +478,22 @@ it("binds binary upload and authorized binary file operations to the same approv
   expect(await oversizeRes.json()).toEqual({
     error: expect.stringMatching(/20971520 bytes.*bytes/),
   });
+  // A body shorter than its declared length is refused before the app's Collection sees it.
+  const calls = f.backend.request.mock.calls.length;
+  const short = await fetch(f.origin + "/backend", {
+    method: "POST",
+    headers: {
+      origin: f.origin,
+      "content-type": "application/octet-stream",
+      "x-dohc-app-meta": encodeURIComponent(
+        JSON.stringify({ ...meta, id: "short", byteLength: 5 }),
+      ),
+      ...headers,
+    },
+    body: Buffer.from("%PDF"),
+  });
+  expect(short.status).toBe(400);
+  expect(f.backend.request.mock.calls.length).toBe(calls);
   const file = {
     id: "file",
     op: "backend.file",

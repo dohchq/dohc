@@ -283,15 +283,17 @@ export function createAppLaunchHandler(options: {
     }
     const capability = await material.currentCapability();
     if (!capability) return opaqueLinkRefusal();
+    // A streamed upload's body goes once, with the current capability.
+    const streamed = request.headers.has("x-dohc-app-meta");
     const send = (token: string) => {
       const headers = new Headers(request.headers);
       headers.set("authorization", `LinkCapability ${token}`);
       headers.set("x-dohc-link-profile-secret", material.profileSecret);
-      return options.fetchRelay(new Request(request.clone(), { headers }));
+      return options.fetchRelay(new Request(streamed ? request : request.clone(), { headers }));
     };
     try {
       const response = await send(capability);
-      if (![401, 403, 404].includes(response.status)) return response;
+      if (streamed || ![401, 403, 404].includes(response.status)) return response;
       const current = await material.currentCapability();
       if (!current || current === capability) return response;
       await response.body?.cancel().catch(() => {});
@@ -545,22 +547,56 @@ export function createAppLaunchHandler(options: {
         else pending++;
       }
       const abort = new AbortController();
-      const timeoutMs = eventsRequest
-        ? 35_000
-        : url.pathname === "/backend" &&
-            request.headers.get("content-type") === "application/octet-stream"
-          ? 90_000
-          : 15_000;
-      const signal = AbortSignal.any([
-        request.signal,
-        abort.signal,
-        AbortSignal.timeout(timeoutMs),
-      ]);
+      // Each chunk of an upload or file read renews its deadline.
+      const streaming =
+        url.pathname === "/file" ||
+        (url.pathname === "/backend" &&
+          request.headers.get("content-type") === "application/octet-stream");
+      const timeoutMs = eventsRequest ? 35_000 : streaming ? 30_000 : 15_000;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const renew = () => {
+        clearTimeout(timer);
+        timer = setTimeout(
+          () => abort.abort(new DOMException("App request timed out.", "TimeoutError")),
+          timeoutMs,
+        );
+        timer.unref();
+      };
+      renew();
+      const renewing = (end?: () => void) =>
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            renew();
+            controller.enqueue(chunk);
+          },
+          flush: end,
+          cancel: end,
+        } as Transformer<Uint8Array, Uint8Array>);
+      const signal = AbortSignal.any([request.signal, abort.signal]);
       let scope:
         | { publicationId: string; material?: LaunchMaterial; abort: AbortController }
         | undefined;
       let namedIssue = false;
       let watching: Launch | undefined;
+      // A file read holds its slot until its bytes end.
+      let held = false,
+        ended = false;
+      const done = () => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(timer);
+        if (scope) requests.delete(scope);
+        if (watching) watching.watching = false;
+        if (issue) {
+          issuePending--;
+          const remaining = issueByAddress.get(address)! - 1;
+          if (remaining) issueByAddress.set(address, remaining);
+          else issueByAddress.delete(address);
+        } else if (statusRequest) statusPending--;
+        else if (eventsRequest) eventsPending--;
+        else if (collectionRequest) collectionPending--;
+        else pending--;
+      };
       try {
         if (issue) {
           if (
@@ -962,9 +998,15 @@ export function createAppLaunchHandler(options: {
             signal,
             fetchRelay: (request) => fetchForLaunch(launch, request),
           });
-        if (url.pathname === "/backend" || url.pathname === "/file")
-          return await forwardAppBackend({
-            request,
+        if (url.pathname === "/backend" || url.pathname === "/file") {
+          const answer = await forwardAppBackend({
+            request:
+              streaming && request.body
+                ? new Request(request, {
+                    body: request.body.pipeThrough(renewing()),
+                    duplex: "half",
+                  } as RequestInit)
+                : request,
             fileRoute: url.pathname === "/file",
             relayUrl: options.relayUrl,
             publicationId: launch.publicationId,
@@ -978,6 +1020,10 @@ export function createAppLaunchHandler(options: {
             signal,
             fetchRelay: (request) => fetchForLaunch(launch, request),
           });
+          if (url.pathname !== "/file" || answer.status !== 200 || !answer.body) return answer;
+          held = true;
+          return new Response(answer.body.pipeThrough(renewing(done)), answer);
+        }
         if (url.pathname === "/status") {
           await descriptor(launch, signal);
           return new Response(null, { status: 204, headers });
@@ -1023,17 +1069,7 @@ export function createAppLaunchHandler(options: {
           ? unavailable()
           : refusal();
       } finally {
-        if (scope) requests.delete(scope);
-        if (watching) watching.watching = false;
-        if (issue) {
-          issuePending--;
-          const remaining = issueByAddress.get(address)! - 1;
-          if (remaining) issueByAddress.set(address, remaining);
-          else issueByAddress.delete(address);
-        } else if (statusRequest) statusPending--;
-        else if (eventsRequest) eventsPending--;
-        else if (collectionRequest) collectionPending--;
-        else pending--;
+        if (!held) done();
       }
     },
   };

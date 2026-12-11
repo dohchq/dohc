@@ -375,9 +375,10 @@ describe("Collection files in snapshots", () => {
     await openRelaySnapshot(path, f.key, verified);
     const named = files(store).filter((file) => !file.includes(sha256(Buffer.from("pending"))));
     expect(files(join(verified, "dataset-blobs"))).toEqual(named);
+    // Hashes, since comparing 3 MiB buffers element by element takes seconds.
     for (const file of named)
-      expect(readFileSync(join(verified, "dataset-blobs", file))).toEqual(
-        readFileSync(join(store, file)),
+      expect(sha256(readFileSync(join(verified, "dataset-blobs", file)))).toBe(
+        sha256(readFileSync(join(store, file))),
       );
     await checkRelayBackup(f.configPath, verified);
 
@@ -388,8 +389,8 @@ describe("Collection files in snapshots", () => {
     writeFileSync(f.relayPath, "damaged database");
     const { preservedDirectory } = await restoreRelayDeployment(f.configPath, verified);
     for (const file of named)
-      expect(readFileSync(join(store, file))).toEqual(
-        readFileSync(join(verified, "dataset-blobs", file)),
+      expect(sha256(readFileSync(join(store, file)))).toBe(
+        sha256(readFileSync(join(verified, "dataset-blobs", file))),
       );
     expect(
       readFileSync(join(preservedDirectory, "dataset-blobs", relative(store, kept)), "utf8"),

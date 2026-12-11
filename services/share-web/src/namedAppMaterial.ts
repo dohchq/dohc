@@ -89,7 +89,12 @@ function relayFetcher(
       ) &&
       !url.search
     ) {
-      if (request.headers.get("content-type") !== "application/json") return refuse();
+      const type = request.headers.get("content-type");
+      if (
+        type !== "application/json" &&
+        !(url.pathname.endsWith("/upload") && type === "application/octet-stream")
+      )
+        return refuse();
       path = target + url.pathname.slice((prefix + "/backend").length);
     } else return refuse();
     const headers = new Headers({
@@ -97,8 +102,14 @@ function relayFetcher(
       origin: options.publicOrigin,
       "x-dohc-relay-exchange-key": options.exchangeKey,
     });
-    let body: string | undefined;
-    if (request.method === "POST") {
+    let body: string | ReadableStream<Uint8Array> | null | undefined;
+    const meta = request.headers.get("x-dohc-app-meta");
+    if (request.method === "POST" && meta !== null && path.endsWith("/upload")) {
+      // An upload's bytes stream through, after its metadata.
+      headers.set("content-type", "application/octet-stream");
+      headers.set("x-dohc-app-meta", meta);
+      body = request.body;
+    } else if (request.method === "POST") {
       headers.set("content-type", "application/json");
       body = await request.text();
     }
@@ -107,10 +118,11 @@ function relayFetcher(
       new Request(new URL(path, relay), {
         method: request.method,
         body,
+        duplex: "half",
         headers,
         redirect: "manual",
         signal: request.signal,
-      }),
+      } as RequestInit),
     );
   };
 }

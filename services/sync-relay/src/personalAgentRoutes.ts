@@ -25,7 +25,7 @@ import { shownName } from "@dohc/workspace-contracts/names";
 import { badRequest, notFound, relayError, type RelayError } from "./errors";
 import type { LinkAuthorityResolver, PersonalAuthority } from "./linkAuthority";
 import { linkChatMessage, LINK_CHAT_MAX_POST_BYTES, type LinkChatMessage } from "./linkChatRoutes";
-import { guardedByteResponse } from "./linkResponseStreams";
+import { guardedStreamResponse } from "./linkResponseStreams";
 import { messageFromOp, type NamedChatMessage } from "./namedRecipientChat";
 import type { PersonalAgents } from "./personalAgents";
 import { parseString, parseWorkspaceId } from "./requestInputs";
@@ -690,7 +690,7 @@ export function createPersonalAgentToolRoutes(input: {
       const bytes = storage.getBlob(workspaceId, sha256);
       if (!bytes || bytes.byteLength !== byteLength) throw notFound();
       let fresh = authority;
-      const response = guardedByteResponse(
+      const response = guardedStreamResponse(
         bytes,
         {
           "content-length": String(byteLength),

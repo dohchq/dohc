@@ -11,9 +11,10 @@ export const LINK_BLOB_INFLIGHT_BYTES_TOTAL = 256 * 1024 * 1024;
  * the check can't reach the chunk. `register` receives the stream's
  * terminate, which errors it with `terminatedMessage`, and returns its
  * unregister. `release` runs once, with the bytes sent, however the stream ends.
+ * An iterable source is closed with `return()` however the stream ends early.
  */
-export function guardedByteResponse(
-  bytes: Uint8Array,
+export function guardedStreamResponse(
+  source: Uint8Array | AsyncIterable<Uint8Array>,
   headers: Record<string, string>,
   options: {
     register(terminate: () => void): () => void;
@@ -24,6 +25,8 @@ export function guardedByteResponse(
     signal?: AbortSignal;
   },
 ): Response {
+  const bytes = source instanceof Uint8Array ? source : undefined;
+  const chunks = bytes ? undefined : (source as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]();
   let offset = 0;
   let active = true;
   let unregister = (): void => undefined;
@@ -33,6 +36,7 @@ export function guardedByteResponse(
     active = false;
     options.signal?.removeEventListener("abort", abort);
     unregister();
+    void chunks?.return?.().catch(() => undefined);
     options.release(offset);
   };
   const body = new ReadableStream<Uint8Array>(
@@ -54,21 +58,26 @@ export function guardedByteResponse(
           await options.refresh?.();
           // Ended while the refresh ran.
           if (!active) return;
+          let chunk: Uint8Array | undefined;
+          if (chunks) {
+            const item = await chunks.next();
+            if (!active) return;
+            chunk = item.done ? undefined : item.value;
+          } else if (offset < bytes!.byteLength)
+            chunk = bytes!.subarray(offset, offset + STREAM_CHUNK_BYTES);
           options.guard?.();
+          if (!chunk) {
+            release();
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk);
+          offset += chunk.byteLength;
         } catch (error) {
           if (!active) return;
           release();
           controller.error(error);
-          return;
         }
-        if (offset >= bytes.byteLength) {
-          release();
-          controller.close();
-          return;
-        }
-        const end = Math.min(offset + STREAM_CHUNK_BYTES, bytes.byteLength);
-        controller.enqueue(bytes.subarray(offset, end));
-        offset = end;
       },
       cancel() {
         if (!active) return;
@@ -82,7 +91,7 @@ export function guardedByteResponse(
   return new Response(body, {
     status: 200,
     headers:
-      bytes.byteLength > STREAM_CHUNK_BYTES
+      !bytes || bytes.byteLength > STREAM_CHUNK_BYTES
         ? { ...headers, [NO_BUFFER_COMPRESS_HEADER]: "1" }
         : headers,
   });
@@ -159,7 +168,7 @@ export function createLinkResponseStreams(
     headers: Record<string, string>,
     options?: { guard(): void; signal: AbortSignal },
   ): Response =>
-    guardedByteResponse(bytes, headers, {
+    guardedStreamResponse(bytes, headers, {
       register: (terminate) => registerLinkStream(grantId, { shareId, terminate }),
       release: (emitted) => {
         releaseRetainedBytes();
@@ -171,6 +180,7 @@ export function createLinkResponseStreams(
 
   return {
     admitLinkBlobBytes,
+    registerLinkStream,
     respondWithLinkBytes,
     terminateLinkStreamsForGrant,
     terminateLinkStreamsForShare,

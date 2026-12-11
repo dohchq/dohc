@@ -440,6 +440,7 @@ describe("local approved dataset apps", () => {
       idempotencyKey: "same-key",
       name: "receipt.pdf",
       contentType: "application/pdf",
+      byteLength: 5,
       bytes: Buffer.from("%PDF-"),
     };
     const first = (await f.host.apps.request(f.published.publicationId, "upload", upload)) as {

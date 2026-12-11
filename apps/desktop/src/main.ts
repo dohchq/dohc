@@ -8100,7 +8100,7 @@ async function serverHomeFor(
 function serverCollectionsTransport(workspaceId: string): ServerCollectionsTransport | null {
   const entry = findWorkspace(workspaceId);
   if (!entry || !collectionsServer(entry)) return null;
-  const post = async (path: string, body: unknown, signal?: AbortSignal) => {
+  const post = async (path: string, body: unknown, signal?: AbortSignal, bytes?: Uint8Array) => {
     const { credentials, credentialGeneration } = await remoteForWorkspace(entry, {
       allowPaused: true,
     });
@@ -8108,8 +8108,13 @@ function serverCollectionsTransport(workspaceId: string): ServerCollectionsTrans
     const host = new URL(credentials.relayUrl).host;
     const value = await relayShareJsonWithCredentials<unknown>(credentials, path, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      headers: bytes
+        ? {
+            "content-type": "application/octet-stream",
+            "x-dohc-app-meta": encodeURIComponent(JSON.stringify(body)),
+          }
+        : { "content-type": "application/json" },
+      body: bytes ? new Uint8Array(bytes) : JSON.stringify(body),
       redirect: "error",
       ...(signal ? { signal } : {}),
     }).catch((error: unknown) => {

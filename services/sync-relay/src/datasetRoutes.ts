@@ -1,5 +1,5 @@
 import { parseApprovalAgent } from "@dohc/security-contract/approval-provenance";
-import { readBoundedBytes } from "@dohc/service-http";
+import { DRAIN_TIMEOUT_HEADER, readBoundedBytes } from "@dohc/service-http";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import type { createAppExternalCalls } from "./appExternalCalls";
 import { JournalError, type DatasetCursor } from "@dohc/app-backend-runtime/journal";
@@ -26,6 +26,7 @@ import {
   APP_BACKEND_UPLOAD_REQUEST_BYTES,
   parseAppBackendJson,
   parseAppBackendInvokeRequest,
+  parseAppBackendUploadMeta,
   parseAppBackendUploadRequest,
 } from "@dohc/security-contract/app-backend";
 import { DATASET_AUTOMATION_CHAIN_DEPTH } from "@dohc/app-backend-runtime/dataset-automation-claims";
@@ -43,6 +44,8 @@ import { parseLinkLogHold } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
 import { sharedSuccessor } from "./storage/publications";
+import { guardedStreamResponse, type createLinkResponseStreams } from "./linkResponseStreams";
+import { streamedBody } from "./streamedBody";
 
 /** The largest JSON body a dataset action reads. */
 export function datasetRequestBytes(action: DatasetRoute["action"], owner = false): number {
@@ -207,6 +210,17 @@ function cursor(value: unknown, scope: { workspaceId: string; datasetId: string 
     digest: digest(row.digest),
   };
 }
+/** An app upload's metadata, sent ahead of its bytes in `x-dohc-app-meta`. */
+function uploadMeta(request: Request) {
+  const raw = request.headers.get("x-dohc-app-meta");
+  if (!raw || raw.length > 4096) throw badRequest("Invalid app upload.");
+  try {
+    return parseAppBackendUploadMeta(JSON.parse(decodeURIComponent(raw)));
+  } catch (error) {
+    if (error instanceof AppBackendLimitError) throw relayError("payload_too_large", error.message);
+    throw badRequest("Invalid app upload.");
+  }
+}
 function input(value: unknown) {
   try {
     return parseAppBackendJson(value, 64 * 1024);
@@ -341,8 +355,14 @@ export function createDatasetRoutes(
         transferId: route.transferId,
       };
       if (request.method === "GET") return response(() => host.recoveryImportStatus(auth, scope));
-      if (request.headers.get("content-type") !== "application/octet-stream" || !request.body)
-        throw badRequest("Dataset import requires a recovery stream.");
+      const body = streamedBody(request, {
+        refusal: "Dataset import requires a recovery stream.",
+        idleMs: 120_000,
+        signal: AbortSignal.any([request.signal, storage.unavailable]),
+        check: () => {
+          if (!storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId)) throw notFound();
+        },
+      });
       const rawCursor = request.headers.get("x-dohc-dataset-source-cursor");
       if (!rawCursor || Buffer.byteLength(rawCursor) > 1024)
         throw badRequest("Invalid recovery source cursor.");
@@ -385,59 +405,19 @@ export function createDatasetRoutes(
         "restore",
         options.nowMs(),
       );
-      const deadline = new AbortController();
-      const signal = AbortSignal.any([request.signal, storage.unavailable, deadline.signal]);
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const renewDeadline = () => {
-        clearTimeout(timer);
-        timer = setTimeout(
-          () => deadline.abort(new DOMException("Recovery import timed out", "TimeoutError")),
-          120_000,
-        );
-        timer.unref();
-      };
-      renewDeadline();
       try {
-        const body = request.body;
-        async function* stream() {
-          const reader = body.getReader();
-          const aborted = () => {
-            void reader.cancel().catch(() => {});
-          };
-          signal.addEventListener("abort", aborted, { once: true });
-          try {
-            for (;;) {
-              signal.throwIfAborted();
-              if (!storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId)) throw notFound();
-              const item = await reader.read();
-              signal.throwIfAborted();
-              // Bound idle receipt, then give installation its own deadline.
-              if (item.done) {
-                renewDeadline();
-                break;
-              }
-              if (item.value.byteLength) renewDeadline();
-              for (let offset = 0; offset < item.value.byteLength; offset += 1024 * 1024)
-                yield item.value.subarray(offset, offset + 1024 * 1024);
-            }
-          } finally {
-            signal.removeEventListener("abort", aborted);
-            await reader.cancel().catch(() => {});
-            reader.releaseLock();
-          }
-        }
         return await response(() =>
           host.importRecovery(auth, {
             ...scope,
             manifestSha256,
             sourceCursor,
-            stream: stream(),
+            stream: body.chunks,
             activate: true,
-            signal,
+            signal: body.signal,
           }),
         );
       } finally {
-        clearTimeout(timer);
+        body.end();
         release();
       }
     }
@@ -1036,6 +1016,8 @@ export function createDatasetAppRoutes(
     publications: boolean;
     events?: AppEventWaits;
     external?: ReturnType<typeof createAppExternalCalls>;
+    /** Ends a link's open file downloads when its grant changes. */
+    registerLinkStream?: ReturnType<typeof createLinkResponseStreams>["registerLinkStream"];
   },
 ) {
   const admit = createAppBackendAdmission(options.limits);
@@ -1122,20 +1104,25 @@ export function createDatasetAppRoutes(
       throw notFound();
     const { authority, workspaceId, authorityRevision, capabilities } = published;
     const owner = authority.caller.kind === "owner";
-    const deadline = AbortSignal.timeout(30_000);
-    const signal = AbortSignal.any([request.signal, storage.unavailable, deadline]);
-    // Read before admission, so a slow sender holds no slot.
+    const meta =
+      route.action === "upload" && request.method === "POST" ? uploadMeta(request) : undefined;
+    // An upload's body arrives at no less than 128 KiB/s, after a minute's grace.
+    const deadline = AbortSignal.timeout(
+      meta ? 60_000 + Math.ceil(meta.byteLength / 131.072) : 30_000,
+    );
+    const live = AbortSignal.any([request.signal, storage.unavailable]);
+    const signal = AbortSignal.any([live, deadline]);
+    // Read before admission, so a slow sender holds no slot. An upload's body
+    // streams after it, bounded by its deadlines and one upload per participant.
     const { raw, requestBytes } =
-      get || request.method !== "POST"
-        ? { raw: undefined, requestBytes: undefined }
+      get || meta || request.method !== "POST"
+        ? { raw: meta, requestBytes: undefined }
         : await json(
             request,
             signal,
-            route.action === "upload"
-              ? APP_BACKEND_UPLOAD_REQUEST_BYTES
-              : route.action === "invoke" && owner
-                ? APP_BACKEND_BULK_LIMITS.requestBytes
-                : APP_BACKEND_REQUEST_BYTES,
+            route.action === "invoke" && owner
+              ? APP_BACKEND_BULK_LIMITS.requestBytes
+              : APP_BACKEND_REQUEST_BYTES,
           );
     // A phone launch's reach may have ended while its body arrived.
     if (raw !== undefined && auth.kind === "named") await auth.launch?.recheck();
@@ -1173,7 +1160,16 @@ export function createDatasetAppRoutes(
       }
     }
     const admissionDatasetId = targetCapability?.datasetId ?? published.datasetId;
+    let upload: ReturnType<RelayDatasetHost["upload"]> | undefined;
+    if (meta) {
+      const refused = await response(
+        () => (upload = host.upload(auth, route.publicationId, meta, signal)) && null,
+      );
+      if (!upload) return refused;
+    }
     let release: () => void;
+    let streamed = false,
+      uploaded: ReturnType<typeof streamedBody> | undefined;
     try {
       release = admit(
         {
@@ -1225,6 +1221,14 @@ export function createDatasetAppRoutes(
         });
       }
       if (query.size) throw badRequest("App operations do not accept a query.");
+      if (upload)
+        uploaded = streamedBody(request, {
+          refusal: "Invalid app upload.",
+          idleMs: 30_000,
+          byteLength: meta!.byteLength,
+          signal,
+          check: upload.check,
+        });
       return await response(async () => {
         signal.throwIfAborted();
         if (route.action === "summary" && published.member) {
@@ -1330,22 +1334,14 @@ export function createDatasetAppRoutes(
             signal,
           );
         }
-        if (route.action === "upload") {
-          let body;
-          try {
-            body = parseAppBackendUploadRequest(raw);
-          } catch {
-            throw badRequest("Invalid app upload.");
-          }
-          return host.upload(auth, route.publicationId, body, signal);
-        }
+        if (upload) return await upload.write(uploaded!.chunks);
         if (route.action === "file") {
           const body = record(
             raw,
             ["authorityRevision", "fileId", "operation", "input"],
             ["dataset"],
           );
-          return host.readFile(
+          const read = await host.readFile(
             auth,
             route.publicationId,
             {
@@ -1356,6 +1352,40 @@ export function createDatasetAppRoutes(
               ...(targetDatasetAlias === undefined ? {} : { dataset: targetDatasetAlias }),
             },
             signal,
+          );
+          const caller = authority.caller;
+          const grant = caller.kind === "link" ? caller.grantId : undefined;
+          streamed = true;
+          return guardedStreamResponse(
+            read.bytes,
+            {
+              ...headers,
+              "content-type": "application/octet-stream",
+              "content-length": String(read.file.byteLength),
+              "x-dohc-app-file": encodeURIComponent(JSON.stringify(read.file)),
+              [DRAIN_TIMEOUT_HEADER]: "1",
+            },
+            {
+              register: (terminate) =>
+                grant && options.registerLinkStream
+                  ? options.registerLinkStream(grant, {
+                      shareId: storage.getShareGrant(grant)?.shareId ?? "",
+                      terminate,
+                    })
+                  : () => undefined,
+              release,
+              terminatedMessage: "app file access changed during stream",
+              ...(owner
+                ? {}
+                : {
+                    refresh: async () => {
+                      if (auth.kind === "named")
+                        await (auth.launch ? auth.launch.recheck() : signedIn?.());
+                    },
+                    guard: read.permitted,
+                  }),
+              signal: live,
+            },
           );
         }
         if (route.action !== "invoke") throw notFound();
@@ -1402,7 +1432,8 @@ export function createDatasetAppRoutes(
         );
       }, deadline);
     } finally {
-      release();
+      uploaded?.end();
+      if (!streamed) release();
     }
   };
   return async (...args: Parameters<typeof serve>) => {

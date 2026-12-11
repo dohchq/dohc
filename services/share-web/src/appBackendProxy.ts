@@ -1,4 +1,4 @@
-import { readBoundedBytes, readBoundedJson } from "@dohc/service-http";
+import { DRAIN_TIMEOUT_HEADER, readBoundedJson } from "@dohc/service-http";
 import { opaqueLinkRefusal, relayLinkRefusal, unavailableLinkRefusal } from "./linkRefusal";
 import {
   parseDatasetAttemptRequest,
@@ -7,15 +7,12 @@ import {
 import {
   APP_BACKEND_REQUEST_BYTES,
   APP_BACKEND_RESULT_BYTES,
-  APP_BACKEND_UPLOAD_BYTES,
-  APP_BACKEND_UPLOAD_REQUEST_BYTES,
   APP_BACKEND_REFUSAL_BYTES,
-  assertAppBackendUploadBytes,
+  AppBackendLimitError,
   parseAppBackendFile,
   parseAppBackendInvokeRequest,
   parseAppBackendJson,
   parseAppBackendUploadMeta,
-  parseAppBackendUploadRequest,
   parseAppBackendRefusal,
 } from "@dohc/security-contract/app-backend";
 import { APP_DATASET_MAX_BINDINGS } from "@dohc/security-contract/dataset";
@@ -61,13 +58,13 @@ export async function forwardAppBackend(input: {
         : Response.json(
             {
               error: isBinaryUpload
-                ? "App backend upload exceeded the 90000 ms timeout limit."
+                ? "App backend upload sent no bytes for 30000 ms."
                 : "App backend request exceeded the 15000 ms timeout limit.",
             },
             { status: 408, headers: responseHeaders },
           );
     }
-    if (cause instanceof RangeError) {
+    if (cause instanceof RangeError || cause instanceof AppBackendLimitError) {
       return input.capability
         ? error(413)
         : Response.json({ error: cause.message }, { status: 413, headers: responseHeaders });
@@ -100,24 +97,23 @@ export async function forwardAppBackend(input: {
     if (isBinaryUpload) {
       if (
         body.op !== "backend.upload" ||
-        !exact(body, ["id", "op", "idempotencyKey", "name", "contentType"], ["dataset"])
+        !exact(
+          body,
+          ["id", "op", "idempotencyKey", "name", "contentType", "byteLength"],
+          ["dataset"],
+        )
       )
         return error(400);
-      const parsedMeta = parseAppBackendUploadMeta({
+      // The relay refuses a body that differs from `byteLength`.
+      action = "upload";
+      payload = parseAppBackendUploadMeta({
         authorityRevision: input.authorityRevision,
         idempotencyKey: body.idempotencyKey,
         name: body.name,
         contentType: body.contentType,
+        byteLength: body.byteLength,
         ...datasetField,
       });
-      const uploadBytes = await readBoundedBytes(
-        input.request,
-        APP_BACKEND_UPLOAD_BYTES,
-        input.signal,
-      );
-      assertAppBackendUploadBytes(uploadBytes.byteLength);
-      action = "upload";
-      payload = { ...parsedMeta, bytesBase64: Buffer.from(uploadBytes).toString("base64") };
     } else if (body.op === "backend.invoke") {
       if (
         !exact(
@@ -195,15 +191,22 @@ export async function forwardAppBackend(input: {
     input.relayUrl,
   );
   let relay: Response;
+  let piped = false;
   try {
     relay = await input.fetchRelay(
       new Request(url, {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: action === "upload" ? input.request.body : JSON.stringify(payload),
+        duplex: "half",
         redirect: "manual",
         signal: input.signal,
         headers: {
-          "content-type": "application/json",
+          ...(action === "upload"
+            ? {
+                "content-type": "application/octet-stream",
+                "x-dohc-app-meta": encodeURIComponent(JSON.stringify(payload)),
+              }
+            : { "content-type": "application/json" }),
           ...(input.capability && input.profileSecret
             ? {
                 authorization: `LinkCapability ${input.capability}`,
@@ -211,7 +214,7 @@ export async function forwardAppBackend(input: {
               }
             : {}),
         },
-      }),
+      } as RequestInit),
     );
   } catch {
     return error(503);
@@ -241,11 +244,31 @@ export async function forwardAppBackend(input: {
                 ? relay.status
                 : 503,
           );
-    const value = await readBoundedJson(
-      relay,
-      action === "file" ? APP_BACKEND_UPLOAD_REQUEST_BYTES : APP_BACKEND_RESULT_BYTES,
-      input.signal,
-    );
+    if (action === "file") {
+      // The bytes stream through; the relay checks them against `file` as they leave.
+      const file = parseAppBackendFile(
+        JSON.parse(decodeURIComponent(relay.headers.get("x-dohc-app-file") ?? "")),
+      );
+      if (
+        file.fileId !== body.fileId ||
+        relay.headers.get("content-type") !== "application/octet-stream" ||
+        relay.headers.get("content-length") !== String(file.byteLength)
+      )
+        return error(503);
+      input.signal.throwIfAborted();
+      piped = true;
+      return new Response(relay.body, {
+        headers: {
+          ...responseHeaders,
+          "content-type": "application/octet-stream",
+          "content-length": String(file.byteLength),
+          "x-dohc-app-file": encodeURIComponent(JSON.stringify(file)),
+          // A reader that stops taking bytes would otherwise hold its launch's request slot.
+          [DRAIN_TIMEOUT_HEADER]: "1",
+        },
+      });
+    }
+    const value = await readBoundedJson(relay, APP_BACKEND_RESULT_BYTES, input.signal);
     if (!record(value)) return error(503);
     let result: unknown;
     if (action === "invoke") {
@@ -272,38 +295,17 @@ export async function forwardAppBackend(input: {
       result = { status: value.status, data: value.data };
     } else if (action === "attempt") {
       result = parseDatasetAttemptResult(value);
-    } else if (action === "upload") {
+    } else {
       if (!exact(value, ["file", "replayed"]) || typeof value.replayed !== "boolean")
         return error(503);
       result = { file: parseAppBackendFile(value.file), replayed: value.replayed };
-    } else {
-      if (!exact(value, ["file", "bytesBase64"])) return error(503);
-      const file = parseAppBackendFile(value.file);
-      if (file.fileId !== body.fileId) return error(503);
-      const checked = parseAppBackendUploadRequest({
-        authorityRevision: input.authorityRevision,
-        idempotencyKey: "file-read",
-        name: file.name,
-        contentType: file.contentType,
-        bytesBase64: value.bytesBase64,
-      });
-      const rawBytes = Buffer.from(checked.bytesBase64, "base64");
-      if (rawBytes.byteLength !== file.byteLength) return error(503);
-      input.signal.throwIfAborted();
-      return new Response(rawBytes, {
-        headers: {
-          ...responseHeaders,
-          "content-type": "application/octet-stream",
-          "x-dohc-app-file": encodeURIComponent(JSON.stringify(file)),
-        },
-      });
     }
     input.signal.throwIfAborted();
     return Response.json(result, { headers: responseHeaders });
   } catch {
     return error(503);
   } finally {
-    await relay.body?.cancel().catch(() => {});
+    if (!piped) await relay.body?.cancel().catch(() => {});
   }
 }
 

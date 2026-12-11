@@ -98,9 +98,8 @@ export const RELAY_ROUTES = {
     body: (route) =>
       route.workspaceId !== undefined && route.action === "invoke"
         ? APP_BACKEND_BULK_LIMITS.requestBytes
-        : route.action === "upload"
-          ? APP_BACKEND_UPLOAD_REQUEST_BYTES
-          : DEFAULT_BODY_BYTES,
+        : DEFAULT_BODY_BYTES,
+    streams: (route, method) => route.action === "upload" && method === "POST",
   },
   "link-exchange": {
     tier: "handler",

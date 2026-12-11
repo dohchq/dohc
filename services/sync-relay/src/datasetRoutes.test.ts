@@ -5,7 +5,7 @@ import {
 import type { SafeOutboundRequest } from "@dohc/service-http";
 import { sealWorkspaceSecret, workspaceSecretKeyring } from "./workspaceSecretCrypto";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -412,6 +412,14 @@ async function httpFixture(
     invoke,
     publish,
     publicHeaders,
+    /** Stored blob paths, excluding partial writes. */
+    async blobs() {
+      const root = join(directory, "blobs");
+      const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch(() => []);
+      return entries
+        .filter((entry) => entry.isFile() && !entry.name.endsWith(".part"))
+        .map((entry) => join(entry.parentPath, entry.name));
+    },
     advance(ms: number) {
       now += ms;
     },
@@ -1248,13 +1256,14 @@ it("rejects ambient credentials and forged request authority before changing dat
   expect(await (await f.invoke()).json()).toMatchObject({ result: [] });
 });
 
-const upload = {
+const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+const upload: Record<string, unknown> = {
   authorityRevision: 1,
   idempotencyKey: "receipt-upload",
   name: "receipt.png",
   contentType: "image/png",
-  bytesBase64: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]).toString("base64"),
 };
+type UploadBody = { bytes?: Uint8Array | ReadableStream<Uint8Array>; byteLength?: number };
 async function attachmentsFixture(
   appDefinition = definition,
   handlerOptions: Parameters<typeof httpFixture>[4] = {},
@@ -1262,10 +1271,29 @@ async function attachmentsFixture(
   const f = await httpFixture(undefined, true, limits, appDefinition, handlerOptions);
   await f.activate();
   const publicationId = f.publish();
+  // An upload sends `bytes` (default: a small PNG) as the body and the rest as its metadata.
+  const send = (path: string, action: string, body: unknown, headers: Record<string, string>) => {
+    if (action !== "upload") return f.http(path, body, headers);
+    const { bytes = png, ...meta } = body as UploadBody;
+    const byteLength = bytes instanceof Uint8Array ? bytes.byteLength : undefined;
+    return f.handler(
+      new Request(`https://relay/sync/${path}`, {
+        method: "POST",
+        duplex: "half",
+        headers: {
+          authorization: "Bearer owner",
+          ...headers,
+          "content-type": "application/octet-stream",
+          "x-dohc-app-meta": encodeURIComponent(JSON.stringify({ byteLength, ...meta })),
+        },
+        body: bytes,
+      } as RequestInit),
+    );
+  };
   const app = (action: string, body: unknown, headers = f.publicHeaders) =>
-    f.http(`link/app-publications/${publicationId}/backend/${action}`, body, headers);
-  const named = (action: string, body: unknown) =>
-    f.http(`w/app-publications/${publicationId}/backend/${action}`, body);
+    send(`link/app-publications/${publicationId}/backend/${action}`, action, body, headers);
+  const named = (action: string, body: unknown, headers: Record<string, string> = {}) =>
+    send(`w/app-publications/${publicationId}/backend/${action}`, action, body, headers);
   const bind = (enabled: boolean) => f.http(`${f.path}/binding`, { publicationId, enabled });
   return { ...f, app, named, bind, publicationId };
 }
@@ -1302,10 +1330,9 @@ it("uploads and atomically attaches a receipt, then discloses bytes only through
   ).toBe(usage);
   expect((await f.app("file", read)).status).toBe(404);
   expect((await f.named("file", { ...read, operation: "read" })).status).toBe(404);
-  expect(await (await f.named("file", read)).json()).toEqual({
-    file,
-    bytesBase64: upload.bytesBase64,
-  });
+  const answered = await f.named("file", read);
+  expect(JSON.parse(decodeURIComponent(answered.headers.get("x-dohc-app-file")!))).toEqual(file);
+  expect(Buffer.from(await answered.arrayBuffer())).toEqual(png);
   f.storage.tx(() =>
     f.storage.db
       .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
@@ -1327,12 +1354,200 @@ it("uploads and atomically attaches a receipt, then discloses bytes only through
       discover: false,
     },
   });
-  expect(await (await helper()).json()).toEqual({ file, bytesBase64: upload.bytesBase64 });
+  expect(Buffer.from(await (await helper()).arrayBuffer())).toEqual(png);
   await f.http(`${f.path}/grants`, { grantId: "file-helper", grant: null });
   expect((await helper()).status).toBe(404);
   await f.bind(false);
   expect((await f.named("file", read)).status).toBe(404);
   expect((await f.app("upload", upload)).status).toBe(404);
+});
+
+/** A body whose next chunk arrives only when the test sends it; `pulled` resolves once the relay reads. */
+function heldBody(first: Uint8Array) {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let pulled!: () => void;
+  const reading = new Promise<void>((resolve) => (pulled = resolve));
+  const bytes = new ReadableStream<Uint8Array>(
+    {
+      start(c) {
+        controller = c;
+        c.enqueue(first);
+      },
+      pull: () => pulled(),
+    },
+    { highWaterMark: 0 },
+  );
+  return { bytes, reading, controller: () => controller };
+}
+
+it("streams an upload in chunks and refuses a body that differs from its declared length or the cap, keeping no blob", async () => {
+  const f = await attachmentsFixture();
+  await f.bind(true);
+  const chunks = [png.subarray(0, 3), png.subarray(3, 8), png.subarray(8)];
+  const bytes = new ReadableStream<Uint8Array>({
+    pull(c) {
+      const next = chunks.shift();
+      if (next) c.enqueue(next);
+      else c.close();
+    },
+  });
+  const uploaded = await f.app("upload", { ...upload, bytes, byteLength: png.byteLength });
+  expect(uploaded.status).toBe(200);
+  const { file } = await uploaded.json();
+  expect(file).toMatchObject({ byteLength: png.byteLength });
+  const [stored] = await f.blobs();
+  expect(await readFile(stored!)).toEqual(png);
+  const short = await f.app("upload", {
+    ...upload,
+    idempotencyKey: "short",
+    byteLength: png.byteLength + 1,
+  });
+  expect(short.status).toBe(400);
+  expect((await short.json()).error).toBe("The file ended after 11 of its 12 bytes.");
+  const long = await f.app("upload", { ...upload, idempotencyKey: "long", byteLength: 9 });
+  expect(long.status).toBe(413);
+  expect((await long.json()).error).toMatch(/9 bytes/);
+  const capped = await f.app("upload", {
+    ...upload,
+    idempotencyKey: "capped",
+    byteLength: 20 * 1024 * 1024 + 1,
+  });
+  expect(capped.status).toBe(413);
+  expect(await f.blobs()).toEqual([stored]);
+});
+
+it("refuses a second upload from the same caller while one streams, and ends an upload whose access ends", async () => {
+  const f = await attachmentsFixture();
+  await f.bind(true);
+  const held = heldBody(png.subarray(0, 4));
+  const first = f.named("upload", { ...upload, bytes: held.bytes, byteLength: png.byteLength });
+  await held.reading;
+  const again = await f.named("upload", { ...upload, idempotencyKey: "again" });
+  expect(again.status).toBe(429);
+  expect((await f.app("upload", { ...upload, idempotencyKey: "other" })).status).toBe(200);
+  const before = await f.blobs();
+  await f.bind(false);
+  held.controller().enqueue(png.subarray(4));
+  expect((await first).status).toBe(404);
+  expect(await f.blobs()).toEqual(before);
+  expect(f.storage.db.prepare("SELECT count(*) AS n FROM sync_relay_dataset_files").get()!.n).toBe(
+    1,
+  );
+});
+
+it("refuses an upload that would put a caller's unsubmitted files over their byte limit", async () => {
+  const f = await attachmentsFixture();
+  await f.bind(true);
+  expect((await f.app("upload", upload)).status).toBe(200);
+  f.storage.tx(() =>
+    f.storage.db
+      .prepare("UPDATE sync_relay_dataset_files SET metadata=json_set(metadata,'$.byteLength',?)")
+      .run(256 * 1024 * 1024 - png.byteLength + 1),
+  );
+  const refused = await f.app("upload", { ...upload, idempotencyKey: "over" });
+  expect(refused.status).toBe(413);
+  expect((await refused.json()).error).toMatch(/Unsubmitted uploads.*268435456 bytes.*268435457/);
+});
+
+it("frees expired unsubmitted uploads before checking the workspace quota", async () => {
+  const f = await attachmentsFixture();
+  await f.bind(true);
+  expect((await f.named("upload", upload)).status).toBe(200);
+  const quota = f.storage.options.workspaceQuotaBytes;
+  f.storage.tx(() => {
+    const used = Number(
+      f.storage.db
+        .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='w'")
+        .get()!.usage_bytes,
+    );
+    // The expired upload holds everything left under the quota.
+    f.storage.db
+      .prepare("UPDATE sync_relay_dataset_files SET storage_bytes=storage_bytes+?")
+      .run(quota - used);
+    f.storage.db
+      .prepare(
+        "UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes+? WHERE dataset_id=(SELECT dataset_id FROM sync_relay_dataset_files)",
+      )
+      .run(quota - used);
+    f.storage.db
+      .prepare("UPDATE sync_relay_workspace_usage SET usage_bytes=? WHERE workspace_id='w'")
+      .run(quota);
+  });
+  f.advance(86_400_001);
+  expect((await f.named("upload", { ...upload, idempotencyKey: "after-expiry" })).status).toBe(200);
+});
+
+it("enrolls a first-time link participant only once its upload is admitted", async () => {
+  const f = await attachmentsFixture(definition, { appBackendAdmissionLimits: { maxUploads: 1 } });
+  await f.bind(true);
+  const held = heldBody(png.subarray(0, 4));
+  const first = f.named("upload", { ...upload, bytes: held.bytes, byteLength: png.byteLength });
+  await held.reading;
+  const participants = () =>
+    f.storage.db.prepare("SELECT count(*) AS n FROM sync_relay_dataset_participants").get()!.n;
+  // Link callers learn only that the upload was refused.
+  expect((await f.app("upload", { ...upload, idempotencyKey: "refused" })).status).toBe(404);
+  expect(participants()).toBe(0);
+  held.controller().enqueue(png.subarray(4));
+  held.controller().close();
+  expect((await first).status).toBe(200);
+});
+
+const receiptForLinks = {
+  ...definition,
+  operations: definition.operations.map((operation) =>
+    operation.name === "receipt" ? { ...operation, access: "link" as const } : operation,
+  ),
+};
+
+async function attachedReceipt() {
+  const f = await attachmentsFixture(receiptForLinks);
+  await f.bind(true);
+  const { file } = await (await f.app("upload", upload)).json();
+  const submit = {
+    authorityRevision: 1,
+    operation: "submit",
+    input: { name: "Friend", fileId: file.fileId },
+    idempotencyKey: "receipt-submit",
+  };
+  expect((await f.app("invoke", submit)).status).toBe(200);
+  const read = {
+    authorityRevision: 1,
+    operation: "receipt",
+    fileId: file.fileId,
+    input: { fileId: file.fileId },
+  };
+  return { ...f, file, read, blob: (await f.blobs())[0]! };
+}
+
+it("streams a link's file read and ends it when the link is revoked", async () => {
+  const f = await attachedReceipt();
+  const answered = await f.app("file", f.read);
+  expect(answered.headers.get("content-type")).toBe("application/octet-stream");
+  expect(JSON.parse(decodeURIComponent(answered.headers.get("x-dohc-app-file")!))).toEqual(f.file);
+  expect(Buffer.from(await answered.arrayBuffer())).toEqual(png);
+  const open = await f.app("file", f.read);
+  expect(open.status).toBe(200);
+  const revoked = await f.http("shares/s/revoke", {
+    grantId: "g",
+    workspaceId: "w",
+    expectedDependentGrantIds: [],
+  });
+  expect(revoked.status).toBe(200);
+  await expect(open.arrayBuffer()).rejects.toThrow();
+});
+
+it("errors a damaged file's stream before its last bytes, and refuses a missing file before answering", async () => {
+  const f = await attachedReceipt();
+  await writeFile(f.blob, Buffer.from(png).fill(0, 8));
+  const damaged = await f.named("file", f.read);
+  expect(damaged.status).toBe(200);
+  const reader = damaged.body!.getReader();
+  await expect(reader.read()).rejects.toThrow();
+  await rm(f.blob);
+  const missing = await f.named("file", f.read);
+  expect(missing.status).toBe(409);
+  expect(missing.headers.get("x-dohc-app-file")).toBeNull();
 });
 
 const linkReadable = {
@@ -1414,10 +1629,7 @@ it("keeps staged files private to their caller and rolls attachment back with a 
   const quota = f.storage.db
     .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='w'")
     .get()!.usage_bytes;
-  expect(
-    (await f.app("upload", { ...upload, bytesBase64: Buffer.from("not a png").toString("base64") }))
-      .status,
-  ).toBe(400);
+  expect((await f.app("upload", { ...upload, bytes: Buffer.from("not a png") })).status).toBe(400);
   expect(
     f.storage.db
       .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='w'")
@@ -1893,14 +2105,27 @@ it("supports multi-Collection local apps on the relay and enforces isolation and
     ).status,
   ).toBe(404);
 
-  const upRes = await f.http(`${backendBase}/upload`, {
-    authorityRevision: approved.authorityRevision,
-    dataset: "expenses",
-    idempotencyKey: "up-1",
-    name: "receipt.pdf",
-    contentType: "application/pdf",
-    bytesBase64: "JVBERi0=",
-  });
+  const pdf = Buffer.from("%PDF-");
+  const upRes = await f.handler(
+    new Request(`https://relay/sync/${backendBase}/upload`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer owner",
+        "content-type": "application/octet-stream",
+        "x-dohc-app-meta": encodeURIComponent(
+          JSON.stringify({
+            authorityRevision: approved.authorityRevision,
+            dataset: "expenses",
+            idempotencyKey: "up-1",
+            name: "receipt.pdf",
+            contentType: "application/pdf",
+            byteLength: pdf.byteLength,
+          }),
+        ),
+      },
+      body: pdf,
+    }),
+  );
   expect(upRes.status).toBe(200);
   const uploaded = (await upRes.json()) as { file: { fileId: string } };
   expect(
@@ -1925,17 +2150,14 @@ it("supports multi-Collection local apps on the relay and enforces isolation and
       })
     ).status,
   ).toBe(200);
-  expect(
-    (
-      await f.http(`${backendBase}/file`, {
-        authorityRevision: approved.authorityRevision,
-        dataset: "expenses",
-        fileId: uploaded.file.fileId,
-        operation: "receipt",
-        input: { fileId: uploaded.file.fileId },
-      })
-    ).status,
-  ).toBe(200);
+  const read = await f.http(`${backendBase}/file`, {
+    authorityRevision: approved.authorityRevision,
+    dataset: "expenses",
+    fileId: uploaded.file.fileId,
+    operation: "receipt",
+    input: { fileId: uploaded.file.fileId },
+  });
+  expect(Buffer.from(await read.arrayBuffer())).toEqual(pdf);
   expect(
     (
       await f.http(`${backendBase}/file`, {

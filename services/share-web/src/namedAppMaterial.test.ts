@@ -80,6 +80,31 @@ it("maps only the bound publication routes and forwards filtered account authori
   }
 });
 
+it("streams an upload's bytes to the relay unread, and takes bytes only for an upload", async () => {
+  const f = await fixture();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) });
+  const meta = encodeURIComponent('{"authorityRevision":3,"byteLength":4}');
+  const binary = (suffix: string, bytes: BodyInit = body) =>
+    new Request(prefix + suffix, {
+      method: "POST",
+      body: bytes,
+      duplex: "half",
+      headers: { "content-type": "application/octet-stream", "x-dohc-app-meta": meta },
+    } as RequestInit);
+  // Forwarded before any byte exists.
+  expect((await f.material.fetchRelay(binary("/backend/upload"))).status).toBe(200);
+  const sent = f.requests.at(-1)!;
+  expect(sent.url).toBe(target + "/upload");
+  expect(sent.headers.get("content-type")).toBe("application/octet-stream");
+  expect(sent.headers.get("x-dohc-app-meta")).toBe(meta);
+  controller.enqueue(Buffer.from("%PDF"));
+  controller.close();
+  expect(await sent.text()).toBe("%PDF");
+  expect((await f.material.fetchRelay(binary("/backend/invoke", "%PDF"))).status).toBe(404);
+  expect(f.requests).toHaveLength(1);
+});
+
 it("refuses destination, publication, query, and method widening before forwarding credentials", async () => {
   const f = await fixture();
   for (const [url, method] of [

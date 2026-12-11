@@ -9,7 +9,6 @@ import {
   verifyAppDatasetCapability,
 } from "@dohc/security-contract/dataset-authorization";
 import {
-  assertAppBackendUploadBytes,
   parseAppBackendInvokeRequest,
   parseAppBackendUploadMeta,
 } from "@dohc/security-contract/app-backend";
@@ -422,8 +421,8 @@ export function createLocalDatasetApps(options: {
         )
           throw new Error("Invalid app upload.");
         const { bytes, ...meta } = raw as Record<string, unknown> & { bytes: Uint8Array };
-        assertAppBackendUploadBytes(bytes.byteLength);
         const input = parseAppBackendUploadMeta(meta);
+        if (input.byteLength !== bytes.byteLength) throw new Error("Invalid app upload.");
         return inContext(
           publicationId,
           input.authorityRevision,

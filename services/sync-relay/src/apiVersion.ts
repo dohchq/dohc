@@ -10,8 +10,8 @@ import { parseRoute, type SyncRelayRoute } from "./relayRoute";
 // it the same way dohc updates dohc Drive.
 // Version 3 changes no wire shape. From an engine, it promises that the engine
 // reads a link's short spelling, so the relay can require it before any writer
-// stores one.
-export const RELAY_API_VERSIONS = Object.freeze({ min: 1, max: 3 });
+// stores one. Version 4 carries an app's Collection files as bytes.
+export const RELAY_API_VERSIONS = Object.freeze({ min: 1, max: 4 });
 
 export const ENGINE_API_MIN_SETTING = "DOHC_RELAY_ENGINE_API_MIN";
 

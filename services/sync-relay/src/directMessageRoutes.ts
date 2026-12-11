@@ -22,7 +22,7 @@ import type { RelayRouteDeclarations } from "./relayRoutes";
 import { conditionalJsonResponse } from "./conditionalJson";
 import { DiscussionActivityCapacityError, type DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, relayError, RelayError } from "./errors";
-import { guardedByteResponse } from "./linkResponseStreams";
+import { guardedStreamResponse } from "./linkResponseStreams";
 import { readStreamedBytes } from "./relayBytes";
 import { parseShareId, parseWorkspaceId, readJsonObject } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
@@ -430,7 +430,7 @@ export function createDirectMessageRoutes(options: {
             true,
           );
           if (!loaded?.content) throw notFound();
-          const response = guardedByteResponse(
+          const response = guardedStreamResponse(
             loaded.content,
             {
               "content-type": meta.previewable ? meta.mimeType : "application/octet-stream",

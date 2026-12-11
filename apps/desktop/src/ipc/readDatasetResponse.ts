@@ -1,4 +1,5 @@
-import { readBoundedJson } from "@dohc/service-http";
+import { createHash } from "node:crypto";
+import { readBoundedBytes, readBoundedJson } from "@dohc/service-http";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import {
   APP_BACKEND_BULK_LIMITS,
@@ -6,6 +7,7 @@ import {
   APP_BACKEND_PROFILE_HEADER,
   APP_BACKEND_RESULT_BYTES,
   APP_BACKEND_UPLOAD_BYTES,
+  parseAppBackendFile,
 } from "@dohc/security-contract/app-backend";
 
 /** The answer readDatasetResponse reads for a request to the server's Collection routes or an app's change routes, or null for another route. */
@@ -29,6 +31,26 @@ export async function readDatasetResponse(
   action: string,
   signal: AbortSignal,
 ): Promise<unknown> {
+  // An app's file read answers its bytes, named in `x-dohc-app-file`.
+  if (response.ok && response.headers.get("content-type") === "application/octet-stream") {
+    const invalid = () => new Error("Invalid Collection file response.");
+    let file;
+    try {
+      file = parseAppBackendFile(
+        JSON.parse(decodeURIComponent(response.headers.get("x-dohc-app-file") ?? "")),
+      );
+    } catch {
+      throw invalid();
+    }
+    const bytes = await readBoundedBytes(response, file.byteLength, signal);
+    if (
+      action !== "file" ||
+      bytes.byteLength !== file.byteLength ||
+      createHash("sha256").update(bytes).digest("hex") !== file.sha256
+    )
+      throw invalid();
+    return { file, bytes };
+  }
   const profile =
     action === "invoke" && response.headers.get(APP_BACKEND_PROFILE_HEADER) === "bulk"
       ? "bulk"

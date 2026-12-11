@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, readFileSync, unlinkSync } from "node:fs";
+import { closeSync, openSync, read, readFileSync, unlinkSync } from "node:fs";
+import { promisify } from "node:util";
 import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { appBackendFileSignatureMatches } from "@dohc/security-contract/app-backend";
 
 const CHUNK = 1024 * 1024;
+const readAsync = promisify(read);
 const SHA = /^[a-f0-9]{64}$/;
 
 export interface DatasetBlobStoreOptions {
@@ -190,26 +192,76 @@ export function createDatasetBlobStore(options: DatasetBlobStoreOptions) {
         throw new Error("Collection file integrity check failed.");
       return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     },
-    /** 1 MiB chunks, checked against their row as they stream. */
-    async *open(workspaceId: string, file: DatasetBlobRef): AsyncGenerator<Uint8Array> {
-      const hash = createHash("sha256");
-      let size = 0;
+    /**
+     * 1 MiB chunks, checked against their row as they stream. Opens the file
+     * now, so a caller inside a transaction holds these bytes, and keeps the
+     * last chunk back until the length and hash match. Call `return()` if
+     * the chunks are not read to the end.
+     */
+    open(workspaceId: string, file: DatasetBlobRef): AsyncIterableIterator<Uint8Array> {
+      let fd: number | undefined;
       try {
-        for await (const chunk of createReadStream(path(scopeDir(workspaceId), file.sha256), {
-          highWaterMark: CHUNK,
-        }) as AsyncIterable<Buffer>) {
-          size += chunk.byteLength;
-          if (size > file.byteLength) break;
-          hash.update(chunk);
-          yield chunk;
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT")
-          throw new Error("This Collection file is unavailable.");
-        throw error;
+        fd = openSync(path(scopeDir(workspaceId), file.sha256), "r");
+      } catch {
+        throw new Error("This Collection file is unavailable.");
       }
-      if (size !== file.byteLength || hash.digest("hex") !== file.sha256)
-        throw new Error("Collection file integrity check failed.");
+      const hash = createHash("sha256");
+      let offset = 0,
+        reading = false,
+        ended = false;
+      // A read in flight still uses the descriptor, so it closes once that read ends.
+      const close = () => {
+        ended = true;
+        if (reading || fd === undefined) return;
+        closeSync(fd);
+        fd = undefined;
+      };
+      const failed = () => new Error("Collection file integrity check failed.");
+      const readAt = async (buffer: Buffer, at: number) => {
+        let got = 0;
+        while (got < buffer.byteLength) {
+          const { bytesRead } = await readAsync(
+            fd!,
+            buffer,
+            got,
+            buffer.byteLength - got,
+            at + got,
+          );
+          if (!bytesRead) break;
+          got += bytesRead;
+        }
+        return got;
+      };
+      const iterator: AsyncIterableIterator<Uint8Array> = {
+        [Symbol.asyncIterator]: () => iterator,
+        async next() {
+          if (ended) return { done: true, value: undefined };
+          reading = true;
+          try {
+            const chunk = Buffer.allocUnsafe(Math.min(CHUNK, file.byteLength - offset));
+            if ((await readAt(chunk, offset)) !== chunk.byteLength) throw failed();
+            hash.update(chunk);
+            offset += chunk.byteLength;
+            if (offset === file.byteLength) {
+              ended = true;
+              const extra = await readAt(Buffer.alloc(1), offset);
+              if (extra || hash.digest("hex") !== file.sha256) throw failed();
+            }
+            return { done: false, value: chunk };
+          } catch (error) {
+            ended = true;
+            throw error;
+          } finally {
+            reading = false;
+            if (ended) close();
+          }
+        },
+        async return() {
+          close();
+          return { done: true, value: undefined };
+        },
+      };
+      return iterator;
     },
   };
 }
