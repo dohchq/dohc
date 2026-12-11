@@ -512,7 +512,7 @@ export function CollectionPage({
 
   // The ⚡ panel and the header's count read the Collection's automations.
   const automations = useCollectionAutomations(workspaceId, collectionPath, onError);
-  const automationsPanel = useAutomationsPanelState({
+  const automationsState = useAutomationsPanelState({
     reload: automations.reload,
     asksToClose: true,
     suppressRightPanel,
@@ -520,7 +520,7 @@ export function CollectionPage({
     // The ⚡ panel takes the open record's place once what the record's body holds is saved.
     beforeShow: (show) => recordPanel.afterSettled(show),
   });
-  const automationsOpen = automationsPanel.toggle.open;
+  const automationsOpen = automationsState.toggle.open;
   const [customizing, setCustomizing] = useState(false);
   const [movingInboxRecord, setMovingInboxRecord] = useState<{
     id: string;
@@ -550,7 +550,7 @@ export function CollectionPage({
     settle: settleRecordBody,
     onClose: () => setBackTrail([], null),
     // The ⚡ panel may hold a draft, so it is asked to close, and the record opens once it has.
-    otherPanel: automationsPanel.toggle,
+    otherPanel: automationsState.toggle,
   });
   const openRecordId = recordPanel.openKey;
   // What takes the open record's body off the page waits until what the body holds is saved.
@@ -559,7 +559,7 @@ export function CollectionPage({
   afterBodySavedRef.current = afterBodySaved;
   useEffect(() => {
     if (!automationFocus) return;
-    automationsPanel.focus(automationFocus);
+    automationsState.focus(automationFocus);
     onAutomationFocused();
   }, [automationFocus?.seq]);
   const unread = state.collection === null;
@@ -1534,7 +1534,7 @@ export function CollectionPage({
       collectionPath={collectionPath}
       automations={automations}
       fields={schema.fields}
-      {...automationsPanel.panel}
+      {...automationsState.panel}
       onOpenFile={onOpenFile}
       onOpenScheduleSettings={onOpenScheduleSettings}
       onOpenFields={() => setFieldsOpen(true)}
@@ -1561,7 +1561,7 @@ export function CollectionPage({
         buttonStates={buttonStates}
         onChooseButtonAutomation={(field) => {
           setFieldsOpen(false);
-          automationsPanel.start(buttonAutomation(field, null, []));
+          automationsState.start(buttonAutomation(field, null, []));
         }}
         onClose={() => setFieldsOpen(false)}
       />
@@ -1978,7 +1978,7 @@ export function CollectionPage({
         open: automationsOpen,
         count: automationCount(automations.file),
         // The ⚡ panel out of sight shows again, with what it holds.
-        onToggle: automationsPanel.toggle.onToggle,
+        onToggle: automationsState.toggle.onToggle,
       }}
       newRecord={readOnly || unread ? undefined : { onClick: newRecord, disabled: writesPaused }}
       menuLabel="Collection actions"
@@ -2010,7 +2010,7 @@ export function CollectionPage({
               label: "Automations",
               icon: <Zap size={14} strokeWidth={1.9} aria-hidden />,
               count: automationCount(automations.file),
-              onSelect: automationsPanel.toggle.onToggle,
+              onSelect: automationsState.toggle.onToggle,
             },
             {
               id: "customize",
