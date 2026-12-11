@@ -113,6 +113,7 @@ describe("Document Collection ops: Member/Admin 404 isolation", () => {
           },
         ],
         ["captureInboxItem", { body: "Quick note", requestId: "req-4" }],
+        ["documentRecordLinks", { ids: ["rec_aaaaaaaaaaaaaaaaaaaaaaaaaa"] }],
       ];
       for (const [op, args] of ops) {
         const missing = await denialBytes(await h(postOp("nowhere", op, "ben", args)));
@@ -179,6 +180,13 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
       "    many: false",
       "  __proto__:",
       "    type: text",
+      "views:",
+      "  - name: By status",
+      "    kind: board",
+      "    groupBy: Status",
+      "    sort:",
+      "      - field: Status",
+      "        direction: desc",
     ].join("\n");
     const projectRecId = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
     const largeBody = "x".repeat(25_000);
@@ -248,6 +256,15 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     PHONE_READS.documentCollections.parse(listBody.result);
     expect(listBody.result.collections.map((c) => c.path)).toEqual(["Projects", "Tasks"]);
     expect(listBody.result.collections[0]?.name.length).toBeLessThanOrEqual(256);
+    expect(PHONE_READS.documentCollections.parse(listBody.result).collections[1]?.views).toEqual([
+      {
+        name: "By status",
+        kind: "board",
+        groupBy: "Status",
+        dateField: null,
+        sort: [{ field: "Status", direction: "desc" }],
+      },
+    ]);
 
     const recResp = await h(
       postOp("ws", "documentCollectionRecords", "ana", { collectionPath: "Tasks" }),
@@ -272,6 +289,53 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     expect(recBody.result.records[1]?.values["__proto__"]).toBe("safe-val");
     expect(recBody.result.records[1]?.title.length).toBeLessThanOrEqual(256);
     expect(recBody.result.relationLabels).toEqual({ [projectRecId]: "Launch" });
+    expect(recBody.result).toMatchObject({
+      relationPaths: { [projectRecId]: "Projects/Launch.md" },
+    });
+    expect(recBody.result).not.toHaveProperty("truncated");
+
+    const linksResp = await h(
+      postOp("ws", "documentRecordLinks", "ana", {
+        ids: [projectRecId, "rec_zzzzzzzzzzzzzzzzzzzzzzzzzz", "Acme"],
+      }),
+    );
+    expect(linksResp.status).toBe(200);
+    expect(
+      PHONE_READS.documentRecordLinks.parse(
+        ((await linksResp.json()) as { result: unknown }).result,
+      ),
+    ).toEqual({
+      ok: true,
+      links: { [projectRecId]: { path: "Projects/Launch.md", title: "Launch" } },
+    });
+    for (const ids of [[7], "rec_x", Array.from({ length: 101 }, () => projectRecId)])
+      expect((await h(postOp("ws", "documentRecordLinks", "ana", { ids }))).status).toBe(400);
+  });
+
+  it("says a search left records unread only when its scan stopped at the limit", async () => {
+    const storage = (await testStorage()) as StorageContext;
+    const h = testHandler(storage, { resolvePhoneCapableAccountSession: resolveAccountSession });
+    await claimWorkspace(h, "ana", "big");
+    await seedTextFiles(h, "big", [
+      { path: "Notes/collection.yaml", text: "name: Notes\nfields:\n  Name:\n    type: text\n" },
+      ...Array.from({ length: 201 }, (_, i) => ({
+        path: `Notes/N${String(i).padStart(3, "0")}.md`,
+        text: `---\nName: ${i === 200 ? "last" : "early"}\n---\n`,
+      })),
+    ]);
+    const searched = async (search: string) =>
+      (
+        (await (
+          await h(
+            postOp("big", "documentCollectionRecords", "ana", { collectionPath: "Notes", search }),
+          )
+        ).json()) as {
+          result: { records: unknown[]; nextPath: string | null; truncated?: boolean };
+        }
+      ).result;
+    expect(await searched("early")).toMatchObject({ nextPath: null, truncated: true });
+    expect((await searched("early")).records).toHaveLength(200);
+    expect(await searched("last")).toMatchObject({ records: [], truncated: true });
   });
 
   it("refuses invalid query arguments and allows deleteFile inside collection.yaml while blocking dataset.json", async () => {

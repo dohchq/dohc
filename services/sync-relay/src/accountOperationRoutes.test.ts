@@ -1996,6 +1996,7 @@ describe("a Member's phone reads in a workspace they joined", () => {
       "saveSketch",
       "documentCollections",
       "documentCollectionRecords",
+      "documentRecordLinks",
       "createDocumentCollection",
       "createDocumentRecord",
       "editDocumentRecordFields",

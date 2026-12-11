@@ -138,6 +138,7 @@ const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
   "collectionRelationOptions",
   "documentCollections",
   "documentCollectionRecords",
+  "documentRecordLinks",
   "readSketch",
 ]);
 

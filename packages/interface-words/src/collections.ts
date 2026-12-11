@@ -58,6 +58,27 @@ export const collectionWords = {
   reverseOrder: "Reverse order",
   sortedBy: (field: string, ascending: boolean) =>
     `Sorted by ${field}, ${ascending ? "ascending" : "descending"}`,
+  /** The views the phone adds to a document Collection's saved ones. */
+  list: "List",
+  board: "Board",
+  calendar: "Calendar",
+  /** A board's lane for records without a value. */
+  noValueFor: (field: string) => `No ${field}`,
+  noDate: "No date",
+  todayOn: (day: string) => `Today, ${day}`,
+  filter: "Filter",
+  filterBy: "Filter by",
+  clearFilter: "Clear filter",
+  filteredBy: (field: string, value: string) => `${field}: ${value}`,
+  noFilterMatches: "No records match this filter.",
+  /** Under records the phone sorted, filtered or grouped after reading only the first of them. */
+  firstRecords: (count: number) => `Showing the first ${count} records.`,
+  /** Under a filter that read only the first records. */
+  filteredFirst: (count: number) => `Filtered the first ${count} records.`,
+  /** Under a search that read only the first records. */
+  searchedFirst: (count: number) => `Searched the first ${count} records.`,
+  openRecord: (name: string) => `Open ${name}`,
+  edit: "Edit",
   chooseRecord: "Choose record",
   chooseRecords: "Choose records",
   chooseDate: "Choose date",
@@ -81,6 +102,7 @@ export const collectionWords = {
   invalidRecordName: "That record name cannot be used here.",
   emptyProperty: "Empty",
   editPropertyFailed: "dohc could not update this property.",
+  recordLinksFailed: "dohc could not find the records this page links to.",
   propertyRefused: "This property cannot be edited here.",
   creating: "Creating…",
   actionsFor: (name: string) => `Actions for ${name}`,

@@ -41,6 +41,20 @@ const FieldDefinitionKept = z.union([
   }),
 ]);
 
+const fieldName = text(65_536);
+/** A saved view as the phone keeps it. One this phone can't read, such as a newer kind, reads as null. */
+const ViewKept = z
+  .nullable(
+    z.object({
+      name: fieldName,
+      kind: z.enum(["table", "board", "calendar"]),
+      groupBy: z.nullable(fieldName),
+      dateField: z.nullable(fieldName),
+      sort: z.array(z.object({ field: fieldName, direction: z.enum(["asc", "desc"]) })),
+    }),
+  )
+  .catch(null);
+
 /** A document Collection: a folder of Markdown records described by its collection.yaml. */
 export const DocumentCollectionSummary = z.object({
   path: text(512),
@@ -48,6 +62,8 @@ export const DocumentCollectionSummary = z.object({
   description: z.nullable(z.string()),
   status: z.enum(["valid", "degraded"]),
   fields: z.array(FieldDefinitionKept),
+  /** Its saved views, in collection.yaml's order. Absent from an older server, and read as absent when malformed. */
+  views: z.optional(z.array(ViewKept)).catch(undefined),
 });
 
 const AppVersion = z.object({
@@ -147,6 +163,11 @@ export const PHONE_READS = {
     ok: z.literal(true),
     collections: z.array(DocumentCollectionSummary),
     nextPath: z.optional(z.nullable(text(1024))),
+  }),
+  /** Where each asked record ID's record is, by ID; an ID with no record, or a hidden one, is left out. */
+  documentRecordLinks: z.object({
+    ok: z.literal(true),
+    links: z.record(z.string(), z.object({ path: text(1024), title: text(1024) })),
   }),
   groupsFull: z.discriminatedUnion("ok", [
     z.object({

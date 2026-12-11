@@ -13,6 +13,7 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
+  SectionList,
   StyleSheet,
   Text,
   TextInput,
@@ -46,6 +47,26 @@ import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText, useView } from "../workspace/useView";
 import { draftOf, rowText, shownValue, type Draft } from "./collectionFields";
 import { COLLECTION_SEARCH_MAX_LENGTH, CollectionSearchBar } from "./CollectionSearchBar";
+import { DocumentViewBar, RelationPills } from "./DocumentViewBar";
+import {
+  boardSections,
+  calendarSections,
+  chosenView,
+  filterChoices,
+  filterFields,
+  filterRecords,
+  phoneViews,
+  shownType,
+  sortRecords,
+  splitRelation,
+  toJsonKeyLabels,
+  viewKeyOf,
+  viewReadsAll,
+  type PhoneView,
+  type RecordFilter,
+  type RecordSection,
+  type RecordSort,
+} from "./documentViews";
 import { FieldInput, type FieldInputSpec } from "./FieldInput";
 import { RelationPicker } from "./RelationPicker";
 
@@ -55,16 +76,18 @@ function openedDraft(field: FieldDefinition, value: RecordValue): Draft {
 }
 
 function fieldSpec(field: FieldDefinition): FieldInputSpec {
-  const type = field.type === "person" || field.type === "button" ? "text" : field.type;
   return {
     name: field.name,
-    type,
+    type: shownType(field),
     ...(field.type === "select" || field.type === "multi-select" ? { options: field.options } : {}),
     ...(field.type === "relation" ? { relation: { many: field.many } } : {}),
   };
 }
 
-/** How many records client-side sort reads across pages, matching the relay's search scan cap. */
+/**
+ * How many records the phone reads across pages before it sorts, filters, or groups them on a board or a calendar,
+ * matching the relay's search scan cap.
+ */
 const SORT_SCAN_LIMIT = 200;
 const SORTABLE: ReadonlySet<FieldDefinition["type"]> = new Set([
   "text",
@@ -73,42 +96,10 @@ const SORTABLE: ReadonlySet<FieldDefinition["type"]> = new Set([
   "select",
   "checkbox",
 ]);
-/** A sort the phone applies to the records it has read: by title when `field` is null. */
-type RecordSort = { readonly field: string | null; readonly ascending: boolean };
-
-const isEmptyValue = (value: RecordValue | undefined) =>
-  value === null || value === undefined || value === "";
-
-function compareValues(a: RecordValue, b: RecordValue): number {
-  if (typeof a === "number" && typeof b === "number") return a - b;
-  if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
-  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
-}
-
-/** The records in `sort`'s order, with empty values last in either direction. */
-function sortRecords(
-  records: readonly DocumentCollectionRecord[],
-  sort: RecordSort | null,
-): readonly DocumentCollectionRecord[] {
-  if (!sort) return records;
-  const { field, ascending } = sort;
-  const valueOf = (record: DocumentCollectionRecord) =>
-    field === null ? record.title : record.values[field];
-  return [...records].sort((a, b) => {
-    const x = valueOf(a);
-    const y = valueOf(b);
-    const xEmpty = isEmptyValue(x);
-    const yEmpty = isEmptyValue(y);
-    if (xEmpty || yEmpty || x === undefined || y === undefined)
-      return Number(xEmpty) - Number(yEmpty);
-    return ascending ? compareValues(x, y) : compareValues(y, x);
-  });
-}
-
-const toJsonKeyLabels = (raw?: Readonly<Record<string, string>>) =>
-  raw
-    ? Object.fromEntries(Object.entries(raw).map(([id, label]) => [JSON.stringify(id), label]))
-    : {};
+/** At most this many linked records show under a row. */
+const ROW_LINKS = 3;
+/** At most this many tries to scroll a calendar to today while its rows are still being measured. */
+const TODAY_RETRIES = 10;
 
 function useMounted() {
   const ref = useRef(true);
@@ -141,6 +132,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const [collection, setCollection] = useState<DocumentCollectionSummary | null>(null);
   const [records, setRecords] = useState<readonly DocumentCollectionRecord[]>([]);
   const [relationLabels, setRelationLabels] = useState<Readonly<Record<string, string>>>({});
+  const [relationPaths, setRelationPaths] = useState<Readonly<Record<string, string>>>({});
+  const [truncated, setTruncated] = useState(false);
   const [nextPath, setNextPath] = useState<string | null>(null);
   const nextPathRef = useRef(nextPath);
   nextPathRef.current = nextPath;
@@ -155,17 +148,34 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const [sort, setSort] = useState<RecordSort | null>(null);
   const sortRef = useRef(sort);
   sortRef.current = sort;
+  const [filter, setFilter] = useState<RecordFilter | null>(null);
+  const filterRef = useRef(filter);
+  filterRef.current = filter;
+  // The view chosen, by its kind and name, so it stays chosen when the Collection is read again.
+  const [viewKey, setViewKey] = useState<string | null>(null);
+  const viewKeyRef = useRef(viewKey);
+  viewKeyRef.current = viewKey;
+  const viewList = useMemo(() => (collection ? phoneViews(collection) : []), [collection]);
+  const view = chosenView(viewList, viewKey);
+  // Sorting, filtering, a board and a calendar each need every record they can get, not the first page.
+  const readsAll = sort !== null || filter !== null || viewReadsAll(view);
   const lifecycle = useFileLifecycle(current?.name ?? "");
   const abortRef = useRef<AbortController | null>(null);
   const loadedRef = useRef(false);
   const mounted = useMounted();
-  const jsonLabels = useMemo(() => toJsonKeyLabels(relationLabels), [relationLabels]);
   const recordsRef = useRef(records);
   recordsRef.current = records;
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const load = useCallback(
-    async (mode: "first" | "refresh" | "more", after?: string) => {
+    // Gives back the records and relation names it read, so a caller can use them before they show.
+    async (
+      mode: "first" | "refresh" | "more",
+      after?: string,
+      readAll = false,
+    ): Promise<
+      { records: DocumentCollectionRecord[]; labels: Readonly<Record<string, string>> } | undefined
+    > => {
       if (!data || data.joined) return;
       const active = data;
       abortRef.current?.abort();
@@ -197,14 +207,19 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           setReading(null);
           return;
         }
-        // A refresh reads again as many records as show, and an active sort reads up to SORT_SCAN_LIMIT records
-        // so sorting covers later pages instead of only the first 50.
+        // A refresh reads again as many records as show, and a sort, a filter, a board or a calendar reads up to
+        // SORT_SCAN_LIMIT records so they cover later pages instead of only the first 50.
         const shown = mode === "refresh" ? recordsRef.current.length : 0;
-        const target =
-          sortRef.current !== null && !after ? Math.max(shown, SORT_SCAN_LIMIT) : shown;
+        const readsAll =
+          readAll ||
+          sortRef.current !== null ||
+          filterRef.current !== null ||
+          viewReadsAll(chosenView(phoneViews(value.collection), viewKeyRef.current));
+        const target = readsAll && !after ? Math.max(shown, SORT_SCAN_LIMIT) : shown;
         const found = [...value.records];
         const seen = new Set(found.map((r) => r.path));
         let labels = value.relationLabels;
+        let paths = value.relationPaths;
         let next = value.nextPath;
         while (next !== null && found.length < target) {
           const page = await read(next);
@@ -221,6 +236,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
             }
           }
           labels = { ...labels, ...page.relationLabels };
+          paths = { ...paths, ...page.relationPaths };
           if (page.records.length === 0 || page.nextPath === next) {
             next = page.nextPath === next ? null : page.nextPath;
             break;
@@ -232,12 +248,15 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         setCollection(value.collection);
         setNextPath(next);
         setRelationLabels((cur) => (after ? { ...cur, ...labels } : labels));
+        setRelationPaths((cur) => (after ? { ...cur, ...paths } : paths));
+        setTruncated(value.truncated);
         setRecords((cur) => {
           if (!after) return found;
           const held = new Set(cur.map((r) => r.path));
           return [...cur, ...found.filter((r) => !held.has(r.path))];
         });
         setReading(null);
+        return { records: found, labels };
       } catch (error) {
         if (!mounted.current || abort.signal.aborted || !signIn.isCurrent() || !active.isOpen())
           return;
@@ -302,10 +321,117 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     setSearchInput("");
     sortRef.current = null;
     setSort(null);
+    filterRef.current = null;
+    setFilter(null);
     applySearch("");
   }, [applySearch]);
-  useBackCloses(Boolean(searchInput || sort), clearQuery);
-  const shownRecords = useMemo(() => sortRecords(records, sort), [records, sort]);
+  useBackCloses(Boolean(searchInput || sort || filter), clearQuery);
+  // Reads the records not yet read, up to SORT_SCAN_LIMIT, after a sort, a filter, or a view comes to need them.
+  const readRest = useCallback(() => {
+    if (nextPathRef.current !== null && recordsRef.current.length < SORT_SCAN_LIMIT)
+      void load("refresh");
+  }, [load]);
+  const shownRecords = useMemo(
+    // A saved view's sort orders the records under the one picked here, which sorts stably.
+    () => sortRecords(sortRecords(filterRecords(records, filter), view?.sort ?? null), sort),
+    [records, filter, sort, view],
+  );
+  // A calendar names today by the day the records were read, so it moves on with the next read.
+  const sections = useMemo<{ list: readonly RecordSection[]; todayIndex: number } | null>(() => {
+    if (view?.kind === "board")
+      return { list: boardSections(shownRecords, view.field, relationLabels), todayIndex: 0 };
+    if (view?.kind !== "calendar") return null;
+    const { sections: list, todayIndex } = calendarSections(shownRecords, view.field, new Date());
+    return { list, todayIndex };
+  }, [view, shownRecords, relationLabels]);
+  // A calendar opens at today: once its days are laid out and read, and again each time it's picked.
+  const sectionListRef = useRef<SectionList<DocumentCollectionRecord, RecordSection>>(null);
+  const scrollsToToday = useRef(true);
+  const laidOut = useRef(false);
+  const scrollToToday = () => {
+    if (
+      !scrollsToToday.current ||
+      !laidOut.current ||
+      reading !== null ||
+      view?.kind !== "calendar" ||
+      !sections?.list.length
+    )
+      return;
+    scrollsToToday.current = false;
+    // A sticky day header measures at the top of the list, so this scrolls to the day's first record, which
+    // measures where it is, less its header. Index 0 is the header; every day has a record.
+    if (sections.todayIndex > 0)
+      sectionListRef.current?.scrollToLocation({
+        sectionIndex: sections.todayIndex,
+        itemIndex: 1,
+        animated: false,
+      });
+  };
+  useEffect(scrollToToday);
+  // The list can lay out before it measures today's rows: a failed scroll tries again, a few times at most.
+  const latestScrollToToday = useRef(scrollToToday);
+  latestScrollToToday.current = scrollToToday;
+  const todayRetries = useRef(0);
+  const pickView = useCallback(
+    (next: PhoneView) => {
+      // The view showing stays as it is: its list doesn't lay out again to scroll.
+      if (view && viewKeyOf(next) === viewKeyOf(view)) return;
+      scrollsToToday.current = true;
+      laidOut.current = false;
+      todayRetries.current = 0;
+      viewKeyRef.current = viewKeyOf(next);
+      setViewKey(viewKeyRef.current);
+      if (viewReadsAll(next)) readRest();
+    },
+    [view, readRest],
+  );
+  const filterable = useMemo(() => filterFields(collection?.fields ?? []), [collection]);
+  const setShownFilter = (next: RecordFilter | null) => {
+    filterRef.current = next;
+    setFilter(next);
+    if (next) readRest();
+  };
+  const pickFilter = async () => {
+    let field = filterable[0];
+    if (filterable.length > 1) {
+      const picked = await choose({
+        title: collectionWords.filterBy,
+        options: filterable.map((each) => ({ label: each.name })),
+      });
+      if (picked === null || !mounted.current) return;
+      field = filterable[picked];
+    }
+    if (!field) return;
+    // A relation's choices are the values its records hold, so they come from every record read, up to the cap.
+    let read: {
+      records: readonly DocumentCollectionRecord[];
+      labels: Readonly<Record<string, string>>;
+    } = {
+      records,
+      labels: relationLabels,
+    };
+    if (
+      field.type === "relation" &&
+      nextPathRef.current !== null &&
+      records.length < SORT_SCAN_LIMIT
+    ) {
+      const all = await load("refresh", undefined, true);
+      if (!all || !mounted.current) return;
+      read = all;
+    }
+    const choices = filterChoices(field, read.records, read.labels);
+    const picked = await choose({
+      title: field.name,
+      options: choices.map((each) => ({ label: each.label })),
+    });
+    const choice = picked === null ? undefined : choices[picked];
+    if (!choice || !mounted.current) return;
+    setShownFilter({
+      field,
+      value: choice.value,
+      label: collectionWords.filteredBy(field.name, choice.label),
+    });
+  };
   const sortFields = useMemo(
     () =>
       (collection?.fields ?? [])
@@ -335,12 +461,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       const nextSort = items[picked]?.next ?? null;
       sortRef.current = nextSort;
       setSort(nextSort);
-      if (
-        nextSort !== null &&
-        nextPathRef.current !== null &&
-        recordsRef.current.length < SORT_SCAN_LIMIT
-      )
-        void load("refresh");
+      if (nextSort !== null) readRest();
     }
   });
   const sortLabel = sort
@@ -374,30 +495,120 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       }),
     [],
   );
+  const openPath = useCallback(
+    (path: string) => router.push({ pathname: "/page", params: { path, t0: String(Date.now()) } }),
+    [router],
+  );
+  // A board's lane and a calendar's day already say the field they group by, so rows leave it out.
+  const grouped =
+    view?.kind === "board" ? view.field.name : view?.kind === "calendar" ? view.field : null;
   const rowFields = useMemo<readonly RowField[]>(
     () =>
       (collection?.fields ?? [])
-        .filter((f) => f.type !== "button")
+        .filter((f) => f.type !== "button" && f.name !== grouped)
         .map((f) => ({ name: f.name, type: fieldSpec(f).type, relation: f.type === "relation" })),
-    [collection],
+    [collection, grouped],
   );
+  const jsonLabels = useMemo(() => toJsonKeyLabels(relationLabels), [relationLabels]);
   const deletingPath = lifecycle.deletingPath;
   const renderItem = useCallback(
     ({ item }: { item: DocumentCollectionRecord }) => (
       <DocumentRecordRow
         record={item}
         fields={rowFields}
-        labels={jsonLabels}
+        labels={relationLabels}
+        jsonLabels={jsonLabels}
+        paths={relationPaths}
         canEdit={canEdit}
         deleting={deletingPath === item.path}
         onOpen={openRecord}
+        onOpenPath={openPath}
         onActions={openRecordActions}
       />
     ),
-    [canEdit, deletingPath, jsonLabels, openRecord, openRecordActions, rowFields],
+    [
+      canEdit,
+      deletingPath,
+      relationLabels,
+      jsonLabels,
+      relationPaths,
+      openRecord,
+      openPath,
+      openRecordActions,
+      rowFields,
+    ],
   );
-
+  const renderSectionHeader = useCallback(
+    ({ section }: { section: RecordSection }) => (
+      <View style={[styles.sectionHeader, { backgroundColor: theme.bg, borderColor: theme.line }]}>
+        <Text
+          style={[styles.sectionTitle, { color: theme.ink }]}
+          numberOfLines={1}
+          accessibilityRole="header"
+        >
+          {section.title}
+        </Text>
+        <Text style={[styles.sectionCount, { color: theme.subtle }]}>{section.data.length}</Text>
+      </View>
+    ),
+    [theme],
+  );
   const sorted = sort !== null;
+  const capped = reading === null && (truncated || (readsAll && nextPath !== null));
+  const listProps = {
+    style: styles.flex,
+    contentContainerStyle: { paddingBottom: insets.bottom + 16 },
+    keyboardShouldPersistTaps: "handled" as const,
+    keyExtractor: recordPath,
+    renderItem,
+    ListEmptyComponent:
+      reading === "first" ? (
+        <HoldRow />
+      ) : problem ? undefined : (
+        <EmptyLine
+          text={
+            filter && records.length
+              ? collectionWords.noFilterMatches
+              : search
+                ? collectionWords.noMatches
+                : collectionWords.noRecords
+          }
+        />
+      ),
+    ListFooterComponent:
+      reading === "more" ? (
+        <HoldRow />
+      ) : capped ? (
+        <View style={styles.sortCap}>
+          <Text style={[styles.sortCapText, { color: theme.subtle }]}>
+            {truncated
+              ? collectionWords.searchedFirst(SORT_SCAN_LIMIT)
+              : filter
+                ? collectionWords.filteredFirst(records.length)
+                : collectionWords.firstRecords(records.length)}
+          </Text>
+          {filter ? (
+            <CapAction label={collectionWords.clearFilter} onPress={() => setShownFilter(null)} />
+          ) : null}
+          {sort ? (
+            <CapAction
+              label={collectionWords.defaultOrder}
+              onPress={() => {
+                sortRef.current = null;
+                setSort(null);
+              }}
+            />
+          ) : null}
+        </View>
+      ) : undefined,
+    onEndReached: () => {
+      if (nextPath && reading === null && !readsAll) void load("more", nextPath);
+    },
+    onEndReachedThreshold: 0.5,
+    refreshControl: (
+      <RefreshControl refreshing={reading === "refresh"} onRefresh={() => void load("refresh")} />
+    ),
+  };
   const showSort = collection !== null && !missing;
   const displayName = collection?.name ?? collectionPath.split("/").pop() ?? collectionPath;
   const options = useMemo(
@@ -480,57 +691,47 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           />
         </View>
       ) : null}
-      <FlatList
-        style={styles.flex}
-        contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
-        keyboardShouldPersistTaps="handled"
-        data={shownRecords}
-        keyExtractor={recordPath}
-        renderItem={renderItem}
-        ListEmptyComponent={
-          reading === "first" ? (
-            <HoldRow />
-          ) : problem ? undefined : (
-            <EmptyLine text={search ? collectionWords.noMatches : collectionWords.noRecords} />
-          )
-        }
-        ListFooterComponent={
-          reading === "more" ? (
-            <HoldRow />
-          ) : sort !== null && nextPath !== null && reading === null ? (
-            <View style={styles.sortCap}>
-              <Text style={[styles.sortCapText, { color: theme.subtle }]}>
-                {`Sorted the first ${records.length} records.`}
-              </Text>
-              <Pressable
-                onPress={() => {
-                  sortRef.current = null;
-                  setSort(null);
-                }}
-                hitSlop={8}
-                android_ripple={ripple(theme)}
-                style={({ pressed }) => [styles.sortCapBtn, pressOpacity(pressed)]}
-                accessibilityRole="button"
-                accessibilityLabel={collectionWords.defaultOrder}
-              >
-                <Text style={[styles.sortCapAction, { color: theme.accent }]}>
-                  {collectionWords.defaultOrder}
-                </Text>
-              </Pressable>
-            </View>
-          ) : undefined
-        }
-        onEndReached={() => {
-          if (nextPath && reading === null && sort === null) void load("more", nextPath);
-        }}
-        onEndReachedThreshold={0.5}
-        refreshControl={
-          <RefreshControl
-            refreshing={reading === "refresh"}
-            onRefresh={() => void load("refresh")}
-          />
-        }
-      />
+      {collection ? (
+        <DocumentViewBar
+          views={viewList}
+          active={view}
+          onPickView={pickView}
+          canFilter={filterable.length > 0}
+          filter={filter}
+          onPickFilter={() => void pickFilter()}
+          onClearFilter={() => setShownFilter(null)}
+        />
+      ) : null}
+      {sections ? (
+        <SectionList
+          key={view ? viewKeyOf(view) : ""}
+          ref={sectionListRef}
+          sections={sections.list}
+          renderSectionHeader={renderSectionHeader}
+          stickySectionHeadersEnabled
+          // A calendar renders every row, at most SORT_SCAN_LIMIT, so it can open at any day.
+          {...(view?.kind === "calendar"
+            ? { initialNumToRender: shownRecords.length + sections.list.length * 2 }
+            : {})}
+          onContentSizeChange={() => {
+            // Mid-read this waits: the read's end scrolls, even when it brought no new days to lay out.
+            laidOut.current = true;
+            scrollToToday();
+          }}
+          onScrollToIndexFailed={() => {
+            if (todayRetries.current++ >= TODAY_RETRIES) return;
+            scrollsToToday.current = true;
+            setTimeout(() => latestScrollToToday.current(), 50);
+          }}
+          // Once someone scrolls, the calendar stays where they put it.
+          onScrollBeginDrag={() => {
+            scrollsToToday.current = false;
+          }}
+          {...listProps}
+        />
+      ) : (
+        <FlatList data={shownRecords} {...listProps} />
+      )}
       {canEdit && collection ? (
         <CreateNameSheet
           open={creating}
@@ -581,68 +782,94 @@ type RowField = {
   readonly relation: boolean;
 };
 
-/** A record's row: its title, then up to two fields that have a value. */
+function CapAction(props: { readonly label: string; readonly onPress: () => void }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={props.onPress}
+      hitSlop={8}
+      android_ripple={ripple(theme)}
+      style={({ pressed }) => [styles.sortCapBtn, pressOpacity(pressed)]}
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+    >
+      <Text style={[styles.sortCapAction, { color: theme.accent }]}>{props.label}</Text>
+    </Pressable>
+  );
+}
+
+/** A record's row: its title, up to two fields that have a value, then the records it links to. */
 const DocumentRecordRow = memo(function DocumentRecordRow(props: {
   record: DocumentCollectionRecord;
   fields: readonly RowField[];
   labels: Readonly<Record<string, string>>;
+  jsonLabels: Readonly<Record<string, string>>;
+  paths: Readonly<Record<string, string>>;
   canEdit: boolean;
   deleting: boolean;
   onOpen(record: DocumentCollectionRecord): void;
+  onOpenPath(path: string): void;
   onActions(record: DocumentCollectionRecord): void;
 }) {
-  const { record, fields, labels } = props;
+  const { record, fields, labels, paths } = props;
   const theme = useTheme();
   // Stops at the two details shown, so a wide Collection formats no fields it would drop.
   const details: string[] = [];
+  const links: Array<{ id: string; label: string; path: string }> = [];
   for (const field of fields) {
-    if (details.length === 2) break;
+    let value = record.values[field.name];
+    if (field.relation) {
+      const { linked, unlinked } = splitRelation(value, paths);
+      for (const id of linked)
+        if (links.length < ROW_LINKS && !links.some((link) => link.id === id))
+          links.push({ id, label: labels[id] ?? id, path: paths[id]! });
+      value = unlinked;
+    }
+    if (details.length === 2) continue;
     const text = rowText(
-      shownValue(
-        { type: field.type },
-        record.values[field.name],
-        {},
-        field.relation ? labels : undefined,
-      ),
+      shownValue({ type: field.type }, value, {}, field.relation ? props.jsonLabels : undefined),
       field.name,
     );
     if (text !== null) details.push(text);
   }
   return (
-    <View style={[styles.rowWrap, { borderColor: theme.line }]}>
-      <RowPressable
-        onPress={() => props.onOpen(record)}
-        android_ripple={ripple(theme)}
-        style={({ pressed }) => [styles.recordRow, pressFill(theme, pressed)]}
-        accessibilityRole="button"
-        accessibilityLabel={[record.title, ...details].join(", ")}
-      >
-        <Text style={[styles.recordTitle, { color: theme.ink }]} numberOfLines={1}>
-          {record.title}
-        </Text>
-        {details.length > 0 ? (
-          <Text style={[styles.recordDetail, { color: theme.muted }]} numberOfLines={1}>
-            {details.join(" · ")}
+    <View style={[styles.rowOuter, { borderColor: theme.line }]}>
+      <View style={styles.rowWrap}>
+        <RowPressable
+          onPress={() => props.onOpen(record)}
+          android_ripple={ripple(theme)}
+          style={({ pressed }) => [styles.recordRow, pressFill(theme, pressed)]}
+          accessibilityRole="button"
+          accessibilityLabel={[record.title, ...details].join(", ")}
+        >
+          <Text style={[styles.recordTitle, { color: theme.ink }]} numberOfLines={1}>
+            {record.title}
           </Text>
+          {details.length > 0 ? (
+            <Text style={[styles.recordDetail, { color: theme.muted }]} numberOfLines={1}>
+              {details.join(" · ")}
+            </Text>
+          ) : null}
+        </RowPressable>
+        {props.canEdit ? (
+          props.deleting ? (
+            <View style={styles.iconBtn}>
+              <ActivityIndicator size="small" accessibilityLabel={documentWords.deleting} />
+            </View>
+          ) : (
+            <Pressable
+              onPress={() => props.onActions(record)}
+              android_ripple={ripple(theme, true)}
+              style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
+              accessibilityRole="button"
+              accessibilityLabel={collectionWords.actionsFor(record.title)}
+            >
+              <Ellipsis size={18} color={theme.muted} strokeWidth={2} />
+            </Pressable>
+          )
         ) : null}
-      </RowPressable>
-      {props.canEdit ? (
-        props.deleting ? (
-          <View style={styles.iconBtn}>
-            <ActivityIndicator size="small" accessibilityLabel={documentWords.deleting} />
-          </View>
-        ) : (
-          <Pressable
-            onPress={() => props.onActions(record)}
-            android_ripple={ripple(theme, true)}
-            style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
-            accessibilityRole="button"
-            accessibilityLabel={collectionWords.actionsFor(record.title)}
-          >
-            <Ellipsis size={18} color={theme.muted} strokeWidth={2} />
-          </Pressable>
-        )
-      ) : null}
+      </View>
+      {links.length ? <RelationPills links={links} onOpen={props.onOpenPath} /> : null}
     </View>
   );
 });
@@ -970,12 +1197,18 @@ const styles = StyleSheet.create({
   pad: { paddingHorizontal: 16, paddingBottom: 8 },
   errLine: { fontSize: 14, paddingHorizontal: 16, paddingBottom: 8 },
   errPad: { paddingTop: 12 },
-  rowWrap: {
+  rowOuter: { borderBottomWidth: StyleSheet.hairlineWidth },
+  rowWrap: { flexDirection: "row", alignItems: "center", paddingRight: 4 },
+  sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 8,
+    minHeight: TOUCH,
+    paddingHorizontal: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    paddingRight: 4,
   },
+  sectionTitle: { flex: 1, fontSize: 15, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  sectionCount: { fontSize: 15, fontVariant: ["tabular-nums"] },
   recordRow: {
     flex: 1,
     minHeight: TOUCH,
