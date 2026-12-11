@@ -55,7 +55,10 @@ import {
   CollectionMigrationReviewDialog,
   type CollectionMigrationReviewDialogProps,
 } from "./CollectionMigrationReviewDialog";
-import { approveCollectionChange, discardCollectionChange } from "./collections/collectionChangeFlow";
+import {
+  approveCollectionChange,
+  discardCollectionChange,
+} from "./collections/collectionChangeFlow";
 import type { MigrationDataPreviewProps } from "./CollectionMigrationDataPreview";
 import { DatasetTransferDialog } from "./DatasetTransferDialog";
 import { CollectionHistoryPanel } from "./CollectionHistoryPanel";

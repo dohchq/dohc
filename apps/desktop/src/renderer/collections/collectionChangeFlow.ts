@@ -419,9 +419,10 @@ export async function applyCollectionChange(
     return { kind: "applied", proposal: fresh };
   } finally {
     if (!approving)
-      await discardCollectionChange(api, { workspaceId, preparationId: prepared.preparationId }).catch(
-        () => undefined,
-      );
+      await discardCollectionChange(api, {
+        workspaceId,
+        preparationId: prepared.preparationId,
+      }).catch(() => undefined);
   }
 }
 
@@ -540,9 +541,10 @@ export async function prepareCollectionChangeReview(
       files: proposal.files.map((path) => ({ path, ...sides[path]! })),
     };
   } catch (error) {
-    await discardCollectionChange(api, { workspaceId, preparationId: prepared.preparationId }).catch(
-      () => undefined,
-    );
+    await discardCollectionChange(api, {
+      workspaceId,
+      preparationId: prepared.preparationId,
+    }).catch(() => undefined);
     throw error;
   }
 }
