@@ -28,7 +28,7 @@ export const WHATS_NEW: readonly WhatsNewRelease[] = [
       {
         icon: Bot,
         title: "Your coding agents in chat",
-        body: "Connect a Claude Code, Codex, OpenCode, or T3 Code conversation as an agent. Claude Code and Codex agents remember earlier chats in each workspace.",
+        body: "Connect a Claude Code, Codex, OpenCode, or T3 Code conversation as an agent. Claude Code, Codex, and OpenCode agents remember earlier chats in each workspace.",
       },
       {
         icon: Undo2,
@@ -38,7 +38,7 @@ export const WHATS_NEW: readonly WhatsNewRelease[] = [
       {
         icon: Paperclip,
         title: "Files in chat",
-        body: "Paste, drop, or attach files in a chat. Link any chat, message, file, or Collection in a message.",
+        body: "Paste, drop, or attach files in a chat. Links that agents add to any chat, message, file, or Collection open it in dohc.",
       },
       {
         icon: Users,
@@ -48,7 +48,7 @@ export const WHATS_NEW: readonly WhatsNewRelease[] = [
       {
         icon: AppWindow,
         title: "Share apps",
-        body: "Publish an app to workspace members or on a link, where visitors sign in with an emailed code. Go back to an earlier approved version in one step.",
+        body: "Publish an app to workspace members or on a link, where visitors can sign in with an emailed code. Go back to an earlier approved version in one step.",
       },
     ],
     fixes: [
