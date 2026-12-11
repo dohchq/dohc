@@ -13,6 +13,8 @@ import { Ban, Check, CloudOff, PenSquare, Plus, User, Users, X } from "lucide-re
 import {
   directAttachmentSummary,
   directMessagePreview,
+  directShownThrough,
+  mergeDirectPage,
   type DirectAttachment,
   type DirectConversation,
   type DirectMessage,
@@ -64,8 +66,6 @@ import {
   directPersonName,
   directPresentation,
   directScreenKey,
-  mergeDirectPage,
-  directShownThrough,
   removeDirectAttachment,
   useDirectConversations,
   type DirectListState,

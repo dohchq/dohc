@@ -1,8 +1,8 @@
 import { isRecord } from "@dohc/workspace-core/records";
 import { SHA256_HEX_PATTERN } from "./wirePatterns";
 
-// Direct messages: the wire contract between the relay, the desktop app, and
-// the browser. A conversation is between two accounts on one relay and
+// Direct messages: the wire contract between the relay, the desktop and phone
+// apps, and the browser. A conversation is between two accounts on one relay and
 // belongs to no workspace. The relay is the only authority; a reader treats a
 // response these checks refuse as unreadable, never as a narrower answer.
 // Direct message channels between workspace members.
@@ -273,6 +273,38 @@ export function removeDirectAttachment(
     const { attachments: _removed, ...rest } = message;
     return next.length > 0 ? { ...rest, body, attachments: next } : { ...rest, body };
   });
+}
+
+/**
+ * The newest seq shown with every message before it, back to the first shown. A send answered after
+ * someone else's message took the seq before it leaves a gap; what is past the gap is not read yet.
+ */
+export function directShownThrough(shown: readonly DirectMessage[]): number {
+  let through = shown[0]?.seq ?? 0;
+  for (const message of shown.slice(1)) {
+    if (message.seq !== through + 1) break;
+    through = message.seq;
+  }
+  return through;
+}
+
+/**
+ * Merges a page into what is shown, by seq. Seqs count every message, so a
+ * newest page that starts past the next seq after the unbroken run shown would
+ * leave a gap: it replaces what is shown instead. A sent message already past
+ * the gap doesn't count, or a gap wider than a page would never close.
+ */
+export function mergeDirectPage(
+  shown: readonly DirectMessage[],
+  page: { readonly messages: readonly DirectMessage[] },
+  newest: boolean,
+): DirectMessage[] {
+  if (page.messages.length === 0) return [...shown];
+  if (newest && shown.length > 0 && page.messages[0]!.seq > directShownThrough(shown) + 1)
+    return [...page.messages];
+  const bySeq = new Map(shown.map((message) => [message.seq, message]));
+  for (const message of page.messages) bySeq.set(message.seq, message);
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
 export function parseDirectAttachment(value: unknown): DirectAttachment | null {

@@ -9,15 +9,18 @@ import {
   directDisplayBody,
   directMessagePreview,
   directMimeForFilename,
+  directShownThrough,
   isDirectAttachmentFilename,
   isDirectAttachmentMimeType,
   isDirectMessageBody,
   isSafeRasterImage,
+  mergeDirectPage,
   parseDirectAttachment,
   parseDirectMessage,
   removeDirectAttachment,
   sanitizeDirectAttachmentFilename,
   type DirectAttachment,
+  type DirectMessage,
 } from "./directMessages";
 
 const SHA = "a".repeat(64);
@@ -190,5 +193,56 @@ describe("direct message attachment contract", () => {
     );
     expect(removed[0]?.attachments).toBeUndefined();
     expect(removed[0]?.body).toBe(DIRECT_ATTACHMENT_REMOVED_BODY);
+  });
+});
+
+describe("direct message history", () => {
+  const message = (seq: number, body = `b-${seq}`): DirectMessage => ({
+    seq,
+    messageId: `m-${seq}`,
+    authorId: "u",
+    authorName: "U",
+    body,
+    createdAtMs: seq * 1000,
+  });
+  const seqs = (messages: readonly DirectMessage[]) => messages.map((entry) => entry.seq);
+
+  it("counts what is shown through the first gap", () => {
+    expect(directShownThrough([])).toBe(0);
+    expect(directShownThrough([message(5)])).toBe(5);
+    expect(directShownThrough([message(1), message(2), message(4)])).toBe(2);
+  });
+
+  it("merges a page by seq, the page's copy of a shared seq winning, and replaces what is shown when a newest page leaves a gap", () => {
+    const withAttachment = { ...message(2, "Photo: photo.png"), attachments: [sampleAttachment] };
+    const shown = [message(1), withAttachment];
+
+    const removed = message(2, DIRECT_ATTACHMENT_REMOVED_BODY);
+    const refreshed = mergeDirectPage(shown, { messages: [removed, message(3)] }, true);
+    expect(seqs(refreshed)).toEqual([1, 2, 3]);
+    expect(refreshed[1]).toEqual(removed);
+
+    // An older page goes before what is shown.
+    expect(
+      seqs(
+        mergeDirectPage([message(3), message(4)], { messages: [message(1), message(2)] }, false),
+      ),
+    ).toEqual([1, 2, 3, 4]);
+
+    // A newest page past the next seq replaces what is shown; a sent message past a gap joins it.
+    expect(seqs(mergeDirectPage(shown, { messages: [message(5), message(6)] }, true))).toEqual([
+      5, 6,
+    ]);
+    expect(seqs(mergeDirectPage(shown, { messages: [message(5)] }, false))).toEqual([1, 2, 5]);
+
+    // A sent message past a gap doesn't count toward the run, so the newest page that fills the gap joins.
+    const sentPastGap = [message(1), message(2), message(4)];
+    expect(
+      seqs(mergeDirectPage(sentPastGap, { messages: [message(3), message(4)] }, true)),
+    ).toEqual([1, 2, 3, 4]);
+
+    const unchanged = mergeDirectPage(shown, { messages: [] }, true);
+    expect(unchanged).toEqual(shown);
+    expect(unchanged).not.toBe(shown);
   });
 });

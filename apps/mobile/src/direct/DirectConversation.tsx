@@ -7,6 +7,8 @@ import {
   DIRECT_MESSAGE_BODY_MAX_BYTES,
   directAttachmentSummary,
   directMimeForFilename,
+  directShownThrough,
+  mergeDirectPage,
   type DirectAttachment,
   type DirectMemberPick,
   type DirectMessage,
@@ -63,8 +65,6 @@ import { ServerError, shownProblem } from "../server/client";
 import {
   directDisplayBody,
   directPersonName,
-  directShownThrough,
-  mergeDirectPage,
   readRefreshedDirectWindow,
   removeDirectAttachment,
   sanitizeDirectAttachmentFilename,
