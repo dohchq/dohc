@@ -199,7 +199,9 @@ describe("link spelling", () => {
       doc.destroy();
     }
   });
-  it("keeps refusing a witness saved without spellings that only the short reading would prove", () => {
+  // The first reading writes the link text's `+` as `&#43;`, which shows as
+  // `+`, so a witness saved under either reading proves the note.
+  it("proves a witness saved without spellings when the first reading keeps the meaning", () => {
     const source = "Go https://a.example/x++z end.\n";
     const projected = (linkSpelling: boolean) => {
       const doc = markdownToYDoc(source, { linkSpelling });
@@ -209,7 +211,7 @@ describe("link spelling", () => {
         doc.destroy();
       }
     };
-    expect(checkMarkdownWitness(source, sha(source), sha(projected(false)))).toBe(false);
+    expect(checkMarkdownWitness(source, sha(source), sha(projected(false)))).toBe(true);
     expect(checkMarkdownWitness(source, sha(source), sha(projected(true)))).toBe(true);
   });
 

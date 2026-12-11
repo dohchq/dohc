@@ -44,7 +44,9 @@ it("flags every CommonMark example whose meaning an edit would change", () => {
     })
     .map((example) => example.example);
   expect(commonmark.examples).toHaveLength(646);
-  expect(changed).toHaveLength(115);
+  // A character reference shows as its character, so `&#32;` or `&#42;`
+  // where the file had a space or `*` keeps the meaning.
+  expect(changed).toHaveLength(80);
   expect(misses).toEqual([]);
   // Example 353, `` `foo`bar` ``, differs only in a code span marked reads
   // two ways. Flagging more would open ordinary notes read-only.
@@ -93,6 +95,19 @@ it.each(["Paths a&#42;b&#42;c C:\\Users foo_bar\n", "&#42;so&#42; and &#95;so&#9
     expect(isLossyMarkdown(markdown)).toBe(false);
   },
 );
+
+it.each(["Paris office\n", "- 10 km\n", "Option Space and &#xA0;\n"])(
+  "does not flag a non-breaking space dohc saves as a reference: %j",
+  (markdown) => {
+    expect(yDocToMarkdown(markdownToYDoc(markdown))).toContain("&#160;");
+    expect(isLossyMarkdown(markdown)).toBe(false);
+  },
+);
+
+it("still tells a reference to markup from the markup itself", () => {
+  expect(sameMarkdownMeaning("a &#60;b&#62; c\n", "a <b> c\n")).toBe(false);
+  expect(sameMarkdownMeaning("a &#38;amp; b\n", "a &amp; b\n")).toBe(false);
+});
 
 it("does not flag a respelling that keeps the meaning", () => {
   expect(isLossyMarkdown("Title\n=====\n\n* one\n* two\n\n_emphasis_\n")).toBe(false);
