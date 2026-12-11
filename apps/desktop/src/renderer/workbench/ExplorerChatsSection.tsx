@@ -6,7 +6,7 @@ import type { ChatUnreadSnapshot } from "../shell/chatUnread";
 import { chatEditorPath } from "../shell/chatsNav";
 import { ROW_PRESS, SectionActionButton } from "../ui/controls";
 import { AgentGlyph } from "../ui/KindGlyph";
-import { Menu, type MenuEntry } from "../ui/Menu";
+import { Menu, MENU_SEPARATOR, type MenuEntry } from "../ui/Menu";
 import { middleClick } from "../ui/middleClick";
 import {
   agentChatIdentity,
@@ -15,6 +15,8 @@ import {
   type SettingsAgent,
 } from "./agentChat";
 import { NavRow } from "./ChatNavRow";
+import { markChatRead, setChatArchived } from "./chatRowActions";
+import { chatRowMenuItems, type ChatRowMenuTarget } from "./chatRowMenu";
 import { UnreadPill } from "./ChatsControls";
 import type { ChatsNav } from "./ChatsView";
 import { directPersonName, useDirectConversations } from "./directConversations";
@@ -38,10 +40,32 @@ export interface ExplorerChatsSectionProps {
   onOpenAllChats: () => void;
   onNewGroup?: () => void;
   onAddAgent?: () => void;
+  // Mark as read and Archive report here, as they do from the Chats tab.
+  onError?: (message: string, cause?: unknown, retry?: () => void) => void;
+  onNotice?: (message: string, undo?: () => void) => void;
 }
 
 type ChatDestination = Extract<ChatsNav, { level: "channel" | "direct" }>;
-type Row = { nav: ChatDestination; title: string; unread: number; running?: boolean };
+type Row = {
+  nav: ChatDestination;
+  title: string;
+  unread: number;
+  running?: boolean;
+  markRead?: () => void;
+};
+
+const NOTHING = () => undefined;
+
+const noRowActions = {
+  markRead: NOTHING,
+  setArchived: NOTHING,
+  addPeople: NOTHING,
+  leave: NOTHING,
+  openGroupSettings: NOTHING,
+  setAgentEnabled: NOTHING,
+  removeAgent: NOTHING,
+  hideChat: NOTHING,
+};
 
 export function ExplorerChatsSection(props: ExplorerChatsSectionProps) {
   if (!props.chatsEnabled) {
@@ -60,7 +84,9 @@ export function ExplorerChatsSection(props: ExplorerChatsSectionProps) {
 function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
   const { workspaceId, agentFilter, activeChatPath, activeSidePanePath, onOpenAllChats } = props;
   const openInTab = props.onOpenInTab ?? props.onOpenChat;
-  const { state } = useDirectConversations();
+  const { state, store } = useDirectConversations();
+  const workspaceRef = useRef(workspaceId);
+  workspaceRef.current = workspaceId;
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
@@ -107,10 +133,15 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
     });
   }
   const conversations = state.status === "ready" ? state.conversations : [];
-  for (const { conversationId, person, unread } of conversations) {
+  for (const { conversationId, person, unread, last } of conversations) {
     const title = directPersonName(person);
     const nav = { level: "direct" as const, conversationId, title };
-    rows.push({ nav, title, unread: person.blocked ? 0 : unread });
+    rows.push({
+      nav,
+      title,
+      unread: person.blocked ? 0 : unread,
+      markRead: () => store.markRead(conversationId, last.seq),
+    });
   }
   rows.sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0));
   const byPath = new Map(rows.map((row) => [chatEditorPath(row.nav), row]));
@@ -150,6 +181,50 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
         onSelect: () => openBeside(menuRow.nav),
       });
     }
+    const rowItems = rowMenuItems(menuRow);
+    if (rowItems.length > 0) menuItems.push(MENU_SEPARATOR, ...rowItems);
+  }
+  // The row's own actions, as its menu in the Chats tab lists them. Actions that need the chat's
+  // details, such as Add people or Leave Group, stay in the Chats tab.
+  function rowMenuItems(row: Row): MenuEntry[] {
+    const onError = props.onError;
+    if (!onError) return [];
+    const unread = row.unread > 0;
+    const { nav } = row;
+    if (nav.level === "direct")
+      return row.markRead
+        ? chatRowMenuItems(
+            { kind: "person", unread, block: null },
+            { ...noRowActions, markRead: row.markRead },
+          )
+        : [];
+    const channel = { workspaceId, channelId: nav.channel.id, label: row.title, onError };
+    const target: ChatRowMenuTarget =
+      nav.channel.kind === "agent"
+        ? {
+            kind: "agent",
+            unread,
+            archived: false,
+            removed: false,
+            enabled: null,
+            canRemove: false,
+          }
+        : {
+            kind: "group",
+            unread,
+            archived: false,
+            canAddPeople: false,
+            canLeave: false,
+            hasSettings: false,
+            hasFolder: false,
+          };
+    return chatRowMenuItems(target, {
+      ...noRowActions,
+      markRead: () =>
+        void markChatRead({ ...channel, current: () => workspaceRef.current === workspaceId }),
+      setArchived: (archived) =>
+        void setChatArchived({ ...channel, archived, onNotice: props.onNotice }),
+    });
   }
   const createItems: MenuEntry[] = [];
   if (props.onNewGroup) {
