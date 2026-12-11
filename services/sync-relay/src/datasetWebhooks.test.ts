@@ -146,7 +146,7 @@ const unusedAdapter = new Proxy({} as IncomingWebhookDrainAdapter, {
 async function setup() {
   let clock = 1_760_000_000_000;
   const storage = (await testStorage()) as StorageContext;
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   initializeAccountDeletion(storage, FENCE_KEY);
   pushFile(storage, "orders-dataset", null, {
     path: "Orders/dataset.json",
@@ -157,6 +157,7 @@ async function setup() {
     publicEditRelease: undefined,
     storage,
     directory,
+    blobDirectory: join(directory, "blobs"),
     limits,
     nowMs: () => clock,
     onShutdownError(error) {
