@@ -23,6 +23,7 @@ import {
   HistoryStillPausedError,
   ipcWireError,
   isChatMentionPageChanged,
+  isHistoryCatchingUp,
   isShareReadOnlyRefusal,
   liveEditingStoppedPaths,
   needsNewerDohc,
@@ -368,6 +369,20 @@ it("reads every page whose live editing stopped from Try again on History, whole
     `HistoryStillPausedError [live-editing-stopped]: History is still paused. ["notes/plan.md"]`,
   ])
     expect(liveEditingStoppedPaths(wire(text))).toEqual([]);
+});
+
+it("words a capture that did not settle without the workspace's ID", () => {
+  // As workspaceEngineCaptureLiveStore.ts throws it.
+  const received = acrossIpc(
+    Object.assign(new Error("Engine capture for 56e46f35-workspace did not settle."), {
+      name: "EngineCaptureNotSettledError",
+    }),
+  );
+  const message = ipcErrorMessage(received, "dohc could not list every kept change.");
+  expect(message).toContain("dohc could not list every kept change.");
+  expect(message).toContain("dohc is still reading this workspace's files.");
+  expect(message).not.toContain("56e46f35");
+  expect(isHistoryCatchingUp(received)).toBe(true);
 });
 
 it("classifies transient peek read errors separately from permanent refusals and missing targets", () => {

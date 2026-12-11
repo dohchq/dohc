@@ -963,7 +963,11 @@ export function AppsSection(props: {
       </div>
       {collapsible ? (
         <div id={listId}>
-          {failed ? <RetryRow testId="sites-failed" onRetry={props.apps.retry} /> : null}
+          {failed ? (
+            <RetryRow testId="sites-failed" onRetry={props.apps.retry}>
+              dohc could not load apps.
+            </RetryRow>
+          ) : null}
           {visible.length > 0 ? (
             <div className="space-y-1.5 px-1.5 pt-1">
               {visible.map((row) => {

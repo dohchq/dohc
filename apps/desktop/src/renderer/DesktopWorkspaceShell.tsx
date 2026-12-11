@@ -7550,10 +7550,12 @@ function WorkspaceShell(props: {
       readCloudStatusAgainIfBusy();
       if (!affectsFiles) return;
       if (mode !== "skip" || !hasCommittedListing()) {
-        void refreshFiles(mode === "full" ? {} : { allowCached: true }).catch((error) => {
-          if (!workspaceAdmission.superseded)
-            reportShellError("dohc could not refresh workspace files.", error);
-        });
+        const refresh = (options: { allowCached?: true }) =>
+          void refreshFiles(options).catch((error) => {
+            if (!workspaceAdmission.superseded)
+              reportShellError("dohc could not refresh workspace files.", error, () => refresh({}));
+          });
+        refresh(mode === "full" ? {} : { allowCached: true });
       }
       void refreshHistory().catch((error) => {
         if (!workspaceAdmission.superseded)

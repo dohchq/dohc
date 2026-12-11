@@ -46,12 +46,14 @@ const fsHooks: {
   beforeOpen?: (path: string) => Promise<void>;
   opened?: (path: string, handle: FileHandle) => FileHandle;
   afterMkdir?: (path: string) => Promise<void>;
+  beforeReaddir?: (path: string) => void;
 } = {};
 afterEach(() => {
   delete fsHooks.lstatResult;
   delete fsHooks.beforeOpen;
   delete fsHooks.opened;
   delete fsHooks.afterMkdir;
+  delete fsHooks.beforeReaddir;
 });
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -70,6 +72,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       const handle = await actual.open(...args);
       return fsHooks.opened?.(String(args[0]), handle) ?? handle;
     }) as typeof actual.open,
+    readdir: (async (...args: Parameters<typeof actual.readdir>) => {
+      fsHooks.beforeReaddir?.(String(args[0]));
+      return actual.readdir(...args);
+    }) as typeof actual.readdir,
     mkdir: (async (...args: Parameters<typeof actual.mkdir>) => {
       const made = await actual.mkdir(...args);
       await fsHooks.afterMkdir?.(String(args[0]));
@@ -154,6 +160,30 @@ describe("listFiles", () => {
     const result = await listFiles(root);
     expect(result.files).toEqual([{ path: "real.md", kind: "file" }]);
     expect(result.folders).toEqual([]);
+  });
+
+  it("lists an unreadable folder, empty, beside the rest of the workspace", async () => {
+    await mkdir(join(root, "private"));
+    await writeFile(join(root, "private", "hidden.md"), "");
+    await writeFile(join(root, "ok.md"), "");
+    const denied = (path: string) => {
+      const error = Object.assign(new Error(`EACCES: permission denied, scandir ${path}`), {
+        code: "EACCES",
+      });
+      throw error;
+    };
+    fsHooks.beforeReaddir = (path) => {
+      if (path === join(root, "private")) denied(path);
+    };
+    expect(await listFiles(root)).toEqual({
+      files: [{ path: "ok.md", kind: "file" }],
+      folders: ["private"],
+    });
+    // The workspace folder itself still fails the listing.
+    fsHooks.beforeReaddir = (path) => {
+      if (path === root) denied(path);
+    };
+    await expect(listFiles(root)).rejects.toThrow(/EACCES/);
   });
 });
 
