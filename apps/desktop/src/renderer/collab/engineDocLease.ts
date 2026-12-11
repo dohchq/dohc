@@ -218,6 +218,7 @@ function makeTransport(
         ...(result.sharedWaiting ? { sharedWaiting: result.sharedWaiting } : {}),
         ...(result.documentUnavailable ? { documentUnavailable: true } : {}),
         ...(result.captureHeld ? { captureHeld: true } : {}),
+        ...(result.outsideWriteWaiting ? { outsideWriteWaiting: true } : {}),
         ...(result.engineMayHoldDocument ? { engineMayHoldDocument: true } : {}),
         ...(result.engineRefusedOpen ? { engineRefusedOpen: result.engineRefusedOpen } : {}),
         ...(result.artifactAssetsInvalid ? { artifactAssetsInvalid: true } : {}),
