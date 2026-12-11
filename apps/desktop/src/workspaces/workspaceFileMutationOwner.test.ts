@@ -536,6 +536,17 @@ describe("WorkspaceFileMutationOwner", () => {
     await expect(create(".env", "KEY=1\n")).resolves.toEqual({ path: ".env" });
     expect(written).toHaveLength(3);
     expect(await readFile(join(test.rootPath, ".env"), "utf8")).toBe("KEY=1\n");
+    // A name that resolves into a folder History doesn't record is written plainly too.
+    await mkdir(join(test.rootPath, ".dohc"), { recursive: true });
+    await writeFile(
+      join(test.rootPath, ".dohc", "files.toml"),
+      '[[rule]]\npath = "private/**"\ntracked = false\n',
+    );
+    await mkdir(join(test.rootPath, "private"));
+    await symlink(join(test.rootPath, "private"), join(test.rootPath, "notes"), "junction");
+    await expect(create("notes/plan.md", "")).resolves.toEqual({ path: "notes/plan.md" });
+    expect(written).toHaveLength(3);
+    expect(await readFile(join(test.rootPath, "private", "plan.md"), "utf8")).toBe("");
   });
 
   it("starts move and delete only after an earlier exclusive operation releases", async () => {

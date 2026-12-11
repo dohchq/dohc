@@ -122,9 +122,11 @@ async function createAuthoredFile(
   rootPath: string,
   target: string,
   path: string,
+  resolved: string,
   text: string,
 ): Promise<boolean> {
-  if (!historyPathAdmission(await readWorkspaceEnginePolicy(rootPath))(path)) return false;
+  const allowed = historyPathAdmission(await readWorkspaceEnginePolicy(rootPath));
+  if (!allowed(path) || !allowed(resolved)) return false;
   const content =
     text === "" && liveDocumentKindForPath(path) === "scene" ? EMPTY_EXCALIDRAW_DOCUMENT : text;
   try {
@@ -319,13 +321,14 @@ export function createWorkspaceFileMutationOwner<
                   exclusive: input.exclusive,
                   ...(capture
                     ? {
-                        createAuthored: (target: string, path: string) =>
+                        createAuthored: (target: string, path: string, resolved: string) =>
                           createAuthoredFile(
                             capture,
                             person,
                             workspace.rootPath,
                             target,
                             path,
+                            resolved,
                             input.initialText,
                           ),
                       }
