@@ -36,7 +36,7 @@ async function fixture(
     streamIdentity: "stream",
   });
   expect(
-    f.storage.inviteWorkspaceMember({
+    f.storage.members.invite({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       workspaceName: "Plans",
@@ -49,7 +49,7 @@ async function fixture(
     }),
   ).toMatchObject({ ok: true });
   expect(
-    f.storage.setWorkspaceMemberLevel({
+    f.storage.members.setLevel({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       level: options.level ?? "edit",
@@ -205,7 +205,7 @@ it.each([
   [
     "the members' level drops to View",
     (f: Awaited<ReturnType<typeof fixture>>) =>
-      f.storage.setWorkspaceMemberLevel({
+      f.storage.members.setLevel({
         workspaceId: scope.workspaceId,
         actorUserId: "owner-1",
         level: "view",
@@ -217,7 +217,7 @@ it.each([
   [
     "the owner removes the member",
     (f: Awaited<ReturnType<typeof fixture>>) =>
-      f.storage.removeWorkspaceMember({
+      f.storage.members.remove({
         workspaceId: scope.workspaceId,
         actorUserId: "owner-1",
         memberId: "member-entry",
@@ -227,12 +227,12 @@ it.each([
   [
     "the member leaves",
     (f: Awaited<ReturnType<typeof fixture>>) =>
-      f.storage.leaveWorkspace({ workspaceId: scope.workspaceId, userId: "member-1", nowMs: 7 }),
+      f.storage.members.leave({ workspaceId: scope.workspaceId, userId: "member-1", nowMs: 7 }),
   ],
   [
     "the owner ends membership",
     (f: Awaited<ReturnType<typeof fixture>>) =>
-      f.storage.endWorkspaceMembership({
+      f.storage.members.end({
         workspaceId: scope.workspaceId,
         actorUserId: "owner-1",
         nowMs: 7,
@@ -261,7 +261,7 @@ it("refuses an Admin's waiting open at once when they become a Member under a Vi
     }),
   ).toMatchObject({ ok: true });
   const role = (next: "admin" | "member") =>
-    f.storage.setWorkspaceMemberRole({
+    f.storage.members.setRole({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       memberId: "member-entry",

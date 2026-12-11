@@ -968,7 +968,7 @@ export function createDatasetRoutes(
         error.code === "not_found" &&
         GOVERNANCE_ACTIONS.includes(route.action) &&
         !storage.workspaces.isOwnedBy(route.workspaceId, auth.userId) &&
-        storage.workspaceRoleOf(route.workspaceId, auth.userId)?.role !== "admin"
+        storage.members.roleOf(route.workspaceId, auth.userId)?.role !== "admin"
       )
         throw relayError("members_forbidden");
       if (

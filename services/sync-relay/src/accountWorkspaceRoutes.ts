@@ -110,7 +110,7 @@ export function createAccountWorkspaceRoutes(options: {
           cursor: result.cursor,
         });
       }
-      if (!storage.workspaceRoleOf(route.workspaceId, caller.userId)) throw notFound();
+      if (!storage.members.roleOf(route.workspaceId, caller.userId)) throw notFound();
       const body = await readJsonObject(request);
       const keys = Object.keys(body);
       if (keys.length !== 1 || keys[0] !== "cursor") {
@@ -154,7 +154,7 @@ export function createAccountWorkspaceRoutes(options: {
     }
     if (request.method !== "PATCH") throw relayError("method_not_allowed");
     const userId = await account(request);
-    if (!storage.workspaceRoleOf(route.workspaceId, userId)) throw notFound();
+    if (!storage.members.roleOf(route.workspaceId, userId)) throw notFound();
     const body = await readJsonObject(request);
     const keys = Object.keys(body);
     if (keys.length !== 1 || keys[0] !== "showOnPhone" || typeof body.showOnPhone !== "boolean") {

@@ -707,7 +707,7 @@ it.each(["expiry", "demotion", "removal"])(
         other = openSyncRelayStorage(relay.path, relay.config);
         cleanup.push(async () => other.close());
         expect(
-          other.inviteWorkspaceMember({
+          other.members.invite({
             ...member,
             workspaceName: "Plans",
             recipientUserId: "member-1",
@@ -717,7 +717,7 @@ it.each(["expiry", "demotion", "removal"])(
             newGrantId: () => "member-grant",
           }),
         ).toMatchObject({ ok: true });
-        expect(other.setWorkspaceMemberLevel({ ...level, level: "edit" })).toEqual({ ok: true });
+        expect(other.members.setLevel({ ...level, level: "edit" })).toEqual({ ok: true });
         expect(
           other.revokeShareGrant({
             shareId: scope.shareId,
@@ -741,8 +741,8 @@ it.each(["expiry", "demotion", "removal"])(
     expect(f.storage.serviceHostEnrollmentCovered(f.enrollment()!)).toBe(true);
     if (change === "expiry") clock.mockReturnValue(now + 500);
     if (change === "demotion")
-      expect(other.setWorkspaceMemberLevel({ ...level, level: "view" })).toEqual({ ok: true });
-    if (change === "removal") expect(other.endWorkspaceMembership(member)).toEqual({ ok: true });
+      expect(other.members.setLevel({ ...level, level: "view" })).toEqual({ ok: true });
+    if (change === "removal") expect(other.members.end(member)).toEqual({ ok: true });
     expect(f.storage.serviceHostEnrollmentCovered(f.enrollment()!)).toBe(false);
     await vi.waitFor(() => expect(f.updates.at(-1)?.documents).toEqual([]), { timeout: 2_000 });
   },

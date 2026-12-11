@@ -1116,7 +1116,7 @@ it.skipIf(engine.missing)(
     });
     await owner.sync();
     expect(
-      storage.inviteWorkspaceMember({
+      storage.members.invite({
         workspaceId: WORKSPACE,
         actorUserId: "owner",
         workspaceName: "Trip",

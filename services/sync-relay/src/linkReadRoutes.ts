@@ -46,7 +46,6 @@ export function createLinkReadRoutes(
     | "getShare"
     | "getShareGrant"
     | "getShareLabels"
-    | "getWorkspaceMembershipByShare"
     | "getEpochLogFloor"
     | "readCurrentFileState"
     | "currentFileBlobByteLength"
@@ -55,8 +54,7 @@ export function createLinkReadRoutes(
     | "automationSwitchableFolder"
     | "currentFileObjectId"
     | "indexReceivedWorkTargets"
-    | "workspaceRoleOf"
-    | "workspaceLevelChangedBy"
+    | "members"
     | "readShareTx"
     | "listAccountWorkspaces"
   > &
@@ -114,14 +112,12 @@ export function createLinkReadRoutes(
   const linkSubjectName = (shareId: string, request: Request, readerFiles: ShareSelector) =>
     storage.getShareLabels(shareId, isMemberRequest(request) ? "member" : "link", readerFiles)
       .subjectName ??
-    (isMemberRequest(request)
-      ? storage.getWorkspaceMembershipByShare(shareId)?.workspaceName
-      : null) ??
+    (isMemberRequest(request) ? storage.members.membershipByShare(shareId)?.workspaceName : null) ??
     null;
   // A member hears who last set the members' level, named from the relay's own record of the change.
   const levelChangedBy = async (workspaceId: string, userId: string) => {
-    if (storage.workspaceRoleOf(workspaceId, userId)?.role !== "member") return {};
-    const changedBy = storage.workspaceLevelChangedBy(workspaceId);
+    if (storage.members.roleOf(workspaceId, userId)?.role !== "member") return {};
+    const changedBy = storage.members.levelChangedBy(workspaceId);
     const name =
       changedBy === null ? null : await accountDisplayName(lookupUserDisplayName, changedBy);
     return name === null ? {} : { levelChangedBy: name };

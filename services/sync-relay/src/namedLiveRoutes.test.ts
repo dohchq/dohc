@@ -736,7 +736,7 @@ it("rechecks no live connection for a Group's posts, and still closes the socket
     people.every((person) => sockets.get(person)!.ws.readyState === WebSocket.OPEN);
   post();
   expect(
-    f.storage.removeWorkspaceMember({
+    f.storage.members.remove({
       workspaceId,
       actorUserId: "owner-1",
       memberId: "member-1",
@@ -755,7 +755,7 @@ it("rechecks no live connection for a Group's posts, and still closes the socket
   expect(open([3, 4])).toBe(true);
   post();
   expect(
-    f.storage.setWorkspaceMemberLevel({
+    f.storage.members.setLevel({
       workspaceId,
       actorUserId: "owner-1",
       level: "comment",

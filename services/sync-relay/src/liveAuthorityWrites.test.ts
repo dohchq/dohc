@@ -40,7 +40,7 @@ async function community() {
     streamIdentity: "stream",
   });
   expect(
-    storage.inviteWorkspaceMember({
+    storage.members.invite({
       workspaceId,
       actorUserId: "owner-1",
       workspaceName: "Plans",
@@ -53,7 +53,7 @@ async function community() {
     }),
   ).toMatchObject({ ok: true });
   expect(
-    storage.setWorkspaceMemberLevel({
+    storage.members.setLevel({
       workspaceId,
       actorUserId: "owner-1",
       level: "edit",

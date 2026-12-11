@@ -184,26 +184,12 @@ export function hashWorkspaceInviteToken(token: string, key: string | Uint8Array
 
 type MemberRouteStorage = Pick<
   SyncRelayStorage,
-  | "readWorkspaceMembers"
-  | "inviteWorkspaceMember"
-  | "setWorkspaceMemberLevel"
-  | "setWorkspaceMemberRole"
-  | "removeWorkspaceMember"
-  | "letWorkspaceMemberBackIn"
-  | "leaveWorkspace"
-  | "endWorkspaceMembership"
-  | "changeWorkspaceInviteLink"
-  | "previewWorkspaceJoin"
-  | "joinWorkspace"
-  | "createWorkspaceGroup"
-  | "setWorkspaceGroupRule"
+  | "members"
   | "deleteWorkspaceMessage"
   | "changeFolderRule"
   | "removeFolderMarkers"
   | "readFolderRules"
   | "listAccountWorkspaces"
-  | "listJoinedWorkspaces"
-  | "workspaceRoleOf"
 >;
 
 export function createWorkspaceMemberRoutes(options: {
@@ -318,7 +304,7 @@ export function createWorkspaceMemberRoutes(options: {
     answer?: ShareInvitationEmailAnswer,
     callOptions?: { phone?: boolean; stillAllowed?: () => boolean },
   ) => {
-    let snapshot = storage.readWorkspaceMembers(workspaceId, userId);
+    let snapshot = storage.members.read(workspaceId, userId);
     for (;;) {
       if (!snapshot || (callOptions?.stillAllowed && !callOptions.stillAllowed())) throw notFound();
       const body = { ...(await view(snapshot, callOptions?.phone)), ...answer };
@@ -326,7 +312,7 @@ export function createWorkspaceMemberRoutes(options: {
       // Without this check a removed or demoted admin receives emails and the
       // invite link, or a workspace hidden from the phone still answers it.
       if (callOptions?.stillAllowed && !callOptions.stillAllowed()) throw notFound();
-      const current = storage.readWorkspaceMembers(workspaceId, userId);
+      const current = storage.members.read(workspaceId, userId);
       if (current?.viewer.role === snapshot.viewer.role)
         return jsonResponse(body, 200, { "cache-control": "private, no-store" });
       snapshot = current;
@@ -505,7 +491,7 @@ export function createWorkspaceMemberRoutes(options: {
         throw badRequest("a Group's rule takes only level");
       const level =
         input.level === null ? undefined : storedLevel(parseGroupRuleLevel(input.level));
-      const result = storage.setWorkspaceGroupRule({
+      const result = storage.members.setGroupRule({
         workspaceId: route.workspaceId,
         channelWireId: route.channelWireId,
         actorUserId: userId,
@@ -532,10 +518,10 @@ export function createWorkspaceMemberRoutes(options: {
         owned: storage
           .listAccountWorkspaces(userId)
           .filter(
-            ({ workspaceId }) => storage.workspaceRoleOf(workspaceId, userId)?.role === "owner",
+            ({ workspaceId }) => storage.members.roleOf(workspaceId, userId)?.role === "owner",
           )
           .map(({ workspaceId, name }) => ({ workspaceId, name })),
-        joined: storage.listJoinedWorkspaces(userId),
+        joined: storage.members.joined(userId),
       };
       return jsonResponse(body, 200, { "cache-control": "private, no-store" });
     }
@@ -545,7 +531,7 @@ export function createWorkspaceMemberRoutes(options: {
       if (!linkKey) throw notFound();
       const secretHash = hashToken(parseToken((await readJsonObject(request)).token));
       if (route.route === "members-join-preview") {
-        const preview = storage.previewWorkspaceJoin({ secretHash, userId });
+        const preview = storage.members.previewJoin({ secretHash, userId });
         if (!preview) throw notFound();
         const body: WorkspaceJoinPreview = {
           workspaceName: preview.workspaceName,
@@ -555,7 +541,7 @@ export function createWorkspaceMemberRoutes(options: {
         };
         return jsonResponse(body, 200, { "cache-control": "private, no-store" });
       }
-      const joined = storage.joinWorkspace({
+      const joined = storage.members.join({
         secretHash,
         userId,
         newMemberId: options.newId,
@@ -592,7 +578,7 @@ export function createWorkspaceMemberRoutes(options: {
             : null;
       if (!place) throw badRequest("shareId is invalid");
       const group = parseGroup(input);
-      const created = storage.createWorkspaceGroup({
+      const created = storage.members.createGroup({
         ...place,
         actorUserId: userId,
         ...group,
@@ -647,7 +633,7 @@ export function createWorkspaceMemberRoutes(options: {
         const workspaceName = parseWorkspaceName(input.workspaceName);
         const resolved = await options.resolveUserIdByEmail(email);
         const invite = (recipientUserId: string | null) =>
-          storage.inviteWorkspaceMember({
+          storage.members.invite({
             workspaceId,
             actorUserId: userId,
             workspaceName,
@@ -671,7 +657,7 @@ export function createWorkspaceMemberRoutes(options: {
         // Each email goes out once a minute at most, while the invite still
         // stands and the inviter may still invite.
         const stillInvited = () => {
-          const current = storage.readWorkspaceMembers(workspaceId, userId);
+          const current = storage.members.read(workspaceId, userId);
           const membership = current?.membership;
           const entry = current?.members.find(
             (member) =>
@@ -708,7 +694,7 @@ export function createWorkspaceMemberRoutes(options: {
           throw badRequest('level must be "view", "comment", or "edit"');
         const workspaceName = parseWorkspaceName(input.workspaceName);
         settle(
-          storage.setWorkspaceMemberLevel({
+          storage.members.setLevel({
             workspaceId,
             actorUserId: userId,
             level: input.level,
@@ -724,7 +710,7 @@ export function createWorkspaceMemberRoutes(options: {
         if (input.role !== "admin" && input.role !== "member")
           throw badRequest('role must be "admin" or "member"');
         settle(
-          storage.setWorkspaceMemberRole({
+          storage.members.setRole({
             workspaceId,
             actorUserId: userId,
             memberId: route.memberId,
@@ -736,7 +722,7 @@ export function createWorkspaceMemberRoutes(options: {
       }
       case "members-remove":
         settle(
-          storage.removeWorkspaceMember({
+          storage.members.remove({
             workspaceId,
             actorUserId: userId,
             memberId: route.memberId,
@@ -747,7 +733,7 @@ export function createWorkspaceMemberRoutes(options: {
         return respondWithView(workspaceId, userId);
       case "members-let-back-in":
         settle(
-          storage.letWorkspaceMemberBackIn({
+          storage.members.letBackIn({
             workspaceId,
             actorUserId: userId,
             memberId: route.memberId,
@@ -763,7 +749,7 @@ export function createWorkspaceMemberRoutes(options: {
         if (input.action !== "turn-off" && (!linkKey || !shareWebOrigin)) throw notFound();
         const workspaceName = parseWorkspaceName(input.workspaceName);
         settle(
-          storage.changeWorkspaceInviteLink({
+          storage.members.changeInviteLink({
             workspaceId,
             actorUserId: userId,
             action: input.action,
@@ -788,13 +774,10 @@ export function createWorkspaceMemberRoutes(options: {
         return respondWithView(workspaceId, userId);
       }
       case "members-leave":
-        settle(storage.leaveWorkspace({ workspaceId, userId, nowMs }), workspaceId);
+        settle(storage.members.leave({ workspaceId, userId, nowMs }), workspaceId);
         return jsonResponse({ ok: true }, 200, { "cache-control": "no-store" });
       case "members-end":
-        settle(
-          storage.endWorkspaceMembership({ workspaceId, actorUserId: userId, nowMs }),
-          workspaceId,
-        );
+        settle(storage.members.end({ workspaceId, actorUserId: userId, nowMs }), workspaceId);
         return respondWithView(workspaceId, userId);
       case "members-folder-rules": {
         const change = parseFolderRuleChange(input);

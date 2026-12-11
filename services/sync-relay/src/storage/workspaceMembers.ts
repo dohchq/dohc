@@ -23,10 +23,9 @@ import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
 import {
   insertCreatedGroupRule,
   readWorkspaceGroupRules,
+  setWorkspaceGroupRule,
   type GroupMembersLevel,
 } from "./groupRules";
-
-export { setWorkspaceGroupRule } from "./groupRules";
 import { workspaceUsageBytes } from "./workspaces";
 import {
   standingFor,
@@ -34,8 +33,6 @@ import {
   workspaceStanding,
   type WorkspaceStanding,
 } from "./workspaceStanding";
-
-export { workspaceMemberGrantRole } from "./workspaceStanding";
 
 // Workspace members and roles.
 //
@@ -47,6 +44,72 @@ export { workspaceMemberGrantRole } from "./workspaceStanding";
 // Authorization honours a grant on that share only while an active entry
 // holds it at the access the entry's role gives (Edit for an admin, the
 // member level otherwise), so a grant and entry that disagree give no access.
+
+type Bound<F> = F extends (storage: never, ...args: infer A) => infer R ? (...args: A) => R : never;
+
+/**
+ * A workspace's members, as `storage.members`. Each change runs in a write
+ * transaction of its own and checks the actor's role inside it. A change that
+ * narrows or ends a grant on the workspace share wakes desktops waiting on it.
+ * Reads open no write transaction; inside a caller's transaction they read its
+ * snapshot.
+ */
+export interface WorkspaceMembers {
+  readonly roleOf: Bound<typeof workspaceRoleOf>;
+  readonly grantRole: Bound<typeof workspaceMemberGrantRole>;
+  readonly grantIsCurrent: Bound<typeof workspaceMemberGrantIsCurrent>;
+  readonly joined: Bound<typeof listJoinedWorkspaces>;
+  readonly levelChangedBy: Bound<typeof workspaceLevelChangedBy>;
+  readonly read: Bound<typeof readWorkspaceMembers>;
+  readonly membershipByShare: Bound<typeof getWorkspaceMembershipByShare>;
+  readonly invite: Bound<typeof inviteWorkspaceMember>;
+  readonly setLevel: Bound<typeof setWorkspaceMemberLevel>;
+  readonly setRole: Bound<typeof setWorkspaceMemberRole>;
+  readonly remove: Bound<typeof removeWorkspaceMember>;
+  readonly letBackIn: Bound<typeof letWorkspaceMemberBackIn>;
+  readonly leave: Bound<typeof leaveWorkspace>;
+  readonly end: Bound<typeof endWorkspaceMembership>;
+  readonly changeInviteLink: Bound<typeof changeWorkspaceInviteLink>;
+  readonly inviteLinkAdmitsSignUp: Bound<typeof inviteLinkAdmitsSignUp>;
+  readonly previewJoin: Bound<typeof previewWorkspaceJoin>;
+  readonly join: Bound<typeof joinWorkspace>;
+  readonly createGroup: Bound<typeof createWorkspaceGroup>;
+  readonly setGroupRule: Bound<typeof setWorkspaceGroupRule>;
+}
+
+/**
+ * Binds the members' operations to the registry. `storage` must be the
+ * registry object itself: readiness notices and the account fence are keyed
+ * on it.
+ */
+export function createWorkspaceMembers(storage: StorageContext): WorkspaceMembers {
+  const bind =
+    <A extends unknown[], R>(operation: (storage: StorageContext, ...args: A) => R) =>
+    (...args: A): R =>
+      operation(storage, ...args);
+  return {
+    roleOf: bind(workspaceRoleOf),
+    grantRole: bind(workspaceMemberGrantRole),
+    grantIsCurrent: bind(workspaceMemberGrantIsCurrent),
+    joined: bind(listJoinedWorkspaces),
+    levelChangedBy: bind(workspaceLevelChangedBy),
+    read: bind(readWorkspaceMembers),
+    membershipByShare: bind(getWorkspaceMembershipByShare),
+    invite: bind(inviteWorkspaceMember),
+    setLevel: bind(setWorkspaceMemberLevel),
+    setRole: bind(setWorkspaceMemberRole),
+    remove: bind(removeWorkspaceMember),
+    letBackIn: bind(letWorkspaceMemberBackIn),
+    leave: bind(leaveWorkspace),
+    end: bind(endWorkspaceMembership),
+    changeInviteLink: bind(changeWorkspaceInviteLink),
+    inviteLinkAdmitsSignUp: bind(inviteLinkAdmitsSignUp),
+    previewJoin: bind(previewWorkspaceJoin),
+    join: bind(joinWorkspace),
+    createGroup: bind(createWorkspaceGroup),
+    setGroupRule: bind(setWorkspaceGroupRule),
+  };
+}
 
 const MARKER = "workspace-members-v1";
 const MEMBERSHIPS = "sync_relay_workspace_memberships";
@@ -180,10 +243,7 @@ export function initializeWorkspaceLevelChanges(db: SqliteDb): void {
 }
 
 /** The account that set the members' current level, or null when no record names one. */
-export function workspaceLevelChangedBy(
-  storage: StorageContext,
-  workspaceId: string,
-): string | null {
+function workspaceLevelChangedBy(storage: StorageContext, workspaceId: string): string | null {
   const row = storage.db
     .prepare(`SELECT c.changed_by_user_id FROM ${LEVEL_CHANGES} c
     JOIN ${MEMBERSHIPS} m USING (workspace_id) WHERE c.workspace_id = ? AND c.member_level = m.member_level`)
@@ -334,7 +394,7 @@ function ownerOf(storage: StorageContext, workspaceId: string): string | null {
 }
 
 /** Whether a grant on a workspace share belongs to an active entry (`workspaceMemberGrantRole`). */
-export function workspaceMemberGrantIsCurrent(
+function workspaceMemberGrantIsCurrent(
   storage: StorageContext,
   shareId: string,
   grantId: string,
@@ -352,7 +412,7 @@ export function workspaceRoleOf(
 }
 
 /** The workspaces this account is a current member or admin of, with the grant each holds. */
-export function listJoinedWorkspaces(
+function listJoinedWorkspaces(
   storage: StorageContext,
   userId: string,
 ): Array<{ workspaceId: string; name: string; grantId: string }> {
@@ -372,7 +432,7 @@ export function listJoinedWorkspaces(
   );
 }
 
-export function readWorkspaceMembers(
+function readWorkspaceMembers(
   storage: StorageContext,
   workspaceId: string,
   viewerUserId: string,
@@ -512,7 +572,7 @@ function queueAddedNotice(storage: StorageContext, grantId: string, nowMs: numbe
     .run(grantId, Math.trunc(nowMs));
 }
 
-export function inviteWorkspaceMember(
+function inviteWorkspaceMember(
   storage: StorageContext,
   input: {
     workspaceId: string;
@@ -624,7 +684,7 @@ function retuneGrants(
 }
 
 /** Sets what members can do. With no membership yet, as before the first invite or after one ended, the name starts one. */
-export function setWorkspaceMemberLevel(
+function setWorkspaceMemberLevel(
   storage: StorageContext,
   input: {
     workspaceId: string;
@@ -672,7 +732,7 @@ function currentEntry(storage: StorageContext, workspaceId: string, memberId: st
     : null;
 }
 
-export function setWorkspaceMemberRole(
+function setWorkspaceMemberRole(
   storage: StorageContext,
   input: {
     workspaceId: string;
@@ -725,7 +785,7 @@ function endEntry(
   }
 }
 
-export function removeWorkspaceMember(
+function removeWorkspaceMember(
   storage: StorageContext,
   input: {
     workspaceId: string;
@@ -743,7 +803,7 @@ export function removeWorkspaceMember(
   });
 }
 
-export function letWorkspaceMemberBackIn(
+function letWorkspaceMemberBackIn(
   storage: StorageContext,
   input: {
     workspaceId: string;
@@ -784,7 +844,7 @@ export function letWorkspaceMemberBackIn(
 }
 
 /** Leaving deletes the caller's entry. The owner has no entry, so cannot leave. */
-export function leaveWorkspace(
+function leaveWorkspace(
   storage: StorageContext,
   input: { workspaceId: string; userId: string; nowMs: number },
 ): MemberChangeResult {
@@ -805,7 +865,7 @@ export function leaveWorkspace(
 }
 
 /** Ends membership for everyone: every grant is revoked and the membership, its entries, and its link are gone. */
-export function endWorkspaceMembership(
+function endWorkspaceMembership(
   storage: StorageContext,
   input: { workspaceId: string; actorUserId: string; nowMs: number },
 ): MemberChangeResult {
@@ -826,7 +886,7 @@ export function endWorkspaceMembership(
   });
 }
 
-export function changeWorkspaceInviteLink(
+function changeWorkspaceInviteLink(
   storage: StorageContext,
   input: {
     workspaceId: string;
@@ -906,11 +966,11 @@ function linkedMembership(
 }
 
 /** Whether a sign-up presenting this link may make an account. */
-export function inviteLinkAdmitsSignUp(storage: StorageContext, secretHash: string): boolean {
+function inviteLinkAdmitsSignUp(storage: StorageContext, secretHash: string): boolean {
   return storage.readTx(() => linkedMembership(storage, secretHash) !== null);
 }
 
-export function previewWorkspaceJoin(
+function previewWorkspaceJoin(
   storage: StorageContext,
   input: { secretHash: string; userId: string },
 ): {
@@ -939,7 +999,7 @@ export type WorkspaceJoinOutcome =
   | { ok: true; workspaceId: string; shareId: string; workspaceName: string; grantId: string }
   | { ok: false; reason: "not-found" | "removed" | "full" | "account-unavailable" | "owner" };
 
-export function joinWorkspace(
+function joinWorkspace(
   storage: StorageContext,
   input: {
     secretHash: string;
@@ -1061,7 +1121,7 @@ export type CreateWorkspaceGroupResult =
  * The Group names no folder. A folder exists in a workspace only through the
  * files in it, and nothing here writes a file.
  */
-export function createWorkspaceGroup(
+function createWorkspaceGroup(
   storage: StorageContext,
   input: {
     /** The membership share, or, for the owner's own computer, the workspace. */

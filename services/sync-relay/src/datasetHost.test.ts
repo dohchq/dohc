@@ -965,7 +965,7 @@ async function memberFixture(dataGrant = true) {
   await f.activate();
   pushFile(f.storage, "dataset", null, collectionFile());
   expect(
-    f.storage.inviteWorkspaceMember({
+    f.storage.members.invite({
       workspaceId: "w",
       actorUserId: "owner",
       workspaceName: "Team",
@@ -979,7 +979,7 @@ async function memberFixture(dataGrant = true) {
   ).toMatchObject({ ok: true });
   const level = (level: "view" | "comment" | "edit") =>
     expect(
-      f.storage.setWorkspaceMemberLevel({
+      f.storage.members.setLevel({
         workspaceId: "w",
         actorUserId: "owner",
         level,
@@ -1002,7 +1002,7 @@ async function memberFixture(dataGrant = true) {
   };
   const admin = () =>
     expect(
-      f.storage.setWorkspaceMemberRole({
+      f.storage.members.setRole({
         workspaceId: "w",
         actorUserId: "owner",
         memberId: "ana-entry",
@@ -1321,7 +1321,7 @@ async function adminRulesFixture(dataGrant = true) {
     });
   const demote = () =>
     expect(
-      f.storage.setWorkspaceMemberRole({
+      f.storage.members.setRole({
         workspaceId: "w",
         actorUserId: "owner",
         memberId: "ana-entry",
@@ -1446,7 +1446,7 @@ const ben: AppBackendAuth = { kind: "named", workspaceId: "w", userId: "ben" };
 async function memberAppFixture() {
   const f = await memberFixture();
   expect(
-    f.storage.inviteWorkspaceMember({
+    f.storage.members.invite({
       workspaceId: "w",
       actorUserId: "owner",
       workspaceName: "Team",
@@ -1623,7 +1623,7 @@ it("refuses a Member app's running write, and every later call, once its author 
   f.allow(ben, app);
   expect((await edit("edit-3")).revision).toBe(revision + 1);
   expect(
-    f.storage.removeWorkspaceMember({
+    f.storage.members.remove({
       workspaceId: "w",
       actorUserId: "owner",
       memberId: "ana-entry",

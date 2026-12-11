@@ -261,7 +261,7 @@ async function stack(options: { account?: boolean; live?: boolean } = {}) {
     /** Ben invites Ada to his workspace, which she then knows as "Garden". */
     joinGarden() {
       expect(
-        storage.inviteWorkspaceMember({
+        storage.members.invite({
           workspaceId: GARDEN,
           actorUserId: BEN.userId,
           workspaceName: "Garden",

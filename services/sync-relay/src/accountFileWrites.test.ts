@@ -617,7 +617,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
     expect((await hNoCopies(getBytes("trip", ".env", "ana"))).status).toBe(404);
 
     expect(
-      storage.inviteWorkspaceMember({
+      storage.members.invite({
         workspaceId: "trip",
         actorUserId: "ana",
         workspaceName: "Lisbon",
@@ -761,7 +761,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
 
     // Revoking member access returns 404 even with matching If-None-Match.
     expect(
-      storage.removeWorkspaceMember({
+      storage.members.remove({
         workspaceId: "trip",
         actorUserId: "ana",
         memberId: "member-ben",

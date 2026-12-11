@@ -425,7 +425,7 @@ async function startRealMemberStack() {
 
   // Invite member-1 with default view, Edit on shared/, Read-only on docs/, hidden on private/.
   expect(
-    storage.inviteWorkspaceMember({
+    storage.members.invite({
       workspaceId: WORKSPACE,
       actorUserId: OWNER,
       workspaceName: "Shared Trip",

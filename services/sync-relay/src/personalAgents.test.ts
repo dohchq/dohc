@@ -1400,7 +1400,7 @@ const HIDING_RULE: FolderRule = {
 
 function joinCommunity(f: Fixture, input: { level?: Level; role?: "admin" } = {}): void {
   expect(
-    f.storage.inviteWorkspaceMember({
+    f.storage.members.invite({
       workspaceId: COMMUNITY,
       actorUserId: OTHER,
       workspaceName: "Community",
@@ -1415,7 +1415,7 @@ function joinCommunity(f: Fixture, input: { level?: Level; role?: "admin" } = {}
   if (input.level) memberLevel(f, input.level);
   if (input.role)
     expect(
-      f.storage.setWorkspaceMemberRole({
+      f.storage.members.setRole({
         workspaceId: COMMUNITY,
         actorUserId: OTHER,
         memberId: MEMBER_ID,
@@ -1426,7 +1426,7 @@ function joinCommunity(f: Fixture, input: { level?: Level; role?: "admin" } = {}
 
 function memberLevel(f: Fixture, level: Level): void {
   expect(
-    f.storage.setWorkspaceMemberLevel({
+    f.storage.members.setLevel({
       workspaceId: COMMUNITY,
       actorUserId: OTHER,
       level,
@@ -1496,7 +1496,7 @@ describe("a personal agent in a workspace its person joined", () => {
   it("signs in at a joined workspace for a member who owns none, again once signed out, and never once the membership ends", async () => {
     const f = await fixture();
     expect(
-      f.storage.inviteWorkspaceMember({
+      f.storage.members.invite({
         workspaceId: COMMUNITY,
         actorUserId: OTHER,
         workspaceName: "Community",
@@ -1716,11 +1716,11 @@ describe("a personal agent in a workspace its person joined", () => {
     });
 
     // A membership started again for others never tells the ended member its new name.
+    expect(f.storage.members.end({ workspaceId: COMMUNITY, actorUserId: OTHER, nowMs: 8 })).toEqual(
+      { ok: true },
+    );
     expect(
-      f.storage.endWorkspaceMembership({ workspaceId: COMMUNITY, actorUserId: OTHER, nowMs: 8 }),
-    ).toEqual({ ok: true });
-    expect(
-      f.storage.inviteWorkspaceMember({
+      f.storage.members.invite({
         workspaceId: COMMUNITY,
         actorUserId: OTHER,
         workspaceName: "Private new project",

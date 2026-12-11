@@ -17,6 +17,7 @@ import type {
   SyncRelayShareGrantRow,
   SyncRelayLinkInventoryRow,
 } from "./storage";
+import type { WorkspaceMembers } from "./storage/workspaceMembers";
 
 // The selector KIND from a stored row, without trusting the rest of it. A
 // row can be damaged in every other dimension and still say honestly which
@@ -49,8 +50,9 @@ export function showsGranterEmail(selectorJson: string): boolean {
 
 // A workspace share's grants carry a file level; chat and Group grants carry a chat level.
 export function createShareSummaries(
-  storage: Pick<SyncRelayStorage, "findChannelCreateKind" | "workspaceRoleOf"> &
-    Partial<Pick<SyncRelayStorage, "memberReach">>,
+  storage: Pick<SyncRelayStorage, "findChannelCreateKind"> & {
+    readonly members: Pick<WorkspaceMembers, "roleOf">;
+  } & Partial<Pick<SyncRelayStorage, "memberReach">>,
   labels: (
     shareId: string,
     reader: ShareLabelReader,
@@ -166,7 +168,7 @@ export function createShareSummaries(
               share.workspaceId,
               grant.principalUserId ?? `pending:${grant.grantId}`,
               (grant.principalUserId
-                ? storage.workspaceRoleOf(share.workspaceId, grant.principalUserId)?.role
+                ? storage.members.roleOf(share.workspaceId, grant.principalUserId)?.role
                 : null) === "admin"
                 ? "admin"
                 : "member",
@@ -206,7 +208,7 @@ export function createShareSummaries(
     )
       return {};
     const userId = row.grant.principalUserId;
-    const role = userId ? storage.workspaceRoleOf(row.share.workspaceId, userId)?.role : undefined;
+    const role = userId ? storage.members.roleOf(row.share.workspaceId, userId)?.role : undefined;
     return role === "admin" || role === "member"
       ? { selector: { kind: "workspace", role } }
       : { selector: null, damaged: true as const, selectorKind: "workspace" };
@@ -222,7 +224,7 @@ export function createShareSummaries(
     )
       return {};
     const userId = row.grant.principalUserId;
-    const role = userId ? storage.workspaceRoleOf(row.share.workspaceId, userId)?.role : undefined;
+    const role = userId ? storage.members.roleOf(row.share.workspaceId, userId)?.role : undefined;
     return role === "admin" || role === "member" ? { selector: { kind: "workspace", role } } : {};
   };
 

@@ -1837,7 +1837,7 @@ describe("a Member's phone reads in a workspace they joined", () => {
     const fixture = await relay();
     const { storage, engine } = fixture;
     expect(
-      storage.inviteWorkspaceMember({
+      storage.members.invite({
         workspaceId: "trip",
         actorUserId: "ana",
         workspaceName: "Lisbon",
@@ -1947,7 +1947,7 @@ describe("a Member's phone reads in a workspace they joined", () => {
       streamIdentity: "stream",
     });
     expect(
-      storage.inviteWorkspaceMember({
+      storage.members.invite({
         workspaceId: "trip",
         actorUserId: "ana",
         workspaceName: "Lisbon",
@@ -2029,7 +2029,7 @@ describe("a Member's phone reads in a workspace they joined", () => {
     });
     expect(await denialBytes(await h(wakes))).toBe(missing);
     expect(
-      storage.removeWorkspaceMember({
+      storage.members.remove({
         workspaceId: "trip",
         actorUserId: "ana",
         memberId: "member-ben",
@@ -2176,7 +2176,7 @@ describe("a Member's phone reads in a workspace they joined", () => {
     const fixture = await relay(options);
     const { storage, engine, activity } = fixture;
     expect(
-      storage.inviteWorkspaceMember({
+      storage.members.invite({
         workspaceId: "trip",
         actorUserId: "ana",
         workspaceName: "Lisbon",
@@ -2281,7 +2281,7 @@ describe("a Member's phone reads in a workspace they joined", () => {
       createdAtMs: 1,
     });
     expect(
-      storage.setWorkspaceGroupRule({
+      storage.members.setGroupRule({
         workspaceId: "trip",
         channelWireId: "wire-readonly",
         actorUserId: "ana",
@@ -2290,7 +2290,7 @@ describe("a Member's phone reads in a workspace they joined", () => {
       }),
     ).toMatchObject({ ok: true });
     expect(
-      storage.setWorkspaceGroupRule({
+      storage.members.setGroupRule({
         workspaceId: "trip",
         channelWireId: "wire-hidden",
         actorUserId: "ana",
@@ -2411,7 +2411,7 @@ describe("a Member's phone reads in a workspace they joined", () => {
     );
     await waitRevoke;
     expect(
-      storage.removeWorkspaceMember({
+      storage.members.remove({
         workspaceId: "trip",
         actorUserId: "ana",
         memberId: "member-ben",

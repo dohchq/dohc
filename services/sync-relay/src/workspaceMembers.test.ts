@@ -1354,7 +1354,7 @@ describe("account deletion", () => {
     expect((await pull(h, "ana", shareId)).status).toBe(404);
     expect((await h(request("ana", `/sync/${WORKSPACE}/members`))).status).toBe(404);
     expect(
-      storage.workspaceMemberGrantIsCurrent(
+      storage.members.grantIsCurrent(
         shareId,
         String(
           context.db

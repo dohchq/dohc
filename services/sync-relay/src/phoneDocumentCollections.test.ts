@@ -85,7 +85,7 @@ describe("Document Collection ops: Member/Admin 404 isolation", () => {
         streamIdentity: "stream",
       });
       expect(
-        storage.inviteWorkspaceMember({
+        storage.members.invite({
           workspaceId: "trip",
           actorUserId: "ana",
           workspaceName: "Lisbon",
@@ -122,7 +122,7 @@ describe("Document Collection ops: Member/Admin 404 isolation", () => {
         );
       }
 
-      storage.setWorkspaceMemberRole({
+      storage.members.setRole({
         workspaceId: "trip",
         actorUserId: "ana",
         memberId: "member-ben",

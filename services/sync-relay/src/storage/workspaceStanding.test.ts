@@ -26,7 +26,7 @@ async function trip() {
   storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
   for (const name of ["ben", "cy"]) {
     expect(
-      storage.inviteWorkspaceMember({
+      storage.members.invite({
         workspaceId: "trip",
         actorUserId: "ana",
         workspaceName: "Lisbon",
@@ -40,7 +40,7 @@ async function trip() {
     ).toMatchObject({ ok: true });
   }
   expect(
-    storage.setWorkspaceMemberRole({
+    storage.members.setRole({
       workspaceId: "trip",
       actorUserId: "ana",
       memberId: "member-cy",
@@ -87,7 +87,7 @@ describe("workspaceStanding", () => {
 
     const removed = await trip();
     expect(
-      removed.removeWorkspaceMember({
+      removed.members.remove({
         workspaceId: "trip",
         actorUserId: "ana",
         memberId: "member-ben",

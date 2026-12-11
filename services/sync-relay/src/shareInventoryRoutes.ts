@@ -78,8 +78,7 @@ export function createShareInventoryRoutes(
     | "listLinkGrantsByWorkspace"
     | "lookupHistoryAccounts"
     | "listActiveIndependentShareGrants"
-    | "workspaceRoleOf"
-    | "workspaceLevelChangedBy"
+    | "members"
   > &
     WorkspaceOwnerCheck,
   nowMs: () => number,
@@ -219,7 +218,7 @@ export function createShareInventoryRoutes(
       // A membership names the role too: the level alone cannot tell an
       // admin from a member at Edit.
       const role = isWorkspaceSelector(authorized.effectiveSelector)
-        ? storage.workspaceRoleOf(authorized.share.workspaceId, actor.userId)?.role
+        ? storage.members.roleOf(authorized.share.workspaceId, actor.userId)?.role
         : undefined;
       if (
         isWorkspaceSelector(authorized.effectiveSelector) &&
@@ -231,7 +230,7 @@ export function createShareInventoryRoutes(
       if (role !== undefined) await accountDisplayName(lookupUserDisplayName, actor.userId);
       // The person who set the members' level, named from the relay's own record of the change.
       const changedBy =
-        role === "member" ? storage.workspaceLevelChangedBy(authorized.share.workspaceId) : null;
+        role === "member" ? storage.members.levelChangedBy(authorized.share.workspaceId) : null;
       const levelChangedBy =
         changedBy === null ? null : await accountDisplayName(lookupUserDisplayName, changedBy);
       return jsonResponse(
