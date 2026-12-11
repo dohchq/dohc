@@ -49,3 +49,12 @@ it("leaves focus inside the page, and a page that had nothing to undo, as they w
   expect(forwardEditHistory("undo", tab)).toBe(false);
   expect(forwardEditHistory("undo", page.querySelector("button"))).toBe(false);
 });
+
+it("leaves a text field in the tabs, such as a tab's new name, its own undo", () => {
+  const { tab } = group(`<div class="ProseMirror" contenteditable="true"></div>`);
+  const rename = tab.appendChild(document.createElement("input"));
+  const reached = vi.fn();
+  document.querySelector(".ProseMirror")!.addEventListener(EDIT_HISTORY_EVENTS.undo, reached);
+  expect(forwardEditHistory("undo", rename)).toBe(false);
+  expect(reached).not.toHaveBeenCalled();
+});

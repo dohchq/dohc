@@ -14,7 +14,8 @@ const EDIT_HISTORY_SCOPE = "data-edit-history";
  * surface that answers for it. Answers whether the page took it.
  */
 export function forwardEditHistory(command: EditHistoryCommand, from: EventTarget | null): boolean {
-  if (!(from instanceof Element)) return false;
+  // A text field in the tabs, such as a tab's new name, keeps its own undo.
+  if (!(from instanceof Element) || keepsNativeUndo(from)) return false;
   const group = from.closest("[data-editor-group-id]");
   if (!group || (from !== group && !from.closest('[role="tablist"]'))) return false;
   const page = group.querySelector(`[${EDIT_HISTORY_SCOPE}], .ProseMirror, .cm-content`);

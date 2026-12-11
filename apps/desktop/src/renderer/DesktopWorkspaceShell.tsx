@@ -7909,13 +7909,13 @@ function WorkspaceShell(props: {
       }
       // ⌘Z or ⇧⌘Z that no view took, with focus on a group's tabs or the
       // group itself: the page the group shows.
-      if (!event.isComposing && !event.defaultPrevented && !hasBlockingModal()) {
+      if (!event.isComposing && !event.defaultPrevented) {
         const command = matchesShortcut(event, "editor-undo", platform)
           ? "undo"
           : matchesShortcut(event, "editor-redo", platform)
             ? "redo"
             : null;
-        if (command && forwardEditHistory(command, event.target)) {
+        if (command && !hasBlockingModal() && forwardEditHistory(command, event.target)) {
           event.preventDefault();
           return;
         }
