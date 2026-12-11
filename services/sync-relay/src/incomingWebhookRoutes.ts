@@ -314,7 +314,7 @@ export function createIncomingWebhookRoutes(options: {
 
     // Token lookup FIRST so unknown-token scanners behind a reverse proxy cannot exhaust valid endpoints' rate limits.
     const resolved = INCOMING_WEBHOOK_TOKEN_PATTERN.test(token)
-      ? options.storage.lookupActiveIncomingWebhookByToken(options.linkKey, token)
+      ? options.storage.incomingWebhooks.lookupActiveByToken(options.linkKey, token)
       : null;
     if (resolved === null) {
       if (!options.limiters.unknownProbe.allow("global", now)) {
@@ -352,7 +352,12 @@ export function createIncomingWebhookRoutes(options: {
     if (broken) {
       const { workspaceId, webhookId } = resolved;
       if (
-        options.storage.pauseIncomingWebhook({ workspaceId, webhookId, reason: broken, nowMs: now })
+        options.storage.incomingWebhooks.pause({
+          workspaceId,
+          webhookId,
+          reason: broken,
+          nowMs: now,
+        })
       )
         postIncomingWebhookNotice(options.storage, {
           noticeId: `incoming-webhook-paused:${webhookId}:${now}`,
@@ -489,7 +494,7 @@ export function createIncomingWebhookRoutes(options: {
     }
 
     // Fast pre-check for daily cap and workspace pending budgets BEFORE streaming up to 256 KiB.
-    const precheck = options.storage.precheckIncomingWebhookBudgets(
+    const precheck = options.storage.incomingWebhooks.precheckBudgets(
       resolved.webhookId,
       resolved.workspaceId,
       now,
@@ -541,7 +546,7 @@ export function createIncomingWebhookRoutes(options: {
 
     let queued;
     try {
-      queued = options.storage.enqueueIncomingWebhookDelivery({
+      queued = options.storage.incomingWebhooks.enqueueDelivery({
         webhookId: resolved.webhookId,
         expectedTokenHash: resolved.tokenHash,
         deliveryId,
@@ -645,7 +650,7 @@ export function createIncomingWebhookRoutes(options: {
 
     if (route.route === "workspace-webhooks") {
       if (request.method === "GET") {
-        const webhooks = options.storage.listIncomingWebhooks(route.workspaceId);
+        const webhooks = options.storage.incomingWebhooks.list(route.workspaceId);
         if (!automationServerEnabled && webhooks.length === 0) {
           return webhookJson(
             {
@@ -703,7 +708,7 @@ export function createIncomingWebhookRoutes(options: {
         const webhookId = mintIncomingWebhookId();
         let created;
         try {
-          created = options.storage.createIncomingWebhook({
+          created = options.storage.incomingWebhooks.create({
             workspaceId: route.workspaceId,
             ownerUserId,
             webhookId,
@@ -813,7 +818,7 @@ export function createIncomingWebhookRoutes(options: {
       await recheckAuthority();
       const token = mintIncomingWebhookToken();
       const newTokenHash = hashIncomingWebhookToken(options.linkKey, token);
-      const rotated = options.storage.rotateIncomingWebhookToken({
+      const rotated = options.storage.incomingWebhooks.rotateToken({
         workspaceId: route.workspaceId,
         ownerUserId,
         webhookId,
@@ -851,7 +856,7 @@ export function createIncomingWebhookRoutes(options: {
         throw badRequest(parsed.error.issues[0]?.message ?? "Invalid webhook update.");
       }
       await recheckAuthority();
-      const updated = options.storage.updateIncomingWebhook({
+      const updated = options.storage.incomingWebhooks.update({
         workspaceId: route.workspaceId,
         ownerUserId,
         webhookId,
@@ -918,7 +923,7 @@ export function createIncomingWebhookRoutes(options: {
 
     if (request.method === "DELETE") {
       await recheckAuthority();
-      const deleted = options.storage.deleteIncomingWebhook(
+      const deleted = options.storage.incomingWebhooks.delete(
         route.workspaceId,
         ownerUserId,
         webhookId,

@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import type { SyncRelayStorage } from "./storage";
+import type { IncomingWebhooks } from "./storage/incomingWebhooks";
 import type { WorkspaceSecretUsage } from "@dohc/workspace-contracts/workspace-secrets";
 
 export const LINK_KEY_SECRET_KEY_ID = "relay-link-v1";
@@ -187,20 +188,16 @@ function parseSigningSeal(json: string): { keyId: string; sealed: string } | nul
  * secret no configured key opens is left as it is and counted as unreadable.
  */
 export function resealWorkspaceSecrets(
-  storage: Pick<
-    SyncRelayStorage,
-    | "listWorkspaceSecretSeals"
-    | "replaceWorkspaceSecretSeal"
-    | "listIncomingWebhookSigningSeals"
-    | "replaceIncomingWebhookSigningSeal"
-  >,
+  storage: Pick<SyncRelayStorage, "listWorkspaceSecretSeals" | "replaceWorkspaceSecretSeal"> & {
+    readonly incomingWebhooks: Pick<IncomingWebhooks, "signingSeals" | "replaceSigningSeal">;
+  },
   keyring: WorkspaceSecretKeyring,
 ): WorkspaceSecretResealCounts {
   let resealed = 0;
   let current = 0;
   let unreadable = 0;
   let changed = 0;
-  for (const seal of storage.listIncomingWebhookSigningSeals()) {
+  for (const seal of storage.incomingWebhooks.signingSeals()) {
     const signing = parseSigningSeal(seal.signingJson);
     const aad = (keyId: string) => incomingWebhookSigningAad({ ...seal, keyId });
     const plaintext =
@@ -211,7 +208,7 @@ export function resealWorkspaceSecrets(
       const keyId = keyring.activeId;
       const sealed = sealWithKeyring(keyring, keyId, aad(keyId), plaintext);
       const next = JSON.stringify({ ...signing, keyId, sealed });
-      if (storage.replaceIncomingWebhookSigningSeal(seal, next)) resealed += 1;
+      if (storage.incomingWebhooks.replaceSigningSeal(seal, next)) resealed += 1;
       else changed += 1;
     }
   }

@@ -154,7 +154,7 @@ export async function drainIncomingWebhooksForWorkspace(
     progressed = true;
     if (reason === "delivery-changed") return "continue";
     const pauseReason = reason === "shared" ? SHARE_PAUSE_REASON : "Webhook is paused.";
-    context.storage.settleIncomingWebhookDelivery({
+    context.storage.incomingWebhooks.settleDelivery({
       workspaceId: context.workspaceId,
       webhookId: claimed.webhookId,
       deliveryId: claimed.deliveryId,
@@ -196,7 +196,7 @@ export async function drainIncomingWebhooksForWorkspace(
     const generation = context.currentGeneration();
     if (generation === null) return { settled: settledCount, progressed };
 
-    const claimed = context.storage.claimNextIncomingWebhookDelivery({
+    const claimed = context.storage.incomingWebhooks.claimNextDelivery({
       workspaceId: context.workspaceId,
       ownerUserId: context.ownerUserId,
       installId,
@@ -208,7 +208,7 @@ export async function drainIncomingWebhooksForWorkspace(
 
     const releaseHold = context.hold();
     if (releaseHold === null) {
-      context.storage.releaseAcceptedIncomingWebhookDelivery({
+      context.storage.incomingWebhooks.releaseAcceptedDelivery({
         workspaceId: context.workspaceId,
         deliveryId: claimed.deliveryId,
         installId,
@@ -229,7 +229,7 @@ export async function drainIncomingWebhooksForWorkspace(
           leaseId: claimed.acceptedLeaseId,
         };
         if (!context.deliverDataset) {
-          context.storage.releaseAcceptedIncomingWebhookDelivery({
+          context.storage.incomingWebhooks.releaseAcceptedDelivery({
             ...lease,
             nowMs: context.nowMs(),
           });
@@ -250,7 +250,7 @@ export async function drainIncomingWebhooksForWorkspace(
           const paused = "paused" in outcome;
           const error = paused ? outcome.paused : outcome.failed;
           if (
-            context.storage.settleIncomingWebhookDelivery({
+            context.storage.incomingWebhooks.settleDelivery({
               ...lease,
               state: paused ? "paused" : "failed",
               error,
@@ -273,7 +273,7 @@ export async function drainIncomingWebhooksForWorkspace(
         workspaceId: context.workspaceId,
       });
       if (version === null) {
-        context.storage.releaseAcceptedIncomingWebhookDelivery({
+        context.storage.incomingWebhooks.releaseAcceptedDelivery({
           workspaceId: context.workspaceId,
           deliveryId: claimed.deliveryId,
           installId,
@@ -284,7 +284,7 @@ export async function drainIncomingWebhooksForWorkspace(
         return { settled: settledCount, progressed };
       }
 
-      const authBeforeSchema = context.storage.verifyIncomingWebhookPublicationAuthority({
+      const authBeforeSchema = context.storage.incomingWebhooks.verifyPublicationAuthority({
         workspaceId: context.workspaceId,
         ownerUserId: context.ownerUserId,
         webhookId: claimed.webhookId,
@@ -318,7 +318,7 @@ export async function drainIncomingWebhooksForWorkspace(
 
       if (schemaFile === null) {
         if (collectionPath === INBOX_COLLECTION_PATH && authBeforeSchema.collectionId === null) {
-          const authBeforeInbox = context.storage.verifyIncomingWebhookPublicationAuthority({
+          const authBeforeInbox = context.storage.incomingWebhooks.verifyPublicationAuthority({
             workspaceId: context.workspaceId,
             ownerUserId: context.ownerUserId,
             webhookId: claimed.webhookId,
@@ -363,7 +363,7 @@ export async function drainIncomingWebhooksForWorkspace(
         } else {
           const reason = "Paused because the target Collection no longer exists.";
           progressed = true;
-          context.storage.settleIncomingWebhookDelivery({
+          context.storage.incomingWebhooks.settleDelivery({
             workspaceId: context.workspaceId,
             webhookId: claimed.webhookId,
             deliveryId: claimed.deliveryId,
@@ -383,7 +383,7 @@ export async function drainIncomingWebhooksForWorkspace(
       ) {
         const reason = "Paused because the target Collection was replaced or moved.";
         progressed = true;
-        context.storage.settleIncomingWebhookDelivery({
+        context.storage.incomingWebhooks.settleDelivery({
           workspaceId: context.workspaceId,
           webhookId: claimed.webhookId,
           deliveryId: claimed.deliveryId,
@@ -413,7 +413,7 @@ export async function drainIncomingWebhooksForWorkspace(
       if (existingRecord !== null) {
         recordPath = existingRecord.record.path;
       } else {
-        const authBeforeWrite = context.storage.verifyIncomingWebhookPublicationAuthority({
+        const authBeforeWrite = context.storage.incomingWebhooks.verifyPublicationAuthority({
           workspaceId: context.workspaceId,
           ownerUserId: context.ownerUserId,
           webhookId: claimed.webhookId,
@@ -478,7 +478,7 @@ export async function drainIncomingWebhooksForWorkspace(
       }
 
       // Recheck authority after the async engine write before syncing or settling.
-      const authAfterWrite = context.storage.verifyIncomingWebhookPublicationAuthority({
+      const authAfterWrite = context.storage.incomingWebhooks.verifyPublicationAuthority({
         workspaceId: context.workspaceId,
         ownerUserId: context.ownerUserId,
         webhookId: claimed.webhookId,
@@ -499,7 +499,7 @@ export async function drainIncomingWebhooksForWorkspace(
       if (context.sync) {
         await context.sync();
         if (context.isRecordPublished && !context.isRecordPublished(recordPath)) {
-          const authAfterSync = context.storage.verifyIncomingWebhookPublicationAuthority({
+          const authAfterSync = context.storage.incomingWebhooks.verifyPublicationAuthority({
             workspaceId: context.workspaceId,
             ownerUserId: context.ownerUserId,
             webhookId: claimed.webhookId,
@@ -519,7 +519,7 @@ export async function drainIncomingWebhooksForWorkspace(
       }
 
       if (
-        context.storage.settleIncomingWebhookDelivery({
+        context.storage.incomingWebhooks.settleDelivery({
           workspaceId: context.workspaceId,
           webhookId: claimed.webhookId,
           deliveryId: claimed.deliveryId,
@@ -543,7 +543,7 @@ export async function drainIncomingWebhooksForWorkspace(
       const now = context.nowMs();
       const rawMessage = error instanceof Error ? error.message : String(error);
       const errorMessage = sanitizeNoticeText(rawMessage) || "Failed to deliver incoming webhook.";
-      const attempt = context.storage.recordFailedIncomingWebhookAttempt({
+      const attempt = context.storage.incomingWebhooks.recordFailedAttempt({
         workspaceId: context.workspaceId,
         deliveryId: claimed.deliveryId,
         installId,

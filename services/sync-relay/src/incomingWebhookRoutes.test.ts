@@ -972,7 +972,7 @@ describe("incoming webhooks relay routes and drain", () => {
       access: "view",
     });
 
-    const listedAfterShare = storage.listIncomingWebhooks("ws-1");
+    const listedAfterShare = storage.incomingWebhooks.list("ws-1");
     expect(listedAfterShare[0]?.paused).toBe(true);
     expect(listedAfterShare[0]?.pauseReason).toMatch(/shared/iu);
 
@@ -1373,7 +1373,7 @@ describe("incoming webhooks relay routes and drain", () => {
     let writes = 0;
 
     // Simulate process 1 claiming delivery at generation G with lease-1, writing the record, then getting SIGKILLed.
-    const claimed1 = storage.claimNextIncomingWebhookDelivery({
+    const claimed1 = storage.incomingWebhooks.claimNextDelivery({
       workspaceId: "ws-1",
       ownerUserId: "owner",
       installId: AUTOMATION_SERVER_INSTALL_ID,
@@ -1415,7 +1415,7 @@ describe("incoming webhooks relay routes and drain", () => {
     expect(restartDrain.settled).toBe(1);
     expect(writes).toBe(0);
 
-    // Also verify recoverAcceptedIncomingWebhookDeliveries resets any accepted rows back to pending on copy open.
+    // Also verify incomingWebhooks.recoverAcceptedDeliveries resets any accepted rows back to pending on copy open.
     const post2 = await handler(
       publicHookRequest(token, {
         headers: { "content-type": "text/plain" },
@@ -1423,7 +1423,7 @@ describe("incoming webhooks relay routes and drain", () => {
       }),
     );
     const { deliveryId: delivery2Id } = (await post2.json()) as { deliveryId: string };
-    storage.claimNextIncomingWebhookDelivery({
+    storage.incomingWebhooks.claimNextDelivery({
       workspaceId: "ws-1",
       ownerUserId: "owner",
       installId: AUTOMATION_SERVER_INSTALL_ID,
@@ -1431,7 +1431,7 @@ describe("incoming webhooks relay routes and drain", () => {
       leaseId: "1:crashed-again",
       nowMs: 1_760_000_003_000,
     });
-    const recovered = storage.recoverAcceptedIncomingWebhookDeliveries({
+    const recovered = storage.incomingWebhooks.recoverAcceptedDeliveries({
       workspaceId: "ws-1",
       installId: AUTOMATION_SERVER_INSTALL_ID,
       nowMs: 1_760_000_004_000,
@@ -1784,18 +1784,18 @@ describe("incoming webhooks relay routes and drain", () => {
     ) as { state: string };
     expect(goodRow.state).toBe("settled");
 
-    // While backed off, hasPendingIncomingWebhookDeliveries(ws, clock) is FALSE (zero spin loop!) and nextRetryAtMs is clock + base.
-    expect(storage.hasPendingIncomingWebhookDeliveries("ws-1", clock)).toBe(false);
-    expect(storage.nextIncomingWebhookRetryAtMs("ws-1")).toBe(
+    // While backed off, incomingWebhooks.hasPendingDeliveries(ws, clock) is FALSE (zero spin loop!) and nextRetryAtMs is clock + base.
+    expect(storage.incomingWebhooks.hasPendingDeliveries("ws-1", clock)).toBe(false);
+    expect(storage.incomingWebhooks.nextRetryAtMs("ws-1")).toBe(
       clock + INCOMING_WEBHOOK_RETRY_BASE_MS,
     );
 
     // Exhaust remaining attempts up to MAX_INCOMING_WEBHOOK_DRAIN_ATTEMPTS (5).
     for (let attempt = 2; attempt <= MAX_INCOMING_WEBHOOK_DRAIN_ATTEMPTS; attempt += 1) {
-      const nextRetry = storage.nextIncomingWebhookRetryAtMs("ws-1");
+      const nextRetry = storage.incomingWebhooks.nextRetryAtMs("ws-1");
       expect(nextRetry).not.toBeNull();
       clock = nextRetry!;
-      expect(storage.hasPendingIncomingWebhookDeliveries("ws-1", clock)).toBe(true);
+      expect(storage.incomingWebhooks.hasPendingDeliveries("ws-1", clock)).toBe(true);
       await drainIncomingWebhooksForWorkspace({
         storage,
         workspaceId: "ws-1",
@@ -1833,8 +1833,8 @@ describe("incoming webhooks relay routes and drain", () => {
     expect(failedRow.storage_bytes).toBe(0);
     expect(failedRow.error).toContain("Simulated persistent engine write failure");
     expect(failedRow.settled_at_ms).toBe(clock);
-    expect(storage.nextIncomingWebhookRetryAtMs("ws-1")).toBeNull();
-    expect(storage.hasPendingIncomingWebhookDeliveries("ws-1", clock)).toBe(false);
+    expect(storage.incomingWebhooks.nextRetryAtMs("ws-1")).toBeNull();
+    expect(storage.incomingWebhooks.hasPendingDeliveries("ws-1", clock)).toBe(false);
 
     const failureNotices = inspect(storagePath(storage), (db) =>
       db
@@ -2087,8 +2087,10 @@ describe("signed incoming webhooks", () => {
     const raced = {
       listWorkspaceSecretSeals: () => [],
       replaceWorkspaceSecretSeal: () => false,
-      listIncomingWebhookSigningSeals: () => storage.listIncomingWebhookSigningSeals(),
-      replaceIncomingWebhookSigningSeal: () => false,
+      incomingWebhooks: {
+        signingSeals: () => storage.incomingWebhooks.signingSeals(),
+        replaceSigningSeal: () => false,
+      },
     };
     expect(resealWorkspaceSecrets(raced, rotated)).toEqual({
       resealed: 0,

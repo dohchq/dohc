@@ -709,7 +709,7 @@ setInterval(() => {
     console.error("[sync-relay] phone alert sweep failed:", serverLogLine(error));
   }
   try {
-    storage.pruneExpiredIncomingWebhookDeliveries(Date.now());
+    storage.incomingWebhooks.pruneExpiredDeliveries(Date.now());
   } catch (error) {
     console.error("[sync-relay] incoming webhook delivery prune failed:", serverLogLine(error));
   }

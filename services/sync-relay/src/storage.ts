@@ -453,6 +453,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   readonly workspaces: workspacesStorage.Workspaces;
   readonly members: workspaceMembersStorage.WorkspaceMembers;
   readonly directMessages: directMessagesStorage.DirectMessages;
+  readonly incomingWebhooks: incomingWebhookStorage.IncomingWebhooks;
   private readingLiveAuthority = false;
   private readonly liveHostObservers = new Set<RelayWriteObserver>();
   private liveHostProbe?: NodeJS.Timeout;
@@ -470,6 +471,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     });
     this.members = workspaceMembersStorage.createWorkspaceMembers(this);
     this.directMessages = directMessagesStorage.createDirectMessages(this);
+    this.incomingWebhooks = incomingWebhookStorage.createIncomingWebhooks(this);
   }
 
   invalidate(): void {
@@ -2903,17 +2905,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return workspaceSecretStorage.replaceWorkspaceSecretSeal(this, seal, next);
   }
 
-  listIncomingWebhookSigningSeals() {
-    return incomingWebhookStorage.listIncomingWebhookSigningSeals(this);
-  }
-
-  replaceIncomingWebhookSigningSeal(
-    seal: incomingWebhookStorage.IncomingWebhookSigningSeal,
-    signingJson: string,
-  ) {
-    return incomingWebhookStorage.replaceIncomingWebhookSigningSeal(this, seal, signingJson);
-  }
-
   listWorkspaceHttpStepApprovals(workspaceId: string) {
     return outboundWebhookStorage.listWorkspaceHttpStepApprovals(this, workspaceId);
   }
@@ -2965,120 +2956,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   committedWorkspaceFileExists(workspaceId: string, versionId: string, path: string) {
     return outboundWebhookStorage.committedWorkspaceFileExists(this, workspaceId, versionId, path);
-  }
-
-  listIncomingWebhooks(workspaceId: string) {
-    return incomingWebhookStorage.listIncomingWebhooks(this, workspaceId);
-  }
-
-  createIncomingWebhook(input: Parameters<typeof incomingWebhookStorage.createIncomingWebhook>[1]) {
-    return incomingWebhookStorage.createIncomingWebhook(this, input);
-  }
-
-  updateIncomingWebhook(input: Parameters<typeof incomingWebhookStorage.updateIncomingWebhook>[1]) {
-    return incomingWebhookStorage.updateIncomingWebhook(this, input);
-  }
-
-  rotateIncomingWebhookToken(
-    input: Parameters<typeof incomingWebhookStorage.rotateIncomingWebhookToken>[1],
-  ) {
-    return incomingWebhookStorage.rotateIncomingWebhookToken(this, input);
-  }
-
-  deleteIncomingWebhook(workspaceId: string, ownerUserId: string, webhookId: string) {
-    return incomingWebhookStorage.deleteIncomingWebhook(this, workspaceId, ownerUserId, webhookId);
-  }
-
-  lookupActiveIncomingWebhookByToken(linkKey: string | Uint8Array, token: string) {
-    return incomingWebhookStorage.lookupActiveIncomingWebhookByToken(this, linkKey, token);
-  }
-
-  precheckIncomingWebhookBudgets(
-    webhookId: string,
-    workspaceId: string,
-    nowMs: number,
-    deliveryKey?: string | null,
-  ) {
-    return incomingWebhookStorage.precheckIncomingWebhookBudgets(
-      this,
-      webhookId,
-      workspaceId,
-      nowMs,
-      deliveryKey,
-    );
-  }
-
-  enqueueIncomingWebhookDelivery(
-    input: Parameters<typeof incomingWebhookStorage.enqueueIncomingWebhookDelivery>[1],
-  ) {
-    return incomingWebhookStorage.enqueueIncomingWebhookDelivery(this, input);
-  }
-
-  recoverAcceptedIncomingWebhookDeliveries(
-    input: Parameters<typeof incomingWebhookStorage.recoverAcceptedIncomingWebhookDeliveries>[1],
-  ) {
-    return incomingWebhookStorage.recoverAcceptedIncomingWebhookDeliveries(this, input);
-  }
-
-  claimNextIncomingWebhookDelivery(
-    input: Parameters<typeof incomingWebhookStorage.claimNextIncomingWebhookDelivery>[1],
-  ) {
-    return incomingWebhookStorage.claimNextIncomingWebhookDelivery(this, input);
-  }
-
-  verifyIncomingWebhookPublicationAuthority(
-    input: Parameters<typeof incomingWebhookStorage.verifyIncomingWebhookPublicationAuthority>[1],
-  ) {
-    return incomingWebhookStorage.verifyIncomingWebhookPublicationAuthority(this, input);
-  }
-
-  settleIncomingWebhookDelivery(
-    input: Parameters<typeof incomingWebhookStorage.settleIncomingWebhookDelivery>[1],
-  ) {
-    return incomingWebhookStorage.settleIncomingWebhookDelivery(this, input);
-  }
-
-  pauseIncomingWebhook(input: Parameters<typeof incomingWebhookStorage.pauseIncomingWebhook>[1]) {
-    return incomingWebhookStorage.pauseIncomingWebhook(this, input);
-  }
-
-  releaseAcceptedIncomingWebhookDelivery(
-    input: Parameters<typeof incomingWebhookStorage.releaseAcceptedIncomingWebhookDelivery>[1],
-  ) {
-    return incomingWebhookStorage.releaseAcceptedIncomingWebhookDelivery(this, input);
-  }
-
-  recordFailedIncomingWebhookAttempt(
-    input: Parameters<typeof incomingWebhookStorage.recordFailedIncomingWebhookAttempt>[1],
-  ) {
-    return incomingWebhookStorage.recordFailedIncomingWebhookAttempt(this, input);
-  }
-
-  hasPendingIncomingWebhookDeliveries(
-    workspaceId: string,
-    nowMs?: number,
-    ownerUserId?: string,
-    leaseId?: string,
-  ) {
-    return incomingWebhookStorage.hasPendingIncomingWebhookDeliveries(
-      this,
-      workspaceId,
-      nowMs,
-      ownerUserId,
-      leaseId,
-    );
-  }
-
-  nextIncomingWebhookRetryAtMs(workspaceId: string, ownerUserId?: string) {
-    return incomingWebhookStorage.nextIncomingWebhookRetryAtMs(this, workspaceId, ownerUserId);
-  }
-
-  workspacesWithIncomingWebhooks() {
-    return incomingWebhookStorage.workspacesWithIncomingWebhooks(this);
-  }
-
-  pruneExpiredIncomingWebhookDeliveries(nowMs: number, workspaceId?: string) {
-    return incomingWebhookStorage.pruneExpiredIncomingWebhookDeliveries(this, nowMs, workspaceId);
   }
 }
 import {
