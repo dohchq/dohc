@@ -438,7 +438,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     if (runsOn(host)) {
       ws.presses.start();
       if (
-        storage.hasPendingIncomingWebhookDeliveries(
+        storage.incomingWebhooks.hasPendingDeliveries(
           workspaceId,
           nowMs(),
           ws.replica.ownerUserId,
@@ -1472,7 +1472,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     clearTimeout(ws.webhookRetryTimer);
     ws.webhookRetryTimer = undefined;
     if (ws.closed || !runsOn(ws.host)) return;
-    const nextRetryAtMs = storage.nextIncomingWebhookRetryAtMs(
+    const nextRetryAtMs = storage.incomingWebhooks.nextRetryAtMs(
       ws.replica.workspaceId,
       ws.replica.ownerUserId,
     );
@@ -1567,7 +1567,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       incarnation: replica.incarnation,
       nowMs: nowMs(),
     });
-    storage.recoverAcceptedIncomingWebhookDeliveries({
+    storage.incomingWebhooks.recoverAcceptedDeliveries({
       workspaceId: replica.workspaceId,
       installId: AUTOMATION_SERVER_INSTALL_ID,
       nowMs: nowMs(),
@@ -1620,7 +1620,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
             if (ws.closed || runningGeneration(ws) === null) return;
             if (
               (settled > 0 || progressed) &&
-              storage.hasPendingIncomingWebhookDeliveries(
+              storage.incomingWebhooks.hasPendingDeliveries(
                 replica.workspaceId,
                 nowMs(),
                 replica.ownerUserId,
@@ -1748,7 +1748,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     [
       ...new Set([
         ...storage.serverHostedWorkspaces(),
-        ...storage.workspacesWithIncomingWebhooks(),
+        ...storage.incomingWebhooks.workspacesWithWebhooks(),
         ...(options.live?.workspaces() ?? []),
         ...(options.datasetHost?.automations.wantedWorkspaces() ?? []),
       ]),

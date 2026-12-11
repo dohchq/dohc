@@ -34,7 +34,7 @@ import {
 } from "../shareFilter";
 import { accountIsFenced, workspaceIsDeleted } from "./accountDeletion";
 import { chooseAutomationHost, type AutomationServer } from "./automationHosts";
-import type { StorageContext } from "./context";
+import { bindTo, type Bound, type StorageContext } from "./context";
 import {
   currentFileObjectId,
   objectMomentFromMomentPayload,
@@ -43,6 +43,62 @@ import {
 import { listActiveWorkspaceShareGrants } from "./outboundWebhooks";
 import type { SqliteDb, SyncRelayLogInput } from "./types";
 import { assertWorkspaceQuota } from "./workspaces";
+
+/**
+ * Incoming webhooks, as `storage.incomingWebhooks`: the webhooks an owner
+ * points at a private Collection or a Dataset action, the deliveries they
+ * queue, and their sealed signing secrets.
+ */
+export interface IncomingWebhooks {
+  readonly signingSeals: Bound<typeof listIncomingWebhookSigningSeals>;
+  readonly replaceSigningSeal: Bound<typeof replaceIncomingWebhookSigningSeal>;
+  readonly list: Bound<typeof listIncomingWebhooks>;
+  readonly create: Bound<typeof createIncomingWebhook>;
+  readonly update: Bound<typeof updateIncomingWebhook>;
+  readonly rotateToken: Bound<typeof rotateIncomingWebhookToken>;
+  readonly delete: Bound<typeof deleteIncomingWebhook>;
+  readonly lookupActiveByToken: Bound<typeof lookupActiveIncomingWebhookByToken>;
+  readonly precheckBudgets: Bound<typeof precheckIncomingWebhookBudgets>;
+  readonly enqueueDelivery: Bound<typeof enqueueIncomingWebhookDelivery>;
+  readonly recoverAcceptedDeliveries: Bound<typeof recoverAcceptedIncomingWebhookDeliveries>;
+  readonly claimNextDelivery: Bound<typeof claimNextIncomingWebhookDelivery>;
+  readonly verifyPublicationAuthority: Bound<typeof verifyIncomingWebhookPublicationAuthority>;
+  readonly settleDelivery: Bound<typeof settleIncomingWebhookDelivery>;
+  readonly pause: Bound<typeof pauseIncomingWebhook>;
+  readonly releaseAcceptedDelivery: Bound<typeof releaseAcceptedIncomingWebhookDelivery>;
+  readonly recordFailedAttempt: Bound<typeof recordFailedIncomingWebhookAttempt>;
+  readonly hasPendingDeliveries: Bound<typeof hasPendingIncomingWebhookDeliveries>;
+  readonly nextRetryAtMs: Bound<typeof nextIncomingWebhookRetryAtMs>;
+  readonly workspacesWithWebhooks: Bound<typeof workspacesWithIncomingWebhooks>;
+  readonly pruneExpiredDeliveries: Bound<typeof pruneExpiredIncomingWebhookDeliveries>;
+}
+
+export function createIncomingWebhooks(storage: StorageContext): IncomingWebhooks {
+  const bind = bindTo(storage);
+  return {
+    signingSeals: bind(listIncomingWebhookSigningSeals),
+    replaceSigningSeal: bind(replaceIncomingWebhookSigningSeal),
+    list: bind(listIncomingWebhooks),
+    create: bind(createIncomingWebhook),
+    update: bind(updateIncomingWebhook),
+    rotateToken: bind(rotateIncomingWebhookToken),
+    delete: bind(deleteIncomingWebhook),
+    lookupActiveByToken: bind(lookupActiveIncomingWebhookByToken),
+    precheckBudgets: bind(precheckIncomingWebhookBudgets),
+    enqueueDelivery: bind(enqueueIncomingWebhookDelivery),
+    recoverAcceptedDeliveries: bind(recoverAcceptedIncomingWebhookDeliveries),
+    claimNextDelivery: bind(claimNextIncomingWebhookDelivery),
+    verifyPublicationAuthority: bind(verifyIncomingWebhookPublicationAuthority),
+    settleDelivery: bind(settleIncomingWebhookDelivery),
+    pause: bind(pauseIncomingWebhook),
+    releaseAcceptedDelivery: bind(releaseAcceptedIncomingWebhookDelivery),
+    recordFailedAttempt: bind(recordFailedIncomingWebhookAttempt),
+    hasPendingDeliveries: bind(hasPendingIncomingWebhookDeliveries),
+    nextRetryAtMs: bind(nextIncomingWebhookRetryAtMs),
+    workspacesWithWebhooks: bind(workspacesWithIncomingWebhooks),
+    pruneExpiredDeliveries: bind(pruneExpiredIncomingWebhookDeliveries),
+  };
+}
 
 export const MAX_INCOMING_WEBHOOK_DRAIN_ATTEMPTS = 5;
 export const INCOMING_WEBHOOK_RETRY_BASE_MS = 5_000;
@@ -548,7 +604,7 @@ export function settleIncomingWebhookDeliveryInTx(
 }
 
 /** Pauses an active webhook. False when it was already paused or is gone. */
-export function pauseIncomingWebhook(
+function pauseIncomingWebhook(
   storage: StorageContext,
   input: { workspaceId: string; webhookId: string; reason: string; nowMs: number },
 ): boolean {
@@ -751,7 +807,7 @@ function signingSummary(
   };
 }
 
-export function listIncomingWebhooks(
+function listIncomingWebhooks(
   storage: StorageContext,
   workspaceId: string,
 ): IncomingWebhookSummary[] {
@@ -790,7 +846,7 @@ export type CreateIncomingWebhookResult =
       readonly count?: number;
     };
 
-export function createIncomingWebhook(
+function createIncomingWebhook(
   storage: StorageContext,
   input: {
     readonly workspaceId: string;
@@ -972,7 +1028,7 @@ export type UpdateIncomingWebhookResult =
     }
   | { readonly ok: false; readonly reason: "dataset-problem"; readonly problem: string };
 
-export function updateIncomingWebhook(
+function updateIncomingWebhook(
   storage: StorageContext,
   input: {
     readonly workspaceId: string;
@@ -1091,7 +1147,7 @@ export type RotateIncomingWebhookResult =
     }
   | { readonly ok: false; readonly reason: "unauthorized" | "not-found" };
 
-export function rotateIncomingWebhookToken(
+function rotateIncomingWebhookToken(
   storage: StorageContext,
   input: {
     readonly workspaceId: string;
@@ -1129,7 +1185,7 @@ export type DeleteIncomingWebhookResult =
     }
   | { readonly ok: false; readonly reason: "unauthorized" };
 
-export function deleteIncomingWebhook(
+function deleteIncomingWebhook(
   storage: StorageContext,
   workspaceId: string,
   ownerUserId: string,
@@ -1164,7 +1220,7 @@ export interface ResolvedIncomingWebhook {
   readonly hostReady: boolean;
 }
 
-export function lookupActiveIncomingWebhookByToken(
+function lookupActiveIncomingWebhookByToken(
   storage: StorageContext,
   linkKey: string | Uint8Array,
   token: string,
@@ -1205,7 +1261,7 @@ export function lookupActiveIncomingWebhookByToken(
   };
 }
 
-export function precheckIncomingWebhookBudgets(
+function precheckIncomingWebhookBudgets(
   storage: StorageContext,
   webhookId: string,
   workspaceId: string,
@@ -1316,7 +1372,7 @@ export type EnqueueIncomingWebhookDeliveryResult =
       readonly limit?: number;
     };
 
-export function pruneExpiredIncomingWebhookDeliveries(
+function pruneExpiredIncomingWebhookDeliveries(
   storage: StorageContext,
   nowMs: number,
   workspaceId?: string,
@@ -1353,7 +1409,7 @@ export function pruneExpiredIncomingWebhookDeliveries(
     .run(cutoff, PRUNE_BATCH_SIZE).changes;
 }
 
-export function enqueueIncomingWebhookDelivery(
+function enqueueIncomingWebhookDelivery(
   storage: StorageContext,
   input: {
     readonly webhookId: string;
@@ -1573,7 +1629,7 @@ export interface ClaimedIncomingWebhookDelivery {
   readonly acceptedLeaseId: string;
 }
 
-export function recoverAcceptedIncomingWebhookDeliveries(
+function recoverAcceptedIncomingWebhookDeliveries(
   storage: StorageContext,
   input: {
     readonly workspaceId: string;
@@ -1601,7 +1657,7 @@ export function recoverAcceptedIncomingWebhookDeliveries(
   });
 }
 
-export function claimNextIncomingWebhookDelivery(
+function claimNextIncomingWebhookDelivery(
   storage: StorageContext,
   input: {
     readonly workspaceId: string;
@@ -1826,7 +1882,7 @@ export function settleIncomingWebhookDelivery(
   });
 }
 
-export function releaseAcceptedIncomingWebhookDelivery(
+function releaseAcceptedIncomingWebhookDelivery(
   storage: StorageContext,
   input: {
     readonly workspaceId: string;
@@ -1871,7 +1927,7 @@ export type RecordFailedIncomingWebhookAttemptResult =
   | { readonly outcome: "retry"; readonly attemptCount: number; readonly nextAttemptAtMs: number }
   | { readonly outcome: "failed"; readonly attemptCount: number };
 
-export function recordFailedIncomingWebhookAttempt(
+function recordFailedIncomingWebhookAttempt(
   storage: StorageContext,
   input: {
     readonly workspaceId: string;
@@ -1957,7 +2013,7 @@ export function recordFailedIncomingWebhookAttempt(
   });
 }
 
-export function hasPendingIncomingWebhookDeliveries(
+function hasPendingIncomingWebhookDeliveries(
   storage: StorageContext,
   workspaceId: string,
   nowMs: number = Date.now(),
@@ -2019,7 +2075,7 @@ export function hasPendingIncomingWebhookDeliveries(
   return row !== undefined;
 }
 
-export function nextIncomingWebhookRetryAtMs(
+function nextIncomingWebhookRetryAtMs(
   storage: StorageContext,
   workspaceId: string,
   ownerUserId?: string,
@@ -2040,7 +2096,7 @@ export function nextIncomingWebhookRetryAtMs(
   return row?.next_ms == null ? null : Number(row.next_ms);
 }
 
-export function workspacesWithIncomingWebhooks(storage: StorageContext): string[] {
+function workspacesWithIncomingWebhooks(storage: StorageContext): string[] {
   const rows = storage.db
     .prepare(
       `SELECT DISTINCT w.workspace_id
@@ -2068,9 +2124,7 @@ export interface IncomingWebhookSigningSeal {
 }
 
 /** Every signed webhook's sealed secret, for resealing under a new relay key. */
-export function listIncomingWebhookSigningSeals(
-  storage: StorageContext,
-): IncomingWebhookSigningSeal[] {
+function listIncomingWebhookSigningSeals(storage: StorageContext): IncomingWebhookSigningSeal[] {
   return storage.db
     .prepare(
       `SELECT workspace_id, webhook_id, signing_json FROM sync_relay_incoming_webhooks
@@ -2088,7 +2142,7 @@ export function listIncomingWebhookSigningSeals(
  * Moves one webhook to a new seal, unless its signing changed since `seal` was read.
  * The few bytes a new key id adds skip the quota check, so key rotation never fails.
  */
-export function replaceIncomingWebhookSigningSeal(
+function replaceIncomingWebhookSigningSeal(
   storage: StorageContext,
   seal: IncomingWebhookSigningSeal,
   signingJson: string,
