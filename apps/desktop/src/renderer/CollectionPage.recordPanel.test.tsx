@@ -720,10 +720,11 @@ describe("Undo last edit in a Document Collection", () => {
   const writeNotes = (text: string) => {
     fireEvent.click(propertyValue("notes"));
     fireEvent.change(propertyInput("notes"), { target: { value: text } });
-    fireEvent.keyDown(propertyInput("notes"), { key: "Enter" });
+    // Enter saves and is spent, so the value it leaves focus on does not open the box again.
+    expect(fireEvent.keyDown(propertyInput("notes"), { key: "Enter" })).toBe(false);
   };
 
-  it("offers Undo for a field the record did not have, and empties it again", async () => {
+  it("offers Undo for a field the record did not have, and takes the field out again", async () => {
     const doc = liveDoc();
     const bare = task("rec-1", "Plan");
     bare.values = bare.values.filter((held) => held.field !== "done");
@@ -734,7 +735,7 @@ describe("Undo last edit in a Document Collection", () => {
     await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBe(true));
     saves();
     fireEvent.click(await screen.findByRole("button", { name: "Undo last edit" }));
-    await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBeNull());
+    await waitFor(() => expect(doc.getMap("frontmatter").has("done")).toBe(false));
   });
 
   it("puts back the value of the edit just before, when two edits land back to back", async () => {

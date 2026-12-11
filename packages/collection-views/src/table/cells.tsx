@@ -264,7 +264,11 @@ function CellInput({
         }
         onKeyDown={(event) => {
           if (composing(event)) return;
-          if (event.key === "Enter") save(event.currentTarget.value, "down");
+          // Enter is spent here: focus moves on as it saves, and the control it lands on must not take the same press.
+          if (event.key === "Enter") {
+            event.preventDefault();
+            save(event.currentTarget.value, "down");
+          }
           // Ctrl+Tab and the like switch the app's tabs.
           else if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
             event.preventDefault();

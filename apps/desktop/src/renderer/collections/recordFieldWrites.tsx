@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { frontmatterEditsRefused } from "@dohc/ydoc-projection/frontmatter";
-import { frontmatterMapValues, setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
+import {
+  frontmatterMapValues,
+  patchFrontmatter,
+  setFrontmatterValue,
+} from "@dohc/ydoc-projection/frontmatter-map";
 import { PROPERTIES_READ_ONLY_REASON } from "../markdown/frontmatter";
 import type { CollectionCellChange } from "@dohc/collection-views";
 import type { TableCellStatus } from "@dohc/collection-views/table";
@@ -64,6 +68,7 @@ export function CollectionRecordFieldWrite({
   change,
   createOption,
   newRecord = false,
+  removesField = false,
   onPrepared,
   onPreparationStarted,
   onMutationStarted,
@@ -81,13 +86,15 @@ export function CollectionRecordFieldWrite({
   // undefined for a plain edit or once the schema write landed.
   createOption?: string;
   newRecord?: boolean;
+  // An undo of an edit to a field the record had none of: the field goes, rather than holding null.
+  removesField?: boolean;
   // The option's schema write landed: the queue clears it from the entry so
   // a later failure's retry does not redo a landed schema write.
   onPrepared: () => void;
   onPreparationStarted?: (controller: AbortController) => () => void;
   onMutationStarted?: () => () => void;
-  // The field's value just before the edit, read from the live record.
-  onApplied?: (before: CollectionValue) => void;
+  // The field's value just before the edit, read from the live record: undefined when it had none.
+  onApplied?: (before: CollectionValue | undefined) => void;
   onDurabilityConfirmed?: (message: string) => void;
   // The engine confirmed the save settled: the change is on disk.
   onSettled: () => void;
@@ -293,10 +300,13 @@ export function CollectionRecordFieldWrite({
       onFailed(PROPERTIES_READ_ONLY_REASON);
       return;
     }
-    const before = (frontmatterMapValues(doc.getMap(FRONTMATTER_FIELD))[change.field] ??
-      null) as CollectionValue;
+    const fields = frontmatterMapValues(doc.getMap(FRONTMATTER_FIELD));
+    const before = Object.hasOwn(fields, change.field)
+      ? (fields[change.field] as CollectionValue)
+      : undefined;
     try {
-      setFrontmatterValue(doc, change.field, frontmatterWriteValue(change.value));
+      if (removesField) patchFrontmatter(doc, new Map(), [change.field]);
+      else setFrontmatterValue(doc, change.field, frontmatterWriteValue(change.value));
     } catch {
       onFailed(PROPERTIES_READ_ONLY_REASON);
       return;
@@ -305,6 +315,7 @@ export function CollectionRecordFieldWrite({
     appliedDoc.current = doc;
     onApplied?.(before);
   }, [
+    removesField,
     checkedClear,
     docState.opening,
     docState.available,
@@ -385,6 +396,9 @@ export function CollectionRecordFieldWrite({
   return null;
 }
 
+/** An undo puts the field's earlier value back, or takes the field out of a record that had none. */
+export type CollectionFieldUndo = "put-back" | "remove-field";
+
 export type CollectionFieldWrite = {
   id: number;
   workspaceId: string;
@@ -393,8 +407,8 @@ export type CollectionFieldWrite = {
   lineage: number;
   // Settlement committed the index; a query started after this callback can
   // acknowledge the edit. An already-running query cannot.
-  // `before` is the field's value just before this write, when it applied here.
-  onIndexed?: (before?: CollectionValue) => void;
+  // `before` holds the field's value just before this write, when it applied here: undefined when it had none.
+  onIndexed?: (before?: { value: CollectionValue | undefined }) => void;
   onDiscarded?: () => void;
   // The write left the queue for the retained failures, where its value
   // waits with its retry and its copy. It can run again after a retry.
@@ -405,7 +419,7 @@ export type CollectionFieldWrite = {
   createOption?: string;
   opensNewRecord?: boolean;
   // An undo: finding its field changed since, it leaves the newer value and keeps nothing to retry.
-  undo?: boolean;
+  undo?: CollectionFieldUndo;
 };
 
 // A write that did NOT reach the engine, retained whole: the accepted value
@@ -461,7 +475,7 @@ let appliedWrite: {
   id: number;
   durableMessage: string | null;
   stalled: boolean;
-  before: CollectionValue;
+  before: CollectionValue | undefined;
 } | null = null;
 const statuses = new Map<string, CollectionWriteStatus>();
 // Workspaces whose cell edits a path/lineage operation paused, refcounted:
@@ -742,11 +756,11 @@ export function enqueueCollectionFieldWrite(
   change: CollectionCellChange,
   createOption?: string,
   lineage = collectionWriteLineage(workspaceId),
-  onIndexed?: (before?: CollectionValue) => void,
+  onIndexed?: (before?: { value: CollectionValue | undefined }) => void,
   onDiscarded?: () => void,
   onRetained?: () => void,
   opensNewRecord = false,
-  undo = false,
+  undo?: CollectionFieldUndo,
 ): boolean {
   nextWriteId += 1;
   const key = keyFor(workspaceId, collectionPath);
@@ -806,7 +820,7 @@ function completeCollectionFieldWritePreparation(id: number): void {
 function completeCollectionFieldWrite(id: number, held: string | null = null): void {
   const head = queue[0];
   if (head?.id !== id) return;
-  const before = appliedWrite?.id === id ? appliedWrite.before : undefined;
+  const before = appliedWrite?.id === id ? { value: appliedWrite.before } : undefined;
   if (appliedWrite?.id === id) appliedWrite = null;
   queue = queue.slice(1);
   settleNewRecordWrites(head);
@@ -1425,6 +1439,7 @@ export function CollectionFieldWriteHost() {
           change={head.change}
           createOption={head.createOption}
           newRecord={head.opensNewRecord}
+          removesField={head.undo === "remove-field"}
           onWaiting={(message) => {
             const key = keyFor(head.workspaceId, head.collectionPath);
             const status = statuses.get(key) ?? EMPTY_STATUS;

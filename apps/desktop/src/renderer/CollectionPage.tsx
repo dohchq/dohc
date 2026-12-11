@@ -82,6 +82,7 @@ import {
   currentCollectionWriteLineage,
   EDITS_PAUSED_MESSAGE,
   enqueueCollectionFieldWrite,
+  type CollectionFieldUndo,
   retainUnsavedCollectionRecord,
   retainUnsavedFieldText,
   useCollectionWriteLineage,
@@ -683,9 +684,12 @@ export function CollectionPage({
     [store, state.status, state.nextCursor],
   );
 
-  // The last edit that landed, as the write that puts its field back: Undo last edit, ⌘Z and Edit > Undo
-  // send it, and it changes nothing once the field holds another value.
-  const [undo, setUndo] = useState<CollectionCellChange | null>(null);
+  // The last edit that landed, as the write that puts its field back, or takes it out of a record that had
+  // none: Undo last edit, ⌘Z and Edit > Undo send it, and it changes nothing once the field holds another value.
+  const [undo, setUndo] = useState<{
+    change: CollectionCellChange;
+    undoing: CollectionFieldUndo;
+  } | null>(null);
   const undoRef = useRef(undo);
   undoRef.current = undo;
 
@@ -698,7 +702,7 @@ export function CollectionPage({
       createOption?: string,
       settled?: () => void,
       opensNewRecord = false,
-      undoing = false,
+      undoing?: CollectionFieldUndo,
     ) => {
       const editId = ++nextEditId.current;
       const key = JSON.stringify([change.recordId, change.recordPath, change.field]);
@@ -714,11 +718,14 @@ export function CollectionPage({
           completedEdits.current.set(key, Math.max(completedEdits.current.get(key) ?? 0, editId));
           if (!undoing && !opensNewRecord && before !== undefined && editId === nextEditId.current)
             setUndo({
-              recordId: change.recordId,
-              recordPath: change.recordPath,
-              field: change.field,
-              value: before,
-              previousValues: [change.value],
+              change: {
+                recordId: change.recordId,
+                recordPath: change.recordPath,
+                field: change.field,
+                value: before.value ?? null,
+                previousValues: [change.value],
+              },
+              undoing: before.value === undefined ? "remove-field" : "put-back",
             });
           settled?.();
         },
@@ -737,10 +744,10 @@ export function CollectionPage({
   const writesPaused = useCollectionWritesPaused(workspaceId);
   const onCellChange = writesPaused ? undefined : enqueueCellChange;
   const undoLast = () => {
-    const change = undoRef.current;
-    if (!change) return;
+    const offer = undoRef.current;
+    if (!offer) return;
     setUndo(null);
-    enqueueCellChange(change, undefined, undefined, false, true);
+    enqueueCellChange(offer.change, undefined, undefined, false, offer.undoing);
   };
   const undoByKey = useRef((): boolean => false);
   const stopUndoKeys = useRef<(() => void) | null>(null);
