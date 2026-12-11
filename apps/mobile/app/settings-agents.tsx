@@ -113,7 +113,6 @@ function AgentsScreen() {
                     onPress={
                       agent.status === "removed" ? undefined : () => setEditing(agent.agentId)
                     }
-                    pressLabel={accountWords.editAgentLabel(agent.name)}
                     trailing={
                       <ActionPill
                         label={action.label}

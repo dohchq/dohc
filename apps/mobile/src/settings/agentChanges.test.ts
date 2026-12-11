@@ -93,6 +93,18 @@ describe("the agent editor's Save", () => {
     expect(plan(a, newer, draft)).toEqual({ problem: accountWords.agentReachChanged("Claude") });
   });
 
+  it("sends the rest again after a Save whose reach went through and whose rename didn't", () => {
+    const a = agent();
+    const draft = {
+      ...withLevel(startDraft(a, roster([a], 3)), roster([a], 3), "own", "view"),
+      name: "Helper",
+    };
+    const saved = agent({ reach: [{ workspaceId: "own", level: "view" }] });
+    expect(plan(saved, roster([saved], 4), draft)).toEqual({
+      changes: [{ kind: "name", name: "Helper" }],
+    });
+  });
+
   it("refuses more workspaces than the server takes", () => {
     const held = Array.from({ length: 20 }, (_, index) => ({
       workspaceId: `hidden-${index}`,

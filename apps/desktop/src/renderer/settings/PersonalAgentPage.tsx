@@ -52,18 +52,17 @@ type Reach = "none" | PersonalAgentLevel;
 
 export const NAME_TAKEN = accountWords.agentNameTaken;
 
-const REACH_OPTIONS = [
-  { value: "none", label: "None" },
-  { value: "view", label: "View" },
-  { value: "comment", label: "Comment" },
-  { value: "edit", label: "Edit" },
-] as const;
+const LEVELS = accountWords.agentReachLevels;
+const REACH_OPTIONS = (["none", "view", "comment", "edit"] as const).map((value) => ({
+  value,
+  label: LEVELS[value],
+}));
 
 const REACH_SHOWN = {
-  none: { icon: Minus, label: "None" },
-  view: { icon: Eye, label: "View" },
-  comment: { icon: MessageSquare, label: "Comment" },
-  edit: { icon: Pencil, label: "Edit" },
+  none: { icon: Minus, label: LEVELS.none },
+  view: { icon: Eye, label: LEVELS.view },
+  comment: { icon: MessageSquare, label: LEVELS.comment },
+  edit: { icon: Pencil, label: LEVELS.edit },
 } as const;
 
 const REACH_MEANINGS = accountWords.agentReachMeanings;

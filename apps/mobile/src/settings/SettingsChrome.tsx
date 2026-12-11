@@ -147,38 +147,49 @@ type RowProps = {
   trailing?: ReactNode;
   /** Opens the row's own page or sheet from its lead and words, apart from its trailing control. */
   onPress?(): void;
-  pressLabel?: string;
 };
 
 export function SettingsRow(props: RowProps) {
   const theme = useTheme();
   const roomy = useAccessibilityTextSize();
+  const main = [styles.rowMain, roomy ? styles.stretch : styles.fill];
+  const words = (
+    <>
+      {props.lead}
+      <View style={styles.rowText}>
+        <Text style={[styles.title, { color: theme.ink }]}>{props.title}</Text>
+        {props.detail ? (
+          <Text style={[styles.detail, { color: theme.muted }]}>{props.detail}</Text>
+        ) : null}
+        {props.secondDetail ? (
+          <Text style={[styles.secondDetail, { color: theme.muted }]}>{props.secondDetail}</Text>
+        ) : null}
+      </View>
+    </>
+  );
   return (
     <View style={[styles.row, roomy && styles.roomyRow]}>
-      <Pressable
-        disabled={!props.onPress}
-        onPress={props.onPress}
-        accessibilityRole={props.onPress ? "button" : undefined}
-        accessibilityLabel={props.onPress ? props.pressLabel : undefined}
-        android_ripple={props.onPress ? ripple(theme) : undefined}
-        style={({ pressed }) => [
-          styles.rowMain,
-          roomy ? styles.stretch : styles.fill,
-          props.onPress ? styles.pressMain : null,
-          pressFill(theme, pressed),
-        ]}
-      >
-        {props.lead}
-        <View style={styles.rowText}>
-          <Text style={[styles.title, { color: theme.ink }]}>{props.title}</Text>
-          {props.detail ? (
-            <Text style={[styles.detail, { color: theme.muted }]}>{props.detail}</Text>
-          ) : null}
-          {props.secondDetail ? (
-            <Text style={[styles.secondDetail, { color: theme.muted }]}>{props.secondDetail}</Text>
-          ) : null}
-        </View>
-      </Pressable>
+      {props.onPress ? (
+        <Pressable
+          onPress={props.onPress}
+          accessibilityRole="button"
+          android_ripple={ripple(theme)}
+          style={({ pressed }) => [...main, styles.pressMain, pressFill(theme, pressed)]}
+        >
+          {words}
+          <View {...decorative}>
+            <SymbolView
+              name="chevron.right"
+              size={13}
+              weight="semibold"
+              tintColor={theme.subtle}
+              fallback={symbolFallback("chevron.right", 13, theme.subtle)}
+            />
+          </View>
+        </Pressable>
+      ) : (
+        <View style={main}>{words}</View>
+      )}
       {props.trailing}
     </View>
   );

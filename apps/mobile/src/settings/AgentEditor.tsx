@@ -59,8 +59,10 @@ export function AgentEditor(props: {
   // A signed-out agent reaches nothing until it signs in again, so its sheet has no reach, as on the desktop.
   const reaches = agent.status === "active";
 
-  const setLevel = (workspace: RosterWorkspace, level: Reach) =>
+  const setLevel = (workspace: RosterWorkspace, level: Reach) => {
     setDraft((current) => withLevel(current, roster, workspace.workspaceId, level));
+    setFailure(null);
+  };
 
   const pickLevel = (workspace: RosterWorkspace) => {
     const options = workspace.role === "owner" ? OWNED_LEVELS : JOINED_LEVELS;
@@ -141,16 +143,21 @@ export function AgentEditor(props: {
       onClose={props.onClose}
       onAction={() => void save()}
     >
+      {/* Above the scroll, so a failure shows wherever the person scrolled to. */}
+      {failure ? (
+        <Text
+          style={[styles.note, styles.failure, { color: theme.danger, backgroundColor: theme.bg }]}
+          accessibilityRole="alert"
+        >
+          {failure}
+        </Text>
+      ) : null}
       <ScrollView
         keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
         contentContainerStyle={styles.body}
         style={{ backgroundColor: theme.bg }}
       >
-        {failure ? (
-          <Text style={[styles.note, { color: theme.danger }]} accessibilityRole="alert">
-            {failure}
-          </Text>
-        ) : null}
         <SettingsGroup title={accountWords.agentName}>
           <TextInput
             value={draft.name}
@@ -183,6 +190,7 @@ export function AgentEditor(props: {
                   onPress={() => {
                     haptics.tick();
                     setDraft({ ...draft, hue });
+                    setFailure(null);
                   }}
                   android_ripple={ripple(theme, true)}
                   style={({ pressed }) => [styles.swatchTarget, pressOpacity(pressed)]}
@@ -204,7 +212,7 @@ export function AgentEditor(props: {
             ) : null}
             {form.owned.length > 0 ? (
               <SettingsGroup
-                title={accountWords.agentOwnedReach}
+                title={accountWords.yourWorkspaces}
                 footer={accountWords.agentReachMeanings}
               >
                 {form.owned.map(reachRow)}
@@ -274,4 +282,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   note: { fontSize: 14, lineHeight: 20, paddingHorizontal: 16 },
+  failure: { paddingHorizontal: 32, paddingTop: 12 },
 });

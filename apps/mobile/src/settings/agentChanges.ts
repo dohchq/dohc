@@ -91,7 +91,12 @@ export function agentForm(agent: PersonalAgent, roster: PersonalRoster, draft: A
     dirty: !("name" in name) || name.name !== agent.name || draft.hue !== agent.hue || reachChanged,
     /** The changes one Save sends, in order, or why it can't. */
     save(): { readonly problem: string } | { readonly changes: readonly AgentChange[] } {
-      if (draft.revision !== roster.revision && draft.choices.size > 0)
+      // Choices the agent now holds, such as after a Save whose reach went through and whose rename didn't, aren't lost.
+      const lost = [...draft.choices].some(([workspaceId, level]) => {
+        const workspace = roster.workspaces.find((entry) => entry.workspaceId === workspaceId);
+        return level !== (workspace ? levelOf(agent, workspace) : "none");
+      });
+      if (draft.revision !== roster.revision && lost)
         return { problem: accountWords.agentReachChanged(agent.name) };
       if ("problem" in name) return name;
       const changes: AgentChange[] = [];

@@ -207,7 +207,5 @@ export const accountWords = {
   // The phone's
   agentName: "Name",
   agentColor: "Color",
-  agentOwnedReach: "Your workspaces",
   agentJoinedReach: "Workspaces you joined",
-  editAgentLabel: (agent: string) => `Edit ${agent}`,
 } as const;
