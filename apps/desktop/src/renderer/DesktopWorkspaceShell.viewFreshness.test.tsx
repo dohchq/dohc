@@ -72,6 +72,9 @@ describe("what an open view reads again", () => {
     }));
     renderShell(bridge);
     await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1));
+    // The session is bound before History grows: an unbound note rereads.
+    await screen.findByTestId("markdown-edit-toggle");
+    await waitFor(() => expect(screen.queryByTestId("markdown-open-state")).toBeNull());
     await waitFor(() =>
       expect(bridge.listEngineMoments).toHaveBeenCalledWith(expect.objectContaining({ limit: 1 })),
     );

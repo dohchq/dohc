@@ -194,7 +194,7 @@ describe("FileInspector history growth on a live note", () => {
     await waitFor(() =>
       expect(screen.getByTestId("markdown-save-state").getAttribute("data-state")).toBe("saved"),
     );
-    const opened = { reopenKey: engine.input.reopenKey, retryKey: engine.input.retryKey };
+    const opened = { reopenKey: engine.input.reopenKey, retryKey: engine.input.retryKey ?? 0 };
 
     // A pull that changed files leaves the live session alone.
     view.rerender(inspector({ version: 1, share: 1 }));
