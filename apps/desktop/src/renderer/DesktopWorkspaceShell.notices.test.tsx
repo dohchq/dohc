@@ -21,6 +21,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ENGINE_STORE_BACKUP_DIR } from "../ipc/bridgeContract";
+import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 
 import type { Workspace } from "./DesktopWorkspaceShell";
 
@@ -335,6 +336,25 @@ describe("Undo on an Explorer notice", () => {
       }),
     );
     expect(await screen.findAllByText("Restored a")).not.toHaveLength(0);
+  });
+
+  // ⌘Z in Files and the notice's Undo undo the change once, so either ends the other.
+  it("takes Undo off the notice once Edit > Undo in Files undid the change", async () => {
+    const bridge = undoBridge();
+    const user = userEvent.setup();
+    renderShell(bridge);
+    await deleteFromMenu("a.md");
+    await screen.findAllByText("Deleted a. It is in the system trash.");
+
+    const undo = new Event(EDIT_HISTORY_EVENTS.undo, { bubbles: true, cancelable: true });
+    act(() => void screen.getByTestId("file-tree").dispatchEvent(undo));
+    expect(undo.defaultPrevented).toBe(true);
+    expect(await screen.findAllByText("Restored a")).not.toHaveLength(0);
+
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    const notices = screen.getByRole("dialog", { name: "Notices" });
+    expect(within(notices).queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(bridge.undoHistoryOperation).toHaveBeenCalledTimes(1);
   });
 });
 

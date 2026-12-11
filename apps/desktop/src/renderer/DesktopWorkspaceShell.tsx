@@ -5413,9 +5413,8 @@ function WorkspaceShell(props: {
       ) => {
         reportExplorerError(message, cause, retry, change, livePage);
       },
-      onNotice: (message: string, undo?: () => void) => {
-        showSuccessNotice(message, undo);
-      },
+      // Returns the notice's dismiss, so ⌘Z in Files can take the notice's Undo away.
+      onNotice: (message: string, undo?: () => void) => showSuccessNotice(message, undo),
     }),
     [reportExplorerError, showSuccessNotice],
   );
