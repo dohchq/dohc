@@ -182,10 +182,10 @@ describe("createPageImages (app)", () => {
       bytes.set(signature);
       return Buffer.from(bytes).toString("base64");
     };
-    const h = harness({
-      read: async (path) =>
-        half(path.endsWith(".webp") ? WEBP : path.endsWith(".JPG") ? JPEG : PNG),
-    });
+    const read = vi.fn(async (path: string) =>
+      half(path.endsWith(".webp") ? WEBP : path.endsWith(".JPG") ? JPEG : PNG),
+    );
+    const h = harness({ read });
     h.loader.ask(1, "t", "shot.png");
     await h.settle();
     h.loader.ask(1, "t", "../cover.webp");
@@ -197,6 +197,8 @@ describe("createPageImages (app)", () => {
       ["../cover.webp", true],
       ["img/photo.JPG", false],
     ]);
+    // Once the budget is spent, the app downloads nothing more for the page.
+    expect(read.mock.calls.map(([path]) => path)).toEqual(["docs/shot.png", "cover.webp"]);
   });
 
   it("reads the file list once when it has none yet", async () => {

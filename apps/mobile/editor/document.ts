@@ -160,9 +160,13 @@ export function mountDocument(page: PageConfig) {
   document.documentElement.style.setProperty("--text-scale", String(page.textScale));
   if (page.touchSize !== undefined)
     document.documentElement.style.setProperty("--touch", `${page.touchSize}px`);
+  // The heading the page stays on as images above it load, until a touch or the app scrolls it elsewhere.
+  let following = page.heading;
   // A status-bar tap, from the app's page host: the page scrolls in this element, not the document.
-  (window as Window & { __dohcScrollToTop?: () => void }).__dohcScrollToTop = () =>
+  (window as Window & { __dohcScrollToTop?: () => void }).__dohcScrollToTop = () => {
+    following = undefined;
     root.scrollTo({ top: 0, behavior: "instant" });
+  };
   // A large file shows only its start as text, as the desktop's truncated view does: no title or properties.
   if (page.icon && !page.large) root.append(element("div", "icon", page.icon));
   if (!page.large) root.append(element("h1", "title", page.title));
@@ -379,7 +383,6 @@ export function mountDocument(page: PageConfig) {
   // The page opens at its heading once laid out, or once the live document shows if the read text lacked it, and
   // stays on it as images above it load. A touch first leaves the page where the person put it.
   let openingHeading = page.heading;
-  let following = page.heading;
   const openAtHeading = () => {
     if (openingHeading && scrollToHeading(root, openingHeading)) openingHeading = undefined;
   };
@@ -396,7 +399,10 @@ export function mountDocument(page: PageConfig) {
       capture: true,
     });
   (window as Window & { __dohcScrollToHeading?: (heading: string) => void }).__dohcScrollToHeading =
-    (heading) => void scrollToHeading(root, heading);
+    (heading) => {
+      following = undefined;
+      scrollToHeading(root, heading);
+    };
   if (showsNote) {
     if (page.live)
       followLive({

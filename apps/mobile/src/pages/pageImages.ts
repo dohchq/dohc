@@ -78,7 +78,7 @@ export function createPageImages(input: {
   const load = async (mount: number, src: string) => {
     const path = await resolve(src);
     const type = path && typeOf(path);
-    if (!path || !type || !live()) return null;
+    if (!path || !type || !live() || shown.bytes >= PAGE_IMAGE_BYTES) return null;
     const base64 = await input.read(path);
     const head = Uint8Array.from(atob(base64.slice(0, 24)), (char) => char.charCodeAt(0));
     if (!isSafeRasterImage(type, head) || shown.mount !== mount) return null;
