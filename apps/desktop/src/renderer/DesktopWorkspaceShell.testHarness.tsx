@@ -90,6 +90,7 @@ import type {
 } from "../ipc/bridgeContract";
 import { APP_VIEWS_PER_WINDOW } from "../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
+import type { TypingRecoveryFailure } from "../workspaces/outageTypingRecovery";
 import {
   DEFAULT_WORKSPACE_SETTINGS,
   type WorkspaceSettingsResult,
@@ -330,7 +331,9 @@ function makeBaseBridge(
     renderTier: "full" as const,
     keptAppViews: APP_VIEWS_PER_WINDOW,
     ...draftFilesForTests().calls,
-    typingRecovery: vi.fn(async () => ({ failures: [] })),
+    typingRecovery: vi.fn(async (): Promise<{ failures: TypingRecoveryFailure[] }> => ({
+      failures: [],
+    })),
     emitWorkspaceActivity: (event: WorkspaceActivityEvent = {}) => {
       for (const callback of [...activityCallbacks]) callback(event);
     },

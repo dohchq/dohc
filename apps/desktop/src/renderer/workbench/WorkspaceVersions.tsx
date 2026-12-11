@@ -314,6 +314,8 @@ export interface WorkspaceVersions {
   // The save-first prompt, the New version dialog and the merge dialog. The
   // shell renders them once.
   dialogs: ReactNode;
+  // Closes all three, for a workspace that stopped.
+  closeDialogs(): void;
 }
 
 export function useWorkspaceVersions(props: WorkspaceVersionsOptions): WorkspaceVersions {
@@ -742,6 +744,11 @@ export function useWorkspaceVersions(props: WorkspaceVersionsOptions): Workspace
         ) : null}
       </>
     );
+  const closeDialogs = useCallback(() => {
+    setPendingSwitch(null);
+    setDraft(null);
+    setMerge(null);
+  }, []);
 
   return {
     snapshot,
@@ -756,6 +763,7 @@ export function useWorkspaceVersions(props: WorkspaceVersionsOptions): Workspace
     openUpdate,
     setArchived: (version, archived) => void setArchived(version, archived),
     dialogs,
+    closeDialogs,
   };
 }
 
