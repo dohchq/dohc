@@ -483,6 +483,7 @@ impl ActorHandle {
         let selected = retry.clone();
         let paused = Arc::new(AtomicBool::new(false));
         let plan_paused = paused.clone();
+        let plan_open = is_open.clone();
         let planned = tokio::task::spawn_blocking(move || -> Result<_, RuntimeError> {
             let mut store = HeldReader::open(held)?;
             store
@@ -537,7 +538,27 @@ impl ActorHandle {
                         unchecked: Vec::new(),
                     }
                 } else {
-                    incoming::candidates(conn, &ws, &version, old, &["wikilink", "markdown"])?
+                    let mut found =
+                        incoming::candidates(conn, &ws, &version, old, &["wikilink", "markdown"])?;
+                    // An open page can hold a link typed since its last save. The pass
+                    // saves it first when its live text links to the renamed page.
+                    let known: HashSet<_> = found
+                        .sources
+                        .iter()
+                        .map(|(object, _)| object.clone())
+                        .collect();
+                    for (object, path) in incoming::unsaved_documents(conn, &ws, &version)? {
+                        if !known.contains(&object)
+                            && plan_open(&DocKey::new(&ws, &version, &object)?)
+                        {
+                            found.unchecked.retain(|unchecked| unchecked != &path);
+                            found.sources.push((object, path));
+                        }
+                    }
+                    found
+                        .sources
+                        .sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+                    found
                 };
                 let written: HashSet<_> = members.iter().map(|m| m.object_id.as_str()).collect();
                 candidates.sources.retain(|(object, path)| {

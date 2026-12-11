@@ -86,6 +86,28 @@ pub(crate) fn candidates(
     Ok(Candidates { sources, unchecked })
 }
 
+/// Rich documents with local edits the engine has not saved yet, each at its
+/// path. Their links are in neither their saved text nor the index.
+pub(crate) fn unsaved_documents(
+    conn: &Connection,
+    ws: &str,
+    version: &str,
+) -> Result<Vec<(String, String)>, StorageError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT d.object_id,MIN(a.path) FROM ydoc_docs d
+             JOIN path_aliases a ON a.workspace_id=d.workspace_id AND a.version_id=d.version_id AND a.object_id=d.object_id
+             WHERE d.workspace_id=?1 AND d.version_id=?2 AND d.content_kind='richdoc'
+               AND d.head_update_seq>COALESCE(d.settled_update_seq,0)
+             GROUP BY d.object_id",
+        )
+        .map_err(sql)?;
+    stmt.query_map(params![ws, version], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)
+}
+
 pub(crate) struct Source {
     work: Work,
     head: Head,
