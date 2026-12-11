@@ -6,7 +6,7 @@ import { copyText, useCopiedMark } from "../copy";
 import { Check, Copy } from "../icons";
 import { Landed } from "../Landed";
 import type { Theme } from "../theme";
-import { pressOpacity, ripple, slopTo, TOUCH } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 import {
   hasMarkdownSyntax,
   parseChatMarkdown,
@@ -20,14 +20,16 @@ import type { Segment } from "./types";
 // A message's words with the desktop chat's Markdown. Text with no Markdown draws as one Text, as before.
 
 const MONO = Platform.select({ ios: "Menlo", default: "monospace" });
-const COPY_SIZE = 28;
 
 // The system browser's sheet for a web link, loaded on first use as Connect.tsx does; the mail app for mailto.
 function openLink(href: string) {
   if (!SAFE_HREF.test(href)) return;
-  const fallback = () => void Linking.openURL(href).catch(() => {});
-  if (/^mailto:/iu.test(href)) return fallback();
-  void import("expo-web-browser").then((browser) => browser.openBrowserAsync(href)).catch(fallback);
+  const target = href.replace(/^[a-z]+:/iu, (scheme) => scheme.toLowerCase());
+  const fallback = () => void Linking.openURL(target).catch(() => {});
+  if (target.startsWith("mailto:")) return fallback();
+  void import("expo-web-browser")
+    .then((browser) => browser.openBrowserAsync(target))
+    .catch(fallback);
 }
 
 /** A mention as the chat draws it: tinted, in the agent's or the accent's colour. */
@@ -142,7 +144,6 @@ function CodeBlock({ code, lang, theme }: { code: string; lang?: string; theme: 
             copyText(code);
             markCopied();
           }}
-          hitSlop={{ ...slopTo(COPY_SIZE), left: 8, right: 8 }}
           android_ripple={ripple(theme, true)}
           accessibilityRole="button"
           accessibilityLabel={copied ? documentWords.copied : chatWords.copyCode}
@@ -256,12 +257,12 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     marginVertical: 2,
   },
-  codeTop: { flexDirection: "row", alignItems: "center", minHeight: COPY_SIZE + 4 },
+  codeTop: { flexDirection: "row", alignItems: "center", minHeight: TOUCH },
   lang: { flex: 1, fontSize: 12, fontFamily: MONO },
   copy: {
-    width: Math.max(COPY_SIZE, TOUCH - 16),
-    height: COPY_SIZE,
-    marginRight: -8,
+    width: TOUCH,
+    height: TOUCH,
+    marginRight: -12,
     alignItems: "center",
     justifyContent: "center",
   },
