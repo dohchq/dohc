@@ -1569,14 +1569,16 @@ async function daemonDeathCapture(
       },
       async applyLocalUpdate(update, applyOptions) {
         const key = applyOptions?.idempotencyKey;
+        const edit = applyOptions?.pendingEdit;
         const uncertain = (): void => {
-          if (key !== undefined) options.onLocalUpdateUncertain?.(key);
+          if (edit) edit.mayHaveRecorded = true;
         };
         if (!state.daemonAlive) {
           uncertain();
           throw transportDeath();
         }
-        state.dropWhenUnrecorded.push(applyOptions?.dropWhenUnrecorded);
+        // Whether the adapter would drop it, should the engine record none of it.
+        state.dropWhenUnrecorded.push(edit ? edit.droppable && !edit.mayHaveRecorded : undefined);
         if (state.applyRefusals.length > 0) throw state.applyRefusals.shift();
         const fault = state.applyFaults.shift();
         if (fault !== undefined) uncertain();

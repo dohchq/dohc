@@ -85,7 +85,6 @@ import {
   isVolumeSharesNewFilesRefusal,
   isDocumentTooDenseRefusal,
   isYdocUpdateAdmissionRefusal,
-  ydocUpdateDependsOn,
   isTransientEngineRefusal,
   isYdocAuthorCapacityRefusal,
   isYdocRemoteUpdatesPendingRefusal,
@@ -96,8 +95,12 @@ import {
   YdocAdapterError,
   YdocOwnerDraftPendingError,
   YdocUpdateNotRecordedError,
+  YdocPendingEdits,
+  detachedYdocEdit,
   YDOC_PENDING_MAX_BYTES,
   YDOC_PENDING_MAX_RECORDS,
+  type YdocEditOutcome,
+  type YdocPendingEdit,
   type EngineStoreRefusal,
   type CollectionPendingAdoptionCursor,
   type CollectionPendingAdoptionsPage,
@@ -2756,6 +2759,7 @@ export function createWorkspaceEngineCapture(
     let recordedDoc = new Y.Doc();
     type PendingRecord = {
       readonly update: Uint8Array;
+      readonly edit: YdocPendingEdit;
       readonly options: NonNullable<Parameters<EngineYdocProviderSession["applyLocalUpdate"]>[1]>;
       readonly editorVisible: boolean;
       acknowledged: boolean;
@@ -2763,20 +2767,60 @@ export function createWorkspaceEngineCapture(
       durableNotified?: boolean;
       ownerOutbox?: boolean;
       sent: boolean;
-      mayHaveRecorded?: boolean;
       uncertainFailures: number;
       lastUncertainFailureAt: number | null;
       unanswered: { error: unknown } | null;
       refusal: { error: unknown; editorVisible: boolean } | null;
     };
-    const pendingRecords = new Set<PendingRecord>();
-    let pendingUpdateBytes = 0;
+    // The one list of this document's unacknowledged edits. Every generation
+    // sends from it and settles into it; a record keeps what its edit means
+    // to the editor and the caller.
+    const records = new WeakMap<YdocPendingEdit, PendingRecord>();
+    const pendingEdits = new YdocPendingEdits((edits, outcome) => {
+      try {
+        settleRecords(
+          edits.flatMap((edit) => records.get(edit) ?? []),
+          outcome,
+        );
+      } catch (error) {
+        onError(`Y.Doc local update of ${input.path}`, error);
+      }
+    });
+    const newRecord = (
+      edit: YdocPendingEdit,
+      options: PendingRecord["options"],
+      editorVisible: boolean,
+    ): PendingRecord => {
+      const record: PendingRecord = {
+        update: edit.update,
+        edit,
+        options,
+        editorVisible,
+        acknowledged: false,
+        sent: false,
+        uncertainFailures: 0,
+        lastUncertainFailureAt: null,
+        unanswered: null,
+        refusal: null,
+      };
+      records.set(edit, record);
+      return record;
+    };
+    const pendingRecords = (): PendingRecord[] =>
+      [...pendingEdits].flatMap((edit) => records.get(edit) ?? []);
+    const pendingUpdateBytes = (): number =>
+      [...pendingEdits].reduce((bytes, edit) => bytes + edit.update.byteLength, 0);
+    // Edits whose lineage was replaced leave without an answer.
+    const lineageReplaced = (): YdocAdapterError =>
+      new YdocAdapterError(
+        "lineage-changed",
+        "The document lineage changed before the write was acknowledged.",
+      );
     const removePendingRecord = (record: PendingRecord): void => {
-      if (pendingRecords.delete(record)) pendingUpdateBytes -= record.update.byteLength;
+      pendingEdits.discard([record.edit], lineageReplaced());
     };
     const clearPendingRecords = (): void => {
-      pendingRecords.clear();
-      pendingUpdateBytes = 0;
+      pendingEdits.discard("all", lineageReplaced());
     };
     const notifyDurable = (record: PendingRecord): void => {
       if (
@@ -2800,7 +2844,10 @@ export function createWorkspaceEngineCapture(
     const acknowledge = (record: PendingRecord, doc: Y.Doc): void => {
       if (record.acknowledged) return;
       record.acknowledged = true;
-      removePendingRecord(record);
+      pendingEdits.settle(record.edit, {
+        kind: "acknowledged",
+        lane: record.ownerOutbox ? "owner-outbox" : "journal",
+      });
       Y.applyUpdate(doc, record.update);
       Y.applyUpdate(recordedDoc, record.update);
       retireCheckpointIfDurable();
@@ -2832,7 +2879,7 @@ export function createWorkspaceEngineCapture(
       try {
         Y.applyUpdate(snapshot, Y.encodeStateAsUpdate(canonicalDoc));
         // After a rebind the note's copy gets an edit only once it is recorded.
-        for (const pending of pendingRecords) Y.applyUpdate(snapshot, pending.update);
+        for (const pending of pendingRecords()) Y.applyUpdate(snapshot, pending.update);
         for (const original of queuedOriginals) Y.applyUpdate(snapshot, original.update);
         const text =
           checkpointContentKind === "plaintext"
@@ -2853,7 +2900,7 @@ export function createWorkspaceEngineCapture(
           text,
           admittedBaseBase64: Buffer.from(checkpointBase.base).toString("base64"),
           updateBase64: Buffer.from(Y.encodeStateAsUpdate(snapshot)).toString("base64"),
-          updates: [...pendingRecords, ...queuedOriginals].map((r) => ({
+          updates: [...pendingRecords(), ...queuedOriginals].map((r) => ({
             requestId: r.options.idempotencyKey!,
             updateBase64: Buffer.from(r.update).toString("base64"),
             ...(r.options.actorOriginId !== undefined
@@ -2870,7 +2917,7 @@ export function createWorkspaceEngineCapture(
     };
     const checkpointTypingIsDurable = (): boolean =>
       canonicalDoc !== null &&
-      pendingRecords.size === 0 &&
+      pendingEdits.size === 0 &&
       queuedOriginals.size === 0 &&
       Buffer.from(Y.encodeStateAsUpdate(canonicalDoc)).equals(
         Buffer.from(Y.encodeStateAsUpdate(recordedDoc)),
@@ -2975,33 +3022,48 @@ export function createWorkspaceEngineCapture(
     };
     // Across IPC, renderer and main need separate ownership. Main retains at
     // most 32 MiB and 4096 originals, including queued IPC calls.
-    // Main owns originals across provider generations; the adapter needs wire
-    // strings for its standalone retry ladder. Sharing ownership would couple
-    // these lifetimes. Both queues are bounded independently.
-    const refuseRecord = (record: PendingRecord, error: unknown, unanswered = false): boolean => {
-      if (record.refusal !== null) return record.refusal.editorVisible;
-      record.refusal = { error, editorVisible: record.editorVisible };
-      const refusedUpdates = [record.update];
-      const refusedEditorRecords = record.editorVisible ? [record] : [];
-      let later = false;
-      for (const pending of pendingRecords) {
-        if (pending === record) {
-          later = true;
-          continue;
-        }
-        if (!later || !refusedUpdates.some((update) => ydocUpdateDependsOn(pending.update, update)))
-          continue;
-        pending.refusal = { error, editorVisible: pending.editorVisible };
-        refusedUpdates.push(pending.update);
-        if (pending.editorVisible) refusedEditorRecords.push(pending);
-        removePendingRecord(pending);
+    const refuseRecord = (record: PendingRecord, error: unknown): boolean => {
+      // The list refuses the edits that build on this one with it.
+      if (
+        record.refusal === null &&
+        pendingEdits.settle(record.edit, { kind: "refused", error }).length === 0
+      )
+        noteRefusal([record], error);
+      return record.refusal!.editorVisible;
+    };
+    // Whether the edits a generation refused included editor content, until
+    // the replacement it announces next reads it.
+    let refusedEditorVisible: boolean | null = null;
+    const settleRecords = (settled: readonly PendingRecord[], outcome: YdocEditOutcome): void => {
+      if (outcome.kind === "refused") {
+        if (settled.length === 0) return;
+        noteRefusal(settled, outcome.error);
+        refusedEditorVisible =
+          (refusedEditorVisible ?? false) || settled[0]!.refusal!.editorVisible;
+        queueMicrotask(() => {
+          refusedEditorVisible = null;
+        });
+        return;
       }
-      removePendingRecord(record);
+      for (const record of settled) {
+        record.ownerOutbox = outcome.lane === "owner-outbox";
+        if (canonicalDoc !== null) acknowledge(record, canonicalDoc);
+      }
+      if (settled.length > 0) recordedStateVector = Y.encodeStateVector(recordedDoc);
+      if (outcome.lane === "owner-outbox") input.onOwnerEditQueued?.();
+    };
+    // The first record is the refused edit, the rest build on it.
+    const noteRefusal = (refused: readonly PendingRecord[], error: unknown): void => {
+      const record = refused[0]!;
+      const unanswered = record.unanswered !== null && record.unanswered.error === error;
+      for (const pending of refused)
+        pending.refusal = { error, editorVisible: pending.editorVisible };
+      const refusedEditorRecords = refused.filter((pending) => pending.editorVisible);
       checkpointEdited();
       // Caller-confirmed writes report their own refusal. Only lost editor
       // content, including dependent typing, needs a notice and recovery copy.
-      if (refusedEditorRecords.length === 0) return false;
-      record.refusal.editorVisible = true;
+      if (refusedEditorRecords.length === 0) return;
+      record.refusal!.editorVisible = true;
       const reason = error instanceof Error ? error.message : "";
       // This file's queue for the server takes no more: the server refused an
       // earlier edit, or too many wait to reach it.
@@ -3023,7 +3085,6 @@ export function createWorkspaceEngineCapture(
       const message = `dohc could not save ${what} to "${input.path}". ${explanation} Open Notices. Use Save copy on this file's recovery row.`;
       onError(`Y.Doc local update of ${input.path}`, new Error(message, { cause: error }));
       input.onEditRefused?.(refusedEditorRecords[0]!.options.idempotencyKey ?? "", message, paused);
-      return true;
     };
     const recordUpdateFailure = (record: PendingRecord, error: unknown): boolean => {
       if (isTransientEngineCause(error) || isUpdateBackoffCause(error)) {
@@ -3197,7 +3258,6 @@ export function createWorkspaceEngineCapture(
             throw new Error("Rust engine client does not expose Y.Doc event delivery.");
           }
           let opened: EngineYdocProviderSession | null = null;
-          let refusedEditorVisible: boolean | null = null;
           const opening = {
             updates: [] as { update: Uint8Array; head?: YdocDeliveredHead }[],
             installed: false,
@@ -3277,29 +3337,7 @@ export function createWorkspaceEngineCapture(
                 }
               : undefined,
             onLocalEditError: requestReconnect,
-            onLocalUpdateAcknowledged: (id, lane) => {
-              for (const record of pendingRecords) {
-                if (record.options.idempotencyKey === id) {
-                  record.ownerOutbox = lane === "owner-outbox";
-                  if (canonicalDoc !== null) acknowledge(record, canonicalDoc);
-                  recordedStateVector = Y.encodeStateVector(recordedDoc);
-                }
-              }
-              if (lane === "owner-outbox") input.onOwnerEditQueued?.();
-            },
-            onLocalUpdateUncertain: (id) => {
-              for (const record of pendingRecords) {
-                if (record.options.idempotencyKey === id) record.mayHaveRecorded = true;
-              }
-            },
-            onLocalUpdateRefused: (id, error) => {
-              for (const record of pendingRecords) {
-                if (record.options.idempotencyKey === id) {
-                  const editorVisible = refuseRecord(record, error);
-                  refusedEditorVisible = (refusedEditorVisible ?? false) || editorVisible;
-                }
-              }
-            },
+            pendingEdits,
             // requestReconnect returns early for anything that is not a
             // reconnect error, so it is not an error sink: every settle
             // failure also goes to onSettleError, which reports it.
@@ -3436,16 +3474,16 @@ export function createWorkspaceEngineCapture(
         }
         // Replay only unacknowledged originals. State-vector diffs include the
         // full delete set and cannot preserve each operation's author.
-        for (const record of [...pendingRecords]) {
-          if (!pendingRecords.has(record)) continue;
+        for (const record of pendingRecords()) {
+          if (record.edit.outcome !== undefined) continue;
           if (record.unanswered !== null) {
             if (durableUpdateCovers(replacement.initialUpdate, record.update)) {
               acknowledge(record, doc);
             } else {
-              const editorVisible = refuseRecord(record, record.unanswered.error, true);
+              const editorVisible = refuseRecord(record, record.unanswered.error);
               const restored = new Y.Doc();
               Y.applyUpdate(restored, Y.encodeStateAsUpdate(recordedDoc));
-              for (const pending of pendingRecords) Y.applyUpdate(restored, pending.update);
+              for (const pending of pendingRecords()) Y.applyUpdate(restored, pending.update);
               canonicalDoc = restored;
               if (editorVisible) announceReplacement(Y.encodeStateAsUpdate(restored), []);
               doc.destroy();
@@ -3462,7 +3500,7 @@ export function createWorkspaceEngineCapture(
             const journaled = replay(record.update, {
               ...record.options,
               armSettle: replayArmed,
-              dropWhenUnrecorded: !record.editorVisible && !record.mayHaveRecorded,
+              pendingEdit: record.edit,
             });
             onReplayArmed?.();
             await journaled;
@@ -3472,7 +3510,7 @@ export function createWorkspaceEngineCapture(
               const editorVisible = refuseRecord(record, error);
               const restored = new Y.Doc();
               Y.applyUpdate(restored, Y.encodeStateAsUpdate(recordedDoc));
-              for (const pending of pendingRecords) Y.applyUpdate(restored, pending.update);
+              for (const pending of pendingRecords()) Y.applyUpdate(restored, pending.update);
               canonicalDoc = restored;
               if (editorVisible) announceReplacement(Y.encodeStateAsUpdate(restored), []);
               doc.destroy();
@@ -3675,7 +3713,7 @@ export function createWorkspaceEngineCapture(
         }
         if (record.acknowledged) return;
         if (record.refusal !== null) throw await refused(record.refusal.error);
-        if (!pendingRecords.has(record)) {
+        if (record.edit.outcome !== undefined) {
           throw new YdocAdapterError(
             "lineage-changed",
             "The document lineage changed before the write was acknowledged.",
@@ -3691,7 +3729,7 @@ export function createWorkspaceEngineCapture(
           record.sent = true;
           const journaled = generation.applyLocalUpdate(update, {
             ...applyOptions,
-            dropWhenUnrecorded: !record.mayHaveRecorded,
+            pendingEdit: record.edit,
           });
           armed();
           await journaled;
@@ -3739,7 +3777,7 @@ export function createWorkspaceEngineCapture(
           const refusal = (record as PendingRecord).refusal;
           if (refusal !== null) throw await refused(refusal.error);
           if (record.acknowledged) return;
-          if (!pendingRecords.has(record)) {
+          if (record.edit.outcome !== undefined) {
             throw new YdocAdapterError(
               "lineage-changed",
               "The document lineage changed before the write was acknowledged.",
@@ -3876,35 +3914,38 @@ export function createWorkspaceEngineCapture(
         // Renderer input was copied before it entered this chain. Keep that
         // immutable original as the only main-side retained byte array.
         const update = confirmRecording ? new Uint8Array(decidedUpdate) : decidedUpdate;
-        const record: PendingRecord = {
-          update,
-          options: capturedOptions,
-          editorVisible: !keyed,
-          acknowledged: false,
-          sent: false,
-          uncertainFailures: 0,
-          lastUncertainFailureAt: null,
-          unanswered: null,
-          refusal: null,
-        };
-        durableRecord = record;
-        if (
-          pendingRecords.size + queuedUpdateCount >= YDOC_PENDING_MAX_RECORDS ||
-          pendingUpdateBytes + queuedUpdateBytes + update.byteLength > YDOC_PENDING_MAX_BYTES
-        ) {
-          if (refuseRecord(record, new Error("pending-edits-limit"))) {
+        let record: PendingRecord;
+        try {
+          if (
+            pendingEdits.size + queuedUpdateCount >= YDOC_PENDING_MAX_RECORDS ||
+            pendingUpdateBytes() + queuedUpdateBytes + update.byteLength > YDOC_PENDING_MAX_BYTES
+          )
+            throw new Error("pending-edits-limit");
+          // A keyed write its caller can retry may be dropped unrecorded.
+          record = newRecord(
+            pendingEdits.admit(update, capturedOptions, keyed),
+            capturedOptions,
+            !keyed,
+          );
+        } catch (error) {
+          const refused = newRecord(
+            detachedYdocEdit(update, capturedOptions.idempotencyKey),
+            capturedOptions,
+            !keyed,
+          );
+          durableRecord = refused;
+          if (refuseRecord(refused, error)) {
             announceReplacement(Y.encodeStateAsUpdate(doc), []);
           }
-          if (keyed) throw record.refusal?.error;
+          if (keyed) throw refused.refusal?.error;
           return false;
         }
+        durableRecord = record;
 
         // Counted before any generation arms a settle for it, so a settle
         // that starts afterwards covers it and one that started before
         // does not.
         updatesCounted += 1;
-        pendingRecords.add(record);
-        pendingUpdateBytes += update.byteLength;
         if (keyed) {
           await applyKeyedUpdate(update, capturedOptions, armed, record);
           removePendingRecord(record);
@@ -3928,7 +3969,10 @@ export function createWorkspaceEngineCapture(
           // this call, so the update is covered from here. Announce it before
           // awaiting the journal round trip: the settle it just armed may
           // start before that round trip returns.
-          const journaled = generation.applyLocalUpdate(update, capturedOptions);
+          const journaled = generation.applyLocalUpdate(update, {
+            ...capturedOptions,
+            pendingEdit: record.edit,
+          });
           armed();
           await journaled;
           acknowledge(record, doc);
@@ -4131,23 +4175,15 @@ export function createWorkspaceEngineCapture(
       applyLocalUpdate(update, onArmed, applyOptions) {
         if (closed) throw closedError();
         if (
-          pendingRecords.size + queuedUpdateCount >= YDOC_PENDING_MAX_RECORDS ||
-          pendingUpdateBytes + queuedUpdateBytes + update.byteLength > YDOC_PENDING_MAX_BYTES
+          pendingEdits.size + queuedUpdateCount >= YDOC_PENDING_MAX_RECORDS ||
+          pendingUpdateBytes() + queuedUpdateBytes + update.byteLength > YDOC_PENDING_MAX_BYTES
         ) {
-          const record: PendingRecord = {
-            update,
-            options: {
-              ...structuredClone(applyOptions ?? {}),
-              idempotencyKey: applyOptions?.idempotencyKey ?? createId(),
-            },
-            editorVisible: true,
-            acknowledged: false,
-            sent: false,
-            uncertainFailures: 0,
-            lastUncertainFailureAt: null,
-            unanswered: null,
-            refusal: null,
-          };
+          const idempotencyKey = applyOptions?.idempotencyKey ?? createId();
+          const record = newRecord(
+            detachedYdocEdit(update, idempotencyKey),
+            { ...structuredClone(applyOptions ?? {}), idempotencyKey },
+            true,
+          );
           refuseRecord(record, new Error("pending-edits-limit"));
           // Wait for already admitted calls so the replacement contains them.
           void append(async () => {
