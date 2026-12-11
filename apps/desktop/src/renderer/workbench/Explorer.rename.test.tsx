@@ -145,6 +145,52 @@ describe("Explorer rename", () => {
     );
   });
 
+  it("keeps a page a page when its new name has a dot", async () => {
+    render(<Explorer {...explorerProps()} />);
+    await renameTo("notes.md", "Release v1.2 notes");
+    await waitFor(() =>
+      expect(moveWorkspacePath).toHaveBeenCalledWith({
+        workspaceId: "workspace-1",
+        fromPath: "notes.md",
+        toPath: "Release v1.2 notes.md",
+      }),
+    );
+  });
+
+  it.each([
+    ["..", 'A name cannot be "..". Choose another name.'],
+    ["drafts/../x", 'A name cannot be "..". Choose another name.'],
+    ["CLASH", '"CLASH.md" already exists. Choose another name.'],
+    ["drafts", '"drafts.md" already exists. Choose another name.'],
+    ["notes.txt", "A page keeps its .md ending. Choose a name without another ending."],
+  ])("keeps the typed name %s open beside its error", async (name, message) => {
+    const props = {
+      ...explorerProps(),
+      files: [...explorerProps().files, { path: "clash.md", kind: "file" as const }],
+      folders: ["drafts", "drafts.md"],
+      onBeginChanges: vi.fn(),
+    };
+    render(<Explorer {...props} />);
+    const input = await beginRename("notes.md");
+    fireEvent.change(input, { target: { value: name } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByRole("alert").textContent).toBe(message);
+    expect((screen.getByTestId("tree-edit-input") as HTMLInputElement).value).toBe(name);
+    expect(moveWorkspacePath).not.toHaveBeenCalled();
+    expect(props.onBeginChanges).not.toHaveBeenCalled();
+    expect(props.onError).not.toHaveBeenCalled();
+  });
+
+  it("lets a rename change only the case of its own name", async () => {
+    render(<Explorer {...explorerProps()} />);
+    await renameTo("notes.md", "Notes");
+    await waitFor(() =>
+      expect(moveWorkspacePath).toHaveBeenCalledWith(
+        expect.objectContaining({ fromPath: "notes.md", toPath: "Notes.md" }),
+      ),
+    );
+  });
+
   it("gives a new name without an extension the file's own extension", async () => {
     render(<Explorer {...explorerProps()} />);
     await renameTo("report.csv", "summary");
