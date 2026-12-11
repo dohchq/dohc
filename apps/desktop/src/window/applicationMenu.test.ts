@@ -164,6 +164,7 @@ describe("application menu template", () => {
         isDev: false,
         platform,
         sendCommand: vi.fn(),
+        editHistory: vi.fn(),
         stepZoom: vi.fn(),
         showAbout: vi.fn(),
         workspaceOpen: false,
@@ -183,6 +184,8 @@ describe("application menu template", () => {
               "Check for updates",
               "Open workspace folder…",
               "Close tab",
+              "Undo",
+              "Redo",
               "Switch between light and dark",
               "Reset zoom",
               "Zoom in",
@@ -190,6 +193,8 @@ describe("application menu template", () => {
             ]
           : [
               "Open workspace folder…",
+              "Undo",
+              "Redo",
               "Switch between light and dark",
               "Reset zoom",
               "Zoom in",
