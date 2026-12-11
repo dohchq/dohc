@@ -259,10 +259,20 @@ describe("FileInspector Excalidraw view", () => {
       outsideWriteWaiting: true,
     }));
     vi.stubGlobal("dohcDesktop", bridge);
-    const view = render(<FileInspector workspaceId="ws-1" path="plans/architecture.excalidraw" />);
+    const onSurfaceReady = vi.fn();
+    const view = render(
+      <FileInspector
+        workspaceId="ws-1"
+        path="plans/architecture.excalidraw"
+        surfaceKey="sketch"
+        onSurfaceReady={onSurfaceReady}
+      />,
+    );
 
-    const canvas = await screen.findByTestId("mock-excalidraw-canvas");
-    expect(bridge.openEngineYDocSession).toHaveBeenCalled();
+    // A Sketch is read-only while it opens; the answer that matters is the
+    // one the open settled on.
+    await waitFor(() => expect(onSurfaceReady).toHaveBeenCalled());
+    const canvas = screen.getByTestId("mock-excalidraw-canvas");
     expect(canvas.dataset.readOnly).toBe("true");
     fireEvent.click(screen.getByTestId("mock-drawing-change"));
     view.unmount();

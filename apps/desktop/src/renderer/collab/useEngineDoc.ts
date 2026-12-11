@@ -366,7 +366,8 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
   const permanentFailureDraftId = permanentFailureWhileEditing
     ? (settled?.permanentFailure?.draftId ?? null)
     : null;
-  // A bound session names what stopped it in the order DrawingView's chip does.
+  // A bound session names what stopped it in the order FileInspector's
+  // recovery notice does.
   const readOnlyReason: EngineReadOnlyReason | null =
     outcome === null || outcome.kind === "unavailable"
       ? null
