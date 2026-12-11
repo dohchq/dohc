@@ -274,16 +274,21 @@ interface DesktopCliServerDependencies<State> {
   recordSuccess?: CliServerOptions["recordSuccess"];
   onToolInvoked?: CliServerOptions["onToolInvoked"];
   serverAccount?: CliServerOptions["serverAccount"];
+  // Collections, app responses and app publication run in the operation the
+  // call was admitted to.
   dataset?(
+    operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
     request: import("@dohc/cli/dataset").DatasetRequest,
     agent: LocalDatasetAgent | null,
   ): Promise<import("@dohc/cli/dataset").DatasetResult>;
   // `author` is the agent a removal is, or undefined for the person.
   ownerAppResponses?(
+    operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
     request: import("@dohc/cli/app-responses").OwnerAppResponsesRequest,
     author: MomentWriteAuthor | undefined,
   ): Promise<import("@dohc/cli/app-responses").OwnerAppResponsesResult>;
   ownerAppPublication?(
+    operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
     request: OwnerAppPublicationRequest,
     agent: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null,
   ): Promise<OwnerAppPublicationResult>;
@@ -793,12 +798,12 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               request: import("@dohc/cli/dataset").DatasetRequest,
               agent: LocalDatasetAgent | null,
             ) =>
-              withAttachment(() => {
+              withAttachment((operation) => {
                 if (request.workspaceId !== workspace.workspaceId)
                   throw new Error("This workspace changed while this ran. Try again.");
                 if (request.action === "prepareRecovery" && !request.sourcePath)
                   throw new Error("Collection recovery requires an explicit sourcePath.");
-                return dependencies.dataset!(request, agent);
+                return dependencies.dataset!(operation, request, agent);
               }),
           }
         : {}),
@@ -808,10 +813,11 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               request: import("@dohc/cli/app-responses").OwnerAppResponsesRequest,
               origin: LiveDocumentEditOrigin | null,
             ) =>
-              withAttachment(() => {
+              withAttachment((operation) => {
                 if (request.workspaceId !== workspace.workspaceId)
                   throw new Error("This workspace changed while this ran. Try again.");
                 return dependencies.ownerAppResponses!(
+                  operation,
                   request,
                   origin ? agentWriteAuthor(origin) : undefined,
                 );
@@ -826,10 +832,10 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                 | import("@dohc/security-contract/approval-provenance").ApprovalAgent
                 | null = null,
             ) =>
-              withAttachment(() => {
+              withAttachment((operation) => {
                 if (request.workspaceId !== workspace.workspaceId)
                   throw new Error("This workspace changed while this ran. Try again.");
-                return dependencies.ownerAppPublication!(request, agent);
+                return dependencies.ownerAppPublication!(operation, request, agent);
               }),
           }
         : {}),
