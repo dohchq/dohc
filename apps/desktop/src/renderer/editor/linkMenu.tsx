@@ -154,7 +154,19 @@ type OpenLinkMenuState = Extract<LinkMenuState, { open: true }>;
  *  existing range, or — for a collapsed Cmd+K-with-no-selection case —
  *  inserts the URL itself as new linked text. Returns false (without
  *  mutating the doc) when the input doesn't normalize to a safe URL. */
+/** The page a link's own, unedited address names. That address is Markdown,
+ *  so a relative one is a page beside this one. Text the person types into
+ *  the menu is a web address instead. */
+function ownPageTarget(state: OpenLinkMenuState, value: string): WorkspaceLinkTarget | null {
+  return state.hasLink && value === state.url ? workspaceLinkTarget(value) : null;
+}
+
 export function applyLinkMenu(editor: Editor, state: OpenLinkMenuState, rawUrl: string): boolean {
+  // Applying a page link's own address keeps it as written.
+  if (ownPageTarget(state, rawUrl)) {
+    editor.commands.focus();
+    return true;
+  }
   const normalized = normalizeLinkUrl(rawUrl);
   if (!normalized) return false;
 
@@ -396,7 +408,7 @@ export function LinkMenu({
   }
 
   function copyUrl() {
-    const target = normalizedPreview ?? value.trim();
+    const target = pageTarget ? value : (normalizedPreview ?? value.trim());
     if (!target || typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
     void navigator.clipboard.writeText(target).then(
       () => {
@@ -409,12 +421,7 @@ export function LinkMenu({
   }
 
   const normalizedPreview = normalizeLinkUrl(value);
-  // The link's own href is Markdown, so a relative one names a page. Text the
-  // person types here is a web address, as Apply reads it.
-  const pageTarget =
-    openWorkspaceLink && openState.hasLink && value === openState.url
-      ? workspaceLinkTarget(value)
-      : null;
+  const pageTarget = ownPageTarget(openState, value);
 
   function open() {
     if (!pageTarget) return void openLink(value);
@@ -465,7 +472,7 @@ export function LinkMenu({
           className="dohc-link-menu__button"
           aria-label="Apply link"
           title="Apply link"
-          disabled={!normalizedPreview}
+          disabled={!normalizedPreview && !pageTarget}
           onClick={confirm}
         >
           <Check size={13} aria-hidden />
@@ -476,7 +483,7 @@ export function LinkMenu({
             className="dohc-link-menu__button"
             aria-label="Copy URL"
             title={copied ? "Copied" : "Copy URL"}
-            disabled={!normalizedPreview}
+            disabled={!normalizedPreview && !pageTarget}
             onClick={copyUrl}
           >
             {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}

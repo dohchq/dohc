@@ -228,6 +228,7 @@ describe("page links in an editable page", () => {
 
   function openMenu(url: string, openWorkspaceLink = vi.fn()) {
     const editor = makeEditor("<p>the plan</p>");
+    editor.chain().setTextSelection({ from: 1, to: 9 }).setLink({ href: url }).run();
     const onDismiss = vi.fn();
     const state: LinkMenuState = {
       open: true,
@@ -275,5 +276,35 @@ describe("page links in an editable page", () => {
     expect(openExternalUrl).toHaveBeenCalledWith({ url: "https://example.com/" });
     expect(openWorkspaceLink).not.toHaveBeenCalled();
     editor.destroy();
+  });
+
+  function linkHref(editor: Editor): unknown {
+    return editor.state.doc.nodeAt(1)?.marks.find((mark) => mark.type.name === "link")?.attrs.href;
+  }
+
+  it.each(PAGE_LINKS)("Enter in the menu keeps %s as written", (_label, href) => {
+    stubBridge();
+    const { editor, onDismiss } = openMenu(href);
+    expect(linkHref(editor)).toBe(href);
+
+    fireEvent.keyDown(screen.getByPlaceholderText("Paste or type a URL"), { key: "Enter" });
+
+    expect(linkHref(editor)).toBe(href);
+    expect(screen.queryByText("Enter a valid web or email link.")).toBeNull();
+    expect(onDismiss).toHaveBeenCalled();
+    editor.destroy();
+  });
+
+  it.each(PAGE_LINKS)("Copy URL copies %s as written", async (_label, href) => {
+    stubBridge();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { editor } = openMenu(href);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy URL" }));
+
+    expect(writeText).toHaveBeenCalledWith(href);
+    editor.destroy();
+    Reflect.deleteProperty(navigator, "clipboard");
   });
 });
