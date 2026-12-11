@@ -98,6 +98,8 @@ const SORTABLE: ReadonlySet<FieldDefinition["type"]> = new Set([
 ]);
 /** At most this many linked records show under a row. */
 const ROW_LINKS = 3;
+/** At most this many tries to scroll a calendar to today while its rows are still being measured. */
+const TODAY_RETRIES = 10;
 
 function useMounted() {
   const ref = useRef(true);
@@ -347,20 +349,27 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     )
       return;
     scrollsToToday.current = false;
+    // A sticky day header measures at the top of the list, so this scrolls to the day's first record, which
+    // measures where it is, less its header. Index 0 is the header; every day has a record.
     if (sections.todayIndex > 0)
       sectionListRef.current?.scrollToLocation({
         sectionIndex: sections.todayIndex,
-        itemIndex: 0,
+        itemIndex: 1,
         animated: false,
       });
   };
   useEffect(scrollToToday);
+  // The list can lay out before it measures today's rows: a failed scroll tries again, a few times at most.
+  const latestScrollToToday = useRef(scrollToToday);
+  latestScrollToToday.current = scrollToToday;
+  const todayRetries = useRef(0);
   const pickView = useCallback(
     (next: PhoneView) => {
       // The view showing stays as it is: its list doesn't lay out again to scroll.
       if (view && viewKeyOf(next) === viewKeyOf(view)) return;
       scrollsToToday.current = true;
       laidOut.current = false;
+      todayRetries.current = 0;
       viewKeyRef.current = viewKeyOf(next);
       setViewKey(viewKeyRef.current);
       if (viewReadsAll(next)) readRest();
@@ -679,13 +688,14 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
             ? { initialNumToRender: shownRecords.length + sections.list.length * 2 }
             : {})}
           onContentSizeChange={() => {
-            // Days laid out mid-read are not all the days: today is scrolled to once the read's days are.
-            if (reading !== null) return;
+            // Mid-read this waits: the read's end scrolls, even when it brought no new days to lay out.
             laidOut.current = true;
             scrollToToday();
           }}
           onScrollToIndexFailed={() => {
+            if (todayRetries.current++ >= TODAY_RETRIES) return;
             scrollsToToday.current = true;
+            setTimeout(() => latestScrollToToday.current(), 50);
           }}
           // Once someone scrolls, the calendar stays where they put it.
           onScrollBeginDrag={() => {
