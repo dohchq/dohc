@@ -326,8 +326,7 @@ async fn unmappable_open_inverse_is_not_restored_and_other_members_continue() {
     let (lease, _) = f.open_document_with_elements("source-0000", false).await;
     // An edit whose earlier part has not arrived leaves the page unmappable.
     let doc = f.document("source-0000").await;
-    doc.apply(&doc.richdoc_plain_text_for_test("lost").unwrap())
-        .unwrap();
+    doc.richdoc_plain_text_for_test("lost").unwrap();
     let later = doc.richdoc_plain_text_for_test("later").unwrap();
     f.append_local("source-0000", later).await;
     let result = f.undo_open().await;

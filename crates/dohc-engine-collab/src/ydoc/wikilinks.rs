@@ -97,17 +97,21 @@ impl Ydoc {
     }
 
     /// Stage wikilink targets and link destinations, by the ordinals
-    /// [`Ydoc::wikilink_spans`] and [`Ydoc::link_spans`] give, with a source
-    /// witness. Every XML item and every other link attribute stays.
+    /// [`Ydoc::wikilink_spans`] and [`Ydoc::link_spans`] give, and typed
+    /// `(letters, ordinal, replacement)` by [`Ydoc::letter_spans`], with a
+    /// source witness. Every XML item, every other link attribute and every
+    /// other letter stays.
     pub fn stage_link_targets(
         &self,
         markdown: &str,
         wikilinks: &[(usize, String)],
         hrefs: &[(usize, String)],
+        letters: &[(String, usize, String)],
     ) -> Result<Vec<u8>, CollabError> {
         self.stage_source_preserving_edit(markdown, |staged| {
             let elements = staged.wikilink_elements();
             let links = staged.link_marks();
+            let typed = staged.letter_edits(letters)?;
             let mut txn = staged.doc.transact_mut();
             for (ordinal, target) in wikilinks {
                 let element = elements.get(*ordinal).ok_or_else(|| CollabError::Corrupt {
@@ -120,6 +124,10 @@ impl Ydoc {
                     reason: "link mark disappeared".into(),
                 })?;
                 link.set_href(&mut txn, href);
+            }
+            // Last, since a replacement can change the letters' length.
+            for (run, replacement) in &typed {
+                run.replace(&mut txn, replacement);
             }
             Ok(())
         })
@@ -138,6 +146,7 @@ impl Ydoc {
     /// `[[target]]` or `[label](target)` someone types.
     pub fn richdoc_plain_text_for_test(&self, text: &str) -> Result<Vec<u8>, CollabError> {
         assert!(!text.contains(['\n', '\r']));
+        assert!(self.body_sequence_roots().is_none(), "a format-1 note");
         self.stage_source_preserving_edit(&format!("{text}\n"), |staged| {
             let body = staged.doc.get_or_insert_xml_fragment(ROOT_BODY);
             let meta = staged.doc.get_or_insert_map(ROOT_META);
@@ -299,6 +308,7 @@ mod tests {
         doc.stage_link_targets(
             "[[new#part|label]]",
             &[(spans[0].1, "new#part".into())],
+            &[],
             &[],
         )
         .unwrap();

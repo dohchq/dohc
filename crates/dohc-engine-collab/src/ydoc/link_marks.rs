@@ -54,6 +54,60 @@ fn visit_runs<T: ReadTxn, X: Text>(txn: &T, text: &X, mut visit: impl FnMut(u32,
     });
 }
 
+/// Letters a note holds as text, such as a link someone typed that the editor
+/// keeps as letters.
+pub(super) struct Letters {
+    holder: Holder,
+    /// The holder's place among the note's texts.
+    text: usize,
+    /// The run's place in its text, in the UTF-16 units a wire doc counts.
+    units: Range<u32>,
+    attrs: Attrs,
+}
+
+impl Letters {
+    /// Replace the run with `letters` under the same formatting.
+    pub(super) fn replace(&self, txn: &mut yrs::TransactionMut, letters: &str) {
+        let (start, len) = (self.units.start, self.units.end - self.units.start);
+        match &self.holder {
+            Holder::Sequence(text) => {
+                text.remove_range(txn, start, len);
+                text.insert_with_attributes(txn, start, letters, self.attrs.clone());
+            }
+            Holder::Xml(text) => {
+                text.remove_range(txn, start, len);
+                text.insert_with_attributes(txn, start, letters, self.attrs.clone());
+            }
+        }
+    }
+}
+
+/// Each run of `letters` inside one stretch of like formatting.
+fn find_letters<T: ReadTxn, X: Text>(
+    txn: &T,
+    text: &X,
+    letters: &str,
+    mut found: impl FnMut(Range<u32>, &Attrs),
+) {
+    let units = letters.encode_utf16().count() as u32;
+    let mut at = 0;
+    let _ = text.try_visit_diff(txn, |chunk| {
+        match chunk {
+            TextDiffChunk::Text {
+                text, attributes, ..
+            } => {
+                for (index, _) in text.match_indices(letters) {
+                    let start = at + text[..index].encode_utf16().count() as u32;
+                    found(start..start + units, attributes);
+                }
+                at += text.encode_utf16().count() as u32;
+            }
+            TextDiffChunk::Embed { .. } => at += 1,
+        }
+        Ok::<_, ()>(())
+    });
+}
+
 fn collect<T: ReadTxn>(txn: &T, holder: Holder, links: &mut Vec<LinkMark>) {
     let mut at = 0;
     let mut found: Vec<(Range<u32>, LinkAttrs)> = Vec::new();
@@ -81,19 +135,28 @@ impl Ydoc {
     /// Every link in body order. The order is the ordinal both
     /// [`Ydoc::link_spans`] and [`Ydoc::stage_link_targets`] use.
     pub(super) fn link_marks(&self) -> Vec<LinkMark> {
-        let body = self.doc.get_or_insert_xml_fragment(ROOT_BODY);
-        let sequence = self.body_roots(&body);
+        let texts = self.body_texts();
         let txn = self.doc.transact();
         let mut links = Vec::new();
-        if let Some((sequence, _)) = sequence {
-            collect(&txn, Holder::Sequence(sequence), &mut links);
-            return links;
+        for holder in texts {
+            collect(&txn, holder, &mut links);
         }
+        links
+    }
+
+    /// The note's texts in body order.
+    fn body_texts(&self) -> Vec<Holder> {
+        let body = self.doc.get_or_insert_xml_fragment(ROOT_BODY);
+        if let Some((sequence, _)) = self.body_roots(&body) {
+            return vec![Holder::Sequence(sequence)];
+        }
+        let txn = self.doc.transact();
+        let mut texts = Vec::new();
         let mut pending: Vec<_> = body.children(&txn).collect();
         pending.reverse();
         while let Some(child) = pending.pop() {
             match child {
-                XmlOut::Text(text) => collect(&txn, Holder::Xml(text), &mut links),
+                XmlOut::Text(text) => texts.push(Holder::Xml(text)),
                 XmlOut::Element(element) => {
                     let children: Vec<_> = element.children(&txn).collect();
                     pending.extend(children.into_iter().rev());
@@ -101,7 +164,113 @@ impl Ydoc {
                 XmlOut::Fragment(_) => {}
             }
         }
-        links
+        texts
+    }
+
+    /// Every run of `letters` the note holds as text, in body order. The
+    /// order is the ordinal both [`Ydoc::letter_spans`] and
+    /// [`Ydoc::stage_link_targets`] use.
+    fn letter_runs(&self, letters: &str) -> Vec<Letters> {
+        let texts = self.body_texts();
+        let txn = self.doc.transact();
+        let mut runs = Vec::new();
+        if letters.is_empty() {
+            return runs;
+        }
+        for (text, holder) in texts.into_iter().enumerate() {
+            let mut found = |units, attrs: &Attrs| {
+                runs.push(Letters {
+                    holder: holder.clone(),
+                    text,
+                    units,
+                    attrs: attrs.clone(),
+                });
+            };
+            match &holder {
+                Holder::Sequence(sequence) => find_letters(&txn, sequence, letters, &mut found),
+                Holder::Xml(xml) => find_letters(&txn, xml, letters, &mut found),
+            }
+        }
+        runs
+    }
+
+    /// The runs `(letters, ordinal, replacement)` name, last first, so that
+    /// replacing one keeps the others' places.
+    pub(super) fn letter_edits(
+        &self,
+        edits: &[(String, usize, String)],
+    ) -> Result<Vec<(Letters, String)>, CollabError> {
+        let mut runs = Vec::new();
+        for (letters, ordinal, replacement) in edits {
+            let run = self
+                .letter_runs(letters)
+                .into_iter()
+                .nth(*ordinal)
+                .ok_or_else(|| CollabError::Corrupt {
+                    reason: "typed letters disappeared".into(),
+                })?;
+            runs.push((run, replacement.clone()));
+        }
+        runs.sort_by_key(|(run, _)| std::cmp::Reverse((run.text, run.units.start)));
+        if runs.windows(2).any(|pair| {
+            pair[0].0.text == pair[1].0.text && pair[1].0.units.end > pair[0].0.units.start
+        }) {
+            return Err(CollabError::Corrupt {
+                reason: "typed letters overlap".into(),
+            });
+        }
+        Ok(runs)
+    }
+
+    /// Locate each run of `letters` the note holds as text in the
+    /// projection. Each span carries the run's ordinal.
+    pub fn letter_spans(&self, letters: &str) -> Result<LinkProjection, CollabError> {
+        let original = self.project_richdoc()?;
+        let staged = Ydoc::wire();
+        staged.apply(&self.encode_full_state())?;
+        let runs = staged.letter_runs(letters);
+        let mut prefix = "dohcLetterSpan".to_owned();
+        while original.contains(&prefix) {
+            prefix.push('x');
+        }
+        {
+            let mut txn = staged.doc.transact_mut();
+            for (i, run) in runs.iter().enumerate().rev() {
+                run.replace(&mut txn, &format!("{prefix}{i}End"));
+            }
+        }
+        let marked = staged.project_richdoc()?;
+        let mut occurrences = Vec::new();
+        for i in 0..runs.len() {
+            let marker = format!("{prefix}{i}End");
+            let Some(start) = marked.find(&marker) else {
+                continue;
+            };
+            if marked[start + marker.len()..].contains(&marker) {
+                return Err(CollabError::Corrupt {
+                    reason: "ambiguous typed letters".into(),
+                });
+            }
+            occurrences.push((start..start + marker.len(), i));
+        }
+        occurrences.sort_by_key(|(range, _)| range.start);
+        let mut rebuilt = String::new();
+        let mut spans = Vec::new();
+        let mut cursor = 0;
+        for (range, ordinal) in occurrences {
+            rebuilt.push_str(&marked[cursor..range.start]);
+            let start = rebuilt.len();
+            rebuilt.push_str(letters);
+            spans.push((start..rebuilt.len(), ordinal));
+            cursor = range.end;
+        }
+        rebuilt.push_str(&marked[cursor..]);
+        if rebuilt != original {
+            return Err(CollabError::Corrupt {
+                reason: "typed letters projection changed".into(),
+            });
+        }
+        Ok((original, spans))
     }
 
     /// Locate link destinations in the projection without searching their
@@ -183,9 +352,55 @@ mod tests {
             panic!("one span for {from} in {before:?}: {spans:?}");
         };
         let after = before.replacen(from, to, 1);
-        doc.stage_link_targets(&after, &[], &[(ordinal, to.into())])
+        doc.stage_link_targets(&after, &[], &[(ordinal, to.into())], &[])
             .unwrap();
         assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, after);
+    }
+
+    /// A format-2 note reading `See **bold** here [[old]] mid [[old]]`, whose
+    /// links are letters someone typed.
+    fn typed_note() -> Ydoc {
+        let doc = crate::ydoc::format_two_note_for_test("See **bold** here\n");
+        let (sequence, _) = doc.body_sequence_roots().expect("a format-2 note");
+        let mut txn = doc.doc.transact_mut();
+        let end = sequence.len(&txn);
+        sequence.insert(&mut txn, end, " [[old]] mid [[old]]");
+        drop(txn);
+        doc
+    }
+
+    #[test]
+    fn typed_letters_take_a_new_target_and_keep_the_formatting_and_typing_beside_them() {
+        let doc = typed_note();
+        let before = doc.project(ContentKind::Richdoc).unwrap().content;
+        assert_eq!(before, "See **bold** here [[old]] mid [[old]]\n");
+        // Someone types in "mid" on another copy while the rename runs.
+        let peer = Ydoc::wire();
+        peer.apply(&doc.encode_full_state()).unwrap();
+        let (sequence, _) = peer.body_sequence_roots().unwrap();
+        let at = 1 + "See bold here [[old]] m".len() as u32;
+        sequence.insert(&mut peer.doc.transact_mut(), at, "X");
+        let (projection, spans) = doc.letter_spans("old").unwrap();
+        assert_eq!(projection, before);
+        // "bold" holds the letters too, but not where a link target sits.
+        let targets: Vec<_> = before
+            .match_indices("[[old]]")
+            .map(|(at, _)| at + 2)
+            .collect();
+        let renamed: Vec<_> = spans
+            .iter()
+            .filter(|(range, _)| targets.contains(&range.start))
+            .map(|(_, ordinal)| ("old".to_owned(), *ordinal, "new".to_owned()))
+            .collect();
+        assert_eq!((spans.len(), renamed.len()), (3, 2));
+        let after = before.replace("[[old]]", "[[new]]");
+        doc.stage_link_targets(&after, &[], &[], &renamed).unwrap();
+        assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, after);
+        doc.apply(&peer.encode_full_state()).unwrap();
+        assert_eq!(
+            doc.project(ContentKind::Richdoc).unwrap().content,
+            "See **bold** here [[new]] mXid [[new]]\n"
+        );
     }
 
     #[test]

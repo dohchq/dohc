@@ -1,6 +1,7 @@
 //! Attribute edits and publication for ordinary open owner documents.
 use super::*;
 use crate::CancellationToken;
+use crate::links::rewrite::Target;
 use dohc_engine_collab::DocKey;
 use dohc_engine_collab::author_coverage::{self as settlement, Coverage, Settlement};
 use dohc_engine_collab::{
@@ -64,46 +65,24 @@ pub(super) fn prepare_doc(
     {
         return Ok(None);
     }
-    let swapped: Vec<_> = changed
-        .iter()
-        .map(|(old, new)| (old.range.clone(), new.literal.clone()))
-        .collect();
-    // Only link targets change, however the note holds them.
-    let only_targets = crate::links::rewrite::replace(before, &swapped) == after;
-    let update = retarget(doc, before, after, &changed)
-        .or_else(|| only_targets.then(|| fold(doc, before, after)).flatten());
+    let update = retarget(doc, before, after, &changed);
     Ok(update.map(|update| Edit { marker, update }))
 }
 
-/// Point the note's link nodes at their new targets.
+type Spans = (String, Vec<(std::ops::Range<usize>, usize)>);
+
+/// Point each changed link at its new target: a wikilink element, a link
+/// mark, or letters someone typed that the editor keeps as text.
 fn retarget(
     doc: &Ydoc,
     before: &str,
     after: &str,
-    changed: &[(
-        &crate::links::rewrite::Target,
-        &crate::links::rewrite::Target,
-    )],
+    changed: &[(&Target, &Target)],
 ) -> Option<Vec<u8>> {
     let mut current = None;
-    // Wikilink elements, then link marks, each by its ordinal in the note.
-    let mut edits = [Vec::new(), Vec::new()];
-    for markdown in [false, true] {
-        let pairs: Vec<_> = changed
-            .iter()
-            .filter(|(old, _)| old.markdown == markdown)
-            .collect();
-        if pairs.is_empty() {
-            continue;
-        }
-        let spans = if markdown {
-            doc.link_spans()
-        } else {
-            doc.wikilink_spans()
-        };
-        let Ok((projection, spans)) = spans else {
-            return None;
-        };
+    // The ordinal of the one span at `range`, `None` when no span sits there,
+    // and a refusal when the note doesn't read as `before`.
+    let mut find = |(projection, spans): &Spans, range: &std::ops::Range<usize>| {
         if projection != before
             && !*current.get_or_insert_with(|| {
                 doc.project(ContentKind::Richdoc)
@@ -116,48 +95,39 @@ fn retarget(
             return None;
         }
         let ranges: Vec<_> = spans.iter().map(|(r, _)| r.clone()).collect();
-        let mapped = crate::links::rewrite::map_ranges(&projection, before, &ranges)?;
-        for (old, new) in pairs {
-            let matches: Vec<_> = mapped
-                .iter()
-                .zip(&spans)
-                .filter(|(range, _)| range.as_ref() == Some(&old.range))
-                .collect();
-            let [(_, (_, ordinal))] = matches.as_slice() else {
-                return None;
-            };
-            edits[usize::from(markdown)].push((*ordinal, new.stored.clone()));
+        let mapped = crate::links::rewrite::map_ranges(projection, before, &ranges)?;
+        let matches: Vec<_> = mapped
+            .iter()
+            .zip(spans)
+            .filter(|(mapped, _)| mapped.as_ref() == Some(range))
+            .map(|(_, (_, ordinal))| *ordinal)
+            .collect();
+        match matches[..] {
+            [] => Some(None),
+            [ordinal] => Some(Some(ordinal)),
+            _ => None,
+        }
+    };
+    let (mut wikilinks, mut hrefs) = (None, None);
+    let mut edits = [Vec::new(), Vec::new()];
+    let mut letters = Vec::new();
+    for (old, new) in changed {
+        let spans = if old.markdown {
+            hrefs.get_or_insert_with(|| doc.link_spans())
+        } else {
+            wikilinks.get_or_insert_with(|| doc.wikilink_spans())
+        };
+        if let Some(ordinal) = find(spans.as_ref().ok()?, &old.range)? {
+            edits[usize::from(old.markdown)].push((ordinal, new.stored.clone()));
+        } else {
+            let typed = doc.letter_spans(&old.literal).ok()?;
+            let ordinal = find(&typed, &old.range)??;
+            letters.push((old.literal.clone(), ordinal, new.literal.clone()));
         }
     }
     let [wikilinks, hrefs] = &edits;
-    doc.stage_link_targets(after, wikilinks, hrefs).ok()
-}
-
-/// Letters someone just typed, such as `[[old]]`, hold no link node to
-/// retarget, so fold the rewritten note in as an outside save folds.
-fn fold(doc: &Ydoc, before: &str, after: &str) -> Option<Vec<u8>> {
-    let copy = || {
-        let copy = Ydoc::wire();
-        copy.apply(&doc.encode_full_state()).ok().map(|()| copy)
-    };
-    let shown = |doc: &Ydoc| {
-        let projection = doc.project(ContentKind::Richdoc).ok()?;
-        Some(
-            doc.preserved_markdown_source(&projection.content)
-                .unwrap_or(projection.content),
-        )
-    };
-    let staged = copy()?;
-    if staged.has_reader_source() || shown(&staged)? != before {
-        return None;
-    }
-    let update = staged
-        .fold_outside_save(ContentKind::Richdoc, after, Some(before))
-        .ok()?;
-    let check = copy()?;
-    check.apply(&update).ok()?;
-    (update.len() <= dohc_engine_collab::limits::MAX_YDOC_UPDATE_BYTES && shown(&check)? == after)
-        .then_some(update)
+    doc.stage_link_targets(after, wikilinks, hrefs, &letters)
+        .ok()
 }
 
 pub(super) fn append(
@@ -415,6 +385,40 @@ mod tests {
         let doc = linked("old");
         let (before, after) = ("See [[old]] here\n", "See [[new]] here\n");
         assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, before);
+        let edit = prepare_doc(&doc, marker(), before, after)
+            .unwrap()
+            .expect("the rename");
+        doc.apply(&edit.update).unwrap();
+        assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, after);
+    }
+
+    #[test]
+    fn a_rename_rewrites_links_typed_as_letters_and_keeps_the_formatting_beside_them() {
+        let written = yrs::Doc::new();
+        let meta = written.get_or_insert_map("meta");
+        let sequence = written.get_or_insert_text("sequence");
+        {
+            let mut txn = written.transact_mut();
+            meta.insert(&mut txn, "schemaVersion", 2.0);
+            let line = sequence.insert_embed(&mut txn, 0, XmlElementPrelim::empty("block"));
+            line.insert_attribute(&mut txn, "type", Any::from("paragraph"));
+            line.insert_attribute(&mut txn, "path", Any::from(Vec::<Any>::new()));
+            sequence.insert(&mut txn, 1, "See ");
+            let bold = yrs::types::Attrs::from([("bold".into(), Any::Map(Default::default()))]);
+            sequence.insert_with_attributes(&mut txn, 5, "bold", bold);
+            let plain = yrs::types::Attrs::from([("bold".into(), Any::Null)]);
+            sequence.insert_with_attributes(&mut txn, 9, " [[old]] and [it](old.md) here", plain);
+        }
+        let doc = Ydoc::wire();
+        doc.apply(
+            &written
+                .transact()
+                .encode_state_as_update_v1(&yrs::StateVector::default()),
+        )
+        .unwrap();
+        let before = "See **bold** [[old]] and [it](old.md) here\n";
+        assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, before);
+        let after = "See **bold** [[new]] and [it](new.md) here\n";
         let edit = prepare_doc(&doc, marker(), before, after)
             .unwrap()
             .expect("the rename");
