@@ -26,5 +26,5 @@ export function clipboardText(slice: Slice, view: EditorView): string {
 }
 
 function leafText(node: ProseMirrorNode): string {
-  return node.type.name === "hardBreak" ? "\n" : "";
+  return node.type.name === "hardBreak" ? "\n" : (node.type.spec.leafText?.(node) ?? "");
 }

@@ -111,4 +111,11 @@ describe.each(["local", "collaboration"] as const)("plain text copied from a %s 
       "bold and em",
     );
   });
+
+  it("keeps inline HTML the page holds as written", async () => {
+    const editor = await open(mode, "Press <kbd>Ctrl</kbd> now.\n");
+    expect(copiedText(editor, positionOf(editor, "Press"), positionOf(editor, "now", true))).toBe(
+      "Press <kbd>Ctrl</kbd> now",
+    );
+  });
 });
