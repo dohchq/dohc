@@ -1185,7 +1185,7 @@ export async function runDesktopDataset(
   let request: DesktopDatasetRequest = input as Exclude<DatasetRequest, { action: "upload" }>;
   if (input.action === "upload") {
     const { bytesBase64, ...rest } = input;
-    request = { ...rest, bytes: Buffer.from(fileBytes.parse(bytesBase64), "base64") };
+    request = { ...rest, bytes: Buffer.from(bytesBase64, "base64") };
   }
   const result = await run(request);
   if (result.kind === "file" && result.bytes.byteLength > DATASET_CLI_FILE_BYTES)

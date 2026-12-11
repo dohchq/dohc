@@ -801,7 +801,7 @@ export async function createLocalAppLaunchHost(options: {
                 ...(Object.hasOwn(meta, "dataset") ? { dataset: meta.dataset } : {}),
               });
               const bytes = await readBinary(request, input.byteLength, activeSignal, renew);
-              renew(75_000 + Math.ceil(input.byteLength / 131.072));
+              renew(90_000 + Math.ceil(input.byteLength / 131.072));
               if (bytes.byteLength !== input.byteLength) return reply(response, 400);
               const uploaded = await options.backend.request(
                 publicationId,

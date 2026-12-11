@@ -2439,7 +2439,10 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
       "bytesBase64 holds the file as base64, at most 20 MiB. Retry an uncertain upload with the same idempotencyKey.",
     ],
   },
-  file: { summary: "Read an uploaded file." },
+  file: {
+    summary: "Read an uploaded file.",
+    notes: ["bytesBase64 holds the file as base64. A file over 20 MiB can't be read here."],
+  },
   createForm: { summary: "Create a form app that adds records to a Collection." },
   prepareRelationChoices: {
     summary: "Prepare public choices for a relation field.",

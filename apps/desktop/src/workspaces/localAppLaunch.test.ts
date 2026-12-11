@@ -617,7 +617,7 @@ it.each([4, 20 * 1024 * 1024 + 1])(
     });
     // vi.waitFor would advance the fake clock while it polls.
     const held = await reached;
-    const deadline = 75_000 + Math.ceil(byteLength / 131.072);
+    const deadline = 90_000 + Math.ceil(byteLength / 131.072);
     vi.advanceTimersByTime(deadline - 1);
     expect(held.aborted).toBe(false);
     vi.advanceTimersByTime(1);

@@ -2830,6 +2830,8 @@ Returns `{ kind: "uploaded", file, replayed }`.
 
 Read an uploaded file.
 
+bytesBase64 holds the file as base64. A file over 20 MiB can't be read here.
+
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
 - `expectedDatasetId`: `UUID`

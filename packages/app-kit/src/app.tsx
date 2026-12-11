@@ -417,7 +417,9 @@ const latestRevisionLookup = new WeakMap<AppClient, () => number | null>();
 
 function createManagedClient(options: AppClientOptions, shared: boolean): AppClient {
   const invokeTimeoutMs = options.invokeTimeoutMs ?? DEFAULT_INVOKE_TIMEOUT_MS;
-  const transferTimeoutMs = options.transferTimeoutMs ?? DEFAULT_TRANSFER_TIMEOUT_MS;
+  // A transfer also gets its bytes at 128 KiB/s, the slowest rate the hosts allow; a read sizes for the largest file.
+  const transferTimeoutMs = (byteLength: number) =>
+    options.transferTimeoutMs ?? DEFAULT_TRANSFER_TIMEOUT_MS + Math.ceil(byteLength / 131.072);
   let maxInFlight = options.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT;
 
   let port: MessagePort | undefined;
@@ -667,7 +669,7 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
             contentType: payload.contentType,
             bytes: payload.bytes,
           },
-          transferTimeoutMs,
+          transferTimeoutMs(payload.bytes.byteLength),
           (value) =>
             isRecord(value) && isFileMeta(value.file) && typeof value.replayed === "boolean",
           { transfer: [payload.bytes] },
@@ -676,7 +678,7 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
       async file(fileId: string, operation: string, input: unknown = {}): Promise<FileReply> {
         const raw = (await send(
           { op: "backend.file", ...scope, fileId, operation, input },
-          transferTimeoutMs,
+          transferTimeoutMs(MAX_UPLOAD_BYTES),
           (value) =>
             isRecord(value) &&
             isFileMeta(value.file) &&
