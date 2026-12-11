@@ -1075,6 +1075,7 @@ it("ends Restoring… when the restore's own change reads the Collection again f
     rulesChanged.push(listener);
     return () => undefined;
   });
+  const onLifecycleChanged = vi.fn();
   render(
     <ConnectedTransactionalCollection
       role="owner"
@@ -1082,6 +1083,7 @@ it("ends Restoring… when the restore's own change reads the Collection again f
       datasetPath="data/dataset.json"
       tableId={id(2)}
       onError={vi.fn()}
+      onLifecycleChanged={onLifecycleChanged}
       onFormCreated={vi.fn()}
       onOpenFile={vi.fn()}
       onOpenScheduleSettings={vi.fn()}
@@ -1098,6 +1100,8 @@ it("ends Restoring… when the restore's own change reads the Collection again f
   await act(async () => restored.resolve({ kind: "lifecycle-updated", archived: false }));
   const restore = await screen.findByRole("button", { name: "Restore Collection" });
   expect(restore.hasAttribute("disabled")).toBe(false);
+  // The sidebar lists the restored Collection.
+  expect(onLifecycleChanged).toHaveBeenCalledTimes(1);
 });
 
 it("cancels an unconfirmed response only after owner acknowledgement and reports confirmation", async () => {
