@@ -656,26 +656,33 @@ impl ObservationFeed {
         listing.sort_unstable_by(ObservedEntry::order);
         if !failed.is_empty() {
             let observed_len = listing.len();
-            let failures: BTreeSet<String> = failed
-                .iter()
-                .map(|f| {
-                    if !folds {
-                        return f.path.clone();
-                    }
-                    f.path
-                        .split('/')
-                        .map(floor::normalize_segment)
-                        .collect::<Vec<_>>()
-                        .join("/")
-                })
-                .collect();
-            for entry in &state.listing {
-                if (failures.contains("")
-                    || failures.contains(entry.key())
-                    || entry
-                        .key()
+            let fold = |path: &str| -> String {
+                if !folds {
+                    return path.to_owned();
+                }
+                path.split('/')
+                    .map(floor::normalize_segment)
+                    .collect::<Vec<_>>()
+                    .join("/")
+            };
+            let failures: BTreeSet<String> = failed.iter().map(|f| fold(f.path.as_str())).collect();
+            let beneath_failure = |key: &str| {
+                failures.contains("")
+                    || failures.contains(key)
+                    || key
                         .match_indices('/')
-                        .any(|(index, _)| failures.contains(&entry.key()[..index])))
+                        .any(|(index, _)| failures.contains(&key[..index]))
+            };
+            // Folders beneath an unreadable path keep their last-known place too.
+            folders.extend(
+                state
+                    .folders
+                    .iter()
+                    .filter(|folder| beneath_failure(&fold(folder.as_str())))
+                    .cloned(),
+            );
+            for entry in &state.listing {
+                if beneath_failure(entry.key())
                     && listing[..observed_len]
                         .binary_search_by(|e| e.order(entry))
                         .is_err()
@@ -742,6 +749,7 @@ impl ObservationFeed {
             }
         }
         folders.sort_unstable();
+        folders.dedup();
         let folders_changed = state.listing_valid && state.folders != folders;
         state.listing = listing;
         state.folders = folders;
@@ -1157,6 +1165,51 @@ mod tests {
             vec![fact("dir/a", FileChangeKind::Disappeared)]
         );
     }
+
+    #[test]
+    fn observation_folders_beneath_an_unreadable_path_keep_their_place() {
+        let feed = ObservationFeed::new();
+        let folders = |paths: &[&str]| -> Vec<String> {
+            paths.iter().map(|path| (*path).to_owned()).collect()
+        };
+        let unreadable = [FailedPath {
+            path: "dir".to_owned(),
+            kind: std::io::ErrorKind::PermissionDenied,
+        }];
+        feed.publish(
+            vec![],
+            folders(&["dir", "dir/empty"]),
+            BTreeMap::new(),
+            &[],
+            200_000,
+            FOLDS,
+        )
+        .unwrap();
+        let cursor = feed.changes_since(None).cursor;
+        // Unreadable, `dir` can't show that `dir/empty` went.
+        feed.publish(
+            vec![],
+            folders(&["dir"]),
+            BTreeMap::new(),
+            &unreadable,
+            200_000,
+            FOLDS,
+        )
+        .unwrap();
+        assert!(!feed.changes_since(Some(&cursor)).folders_changed);
+        // Readable again, it shows that `dir/empty` went while it was not.
+        feed.publish(
+            vec![],
+            folders(&["dir"]),
+            BTreeMap::new(),
+            &[],
+            200_000,
+            FOLDS,
+        )
+        .unwrap();
+        assert!(feed.changes_since(Some(&cursor)).folders_changed);
+    }
+
     #[test]
     #[ignore = "manual 10,000-file cost measurement"]
     fn observation_large_workspace_cost() {
