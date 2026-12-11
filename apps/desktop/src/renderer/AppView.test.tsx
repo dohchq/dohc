@@ -338,8 +338,12 @@ describe("an owner app in its tab", () => {
     expect(within(screen.getByTestId("app-view-retry")).getByText(APP_CRASHED)).toBeTruthy();
     expect(screen.queryByTestId("app-view-webview")).toBeNull();
     const notice = notices.report.mock.calls.at(-1)![0];
-    expect(notice).toMatchObject({ message: APP_CRASHED });
-    expect(String(notice.cause)).toContain("TypeError: trips is undefined");
+    // The app's own text is a plain detail: dohc never reads it as one of its own errors.
+    expect(notice).toMatchObject({
+      message: APP_CRASHED,
+      details: [["Error", "TypeError: trips is undefined"]],
+    });
+    expect(notice.cause).toBeUndefined();
     await userEvent
       .setup()
       .click(
@@ -533,6 +537,15 @@ describe("an owner app in its tab", () => {
     expect(screen.getByTestId("app-view-live-issue").textContent).toContain(
       'main.tsx:3:1: Expected ";"',
     );
+    emit({ viewId, kind: "live-reloaded" } as never);
+    expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
+    // A save that crashes the app keeps the tab, so the next save can bring it back.
+    emit({ viewId, kind: "app-crashed", message: "TypeError: trips is undefined" });
+    expect(screen.getByTestId("app-view-live-issue").textContent).toContain(
+      "TypeError: trips is undefined",
+    );
+    expect(screen.getByTestId("app-view-webview")).toBeTruthy();
+    expect(notices.report).not.toHaveBeenCalled();
     emit({ viewId, kind: "live-reloaded" } as never);
     expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
     emit({ viewId, kind: "live-needs-review" } as never);

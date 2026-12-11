@@ -22,6 +22,8 @@ export type AppViewNotices = {
     title?: string;
     message: string;
     cause?: unknown;
+    /** Plain facts shown and copied as they are, such as an app's own error text, which dohc never reads as an error. */
+    details?: ReadonlyArray<readonly [label: string, value: string]>;
     retry?: (() => void) | null;
     action?: { label: string; run: () => void; ends?: boolean };
   }): void;
@@ -102,6 +104,8 @@ export function useAppView(options: {
   // Live reload is per tab and never remembered: each open starts with it off.
   const [liveReload, setLiveReload] = useState(false);
   const [liveIssue, setLiveIssue] = useState<LiveIssue | null>(null);
+  const liveReloadOn = useRef(liveReload);
+  liveReloadOn.current = liveReload;
   const theme = useColorScheme();
   const webview = useRef<Electron.WebviewTag | null>(null);
   const toolbarStart = useRef<HTMLButtonElement | null>(null);
@@ -128,13 +132,14 @@ export function useAppView(options: {
   }, []);
 
   const fail = useCallback(
-    (message: string, cause: unknown) => {
+    (message: string, cause: unknown, details?: ReadonlyArray<readonly [string, string]>) => {
       setState({ status: "failed", message });
       setLoading(false);
       latest.current.notices?.report({
         identity: failureId,
         message,
-        cause,
+        ...(cause === undefined ? {} : { cause }),
+        ...(details ? { details } : {}),
         retry: () => void launchRef.current(),
       });
     },
@@ -345,7 +350,9 @@ export function useAppView(options: {
           ...(event.detail ? { detail: event.detail } : {}),
         });
       } else if (event.kind === "app-crashed") {
-        fail(APP_CRASHED, new Error(event.message));
+        // Under live reload the next save relaunches the app, so the crash shows as that save's issue.
+        if (liveReloadOn.current) setLiveIssue({ kind: "error", message: event.message });
+        else fail(APP_CRASHED, undefined, [["Error", event.message]]);
       } else if (event.kind === "live-reloaded") {
         setLiveIssue(null);
       } else if (event.kind === "live-error") {
