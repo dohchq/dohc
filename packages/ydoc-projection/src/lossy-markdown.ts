@@ -14,9 +14,18 @@ import {
 const reader = new Marked();
 
 // CommonMark strips a paragraph's and a heading's final whitespace, but marked
-// keeps it at the end of a note, where dohc's save trims it.
+// keeps it at the end of a note, where dohc's save trims it. A numeric
+// character reference shows as its character, so dohc's `&#160;` for a
+// non-breaking space means what the character does. References to the
+// characters HTML itself reads stay as written.
 function rendered(markdown: string): string {
   return (reader.parse(markdown, { async: false }) as string)
+    .replace(/&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));/gu, (reference, hex, decimal) => {
+      const code = hex === undefined ? Number(decimal) : parseInt(hex, 16);
+      if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return reference;
+      const character = String.fromCodePoint(code);
+      return /[<>&"'\0]/u.test(character) ? reference : character;
+    })
     .replace(/\s+/gu, " ")
     .replace(/ (<\/(?:p|h[1-6])>)/gu, "$1")
     .trim();
