@@ -16,24 +16,34 @@ const Links = createContext<{ readonly links: WorkLinks; readonly version: numbe
 /** The open workspace's work links, for the conversation inside it. */
 export function WorkLinksProvider({ children }: { children: ReactNode }) {
   const { signIn, data } = useAccountStores();
-  const [links, setLinks] = useState<WorkLinks | null>(null);
+  // The answers remember whose they are, so the render after a switch, before the effect closes them, shows none.
+  const [made, setMade] = useState<{
+    links: WorkLinks;
+    signIn: unknown;
+    workspaceId: string;
+    instance: unknown;
+  } | null>(null);
   const [version, setVersion] = useState(0);
   const workspaceId = data?.workspaceId ?? null;
   const instance = data?.instance ?? null;
   useEffect(() => {
     if (!signIn || workspaceId === null || instance === null) return;
-    const next = createWorkLinks(
+    const links = createWorkLinks(
       signIn.client,
       workspaceId,
       () => signIn.isCurrent(),
       () => setVersion((count) => count + 1),
     );
-    setLinks(next);
+    setMade({ links, signIn, workspaceId, instance });
     return () => {
-      next.close();
-      setLinks(null);
+      links.close();
+      setMade(null);
     };
   }, [signIn, workspaceId, instance]);
+  const links =
+    made && made.signIn === signIn && made.workspaceId === workspaceId && made.instance === instance
+      ? made.links
+      : null;
   const value = useMemo(() => (links ? { links, version } : null), [links, version]);
   return <Links.Provider value={value}>{children}</Links.Provider>;
 }

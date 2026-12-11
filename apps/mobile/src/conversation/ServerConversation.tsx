@@ -859,11 +859,12 @@ function WritableThread({
     return entry ? { name: entry.authorName, excerpt: entry.body } : UNSHOWN_MESSAGE;
   }, [chosen, thread]);
   // While Answer names a question, the text only ever answers it. Once a read shows the question answered, or no longer
-  // shows it, the context and text stay with Send off, until the person cancels Answer or chooses another message.
+  // shows it, the context and text stay with Send off, until the person cancels Answer or chooses another message. A
+  // deleted question is one the read no longer shows.
   const question = useMemo(() => {
     if (answering === null) return null;
     const messages = thread?.messages ?? [];
-    const entry = messages.find((each) => each.id === answering);
+    const entry = messages.find((each) => each.id === answering && each.deletedAtMs === undefined);
     const to: ReplyTo = entry
       ? { name: entry.authorName, excerpt: entry.body, answers: true }
       : UNSHOWN_QUESTION;
