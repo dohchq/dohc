@@ -13,7 +13,13 @@ import {
 import { isAppBackendRuntimeError, type JsonValue } from "@dohc/app-backend-runtime";
 import { parseDatasetAttemptRequest } from "@dohc/security-contract/dataset-attempts";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
-import { parseDatasetRevision, type DatasetRevision } from "@dohc/security-contract/dataset";
+import {
+  parseDatasetDescription,
+  parseDatasetRevision,
+  type DatasetDescription,
+  type DatasetRevision,
+} from "@dohc/security-contract/dataset";
+import type { AppOpenCollectionRequest } from "@dohc/app-browser/host-actions";
 import {
   CollectionServerUnreachableError,
   isDatasetServerNotFound,
@@ -71,6 +77,8 @@ export interface ServerCollectionsTransport {
     body: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown>;
+  /** The Collection as the owner sees it, from the rules the server approved last. */
+  describe(datasetId: string, signal?: AbortSignal): Promise<DatasetDescription>;
 }
 
 /** The owner's server's Collection routes this computer uses, over one way to send it a request. */
@@ -78,6 +86,7 @@ export function createServerCollectionsTransport(
   workspaceId: string,
   /** With `bytes`, sends them as the body and `body` as their metadata. */
   post: (path: string, body: unknown, signal?: AbortSignal, bytes?: Uint8Array) => Promise<unknown>,
+  get: (path: string, signal?: AbortSignal) => Promise<unknown>,
 ): ServerCollectionsTransport {
   const workspacePath = `/sync/${encodeURIComponent(workspaceId)}`;
   const dataset = (datasetId: string) =>
@@ -133,6 +142,12 @@ export function createServerCollectionsTransport(
         bytes as Uint8Array | undefined,
       ),
     owner: (datasetId, route, body, signal) => post(`${dataset(datasetId)}/${route}`, body, signal),
+    async describe(datasetId, signal) {
+      const result = parseDatasetDescription(await get(dataset(datasetId), signal));
+      if (result.datasetId !== datasetId)
+        throw new Error("The server returned a different Collection.");
+      return result;
+    },
   };
 }
 
@@ -215,7 +230,7 @@ export function createServerDatasetApps(options: {
   workspaceId: string;
   assertCurrent(): void;
   agentRun(): LocalDatasetAgent | null;
-  server: Pick<ServerCollectionsTransport, "approve" | "withdraw" | "request" | "owner">;
+  server: Omit<ServerCollectionsTransport, "activate">;
   preview?: boolean;
   /** Aborts when the workspace closes. */
   lifetime: AbortSignal;
@@ -591,7 +606,31 @@ export function createServerDatasetApps(options: {
   };
   return {
     current,
-    collectionForTable: () => null,
+    /** The app's Collection, when one of its operations uses the table in the rules the server approved, and the app was approved over those rules. */
+    async collectionForTable(
+      publicationId: string,
+      authorityRevision: number,
+      input: AppOpenCollectionRequest,
+      signal: AbortSignal,
+    ): Promise<string | null> {
+      if (options.preview) return null;
+      const cap = selectDatasetCapability(
+        current(publicationId, authorityRevision).capabilities,
+        input.dataset,
+      );
+      const approved = await callServer(cap.datasetId, signal, () =>
+        options.server.describe(cap.datasetId, signal),
+      );
+      current(publicationId, authorityRevision);
+      // This computer can't tell which rule changes keep an app's access, so it opens nothing after any change.
+      return approved.revisionSha256 === cap.revisionSha256 &&
+        approved.operations.some(
+          ({ tableId, operationId }) =>
+            tableId === input.table && cap.operations.some((op) => op.operationId === operationId),
+        )
+        ? cap.datasetId
+        : null;
+    },
     resolveAuthority() {
       throw new Error("App access is not permitted.");
     },

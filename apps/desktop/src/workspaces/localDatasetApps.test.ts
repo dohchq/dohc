@@ -24,7 +24,6 @@ import { createLocalAppLaunchHost, type LocalAppLaunchHost } from "./localAppLau
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { recordNewCollectionsHolder, type CollectionsHolderCheck } from "./collectionsHolder";
-import { createServerCollectionsTransport } from "./serverDatasetApps";
 
 // Counts each check of an app's approved Collection access, and changes nothing else.
 vi.mock("@dohc/security-contract/dataset-authorization", async (importOriginal) => {
@@ -121,17 +120,13 @@ async function fixture(
     external,
     firstTable,
     datasetPath,
-    collectionsServer,
     resources,
   }: {
     customRead?: boolean;
     schema?: string;
     external?: LocalAppExternal;
     firstTable?: DatasetDefinition["tables"][number];
-  } & Pick<
-    Parameters<typeof createLocalDatasetHost>[0],
-    "datasetPath" | "collectionsServer" | "resources"
-  > = {},
+  } & Pick<Parameters<typeof createLocalDatasetHost>[0], "datasetPath" | "resources"> = {},
 ) {
   const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-dataset-app-"));
   roots.push(workspaceRoot);
@@ -148,7 +143,6 @@ async function fixture(
     ...(agentRun ? { agentRun } : {}),
     ...(external ? { external } : {}),
     ...(datasetPath ? { datasetPath } : {}),
-    ...(collectionsServer ? { collectionsServer } : {}),
     ...(resources ? { resources } : {}),
   });
   hosts.push(host);
@@ -220,7 +214,7 @@ async function fixture(
 }
 
 describe("local approved dataset apps", () => {
-  it("opens only a table used by the app's approved operations, and refuses after sync starts", async () => {
+  it("opens only a table used by the app's approved operations", async () => {
     const firstTable = {
       tableId: id(20),
       name: "Private notes",
@@ -238,14 +232,7 @@ describe("local approved dataset apps", () => {
       ],
     } satisfies DatasetDefinition["tables"][number];
     const datasetPath = vi.fn(async () => "data/dataset.json");
-    const relay = vi.fn();
-    const server = createServerCollectionsTransport("w", relay);
-    let synced = false;
-    const f = await fixture(undefined, undefined, {
-      firstTable,
-      datasetPath,
-      collectionsServer: () => (synced ? server : null),
-    });
+    const f = await fixture(undefined, undefined, { firstTable, datasetPath });
     expect(f.revision.definition.tables.map((table) => table.tableId)).toEqual([id(20), id(2)]);
     const show = vi.fn(() => true);
     const life = new AbortController();
@@ -294,13 +281,7 @@ describe("local approved dataset apps", () => {
       tableId: id(2),
       history: true,
     });
-    synced = true;
-    expect(await open(id(2))).toBe(false);
-    expect(datasetPath).toHaveBeenCalledTimes(1);
-    expect(show).toHaveBeenCalledTimes(1);
-    expect(relay).not.toHaveBeenCalled();
 
-    synced = false;
     const lookup = Promise.withResolvers<string>();
     const started = Promise.withResolvers<void>();
     datasetPath.mockImplementationOnce(() => {

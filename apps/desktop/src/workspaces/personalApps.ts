@@ -376,6 +376,9 @@ export function createPersonalApps(options: {
       owner: async () => {
         throw new Error("Personal apps open on Main only.");
       },
+      describe: async () => {
+        throw new Error("Personal apps open on Main only.");
+      },
       async request(publicationId, action, body, signal) {
         const capability = selectDatasetCapability(
           datasetCapabilitiesOf(store.row(publicationId).candidate),

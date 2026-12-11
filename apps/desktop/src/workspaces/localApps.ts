@@ -130,13 +130,15 @@ export function createLocalApps(
     ) {
       try {
         if (!datasetPath || store.row(id, revision).kind !== "dataset") return false;
-        const datasetId = dataset.collectionForTable(id, revision, input);
+        const datasetId = await dataset.collectionForTable(id, revision, input, signal);
         if (!datasetId) return false;
         const path = await datasetPath(datasetId, signal);
+        // The rules or the approval may have changed while the path was looked up.
+        const still = await dataset.collectionForTable(id, revision, input, signal);
         signal.throwIfAborted();
         return (
           !!path &&
-          dataset.collectionForTable(id, revision, input) === datasetId &&
+          still === datasetId &&
           show({
             datasetPath: parseDatasetPath(path),
             datasetId,
