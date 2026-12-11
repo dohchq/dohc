@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   mountLiveBodyEditor,
+  renderReadOnlyBody,
   toggleListCommand,
   type LiveBodyEditorHandle,
   type LiveEditorToolbarState,
@@ -14,6 +15,7 @@ import {
   getDohcProseMirrorSchema,
   markdownToYDoc,
   parseRichdocMarkdown,
+  readNote,
   yDocToMarkdown,
 } from "./import-export.js";
 import { liveEditRefusal } from "./liveDocumentValidation.js";
@@ -49,6 +51,7 @@ function setup(
   options: {
     editable?: boolean;
     resolveImage?: (src: string) => string | null;
+    onLinkTap?: (href: string) => void;
     doc?: Y.Doc;
   } = {},
 ) {
@@ -66,6 +69,7 @@ function setup(
       return true;
     },
     resolveImage: options.resolveImage,
+    onLinkTap: options.onLinkTap,
   });
   const textbox = mount.querySelector<HTMLElement>('[role="textbox"]')!;
 
@@ -572,6 +576,68 @@ describe("mountLiveBodyEditor", () => {
       ctx.paste("Blocked\n\nParagraph");
 
       expect(Y.encodeStateAsUpdate(ctx.doc)).toEqual(before);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+});
+
+describe("a tap on a link", () => {
+  const tap = (target: Element, type: "mousedown" | "click", mods: { metaKey?: boolean } = {}) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...mods });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  it("opens the link from a read-only body without navigating, and each drawing listens once", () => {
+    const taps: string[] = [];
+    const mount = document.createElement("div");
+    document.body.append(mount);
+    const { doc, body } = readNote("See [the plan](./plan.md).");
+    try {
+      const draw = () => {
+        mount.replaceChildren();
+        renderReadOnlyBody(mount, body, { label: "Note", onLinkTap: (href) => taps.push(href) });
+      };
+      draw();
+      draw();
+      const link = mount.querySelector("a")!;
+      expect(tap(link, "click").defaultPrevented).toBe(true);
+      link.removeAttribute("href");
+      expect(tap(link, "click").defaultPrevented).toBe(true);
+      expect(taps).toEqual(["./plan.md"]);
+    } finally {
+      doc.destroy();
+      mount.remove();
+    }
+  });
+
+  it("opens the link while reading or before the editor has focus, without focusing it", () => {
+    const taps: string[] = [];
+    const ctx = setup("See [the plan](./plan.md).", { onLinkTap: (href) => taps.push(href) });
+    try {
+      const link = ctx.textbox.querySelector("a")!;
+      expect(tap(link, "mousedown").defaultPrevented).toBe(true);
+      expect(tap(link, "click").defaultPrevented).toBe(true);
+      expect(document.activeElement).not.toBe(ctx.textbox);
+      ctx.setEditable(false);
+      tap(link, "click");
+      expect(taps).toEqual(["./plan.md", "./plan.md"]);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("places the caret in the link while typing, and opens it with Cmd held", () => {
+    const taps: string[] = [];
+    const ctx = setup("See [the plan](./plan.md).", { onLinkTap: (href) => taps.push(href) });
+    try {
+      ctx.editor.focus();
+      const link = ctx.textbox.querySelector("a")!;
+      expect(tap(link, "click").defaultPrevented).toBe(true);
+      expect(taps).toEqual([]);
+      tap(link, "click", { metaKey: true });
+      expect(taps).toEqual(["./plan.md"]);
     } finally {
       ctx.cleanup();
     }

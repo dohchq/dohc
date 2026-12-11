@@ -19,6 +19,7 @@ import { frontmatterMapValues } from "@dohc/ydoc-projection/frontmatter-map";
 import type * as Y from "yjs";
 import { post } from "./bridge";
 import { opensFormat, refuseFormat } from "./format";
+import { matchHeadingIndex } from "./headingAnchor";
 import { followLive } from "./live";
 import { createEditorToolbar, type EditorToolbar } from "./toolbar";
 
@@ -44,6 +45,8 @@ export interface PageConfig {
   readonly editable: boolean;
   /** The app opens the page live: the text shows read-only until the live document replaces it (live.ts). */
   readonly live?: boolean;
+  /** A heading to open the page at, by its text or its link anchor. */
+  readonly heading?: string;
   /** Dynamic Type, as it is when the page opens. */
   readonly textScale: number;
   /** Platform minimum touch target in CSS px (44 on iOS, 48 on Android). */
@@ -119,6 +122,20 @@ export function isEditablePropertyValue(
     }
   }
   return typeof value === "string" || typeof value === "boolean" || typeof value === "number";
+}
+
+const onLinkTap = (href: string) => post("link", { href });
+
+/** Scrolls the note's matching heading (anchor or text, already URL-decoded) to the top; false when it has none. */
+function scrollToHeading(container: HTMLElement, rawHeading: string): boolean {
+  const nodes = Array.from(container.querySelectorAll(".markdown :is(h1, h2, h3, h4, h5, h6)"));
+  const index = matchHeadingIndex(
+    nodes.map((node) => node.textContent ?? ""),
+    rawHeading,
+  );
+  if (index < 0) return false;
+  nodes[index]!.scrollIntoView({ block: "start", behavior: "instant" });
+  return true;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -324,7 +341,7 @@ export function mountDocument(page: PageConfig) {
     if (drawn.body) {
       // Nobody can edit the page while it shows this way, so its Markdown is the text it was read from.
       app.__dohcCopyMarkdown = () => post("markdown", { markdown: copiedMarkdown(markdown) });
-      renderReadOnlyBody(body, drawn.body, { label: page.title });
+      renderReadOnlyBody(body, drawn.body, { label: page.title, onLinkTap });
       phases.mount = performance.now() - parsed;
       return;
     }
@@ -334,6 +351,7 @@ export function mountDocument(page: PageConfig) {
     readOnly = mountLiveBodyEditor(body, {
       doc,
       label: page.title,
+      onLinkTap,
       canEdit: () => editable,
       edit(change) {
         change();
@@ -347,12 +365,30 @@ export function mountDocument(page: PageConfig) {
   showRead(page.markdown);
   (window as Window & { __dohcReplaceRead?: (markdown: string) => void }).__dohcReplaceRead =
     showRead;
+  // The page opens at its heading once laid out, or once the live document shows if the read text lacked it. A touch
+  // first leaves the page where the person put it.
+  let openingHeading = page.heading;
+  const openAtHeading = () => {
+    if (openingHeading && scrollToHeading(root, openingHeading)) openingHeading = undefined;
+  };
+  root.addEventListener(
+    "pointerdown",
+    () => {
+      openingHeading = undefined;
+    },
+    { once: true },
+  );
+  requestAnimationFrame(openAtHeading);
+  (window as Window & { __dohcScrollToHeading?: (heading: string) => void }).__dohcScrollToHeading =
+    (heading) => void scrollToHeading(root, heading);
   if (showsNote) {
     if (page.live)
       followLive({
         body,
         readOnly: { destroy: () => readOnly?.destroy() },
         label: page.title,
+        onLinkTap,
+        onShown: openAtHeading,
         endEditing,
         toolbar,
         onPropertiesDoc(doc) {

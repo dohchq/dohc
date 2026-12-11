@@ -6,7 +6,6 @@ import { ExternalLink, File as FileIcon, Share as ShareIcon } from "../icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -34,6 +33,9 @@ import { RipplePressable } from "../RipplePressable";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
+import { CsvTable } from "./CsvTable";
+import { parseCsv } from "./csvParse";
+import { ZoomableImage } from "./ZoomableImage";
 
 type Loaded = { uri: string; file: File; remove(): void; size: number; preview: FilePreview };
 type State =
@@ -154,7 +156,7 @@ export function FileViewerScreen() {
           } catch {
             await loaded.file.preview({
               title,
-              mimeType: loaded.preview.kind === "text" ? "text/plain" : "application/octet-stream",
+              mimeType: mimeTypeOf(loaded.preview),
             });
           }
         }
@@ -167,6 +169,11 @@ export function FileViewerScreen() {
   const actionLabel =
     Platform.OS === "ios" ? workspaceWords.shareFile : workspaceWords.openInAnotherApp;
   const loaded = !elsewhere && state.status === "ready" ? state.loaded : null;
+  const preview = loaded?.preview;
+  const table = useMemo(
+    () => (preview?.kind === "csv" ? parseCsv(preview.text, preview.delimiter) : null),
+    [preview],
+  );
   const options = useMemo(
     () => ({
       title,
@@ -223,13 +230,7 @@ export function FileViewerScreen() {
           onRetry={() => setAttempt((n) => n + 1)}
         />
       ) : state.loaded.preview.kind === "image" && !imageError ? (
-        <Image
-          source={{ uri: state.loaded.uri }}
-          style={styles.image}
-          resizeMode="contain"
-          onError={() => setImageError(true)}
-          accessibilityLabel={title}
-        />
+        <ZoomableImage uri={state.loaded.uri} title={title} onError={() => setImageError(true)} />
       ) : state.loaded.preview.kind === "pdf" && Platform.OS === "ios" ? (
         <WebView
           source={{ uri: state.loaded.uri }}
@@ -241,7 +242,9 @@ export function FileViewerScreen() {
           onShouldStartLoadWithRequest={(req) => req.url === state.loaded.uri}
           style={styles.flex}
         />
-      ) : state.loaded.preview.kind === "text" ? (
+      ) : table ? (
+        <CsvTable parsed={table} />
+      ) : state.loaded.preview.kind === "text" || state.loaded.preview.kind === "csv" ? (
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={[styles.textWrap, { paddingBottom: 16 + insets.bottom }]}
@@ -284,9 +287,14 @@ export function FileViewerScreen() {
   );
 }
 
+function mimeTypeOf(preview: FilePreview): string {
+  if (preview.kind === "csv")
+    return preview.delimiter === "\t" ? "text/tab-separated-values" : "text/csv";
+  return preview.kind === "text" ? "text/plain" : "application/octet-stream";
+}
+
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  image: { flex: 1, width: "100%" },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 10 },
   headerBtn: { minHeight: TOUCH, minWidth: TOUCH, alignItems: "center", justifyContent: "center" },
   textWrap: { padding: 16 },

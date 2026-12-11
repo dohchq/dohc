@@ -2,6 +2,7 @@ import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
+import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import {
   Stack,
@@ -33,6 +34,8 @@ import { PropertyEditorSheet } from "../collections/DocumentCollectionScreens";
 import { copyText, useCopiedMark } from "../copy";
 import { useFileLifecycle } from "../home/FileNameSheet";
 import { pageTitle } from "../home/homeModel";
+import { useShowToast } from "../notices/Toast";
+import { openWebLink } from "../openWebLink";
 import { shownProblem } from "../server/client";
 import {
   canWriteFiles,
@@ -48,7 +51,7 @@ import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
-import { documentActions } from "./documentActions";
+import { documentActions, exportMarkdownFile } from "./documentActions";
 import { cachedEditorHtmlUri, editorFolderUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
 import { FileCommentsSheet } from "./FileCommentsSheet";
 import { createPageHost, pageMountKey, type HeldPageMount } from "./pageHost";
@@ -61,6 +64,7 @@ import {
   type PageLiveState,
 } from "./pageLive";
 import { unwrittenText } from "./pageNotices";
+import { resolvePageLink } from "./pageLinks";
 import { pageTimings, timingOwner } from "./pageTimings";
 import {
   explanationOf,
@@ -72,7 +76,9 @@ import {
   type MarkKey,
 } from "./pageParts";
 
-type PageParams = { path?: string; workspace?: string; t0?: string };
+type Param = string | string[] | undefined;
+type PageParams = { path?: Param; workspace?: Param; heading?: Param; t0?: Param };
+const one = (value: Param) => (typeof value === "string" ? value : undefined);
 const inferPropertyField = (key: string, value: RecordValue): FieldDefinition => {
   if (typeof value === "boolean") return { name: key, type: "checkbox" };
   if (typeof value === "number") return { name: key, type: "number" };
@@ -88,6 +94,7 @@ const pageScript = (
   propertyFields: readonly FieldDefinition[],
   propertiesEditable: boolean,
   relationLabels: Readonly<Record<string, string>>,
+  heading: string | undefined,
 ) =>
   `window.__dohcPage = ${JSON.stringify({
     title: pageTitle(path),
@@ -100,6 +107,7 @@ const pageScript = (
     large: false,
     editable: false,
     live,
+    heading,
     textScale: PixelRatio.getFontScale(),
     touchSize: TOUCH,
   })}; true;`;
@@ -109,7 +117,10 @@ const pageScript = (
 export function ServerPage() {
   const { data } = useAccountStores();
   const signIn = useSignIn();
-  const { path = "", workspace, t0 } = useLocalSearchParams<PageParams>();
+  const params = useLocalSearchParams<PageParams>();
+  const path = one(params.path) ?? "";
+  const workspace = one(params.workspace);
+  const heading = one(params.heading);
   const elsewhere = workspace !== undefined && data?.workspaceId !== workspace;
   const heldRef = useRef<HeldPageMount | null>(null);
   const holdingRef = useRef(false);
@@ -150,7 +161,8 @@ export function ServerPage() {
       key={mount.key}
       mountKey={mount.key}
       path={path}
-      tap={Number(t0) || undefined}
+      heading={heading}
+      tap={Number(one(params.t0)) || undefined}
       onHold={onHold}
     />
   );
@@ -195,16 +207,18 @@ const openProblem = (reason: string): ServerProblemKind | null =>
 function PageScreen(props: {
   mountKey: string;
   path: string;
+  heading: string | undefined;
   tap?: number;
   onHold: (forKey: string, holding: boolean) => void;
 }) {
-  const { mountKey, path, tap, onHold } = props;
+  const { mountKey, path, heading, tap, onHold } = props;
   const theme = useTheme();
   const router = useRouter();
   const name = path.split("/").pop() ?? path;
   const view = useMemo(() => views.page(path), [path]);
   const { state, retry } = useView(view);
   const { state: docCollectionsState } = useView(views.documentCollections);
+  const showToast = useShowToast();
   const { current: currentWorkspace } = useShownWorkspaces();
   const folder = parentFolder(path);
   const docCollection = useMemo(
@@ -495,6 +509,75 @@ function PageScreen(props: {
         : "readOnlyPhone";
   const [explaining, setExplaining] = useState(false);
   useBackCloses(explaining, () => setExplaining(false));
+  // A link tapped in the page: a heading here, a web or mail link, or a file the workspace lists. Nothing else opens.
+  // Reads the cached file list on demand so workspace file churn doesn't re-render the page screen, and loads it once
+  // when a workspace link is tapped before Home has fetched `views.files` (or while it is stale).
+  const linkRequest = useRef(0);
+  const focusedNow = useLatest(focused);
+  const navigateLink = (
+    link: NonNullable<ReturnType<typeof resolvePageLink>>,
+    currentPath: string,
+  ) => {
+    if (link.kind === "heading")
+      web.current?.injectJavaScript(
+        `window.__dohcScrollToHeading?.(${JSON.stringify(link.heading)}); true;`,
+      );
+    else if (link.kind === "external" || link.kind === "mailto") openWebLink(link.url);
+    else if (link.kind === "page") {
+      if (link.path === currentPath) {
+        if (link.heading)
+          web.current?.injectJavaScript(
+            `window.__dohcScrollToHeading?.(${JSON.stringify(link.heading)}); true;`,
+          );
+        return;
+      }
+      router.push({
+        pathname: "/page",
+        params: {
+          path: link.path,
+          t0: String(Date.now()),
+          ...(link.heading ? { heading: link.heading } : {}),
+        },
+      });
+    } else
+      router.push({
+        pathname: link.kind === "sketch" ? "/sketch" : "/file",
+        params: { path: link.path },
+      });
+  };
+  const openLink = (href: string) => {
+    const token = (linkRequest.current += 1);
+    const filesState = data?.state(views.files);
+    const immediate = resolvePageLink(href, path, filesState?.value ?? null, data?.joined ?? true);
+    if (immediate) {
+      navigateLink(immediate, path);
+      return;
+    }
+    if (!data || !filesState || (filesState.value !== null && !filesState.stale)) return;
+    const targetData = data;
+    const targetInstance = data.instance;
+    const targetPath = path;
+    void targetData
+      .refresh(views.files)
+      .then(() => {
+        if (
+          !mountedRef.current ||
+          !focusedNow.current ||
+          linkRequest.current !== token ||
+          !targetData.isOpen() ||
+          targetData.instance !== targetInstance
+        )
+          return;
+        const loaded = resolvePageLink(
+          href,
+          targetPath,
+          targetData.state(views.files).value ?? null,
+          targetData.joined,
+        );
+        if (loaded) navigateLink(loaded, targetPath);
+      })
+      .catch(() => {});
+  };
   const handleMessage = (raw: string, from: number) => {
     let data: unknown;
     try {
@@ -554,10 +637,12 @@ function PageScreen(props: {
             : collectionWords.editPropertyFailed,
         );
     }
-    // The answer to the one Copy as Markdown waiting for it; the page can't copy unasked.
+    if (current && data.kind === "link" && "href" in data && typeof data.href === "string")
+      openLink(data.href);
+    // The answer to the one Copy or Export waiting for it; the page can't send its Markdown unasked.
     if (data.kind === "markdown" || data.kind === "markdownUnavailable") {
-      const done = copying.current;
-      copying.current = null;
+      const done = wantsMarkdown.current;
+      wantsMarkdown.current = null;
       const text =
         "markdown" in data && typeof data.markdown === "string" ? data.markdown : markdown;
       if (text !== null) done?.(text);
@@ -581,27 +666,52 @@ function PageScreen(props: {
             propertyFields,
             propertiesEditable,
             relationLabels,
+            heading,
           )
         : `window.__dohcReplaceRead?.(${JSON.stringify(markdown)}); true;`,
     );
   }, [started, mount, markdown, painted, live, path, host, early]);
 
-  // Copy as Markdown copies the live document once the page shows it, edits included; otherwise the text as it was read.
-  const copying = useRef<((text: string) => void) | null>(null);
-  const [copied, markCopied] = useCopiedMark();
-  const copyMarkdown = (then?: () => void) => {
-    const done = (text: string) => {
-      copyText(text);
-      markCopied();
-      then?.();
-    };
+  // Copy and Export take the live document once the page shows it, edits included; otherwise the text as it was read.
+  const wantsMarkdown = useRef<((text: string) => void) | null>(null);
+  const withMarkdown = (run: (text: string) => void) => {
     if (web.current && live && liveState.phase !== "ended" && liveState.shown) {
-      copying.current = done;
+      wantsMarkdown.current = run;
       web.current.injectJavaScript(
         `(window.__dohcCopyMarkdown ?? (() => window.ReactNativeWebView?.postMessage('{"kind":"markdownUnavailable"}')))(); true;`,
       );
-    } else if (markdown !== null) done(markdown);
+    } else if (markdown !== null) run(markdown);
   };
+  const [copied, markCopied] = useCopiedMark();
+  const copyMarkdown = (then?: () => void) =>
+    withMarkdown((text) => {
+      copyText(text);
+      markCopied();
+      then?.();
+    });
+  const exportCleanup = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      exportCleanup.current?.();
+      exportCleanup.current = null;
+    },
+    [],
+  );
+  const exportMarkdown = () =>
+    withMarkdown((text) => {
+      void exportMarkdownFile(name, text).then((result) => {
+        if (!mountedRef.current) {
+          result.remove();
+          return;
+        }
+        if (result.ok) {
+          exportCleanup.current?.();
+          exportCleanup.current = result.remove;
+        } else {
+          showToast({ tone: "failure", title: workspaceWords.fileOpenFailed });
+        }
+      });
+    });
   // Leaving with edits the server hasn't applied asks first: only this web view's memory holds them. The way out runs
   // once the next render has let the page go.
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
@@ -678,6 +788,7 @@ function PageScreen(props: {
               propertyFields,
               propertiesEditable,
               relationLabels,
+              heading,
             ),
     });
   useEffect(() => {
@@ -717,6 +828,7 @@ function PageScreen(props: {
   const headerActions = useLatest({
     endEditing,
     copyMarkdown,
+    exportMarkdown,
     startRename,
     startDelete,
     canRenameFile,
@@ -775,6 +887,7 @@ function PageScreen(props: {
                       const actions = headerActions.current;
                       void documentActions({
                         copyMarkdown: () => actions.copyMarkdown(),
+                        exportMarkdown: () => actions.exportMarkdown(),
                         ...(actions.canRenameFile ? { rename: actions.startRename } : {}),
                         ...(actions.canEditFiles ? { remove: actions.startDelete } : {}),
                       });
@@ -813,6 +926,12 @@ function PageScreen(props: {
               onPress={() => headerActions.current.copyMarkdown()}
             >
               {documentWords.copyAsMarkdown}
+            </Stack.Toolbar.MenuAction>
+            <Stack.Toolbar.MenuAction
+              icon="square.and.arrow.up"
+              onPress={() => headerActions.current.exportMarkdown()}
+            >
+              {documentWords.exportMarkdown}
             </Stack.Toolbar.MenuAction>
             {canRenameFile ? (
               <Stack.Toolbar.MenuAction
@@ -867,7 +986,10 @@ function PageScreen(props: {
             <PageScrollTop key={mount} active={focused} ready={painted} style={styles.web}>
               <WebView
                 ref={web}
-                originWhitelist={["file://*"]}
+                // Every URL goes through onShouldStartLoadWithRequest; a narrow originWhitelist would hand one to
+                // Linking.openURL first. The page never navigates away from its HTML file; links go through openLink.
+                originWhitelist={["*"]}
+                onShouldStartLoadWithRequest={(request) => request.url === uri}
                 source={{ uri }}
                 // Read access to the editor's folder only: the page never reads the rest of the app's files.
                 allowingReadAccessToURL={editorFolderUri}

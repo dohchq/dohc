@@ -76,13 +76,16 @@ function useResolvedPath(path: string, objectId: string | undefined): string {
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
-function useOpenFile(path: string) {
+function useOpenFile(path: string, heading?: string) {
   const router = useRouter();
   const { data } = useAccountStores();
   return () => {
     const kind = fileKindForPath(path).displayKind;
     if (kind === "markdown")
-      router.push({ pathname: "/page", params: { path, t0: String(Date.now()) } });
+      router.push({
+        pathname: "/page",
+        params: { path, t0: String(Date.now()), ...(heading ? { heading } : {}) },
+      });
     else if (kind === "drawing" && data !== null && !data.joined)
       router.push({ pathname: "/sketch", params: { path } });
     else router.push({ pathname: "/file", params: { path } });
@@ -100,7 +103,7 @@ export function FileChip({
   interactive?: boolean;
 }) {
   const path = useResolvedPath(file.path, file.objectId);
-  const open = useOpenFile(path);
+  const open = useOpenFile(path, file.heading);
   const name = nameOf(path);
   return (
     <Text
@@ -134,7 +137,7 @@ export function FileButtons({ files, theme }: { files: readonly LinkedFile[]; th
 
 function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
   const path = useResolvedPath(file.path, file.objectId);
-  const open = useOpenFile(path);
+  const open = useOpenFile(path, file.heading);
   const name = nameOf(path);
   return (
     <RipplePressable

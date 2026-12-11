@@ -31,6 +31,7 @@ export type FilePreview =
   | { readonly kind: "image" }
   | { readonly kind: "pdf" }
   | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "csv"; readonly text: string; readonly delimiter: "," | "\t" }
   | { readonly kind: "other"; readonly reason?: "too-large" };
 
 export const isPdfMagic = (b: Uint8Array): boolean =>
@@ -51,8 +52,10 @@ export function classifyFilePreview(name: string, bytes: Uint8Array): FilePrevie
   if (bytes.includes(0)) return { kind: "other" };
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    if (!BINARY_CONTROL_RE.test(text) && (TEXT_EXTS.has(ext) || text.length > 0))
-      return { kind: "text", text };
+    if (BINARY_CONTROL_RE.test(text)) return { kind: "other" };
+    if (ext === "csv" || ext === "tsv")
+      return { kind: "csv", text, delimiter: ext === "tsv" ? "\t" : "," };
+    if (TEXT_EXTS.has(ext) || text.length > 0) return { kind: "text", text };
   } catch {}
   return { kind: "other" };
 }
