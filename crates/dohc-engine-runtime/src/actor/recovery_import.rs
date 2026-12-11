@@ -156,11 +156,14 @@ impl ActorHandle {
                     }
                 }
                 let same_lineage = same_claim && projection.is_some_and(|p| p.source_state_vector_sha256 == hex_sha256(&base.encode_state_vector()));
+                // The engine can finish a settle after main exits and record more of the typing after it.
+                let last_settled = if same_lineage { dohc_engine_collab::durable::last_settled_sha(tx, key)? } else { None };
                 let same_disk = match probe_projection_target(&root, &snapshot.path, ProjectionTargetKind::Plaintext) {
-                    // dohc's own settlement of the base's text is not an outside change. A settled
-                    // deletion keeps the state vector, so the base must also project to that text.
+                    // dohc's own settlement of the base's text, or its last settle, is not an outside change.
+                    // A settled deletion keeps the state vector, so the base must also project to that text.
                     ProjectionTargetState::Text { sha256 } => input.expected_disk_sha256.as_deref() == Some(sha256.as_str()) ||
-                        (same_lineage && projection.is_some_and(|p| sha256 == hex_sha256(p.content.as_bytes()) &&
+                        (same_lineage && projection.is_some_and(|p| (sha256 == hex_sha256(p.content.as_bytes()) ||
+                            last_settled.as_deref() == Some(sha256.as_str())) &&
                             dohc_engine_sync::project_ydoc_with_store(tx, key, &base, p.content_kind)
                                 .is_ok_and(|settled| settled.content == p.content))),
                     ProjectionTargetState::Absent => input.expected_disk_sha256.is_none(),
