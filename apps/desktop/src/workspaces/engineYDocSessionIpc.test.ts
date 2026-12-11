@@ -557,6 +557,35 @@ describe("engine Y.Doc IPC adapter", () => {
     expect(h.session.applyLocalUpdate).not.toHaveBeenCalled();
   });
 
+  it("says an open page was deleted outside dohc, and still takes its edits", async () => {
+    const sender = new FakeSender(7);
+    const h = harness();
+    await h.ipc.open(sender, openPayload);
+
+    const before = sender.sent.length;
+    // A deleted folder's own facts name each file in it.
+    h.ipc.noteDeletedOutside(AUTHORITY_ID, "notes");
+    expect(sender.sent).toHaveLength(before);
+    h.ipc.noteDeletedOutside(AUTHORITY_ID, openPayload.path);
+    expect(sender.sent.at(-1)?.payload).toEqual({
+      sessionId: openPayload.sessionId,
+      ...DOCUMENT,
+      typingUnresolved: false,
+      ...engineSaveState("error"),
+      seq: 0,
+      saveFailure: { reason: "deleted" },
+    });
+    expect(
+      h.ipc.applyUpdate(sender, {
+        sessionId: openPayload.sessionId,
+        update: new Uint8Array([2]),
+        lineageGeneration: 1,
+        requestId: "11111111-1111-4111-8111-111111111111",
+        seq: 1,
+      }),
+    ).toEqual({ accepted: true });
+  });
+
   it("derives asset access from the exact sender, generation, and pinned descriptor", async () => {
     const pinned = asset("image");
     const sender = new FakeSender(7);

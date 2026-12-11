@@ -4117,6 +4117,15 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
     ),
   onWatcherBatch: (workspace, events) => {
     onWatcherBatch(workspace, events);
+    for (const event of events) {
+      if (event.operation !== "delete" || !workspace.attachmentId) continue;
+      const attachmentId = workspace.attachmentId;
+      // Only a file still gone when checked: an editor's replace-on-save is not a delete.
+      void lstat(join(workspace.rootPath, event.path)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR")
+          engineYDocSessionIpc.noteDeletedOutside(attachmentId, event.path);
+      });
+    }
     withWorkspaceAttachment(workspace, () => folderAppDetection.settledEvents(workspace, events));
     const paths = events.map((event) => event.path);
     phoneAppSender?.filesChanged(workspace.workspaceId, paths);

@@ -268,6 +268,9 @@ interface EngineYDocIpcOwnedSession {
   // Sends an update that did not come from this editor to its Y.Doc.
   show(update: Uint8Array): void;
   markDeleted(): void;
+  // The file was deleted outside dohc. The session stays, so Save it again
+  // can write it back.
+  noteDeletedOutside(): void;
   noteEditReceived(seq: number): void;
   isClean(): boolean;
   close: WorkspaceEngineYDocProviderSession["close"];
@@ -984,6 +987,14 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
             owned.deleted = true;
             lastSaveState = "deleted";
             owned.emit({ state: "deleted", seq: owned.saveSeq.dirtySeq });
+          },
+          noteDeletedOutside() {
+            // A shared view's host owns its files.
+            if (owned.deleted || shared) return;
+            lastSaveState = "error";
+            publish(() =>
+              emit({ state: "error", seq: saveSeq.dirtySeq, saveFailure: { reason: "deleted" } }),
+            );
           },
           noteEditReceived(seq: number) {
             if (seq > highestReceivedSeq) highestReceivedSeq = seq;
@@ -1897,6 +1908,13 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
 
   fileMutationPort(): WorkspaceFileMutationYDocPort {
     return this.#fileMutationPort;
+  }
+
+  // An open page whose file was deleted outside dohc says so now, not on its next edit.
+  noteDeletedOutside(authorityId: symbol, path: string): void {
+    this.#owner.forEachSessionUnderPath(authorityId, path, (session) => {
+      if (session.path === path) session.noteDeletedOutside();
+    });
   }
 
   /**
