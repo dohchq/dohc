@@ -568,10 +568,29 @@ export function SettingsDialog(props: {
 
   const resetUserSettings = useCallback(async () => {
     const requestId = userSaveRequestRef.next();
+    const before = userResult?.settings;
     markSaving();
     setError(null);
     try {
       const next = await bridge().resetUserSettings();
+      // Undo writes back what the reset cleared, over what the file holds then.
+      if (before)
+        props.onNotice?.("Reset user settings", () => {
+          const undoId = userSaveRequestRef.next();
+          void bridge()
+            .setUserSettings({ settings: before, base: next.settings })
+            .then((restored) => {
+              if (!userSaveRequestRef.isCurrent(undoId)) return;
+              setUserResult(restored);
+              applyLookSettings(restored.settings);
+            })
+            .catch((cause: unknown) =>
+              props.onError?.(
+                ipcErrorMessage(cause, "dohc could not undo the reset of your settings."),
+                cause,
+              ),
+            );
+        });
       if (!userSaveRequestRef.isCurrent(requestId)) return;
       setUserResult(next);
       applyLookSettings(next.settings);
@@ -586,7 +605,7 @@ export function SettingsDialog(props: {
       if (cutOff) reportCutOffWrite(() => bridge().resetUserSettings(), words, cause);
       else props.onError?.(words(cause), cause);
     }
-  }, [markSaved, markSaving, props.onError]);
+  }, [markSaved, markSaving, props.onError, props.onNotice, userResult]);
 
   const resetWorkspaceSettings = useCallback(async () => {
     const requestId = workspaceSaveRequestRef.next();
@@ -1196,7 +1215,7 @@ export function SettingsDialog(props: {
               <SettingRow
                 title="Reset user settings"
                 searchMatch={rowSearchMatch("Reset user settings", "defaults")}
-                description="Restore user settings on this computer to defaults."
+                description="Clears your name and agents, and puts other user settings on this computer back to their defaults."
                 modified={isModified(userSettings, DEFAULT_USER_SETTINGS)}
                 testId="settings-row-reset-user"
               >
@@ -1467,7 +1486,10 @@ export function SettingsDialog(props: {
             void resetUserSettings();
           }}
         >
-          <p className="m-0">Restore local user settings for this desktop install to defaults.</p>
+          <p className="m-0">
+            This clears your name and agents and puts every other user setting on this computer back
+            to its default.
+          </p>
         </ConfirmDialog>
       ) : null}
       {confirmReset === "workspace" ? (
