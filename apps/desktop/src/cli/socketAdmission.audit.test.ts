@@ -72,6 +72,9 @@ const escaping = (args: Args) => withPaths(args, () => "../escape.md") as Args;
 // Traversal wins over a colon on every system, so the answer shows whether the
 // colon spelling check ran first.
 const colon = (args: Args) => withPaths(args, () => "../a:b.md") as Args;
+const AGENT_YOU_RUN = "agent-you-run";
+const asPerson = (args: Args) => ({ ...args, actor: "human" });
+const asAgentYouRun = (args: Args) => ({ ...args, agentId: AGENT_YOU_RUN });
 
 const SITUATIONS: Readonly<Record<string, Situation>> = {
   "owner, from a subfolder": { cwd: "subfolder" },
@@ -95,6 +98,12 @@ const SITUATIONS: Readonly<Record<string, Situation>> = {
     run: "proven",
     args: escaping,
   },
+  // Who each write is: the person, and an agent you run, with and without a
+  // run holding the workspace. A person's claim during a run is the agent's.
+  "a person": { cwd: "subfolder", args: asPerson },
+  "a person, agent run here": { cwd: "subfolder", run: "here", args: asPerson },
+  "agent you run": { cwd: "subfolder", args: asAgentYouRun },
+  "agent you run, agent run here": { cwd: "subfolder", run: "here", args: asAgentYouRun },
 };
 
 // Optional members of CliWorkspaceContext and CliServerOptions. A situation
@@ -307,7 +316,9 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     },
     async connectedAgent(_workspaceId: string, agentId: string) {
       reached.push(`connectedAgent(${agentId})`);
-      return null;
+      return agentId === AGENT_YOU_RUN
+        ? { agentId, name: "Rover", handle: "rover", requesters: [], unattributedCounts: false }
+        : null;
     },
     agentRunDepth: () => (runHere ? 1 : 0),
     agentWriteRunId: () => (runHere ? RUN_ID : null),
