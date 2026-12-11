@@ -372,13 +372,15 @@ it("refuses changed capture, stale revision and missing required defaults while 
   expect(f.host.describe(id(1)).revision).toBe(1);
 });
 
-it.each(["9007199254740993"])(
-  "refuses a conversion that would lose numeric information: %s",
-  async (value) => {
+it.each([
+  [["9007199254740993"], '1 record holds text that is not a number, such as "9007199254740993"'],
+  [["12", "abc", "3.5", "x", "-7"], '2 records hold text that is not a number, such as "abc", "x"'],
+])(
+  "refuses a conversion that would lose numeric information, naming the values: %j",
+  async (values, refusal) => {
     const f = await fixture();
-    const created = await f.host.action(
-      call(f.revision, id(6), { values: { [id(4)]: value } }, "first"),
-    );
+    for (const [index, value] of values.entries())
+      await f.host.action(call(f.revision, id(6), { values: { [id(4)]: value } }, `r${index}`));
     await expect(
       f.prepare({
         kind: "changeField",
@@ -387,10 +389,59 @@ it.each(["9007199254740993"])(
         type: "number",
         required: true,
       }),
-    ).rejects.toThrow(`Fix record ${(created.result as { id: string }).id}`);
+    ).rejects.toThrow(
+      `Cannot change Name to a number: ${refusal}. Change those values in Name, then review again.`,
+    );
     expect(f.host.describe(id(1)).revision).toBe(1);
   },
 );
+
+it.each([
+  [1, "1 record has"],
+  [2, "2 records have"],
+])("refuses to require a field %i record leaves empty", async (empty, refusal) => {
+  const optional = {
+    ...definition,
+    tables: definition.tables.map((table) => ({
+      ...table,
+      fields: table.fields.map((field) =>
+        field.fieldId === id(4) ? { ...field, required: false } : field,
+      ),
+    })),
+  };
+  const f = await fixture(optional);
+  await f.host.action(call(f.revision, id(6), { values: { [id(4)]: "Ada" } }, "named"));
+  for (let index = 0; index < empty; index++)
+    await f.host.action(call(f.revision, id(6), { values: {} }, `empty${index}`));
+  await expect(
+    f.prepare({
+      kind: "changeField",
+      tableId: id(2),
+      fieldId: id(4),
+      type: "text",
+      required: true,
+    }),
+  ).rejects.toThrow(
+    `Cannot make Name required: ${refusal} no Name. Fill them in, then review again.`,
+  );
+  expect(f.host.describe(id(1)).revision).toBe(1);
+});
+
+it("converts text grouped in thousands, as a Number cell reads it", async () => {
+  const f = await fixture();
+  for (const [index, value] of ["1,000", "12", "-2,500.5"].entries())
+    await f.host.action(call(f.revision, id(6), { values: { [id(4)]: value } }, `r${index}`));
+  const review = await f.prepare({
+    kind: "changeField",
+    tableId: id(2),
+    fieldId: id(4),
+    type: "number",
+    required: true,
+  });
+  expect(
+    review.revision.definition.tables[0]!.fields.find((field) => field.fieldId === id(4)),
+  ).toMatchObject({ type: "number" });
+});
 
 it("captures remote schema changes without opening the fenced local store and binds approval to the caller", async () => {
   const f = await fixture(definition, true);

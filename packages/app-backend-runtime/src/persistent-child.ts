@@ -13,7 +13,7 @@ import { DatabaseSync, constants, type StatementSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import {
   datasetNumberText,
-  losslessDatasetNumber,
+  migratedDatasetNumber,
 } from "@dohc/security-contract/dataset-conversion";
 import { authorize, evaluate, hasStatement, restoreIdleQuickJS, sqlTokens } from "./guest.js";
 import {
@@ -758,7 +758,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       copy = new DatabaseSync(copyPath, databaseOptions);
       // Pure conversion helpers exist only in the disposable migration copy, never in app execution or the saved schema.
       copy.function("dohc_migration_number", { deterministic: true }, (value) =>
-        typeof value === "string" ? losslessDatasetNumber(value) : null,
+        typeof value === "string" ? migratedDatasetNumber(value) : null,
       );
       copy.function("dohc_migration_number_text", { deterministic: true }, (value) =>
         typeof value === "number" ? datasetNumberText(value) : null,

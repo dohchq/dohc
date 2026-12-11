@@ -230,6 +230,19 @@ describe("CellEditor", () => {
     expect(close).toHaveBeenCalledExactlyOnceWith("down");
   });
 
+  it("refuses a number a stored value would round, and names the limit", () => {
+    const emit = writeEmitter();
+    const close = vi.fn();
+    renderEditor({ fieldName: "estimate", value: 1, emit, close });
+    const input = screen.getByDisplayValue<HTMLInputElement>("1");
+    fireEvent.change(input, { target: { value: "12345678901234567890" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(emit).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toBe(
+      "This number has 19 significant digits. dohc stores numbers exactly up to 15 significant digits, so round it or use a text field.",
+    );
+  });
+
   it("compounds multi-select saves before any refresh lands", () => {
     // Starting at ["alpha"], adding beta then removing alpha must retain beta.
     // The indexed prop still says ["alpha"] (the host's re-query has not

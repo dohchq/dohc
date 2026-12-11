@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { datasetNumberText, losslessDatasetNumber } from "./datasetConversion";
+import {
+  datasetNumberText,
+  losslessDatasetNumber,
+  migratedDatasetNumber,
+} from "./datasetConversion";
 
 it.each([
   "0",
@@ -36,3 +40,19 @@ it("bounds input size and renders finite doubles without losing significant digi
     expect(Number(datasetNumberText(value))).toBe(value);
   expect(() => datasetNumberText(Infinity)).toThrow(/finite/);
 });
+it.each([
+  ["1,000", 1000],
+  ["-12,345.5", -12345.5],
+  ["1 234,5", 1234.5],
+  ["1 234", 1234],
+  ["12", 12],
+  ["3.5", 3.5],
+])("converts text a field change reads as a number, grouped in threes: %s", (value, number) => {
+  expect(migratedDatasetNumber(value)).toBe(number);
+});
+it.each(["abc", "1,00", "1,2345", "01,000", "1,000,5", "9,007,199,254,740,993", "1.000.000"])(
+  "refuses text a field change cannot read as a number exactly: %s",
+  (value) => {
+    expect(migratedDatasetNumber(value)).toBeNull();
+  },
+);

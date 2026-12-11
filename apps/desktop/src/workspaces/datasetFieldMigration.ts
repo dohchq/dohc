@@ -167,16 +167,26 @@ export function generateFieldMigration(input: {
     sql: string[] = [],
     name = quote(field.sqlColumn),
     tableName = quote(table.sqlName);
-  const invalid: string[] = [];
-  if (next.required) invalid.push(`${name} IS NULL`);
-  if (field.type === "text" && next.type === "number")
-    invalid.push(`(${name} IS NOT NULL AND dohc_migration_number(${name}) IS NULL)`);
-  if (invalid.length) {
+  // Each refusal names how many records stop the change, and values a person finds in the table, never record IDs.
+  const records = (one: string, many: string) =>
+    `CASE count(*) WHEN 1 THEN '1 record ${one}' ELSE count(*) || ' records ${many}' END`;
+  const refusals: string[] = [];
+  if (field.type === "text" && next.type === "number") {
+    const unconvertible = `${name} IS NOT NULL AND dohc_migration_number(${name}) IS NULL`;
+    refusals.push(
+      `SELECT ${literal(`Cannot change ${field.name} to a number: `)} || ${records("holds", "hold")} || ' text that is not a number, such as ' || (SELECT group_concat(shown, ', ') FROM (SELECT DISTINCT '"' || substr(${name}, 1, 40) || '"' AS shown FROM ${tableName} WHERE ${unconvertible} LIMIT 3)) || ${literal(`. Change those values in ${field.name}, then review again.`)} FROM ${tableName} WHERE ${unconvertible} HAVING count(*) > 0`,
+    );
+  }
+  if (next.required)
+    refusals.push(
+      `SELECT ${literal(`Cannot make ${field.name} required: `)} || ${records("has", "have")} || ${literal(` no ${field.name}. Fill them in, then review again.`)} FROM ${tableName} WHERE ${name} IS NULL HAVING count(*) > 0`,
+    );
+  if (refusals.length) {
     const guard = temporary();
     sql.push(
-      `CREATE TABLE ${quote(guard)} (id TEXT);`,
-      `CREATE TRIGGER ${quote(`${guard}_check`)} BEFORE INSERT ON ${quote(guard)} BEGIN SELECT RAISE(ABORT,${literal(`Cannot change ${field.name}. Fix record `)} || NEW.id || ${literal(": its value is missing or cannot convert without losing information. Then review again.")}); END;`,
-      `INSERT INTO ${quote(guard)} SELECT CAST(${quote(table.primaryKey)} AS TEXT) FROM ${tableName} WHERE ${invalid.join(" OR ")} LIMIT 1;`,
+      `CREATE TABLE ${quote(guard)} (message TEXT);`,
+      `CREATE TRIGGER ${quote(`${guard}_check`)} BEFORE INSERT ON ${quote(guard)} BEGIN SELECT RAISE(ABORT, NEW.message); END;`,
+      ...refusals.map((refusal) => `INSERT INTO ${quote(guard)} ${refusal};`),
       `DROP TABLE ${quote(guard)};`,
     );
   }
