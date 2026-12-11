@@ -41,6 +41,9 @@ const refs = {
   elsewhere: "E".repeat(43),
   env: "F".repeat(43),
   chat: "G".repeat(43),
+  tasks: "H".repeat(43),
+  app: "I".repeat(43),
+  draft: "J".repeat(43),
   unknown: "Z".repeat(43),
 } as const;
 
@@ -66,13 +69,16 @@ async function fixture() {
   const storage = (await testStorage()) as StorageContext;
   const h = testHandler(storage, { resolvePhoneCapableAccountSession: resolve });
   for (const workspaceId of [ws, "notes"]) await claimWorkspace(h, "ana", workspaceId);
-  for (const [path, objectId] of [
+  for (const [path, objectId, versionId = "main"] of [
     ["docs/plan.md", "plan"],
     ["private/secret.md", "secret"],
     ["docs/.env", "env"],
+    ["docs/Tasks/collection.yaml", "tasks"],
+    ["apps/trip/app.json", "app"],
+    ["docs/draft.md", "draft", "draft"],
   ] as const) {
     await putBlob(h, "ana", ws, path);
-    await appendLog(h, "ana", ws, [moment(path, path, { objectId })]);
+    await appendLog(h, "ana", ws, [moment(path, path, { objectId, versionId })]);
   }
   await appendLog(
     h,
@@ -107,12 +113,19 @@ async function fixture() {
     ).toMatchObject({
       registeredReferences: references.map((each) => (each as never)["reference"]),
     });
-  const file = (objectId: string) => ({ kind: "file", versionId: "main", objectId });
+  const file = (objectId: string, kind = "file", versionId = "main") => ({
+    kind,
+    versionId,
+    objectId,
+  });
   const thread = { kind: "thread", threadId: "thread", channelId: "channel-group" };
   await register(ws, [
     { reference: refs.plan, target: file("plan"), createdAtMs: 1 },
     { reference: refs.secret, target: file("secret"), createdAtMs: 1 },
     { reference: refs.env, target: file("env"), createdAtMs: 1 },
+    { reference: refs.tasks, target: file("tasks", "documentCollection"), createdAtMs: 1 },
+    { reference: refs.app, target: file("app", "app"), createdAtMs: 1 },
+    { reference: refs.draft, target: file("draft", "file", "draft"), createdAtMs: 1 },
     { reference: refs.chat, target: { kind: "chat", channelId: "channel-group" }, createdAtMs: 1 },
     { reference: refs.thread, target: thread, createdAtMs: 1 },
     {
@@ -167,6 +180,10 @@ describe("a phone's work links", () => {
       // A file the phone never shows, as its file list doesn't.
       [refs.env]: null,
       [refs.chat]: { kind: "chat" },
+      [refs.tasks]: { kind: "documentCollection", path: "docs/Tasks" },
+      // The phone opens no app or other version from a link yet.
+      [refs.app]: null,
+      [refs.draft]: null,
       [refs.unknown]: null,
     });
   });
@@ -178,8 +195,10 @@ describe("a phone's work links", () => {
     expect(member[refs.thread]).toEqual({ kind: "thread", threadId: "thread" });
     // A link out of reach answers as one that names nothing.
     expect(
-      [refs.secret, refs.elsewhere, refs.env, refs.chat, refs.unknown].map((each) => member[each]),
-    ).toEqual([null, null, null, null, null]);
+      [refs.secret, refs.elsewhere, refs.env, refs.chat, refs.tasks, refs.unknown].map(
+        (each) => member[each],
+      ),
+    ).toEqual([null, null, null, null, null, null]);
     expect(JSON.stringify(member)).not.toContain("private");
     const missing = await denialBytes(await h(ask("nowhere", "cara", { references: [refs.plan] })));
     expect(await denialBytes(await h(ask(ws, "cara", { references: [refs.plan] })))).toBe(missing);
@@ -194,23 +213,19 @@ describe("a phone's work links", () => {
     expect((await read("ben", [refs.secret]))[refs.secret]).toBeNull();
   });
 
-  it("refuses a request outside the read's shape, naming the limit", async () => {
+  it("refuses a request outside the read's shape, naming its fault", async () => {
     const { h } = await fixture();
-    for (const args of [
-      {},
-      { references: [] },
-      { references: ["short"] },
-      { references: [refs.plan], extra: true },
-      { references: Array.from({ length: 65 }, (_, index) => `${index}`.padStart(43, "x")) },
-    ]) {
+    const many = Array.from({ length: 65 }, (_, index) => `${index}`.padStart(43, "x"));
+    for (const [args, fault] of [
+      [{}, /1 to 64 .* asked for 0/u],
+      [{ references: [] }, /asked for 0/u],
+      [{ references: many }, /1 to 64 .* asked for 65/u],
+      [{ references: [refs.plan], extra: true }, /takes only `references`/u],
+      [{ references: ["short"] }, /43 letters, digits/u],
+    ] as const) {
       const response = await h(ask(ws, "ana", args));
       expect(response.status, JSON.stringify(args)).toBe(400);
+      expect(await response.text(), JSON.stringify(args)).toMatch(fault);
     }
-    const tooMany = await h(
-      ask(ws, "ana", {
-        references: Array.from({ length: 65 }, (_, index) => `${index}`.padStart(43, "x")),
-      }),
-    );
-    expect(await tooMany.text()).toMatch(/64.*65|65.*64/u);
   });
 });
