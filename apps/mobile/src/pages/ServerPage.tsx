@@ -510,22 +510,21 @@ function PageScreen(props: {
   const [explaining, setExplaining] = useState(false);
   useBackCloses(explaining, () => setExplaining(false));
   // A link tapped in the page: a heading here, a web or mail link, or a file the workspace lists. Nothing else opens.
-  // Reads the cached file list on demand so workspace file churn doesn't re-render the page screen.
-  const openLink = (href: string) => {
-    const link = resolvePageLink(
-      href,
-      path,
-      data?.state(views.files).value ?? null,
-      data?.joined ?? true,
-    );
-    if (!link) return;
+  // Reads the cached file list on demand so workspace file churn doesn't re-render the page screen, and loads it once
+  // when a workspace link is tapped before Home has fetched `views.files` (or while it is stale).
+  const linkRequest = useRef(0);
+  const focusedNow = useLatest(focused);
+  const navigateLink = (
+    link: NonNullable<ReturnType<typeof resolvePageLink>>,
+    currentPath: string,
+  ) => {
     if (link.kind === "heading")
       web.current?.injectJavaScript(
         `window.__dohcScrollToHeading?.(${JSON.stringify(link.heading)}); true;`,
       );
     else if (link.kind === "external" || link.kind === "mailto") openWebLink(link.url);
     else if (link.kind === "page") {
-      if (link.path === path) {
+      if (link.path === currentPath) {
         if (link.heading)
           web.current?.injectJavaScript(
             `window.__dohcScrollToHeading?.(${JSON.stringify(link.heading)}); true;`,
@@ -545,6 +544,39 @@ function PageScreen(props: {
         pathname: link.kind === "sketch" ? "/sketch" : "/file",
         params: { path: link.path },
       });
+  };
+  const openLink = (href: string) => {
+    const token = (linkRequest.current += 1);
+    const filesState = data?.state(views.files);
+    const immediate = resolvePageLink(href, path, filesState?.value ?? null, data?.joined ?? true);
+    if (immediate) {
+      navigateLink(immediate, path);
+      return;
+    }
+    if (!data || !filesState || (filesState.value !== null && !filesState.stale)) return;
+    const targetData = data;
+    const targetInstance = data.instance;
+    const targetPath = path;
+    void targetData
+      .refresh(views.files)
+      .then(() => {
+        if (
+          !mountedRef.current ||
+          !focusedNow.current ||
+          linkRequest.current !== token ||
+          !targetData.isOpen() ||
+          targetData.instance !== targetInstance
+        )
+          return;
+        const loaded = resolvePageLink(
+          href,
+          targetPath,
+          targetData.state(views.files).value ?? null,
+          targetData.joined,
+        );
+        if (loaded) navigateLink(loaded, targetPath);
+      })
+      .catch(() => {});
   };
   const handleMessage = (raw: string, from: number) => {
     let data: unknown;

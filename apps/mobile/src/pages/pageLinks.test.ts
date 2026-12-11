@@ -134,4 +134,17 @@ describe("headingAnchor", () => {
     expect(matchHeadingIndex(headings, "100%20 done")).toBe(4);
     expect(matchHeadingIndex(headings, "missing")).toBe(-1);
   });
+
+  it("matches desktop fallback section-<hash> anchors for symbol and emoji-only headings", () => {
+    const fire = headingSlug("🔥");
+    expect(fire).toMatch(/^section-[0-9a-z]+$/);
+    expect(headingSlug("")).toBe("section");
+    expect(headingSlug("!!!")).not.toBe(fire);
+
+    const headings = ["Intro", "🔥", "🔥"];
+    expect(matchHeadingIndex(headings, `#${fire}`)).toBe(1);
+    expect(matchHeadingIndex(headings, `${fire}-1`)).toBe(2);
+    expect(matchHeadingIndex(headings, "🔥")).toBe(1);
+    expect(matchHeadingIndex(headings, "!!!")).toBe(-1);
+  });
 });
