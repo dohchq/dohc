@@ -57,6 +57,18 @@ describe("documentMarkdown", () => {
     expect(yDocToMarkdown(doc)).toBe("- a\n- beta\n- [x] c\n- [ ] d\n");
   });
 
+  test.each([
+    ["- a\n- [ ] b\n", "- [ ] b", "- b", "- a\n- b\n"],
+    ["- a\n- [ ] b\n", "- a", "- [ ] a", "- [ ] a\n- [ ] b\n"],
+    ["- a\n- [ ] b\n- c\n", "- [ ] b", "- b", "- a\n- b\n- c\n"],
+  ])(
+    "keeps %j one tight list when an edit changes an item's kind",
+    (markdown, find, replacement, saved) => {
+      const doc = edited(markdownToYDoc(markdown), { find, replacement });
+      expect(yDocToMarkdown(doc)).toBe(saved);
+    },
+  );
+
   test("refuses settled Markdown with inline code under a link", () => {
     expect(() => settledDocumentMarkdown("[`code`](/reference)")).toThrow(
       "formatting together that a note can't hold",

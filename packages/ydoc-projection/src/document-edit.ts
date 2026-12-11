@@ -291,9 +291,13 @@ function planBlockEdit(
   replacement: string,
 ): () => void {
   if (splitsPair(layout.body, start) || splitsPair(layout.body, end)) throw new Error(HALF_REFUSAL);
-  const first = layout.chunks.findIndex((chunk) => chunk.end >= start);
+  let first = layout.chunks.findIndex((chunk) => chunk.end >= start);
   let last = first;
   while (last + 1 < layout.chunks.length && layout.chunks[last + 1]!.start <= end) last += 1;
+  // The halves of a tight mixed list are read again as the one list they are.
+  const { blocks } = layout;
+  while (first > 0 && joinsMixedList(blocks[first - 1]!, blocks[first]!)) first -= 1;
+  while (last + 1 < blocks.length && joinsMixedList(blocks[last]!, blocks[last + 1]!)) last += 1;
   const from = Math.min(layout.chunks[first]!.start, start);
   const to = Math.max(layout.chunks[last]!.end, end);
   const markdown = layout.body.slice(from, start) + replacement + layout.body.slice(end, to);
