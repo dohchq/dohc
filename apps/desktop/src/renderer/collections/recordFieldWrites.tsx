@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { frontmatterEditsRefused } from "@dohc/ydoc-projection/frontmatter";
-import { setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
+import { frontmatterMapValues, setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
 import { PROPERTIES_READ_ONLY_REASON } from "../markdown/frontmatter";
 import type { CollectionCellChange } from "@dohc/collection-views";
 import type { TableCellStatus } from "@dohc/collection-views/table";
@@ -86,7 +86,8 @@ export function CollectionRecordFieldWrite({
   onPrepared: () => void;
   onPreparationStarted?: (controller: AbortController) => () => void;
   onMutationStarted?: () => () => void;
-  onApplied?: () => void;
+  // The field's value just before the edit, read from the live record.
+  onApplied?: (before: CollectionValue) => void;
   onDurabilityConfirmed?: (message: string) => void;
   // The engine confirmed the save settled: the change is on disk.
   onSettled: () => void;
@@ -292,6 +293,8 @@ export function CollectionRecordFieldWrite({
       onFailed(PROPERTIES_READ_ONLY_REASON);
       return;
     }
+    const before = (frontmatterMapValues(doc.getMap(FRONTMATTER_FIELD))[change.field] ??
+      null) as CollectionValue;
     try {
       setFrontmatterValue(doc, change.field, frontmatterWriteValue(change.value));
     } catch {
@@ -300,7 +303,7 @@ export function CollectionRecordFieldWrite({
     }
     applied.current = true;
     appliedDoc.current = doc;
-    onApplied?.();
+    onApplied?.(before);
   }, [
     checkedClear,
     docState.opening,
@@ -390,7 +393,8 @@ export type CollectionFieldWrite = {
   lineage: number;
   // Settlement committed the index; a query started after this callback can
   // acknowledge the edit. An already-running query cannot.
-  onIndexed?: () => void;
+  // `before` is the field's value just before this write, when it applied here.
+  onIndexed?: (before?: CollectionValue) => void;
   onDiscarded?: () => void;
   // The write left the queue for the retained failures, where its value
   // waits with its retry and its copy. It can run again after a retry.
@@ -400,6 +404,8 @@ export type CollectionFieldWrite = {
   // failure replays only what did not land. Undefined for a plain edit.
   createOption?: string;
   opensNewRecord?: boolean;
+  // An undo: finding its field changed since, it leaves the newer value and keeps nothing to retry.
+  undo?: boolean;
 };
 
 // A write that did NOT reach the engine, retained whole: the accepted value
@@ -451,7 +457,12 @@ let landed: readonly LandedWrite[] = [];
 let landings = 0;
 const dismissedFailures = new Set<number>();
 let nextWriteId = 0;
-let appliedWrite: { id: number; durableMessage: string | null; stalled: boolean } | null = null;
+let appliedWrite: {
+  id: number;
+  durableMessage: string | null;
+  stalled: boolean;
+  before: CollectionValue;
+} | null = null;
 const statuses = new Map<string, CollectionWriteStatus>();
 // Workspaces whose cell edits a path/lineage operation paused, refcounted:
 // Explorer's runChanges and a version restore can overlap, and editing
@@ -502,6 +513,7 @@ const LOSSY_RECORD_MESSAGE =
 const COPY_UNSAVED_RECORD = "Copy what you typed before discarding it.";
 const CHANGED_SELECTION_MESSAGE =
   "This selection changed since your edit. Copy your unsaved value before discarding it.";
+const UNDO_CHANGED_MESSAGE = "This field changed after your edit, so Undo left it as it is.";
 export const EDITS_PAUSED_MESSAGE = "Editing is paused while dohc changes files in this workspace.";
 
 function sameCollectionValue(left: unknown, right: CollectionValue): boolean {
@@ -730,10 +742,11 @@ export function enqueueCollectionFieldWrite(
   change: CollectionCellChange,
   createOption?: string,
   lineage = collectionWriteLineage(workspaceId),
-  onIndexed?: () => void,
+  onIndexed?: (before?: CollectionValue) => void,
   onDiscarded?: () => void,
   onRetained?: () => void,
   opensNewRecord = false,
+  undo = false,
 ): boolean {
   nextWriteId += 1;
   const key = keyFor(workspaceId, collectionPath);
@@ -749,6 +762,7 @@ export function enqueueCollectionFieldWrite(
     onDiscarded,
     onRetained,
     opensNewRecord,
+    undo,
   };
   if (
     accessRefusals.has(workspaceId) ||
@@ -792,6 +806,7 @@ function completeCollectionFieldWritePreparation(id: number): void {
 function completeCollectionFieldWrite(id: number, held: string | null = null): void {
   const head = queue[0];
   if (head?.id !== id) return;
+  const before = appliedWrite?.id === id ? appliedWrite.before : undefined;
   if (appliedWrite?.id === id) appliedWrite = null;
   queue = queue.slice(1);
   settleNewRecordWrites(head);
@@ -804,7 +819,7 @@ function completeCollectionFieldWrite(id: number, held: string | null = null): v
   ];
   const current = statuses.get(key) ?? EMPTY_STATUS;
   statuses.set(key, { ...current, settled: current.settled + 1, waiting: null });
-  head.onIndexed?.();
+  head.onIndexed?.(before);
   notify();
 }
 
@@ -818,10 +833,15 @@ function failCollectionFieldWrite(id: number, message: string | null, recoveryOn
   if (appliedWrite?.id === id) appliedWrite = null;
   queue = queue.slice(1);
   settleNewRecordWrites(head);
-  const line = message ?? WRITE_NOT_SAVED_MESSAGE;
-  retainFailure(head, line, recoveryOnly);
   const key = keyFor(head.workspaceId, head.collectionPath);
   const current = statuses.get(key) ?? EMPTY_STATUS;
+  if (head.undo && message === CHANGED_SELECTION_MESSAGE) {
+    statuses.set(key, { ...current, error: UNDO_CHANGED_MESSAGE, waiting: null });
+    notify();
+    return;
+  }
+  const line = message ?? WRITE_NOT_SAVED_MESSAGE;
+  retainFailure(head, line, recoveryOnly);
   statuses.set(key, { ...current, error: line, waiting: null });
   notify();
 }
@@ -1422,9 +1442,9 @@ export function CollectionFieldWriteHost() {
             };
           }}
           onMutationStarted={() => retainSchemaMutation(head.workspaceId)}
-          onApplied={() => {
+          onApplied={(before) => {
             if (queue[0]?.id === head.id) {
-              appliedWrite = { id: head.id, durableMessage: null, stalled: false };
+              appliedWrite = { id: head.id, durableMessage: null, stalled: false, before };
             }
           }}
           onDurabilityConfirmed={(message) => {

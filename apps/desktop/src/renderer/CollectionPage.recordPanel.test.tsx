@@ -709,4 +709,65 @@ describe("Undo last edit in a Document Collection", () => {
     expect(undo()).toBe(false);
     expect(doc.getMap("frontmatter").get("done")).toBe(false);
   });
+
+  // The queue sends its next write once the live document has saved the one before.
+  const saving = (view: ReturnType<typeof renderPage>, doc: Y.Doc) => () => {
+    for (const kind of ["saving", "saved-here"] as const) {
+      docMock.current = engineDoc({ available: true, doc, saveState: { kind } });
+      view.rerender(page());
+    }
+  };
+  const writeNotes = (text: string) => {
+    fireEvent.click(propertyValue("notes"));
+    fireEvent.change(propertyInput("notes"), { target: { value: text } });
+    fireEvent.keyDown(propertyInput("notes"), { key: "Enter" });
+  };
+
+  it("offers Undo for a field the record did not have, and empties it again", async () => {
+    const doc = liveDoc();
+    const bare = task("rec-1", "Plan");
+    bare.values = bare.values.filter((held) => held.field !== "done");
+    const saves = saving(renderPage(makeBridge([bare])), doc);
+    await screen.findByRole("button", { name: "Open Plan" });
+
+    fireEvent.click(within(rowAt(0)).getByRole("checkbox"));
+    await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBe(true));
+    saves();
+    fireEvent.click(await screen.findByRole("button", { name: "Undo last edit" }));
+    await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBeNull());
+  });
+
+  it("puts back the value of the edit just before, when two edits land back to back", async () => {
+    const doc = liveDoc();
+    const saves = saving(renderPage(makeBridge([task("rec-1", "Plan")])), doc);
+    await screen.findByRole("button", { name: "Open Plan" });
+    open("Plan");
+
+    writeNotes("Buy wool");
+    await waitFor(() => expect(doc.getMap("frontmatter").get("notes")).toBe("Buy wool"));
+    writeNotes("Buy yarn");
+    saves();
+    expect(offered()).toBeNull();
+    await waitFor(() => expect(doc.getMap("frontmatter").get("notes")).toBe("Buy yarn"));
+    saves();
+    fireEvent.click(await screen.findByRole("button", { name: "Undo last edit" }));
+    await waitFor(() => expect(doc.getMap("frontmatter").get("notes")).toBe("Buy wool"));
+  });
+
+  it("leaves a field that changed after the edit, and keeps no unsaved change", async () => {
+    const doc = liveDoc();
+    const saves = saving(renderPage(makeBridge([task("rec-1", "Plan")])), doc);
+    await screen.findByRole("button", { name: "Open Plan" });
+    open("Plan");
+
+    writeNotes("Buy wool");
+    await waitFor(() => expect(doc.getMap("frontmatter").get("notes")).toBe("Buy wool"));
+    saves();
+    const undo = await screen.findByRole("button", { name: "Undo last edit" });
+    doc.getMap("frontmatter").set("notes", "Buy yarn");
+    fireEvent.click(undo);
+    await screen.findByText("This field changed after your edit, so Undo left it as it is.");
+    expect(doc.getMap("frontmatter").get("notes")).toBe("Buy yarn");
+    expect(screen.queryByTestId("collection-write-failures")).toBeNull();
+  });
 });

@@ -683,15 +683,6 @@ export function CollectionPage({
     [store, state.status, state.nextCursor],
   );
 
-  // Each record as the page last had it, so text left in a cell whose record a refresh took still has its record's name and file.
-  const knownRecords = useRef(new Map<string, CollectionRecord>());
-  useEffect(() => {
-    for (const record of [
-      ...state.records,
-      ...(state.groups?.flatMap((group) => group.records) ?? []),
-    ])
-      knownRecords.current.set(record.id, record);
-  }, [state.records, state.groups]);
   // The last edit that landed, as the write that puts its field back: Undo last edit, ⌘Z and Edit > Undo
   // send it, and it changes nothing once the field holds another value.
   const [undo, setUndo] = useState<CollectionCellChange | null>(null);
@@ -711,32 +702,24 @@ export function CollectionPage({
     ) => {
       const editId = ++nextEditId.current;
       const key = JSON.stringify([change.recordId, change.recordPath, change.field]);
-      const offered = undoRef.current;
-      const before =
-        offered?.recordId === change.recordId && offered.field === change.field
-          ? { value: offered.previousValues![0]! }
-          : knownRecords.current
-              .get(change.recordId)
-              ?.values.find((held) => held.field === change.field);
+      // Undo waits for the newest edit to land, and then puts back that edit's field.
+      setUndo(null);
       enqueueCollectionFieldWrite(
         workspaceId,
         collectionPath,
         change,
         createOption,
         lineage,
-        () => {
+        (before) => {
           completedEdits.current.set(key, Math.max(completedEdits.current.get(key) ?? 0, editId));
-          setUndo(
-            undoing || opensNewRecord || !before
-              ? null
-              : {
-                  recordId: change.recordId,
-                  recordPath: change.recordPath,
-                  field: change.field,
-                  value: before.value,
-                  previousValues: [change.value],
-                },
-          );
+          if (!undoing && !opensNewRecord && before !== undefined && editId === nextEditId.current)
+            setUndo({
+              recordId: change.recordId,
+              recordPath: change.recordPath,
+              field: change.field,
+              value: before,
+              previousValues: [change.value],
+            });
           settled?.();
         },
         () => {
@@ -744,6 +727,7 @@ export function CollectionPage({
         },
         settled,
         opensNewRecord,
+        undoing,
       );
       return editId;
     },
@@ -1204,6 +1188,15 @@ export function CollectionPage({
           ? "Your access to this share ended."
           : "Your access to this share changed. Ask for Edit access, then return to this window."));
   mayNotWrite.current = accessRefusal;
+  // Each record as the page last had it, so text left in a cell whose record a refresh took still has its record's name and file.
+  const knownRecords = useRef(new Map<string, CollectionRecord>());
+  useEffect(() => {
+    for (const record of [
+      ...state.records,
+      ...(state.groups?.flatMap((group) => group.records) ?? []),
+    ])
+      knownRecords.current.set(record.id, record);
+  }, [state.records, state.groups]);
   const leftWith = useRef({ enqueueCellChange, onError });
   leftWith.current = { enqueueCellChange, onError };
   /**
