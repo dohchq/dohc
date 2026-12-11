@@ -442,10 +442,16 @@ export function streamUnread(
   for (const [threadId, indices] of chatByThread) {
     const unread = unreadByThread[threadId] ?? 0;
     if (unread <= 0) continue;
-    const boundedByRead =
+    // Count back across every shown item only when the stream holds every message of the thread (no replies or
+    // truncation omitted); otherwise bound by `read` (the channel's newest read top-level item) so replies cannot
+    // pull the New line above already-read messages.
+    const total = messagesByThread[threadId];
+    const allMessagesShown = total !== undefined && indices.length >= total;
+    const readIsThisThread =
       read !== null &&
       read.lane === "chat" &&
       (readThreadId === threadId || (readThreadId === null && chatByThread.size === 1));
+    const boundedByRead = read !== null && (readIsThisThread || !allMessagesShown);
     const eligible = boundedByRead
       ? indices.filter((index) => compareStreamPosition(itemPosition(items[index]!), read) > 0)
       : indices;

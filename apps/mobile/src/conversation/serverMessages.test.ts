@@ -541,18 +541,47 @@ describe("the New line", () => {
       count: 3,
     });
 
-    // A newer read post does not hide earlier unread chat messages in the same group.
+    // A newer read post does not hide earlier unread chat messages when every message of that chat thread is shown.
     const mixed = [chatItem("m1", 0), chatItem("m2", 1), postItem("pm1", "post-1", at + 120_000)];
     expect(
       streamUnread(
         mixed,
         { lane: "posts", id: "post-1", createdAtMs: at + 120_000 },
         { "thread-1": 1 },
+        { "thread-1": 2 },
       ),
     ).toEqual({
       firstId: "m2",
       count: 1,
     });
+
+    // When a chat thread has hidden replies (messagesByThread > shown items) and readPosition is on a post,
+    // unread replies do not pull the New line above already-read top-level messages.
+    const chatWithReplies = [
+      chatItem("m1", 0),
+      chatItem("m2", 1),
+      chatItem("m3", 2),
+      chatItem("m4", 21),
+    ];
+    expect(
+      streamUnread(
+        chatWithReplies,
+        { lane: "posts", id: "post-1", createdAtMs: at + 10 * 60_000 },
+        { "thread-1": 2 },
+        { "thread-1": 5 },
+      ),
+    ).toEqual({
+      firstId: "m4",
+      count: 1,
+    });
+    expect(
+      streamUnread(
+        chatWithReplies.slice(0, 3),
+        { lane: "posts", id: "post-1", createdAtMs: at + 10 * 60_000 },
+        { "thread-1": 2 },
+        { "thread-1": 5 },
+      ),
+    ).toBeNull();
 
     // Same-millisecond tie-breakers: posts sort before chat, and IDs break ties within a lane.
     const sameMsPostAndChat = [postItem("pm1", "post-1", at), chatItem("m1", 0, "thread-1", at)];
@@ -561,12 +590,18 @@ describe("the New line", () => {
         sameMsPostAndChat,
         { lane: "posts", id: "post-1", createdAtMs: at },
         { "thread-1": 1 },
+        { "thread-1": 1 },
       ),
     ).toEqual({ firstId: "m1", count: 1 });
 
     const sameMsChats = [chatItem("m-a", 0, "thread-1", at), chatItem("m-b", 0, "thread-1", at)];
     expect(
-      streamUnread(sameMsChats, { lane: "chat", id: "m-a", createdAtMs: at }, { "thread-1": 1 }),
+      streamUnread(
+        sameMsChats,
+        { lane: "chat", id: "m-a", createdAtMs: at },
+        { "thread-1": 1 },
+        { "thread-1": 2 },
+      ),
     ).toEqual({ firstId: "m-b", count: 1 });
 
     const sameMsPosts = [postItem("pm9", "post-a", at), postItem("pm1", "post-b", at)];
@@ -590,6 +625,7 @@ describe("the New line", () => {
         [chatItem("m1", 0), chatItem("m2", 1)],
         { lane: "chat", id: "m1", createdAtMs: at },
         { "thread-1": 3 },
+        { "thread-1": 4 },
       ),
     ).toEqual({ firstId: "m2", count: 1 });
   });
