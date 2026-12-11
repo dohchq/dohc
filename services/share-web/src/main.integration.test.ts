@@ -255,7 +255,7 @@ describe("share-web Node request adapter", () => {
               ok: true,
               grantId: "grant-app-upload",
               capabilityToken: CAPABILITY_TOKEN,
-              capabilityExpiresAtMs: Date.now() + 15 * 60_000,
+              capabilityExpiresAtMs: Date.now() + 45 * 60_000,
             }),
           );
           return;
@@ -685,7 +685,7 @@ async function startRelay(
           ok: true,
           grantId: "grant-integration",
           capabilityToken: CAPABILITY_TOKEN,
-          capabilityExpiresAtMs: Date.now() + 15 * 60_000,
+          capabilityExpiresAtMs: Date.now() + 45 * 60_000,
         }),
       );
     });
@@ -718,7 +718,7 @@ async function startDiscussionRelay(discussions: CapturedDiscussionRequest[]): P
             ok: true,
             grantId: "grant-discussion-integration",
             capabilityToken: CAPABILITY_TOKEN,
-            capabilityExpiresAtMs: Date.now() + 15 * 60_000,
+            capabilityExpiresAtMs: Date.now() + 45 * 60_000,
           }),
         );
         return;

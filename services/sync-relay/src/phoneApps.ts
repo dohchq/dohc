@@ -46,7 +46,7 @@ import {
 /** How long the phone has to hand a grant to share-web. */
 export const PHONE_APP_GRANT_MS = 30_000;
 /** Share-web's handoff and app session together, counted from redemption. A launch is never renewed. */
-export const PHONE_APP_LAUNCH_MS = 30_000 + 10 * 60_000;
+export const PHONE_APP_LAUNCH_MS = 30_000 + 30 * 60_000;
 const SOURCE_MAX_BYTES = 1024 * 1024;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const PUBLICATION = /^[0-9a-f]{64}$/;

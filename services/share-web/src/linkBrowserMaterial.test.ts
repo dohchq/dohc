@@ -32,7 +32,7 @@ function fixture(options: Partial<CreateShareWebApplicationOptions> = {}) {
           ok: true,
           grantId: "grant-alpha",
           capabilityToken: path === "/sync/link-refresh" ? renewed : capability,
-          capabilityExpiresAtMs: now + 900_000,
+          capabilityExpiresAtMs: now + 2_700_000,
         })
       : Response.json({ ok: true });
   });
@@ -144,7 +144,7 @@ describe("link browser credential material", () => {
   it("refuses after the renewal grace period without contacting the relay", async () => {
     const f = fixture();
     const { session, cookie } = await f.exchange();
-    f.setNow(901_001 + LINK_SESSION_RENEWAL_GRACE_MS);
+    f.setNow(2_701_001 + LINK_SESSION_RENEWAL_GRACE_MS);
     expect(await f.application.resolveLinkBrowserMaterial(session, cookie, signal())).toEqual({
       ok: false,
       status: 404,
@@ -155,7 +155,7 @@ describe("link browser credential material", () => {
   it("refuses a session evicted while its refresh is pending", async () => {
     const f = fixture({ maxSessions: 1 });
     const first = await f.exchange();
-    f.setNow(601_001);
+    f.setNow(901_001);
     const started = deferred<void>();
     const response = deferred<Response>();
     const defaultFetch = f.fetchRelay.getMockImplementation()!;
@@ -249,7 +249,7 @@ describe("a link session after share-web restarts", () => {
   it("refuses a seal once its renewal time has passed", async () => {
     const { session, cookie } = await started().exchange();
     const restarted = started();
-    restarted.setNow(1_000 + 900_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1);
+    restarted.setNow(1_000 + 2_700_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1);
     expect(await material(restarted, session, cookie)).toEqual(refusal);
   });
 

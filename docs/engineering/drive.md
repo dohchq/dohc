@@ -387,7 +387,7 @@ Record nothing else from the message or the delivery record. The message holds t
 1. **Operator:** From the desktop you connected in [Account email](#account-email), publish a small app and share it with a link.
 2. **Operator:** Open the share link in a browser. The app opens on a host under `dohc.app`.
 3. **Operator:** In the browser's developer tools, copy the launch host and the value of its `__Host-dohc-app` cookie.
-4. **Operator:** Within 10 minutes, request the launch page again with that cookie:
+4. **Operator:** Within 30 minutes, request the launch page again with that cookie:
 
    ```sh
    curl -sS -o /dev/null -D - --cookie '__Host-dohc-app=<cookie>' https://<launch-host>/bootstrap \

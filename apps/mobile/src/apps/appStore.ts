@@ -37,7 +37,7 @@ export interface RunningApp extends AppScope, AppLaunch {
   readonly startedAt: number;
 }
 
-export const REPLACED_KEPT_MS = 10 * 60_000;
+export const REPLACED_KEPT_MS = 30 * 60_000;
 
 export interface AppRunner {
   state(): RunningApp | null;

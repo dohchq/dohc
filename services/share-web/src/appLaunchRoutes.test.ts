@@ -34,7 +34,7 @@ it("routes an authenticated viewer launch and allows only app form navigation in
             ok: true,
             grantId: "grant-alpha",
             capabilityToken: capability,
-            capabilityExpiresAtMs: Date.now() + 900_000,
+            capabilityExpiresAtMs: Date.now() + 2_700_000,
           });
         expect(request.headers.get("authorization")).toBe(`LinkCapability ${capability}`);
         expect(request.headers.get("x-dohc-link-profile-secret")).toBe(profile);

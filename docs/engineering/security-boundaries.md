@@ -374,7 +374,7 @@ request itself; its own load of the address does nothing. The phone has no
 History, so the bootstrap answers a History request false. The same way, when a
 phone launch's session ends with its app still there, the bootstrap loads
 `/ended`, and the phone launches the app again if it's still the running app and
-still approved, as a tap on Open would. Each launch keeps its own ten minutes
+still approved, as a tap on Open would. Each launch keeps its own thirty minutes
 and the relay's checks, and one that ends within a minute isn't opened again.
 
 - iOS uses react-native-webview: incognito, a navigation rule for every frame,

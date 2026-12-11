@@ -373,7 +373,7 @@ it("refresh refuses changed authority and never extends the original session dea
   }
   const f = fixture(),
     app = await launch(f);
-  f.advance(590000);
+  f.advance(1790000);
   const refresh = () =>
     f.handler.handle(
       new Request(app.origin + "/bootstrap", {
