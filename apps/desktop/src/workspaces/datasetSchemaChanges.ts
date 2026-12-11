@@ -9,7 +9,7 @@ import {
 } from "@dohc/security-contract/dataset";
 import {
   datasetNumberText,
-  losslessDatasetNumber,
+  migratedDatasetNumber,
 } from "@dohc/security-contract/dataset-conversion";
 import type { DatasetSchemaChange } from "@dohc/cli/dataset";
 import { generateDatasetSources } from "./datasetGenerator";
@@ -98,7 +98,10 @@ export function generateDatasetSchemaChange(input: {
   schemaSql: string;
   operationSource: string;
   change: DatasetSchemaChange;
+  /** How the app's locale writes numbers, as its Number cells read them. */
+  numberMarks?: { group: string; decimal: string };
 }) {
+  const numberMarks = input.numberMarks ?? { group: ",", decimal: "." };
   const original = input.revision.definition,
     generated = hasGeneratedDatasetOperations(input.operationSource, original);
   let definition = structuredClone(original),
@@ -185,7 +188,7 @@ export function generateDatasetSchemaChange(input: {
       if (field.type !== previous.type && field.default !== undefined && field.default !== null) {
         if (field.type === "text") field.default = datasetNumberText(Number(field.default));
         else {
-          const value = losslessDatasetNumber(String(field.default));
+          const value = migratedDatasetNumber(String(field.default), numberMarks);
           if (value === null)
             throw new Error(
               `${field.name} has a default that cannot become a number without losing information. Update its default in the source, then review again.`,
@@ -200,6 +203,7 @@ export function generateDatasetSchemaChange(input: {
         schemaSql: input.schemaSql,
         field: previous,
         tableId: table.tableId,
+        numberMarks,
       });
       schemaSql = migration.schemaSql;
       migrationSql = migration.migrationSql;

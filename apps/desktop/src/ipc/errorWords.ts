@@ -525,6 +525,9 @@ export function readError(error: unknown): ReadError {
     return { words: message.split("\n")[0] ?? message, mapped: false, cause: null };
   // The Explorer asks before such a move. Anywhere else the sentence says what may change.
   if (name === "AccessChangeError") return { words: message, mapped: false, cause: null };
+  // Records stop a field change: the sentence says which and how to go on, and the same change refuses again.
+  if (name === "FieldChangeRefusalError")
+    return { words: message, mapped: false, cause: null, canRetry: false };
   if (name === "ReservedWorkspaceIdError") {
     return {
       title: RESERVED_WORKSPACE_ID_TITLE,
@@ -750,6 +753,12 @@ export function readCollectionsRefusal(error: unknown): CollectionsRefusalRead |
   );
   if (kind === "elsewhere") return { kind, words: message, computer };
   return kind === undefined ? null : { kind, words: message };
+}
+
+/** The sentence a field change's records refused it with, or null for any other failure. */
+export function fieldChangeRefusalWords(error: unknown): string | null {
+  const { name, message } = parse(error);
+  return name === "FieldChangeRefusalError" ? message : null;
 }
 
 /** A list main refused, as the error a report reads it from. */

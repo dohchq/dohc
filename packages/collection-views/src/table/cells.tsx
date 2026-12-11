@@ -8,7 +8,11 @@ import type {
   OptionColor,
   RelationFieldDefinition,
 } from "@dohc/workspace-contracts";
-import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typed-number";
+import {
+  parseTypedNumber,
+  typedNumberRefusal,
+  typedNumberText,
+} from "@dohc/workspace-contracts/typed-number";
 import type { CollectionQueryExecutor } from "../store";
 import type { CarriedSelection } from "../useAcknowledgedSelection";
 import { RelationPicker } from "../relation/RelationPicker";
@@ -185,7 +189,7 @@ interface CellInputProps {
   /** The value `raw` saves as. Undefined keeps the editor open and shows `invalid`. */
   parse: (raw: string) => CollectionValue | undefined;
   /** What is wrong with a value `parse` refuses, and what to do. */
-  invalid?: string;
+  invalid?: string | ((raw: string) => string);
   /** The edit began with a typed character, so the caret follows it. */
   caretAtEnd?: boolean;
   /** The text is the record's saved value. Closed untouched, the edit saves nothing. */
@@ -208,7 +212,8 @@ function CellInput({
 }: CellInputProps) {
   // Whether the edit started from the record's value, as the editor opened.
   const [clean] = useState(fromRecord);
-  const [refused, setRefused] = useState(false);
+  // What `invalid` says about the text refused, or null.
+  const [refused, setRefused] = useState<string | null>(null);
   const errorId = useId();
   // Enter and Tab close the editor, which can blur the input. One edit saves once.
   const done = useRef(false);
@@ -234,7 +239,8 @@ function CellInput({
       return close(move);
     }
     const value = parse(raw);
-    if (value === undefined) return setRefused(true);
+    if (value === undefined)
+      return setRefused((typeof invalid === "function" ? invalid(raw) : invalid) ?? "");
     done.current = true;
     emit(value);
     close(move);
@@ -249,10 +255,10 @@ function CellInput({
         onChange={() => {
           typedInto.current = true;
         }}
-        aria-invalid={refused || undefined}
-        aria-describedby={refused ? errorId : undefined}
+        aria-invalid={refused !== null || undefined}
+        aria-describedby={refused !== null ? errorId : undefined}
         // The table keeps this editor open while it holds a value it cannot save.
-        data-unsaved={refused || undefined}
+        data-unsaved={refused !== null || undefined}
         className="h-8 w-full border-0 bg-transparent px-2 text-[13px] text-ink outline-none"
         onFocus={
           caretAtEnd
@@ -276,7 +282,7 @@ function CellInput({
         }}
         onBlur={(event) => save(event.currentTarget.value)}
       />
-      {refused ? (
+      {refused !== null ? (
         <p
           id={errorId}
           role="alert"
@@ -285,7 +291,7 @@ function CellInput({
           <span aria-hidden className="flex h-lh shrink-0 items-center">
             <CircleAlert size={12} />
           </span>
-          {invalid}
+          {refused}
         </p>
       ) : null}
     </>
@@ -383,7 +389,7 @@ export function CellEditor({
             typed ?? (typeof value === "number" ? typedNumberText(value) : asText(value))
           }
           parse={(raw) => (raw.trim() === "" ? null : (parseTypedNumber(raw) ?? undefined))}
-          invalid="Enter a number."
+          invalid={(raw) => typedNumberRefusal(raw)}
         />
       );
     case "date":

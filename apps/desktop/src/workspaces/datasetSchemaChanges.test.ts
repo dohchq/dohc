@@ -91,7 +91,11 @@ const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const run of cleanup.splice(0).reverse()) await run();
 });
-async function fixture(initial: DatasetDefinition = definition, remote = false) {
+async function fixture(
+  initial: DatasetDefinition = definition,
+  remote = false,
+  numberMarks = { group: ",", decimal: "." },
+) {
   const root = await mkdtemp(join(tmpdir(), "dohc-schema-evolution-"));
   // Workers and exports live in .dohc/local, which an engine open prepares.
   await openedLocalState({ workspaceId: "w", rootPath: root });
@@ -133,6 +137,7 @@ async function fixture(initial: DatasetDefinition = definition, remote = false) 
       } as unknown as LocalDatasetHost)
     : host;
   const handler = createDatasetHandler({
+    numberMarks: () => numberMarks,
     flushSourceCapture: async () => ({ heldFiles: [], deferredWrites: [] }),
     withWorkspaceOperation: async (_caller, _id, work) => {
       let active = true;
@@ -373,13 +378,15 @@ it("refuses changed capture, stale revision and missing required defaults while 
   expect(f.host.describe(id(1)).revision).toBe(1);
 });
 
-it.each(["9007199254740993"])(
-  "refuses a conversion that would lose numeric information: %s",
-  async (value) => {
+it.each([
+  [["9007199254740993"], '1 record holds text that is not a number, such as "9007199254740993"'],
+  [["12", "abc", "3.5", "x", "-7"], '2 records hold text that is not a number, such as "abc", "x"'],
+])(
+  "refuses a conversion that would lose numeric information, naming the values: %j",
+  async (values, refusal) => {
     const f = await fixture();
-    const created = await f.host.action(
-      call(f.revision, id(6), { values: { [id(4)]: value } }, "first"),
-    );
+    for (const [index, value] of values.entries())
+      await f.host.action(call(f.revision, id(6), { values: { [id(4)]: value } }, `r${index}`));
     await expect(
       f.prepare({
         kind: "changeField",
@@ -388,10 +395,84 @@ it.each(["9007199254740993"])(
         type: "number",
         required: true,
       }),
-    ).rejects.toThrow(`Fix record ${(created.result as { id: string }).id}`);
+    ).rejects.toMatchObject({
+      name: "FieldChangeRefusalError",
+      message: `Cannot change Name to a number: ${refusal}. Change those values in Name, then review again.`,
+    });
     expect(f.host.describe(id(1)).revision).toBe(1);
   },
 );
+
+it.each([
+  [1, "1 record has"],
+  [2, "2 records have"],
+])("refuses to require a field %i record leaves empty", async (empty, refusal) => {
+  const optional = {
+    ...definition,
+    tables: definition.tables.map((table) => ({
+      ...table,
+      fields: table.fields.map((field) =>
+        field.fieldId === id(4) ? { ...field, required: false } : field,
+      ),
+    })),
+  };
+  const f = await fixture(optional);
+  await f.host.action(call(f.revision, id(6), { values: { [id(4)]: "Ada" } }, "named"));
+  for (let index = 0; index < empty; index++)
+    await f.host.action(call(f.revision, id(6), { values: {} }, `empty${index}`));
+  await expect(
+    f.prepare({
+      kind: "changeField",
+      tableId: id(2),
+      fieldId: id(4),
+      type: "text",
+      required: true,
+    }),
+  ).rejects.toMatchObject({
+    name: "FieldChangeRefusalError",
+    message: `Cannot make Name required: ${refusal} no Name. Fill them in, then review again.`,
+  });
+  expect(f.host.describe(id(1)).revision).toBe(1);
+});
+
+it("converts text grouped in thousands, as a Number cell reads it", async () => {
+  const f = await fixture({
+    ...definition,
+    tables: definition.tables.map((table) => ({
+      ...table,
+      fields: table.fields.map((field) =>
+        field.fieldId === id(4) ? { ...field, default: "1,000" } : field,
+      ),
+    })),
+  });
+  for (const [index, value] of ["1,000", "12", "-2,500.5"].entries())
+    await f.host.action(call(f.revision, id(6), { values: { [id(4)]: value } }, `r${index}`));
+  const review = await f.prepare({
+    kind: "changeField",
+    tableId: id(2),
+    fieldId: id(4),
+    type: "number",
+    required: true,
+  });
+  expect(
+    review.revision.definition.tables[0]!.fields.find((field) => field.fieldId === id(4)),
+  ).toMatchObject({ type: "number", default: 1000 });
+});
+
+it("reads text as a German Number cell does when the app writes numbers the German way", async () => {
+  const f = await fixture(definition, false, { group: ".", decimal: "," });
+  for (const [index, value] of ["1.234", "1,234"].entries())
+    await f.host.action(call(f.revision, id(6), { values: { [id(4)]: value } }, `r${index}`));
+  await expect(
+    f.prepare({
+      kind: "changeField",
+      tableId: id(2),
+      fieldId: id(4),
+      type: "number",
+      required: true,
+    }),
+  ).rejects.toThrow('1 record holds text that is not a number, such as "1,234"');
+});
 
 it("captures remote schema changes without opening the fenced local store and binds approval to the caller", async () => {
   const f = await fixture(definition, true);

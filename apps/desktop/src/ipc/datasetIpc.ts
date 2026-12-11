@@ -47,7 +47,10 @@ import {
   type LocalDatasetMigrationPreparation,
 } from "../workspaces/localDatasetMigration";
 import { generateDatasetHistoryRestore } from "../workspaces/datasetHistoryRestore";
-import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration";
+import {
+  fieldChangeRefusal,
+  hasGeneratedDatasetSources,
+} from "../workspaces/datasetFieldMigration";
 import { generateDatasetSchemaChange } from "../workspaces/datasetSchemaChanges";
 import { generateDatasetRelationChoices } from "../workspaces/datasetRelationChoices";
 import { collectionChangeProposal } from "../workspaces/collectionChange";
@@ -184,6 +187,8 @@ export function createDatasetHandler<
     description: import("@dohc/security-contract/dataset").DatasetDescription,
   ): Promise<string>;
   chooseRecoveryFile?(workspace: W, signal: AbortSignal): Promise<string | null>;
+  /** How the app's locale writes numbers, so a field change reads text as its Number cells do. */
+  numberMarks?(): { group: string; decimal: string };
   exportArchive?(
     workspace: W,
     request: Extract<ResolvedDatasetRequest, { action: "export" }>,
@@ -1489,7 +1494,11 @@ export function createDatasetHandler<
               );
             const changed =
               input.action === "prepareSchemaChange"
-                ? generateDatasetSchemaChange({ ...approved, change: input.change })
+                ? generateDatasetSchemaChange({
+                    ...approved,
+                    change: input.change,
+                    numberMarks: dependencies.numberMarks?.(),
+                  })
                 : generateDatasetRelationChoices({
                     ...approved,
                     tableId: input.tableId,
@@ -1522,7 +1531,7 @@ export function createDatasetHandler<
               });
             })().catch(async (error: unknown) => {
               await restore?.().catch(() => {});
-              throw error;
+              throw fieldChangeRefusal(error) ?? error;
             });
             current();
             if (

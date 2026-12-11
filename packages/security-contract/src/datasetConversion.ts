@@ -21,6 +21,26 @@ export function losslessDatasetNumber(value: string): number | null {
   return parsed;
 }
 
+/**
+ * Text a field change converts to a number: a decimal that round-trips, whose whole part may be grouped in threes by
+ * the locale's group mark or a space, as "1,234.5" in English or "1.234,5" in German. Null as for
+ * `losslessDatasetNumber`, so "1,234" in German is refused rather than read as 1234.
+ */
+export function migratedDatasetNumber(
+  value: string,
+  marks: { group: string; decimal: string } = { group: ",", decimal: "." },
+): number | null {
+  const mark = (text: string) => text.replace(/[\\\]^-]/g, "\\$&");
+  const grouped = new RegExp(
+    `^\\s*(-?[1-9]\\d{0,2})((?:[${mark(marks.group)} \\u00a0\\u202f]\\d{3})+)([${mark(marks.decimal)}]\\d+)?\\s*$`,
+  ).exec(value);
+  if (!grouped) return losslessDatasetNumber(value);
+  const [, lead, groups, fraction = ""] = grouped;
+  return losslessDatasetNumber(
+    `${lead}${groups!.replace(/\D/g, "")}${fraction.replace(/^\D/, ".")}`,
+  );
+}
+
 /** JavaScript's shortest decimal form round-trips the stored finite double. */
 export function datasetNumberText(value: number): string {
   if (!Number.isFinite(value)) throw new Error("This value is not a finite number.");

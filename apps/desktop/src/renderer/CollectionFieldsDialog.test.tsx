@@ -191,6 +191,21 @@ it("validates required defaults before capture and keeps retry on Notices", asyn
   await screen.findByText("People · Note");
 });
 
+it("shows a refusal from the Collection's records in the dialog, not behind a notice", async () => {
+  const refusal =
+    'Cannot change Note to a number: 1 record holds text that is not a number, such as "abc". Change those values in Note, then review again.';
+  const onPrepare = vi
+    .fn()
+    .mockRejectedValue(
+      new Error(`Error invoking remote method 'dohc:dataset': FieldChangeRefusalError: ${refusal}`),
+    );
+  const { props } = setup({ onPrepare });
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(refusal);
+  expect(props.onError).not.toHaveBeenCalled();
+});
+
 it("discards stale review responses after workspace switching", async () => {
   let resolve!: (value: DatasetMigrationPreparation) => void;
   const onPrepare = vi.fn<CollectionFieldsDialogProps["onPrepare"]>(
