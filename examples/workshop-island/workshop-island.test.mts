@@ -801,14 +801,12 @@ describe("Workshop Island visitor", () => {
       return bumps.length > 0;
     });
     expect(blocked).toBeDefined();
-    const start = game.visitorPoint(now);
     // Held against it for a second, the bump plays once and the visitor leans toward it and back.
     game.press(blocked!);
     const leans: number[] = [];
     for (let i = 0; i < 60; i++) {
       game.update((now += 16), 16);
-      const at = game.visitorPoint(now);
-      leans.push(Math.hypot(at.x - start.x, at.y - start.y));
+      leans.push(game.bumpLean(now));
     }
     expect(bumps).toHaveLength(2);
     expect(Math.max(...leans)).toBeGreaterThan(1);

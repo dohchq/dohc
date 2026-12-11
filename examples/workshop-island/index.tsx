@@ -446,6 +446,17 @@ function App() {
   ui.current.log = log;
   ui.current.crateLog = crateLog;
 
+  // The keeper's next line, on its tick or straight after Next.
+  const stepCaption = useCallback(() => {
+    const now = performance.now();
+    setCaption((current) => {
+      const shown = nextCaption(current, ui.current, now);
+      ui.current.showing = shown?.text ?? null;
+      ui.current.shownBeat = shown?.beat ?? null;
+      return shown;
+    });
+  }, []);
+
   // Captions: each line stays long enough to read, but the keeper never falls behind the player.
   const say = useCallback(
     (
@@ -469,21 +480,14 @@ function App() {
         wait,
       }));
       state.queue = enqueue(state.queue, lines, state.beat, urgent);
-      if (urgent) state.cut = true;
+      // An urgent line, like a hint or a reaction, shows on this frame rather than the next tick.
+      if (urgent) {
+        state.cut = true;
+        stepCaption();
+      }
     },
-    [],
+    [stepCaption],
   );
-
-  // The keeper's next line, on its tick or straight after Next.
-  const stepCaption = useCallback(() => {
-    const now = performance.now();
-    setCaption((current) => {
-      const shown = nextCaption(current, ui.current, now);
-      ui.current.showing = shown?.text ?? null;
-      ui.current.shownBeat = shown?.beat ?? null;
-      return shown;
-    });
-  }, []);
 
   // Each new line the keeper says starts with a soft blip of its voice.
   const captionStart = caption?.start;
@@ -1121,7 +1125,7 @@ function App() {
         walk ||
         g.visitor.crossing !== null ||
         !g.scene.settled ||
-        k.path.length > 0 ||
+        now < k.next ||
         focus !== null ||
         state.trauma > 0 ||
         state.effects.length > 0 ||
@@ -2045,8 +2049,9 @@ function App() {
       say(reaction("gate-shut"), true);
   };
 
-  // Where a click sends you, or a shake where it can't.
+  // Where a click sends you, or a shake and a knock where it can't.
   function mark(g: Game, tile: Tile, reached: boolean) {
+    if (!reached) audio.current?.sfx("bump");
     ui.current.effects.push({
       kind: reached ? "mark" : "nope",
       x: tile.x * TILE + 8,
@@ -2704,7 +2709,7 @@ function BottleCard(props: {
                 className="quiet"
                 onClick={(event) => press(event, () => setAnswer(true))}
               >
-                Hint
+                Show answer
               </button>
             )}
           </div>

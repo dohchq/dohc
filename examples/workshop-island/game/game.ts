@@ -668,13 +668,16 @@ export class Game {
       };
     }
     const t = walkCurve(this.stepProgress(now), v.ease.from, v.ease.to);
-    const bump =
-      now - v.bumped < BUMP_MS ? Math.sin((Math.PI * (now - v.bumped)) / BUMP_MS) * 2 : 0;
-    const toward = STEP[v.facing];
     return {
-      x: (v.from.x + (v.tile.x - v.from.x) * t) * TILE + 8 + toward.x * bump,
-      y: (v.from.y + (v.tile.y - v.from.y) * t) * TILE + 8 + toward.y * bump,
+      x: (v.from.x + (v.tile.x - v.from.x) * t) * TILE + 8,
+      y: (v.from.y + (v.tile.y - v.from.y) * t) * TILE + 8,
     };
+  }
+
+  // How far the visitor leans into what it just bumped, in pixels: out 2 and back over 140 ms.
+  bumpLean(now = this.now): number {
+    const t = (now - this.visitor.bumped) / BUMP_MS;
+    return t >= 0 && t < 1 ? Math.sin(Math.PI * t) * 2 : 0;
   }
 
   // How far through the current step, 0 to 1.
@@ -695,7 +698,6 @@ export class Game {
 }
 
 const SLOW = 0.3;
-// A bump leans 2 px toward what stopped you and back.
 const BUMP_MS = 140;
 
 // A cubic Hermite from 0 to 1 that starts and ends at the given speeds; at 1 and 1 it's a straight line, so a held
