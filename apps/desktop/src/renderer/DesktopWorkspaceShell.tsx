@@ -614,6 +614,9 @@ export function pendingHeadingTargetForOpen(
 
 export type Workspace = WorkspaceSummary;
 const EMPTY_SHARE_MOUNTS: NonNullable<Workspace["shareMounts"]> = [];
+// While the workspace's folder is missing, its cover says what happened, so
+// Notices shows nothing that the missing folder caused.
+const NO_NOTICES: readonly never[] = [];
 
 const LazyOwnerAppReviewDialog = preloadableLazy(() =>
   import("./OwnerAppPublication").then((mod) => mod.OwnerAppReviewDialog),
@@ -2635,10 +2638,15 @@ function WorkspaceShell(props: {
     if (group?.activeTab !== target.path) setOpeningSettled(true);
   }, [openingSettled, wb]);
 
+  // While the folder is missing, a listing finds none of its files and closes
+  // the restored tabs. Nothing is saved until Try again reloads, so the tabs
+  // saved before the folder went come back with it.
+  const folderMissingRef = useRef(false);
   // Debounced persist (500ms): tabs, view, panel visibility/width, rail.
   useEffect(() => {
     if (!uiStateLoaded.current) return;
     const timer = setTimeout(() => {
+      if (folderMissingRef.current) return;
       void bridge()
         .setWorkspaceUiState({ workspaceId, state: serializeUiState(wb) })
         .catch(() => undefined);
@@ -2653,7 +2661,7 @@ function WorkspaceShell(props: {
   // default snapshot can never clobber stored state.
   useEffect(() => {
     const flush = () => {
-      if (!uiStateLoaded.current) return;
+      if (!uiStateLoaded.current || folderMissingRef.current) return;
       void bridge()
         .setWorkspaceUiState({ workspaceId, state: serializeUiState(wbRef.current) })
         .catch(() => undefined);
@@ -9399,7 +9407,12 @@ function WorkspaceShell(props: {
       : null;
   const oldWindow = props.oldWindow ?? null;
   // Nothing can save while the workspace's folder is deleted, moved, or renamed.
-  const folderMissing = syncStatus?.workspaceFolderMissing === true;
+  // Once gone, it stays missing here until Try again reloads the window: this
+  // window's listing and tabs still reflect the folder being gone.
+  const [folderWentMissing, setFolderWentMissing] = useState(false);
+  if (syncStatus?.workspaceFolderMissing === true && !folderWentMissing) setFolderWentMissing(true);
+  const folderMissing = folderWentMissing || syncStatus?.workspaceFolderMissing === true;
+  folderMissingRef.current = folderMissing;
   // The workspace also stops in a window Forget left showing it.
   const workspaceStopped = storeUpdateRefusal !== null || oldWindow !== null || folderMissing;
   const [chatRunRevision, bumpChatRunRevision] = useReducer((n: number) => n + 1, 0);
@@ -11050,12 +11063,12 @@ function WorkspaceShell(props: {
                                 openRequest={noticeOpenRequest}
                                 activeAgentRun={activeAgentRun}
                                 onOpenHistory={openHistoryView}
-                                statusNotices={statusNotices}
+                                statusNotices={folderMissing ? NO_NOTICES : statusNotices}
                                 keptTyping={keptTyping.keptTyping}
                                 onDismissKeptTyping={keptTyping.dismiss}
                                 shareChangeNotices={shareChangeNotices}
                                 onReviewShareChanges={setReviewProposalId}
-                                workspaceErrors={workspaceErrors}
+                                workspaceErrors={folderMissing ? NO_NOTICES : workspaceErrors}
                                 onRetryWorkspaceError={retryShellError}
                                 onWorkspaceErrorAction={runShellErrorAction}
                                 onHideWorkspaceError={hideShellError}
