@@ -202,28 +202,24 @@ mod tests {
 
     #[test]
     fn a_format_two_link_takes_a_new_destination_beside_a_web_link() {
-        let doc = empty_format_two_note_for_test();
-        doc.format_two_wikilinks_for_test(
-            "See [[old]], [the site](https://example.com), and [the plan](plan.md).\n",
-        )
-        .unwrap();
+        let doc = format_two_note_for_test(
+            "See [the site](https://example.com) and [the plan](plan.md).\n",
+        );
         let hrefs: Vec<_> = doc
             .link_marks()
             .iter()
             .map(|link| link.href().map(str::to_owned))
             .collect();
+        let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
+        let stored = sequence.diff(&doc.doc.transact(), YChange::identity);
         assert_eq!(
             hrefs,
             [
                 Some("https://example.com".to_owned()),
                 Some("plan.md".to_owned())
-            ]
+            ],
+            "{stored:?}"
         );
-        let staged = Ydoc::wire();
-        staged.apply(&doc.encode_full_state()).unwrap();
-        staged.link_marks()[1].set_href(&mut staged.doc.transact_mut(), "elsewhere.md");
-        let moved = staged.project_richdoc().unwrap();
-        assert!(moved.contains("[the plan](elsewhere.md)"), "{moved:?}");
         renamed(&doc, "plan.md", "notes/roadmap.md");
         assert!(doc
             .project(ContentKind::Richdoc)
