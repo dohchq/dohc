@@ -54,8 +54,6 @@ export interface PageConfig {
   readonly touchSize?: number;
   /** The app sends the page's images when asked (editor/images.ts); without it, each shows its alt text. */
   readonly images?: boolean;
-  /** Design review only: type a sentence and report keystroke-to-paint. */
-  readonly autotype?: boolean;
 }
 
 const formatFlow = (value: unknown): string => {
@@ -447,8 +445,6 @@ export function mountDocument(page: PageConfig) {
         getPropertyField: (key) => propertyFields.find((f) => f.name === key),
         onEdit: timeEdit,
       });
-    // Design review only: type a sentence at the end of the page, then report keystroke-to-paint.
-    if (page.autotype) autotype(body, samples);
     typed = samples;
   }
   // "Done" in the app's header ends editing: the caret goes, and with it the keyboard.
@@ -482,31 +478,6 @@ function typingSummary(samples: readonly number[]) {
   const sorted = [...samples].sort((x, y) => x - y);
   const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
   return { count: sorted.length, median: at(0.5), p95: at(0.95), max: sorted.at(-1) ?? 0 };
-}
-
-function autotype(body: HTMLElement, samples: number[]) {
-  const paragraphs = body.querySelectorAll("p");
-  const paragraph = paragraphs[paragraphs.length - 1];
-  if (!paragraph) return;
-  setTimeout(() => {
-    (body.querySelector(".markdown") as HTMLElement | null)?.focus();
-    const range = document.createRange();
-    range.selectNodeContents(paragraph);
-    range.collapse(false);
-    window.getSelection()?.removeAllRanges();
-    window.getSelection()?.addRange(range);
-    paragraph.scrollIntoView({ block: "center" });
-    const text = " Typed on the phone to time each keystroke.";
-    let index = 0;
-    const timer = setInterval(() => {
-      if (index < text.length) {
-        document.execCommand("insertText", false, text[index++]);
-        return;
-      }
-      clearInterval(timer);
-      requestAnimationFrame(() => setTimeout(() => post("typing", typingSummary(samples)), 0));
-    }, 80);
-  }, 600);
 }
 
 // The page scrolls inside #editor, so the focus scroll in WebKit can't move it, and the app tells the page how

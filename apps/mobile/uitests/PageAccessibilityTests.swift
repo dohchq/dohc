@@ -8,7 +8,7 @@ final class PageAccessibilityTests: XCTestCase {
     let app = XCUIApplication()
     app.launchArguments += ["-dohcTestRoute", "page"]
     app.launch()
-    XCTAssertTrue(app.webViews.firstMatch.staticTexts["Packing list"].waitForExistence(timeout: 45))
+    XCTAssertTrue(app.webViews.firstMatch.staticTexts["packing-list"].waitForExistence(timeout: 45))
     let voiceOver = XCUIDevice.shared.voiceOverService
     try voiceOver.enable()
     defer { try? voiceOver.disable() }
@@ -19,7 +19,7 @@ final class PageAccessibilityTests: XCTestCase {
       if utterance.contains("Pack light") { break }
     }
     print("VOICEOVER PAGE:\n" + spoken.joined(separator: "\n"))
-    let title = try XCTUnwrap(spoken.firstIndex { $0.contains("Packing list") }, "VoiceOver never spoke the title")
+    let title = try XCTUnwrap(spoken.firstIndex { $0.contains("packing-list") }, "VoiceOver never spoke the title")
     let body = try XCTUnwrap(spoken.firstIndex { $0.contains("Pack light") }, "VoiceOver never reached the body")
     XCTAssertLessThan(title, body, "The title comes before the body")
   }

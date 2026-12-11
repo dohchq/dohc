@@ -22,7 +22,7 @@ final class PageEditingTests: XCTestCase {
     let body = app.webViews.firstMatch.textViews.firstMatch
     XCTAssertTrue(body.waitForExistence(timeout: 45), "The page's editable body should appear")
     // The caret lands in view, so nothing on the page may move when the keyboard comes up.
-    let title = app.webViews.firstMatch.staticTexts["Packing list"]
+    let title = app.webViews.firstMatch.staticTexts["packing-list"]
     XCTAssertTrue(title.waitForExistence(timeout: 15))
     let titleBefore = title.frame
     body.tap()
@@ -125,7 +125,7 @@ final class PageEditingTests: XCTestCase {
     app.launch()
     let page = app.webViews.firstMatch
     XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
-    let title = page.staticTexts["Packing list"]
+    let title = page.staticTexts["packing-list"]
     XCTAssertTrue(title.waitForExistence(timeout: 15))
     let top = title.frame.minY
     page.swipeUp()
@@ -145,7 +145,7 @@ final class PageEditingTests: XCTestCase {
     app.launch()
     let page = app.webViews.firstMatch
     XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
-    let title = page.staticTexts["Packing list"]
+    let title = page.staticTexts["packing-list"]
     let line = page.staticTexts["Walking shoes, already broken in"]
     XCTAssertTrue(line.waitForExistence(timeout: 15))
     line.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()

@@ -10,6 +10,8 @@ import {
 import { createDraftStore } from "../conversation/drafts";
 import { demoMode } from "../demo";
 import { createSampleNoticeStore } from "../notices/sample";
+import { createScopedEnds } from "../pages/pageLive";
+import { createSampleRelay, samplePageOps } from "../pages/sample";
 import type { SignIn } from "../server/account";
 import type { Outbox } from "../server/outbox";
 import { createSampleClient } from "../server/sample";
@@ -17,7 +19,7 @@ import { AccountContexts, type AccountStatus, type AccountStores } from "./Accou
 
 // The sample build's account: signed in to no server, with one workspace open whose reads, wakes, outbox and Notices
 // are the sample's, in memory (src/conversation/sample.ts, src/notices/sample.ts), and a server in memory for the reads
-// Notices makes. The server's chat screens and Notices read it as they read a real account.
+// Notices makes and the pages it opens (src/pages/sample.ts). The server's screens read it as they read a real account.
 
 /** A part of the account the sample doesn't have: `fields` answer, and any other method throws, naming the part. */
 const inert = <T extends object>(name: string, fields: Partial<T> = {}): T =>
@@ -34,11 +36,17 @@ const inert = <T extends object>(name: string, fields: Partial<T> = {}): T =>
 
 const nothing = () => undefined;
 
+const chats = sampleChatOps(demoMode);
+const pages = samplePageOps(demoMode);
 const signIn: SignIn = {
   origin: sampleScope.origin,
   userId: sampleScope.accountId,
   email: "you@sample.dohc.invalid",
-  client: createSampleClient(sampleScope.origin, sampleChatOps(demoMode)),
+  client: createSampleClient(
+    sampleScope.origin,
+    (name, args) => chats(name, args) ?? pages(name, args),
+    createSampleRelay(sampleScope.workspaceId),
+  ),
   accountName: () => Promise.resolve(chatWords.you),
   isCurrent: () => true,
 };
@@ -77,7 +85,7 @@ const sampleStores = (): AccountStores => ({
   runner: inert("app runner"),
   apps: null,
   collections: null,
-  livePages: inert("live pages"),
+  livePages: createScopedEnds(),
   alerts: null,
   workspaceList: null,
   cacheRows: inert("cache"),
