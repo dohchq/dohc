@@ -11,6 +11,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createTestScratch, removeTestScratch } from "../workspaces/testTemp";
+import type { AgentRunSlot } from "../agents/activeAgentRun";
 import {
   disposeCliServerRuntime,
   handleCliRequestLine,
@@ -320,12 +321,20 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
         ? { agentId, name: "Rover", handle: "rover", requesters: [], unattributedCounts: false }
         : null;
     },
-    agentRunDepth: () => (runHere ? 1 : 0),
-    agentWriteRunId: () => (runHere ? RUN_ID : null),
+    agentRunSlot: (): AgentRunSlot =>
+      runHere
+        ? {
+            run: {
+              agentId: "agent-1",
+              onBehalfOf: "person-1",
+              agentRunId: RUN_ID,
+              depth: 1,
+              dispatch: "run",
+            },
+            secret: RUN_SECRET,
+          }
+        : null,
     anyAgentRun: () => situation.run !== undefined,
-    dispatchedRunSecret: () => (runHere ? RUN_SECRET : null),
-    dispatchedAgent: () => (runHere ? "agent-1" : null),
-    dispatchedRunId: () => (runHere ? RUN_ID : null),
     agentRunWorkspace: (runId: string) => (runHere && runId === RUN_ID ? WORKSPACE_ID : undefined),
     localUserDisplayName: () => "Sam",
     localPersonId: () => "person-1",

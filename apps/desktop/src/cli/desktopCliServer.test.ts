@@ -57,6 +57,7 @@ import {
 } from "../ipc/workspaceVersionActions";
 import { handleCliRequestLine } from "./cliServer";
 import type { CliServerOptions, CliServerHandle } from "./cliServer";
+import type { AgentRunSlot } from "../agents/activeAgentRun";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
@@ -405,11 +406,7 @@ function fixture(
     activity: {
       engineCaptureFor: vi.fn(() => currentCapture),
       queueCloudSync: vi.fn(),
-      agentRunDepth: vi.fn(() => 0),
-      dispatchedAgent: vi.fn(() => null),
-      dispatchedRunId: vi.fn(() => null),
-      dispatchedRunSecret: vi.fn(() => null),
-      agentWriteRunId: vi.fn(() => null),
+      agentRunSlot: vi.fn((): AgentRunSlot => null),
       agentRunWorkspace: vi.fn(() => undefined),
       getStatus: vi.fn(() => ({
         state: "synced" as const,
@@ -2230,9 +2227,10 @@ describe.each(["cli", "mcp"] as const)("live documents through %s", (door) => {
 it("credits a Resume from a run proven by its secret to the run's agent", async () => {
   const f = await liveDocumentsFixture();
   const runSecret = "b".repeat(64);
-  vi.mocked(f.dependencies.activity.dispatchedRunSecret).mockReturnValue(runSecret as never);
-  vi.mocked(f.dependencies.activity.dispatchedAgent).mockReturnValue("codex" as never);
-  vi.mocked(f.dependencies.activity.dispatchedRunId).mockReturnValue("run-1" as never);
+  vi.mocked(f.dependencies.activity.agentRunSlot).mockReturnValue({
+    run: { agentId: "codex", onBehalfOf: "person", agentRunId: "run-1", depth: 0, dispatch: "run" },
+    secret: runSecret,
+  });
   expect(
     await f.transport({
       protocolVersion: CLI_PROTOCOL_VERSION,

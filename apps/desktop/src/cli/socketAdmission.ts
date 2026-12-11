@@ -34,6 +34,8 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isInside } from "../security/pathContainment";
 import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
 import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
+import type { AgentRunSlot } from "../agents/activeAgentRun";
+import { admitWriter } from "./socketWriter";
 import type {
   CliConnectedAgent,
   CliRegistryWorkspace,
@@ -534,12 +536,15 @@ async function openForCaller(
         "Give this agent a name with a letter or digit in Settings › Agents, so @ can reach it.",
       );
   }
+  // The run slot is read once: the request writes as the run it was
+  // admitted in, even if the run ends before it finishes.
+  const slot = options.agentRunSlot(workspace.workspaceId);
   // An agent you run is never part of a run, even one whose secret it holds.
-  const run = connected ? undefined : provenRun(workspace.workspaceId, runSecret, options);
+  const run = connected ? undefined : provenRun(slot, runSecret);
   if ("runId" in request.args && request.args.runId) {
     const runWorkspaceId = options.agentRunWorkspace(request.args.runId);
     // A run id is only a claim unless the request proves it is that run.
-    if (runWorkspaceId === undefined || !provenRun(runWorkspaceId, runSecret, options))
+    if (runWorkspaceId === undefined || !provenRun(options.agentRunSlot(runWorkspaceId), runSecret))
       delete request.args.runId;
     else if (runWorkspaceId !== workspace.workspaceId)
       throw new CliCommandError("Agent runs cannot write in another workspace.");
@@ -551,28 +556,27 @@ async function openForCaller(
       : READ_ONLY_REFUSALS[readOnly.refuse];
     if (refusal) throw new CliCommandError(refusal);
   }
-  const opened = await options.openWorkspace(workspace);
+  const writer = admitWriter({
+    claim: request.args.actor,
+    connected: connected ?? undefined,
+    run,
+    slot,
+    personId: options.localPersonId(),
+  });
+  const opened = { ...(await options.openWorkspace(workspace)), writer };
   const context = connected ? { ...opened, connected } : opened;
   return run === undefined ? context : { ...context, run };
 }
 
-// The run dohc dispatched in the workspace, when the request carries that
-// run's secret.
-function provenRun(
-  workspaceId: string,
-  runSecret: string | undefined,
-  options: CliServerOptions,
-): CliRunCaller | undefined {
-  const secret = options.dispatchedRunSecret(workspaceId);
-  const agentId = options.dispatchedAgent(workspaceId);
-  if (
-    runSecret === undefined ||
-    secret === null ||
-    agentId === null ||
-    !tokenMatches(secret, runSecret)
-  )
-    return undefined;
-  return { agentId, runId: options.dispatchedRunId(workspaceId) };
+// The run dohc dispatched in the slot, when the request carries its secret.
+function provenRun(slot: AgentRunSlot, runSecret: string | undefined): CliRunCaller | undefined {
+  if (!slot || slot.secret === null || runSecret === undefined) return undefined;
+  if (!tokenMatches(slot.secret, runSecret)) return undefined;
+  // The engine reads the run's agent from its record. A self-test has none.
+  return {
+    agentId: slot.run.agentId,
+    runId: slot.run.dispatch === "run" ? slot.run.agentRunId : null,
+  };
 }
 
 export function cliPathRejected(reason: string, path: string) {
@@ -1075,9 +1079,8 @@ export function agentRunActive(
     return (
       runSecret !== undefined || (rule === "direct" && runId !== undefined) || options.anyAgentRun()
     );
-  return (
-    run !== undefined ||
-    (workspaceId !== undefined &&
-      (options.agentWriteRunId(workspaceId) !== null || options.agentRunDepth(workspaceId) > 0))
-  );
+  if (run !== undefined) return true;
+  // Any run in the slot but the runner's self-test outside a chain.
+  const slot = workspaceId === undefined ? null : options.agentRunSlot(workspaceId);
+  return slot !== null && (slot.run.dispatch !== "self-test" || slot.run.depth > 0);
 }

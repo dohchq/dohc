@@ -130,7 +130,6 @@ import type {
 import type { NamedPress, NamedPressResult } from "../ipc/automationButtonsIpc";
 import { isDohcMetadataPath, isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
 import {
-  createLocalChangeAuthor,
   isSharedWithMePath,
   validateUserMaterializePath,
   validateUserReadPath,
@@ -146,7 +145,7 @@ import type {
   CollectionRecord,
   CollectionSummary,
 } from "@dohc/workspace-contracts/collection";
-import { UNNAMED_AGENT_ID, type ChangeAuthor } from "@dohc/workspace-contracts/engine";
+import type { ChangeAuthor } from "@dohc/workspace-contracts/engine";
 import type {
   ChatAgentReader,
   ChatChannel,
@@ -217,7 +216,17 @@ import {
   type DirectRequest,
   type UpdateRequest,
 } from "./socketAdmission";
-import type { ChatWrites, PersonWriter } from "../workspaces/chatWrites";
+import type { ChatWrites } from "../workspaces/chatWrites";
+import type { AgentRunSlot } from "../agents/activeAgentRun";
+import {
+  changeAuthor,
+  chatWriter,
+  datasetAgent,
+  editOrigin,
+  liveAuthor,
+  pressActor,
+  type SocketWriter,
+} from "./socketWriter";
 import { normalizeChatMessageBody } from "@dohc/workspace-contracts/chat-message-body";
 import type { AutomationRunRetry } from "../automations/automationNotices";
 import type { LocalDatasetAgent } from "../workspaces/localDatasetHost";
@@ -561,6 +570,9 @@ export interface CliConnectedAgent {
   unattributedCounts: boolean;
 }
 
+// A workspace as the socket opens it, before admission names the writer.
+export type CliOpenedWorkspace = Omit<CliWorkspaceContext, "writer">;
+
 // A run dohc dispatched: its agent, and its engine id (null for a self-test).
 export interface CliRunCaller {
   agentId: string;
@@ -569,6 +581,8 @@ export interface CliRunCaller {
 
 export interface CliWorkspaceContext extends CliRegistryWorkspace {
   signal?: AbortSignal;
+  // Who the request writes as, decided when the socket admitted it.
+  writer: SocketWriter;
   // The agent you run that the request named, checked against this
   // computer's settings. Absent for every other caller.
   connected?: CliConnectedAgent;
@@ -811,7 +825,7 @@ export interface CliServerOptions {
   >;
   stateDir: string;
   listWorkspaces(): readonly CliRegistryWorkspace[];
-  openWorkspace(workspace: CliRegistryWorkspace): Promise<CliWorkspaceContext>;
+  openWorkspace(workspace: CliRegistryWorkspace): Promise<CliOpenedWorkspace>;
   readWorkspaceStatus?(
     workspace: CliRegistryWorkspace,
     scope: { mountedShare: boolean },
@@ -855,28 +869,11 @@ export interface CliServerOptions {
   // The person this computer's agents work for: the account, or this
   // installation's id when signed out.
   localPersonId(): string;
-  // The chain depth of the agent run in progress in the workspace, or 0. Every
-  // write during a run an automation started is the agent's at this depth, so
-  // an automation that woke the agent and the agent cannot start each other
-  // forever.
-  agentRunDepth(workspaceId: string): number;
-  // The agent of a run dohc dispatched while it holds the workspace's run
-  // slot, or null.
-  dispatchedAgent(workspaceId: string): string | null;
-  // The engine's id for that run when dohc dispatched it as agent work, or
-  // null. The engine reads the run's agent from it, so a read from the run
-  // moves only that agent's place, whatever the command line says. An agent
-  // you run reads as itself; any other read is that of connected agents.
-  dispatchedRunId(workspaceId: string): string | null;
-  // The run an agent's writes name while a run dohc dispatched, or one
-  // started from Settings, holds the workspace's run slot, or null. It is
-  // read with the depth, so a write names the run it was made in.
-  agentWriteRunId(workspaceId: string): string | null;
+  // The run holding the workspace's run slot, or null. Each request reads it
+  // once, when the socket admits it.
+  agentRunSlot(workspaceId: string): AgentRunSlot;
   // Whether an agent run is active in any workspace on this computer.
   anyAgentRun(): boolean;
-  // The secret dohc gave that run's process, or null. Only a request that
-  // carries it is the run's; any other caller in the workspace is not.
-  dispatchedRunSecret(workspaceId: string): string | null;
   agentRunWorkspace(runId: string): string | undefined;
   // The agent you run with this id in this computer's settings, as it reads
   // and writes in the workspace, or null when no agent you run has the id.
@@ -1032,113 +1029,12 @@ function decodedCollectionCursor(cursor: CliCollectionQueryCursor): CollectionQu
   };
 }
 
-// Who a write through this socket is. A request from the run dohc started that
-// holds the run slot is that run's agent, whatever actor the caller named. So
-// is every write while a run an automation started holds the slot, as disk
-// edits during the run are: an agent that names itself a person would
-// otherwise write at depth 0 and start the chain over.
-function writeActor(
-  actor: CliActor,
-  context: CliWorkspaceContext,
-  options: CliServerOptions,
-): CliActor {
-  return context.run !== undefined || options.agentRunDepth(context.workspaceId) > 0
-    ? "agent"
-    : actor;
-}
-
-// The agent an edit through this socket is recorded as. An agent you run is
-// its id, even while a run holds the workspace. A run dohc dispatched is its
-// agent, by id, so the run's file edits and replies are one actor. Any other
-// agent is the unnamed agent: a name it gives itself is only a claim, and
-// History names an agent id by your Settings when it shows the edit.
-function editingAgentId(context: CliWorkspaceContext): string {
-  return context.connected?.agentId ?? context.run?.agentId ?? UNNAMED_AGENT_ID;
-}
-
-// The name an edit by the unnamed agent carries, a label History shows and
-// nothing reads as an id. An agent you run and a run's agent go by their
-// Settings names.
-function connectedAgentName(
-  context: CliWorkspaceContext,
-  agentName: string | undefined,
-): { agentName?: string } {
-  return agentName !== undefined && context.connected === undefined && context.run === undefined
-    ? { agentName }
-    : {};
-}
-
-// The run an agent's write names. An agent you run is never part of a run,
-// even while one holds the workspace; its write still keeps the run's depth.
-function agentWriteRun(
-  context: CliWorkspaceContext,
-  options: CliServerOptions,
-): { agentRunId?: string } {
-  const agentRunId = context.connected ? null : options.agentWriteRunId(context.workspaceId);
-  return agentRunId === null ? {} : { agentRunId };
-}
-
 // A work report says where an agent's work stands, so a person's message
 // carries none. The engine refuses one too; this names the fix.
 function refusePersonWork(actor: CliActor, work: unknown): void {
   if (work !== undefined && actor !== "agent") {
     throw new CliCommandError("Only an agent reports work. Add --as-agent, or drop --work.");
   }
-}
-
-// Who a chat write through this socket is. An agent you run writes as itself.
-// Any other agent's message during a run dohc dispatched is that run's
-// agent's. What an agent reported about itself rides beside its name; a
-// person's write carries none.
-function cliChatWriter(
-  actor: CliActor,
-  context: CliWorkspaceContext,
-  agentName?: string,
-  reported?: CliReportedAgent,
-): PersonWriter {
-  const agentId =
-    actor === "agent" ? (context.connected?.agentId ?? context.run?.agentId ?? null) : null;
-  return {
-    via: "cli",
-    actor,
-    ...(agentId ? { agentId } : agentName ? { agentName } : {}),
-    ...(actor === "agent" && reported ? { reported } : {}),
-  };
-}
-
-// Provenance for a CLI/MCP collection write, derived main-side only. Agent
-// traffic is the agent you run, the run's agent, or the unnamed agent outside
-// a run, acting on behalf of the local owner, at the depth of the agent run in
-// progress and naming that run unless it is an agent you run; a human write is
-// attributed as this device's local author under the workspace display name.
-function collectionWriteAuthor(
-  actor: CliActor,
-  context: CliWorkspaceContext,
-  options: CliServerOptions,
-): ChangeAuthor {
-  if (writeActor(actor, context, options) === "agent") {
-    return {
-      kind: "agent",
-      agentId: editingAgentId(context),
-      onBehalfOf: options.localPersonId(),
-      depth: options.agentRunDepth(context.workspaceId),
-      ...agentWriteRun(context, options),
-    };
-  }
-  return createLocalChangeAuthor(options.localUserDisplayName());
-}
-
-// The agent a dataset invocation through this socket is, as writeActor
-// decides, at the depth of the run in progress, or 0 outside a chain. An
-// agent you run also gives its id; a run's id stays out. Null for the person.
-function datasetAgent(
-  actor: CliActor,
-  context: CliWorkspaceContext,
-  options: CliServerOptions,
-): LocalDatasetAgent | null {
-  if (writeActor(actor, context, options) !== "agent") return null;
-  const depth = options.agentRunDepth(context.workspaceId);
-  return context.connected ? { depth, agentId: context.connected.agentId } : { depth };
 }
 
 // A person edits documents and records in the app. Through this socket, an
@@ -1148,48 +1044,10 @@ const EDIT_AS_AGENT_REFUSAL =
 const CREATE_AS_AGENT_REFUSAL =
   'a document created through the CLI socket is recorded as an agent\'s; send actor "agent"';
 
-// Provenance for a document edit, derived here. A person types in the
-// editor, so every edit through this socket is an agent's on behalf of the
-// local owner, recorded as the agent you run, the run's agent, or the unnamed
-// agent with the name it gave, at the depth of the agent run in progress and
-// naming that run unless it is an agent you run. Any process holding the
-// socket token could otherwise claim the person's typing.
-function documentEditOrigin(
-  context: CliWorkspaceContext,
-  options: CliServerOptions,
-  agentName: string | undefined,
-): LiveDocumentEditOrigin {
-  return {
-    actorOriginId: editingAgentId(context),
-    ...connectedAgentName(context, agentName),
-    attribution: {
-      actorKind: "agent",
-      onBehalfOf: options.localPersonId(),
-      depth: options.agentRunDepth(context.workspaceId),
-      ...agentWriteRun(context, options),
-    },
-  };
-}
-
 function retainedCopiesUnavailable() {
   return {
     ok: false as const,
     reason: "Old file copies are kept only in the owning workspace. Open it to continue.",
-  };
-}
-
-// Who stopped or resumed live editing through this socket. Every call here
-// is an agent's, whatever it claims: the window is the person's door. The
-// agent is the one History records for this socket's edits.
-function liveChangeAuthor(
-  context: CliWorkspaceContext,
-  options: CliServerOptions,
-): import("@dohc/workspace-contracts/change-author").ChangeAuthor {
-  return {
-    kind: "agent",
-    agentId: editingAgentId(context),
-    onBehalfOf: options.localPersonId(),
-    depth: options.agentRunDepth(context.workspaceId),
   };
 }
 
@@ -1257,20 +1115,6 @@ function automationRunFields(run: Omit<CollectionAutomationRun, "writes">) {
     undone: run.undone,
     ...(run.unsentChangesLost ? { unsentChangesLost: true as const } : {}),
   };
-}
-
-// Who presses for the person: the agent a collection write through this
-// socket would be, at its run's depth, or the person. A press counts in the
-// chain as that agent's own record write does, and stops at the cap.
-function pressActor(
-  actor: CliActor,
-  context: CliWorkspaceContext,
-  options: CliServerOptions,
-): AutomationPressActor {
-  const author = collectionWriteAuthor(actor, context, options);
-  return author.kind === "agent"
-    ? { kind: "agent", originId: author.agentId, depth: author.depth }
-    : { kind: "human" };
 }
 
 function automationPressResult(pressed: {
@@ -1756,7 +1600,7 @@ function isPermanentRunMessageLinkFailure(error: unknown): boolean {
 }
 
 async function tryRunMessageLink(
-  context: CliWorkspaceContext,
+  context: CliOpenedWorkspace,
   input: RunMessageLinkInput,
   requestDeadlineMs: () => number,
 ): Promise<void> {
@@ -1776,7 +1620,7 @@ async function tryRunMessageLink(
 }
 
 interface PendingRunMessageLink {
-  context: CliWorkspaceContext;
+  context: CliOpenedWorkspace;
   input: RunMessageLinkInput & { runId: string };
   link: CliRunMessageLink;
   attempt: number;
@@ -1825,10 +1669,10 @@ class RunMessageLinkRecoveryQueue {
       this.options.listWorkspaces().map((workspace) => [workspace.workspaceId, workspace]),
     );
     const restored: Array<{
-      context: CliWorkspaceContext;
+      context: CliOpenedWorkspace;
       link: StoredRunMessageLink;
     }> = [];
-    const contexts = new Map<string, CliWorkspaceContext>();
+    const contexts = new Map<string, CliOpenedWorkspace>();
     for (const link of stored.slice(0, this.maxPending())) {
       const workspace = workspaces.get(link.workspaceId);
       if (!workspace) {
@@ -1873,7 +1717,7 @@ class RunMessageLinkRecoveryQueue {
     this.persist();
   }
 
-  enqueue(context: CliWorkspaceContext, input: RunMessageLinkInput & { runId: string }): boolean {
+  enqueue(context: CliOpenedWorkspace, input: RunMessageLinkInput & { runId: string }): boolean {
     if (this.closed) return false;
     const key = this.key({
       workspaceId: context.workspaceId,
@@ -1891,7 +1735,7 @@ class RunMessageLinkRecoveryQueue {
   }
 
   private add(
-    context: CliWorkspaceContext,
+    context: CliOpenedWorkspace,
     input: RunMessageLinkInput & { runId: string },
     attempt: number,
     createdAtMs: number,
@@ -2186,7 +2030,7 @@ async function startFileChat(
   let message: ChatMessage;
   try {
     message = await options.chatWrites.sendMessage(context, {
-      writer: cliChatWriter("agent", context, input.agent, input.reported),
+      writer: chatWriter({ ...context.writer, actor: "agent" }, input.agent, input.reported),
       threadId: thread.id,
       body,
       resolveAttachments: async () => [],
@@ -2350,7 +2194,7 @@ async function drawingWrite(
 ): Promise<DrawingWrite> {
   const run = async () => {
     try {
-      const result = await write(documentEditOrigin(context, options, undefined));
+      const result = await write(editOrigin(context.writer));
       if (result.ok) await notifyWrite(options, context);
       return { done: result.ok, result };
     } catch (error) {
@@ -2944,7 +2788,7 @@ const DECLARED_WRITERS: {
       const result = await context.agentRunUndo(
         request.args.agentRunId,
         request.args.planToken,
-        documentEditOrigin(context, options, undefined),
+        editOrigin(context.writer),
         ...(request.args.kind !== undefined ? ([request.args.kind] as const) : []),
       );
       return { ok: true as const, ...result };
@@ -2956,7 +2800,7 @@ const DECLARED_WRITERS: {
     if (!context.inbox) return { ok: false as const, reason: "Workspace Inbox is unavailable." };
     try {
       const isAgent = request.args.actor === "agent";
-      const origin = isAgent ? documentEditOrigin(context, options, undefined) : null;
+      const origin = isAgent ? editOrigin(context.writer) : null;
       const result = await context.inbox.add(
         {
           ...(request.args.title !== undefined ? { title: request.args.title } : {}),
@@ -2977,8 +2821,7 @@ const DECLARED_WRITERS: {
     if (!context.inbox) return { ok: false as const, reason: "Workspace Inbox is unavailable." };
     try {
       refusePathColon(request.args.item);
-      const origin =
-        request.args.actor === "agent" ? documentEditOrigin(context, options, undefined) : null;
+      const origin = request.args.actor === "agent" ? editOrigin(context.writer) : null;
       const result = await context.inbox.archive({ item: request.args.item }, origin);
       await notifyWrite(options, context);
       return { ok: true as const, ...result };
@@ -2991,8 +2834,7 @@ const DECLARED_WRITERS: {
     try {
       refusePathColon(request.args.item);
       refusePathColon(request.args.targetFolder);
-      const origin =
-        request.args.actor === "agent" ? documentEditOrigin(context, options, undefined) : null;
+      const origin = request.args.actor === "agent" ? editOrigin(context.writer) : null;
       const result = await context.inbox.move(
         { item: request.args.item, targetFolder: request.args.targetFolder },
         origin,
@@ -3176,7 +3018,7 @@ const DECLARED_WRITERS: {
     const live = context.liveDocuments;
     if (!live || context.readOnly) return liveDocumentsUnavailable();
     try {
-      const resumed = await live.resume(request.args.path, liveChangeAuthor(context, options));
+      const resumed = await live.resume(request.args.path, liveAuthor(context.writer));
       await notifyWrite(options, context);
       return {
         ok: true as const,
@@ -3257,14 +3099,8 @@ async function dispatchWorkspace(
       if (context.readOnly || !context.stopSync)
         throw new CliCommandError("Open the owning workspace to stop its sync.");
       return context.stopSync(
-        writeActor(request.args.actor, context, options) === "agent"
-          ? {
-              kind: "agent",
-              agentId: editingAgentId(context),
-              ...connectedAgentName(context, request.args.agent),
-              onBehalfOf: options.localPersonId(),
-              depth: options.agentRunDepth(context.workspaceId),
-            }
+        context.writer.actor === "agent"
+          ? liveAuthor(context.writer, request.args.agent)
           : undefined,
       );
     case "shareCopy":
@@ -3337,10 +3173,10 @@ async function dispatchWorkspace(
         throw new CliCommandError(
           "workspaceId does not match this workspace. Read workspaceId from .dohc/manifest.json or dohc_list_workspaces.",
         );
-      if (options.agentRunDepth(context.workspaceId) > 0)
+      if (context.writer.agent.depth > 0)
         throw new CliCommandError("Automations cannot use app publication.");
       const agent =
-        writeActor(request.args.actor, context, options) === "agent"
+        context.writer.actor === "agent"
           ? {
               kind: "agent" as const,
               label:
@@ -3375,7 +3211,7 @@ async function dispatchWorkspace(
         request.args.request.action === "approve" ||
         request.args.request.action === "approveMigration"
       ) {
-        const invocationAgent = datasetAgent(request.args.actor, context, options);
+        const invocationAgent = datasetAgent(context.writer);
         return context.dataset(
           request.args.request,
           invocationAgent
@@ -3390,10 +3226,7 @@ async function dispatchWorkspace(
             : null,
         );
       }
-      return context.dataset(
-        request.args.request,
-        datasetAgent(request.args.actor, context, options),
-      );
+      return context.dataset(request.args.request, datasetAgent(context.writer));
     }
     case "ownerAppResponses": {
       if (context.readOnly || !context.ownerAppResponses)
@@ -3404,9 +3237,7 @@ async function dispatchWorkspace(
         );
       return context.ownerAppResponses(
         request.args.request,
-        writeActor(request.args.actor, context, options) === "agent"
-          ? documentEditOrigin(context, options, undefined)
-          : null,
+        context.writer.actor === "agent" ? editOrigin(context.writer) : null,
       );
     }
     case "moments": {
@@ -3646,7 +3477,7 @@ async function dispatchWorkspace(
         const outcome = await collections.writes.setFields({
           recordPath: validated.normalized,
           fields: request.args.fields,
-          author: collectionWriteAuthor(request.args.actor, context, options),
+          author: changeAuthor(context.writer, options.localUserDisplayName()),
         });
         return { ok: true as const, recordPath: outcome.path };
       } catch (error) {
@@ -3683,7 +3514,7 @@ async function dispatchWorkspace(
           name: request.args.name,
           recordId: request.args.recordId,
           fields: request.args.fields,
-          author: collectionWriteAuthor(request.args.actor, context, options),
+          author: changeAuthor(context.writer, options.localUserDisplayName()),
         });
         if ("kind" in outcome)
           return { ok: false as const, reason: creationPartialMessage(outcome), partial: outcome };
@@ -3835,7 +3666,7 @@ async function dispatchWorkspace(
       try {
         const result = await context.writeFiles(
           request.args.files,
-          documentEditOrigin(context, options, request.args.agent),
+          editOrigin(context.writer, request.args.agent),
           request.args.requestId,
         );
         if (result.written?.length) await notifyWrite(options, context);
@@ -3864,7 +3695,7 @@ async function dispatchWorkspace(
           return await context.historyOperation(request.args);
         const result = await context.historyUndo(
           request.args,
-          documentEditOrigin(context, options, request.args.agent),
+          editOrigin(context.writer, request.args.agent),
         );
         if (result.ok) await notifyWrite(options, context);
         return result;
@@ -3896,7 +3727,7 @@ async function dispatchWorkspace(
         async () => {
           const result = await context.duplicateFile!(
             request.args.path,
-            documentEditOrigin(context, options, request.args.agent),
+            editOrigin(context.writer, request.args.agent),
             request.args.requestId,
           ).catch((error) => pathFreeFailure(error, "dohc could not duplicate the file."));
           if (result.ok) await notifyWrite(options, context);
@@ -3919,7 +3750,7 @@ async function dispatchWorkspace(
           reason: "dohc could not start the engine for this workspace. Restart dohc to try again.",
         };
       try {
-        const origin = documentEditOrigin(context, options, request.args.agent);
+        const origin = editOrigin(context.writer, request.args.agent);
         if (request.verb === "fileMove") {
           const result = await context.movePath(
             {
@@ -3965,7 +3796,7 @@ async function dispatchWorkspace(
             collectionPath: validated.normalized,
             ...(request.args.table === undefined ? {} : { table: request.args.table }),
           },
-          pressActor(request.args.actor, context, options),
+          pressActor(context.writer),
         );
         return { ok: true as const, buttons };
       } catch (error) {
@@ -4000,7 +3831,7 @@ async function dispatchWorkspace(
                 confirm,
                 pressKey,
               },
-              pressActor(request.args.actor, context, options),
+              pressActor(context.writer),
             ),
           );
         } catch (error) {
@@ -4353,6 +4184,7 @@ async function dispatchWorkspace(
       }
       const path = validateUserWritePath(request.args.path);
       if (!path.ok) return cliPathRejected(path.reason, request.args.path);
+      const { agent } = context.writer;
       try {
         const input =
           request.args.action === "review"
@@ -4363,12 +4195,10 @@ async function dispatchWorkspace(
                 token: request.args.token,
                 author: {
                   kind: "agent" as const,
-                  agentId: editingAgentId(context),
-                  onBehalfOf: options.localPersonId(),
-                  ...agentWriteRun(context, options),
-                  ...(options.agentRunDepth(context.workspaceId) > 0
-                    ? { depth: options.agentRunDepth(context.workspaceId) }
-                    : {}),
+                  agentId: agent.id,
+                  onBehalfOf: agent.onBehalfOf,
+                  ...(agent.runId === null ? {} : { agentRunId: agent.runId }),
+                  ...(agent.depth > 0 ? { depth: agent.depth } : {}),
                 },
               };
         const result = await context.heldNoteChange(input);
@@ -4394,7 +4224,7 @@ async function dispatchWorkspace(
       try {
         const stopped = await live.stop(
           request.args.path,
-          liveChangeAuthor(context, options),
+          liveAuthor(context.writer),
           request.args.objectId,
         );
         await notifyWrite(options, context);
@@ -4427,7 +4257,7 @@ async function dispatchWorkspace(
               : {}),
             path,
             edit: { find, replacement },
-            origin: documentEditOrigin(context, options, request.args.agent),
+            origin: editOrigin(context.writer, request.args.agent),
           });
           return { done: true, result: { ok: true as const, ...outcome } };
         } catch (error) {
@@ -4478,7 +4308,7 @@ async function dispatchWorkspace(
           ...(await documents.create({
             path: validated.normalized,
             markdown,
-            origin: documentEditOrigin(context, options, request.args.agent),
+            origin: editOrigin(context.writer, request.args.agent),
           })),
         };
       } catch (error) {
@@ -4715,10 +4545,10 @@ async function dispatchWorkspace(
           "An agent DM is one conversation, so its messages have no title. Drop --title.",
         );
       }
-      const actor = writeActor(request.args.actor, context, options);
+      const { actor } = context.writer;
       refusePersonWork(actor, request.args.work);
       const host = options.chatWrites.host(context, {
-        writer: cliChatWriter(actor, context, request.args.agent, request.args.reported),
+        writer: chatWriter(context.writer, request.args.agent, request.args.reported),
         ...(request.args.work ? { work: request.args.work } : {}),
         resolveAttachments: () =>
           resolveAttachments(context, request.args.cwd, request.args.attachments),
@@ -4767,7 +4597,7 @@ async function dispatchWorkspace(
     }
 
     case "reply": {
-      const actor = writeActor(request.args.actor, context, options);
+      const { actor } = context.writer;
       const selfTestReplyId =
         actor === "agent"
           ? (options.chatRuns?.selfTestReply(context.workspaceId, {
@@ -4809,7 +4639,7 @@ async function dispatchWorkspace(
       }
       refusePersonWork(actor, request.args.work);
       const host = options.chatWrites.host(context, {
-        writer: cliChatWriter(actor, context, request.args.agent, request.args.reported),
+        writer: chatWriter(context.writer, request.args.agent, request.args.reported),
         ...(request.args.work ? { work: request.args.work } : {}),
         resolveAttachments: () =>
           resolveAttachments(context, request.args.cwd, request.args.attachments),
@@ -4894,7 +4724,7 @@ async function dispatchWorkspace(
       // Each invocation toggles, resolved to added or removed within its
       // one admitted write.
       const reaction = await options.chatWrites.setReaction(context, {
-        writer: cliChatWriter(writeActor(request.args.actor, context, options), context),
+        writer: chatWriter(context.writer),
         threadId: target.thread.thread.id,
         messageId: target.rootMessage.id,
         emoji: request.args.emoji,

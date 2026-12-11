@@ -8,7 +8,7 @@ import {
   startCliServer,
   type CliServerHandle,
   type CliServerOptions,
-  type CliWorkspaceContext,
+  type CliOpenedWorkspace,
 } from "../cli/cliServer";
 import { agentWriteAuthor } from "../cli/desktopCliServer";
 import { createLiveLinkedChatStore } from "./liveLinkedChatStore";
@@ -142,7 +142,7 @@ it.skipIf(engine.missing)(
         code: "ENOENT",
       });
 
-      const context: CliWorkspaceContext = {
+      const context: CliOpenedWorkspace = {
         ...workspace,
         readOnly: false,
         store: createLiveLinkedChatStore(workspace, sessions),
@@ -191,11 +191,7 @@ it.skipIf(engine.missing)(
         chatWrites: {} as CliServerOptions["chatWrites"],
         localUserDisplayName: () => "Test",
         localPersonId: () => person.humanId,
-        agentRunDepth: () => 0,
-        dispatchedAgent: () => null,
-        dispatchedRunId: () => null,
-        dispatchedRunSecret: () => null,
-        agentWriteRunId: () => null,
+        agentRunSlot: () => null,
         anyAgentRun: () => false,
         agentRunWorkspace: () => undefined,
         connectedAgent: async () => null,

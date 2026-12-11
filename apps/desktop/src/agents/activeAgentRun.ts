@@ -11,3 +11,7 @@ export interface ActiveAgentRun {
 }
 
 export type AgentRunDispatch = "run" | "self-test";
+
+// The run holding a workspace's run slot, with the secret dohc gave its
+// process when dohc dispatched it, or null with no run.
+export type AgentRunSlot = { readonly run: ActiveAgentRun; readonly secret: string | null } | null;

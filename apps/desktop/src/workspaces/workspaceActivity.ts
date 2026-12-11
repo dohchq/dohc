@@ -9,7 +9,7 @@ import type {
   WorkspaceEngineCapture,
   WorkspaceEngineCaptureFailure,
 } from "./workspaceEngineCapture";
-import type { ActiveAgentRun } from "../agents/activeAgentRun";
+import type { ActiveAgentRun, AgentRunSlot } from "../agents/activeAgentRun";
 import type {
   WorkspaceObservationCallbacks,
   WorkspaceObservationHandle,
@@ -1208,42 +1208,13 @@ export function createWorkspaceActivity(
     );
   }
 
-  // The chain depth an agent's writes declare while a run holds the slot:
-  // the run's depth, or 0 with no run. An agent writing through the CLI or
-  // MCP during the run writes at the run's depth, whichever agent it is.
-  function agentRunDepth(state: WorkspaceActivityState): number {
-    return state.agentRun?.run.depth ?? 0;
-  }
-
-  // The agent of a run dohc dispatched while it holds the slot, or null. The
-  // CLI writes as that agent for a request that proves it is the run's,
-  // whatever name the request gives, so the run stays one actor.
-  function dispatchedAgent(state: WorkspaceActivityState): string | null {
-    const run = state.agentRun?.run;
-    return run?.dispatch !== undefined ? run.agentId : null;
-  }
-
-  // The secret dohc gave the process of the run it dispatched, while that run
-  // holds the slot, or null. Only a request that carries it is the run's.
-  function dispatchedRunSecret(state: WorkspaceActivityState): string | null {
+  // The run holding the slot, read once by each CLI request. Only a run dohc
+  // dispatched carries its secret, and only while it holds the slot.
+  function agentRunSlot(state: WorkspaceActivityState): AgentRunSlot {
     const slot = state.agentRun;
-    return slot?.run.dispatch !== undefined ? (slot.secret ?? null) : null;
-  }
-
-  // The engine's id for the run dohc dispatched while it holds the slot, or
-  // null. The engine reads that run's agent from its record to choose whose
-  // place in a thread the CLI reads and moves. A self-test has no record.
-  function dispatchedRunId(state: WorkspaceActivityState): string | null {
-    const run = state.agentRun?.run;
-    return run?.dispatch === "run" ? run.agentRunId : null;
-  }
-
-  // The run an agent's writes name while a run holds the slot, whichever
-  // agent writes, as with its depth: a run dohc dispatched or one started
-  // from Settings, or null. A self-test is not agent work and names none.
-  function agentWriteRunId(state: WorkspaceActivityState): string | null {
-    const run = state.agentRun?.run;
-    return run !== undefined && run.dispatch !== "self-test" ? run.agentRunId : null;
+    if (!slot) return null;
+    const secret = slot.run.dispatch !== undefined ? (slot.secret ?? null) : null;
+    return { run: { ...slot.run }, secret };
   }
 
   // The agent run holding the slot, as a local app's invocation is
@@ -1335,11 +1306,7 @@ export function createWorkspaceActivity(
     claimAgentRun,
     clearAgentRun,
     hasAgentRun,
-    agentRunDepth,
-    dispatchedAgent,
-    dispatchedRunSecret,
-    dispatchedRunId,
-    agentWriteRunId,
+    agentRunSlot,
     agentRun,
     agentRunState,
     engineCaptureFor,
