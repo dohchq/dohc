@@ -370,7 +370,16 @@ export function CollectionPage({
       setLoadError(message);
       if (loadNotice.current.message === message) return;
       loadNotice.current.message = message;
-      loadNotice.current.report(fallback, error, () => loadNotice.current.retry(), identity);
+      // Notices drops the row its Try again runs from, so a retry that fails again reports again.
+      loadNotice.current.report(
+        fallback,
+        error,
+        () => {
+          loadNotice.current.message = null;
+          loadNotice.current.retry();
+        },
+        identity,
+      );
     };
     try {
       const result = await bridge().getCollection({
@@ -386,10 +395,9 @@ export function CollectionPage({
       }
       setDetails({ schema: result.schema });
       setLoadError(null);
-      if (loadNotice.current.message !== null) {
-        loadNotice.current.message = null;
-        loadNotice.current.clear?.(identity);
-      }
+      // A row an earlier mount of this tab filed goes too.
+      loadNotice.current.message = null;
+      loadNotice.current.clear?.(identity);
     } catch (error) {
       if (!detailsRequest.isCurrent(request)) return;
       const fallback = "dohc could not load this Collection.";

@@ -591,6 +591,9 @@ describe("CollectionPage", () => {
       ),
     });
     expect(await screen.findByText("Plan")).toBeDefined();
+    // A read that works takes back a row an earlier mount of this tab left, such as before the file was fixed elsewhere.
+    expect(clearNotice).toHaveBeenCalledWith("collection-read:tasks");
+    clearNotice.mockClear();
 
     const valid = await bridge.getCollection();
     bridge.getCollection.mockResolvedValue({
@@ -624,11 +627,9 @@ describe("CollectionPage", () => {
     vi.useRealTimers();
     expect(onError).toHaveBeenCalledTimes(1);
 
-    // The notice's Try again reads the file again.
-    const reads = bridge.getCollection.mock.calls.length;
+    // The notice's Try again reads the file again. Notices drops that row, so a read that fails again reports again.
     act(() => onError.mock.calls[0]![2]!());
-    await waitFor(() => expect(bridge.getCollection.mock.calls.length).toBe(reads + 1));
-    expect(onError).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
 
     bridge.getCollection.mockResolvedValue(valid);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
