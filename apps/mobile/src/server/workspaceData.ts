@@ -190,6 +190,7 @@ const sameMessage = (a: ChatMessage, b: ChatMessage) =>
   a.decisionState === b.decisionState &&
   a.chosenOption === b.chosenOption &&
   a.resolvedByMessageId === b.resolvedByMessageId &&
+  a.deletedAtMs === b.deletedAtMs &&
   sameList(a.options, b.options, equal) &&
   sameList(a.optionDetails, b.optionDetails, equal) &&
   sameList(a.attachments, b.attachments, sameAttachment) &&

@@ -1,3 +1,4 @@
+import { chatWords } from "@dohc/interface-words/notices";
 import { EMOJI_DATA } from "../editor/emojiData";
 import { AgentBadge } from "./AgentBadge";
 import { AutomationBadge } from "./AutomationBadge";
@@ -228,7 +229,7 @@ export function DeletedMessageLine(props: { testId: string; className?: string }
       className={`m-0 flex items-center gap-1.5 text-[13px] leading-[22px] text-muted ${props.className ?? ""}`}
     >
       <Ban size={13} aria-hidden className="shrink-0 text-subtle" />
-      Message deleted
+      {chatWords.messageDeleted}
     </p>
   );
 }

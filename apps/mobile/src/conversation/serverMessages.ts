@@ -1,5 +1,9 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
-import { chatMentions, scanChatLinks } from "@dohc/workspace-contracts/chat-mentions";
+import {
+  chatMentions,
+  formatChatWorkReferenceToken,
+  scanChatLinks,
+} from "@dohc/workspace-contracts/chat-mentions";
 import { continuesRun } from "@dohc/workspace-contracts/conversation";
 import { chatWords } from "@dohc/interface-words/notices";
 import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
@@ -133,7 +137,8 @@ function drawnMessage(
   fills: readonly string[],
   shown?: Shown,
 ): Message {
-  const decision = decisionOf(entry, [], shown);
+  const deleted = entry.deletedAtMs !== undefined;
+  const decision = deleted ? null : decisionOf(entry, [], shown);
   return {
     id: entry.id,
     threadId: entry.threadId,
@@ -147,8 +152,9 @@ function drawnMessage(
       authorGroup: entry.authorName,
       authorUserId: entry.authorUserId,
     },
-    body: [{ text: entry.body }],
-    ...(entry.attachments.length > 0 ? { attachments: entry.attachments } : {}),
+    body: deleted ? [] : [{ text: entry.body }],
+    ...(!deleted && entry.attachments.length > 0 ? { attachments: entry.attachments } : {}),
+    ...(deleted ? { deleted: true as const } : {}),
     ...(replies
       ? { replies: { count: replies.count, last: timeOf(replies.lastMs), people: [] } }
       : {}),
@@ -193,7 +199,7 @@ export function bodySegments(
   candidates: readonly PhoneMention[],
   attachments: readonly ChatAttachment[] = [],
 ): Segment[] {
-  const { files } = scanChatLinks(body);
+  const { files, works } = scanChatLinks(body);
   const objects = attachedObjects(
     files.map((file) => file.path),
     attachments,
@@ -215,6 +221,11 @@ export function bodySegments(
         ...(file.headingAnchor ? { heading: file.headingAnchor } : {}),
         ...(objects.has(file.path) ? { objectId: objects.get(file.path)! } : {}),
       },
+    })),
+    ...works.map((work) => ({
+      start: work.start,
+      end: work.end,
+      segment: { work: work.reference },
     })),
   ].sort((a, b) => a.start - b.start);
   const segments: Segment[] = [];
@@ -283,7 +294,9 @@ export const segmentWords = (segment: Segment): string =>
     ? segment.text
     : "mention" in segment
       ? `@${segment.mention}`
-      : segment.file.slice(segment.file.lastIndexOf("/") + 1);
+      : "work" in segment
+        ? formatChatWorkReferenceToken(segment.work)
+        : segment.file.slice(segment.file.lastIndexOf("/") + 1);
 
 const drawsAsPicture = (path: string) =>
   fileKindForPath(path).displayKind === "image" && !path.toLowerCase().endsWith(".svg");
@@ -628,12 +641,15 @@ const words = (segments: readonly Segment[]) => segments.map(segmentWords).join(
 export function asPost(message: Message, title: string | undefined, nowMs: number): Message {
   const body = words(message.body);
   const newline = body.indexOf("\n");
-  const { heading, excerpt } = title
-    ? postText(title, body)
-    : {
-        heading: (newline === -1 ? body : body.slice(0, newline)).trim(),
-        excerpt: newline === -1 ? "" : body.slice(newline + 1).trim(),
-      };
+  // A deleted post shows no heading, as the desktop's card does, though its thread keeps a title from its first line.
+  const { heading, excerpt } = message.deleted
+    ? { heading: "", excerpt: "" }
+    : title
+      ? postText(title, body)
+      : {
+          heading: (newline === -1 ? body : body.slice(0, newline)).trim(),
+          excerpt: newline === -1 ? "" : body.slice(newline + 1).trim(),
+        };
   const atMs = message.minute * 60_000;
   ensureFormats();
   return {

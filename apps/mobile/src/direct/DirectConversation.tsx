@@ -478,6 +478,7 @@ export function DirectConversationScreen() {
 
   const retryKey =
     activeId ?? (initialPick ? `pick:${initialPick.workspaceId}:${initialPick.memberId}` : null);
+  // The conversation on screen now, which a send or pick that resolves later checks before it paints.
   const retryKeyRef = useRef(retryKey);
   retryKeyRef.current = retryKey;
   useEffect(() => {
@@ -668,8 +669,10 @@ export function DirectConversationScreen() {
           return;
         }
         direct.sent(retryKey, messageId);
-        if (sentDraftKey && !mountedRef.current) drafts.take(sentDraftKey);
-        clear();
+        // The route moved to another conversation while this sent: its composer and history are that one's now.
+        const moved = retryKeyRef.current !== retryKey;
+        if (sentDraftKey && (moved || !mountedRef.current)) drafts.take(sentDraftKey);
+        if (!moved) clear();
         setStaged(finishSend({ committed: true }));
         haptics.landed();
         const mine: DirectMessage = {
@@ -682,6 +685,7 @@ export function DirectConversationScreen() {
           ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
         };
         direct.recordSentMessage(result.conversationId, mine);
+        if (moved) return;
         if (!activeId) {
           promotedIdRef.current = result.conversationId;
           setActiveId(result.conversationId);
@@ -713,6 +717,15 @@ export function DirectConversationScreen() {
           definitiveFailure,
           deleteStaged: (id) => direct.deleteStagedAttachment(id),
         });
+        // Another conversation's composer is on screen: its error line and Try again would act on that one's text.
+        if (retryKeyRef.current !== retryKey) {
+          showToast({
+            tone: "failure",
+            title: `dohc could not send your message to ${name}.`,
+            body: problem ? accountWords.problem(problem, server) : undefined,
+          });
+          return;
+        }
         if (code === "direct_blocked")
           setSendError({ text: `You can't send messages to ${name}.`, retryable: false });
         else if (code === "direct_limit_reached")
@@ -743,6 +756,7 @@ export function DirectConversationScreen() {
       name,
       server,
       staging,
+      showToast,
     ],
   );
 

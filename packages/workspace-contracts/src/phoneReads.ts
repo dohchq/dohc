@@ -112,6 +112,8 @@ const ChatMessage = z
         }),
       ),
     ),
+    /** Set once the relay deleted the message. Its body is then empty. A malformed one reads as absent. */
+    deletedAtMs: z.optional(count).catch(undefined),
   })
   // A message asks a decision exactly when it has a decision's state, and explains each option or none.
   .refine(
@@ -120,6 +122,26 @@ const ChatMessage = z
       (message.optionDetails === undefined ||
         message.optionDetails.length === (message.options?.length ?? 0)),
   );
+
+/** The most work references one phone read resolves. */
+export const PHONE_WORK_REFERENCE_BATCH = 64;
+
+/**
+ * Where a work reference, `@[work:REF]`, opens on the phone: a file by its path, a document Collection by its folder,
+ * a transactional Collection's table, a thread at a message, or a chat it names but the phone can't open by reference.
+ * A malformed one reads as one the reader can't reach.
+ */
+const WorkDestination = z
+  .nullable(
+    z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("file"), path: text() }),
+      z.object({ kind: z.literal("documentCollection"), path: text() }),
+      z.object({ kind: z.literal("collection"), datasetId: text(64), tableId: id }),
+      z.object({ kind: z.literal("thread"), threadId: id, messageId: z.optional(id) }),
+      z.object({ kind: z.literal("chat") }),
+    ]),
+  )
+  .catch(null);
 
 export const PHONE_READS = {
   listFiles: z.discriminatedUnion("ok", [
@@ -213,6 +235,11 @@ export const PHONE_READS = {
     refused("missing"),
   ]),
   fileChats: z.discriminatedUnion("ok", [FileChats.extend({ ok: z.literal(true) }), failed]),
+  /** Each asked reference's destination, or null for one that's missing, deleted, elsewhere or out of reach alike. */
+  workReferences: z.object({
+    ok: z.literal(true),
+    references: z.record(z.string().regex(/^[A-Za-z0-9_-]{43}$/), WorkDestination),
+  }),
   documentRead: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(true), markdown: z.string(), objectId: z.optional(id) }),
     refused("missing", "too-large"),

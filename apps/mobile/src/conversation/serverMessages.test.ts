@@ -174,6 +174,16 @@ describe("bodySegments", () => {
     ]);
   });
 
+  it("draws each work link as its link, to be named once the server says where it opens", () => {
+    const ref = "A".repeat(43);
+    expect(bodySegments(`See @[work:${ref}] now`, candidates)).toEqual([
+      { text: "See " },
+      { work: ref },
+      { text: " now" },
+    ]);
+    expect(segmentWords({ work: ref })).toBe(`@[work:${ref}]`);
+  });
+
   it("leaves a file link in code as text", () => {
     expect(bodySegments("```\n@[a.png]\n```", [])).toEqual([{ text: "```\n@[a.png]\n```" }]);
   });
@@ -261,6 +271,32 @@ describe("bodyBlocks", () => {
 
   it("names a file by its name in an excerpt", () => {
     expect(bodySegments("Look @[trip/a.png]", []).map(segmentWords).join("")).toBe("Look a.png");
+  });
+});
+
+describe("a deleted message", () => {
+  it("keeps its author and time, and shows none of what it held", () => {
+    const deleted = serverMessage(
+      {
+        ...entry("m", "human", "Ice", 0),
+        body: "Gone",
+        attachments: [{ objectId: "object-1", pathHint: "a.png" }],
+        needsDecision: true,
+        decisionState: "open",
+        options: ["Yes", "No"],
+        optionDetails: [null, null],
+        deletedAtMs: at,
+      },
+      null,
+      ["#000000"],
+    );
+    expect(deleted).toMatchObject({ id: "m", deleted: true, body: [] });
+    expect(deleted.author.name).toBe("Ice");
+    expect(deleted).not.toHaveProperty("attachments");
+    expect(deleted.decision ?? null).toBeNull();
+    const post = asPost({ ...deleted, post: true }, "Travel", at);
+    expect(post.title?.map(segmentWords).join("") ?? "").toBe("");
+    expect(post.body.map(segmentWords).join("")).toBe("");
   });
 });
 

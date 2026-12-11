@@ -123,6 +123,7 @@ export function rawChatMessage(
     ...agentRequestsFor(message),
     ...reportedFor(message),
     ...(message.work ? { work: { ...message.work } } : {}),
+    ...(message.deletedAtMs === undefined ? {} : { deletedAtMs: message.deletedAtMs }),
   };
 }
 
