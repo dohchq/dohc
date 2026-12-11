@@ -32,7 +32,11 @@ export type DocumentCollectionRecordsPage =
       readonly collection: DocumentCollectionSummary;
       readonly records: readonly DocumentCollectionRecord[];
       readonly relationLabels: Readonly<Record<string, string>>;
+      /** Each linked record's path, by record ID; empty from an older server. */
+      readonly relationPaths: Readonly<Record<string, string>>;
       readonly nextPath: string | null;
+      /** A search left records unread past the server's scan limit. */
+      readonly truncated: boolean;
     }
   | { readonly kind: "missing" };
 
@@ -183,13 +187,41 @@ export function readDocumentCollectionRecords(
         (result.nextPath !== null && !text(result.nextPath, 1024))
       )
         return null;
-      const relationLabels = Object.fromEntries(
-        Object.entries(result.relationLabels).filter((entry): entry is [string, string] =>
-          text(entry[1], 1024),
-        ),
-      );
-      return { kind: "ready", collection, records, relationLabels, nextPath: result.nextPath };
+      const texts = (raw: unknown) =>
+        isFields(raw)
+          ? Object.fromEntries(
+              Object.entries(raw).filter((entry): entry is [string, string] =>
+                text(entry[1], 1024),
+              ),
+            )
+          : {};
+      return {
+        kind: "ready",
+        collection,
+        records,
+        relationLabels: texts(result.relationLabels),
+        relationPaths: texts(result.relationPaths),
+        nextPath: result.nextPath,
+        truncated: result.truncated === true,
+      };
     },
+    signal,
+  );
+}
+
+/** Where each record ID's record is, by ID, with its title; an ID with no record the server shows is left out. */
+export function readDocumentRecordLinks(
+  client: ServerClient,
+  workspaceId: string,
+  ids: readonly string[],
+  signal: AbortSignal,
+): Promise<Read<Readonly<Record<string, { readonly path: string; readonly title: string }>>>> {
+  return opRead(
+    client,
+    workspaceId,
+    "documentRecordLinks",
+    { ids },
+    (result) => parse(PHONE_READS.documentRecordLinks, result)?.links ?? null,
     signal,
   );
 }

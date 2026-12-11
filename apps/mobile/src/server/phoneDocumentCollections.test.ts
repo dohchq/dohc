@@ -6,6 +6,7 @@ import {
   documentCollectionWrites,
   readDocumentCollectionRecords,
   readDocumentCollections,
+  readDocumentRecordLinks,
   validateCollectionFolderName,
 } from "./phoneDocumentCollections";
 import { testServer } from "./testServer";
@@ -58,6 +59,16 @@ describe("phoneDocumentCollections client & validation", () => {
                     { name: "Status", type: "select", options: ["Todo", "Done"] },
                     { name: "Project", type: "relation", collection: "Projects", many: false },
                   ],
+                  views: [
+                    { name: "Board", kind: "board", groupBy: "Status", dateField: null, sort: [] },
+                    {
+                      name: "Timeline",
+                      kind: "timeline",
+                      groupBy: null,
+                      dateField: null,
+                      sort: [],
+                    },
+                  ],
                 },
               ],
               nextPath: "Tasks/collection.yaml",
@@ -100,6 +111,12 @@ describe("phoneDocumentCollections client & validation", () => {
       collection: "Projects",
       many: false,
     });
+    // A newer server's view kind reads as null beside the views this phone knows; an older server sends no views.
+    expect(list.value[0]?.views).toEqual([
+      { name: "Board", kind: "board", groupBy: "Status", dateField: null, sort: [] },
+      null,
+    ]);
+    expect(list.value[1]?.views).toBeUndefined();
     const page = await readDocumentCollectionRecords(
       client,
       "ws-1",
@@ -110,8 +127,49 @@ describe("phoneDocumentCollections client & validation", () => {
       kind: "ready",
       records: [{ path: "Tasks/Alpha.md", title: "Alpha" }],
       relationLabels: { rec_bbbbbbbbbbbbbbbbbbbbbbbbbb: "Beta" },
+      relationPaths: {},
       nextPath: "Tasks/Alpha.md",
+      truncated: false,
     });
+  });
+
+  it("reads linked records' paths, a search's truncation, and record links", async () => {
+    const server = testServer();
+    const beta = "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    server.on(
+      "POST",
+      "/sync/ws-1/ops/documentCollectionRecords",
+      ops({
+        ok: true,
+        collection: {
+          path: "Tasks",
+          name: "Tasks",
+          description: null,
+          status: "valid",
+          fields: [],
+        },
+        records: [],
+        relationLabels: { [beta]: "Beta" },
+        relationPaths: { [beta]: "Projects/Beta.md", rec_cccccccccccccccccccccccccc: 7 },
+        nextPath: null,
+        truncated: true,
+      }),
+    );
+    server.on(
+      "POST",
+      "/sync/ws-1/ops/documentRecordLinks",
+      ops({ ok: true, links: { [beta]: { path: "Projects/Beta.md", title: "Beta" } } }),
+    );
+    const client = clientOf(server);
+    const signal = new AbortController().signal;
+    expect(
+      (await readDocumentCollectionRecords(client, "ws-1", { collectionPath: "Tasks" }, signal))
+        .value,
+    ).toMatchObject({ relationPaths: { [beta]: "Projects/Beta.md" }, truncated: true });
+    expect((await readDocumentRecordLinks(client, "ws-1", [beta], signal)).value).toEqual({
+      [beta]: { path: "Projects/Beta.md", title: "Beta" },
+    });
+    expect(server.calls.at(-1)?.body).toEqual({ ids: [beta] });
   });
 
   it("handles missing collection and write refusals cleanly", async () => {

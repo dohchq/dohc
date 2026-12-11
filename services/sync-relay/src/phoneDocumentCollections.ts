@@ -78,7 +78,8 @@ import type { StorageContext } from "./storage/context";
 
 export type PhoneDocumentCollectionReadOperation =
   | "documentCollections"
-  | "documentCollectionRecords";
+  | "documentCollectionRecords"
+  | "documentRecordLinks";
 export type PhoneDocumentCollectionWriteOperation =
   | "createDocumentCollection"
   | "createDocumentRecord"
@@ -87,7 +88,9 @@ export type PhoneDocumentCollectionWriteOperation =
 export const isPhoneDocumentCollectionReadOperation = (
   name: string,
 ): name is PhoneDocumentCollectionReadOperation =>
-  name === "documentCollections" || name === "documentCollectionRecords";
+  name === "documentCollections" ||
+  name === "documentCollectionRecords" ||
+  name === "documentRecordLinks";
 export const isPhoneDocumentCollectionWriteOperation = (
   name: string,
 ): name is PhoneDocumentCollectionWriteOperation =>
@@ -265,7 +268,38 @@ const summaryOf = (folder: string, parsed: ReturnType<typeof parseCollectionSche
     : null,
   status: parsed.status,
   fields: parsed.schema.fields as FieldDefinition[],
+  views: parsed.schema.views.map(({ name, kind, groupBy, dateField, sort }) => ({
+    name,
+    kind,
+    groupBy,
+    dateField,
+    sort,
+  })),
 });
+
+const MAX_LINK_IDS = 100;
+/** Where each record ID's record is, as long as no hidden file or folder holds it, with its file name as its title. */
+function recordLinks(
+  ctx: StorageContext,
+  workspaceId: string,
+  ids: Iterable<string>,
+): Record<string, { path: string; title: string }> {
+  const lookup = ctx.db.prepare(
+    "SELECT path FROM sync_relay_current_record_ids WHERE workspace_id=? AND version_id='main' AND record_id=? ORDER BY path LIMIT 1",
+  );
+  const links: Record<string, { path: string; title: string }> = {};
+  ctx.readTx(() => {
+    for (const id of ids) {
+      const hit = lookup.get(workspaceId, id);
+      if (typeof hit?.path === "string" && !hiddenFile(hit.path))
+        links[id] = {
+          path: hit.path,
+          title: clipText(posix.basename(hit.path).replace(/\.md$/i, ""), MAX_DISPLAY_TITLE),
+        };
+    }
+  });
+  return links;
+}
 
 export function runPhoneDocumentCollectionRead(
   storage: SyncRelayStorage,
@@ -277,6 +311,22 @@ export function runPhoneDocumentCollectionRead(
 ): { readonly result: unknown; readonly cursor: string } {
   const ctx = storage as StorageContext;
   const { workspaceId, operation } = input;
+  if (operation === "documentRecordLinks") {
+    const { ids } = parseFields(input.args, ["ids"]);
+    if (
+      !Array.isArray(ids) ||
+      ids.length > MAX_LINK_IDS ||
+      !ids.every((id) => typeof id === "string" && isRecordId(id))
+    )
+      throw badRequest("Invalid record IDs.");
+    return {
+      result: phoneWire("documentRecordLinks", {
+        ok: true,
+        links: recordLinks(ctx, workspaceId, new Set(ids as string[])),
+      }),
+      cursor: currentAccountFeedCursor(storage, workspaceId, null),
+    };
+  }
   if (operation === "documentCollections") {
     const body = parseFields(input.args, ["afterPath"]);
     if (
@@ -447,21 +497,12 @@ export function runPhoneDocumentCollectionRead(
             (Array.isArray(v) ? v.join(" ") : String(v)).toLowerCase().includes(search),
         ),
     );
+  const links = recordLinks(ctx, workspaceId, relationIds);
   const relationLabels: Record<string, string> = {};
-  if (relationIds.size > 0) {
-    const lookup = ctx.db.prepare(
-      "SELECT path FROM sync_relay_current_record_ids WHERE workspace_id=? AND version_id='main' AND record_id=? LIMIT 1",
-    );
-    ctx.readTx(() => {
-      for (const id of relationIds) {
-        const hit = lookup.get(workspaceId, id);
-        if (typeof hit?.path === "string" && !hiddenFile(hit.path))
-          relationLabels[id] = clipText(
-            posix.basename(hit.path).replace(/\.md$/i, ""),
-            MAX_DISPLAY_TITLE,
-          );
-      }
-    });
+  const relationPaths: Record<string, string> = {};
+  for (const [id, link] of Object.entries(links)) {
+    relationLabels[id] = link.title;
+    relationPaths[id] = link.path;
   }
   return {
     result: {
@@ -469,7 +510,10 @@ export function runPhoneDocumentCollectionRead(
       collection: summaryOf(collectionPath, found.parsed),
       records,
       relationLabels,
+      relationPaths,
       nextPath: search ? null : found.hasMore ? found.lastScanned : null,
+      // A search reads at most PHONE_DOC_COLLECTION_MAX_SCAN records, so it says when records were left unread.
+      ...(search && found.hasMore ? { truncated: true } : {}),
     },
     cursor,
   };

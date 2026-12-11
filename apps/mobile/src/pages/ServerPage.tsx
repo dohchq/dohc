@@ -30,6 +30,7 @@ import { PageScrollTop } from "../../modules/page-scroll-top";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { HeaderButton } from "../AndroidHeader";
 import { useBackCloses } from "../backCloses";
+import { choose } from "../confirm";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { PropertyEditorSheet } from "../collections/DocumentCollectionScreens";
 import { copyText, useCopiedMark } from "../copy";
@@ -46,7 +47,10 @@ import {
   parentFolder,
 } from "../server/fileWrites";
 import type { RecordValue } from "../server/phoneCollections";
-import { documentCollectionWrites } from "../server/phoneDocumentCollections";
+import {
+  documentCollectionWrites,
+  readDocumentRecordLinks,
+} from "../server/phoneDocumentCollections";
 import { phoneWrites } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
@@ -241,6 +245,9 @@ function PageScreen(props: {
   );
   const propertyFields = useMemo(() => docCollection?.fields ?? [], [docCollection]);
   const [relationLabels, setRelationLabels] = useState<Readonly<Record<string, string>>>({});
+  // The records this page's relations link to, by ID, as the page reports them and the server finds them.
+  const [relationIds, setRelationIds] = useState<readonly string[]>([]);
+  const [relationPaths, setRelationPaths] = useState<Readonly<Record<string, string>>>({});
   const [editingProp, setEditingProp] = useState<{
     readonly key: string;
     readonly field: FieldDefinition;
@@ -402,9 +409,32 @@ function PageScreen(props: {
   useEffect(() => {
     if (!painted) return;
     web.current?.injectJavaScript(
-      `window.__dohcSetPropertyContext?.(${JSON.stringify({ fields: propertyFields, relationLabels })}); true;`,
+      `window.__dohcSetPropertyContext?.(${JSON.stringify({ fields: propertyFields, relationLabels, linked: Object.keys(relationPaths) })}); true;`,
     );
-  }, [painted, propertyFields, relationLabels]);
+  }, [painted, propertyFields, relationLabels, relationPaths]);
+  // A joined workspace's records aren't looked up: its owner's server answers only the owner.
+  useEffect(() => {
+    if (!data || data.joined || relationIds.length === 0) return;
+    const active = data;
+    const abort = new AbortController();
+    readDocumentRecordLinks(
+      signIn.client,
+      active.workspaceId,
+      relationIds.slice(0, 100),
+      abort.signal,
+    )
+      .then(({ value }) => {
+        if (abort.signal.aborted || !signIn.isCurrent() || !active.isOpen()) return;
+        const found = Object.entries(value);
+        setRelationLabels((cur) => ({
+          ...cur,
+          ...Object.fromEntries(found.map(([id, link]) => [id, link.title])),
+        }));
+        setRelationPaths(Object.fromEntries(found.map(([id, link]) => [id, link.path])));
+      })
+      .catch(() => {});
+    return () => abort.abort();
+  }, [data, relationIds, signIn]);
   useEffect(() => {
     if (!liveProps && pendingPropReq.current !== null) {
       pendingPropReq.current = null;
@@ -604,6 +634,56 @@ function PageScreen(props: {
       })
       .catch(() => {});
   };
+  const editProperty = (key: string, val: RecordValue) => {
+    const defined = propertyFields.find((f) => f.name === key);
+    if (
+      defined
+        ? Array.isArray(val) &&
+          defined.type !== "multi-select" &&
+          !(defined.type === "relation" && defined.many)
+        : val !== null && typeof val === "object"
+    )
+      return;
+    const field = defined ?? inferPropertyField(key, val);
+    fallbackPropReq.current = null;
+    setPropError(null);
+    setPropSaving(false);
+    setEditingProp({ key, field, value: val });
+  };
+  // A relation's row opens the record it links to, or offers each record and Edit; any other row edits.
+  const tapProperty = (key: string, val: RecordValue, editable: boolean) => {
+    const relation = propertyFields.find((f) => f.name === key)?.type === "relation";
+    const links = (relation ? (Array.isArray(val) ? val : [val]) : []).flatMap((id) => {
+      if (typeof id !== "string") return [];
+      const linkPath = relationPaths[id];
+      return linkPath && linkPath !== path
+        ? [{ path: linkPath, title: relationLabels[id] ?? id }]
+        : [];
+    });
+    const open = (linkPath: string) =>
+      router.push({ pathname: "/page", params: { path: linkPath, t0: String(Date.now()) } });
+    if (links.length === 0) {
+      if (editable) editProperty(key, val);
+      return;
+    }
+    const [only] = links;
+    if (only && links.length === 1 && !editable) {
+      open(only.path);
+      return;
+    }
+    void choose({
+      title: key,
+      options: [
+        ...links.map((link) => ({ label: collectionWords.openRecord(link.title) })),
+        ...(editable ? [{ label: collectionWords.edit }] : []),
+      ],
+    }).then((picked) => {
+      if (picked === null || !mountedRef.current) return;
+      const link = links[picked];
+      if (link) open(link.path);
+      else editProperty(key, val);
+    });
+  };
   const handleMessage = (raw: string, from: number) => {
     let data: unknown;
     try {
@@ -624,28 +704,21 @@ function PageScreen(props: {
     if (data.kind === "unsupportedFormat") setNeedsNewer(true);
     if (current && data.kind === "unwritten")
       setUnwritten({ mount: from, text: unwrittenText("why" in data ? data.why : null) });
+    if (current && data.kind === "propertyTap" && "key" in data && typeof data.key === "string")
+      tapProperty(
+        data.key,
+        ("value" in data ? data.value : null) as RecordValue,
+        "editable" in data && data.editable === true && propertiesEditable,
+      );
     if (
       current &&
-      data.kind === "propertyTap" &&
-      propertiesEditable &&
-      "key" in data &&
-      typeof data.key === "string"
+      data.kind === "relationIds" &&
+      "ids" in data &&
+      Array.isArray(data.ids) &&
+      data.ids.every((id) => typeof id === "string")
     ) {
-      const val = ("value" in data ? data.value : null) as RecordValue;
-      const defined = propertyFields.find((f) => f.name === data.key);
-      if (
-        defined
-          ? Array.isArray(val) &&
-            defined.type !== "multi-select" &&
-            !(defined.type === "relation" && defined.many)
-          : val !== null && typeof val === "object"
-      )
-        return;
-      const field = defined ?? inferPropertyField(data.key, val);
-      fallbackPropReq.current = null;
-      setPropError(null);
-      setPropSaving(false);
-      setEditingProp({ key: data.key, field, value: val });
+      const ids = data.ids as string[];
+      setRelationIds((cur) => (cur.join("\n") === ids.join("\n") ? cur : ids));
     }
     if (
       current &&

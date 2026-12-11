@@ -193,6 +193,9 @@ export function mountDocument(page: PageConfig) {
   let propertiesEditable = page.propertiesEditable === true;
   let propertyFields: readonly FieldDefinition[] = page.propertyFields ?? [];
   let relationLabels: Readonly<Record<string, string>> = page.relationLabels ?? {};
+  // The linked records the app found, which a relation's row opens even when it can't be edited.
+  let linked: ReadonlySet<string> = new Set();
+  let postedIds = "";
   const emptyLabel = page.emptyPropertyLabel ?? "—";
   let activeDoc: Y.Doc | null = null;
   let activeLive = false;
@@ -229,9 +232,18 @@ export function mountDocument(page: PageConfig) {
     }
     propertyList.replaceChildren();
     propertyList.hidden = entries.length === 0;
+    const drawnIds = new Set<string>();
     for (const entry of entries) {
-      const canTap =
+      const ids =
+        entry.field?.type === "relation"
+          ? (Array.isArray(entry.value) ? entry.value : [entry.value]).filter(
+              (id): id is string => typeof id === "string" && id !== "",
+            )
+          : [];
+      for (const id of ids) drawnIds.add(id);
+      const editable =
         propertiesEditable && !locked && isEditablePropertyValue(entry.value, entry.field);
+      const canTap = editable || ids.some((id) => linked.has(id));
       const shown = formatProperty(entry.value, entry.field, relationLabels, emptyLabel);
       const row = element("div", canTap ? "property opens" : "property");
       row.append(element("dt", "", entry.key), element("dd", "", shown));
@@ -241,7 +253,12 @@ export function mountDocument(page: PageConfig) {
         row.setAttribute("aria-label", `${entry.key}: ${shown}`);
         const tap = () => {
           endEditing();
-          post("propertyTap", { key: entry.key, value: entry.value ?? null, live: activeLive });
+          post("propertyTap", {
+            key: entry.key,
+            value: entry.value ?? null,
+            live: activeLive,
+            editable,
+          });
         };
         row.addEventListener("click", tap);
         row.addEventListener("keydown", (event) => {
@@ -252,6 +269,12 @@ export function mountDocument(page: PageConfig) {
         });
       }
       propertyList.append(row);
+    }
+    // The app looks up the records these link to, for their names and to open them.
+    const ids = [...drawnIds].sort().join("\n");
+    if (ids !== postedIds) {
+      postedIds = ids;
+      post("relationIds", { ids: [...drawnIds].sort() });
     }
   };
   (
@@ -265,11 +288,13 @@ export function mountDocument(page: PageConfig) {
       __dohcSetPropertyContext?: (ctx: {
         fields?: readonly FieldDefinition[];
         relationLabels?: Readonly<Record<string, string>>;
+        linked?: readonly string[];
       }) => void;
     }
   ).__dohcSetPropertyContext = (ctx) => {
     if (ctx.fields !== undefined) propertyFields = ctx.fields;
     if (ctx.relationLabels !== undefined) relationLabels = ctx.relationLabels;
+    if (ctx.linked !== undefined) linked = new Set(ctx.linked);
     renderProperties(activeDoc);
   };
   // Keystroke to paint: from the browser's `beforeinput` to the frame that shows it. The listener is on the page,
