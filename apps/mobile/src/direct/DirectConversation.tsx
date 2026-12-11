@@ -77,6 +77,7 @@ import {
   createMobileDirectStagingController,
   stageMobileDirectAttachment,
 } from "./directAttachmentActions";
+import { sendLanding } from "./sendLanding";
 import { serverName } from "../server/origin";
 import { phoneWrites } from "../server/phoneWrites";
 import { useTheme, workspaceMarkFills } from "../theme";
@@ -669,10 +670,9 @@ export function DirectConversationScreen() {
           return;
         }
         direct.sent(retryKey, messageId);
-        // The route moved to another conversation while this sent: its composer and history are that one's now.
-        const moved = retryKeyRef.current !== retryKey;
-        if (sentDraftKey && (moved || !mountedRef.current)) drafts.take(sentDraftKey);
-        if (!moved) clear();
+        const landing = sendLanding(retryKey, retryKeyRef.current, mountedRef.current);
+        if (sentDraftKey && landing.takeDraft) drafts.take(sentDraftKey);
+        if (landing.clear) clear();
         setStaged(finishSend({ committed: true }));
         haptics.landed();
         const mine: DirectMessage = {
@@ -685,7 +685,7 @@ export function DirectConversationScreen() {
           ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
         };
         direct.recordSentMessage(result.conversationId, mine);
-        if (moved) return;
+        if (!landing.paint) return;
         if (!activeId) {
           promotedIdRef.current = result.conversationId;
           setActiveId(result.conversationId);
@@ -718,7 +718,7 @@ export function DirectConversationScreen() {
           deleteStaged: (id) => direct.deleteStagedAttachment(id),
         });
         // Another conversation's composer is on screen: its error line and Try again would act on that one's text.
-        if (retryKeyRef.current !== retryKey) {
+        if (!sendLanding(retryKey, retryKeyRef.current, mountedRef.current).paint) {
           showToast({
             tone: "failure",
             title: `dohc could not send your message to ${name}.`,

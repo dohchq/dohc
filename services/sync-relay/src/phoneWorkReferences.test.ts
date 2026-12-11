@@ -40,6 +40,7 @@ const refs = {
   message: "D".repeat(43),
   elsewhere: "E".repeat(43),
   env: "F".repeat(43),
+  chat: "G".repeat(43),
   unknown: "Z".repeat(43),
 } as const;
 
@@ -112,6 +113,7 @@ async function fixture() {
     { reference: refs.plan, target: file("plan"), createdAtMs: 1 },
     { reference: refs.secret, target: file("secret"), createdAtMs: 1 },
     { reference: refs.env, target: file("env"), createdAtMs: 1 },
+    { reference: refs.chat, target: { kind: "chat", channelId: "channel-group" }, createdAtMs: 1 },
     { reference: refs.thread, target: thread, createdAtMs: 1 },
     {
       reference: refs.message,
@@ -164,6 +166,7 @@ describe("a phone's work links", () => {
       [refs.elsewhere]: null,
       // A file the phone never shows, as its file list doesn't.
       [refs.env]: null,
+      [refs.chat]: { kind: "chat" },
       [refs.unknown]: null,
     });
   });
@@ -175,8 +178,8 @@ describe("a phone's work links", () => {
     expect(member[refs.thread]).toEqual({ kind: "thread", threadId: "thread" });
     // A link out of reach answers as one that names nothing.
     expect(
-      [refs.secret, refs.elsewhere, refs.env, refs.unknown].map((each) => member[each]),
-    ).toEqual([null, null, null, null]);
+      [refs.secret, refs.elsewhere, refs.env, refs.chat, refs.unknown].map((each) => member[each]),
+    ).toEqual([null, null, null, null, null]);
     expect(JSON.stringify(member)).not.toContain("private");
     const missing = await denialBytes(await h(ask("nowhere", "cara", { references: [refs.plan] })));
     expect(await denialBytes(await h(ask(ws, "cara", { references: [refs.plan] })))).toBe(missing);

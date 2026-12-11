@@ -22,20 +22,17 @@ type Destination =
   | { kind: "chat" };
 
 function parseReferences(args: unknown): string[] {
-  const references =
-    args !== null && typeof args === "object" && !Array.isArray(args)
-      ? (args as { references?: unknown }).references
-      : undefined;
-  if (
-    !Array.isArray(references) ||
-    references.length === 0 ||
-    references.length > PHONE_WORK_REFERENCE_BATCH ||
-    Object.keys(args as object).length !== 1 ||
-    !references.every((reference) => typeof reference === "string" && REFERENCE.test(reference))
-  )
+  const fields = args !== null && typeof args === "object" && !Array.isArray(args) ? args : {};
+  const references = (fields as { references?: unknown }).references;
+  const count = Array.isArray(references) ? references.length : 0;
+  if (count === 0 || count > PHONE_WORK_REFERENCE_BATCH)
     throw badRequest(
-      `Ask for 1 to ${PHONE_WORK_REFERENCE_BATCH} work references; this asked for ${Array.isArray(references) ? references.length : 0}.`,
+      `Ask for 1 to ${PHONE_WORK_REFERENCE_BATCH} work references; this asked for ${count}.`,
     );
+  if (Object.keys(fields).length !== 1)
+    throw badRequest("A work references read takes only `references`.");
+  if (!(references as unknown[]).every((each) => typeof each === "string" && REFERENCE.test(each)))
+    throw badRequest("Each work reference is 43 letters, digits, `-` or `_`.");
   return [...new Set(references as string[])];
 }
 
@@ -45,7 +42,7 @@ const fileShown = (member: PhoneMember | null, path: string | null): path is str
 
 /**
  * Where a reference the reader may read opens on the phone, or null where the phone can't open it for them: an app,
- * another version than main, a document Collection a Member's phone doesn't read, or anything their reach hides.
+ * another version than main, a document Collection or chat for a Member, or anything their reach hides.
  */
 function destination(
   storage: StorageContext,
@@ -87,8 +84,9 @@ function destination(
             ...(target.kind === "message" ? { messageId: target.messageId } : {}),
           }
         : null;
+    // The phone opens no chat from a link yet, so a Member, whose reach hides some chats, learns nothing of one.
     case "chat":
-      return { kind: "chat" };
+      return member === null ? { kind: "chat" } : null;
     case "app":
       return null;
   }
