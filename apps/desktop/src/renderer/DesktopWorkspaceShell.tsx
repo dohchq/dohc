@@ -9676,8 +9676,8 @@ function WorkspaceShell(props: {
   // useShellDialogs keeps Settings and Cloud sign-in, which belong to the
   // account. The engine rebuild is the refused store's way out, and Stop and
   // restore reports access it already ended, so those stay too. A share
-  // handoff stays, but can't add the share to the stopped workspace. Hooks' own
-  // dialogs hide while stopped, where they render.
+  // handoff and Open a share stay, but can't add the share to the stopped
+  // workspace. Hooks' own dialogs hide while stopped, where they render.
   const closeRecordHistory = recordHistory.close;
   useEffect(() => {
     if (!workspaceStopped) return;
