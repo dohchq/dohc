@@ -96,11 +96,13 @@ final class PageEditingTests: XCTestCase {
     app.launch()
     let page = app.webViews.firstMatch
     XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
-    let spot = page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
-    spot.tap()
+    // The quote sits low on the page, where the keyboard comes up. A tap at its start puts the caret there.
+    let quote = page.staticTexts["Sam: bring the adapter. Portugal uses type F."]
+    XCTAssertTrue(quote.waitForExistence(timeout: 15))
+    quote.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.25)).tap()
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15), "A tap should bring up the on-screen keyboard")
     app.typeText("Before the emoji. ")
-    // The long press goes on the typed text once it sits above the keyboard, not on the spot under the keyboard.
+    // The long press goes on the typed text once it sits above the keyboard, not where the tap was, under the keyboard.
     let typed = page.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Before the emoji.")).firstMatch
     XCTAssertTrue(typed.waitForExistence(timeout: 15), "The typed text should reach the page")
     let keyboard = app.keyboards.firstMatch
