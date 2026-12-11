@@ -15,11 +15,15 @@ export function generateDatasetOperations(value: DatasetDefinition): string {
   const vector = definition.tables.some((table) =>
     table.fields.some((field) => field.type === "vector"),
   );
-  const source = vector
+  let source = vector
     ? operationsSource
         .replace(VALID_ANCHOR, `${VALID_ANCHOR}\n${VECTOR_VALID}`)
         .replaceAll(JSON_ANCHOR, `field.type === 'vector' || ${JSON_ANCHOR}`)
     : operationsSource;
+  // Row rule lines, likewise, are added only where an operation declares one.
+  if (definition.operations.some((operation) => operation.rowFilter || operation.rowStamp))
+    for (const [anchor, replacement] of ROW_RULES)
+      source = source.replace(anchor, () => replacement);
   return `const definition = ${JSON.stringify(definition)};\n${source}`;
 }
 
@@ -38,6 +42,44 @@ const VECTOR_VALID =
   "    case 'vector': return Array.isArray(value) && value.length === field.dimensions && value.every(item => typeof item === 'number' && Number.isFinite(item));";
 // encode and decode store a vector as JSON text, as they store a multi-select.
 const JSON_ANCHOR = "field.type === 'multi-select' || field.relation?.many";
+
+// The caller value a row rule needs, or null for the owner and automations, who reach every record and stamp null.
+// A caller without the value is refused, so a filter never matches records that hold none.
+// The current-row check runs inside the operation's transaction, so the edit or delete that follows reaches only that record.
+const ROW_RULES: Array<[anchor: string, replacement: string]> = [
+  [
+    "function invalid(ctx) { ctx.refuse('invalid_input', 'Check the fields and try again.'); }",
+    String.raw`function invalid(ctx) { ctx.refuse('invalid_input', 'Check the fields and try again.'); }
+function rowOwner(ctx, operation) {
+  const rule = operation.rowFilter ? operation.rowFilter.equals : operation.rowStamp?.value;
+  if (rule === undefined || ctx.caller.kind === 'owner' || ctx.caller.kind === 'automation') return null;
+  const value = rule === 'caller.grantId' ? ctx.caller.grantId : ctx.caller.kind === 'link' ? ctx.caller.appUserId : ctx.caller.kind === 'named' ? ctx.caller.userId : undefined;
+  if (typeof value === 'string' && value.length) return value;
+  if (ctx.caller.kind === 'link') ctx.refuse('sign_in_required', 'Sign in to use this.');
+  ctx.refuse('forbidden', 'You do not have access to this operation.');
+}`,
+  ],
+  [
+    "  if (!object(input)) invalid(ctx);",
+    "  const owner = rowOwner(ctx, operation);\n  if (!object(input)) invalid(ctx);",
+  ],
+  [
+    "  const name = q(table.sqlName), pk = q(table.primaryKey);",
+    "  const name = q(table.sqlName), pk = q(table.primaryKey);\n  const ownerField = table.fields.find(field => field.fieldId === (operation.rowFilter || operation.rowStamp)?.fieldId);",
+  ],
+  [
+    "    const column = q(sortField.sqlColumn), terms = [], params = [], compare = direction === 'asc' ? '>' : '<';",
+    "    const column = q(sortField.sqlColumn), terms = [], params = [], compare = direction === 'asc' ? '>' : '<';\n    if (owner !== null) { terms.push(q(ownerField.sqlColumn) + ' = ?'); params.push(owner); }",
+  ],
+  [
+    "    let id = supplied.find(entry => entry.field.sqlColumn === table.primaryKey)?.value;",
+    "    if (ownerField) supplied.push({field:ownerField,value:owner});\n    let id = supplied.find(entry => entry.field.sqlColumn === table.primaryKey)?.value;",
+  ],
+  [
+    " + ' WHERE ' + pk + '=?',[id])[0];",
+    " + ' WHERE ' + pk + '=?' + (owner === null ? '' : ' AND ' + q(ownerField.sqlColumn) + ' = ?'),owner === null ? [id] : [id,owner])[0];",
+  ],
+];
 
 // This source runs inside the existing synchronous, transaction-scoped guest API.
 const operationsSource = String.raw`

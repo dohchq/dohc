@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { type DatasetDefinition, type DatasetRevision } from "@dohc/security-contract/dataset";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetSchemaChange } from "@dohc/cli/dataset";
 import { DatasetSchemaChangeError, generateDatasetSchemaChange } from "./datasetSchemaChanges";
 import { invalidateDatasetAddresses, resolveDatasetAddress } from "./datasetAddress";
@@ -584,6 +585,40 @@ it("changes a joined workspace's Collection rules on its server as an Admin, edi
   await expect(
     admin("admin", { action: "archive", workspaceId: "w", datasetPath: "people/dataset.json" }),
   ).rejects.toThrow("Open the original workspace to manage this Collection.");
+});
+
+it("refuses to change a field that keeps each person's records separate", () => {
+  const ruled = structuredClone(definition);
+  ruled.tables[0]!.fields.push({
+    fieldId: id(20),
+    name: "Placed by",
+    sqlColumn: "placed_by",
+    type: "text",
+    required: false,
+    unique: false,
+  });
+  ruled.operations.find((operation) => operation.name === "submit")!.rowStamp = {
+    fieldId: id(20),
+    value: "caller.id",
+  };
+  const generated = generateDatasetSources(ruled);
+  const sources = {
+    schemaSql: generated.files[ruled.schemaPath]!,
+    operationSource: generated.files[ruled.operationsPath]!,
+  };
+  const revision = describeDatasetRevision({
+    definition: generated.definition,
+    revision: 1,
+    ...sources,
+  });
+  for (const required of [false, true])
+    expect(() =>
+      generateDatasetSchemaChange({
+        revision,
+        ...sources,
+        change: { kind: "changeField", tableId: id(2), fieldId: id(20), type: "text", required },
+      }),
+    ).toThrow("Placed by keeps each person's records separate. Remove its row rules");
 });
 
 it("changes a field after a field is added to a Collection with a vector", async () => {

@@ -138,6 +138,12 @@ describe("dataset form generation", () => {
     const privateRevision = structuredClone(approvedRevision);
     privateRevision.definition.operations[0]!.access = "owner";
     expect(() => generate({ approvedRevision: privateRevision })).toThrow(/public create/);
+    // A form's visitors don't sign in, so a create keeping each person's records refuses them.
+    const perPerson = structuredClone(approvedRevision);
+    perPerson.definition.operations[0]!.rowStamp = { fieldId: id(6), value: "caller.id" };
+    expect(() => generate({ approvedRevision: perPerson })).toThrow(/don't sign in/);
+    perPerson.definition.operations[0]!.rowStamp = { fieldId: id(6), value: "caller.grantId" };
+    expect(generate({ approvedRevision: perPerson }).files["app.publish.json"]).toBeDefined();
     const related = structuredClone(approvedRevision);
     related.definition.tables[0]!.fields[1] = {
       ...datasetColumnFields(related.definition.tables[0]!)[1]!,
@@ -178,6 +184,9 @@ describe("dataset form generation", () => {
     expect(JSON.parse(files["app.publish.json"]!).dataset.operationIds).toEqual([id(7), id(8)]);
     expect(files["frontend.js"]).toContain('"operation":"choices"');
     expect(files["frontend.js"]).not.toMatch(/PRIVATE_SQL|PRIVATE_RULES|Private note/);
+    value.definition.operations[1]!.rowFilter = { fieldId: id(6), equals: "caller.id" };
+    expect(() => generate({ approvedRevision: value, relationChoices })).toThrow(/public read/);
+    delete value.definition.operations[1]!.rowFilter;
     for (const access of ["owner", "helper"] as const) {
       value.definition.operations[1]!.access = access;
       expect(() => generate({ approvedRevision: value, relationChoices })).toThrow(/public read/);

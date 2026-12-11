@@ -135,6 +135,16 @@ export function generateDatasetSchemaChange(input: {
         throw new Error(
           `${field.name} is a vector. Change it in the Collection's source, then choose Review source change.`,
         );
+      if (
+        original.operations.some(
+          (operation) =>
+            operation.rowFilter?.fieldId === field.fieldId ||
+            operation.rowStamp?.fieldId === field.fieldId,
+        )
+      )
+        throw new Error(
+          `${field.name} keeps each person's records separate. Remove its row rules in the Collection's source first.`,
+        );
       if (!generated) {
         const actions = original.operations
           .filter((operation) => operation.fieldIds.includes(field.fieldId))

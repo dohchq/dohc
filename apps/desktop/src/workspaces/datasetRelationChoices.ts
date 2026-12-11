@@ -7,6 +7,7 @@ import {
   parseDatasetRevision,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
+import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 
 /** Prepare a separate source revision. Only owner approval can activate the public read action. */
 export function generateDatasetRelationChoices(input: {
@@ -50,9 +51,17 @@ export function generateDatasetRelationChoices(input: {
   );
   const parsed = parseDatasetDefinition(definition);
   const quote = (value: string) => `"${value}"`;
-  const operationSource =
-    input.operationSource +
-    `\n;(() => {\nconst settings = ${JSON.stringify({ name, table: quote(target.sqlName), key: quote(key.sqlColumn), label: quote(label.sqlColumn), keyFieldId: key.fieldId, labelFieldId: label.fieldId, numeric: key.type === "number" })};\n${READ_SOURCE}\n})();\n`;
+  // Row rules need dohc's generated source, so their Collection gets a generated read.
+  // It returns empty labels as null and searches only text and select fields.
+  const ruled = parsed.operations.some((operation) => operation.rowFilter || operation.rowStamp);
+  if (ruled && (!label.required || label.type === "number"))
+    throw Error(
+      "This Collection keeps each person's records separate, so its public label must be a required text or select field.",
+    );
+  const operationSource = ruled
+    ? generateDatasetOperations(parsed)
+    : input.operationSource +
+      `\n;(() => {\nconst settings = ${JSON.stringify({ name, table: quote(target.sqlName), key: quote(key.sqlColumn), label: quote(label.sqlColumn), keyFieldId: key.fieldId, labelFieldId: label.fieldId, numeric: key.type === "number" })};\n${READ_SOURCE}\n})();\n`;
   const descriptorPath = posix.join(directory, "revision.json"),
     migrationPath = posix.join(directory, "migration.sql"),
     migrationSql = "SELECT 1;";

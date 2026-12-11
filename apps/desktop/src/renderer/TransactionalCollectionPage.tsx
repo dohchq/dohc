@@ -2579,7 +2579,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     props.onCreateForm &&
     operations.some(
       (operation) =>
-        operation.kind === "create" && operation.access === "link" && !operation.readOnly,
+        operation.kind === "create" &&
+        operation.access === "link" &&
+        !operation.readOnly &&
+        operation.rowStamp?.value !== "caller.id",
     );
   const savedPages =
     props.copy && "coverage" in props.copy && props.copy.coverage === "saved-pages";

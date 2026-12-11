@@ -43,6 +43,11 @@ export function generateDatasetFormSources(input: DatasetFormInput): {
   ) {
     throw new Error("Choose an approved public create action for this Collection.");
   }
+  // A form has no sign-in, so its visitors have no id of their own.
+  if (operation.rowStamp?.value === "caller.id")
+    throw new Error(
+      "This create action keeps each person's records separate. A form's visitors don't sign in, so choose another action.",
+    );
   if (
     !Array.isArray(input.fieldIds) ||
     !input.fieldIds.length ||
@@ -106,6 +111,7 @@ export function generateDatasetFormSources(input: DatasetFormInput): {
         read.kind !== "read" ||
         !read.readOnly ||
         read.access !== "link" ||
+        read.rowFilter?.equals === "caller.id" ||
         read.tableId !== target.tableId ||
         !label ||
         !["text", "number", "select"].includes(label.type) ||

@@ -288,4 +288,122 @@ describe("initial dataset source", { timeout: 60_000 }, () => {
       expect(() => generateDatasetSources(next)).toThrow(/vector|dimensions/);
     }
   });
+
+  it("keeps each person's records to themselves, and lets the owner and automations reach them all", async () => {
+    const definition = fixture();
+    definition.tables[0]!.fields.push(field(12, "placed_by"));
+    const ruled = (
+      n: number,
+      name: string,
+      kind: DatasetOperation["kind"],
+      fieldIds: string[],
+      rule: Pick<DatasetOperation, "rowFilter" | "rowStamp"> = {
+        rowFilter: { fieldId: id(12), equals: "caller.id" },
+      },
+      access: DatasetOperation["access"] = "link",
+    ): DatasetOperation => ({
+      operationId: id(n),
+      tableId: id(2),
+      name,
+      label: name,
+      kind,
+      access,
+      readOnly: kind === "read",
+      fieldIds,
+      ...rule,
+    });
+    definition.operations.push(
+      ruled(30, "mine", "read", [id(3), id(4)]),
+      ruled(31, "add", "create", [id(4)], {
+        rowStamp: { fieldId: id(12), value: "caller.id" },
+      }),
+      ruled(32, "rename", "edit", [id(4)]),
+      ruled(33, "drop", "delete", []),
+      ruled(34, "shared", "read", [id(4)], {
+        rowFilter: { fieldId: id(12), equals: "caller.grantId" },
+      }),
+      ruled(35, "everyone", "read", [id(3), id(4), id(12)], {}, "owner"),
+      ruled(36, "assign", "edit", [id(12)], {}, "owner"),
+    );
+    const app = await runtime(definition);
+    const alice = { ...link, principalId: "visitor-a", appUserId: "alice" };
+    const bob = { ...link, principalId: "visitor-b", appUserId: "bob" };
+    const carol = {
+      kind: "named",
+      userId: "carol",
+      grantId: "team",
+      access: "edit",
+      helper: false,
+    };
+    const add = async (name: string, caller: JsonValue) =>
+      ((await app.call("add", { values: { [id(4)]: name } }, caller)).result as { id: string }).id;
+    const names = async (caller: JsonValue, input: JsonValue = {}) =>
+      (
+        (await app.call("mine", input, caller)).result as { rows: { values: JsonValue }[] }
+      ).rows.map((row) => (row.values as Record<string, string>)[id(4)]);
+    const a1 = await add("A1", alice);
+    const b1 = await add("B1", bob);
+    await add("C1", carol);
+    const o1 = await add("O1", owner);
+
+    // A create stamps who placed the record; a visitor can't name someone else.
+    await expect(
+      app.call("add", { values: { [id(4)]: "Forged", [id(12)]: "bob" } }, alice),
+    ).rejects.toThrow("Check the fields");
+    expect(
+      (
+        (await app.call("everyone", {})).result as { rows: { values: Record<string, JsonValue> }[] }
+      ).rows
+        .map((row) => [row.values[id(4)], row.values[id(12)]])
+        .sort(),
+    ).toEqual([
+      ["A1", "alice"],
+      ["B1", "bob"],
+      ["C1", "carol"],
+      ["O1", null],
+    ]);
+
+    // Reads, searches and groups see only the caller's records.
+    expect(await names(alice)).toEqual(["A1"]);
+    expect(await names(bob)).toEqual(["B1"]);
+    expect(await names(carol)).toEqual(["C1"]);
+    expect((await names(owner)).sort()).toEqual(["A1", "B1", "C1", "O1"]);
+    expect(
+      (await names({ kind: "automation", automationId: `collection:${id(1)}#1` })).length,
+    ).toBe(4);
+    expect(await names(alice, { search: "1" })).toEqual(["A1"]);
+    expect((await app.call("mine", { groupBy: id(4), limit: 8 }, alice)).result).toMatchObject({
+      groups: ["A1"],
+    });
+
+    // Another person's record answers as if it doesn't exist.
+    await expect(
+      app.call("rename", { id: b1, expectedVersion: 1, values: { [id(4)]: "Mine now" } }, alice),
+    ).rejects.toThrow("no longer exists");
+    await expect(app.call("drop", { id: b1, expectedVersion: 1 }, alice)).rejects.toThrow(
+      "no longer exists",
+    );
+    await app.call("rename", { id: a1, expectedVersion: 1, values: { [id(4)]: "A2" } }, alice);
+    await app.call("drop", { id: a1, expectedVersion: 2 }, alice);
+    expect(await names(alice)).toEqual([]);
+    expect(await names(bob)).toEqual(["B1"]);
+
+    // A visitor who hasn't signed in is asked to, before anything else is checked.
+    for (const [operation, input] of [
+      ["mine", {}],
+      ["add", { values: { [id(4)]: "Anonymous" } }],
+      ["drop", { id: b1, expectedVersion: 1 }],
+      ["mine", "not an object"],
+    ] as const)
+      await expect(app.call(operation, input, link)).rejects.toMatchObject({
+        refusal: { code: "sign_in_required" },
+      });
+
+    // A share link's records: the owner hands one to the link, and every visitor of it sees it.
+    await app.call("assign", { id: o1, expectedVersion: 1, values: { [id(12)]: "share" } });
+    expect((await app.call("shared", {}, link)).result).toMatchObject({
+      rows: [{ id: o1, values: { [id(4)]: "O1" } }],
+    });
+    expect((await app.call("shared", {}, carol)).result).toMatchObject({ rows: [] });
+  });
 });

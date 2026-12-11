@@ -66,6 +66,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
       operation.tableId === tableId &&
       operation.kind === "create" &&
       operation.access === "link" &&
+      operation.rowStamp?.value !== "caller.id" &&
       !operation.readOnly,
   );
   const [operationId, setOperationId] = useState(operations[0]?.operationId ?? "");
@@ -94,6 +95,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
           action.kind === "read" &&
           action.readOnly &&
           action.access === "link" &&
+          action.rowFilter?.equals !== "caller.id" &&
           action.tableId === relation.tableId &&
           action.fieldIds.includes(relation.fieldId),
       )
@@ -490,7 +492,13 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                               {dataset.tables
                                 .find((table) => table.tableId === field.relation?.tableId)
                                 ?.fields.filter((label) =>
-                                  ["text", "number", "select"].includes(label.type),
+                                  // Row rules give choices a generated read: it searches text and select, and needs a label.
+                                  dataset.operations.some(
+                                    (operation) => operation.rowFilter || operation.rowStamp,
+                                  )
+                                    ? (label.type === "text" || label.type === "select") &&
+                                      label.required
+                                    : ["text", "number", "select"].includes(label.type),
                                 )
                                 .map((label) => (
                                   <option key={label.fieldId} value={label.fieldId}>

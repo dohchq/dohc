@@ -122,6 +122,32 @@ function baseDefinition(): DatasetDefinition {
 }
 
 describe("assessAppDatasetDrift", () => {
+  it("asks for approval again when an action changes whose records it reaches, in every scope", () => {
+    const before = baseDefinition();
+    before.operations[1]!.fieldIds = [id(4)];
+    const rev1 = makeRevision(before, 1);
+    const cap = resolveAppDatasetCapability(
+      {
+        kind: "dataset",
+        datasetId: rev1.datasetId,
+        revision: rev1.revision,
+        revisionSha256: rev1.revisionSha256,
+        operationIds: [id(10), id(11)],
+      },
+      rev1,
+    );
+    const after = structuredClone(before);
+    after.operations[0]!.rowFilter = { fieldId: id(5), equals: "caller.id" };
+    const rev2 = makeRevision(after, 2, { schemaSql: "schema-v1" });
+    for (const scope of ["local", "link", "workspace", "owner"] as const)
+      expect(
+        assessAppDatasetDrift(cap, rev2, { scope, bindingCurrent: true, pinnedRevision: rev1 }),
+      ).toEqual({
+        status: "incompatible",
+        reasons: ['Action "List clients" changed whose records it reaches.'],
+      });
+  });
+
   it("marks current bindings compatible and preserves access across rename-only previews only when currently valid", () => {
     const rev1 = makeRevision(baseDefinition(), 1);
     const cap = resolveAppDatasetCapability(

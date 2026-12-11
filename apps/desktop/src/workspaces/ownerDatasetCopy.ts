@@ -303,7 +303,7 @@ export async function createOwnerDatasetCopy(
     const approved = parseDatasetRevision(JSON.parse(definitionJson));
     // The authority's own description projection: schema-only fields are not Collection controls.
     const dataset = parseDatasetDescription(
-      describeApprovedDataset(approved, approved.definition.operations),
+      describeApprovedDataset(approved, approved.definition.operations, { owner: true }),
     );
     described = { json: definitionJson, dataset };
     return dataset;
