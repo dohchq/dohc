@@ -11,6 +11,7 @@ import type { EmailMessage } from "@dohc/workspace-auth/smtp";
 import { datasetBaseFolder, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
 import { compileClosedApp } from "../../../apps/desktop/src/workspaces/closedAppCompiler";
 import { sourceCaptureAdapter } from "../../../apps/desktop/src/testing/sourceCaptureAdapter";
 import {
@@ -129,7 +130,7 @@ async function fixture(pool: Pool) {
   const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
   const datasetFile = Buffer.from(JSON.stringify(definition));
   const manifest = {
-    version: 1,
+    version: APP_PUBLISH_VERSION,
     entryPath: "app.tsx",
     inputs: ["app.tsx"],
     packageMap: {},

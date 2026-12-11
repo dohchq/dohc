@@ -4,7 +4,7 @@ exports[`app source generation > matches the starter fixture 1`] = `
 [
   {
     "content": "{
-  "version": 3,
+  "version": 4,
   "entryPath": "src/App.tsx"
 }
 ",

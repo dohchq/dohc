@@ -8,7 +8,7 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "entryPath": "src/App.tsx",
   "dataset": {
     "kind": "dataset",
@@ -20,7 +20,7 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 Rules:
 
-- Always include `"version": 3` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 3 is the current level. When you write or change an app's code, set `version` to 3 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", ask the person to update dohc. Do not edit the app.
+- Always include `"version": 4` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 4 is the current level. When you write or change an app's code, set `version` to 4 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", ask the person to update dohc. Do not edit the app.
 - `inputs` is optional. When omitted, dohc discovers the app folder's source files automatically. When provided, every path is relative to the app folder and must include `entryPath`.
 - `packageMap` is optional and defaults to `{}`.
 - `dataset.datasetPath` is relative to the workspace root and ends in `dataset.json`.
