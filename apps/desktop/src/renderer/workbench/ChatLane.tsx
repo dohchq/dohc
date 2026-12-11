@@ -561,8 +561,10 @@ export function ChatLane(props: {
       });
       if (current !== token.current) return;
       // A reply that saved is not posted again, so this does not throw for it.
-      if (!("failure" in result))
+      if (!("failure" in result)) {
+        if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
         show({ message: result.message, decisions: result.resolved ?? [] });
+      }
       const resolveFailure = result.resolveFailures?.[0];
       if (resolveFailure)
         onError(
@@ -573,7 +575,7 @@ export function ChatLane(props: {
         reportUnshown("Sent your reply. dohc could not show it yet.", result.failure);
       void refresh();
     },
-    [onError, postThreadIds, refresh, reportUnshown, show, workspaceId],
+    [onError, postThreadIds, props.onAgentWaitsForTrust, refresh, reportUnshown, show, workspaceId],
   );
 
   const liveRunId = dispatch?.liveRunId ?? null;
