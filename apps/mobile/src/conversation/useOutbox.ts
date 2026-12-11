@@ -30,18 +30,14 @@ export function useOutboxState(outbox: WriteOutbox | null): OutboxState | null {
 }
 
 /**
- * A conversation's write controller, made again when its outbox, gate or scope changes. `isCurrent` must say whether
+ * A conversation's write controller, made again when its outbox or scope changes. `isCurrent` must say whether
  * the screen still shows the account and workspace it was made for.
  */
 export function useConversationWrites(
   outbox: WriteOutbox | null,
-  enabled: boolean,
   isCurrent: () => boolean,
 ): ConversationWrites {
-  return useMemo(
-    () => createConversationWrites({ outbox, enabled, isCurrent }),
-    [outbox, enabled, isCurrent],
-  );
+  return useMemo(() => createConversationWrites({ outbox, isCurrent }), [outbox, isCurrent]);
 }
 
 /** What a message only this phone has offers: Send on a withheld one, Copy, and Discard. */

@@ -5,7 +5,7 @@ type Store = Pick<WorkspaceData, "prefetch" | "prefetchAhead">;
 
 export const PREFETCHED_UNREAD = 3;
 
-/** Reads a chat's stream before it opens, and its lanes where phone writes are on. */
+/** Reads a chat's stream before it opens, and its lanes where the workspace takes writes. */
 export function prefetchChat(
   data: Pick<WorkspaceData, "prefetch">,
   row: Pick<ChatRowData, "id">,
@@ -15,11 +15,14 @@ export function prefetchChat(
   if (writes) data.prefetch(views.lanes(row.id));
 }
 
-/** Queues the top chats (unread first) and Home's files on the polite read-ahead lane once per store. */
-export function unreadPrefetch(writes: boolean) {
+/**
+ * Queues the top chats (unread first) and Home's files on the polite read-ahead lane once per store, with each chat's
+ * lanes where the store takes writes.
+ */
+export function unreadPrefetch() {
   let warmedChats: Store | null = null;
   let warmedFiles: Store | null = null;
-  return (data: Store, sections: readonly ChatSection[]) => {
+  return (data: Store, sections: readonly ChatSection[], writes: boolean) => {
     const queued: View<unknown>[] = [];
     if (warmedChats !== data) {
       const active = sections

@@ -64,14 +64,12 @@ export function lanesOf(context: {
 }
 
 /**
- * Why the composer can't send now, or null when it can. `off`: phone writes are off in this build. `deleting`: a Sign
- * out's delete failed, so nothing is added. `loading`, `locked`, `failed` and `damaged` are the outbox reading its
- * records.
+ * Why the composer can't send now, or null when it can. `deleting`: a Sign out's delete failed, so nothing is added.
+ * `loading`, `locked`, `failed` and `damaged` are the outbox reading its records.
  */
-export type Blocked = "off" | "deleting" | "loading" | "locked" | "failed" | "damaged" | null;
+export type Blocked = "deleting" | "loading" | "locked" | "failed" | "damaged" | null;
 
-export function blockedBy(state: OutboxState, enabled: boolean): Blocked {
-  if (!enabled) return "off";
+export function blockedBy(state: OutboxState): Blocked {
   if (state.deletion !== "none") return "deleting";
   return state.status === "ready" ? null : state.status;
 }
@@ -346,16 +344,12 @@ export interface ConversationWrites {
   discard(target: DiscardTarget): Promise<DiscardOutcome>;
 }
 
-/**
- * `enabled` is the build's gate: off, nothing reaches the outbox. `isCurrent` says whether the screen's account and
- * workspace are still the ones it asked for.
- */
+/** `isCurrent` says whether the screen's account and workspace are still the ones it asked for. */
 export function createConversationWrites(options: {
   readonly outbox: WriteOutbox | null;
-  readonly enabled: boolean;
   readonly isCurrent: () => boolean;
 }): ConversationWrites {
-  const { outbox, enabled, isCurrent } = options;
+  const { outbox, isCurrent } = options;
   // One submit at a time, and one Send or Discard at a time per record, so a second tap does nothing.
   const running = new Set<string>();
   // Checked when the action runs, so Discard's confirmation answered after a workspace change asks nothing.
@@ -363,7 +357,7 @@ export function createConversationWrites(options: {
     key: string,
     run: (outbox: WriteOutbox) => Promise<T>,
   ): Promise<T | { readonly kind: "blocked" } | { readonly kind: "stale" }> {
-    if (!enabled || !outbox || running.has(key) || blockedBy(outbox.state(), enabled) !== null)
+    if (!outbox || running.has(key) || blockedBy(outbox.state()) !== null)
       return { kind: "blocked" };
     if (!isCurrent()) return { kind: "stale" };
     running.add(key);

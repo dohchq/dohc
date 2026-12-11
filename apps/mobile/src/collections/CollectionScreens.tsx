@@ -40,7 +40,6 @@ import type {
   RecordValue,
   RelationLabels,
 } from "../server/phoneCollections";
-import { phoneWrites } from "../server/phoneWrites";
 import type { ReadProblem } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
@@ -69,8 +68,8 @@ import { NewRecordSheet } from "./NewRecordSheet";
 
 // A Collection's records, from Home, and one record. The list reads its first table, or the one chosen, 50 records at
 // a time, the next page as it nears its end. Pulling down, and a return to the foreground, read the Collection again.
-// Errors show in place, as on any screen outside the tabs. With phone writes on, New record in the list's header adds
-// a record and opens it, and Delete in a record's header asks first, then deletes it and leaves its screen.
+// Errors show in place, as on any screen outside the tabs. New record in the list's header adds a record and opens it,
+// and Delete in a record's header asks first, then deletes it and leaves its screen.
 
 const nothing = () => () => undefined;
 
@@ -208,7 +207,7 @@ function Records({
     if (picked !== null) items[picked]?.run();
   };
   const showSort = sortable.length > 0 && !view?.refused;
-  const showCreate = phoneWrites && table?.canCreate;
+  const showCreate = table?.canCreate;
   const sheetOpen =
     creating && Boolean(showCreate && table && newKey && table.createFields.length > 0);
 
@@ -481,8 +480,8 @@ const RecordRow = memo(function RecordRow(props: {
 });
 
 /**
- * The record opened from the list, which stays while a refresh of the list reads pages without it. With phone writes
- * on, a field the Collection lets the phone change opens its editor, and the record's last change shows on its field:
+ * The record opened from the list, which stays while a refresh of the list reads pages without it. A field the
+ * Collection lets the phone change opens its editor, and the record's last change shows on its field:
  * saving, or why it didn't save with what to do next. Undo in the header reverses the last saved edit.
  */
 export function RecordScreen() {
@@ -549,8 +548,8 @@ export function RecordScreen() {
     if (from && recordKey(from.datasetId, from.tableId, from.recordId) === key)
       edit(change.fieldId, change.value);
   };
-  const undo = phoneWrites && !deleting && canUndo(last);
-  const canDelete = phoneWrites && table.canDelete && record.version !== null;
+  const undo = !deleting && canUndo(last);
+  const canDelete = table.canDelete && record.version !== null;
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -592,7 +591,6 @@ export function RecordScreen() {
           ? { ...record, values: { ...record.values, [field.fieldId]: pending.change.value } }
           : record;
         const editable =
-          phoneWrites &&
           field.editable &&
           editorKind(field) !== null &&
           record.version !== null &&

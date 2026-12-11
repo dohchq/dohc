@@ -13,7 +13,6 @@ import {
 } from "@dohc/security-contract/direct-messages";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import {
-  LegendList,
   type LegendListRef,
   type OnViewableItemsChangedInfo,
   type ViewabilityConfig,
@@ -79,7 +78,6 @@ import {
 } from "./directAttachmentActions";
 import { sendLanding } from "./sendLanding";
 import { serverName } from "../server/origin";
-import { phoneWrites } from "../server/phoneWrites";
 import { useTheme, workspaceMarkFills } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
@@ -509,7 +507,7 @@ export function DirectConversationScreen() {
   const clearSendError = useCallback(() => setSendError(null), []);
 
   const pickAttachments = useCallback(() => {
-    if (!phoneWrites || !direct || blocked || sending) return;
+    if (!direct || blocked || sending) return;
     const mineKey = retryKeyRef.current;
     const mineGen = staging.generation();
     const isCurrent = () =>
@@ -641,7 +639,6 @@ export function DirectConversationScreen() {
       const attachments = staging.list();
       const attachmentIds = attachments.map((entry) => entry.attachmentId);
       if (
-        !phoneWrites ||
         !direct ||
         (!body && attachmentIds.length === 0) ||
         !retryKey ||
@@ -798,7 +795,7 @@ export function DirectConversationScreen() {
 
   const toggleBlock = useCallback(
     async (nextBlocked: boolean) => {
-      if (!phoneWrites || !direct || !activeId || blocking) return;
+      if (!direct || !activeId || blocking) return;
       setBlocking(true);
       try {
         await direct.setBlocked(activeId, nextBlocked);
@@ -818,7 +815,7 @@ export function DirectConversationScreen() {
   );
 
   const openMenu = useCallback(async () => {
-    if (!phoneWrites || !activeId) return;
+    if (!activeId) return;
     const picked = await choose({
       title: name,
       options: [
@@ -840,13 +837,11 @@ export function DirectConversationScreen() {
   }, [direct, load]);
   const reload = useCallback(() => void load(), [load]);
 
-  const showFooter = phoneWrites || blocked;
-  const List = phoneWrites ? KeyboardAwareLegendList : LegendList;
-  const ready = phoneWrites && !sending && uploading === 0 && !blocked && retryKey !== null;
+  const ready = !sending && uploading === 0 && !blocked && retryKey !== null;
   const activeProblem = directState.problem ?? historyProblem;
   const showProblemBar = history.status === "ready" && activeProblem !== null && !unreachable;
 
-  const menu = Platform.OS === "android" && phoneWrites && activeId !== null;
+  const menu = Platform.OS === "android" && activeId !== null;
   const screenOptions = useMemo(
     () => ({
       title: name,
@@ -885,7 +880,7 @@ export function DirectConversationScreen() {
                 signIn={signIn}
                 conversationId={activeId}
                 attachments={raw.attachments}
-                canDelete={phoneWrites && raw.authorId === signIn.userId}
+                canDelete={raw.authorId === signIn.userId}
                 onDelete={deleteAttachment}
                 onError={attachmentError}
               />
@@ -921,14 +916,14 @@ export function DirectConversationScreen() {
     [name],
   );
   const contentContainerStyle = useMemo(
-    () => ({ paddingBottom: showFooter ? composerHeight + 16 : 24 }),
-    [showFooter, composerHeight],
+    () => ({ paddingBottom: composerHeight + 16 }),
+    [composerHeight],
   );
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
       <Stack.Screen options={screenOptions} />
-      {Platform.OS === "ios" && phoneWrites && activeId ? (
+      {Platform.OS === "ios" && activeId ? (
         <Stack.Toolbar placement="right">
           <Stack.Toolbar.Button
             icon="ellipsis.circle"
@@ -953,7 +948,7 @@ export function DirectConversationScreen() {
         />
       ) : (
         <View style={styles.screen}>
-          <List
+          <KeyboardAwareLegendList
             ref={listRef}
             data={items}
             keyExtractor={keyOf}
@@ -975,27 +970,25 @@ export function DirectConversationScreen() {
           {jumpToUnread}
         </View>
       )}
-      {showFooter ? (
-        <DirectComposer
-          drafts={drafts}
-          draftKey={draftKey}
-          name={name}
-          blocked={blocked}
-          canUnblock={phoneWrites && activeId !== null}
-          blocking={blocking}
-          onUnblock={unblock}
-          sendError={sendError}
-          onClearSendError={clearSendError}
-          staged={staged}
-          sending={sending}
-          uploading={uploading > 0}
-          ready={ready}
-          onRemoveStaged={removeStaged}
-          onPickAttachments={pickAttachments}
-          onSubmit={submit}
-          onLayoutHeight={setComposerHeight}
-        />
-      ) : null}
+      <DirectComposer
+        drafts={drafts}
+        draftKey={draftKey}
+        name={name}
+        blocked={blocked}
+        canUnblock={activeId !== null}
+        blocking={blocking}
+        onUnblock={unblock}
+        sendError={sendError}
+        onClearSendError={clearSendError}
+        staged={staged}
+        sending={sending}
+        uploading={uploading > 0}
+        ready={ready}
+        onRemoveStaged={removeStaged}
+        onPickAttachments={pickAttachments}
+        onSubmit={submit}
+        onLayoutHeight={setComposerHeight}
+      />
     </View>
   );
 }
@@ -1035,7 +1028,7 @@ const DirectComposer = memo(function DirectComposer({
   staged: readonly DirectAttachment[];
   sending: boolean;
   uploading: boolean;
-  /** Sending is open apart from the field's text: writes on, nothing sending or uploading, not blocked. */
+  /** Sending is open apart from the field's text: nothing sending or uploading, not blocked. */
   ready: boolean;
   onRemoveStaged(attachmentId: string): void;
   onPickAttachments(): void;

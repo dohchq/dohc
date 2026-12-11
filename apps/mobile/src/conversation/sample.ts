@@ -390,11 +390,13 @@ const FEED: FeedState = { problem: null, failures: 0, reach: "answering", drops:
 export function createSampleWorkspace(demo: string | null): WorkspaceData {
   const reads = sampleReads(demo);
   const states = new Map<string, ViewState<unknown>>();
+  // `read-only` opens the sample as a Member's joined workspace, which takes no owner writes.
+  const joined = demo === "read-only";
   return {
     workspaceId: sampleScope.workspaceId,
-    role: "owner",
+    role: joined ? "member" : "owner",
     isOpen: () => true,
-    joined: false,
+    joined,
     instance: 1,
     state<T>(view: View<T>) {
       let state = states.get(view.id);

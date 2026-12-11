@@ -20,7 +20,6 @@ import {
   type AppRunner,
   type WorkspaceApps,
 } from "../apps/appStore";
-import { canOpenApps } from "../apps/canOpenApps";
 import {
   createWorkspaceCollections,
   type WorkspaceCollections,
@@ -49,7 +48,6 @@ import {
 } from "../server/noticeStore";
 import { createOpenWorkspace, type OpenWorkspaceState } from "../server/openWorkspace";
 import { createOutbox, type Outbox, type OutboxState } from "../server/outbox";
-import { phoneWrites } from "../server/phoneWrites";
 import { pendingSignOuts } from "../server/pushRegistration";
 import { createAlerts, type Alerts } from "../push/alerts";
 import { clearAlertsAtSignOut, nativeAlerts } from "../push/nativeAlerts";
@@ -76,10 +74,8 @@ export interface AccountStores {
   readonly account: Account;
   /** The current sign-in, or null when signed out or still loading. */
   readonly signIn: SignIn | null;
-  /** Chat writes waiting for the server. Only the composer adds to it, while `writesOn`. */
+  /** Chat writes waiting for the server. Only the composer adds to it. */
   readonly outbox: Outbox;
-  /** Whether a chat's composer and write controls are on: `phoneWrites` here; in the sample, on unless `-dohcDemo read-only` (SampleAccount.tsx). */
-  readonly writesOn: boolean;
   readonly captureQueue: CaptureQueue;
   readonly data: WorkspaceData | null;
   /** The account's Notices, whichever workspace is open. */
@@ -160,18 +156,17 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [stores] = useState(createScopedEnds);
   const [teardown] = useState(() => appTeardown(runner, livePages, stores));
   // Sign out deletes the account's kept.db rows: the sign-in ends, and its token goes, once that delete has committed.
-  // With phone writes off it sends nothing, not even records an earlier build kept. Both files open once per install.
+  // Both files open once per install.
   const [kept] = useState(createKeptDatabase);
   const [cacheFile] = useState(createCacheDatabase);
   const [cacheRows] = useState(() => createCacheRows(cacheFile));
   const [cache] = useState(() => createReadCache(cacheRows));
-  const [outbox] = useState(() => createOutbox({ store: kept, sends: phoneWrites }));
+  const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(createDraftStore);
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
     createCaptureQueue({
       store: kept,
-      sends: phoneWrites,
       held: outbox.holding,
       onSaved: (workspaceId) => {
         const active = openRef.current?.state().data;
@@ -277,7 +272,6 @@ export function AccountProvider({ children }: { children: ReactNode }) {
             workspaceId: data.workspaceId,
             runner,
             fetch,
-            canOpen: canOpenApps,
             cache,
             ends: stores,
             role: data.role,
@@ -434,7 +428,6 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     account,
     signIn,
     outbox,
-    writesOn: phoneWrites,
     captureQueue,
     data,
     notices,

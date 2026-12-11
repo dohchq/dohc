@@ -6,10 +6,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { useAccountName } from "../account/useAccountName";
 import { workspaceName } from "../chats/workspaceName";
-import { NotYet } from "../NotYet";
 import { ActionPill } from "../notices/ActionPill";
 import { serverName } from "../server/origin";
-import { phoneWrites } from "../server/phoneWrites";
 import { useTheme, workspaceMarkFills } from "../theme";
 import { outboxProblem } from "./Composer";
 import { ProblemLine } from "../account/ProblemLine";
@@ -33,12 +31,11 @@ export function OutboxRecovery() {
   const { outbox, workspaces, currentWorkspaceId } = useAccount();
   const state = useOutboxState(outbox);
   const isCurrent = useCallback(() => signIn.isCurrent(), [signIn]);
-  const writes = useConversationWrites(outbox, phoneWrites, isCurrent);
-  const blocked = state ? blockedBy(state, phoneWrites) : "loading";
+  const writes = useConversationWrites(outbox, isCurrent);
+  const blocked = state ? blockedBy(state) : "loading";
   const actions = useLocalActions(writes, blocked !== null);
   const accountName = useAccountName(signIn);
   const you = useMemo(() => localAuthor(accountName, workspaceMarkFills), [accountName]);
-  if (!phoneWrites) return <NotYet symbol="hammer" />;
 
   const account = { origin: signIn.origin, accountId: signIn.userId };
   const { rows: kept, unreadable } = state

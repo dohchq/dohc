@@ -67,7 +67,6 @@ jobs:
         id: native
         timeout-minutes: 5
         run: |
-          [[ -z ${EXPO_PUBLIC_DOHC_PHONE_WRITES+x} ]] || { echo '::error::EXPO_PUBLIC_DOHC_PHONE_WRITES is set. This job builds with phone writes off.'; exit 1; }
           echo "Tested merge $GITHUB_SHA, PR head $PR_HEAD_SHA, image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
           xcodebuild -version
           xcodebuild -version | grep -qx 'Xcode 27.2' || { echo '::error::Xcode 27.2 is not at DEVELOPER_DIR.'; exit 1; }
@@ -83,7 +82,7 @@ jobs:
           } >> "$GITHUB_ENV"
           xcode=$(xcodebuild -version | sed -n 's/^Build version //p')
           {
-            echo "native=${ImageOS:-unknown}-${ImageVersion:-unknown}-$xcode-arm64-release-sample-writes-off-${{ hashFiles('pnpm-lock.yaml', 'patches/**', 'apps/mobile/app.json', 'apps/mobile/plugins/**', 'apps/mobile/modules/*/expo-module.config.json', 'apps/mobile/modules/*/ios/**', 'apps/mobile/scripts/**') }}"
+            echo "native=${ImageOS:-unknown}-${ImageVersion:-unknown}-$xcode-arm64-release-sample-${{ hashFiles('pnpm-lock.yaml', 'patches/**', 'apps/mobile/app.json', 'apps/mobile/plugins/**', 'apps/mobile/modules/*/expo-module.config.json', 'apps/mobile/modules/*/ios/**', 'apps/mobile/scripts/**') }}"
             echo "source=${{ hashFiles('apps/mobile/**', 'packages/**') }}"
           } >> "$GITHUB_OUTPUT"
       # Caches only speed up downloads and compilation: the job always installs the pods and builds again.
@@ -121,10 +120,6 @@ jobs:
           for class in $(node ../../scripts/verification/ios-ui.mjs classes); do
             grep -qF "/uitests/$class.swift" <<< "$refs" || { echo "::error::The UI test target has no $class."; exit 1; }
           done
-          shopt -s nullglob
-          for file in .env* ios/.xcode.env*; do
-            if grep -qF EXPO_PUBLIC_DOHC_PHONE_WRITES "$file"; then echo "::error::$file sets EXPO_PUBLIC_DOHC_PHONE_WRITES. This job builds with phone writes off."; exit 1; fi
-          done
           df -h "$RUNNER_TEMP"
       - uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         id: derived-cache
@@ -139,7 +134,6 @@ jobs:
         timeout-minutes: 30
         working-directory: apps/mobile/ios
         run: |
-          [[ -z ${EXPO_PUBLIC_DOHC_PHONE_WRITES+x} ]] || { echo '::error::EXPO_PUBLIC_DOHC_PHONE_WRITES is set. This job builds with phone writes off.'; exit 1; }
           status=0
           EXPO_PUBLIC_DOHC_SAMPLE=1 xcodebuild build-for-testing \
             -workspace dohc.xcworkspace -scheme dohc -configuration Release \
@@ -157,7 +151,6 @@ jobs:
           echo "XCTESTRUN=${runs[0]}" >> "$GITHUB_ENV"
           LC_ALL=C grep -aqF 'Lisbon trip' "$products/dohc.app/main.jsbundle" || { echo '::error::The bundle holds no sample data.'; exit 1; }
           node ../../../scripts/verification/ios-ui.mjs flag "$products/main.jsbundle" sampleBuild on
-          node ../../../scripts/verification/ios-ui.mjs flag "$products/main.jsbundle" phoneWrites off
           df -h "$RUNNER_TEMP"
       # One simulator, light then dark, each class once per appearance. A failed class doesn't stop the others.
       - name: Run the UI tests in light, then dark

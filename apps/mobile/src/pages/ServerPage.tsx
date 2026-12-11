@@ -52,7 +52,6 @@ import {
   documentCollectionWrites,
   readDocumentRecordLinks,
 } from "../server/phoneDocumentCollections";
-import { phoneWrites } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
@@ -374,7 +373,7 @@ function PageScreen(props: {
     };
   }, [attempt]);
 
-  const canOpenLive = phoneWrites && data !== null;
+  const canOpenLive = data !== null;
   const editsLive = canOpenLive && state.value?.kind === "page" && !stopped && !mutating;
   const liveState = useSyncExternalStore(
     live?.subscribe ?? noSession,

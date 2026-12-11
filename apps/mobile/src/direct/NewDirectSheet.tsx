@@ -6,11 +6,9 @@ import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { useShowing, useVisible } from "../conversation/useVisible";
 import { haptics } from "../haptics";
-import { NotYet } from "../NotYet";
 import { shownProblem } from "../server/client";
 import { directInitials, type DirectMemberEntry } from "../server/directStore";
 import { serverName } from "../server/origin";
-import { phoneWrites } from "../server/phoneWrites";
 import { useTheme, workspaceMarkFills } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
 import { useRowPress } from "../useRowPress";
@@ -43,7 +41,7 @@ export function NewDirectSheet() {
   useEffect(() => () => pickAbort.current?.abort(), []);
 
   useEffect(() => {
-    if (!phoneWrites || !direct) return;
+    if (!direct) return;
     if (workspaces.length === 0) {
       setRosters([]);
       setError(null);
@@ -79,7 +77,7 @@ export function NewDirectSheet() {
 
   const pick = useCallback(
     async (entry: DirectMemberEntry) => {
-      if (!phoneWrites || !direct || busy) return;
+      if (!direct || busy) return;
       const stillShowing = showing();
       const controller = new AbortController();
       pickAbort.current?.abort();
@@ -121,8 +119,6 @@ export function NewDirectSheet() {
     },
     [direct, busy, showing, signIn, router, server],
   );
-
-  if (!phoneWrites) return <NotYet symbol="hammer" />;
 
   return (
     <ScrollView contentContainerStyle={styles.sheet}>

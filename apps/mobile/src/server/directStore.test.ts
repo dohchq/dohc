@@ -2,7 +2,7 @@ import type { DirectConversation, DirectMessage } from "@dohc/security-contract/
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stageMobileDirectAttachment } from "../direct/directAttachmentActions";
 import { createCacheRows } from "./cacheRows";
-import { createServerClient, ServerError, type Fetch } from "./client";
+import { createServerClient, type Fetch } from "./client";
 import {
   createDirectStore,
   directDisplayBody,
@@ -227,7 +227,7 @@ describe("DirectStore", () => {
       return okJson({ ok: true });
     };
     const signIn = makeSignIn(fetch);
-    const store = createDirectStore({ signIn, writes: true });
+    const store = createDirectStore({ signIn });
     await store.refresh();
 
     // Idempotent messageId stays stable until sent() clears it.
@@ -299,25 +299,6 @@ describe("DirectStore", () => {
     store.stop();
   });
 
-  it("refuses sendMessage and setBlocked without network calls when phone writes are disabled", async () => {
-    const calls: string[] = [];
-    const fetch: Fetch = (url) => {
-      calls.push(url);
-      return okJson({ ok: true });
-    };
-    const signIn = makeSignIn(fetch);
-    const store = createDirectStore({ signIn, writes: false });
-
-    await expect(
-      store.sendMessage({ conversationId: "c-1", messageId: "m-1", body: "hi" }),
-    ).rejects.toSatisfy((e: unknown) => e instanceof ServerError && e.problem === "refused");
-    await expect(store.setBlocked("c-1", true)).rejects.toSatisfy(
-      (e: unknown) => e instanceof ServerError && e.problem === "refused",
-    );
-    expect(calls).toEqual([]);
-    store.stop();
-  });
-
   it("persists an acknowledged first send in cache.db even when a follow-up history read starts before cold cache lookup finishes and fails", async () => {
     const disk = keptDisk();
     const cacheRows = createCacheRows(disk.cache.launch());
@@ -333,7 +314,6 @@ describe("DirectStore", () => {
     const store = createDirectStore({
       signIn: makeSignIn(fetch),
       cache: delayedCache,
-      writes: true,
     });
     const first: DirectMessage = {
       seq: 1,
@@ -422,7 +402,6 @@ describe("DirectStore", () => {
     const store = createDirectStore({
       signIn: makeSignIn(fetch),
       cache: cacheRows,
-      writes: true,
     });
 
     // DM-safe filename sanitizer allows .md/.pdf/.txt/images and strips paths/control chars.

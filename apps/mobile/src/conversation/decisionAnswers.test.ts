@@ -3,7 +3,6 @@ import type { AccountState, SignIn } from "../server/account";
 import type { ChatWrite } from "../server/chatWrites";
 import { createServerClient } from "../server/client";
 import { createOutbox, OutboxError, type Outbox, type OutboxState } from "../server/outbox";
-import { phoneWrites } from "../server/phoneWrites";
 import { keptDisk } from "../server/testKeptDisk";
 import { testServer, type Answer } from "../server/testServer";
 import {
@@ -141,7 +140,7 @@ describe("an answer's write", () => {
     server.on("POST", "/sync/ws-1/ops/reply", ops({ ok: true, state: "saved", threadId: "t" }));
     const outbox = launch(server);
     await vi.waitFor(() => expect(outbox.state().status).toBe("ready"));
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox, isCurrent: () => true });
     const write = answerWrite(
       { threadId: "thread-lane", parentMessageId: null },
       "q-1",
@@ -276,20 +275,9 @@ describe("answers that wait", () => {
   );
   if (write === null) throw new Error("The answer should have a write");
 
-  it("reach no outbox call while phone writes are off", async () => {
-    const { outbox, asked } = fakeOutbox();
-    const writes = createConversationWrites({
-      outbox,
-      enabled: phoneWrites,
-      isCurrent: () => true,
-    });
-    expect(await writes.submit("ws-1", write)).toEqual({ kind: "blocked" });
-    expect(asked).toEqual([]);
-  });
-
   it("reach no outbox call while a Sign out's delete has failed", async () => {
     const { outbox, asked } = fakeOutbox({ ...READY, deletion: "failed" });
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox, isCurrent: () => true });
     expect(await writes.submit("ws-1", write)).toEqual({ kind: "blocked" });
     expect(asked).toEqual([]);
   });
@@ -298,7 +286,7 @@ describe("answers that wait", () => {
     const { outbox } = fakeOutbox(READY, () =>
       Promise.reject(new OutboxError("indeterminate", "op-7")),
     );
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox, isCurrent: () => true });
     expect(await writes.submit("ws-1", write)).toEqual({ kind: "withheld", operationId: "op-7" });
 
     const disk = keptDisk();
@@ -329,7 +317,6 @@ describe("answers that wait", () => {
     });
     const retried = createConversationWrites({
       outbox: real,
-      enabled: true,
       isCurrent: () => true,
     });
     expect(await retried.retry("op-7")).toEqual({ kind: "kept" });

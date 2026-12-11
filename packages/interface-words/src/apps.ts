@@ -14,9 +14,6 @@ export const appWords = {
   // OwnerAppPublication.tsx says "Approved on this device"; a phone's approval holds on every phone of the account.
   approvedOnPhones: "Approved on your phones",
   approveToOpen: "Approve it to open this version on your phones.",
-  notApproved: "Not approved",
-  cantOpenHere: "This app can't be opened on this phone yet.",
-  approve: "Approve",
   approveAndOpen: "Approve and open",
   approving: "Approving…",
   open: "Open",
@@ -31,8 +28,7 @@ export const appWords = {
   // A Member app: one a workspace member shared. Its review uses share-web's words (NamedApp.tsx).
   sharedBy: (person: string) => `Made by ${person}`,
   sharedByMember: "Made by a workspace member",
-  updated: "Updated, review changes",
-  /** Home's cue on an app whose newer version waits for a review, and its review's button where it can't open. */
+  /** Home's cue on an app whose newer version waits for a review. */
   update: "Update",
   /** Home's button beside an approved app, which opens its newer version's review. */
   updateThis: (app: string) => `Update ${app}`,
@@ -42,7 +38,6 @@ export const appWords = {
   notSentLatest: "Latest changes not sent",
   /** Home's row for an app the owner's computer couldn't send to their phones at all. */
   notSent: "Not sent from your computer. Open dohc there to see why.",
-  approveChanges: "Approve changes",
   approveChangesAndOpen: "Approve changes and open",
   // A newer version of the owner's app, by the server's exact comparison with the version the phones approved.
   permissionsUnchanged: "Permissions unchanged",
@@ -51,7 +46,6 @@ export const appWords = {
   changedReach: "This update changes what the app can reach.",
   earlierVersions: "Earlier versions",
   earlierVersion: "Earlier version",
-  restore: "Restore",
   restoreAndOpen: "Restore and open",
   restoring: "Restoring…",
   restoreNote:

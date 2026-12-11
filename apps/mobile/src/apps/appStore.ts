@@ -215,8 +215,7 @@ export interface WorkspaceApps {
   /** Revokes the app, then each other approved copy a fresh catalog read lists for its root folder, as `copiesToRevoke`. */
   revoke(app: RevokedApp): Promise<void>;
   /**
-   * Opens the app in the runner, unless this build can't run apps. Resolves whether it showed. Once `leaving` aborts,
-   * the launch ends and never shows.
+   * Opens the app in the runner. Resolves whether it showed. Once `leaving` aborts, the launch ends and never shows.
    */
   open(app: PhoneApp & { readonly name: string }, leaving: AbortSignal): Promise<boolean>;
   stop(): void;
@@ -229,8 +228,6 @@ export function createWorkspaceApps(options: {
   readonly cache: ReadCache;
   readonly ends: Pick<ScopedEnds, "add">;
   readonly fetch: Fetch;
-  /** This build may run apps (src/apps/canOpenApps.ts). */
-  readonly canOpen: boolean;
   readonly role?: WorkspaceRole;
   /** Whether the workspace's store this one belongs to is still open. */
   readonly open?: () => boolean;
@@ -468,7 +465,7 @@ export function createWorkspaceApps(options: {
       }
     },
     async open(app, leaving) {
-      if (!options.canOpen || leaving.aborted || !isLive()) return false;
+      if (leaving.aborted || !isLive()) return false;
       const both = new AbortController();
       const abort = () => both.abort();
       const sources = [signal, leaving];

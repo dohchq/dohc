@@ -142,13 +142,13 @@ export function ServerConversation() {
     /** A thread opened to answer one of its messages' questions. */
     answer?: string;
   }>();
-  const { data, writesOn } = useAccountStores();
+  const { data } = useAccountStores();
   const { state: chatsState, retry: retryChats } = useView(views.chats);
   const chats = chatsState.value;
   const joined = data?.joined === true;
   const elsewhere = workspace !== undefined && data?.workspaceId !== workspace;
   const isThread = thread === "1" || id.startsWith("thread-") || id.startsWith("browser-thread:");
-  const joinedThreadId = !elsewhere && isThread && writesOn && joined ? id : null;
+  const joinedThreadId = !elsewhere && isThread && joined ? id : null;
   const threadView = useMemo(
     () => (joinedThreadId !== null ? views.thread(joinedThreadId) : null),
     [joinedThreadId],
@@ -169,7 +169,7 @@ export function ServerConversation() {
   const listedGroup = isThread ? null : groupForStream(chats, id);
   const streamId = listedGroup?.id ?? id;
   const writesKey = `${data?.instance ?? 0}:${isThread ? id : streamId}`;
-  const writes = writesIn(data, writesOn);
+  const writes = writesIn(data);
   if (isThread) {
     const joinedWritable =
       joinedThreadId !== null &&
@@ -190,7 +190,7 @@ export function ServerConversation() {
     );
   }
   if (writes) return <OwnerWritableStream key={writesKey} groupId={streamId} name={name ?? ""} />;
-  if (canWriteGroupChat(data, listedGroup, writesOn) && listedGroup?.channelWireId) {
+  if (canWriteGroupChat(data, listedGroup) && listedGroup?.channelWireId) {
     return (
       <WritableStream
         key={writesKey}
@@ -265,7 +265,7 @@ function ElsewhereChat() {
   );
 }
 
-/** What a stream or thread adds where phone writes are on: outbox rows, reactions, Reply, answers, and the composer. */
+/** What a writable stream or thread adds: outbox rows, reactions, Reply, answers, and the composer. */
 interface ScreenWrites {
   /**
    * The messages only this phone has, given the IDs the screen's read shows, and the IDs of the questions and polls
@@ -315,7 +315,7 @@ interface ScreenWrites {
  */
 function useScreenWrites(target: string, threads: readonly string[] = []) {
   const signIn = useSignIn();
-  const { data, outbox, writesOn } = useAccountStores();
+  const { data, outbox } = useAccountStores();
   const state = useOutboxState(outbox);
   // The screen's store and target, from the commit that shows them until another replaces them or the screen closes,
   // so a controller made for them stops asking, and stays stopped if they return.
@@ -326,12 +326,12 @@ function useScreenWrites(target: string, threads: readonly string[] = []) {
     () => signIn.isCurrent() && activation !== null && scope.shows(activation),
     [signIn, scope, activation],
   );
-  const writes = useConversationWrites(outbox, writesOn, isCurrent);
-  const blocked = state ? blockedBy(state, writesOn) : "loading";
+  const writes = useConversationWrites(outbox, isCurrent);
+  const blocked = state ? blockedBy(state) : "loading";
   // Read when called, for a step that runs after an alert or an answer: the outbox may have changed before a render.
   const writable = useCallback(
-    () => isCurrent() && blockedBy(outbox.state(), writesOn) === null,
-    [isCurrent, outbox, writesOn],
+    () => isCurrent() && blockedBy(outbox.state()) === null,
+    [isCurrent, outbox],
   );
   const actions = useLocalActions(writes, blocked !== null);
   const workspaceId = data?.workspaceId ?? null;
@@ -526,7 +526,7 @@ function OwnerWritableStream({ groupId, name }: { groupId: string; name: string 
   );
 }
 
-// A stream where phone writes are on. Its posts and messages go through the account's outbox. Reply on a message the
+// A stream this account can write to. Its posts and messages go through the account's outbox. Reply on a message the
 // server has opens its thread; on a post or send still in the outbox, the composer replies to it here, and the reply
 // waits for the thread that write will name.
 function WritableStream({
@@ -784,7 +784,7 @@ function WritableStream({
   return <Stream groupId={groupId} name={name} writes={streamWrites} />;
 }
 
-// A thread where phone writes are on: every message in its composer is a reply. Reply on a message names it above the
+// A thread this account can write to: every message in its composer is a reply. Reply on a message names it above the
 // field, and the reply goes under it; with none chosen, it goes at the top of the thread. Answer on a question names
 // it instead, and the reply answers it, where the desktop puts an answer (`answerPlace`). A thread opened to reply to
 // a message, or to answer its question, starts with it chosen, once the read shows it.

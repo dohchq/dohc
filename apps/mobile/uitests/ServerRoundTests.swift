@@ -239,9 +239,9 @@ final class ServerRoundTests: XCTestCase {
     XCTAssertTrue(value.isEmpty || value == field.placeholderValue, "The server field should be empty, not \(value)")
   }
 
-  // Needs a build with EXPO_PUBLIC_DOHC_PHONE_WRITES=1, and a server that opens pages for phones (#4173, #4192). Plan
-  // must have been opened live on a computer once. Signs in again after test6, types a sentence into Plan, waits for
-  // Saved, which only the server's host applying every edit gives, then reads the sentence back after a relaunch.
+  // Needs a server that opens pages for phones (#4173, #4192). Plan must have been opened live on a computer once. Signs
+  // in again after test6, types a sentence into Plan, waits for Saved, which only the server's host applying every edit
+  // gives, then reads the sentence back after a relaunch.
   @MainActor
   func test8_editsAPageAndTheServerApplies() throws {
     let sentence = " Typed on the phone \(UUID().uuidString.prefix(8))."
@@ -296,10 +296,10 @@ final class ServerRoundTests: XCTestCase {
     XCTAssertTrue(field.exists, "The record's fields should show \(value)")
   }
 
-  // Needs a build with EXPO_PUBLIC_DOHC_PHONE_WRITES=1. Planning can mention the author of the seeded post Kickoff, whose
-  // name differs by round, so the test takes the first name the menu offers for "@", types its first letters, and taps
-  // its row. The tap must make the text exactly "Can @<handle> " and keep the keyboard up. The message must then show
-  // with exactly that text as the server's copy, and the round checks the server has the line it prints.
+  // Planning can mention the author of the seeded post Kickoff, whose name differs by round, so the test takes the first
+  // name the menu offers for "@", types its first letters, and taps its row. The tap must make the text exactly "Can
+  // @<handle> " and keep the keyboard up. The message must then show with exactly that text as the server's copy, and
+  // the round checks the server has the line it prints.
   @MainActor
   func test10_mentionsSomeone() throws {
     let app = XCUIApplication()
@@ -400,10 +400,10 @@ final class ServerRoundTests: XCTestCase {
     return openRecord(app, name, value)
   }
 
-  // Needs a build with EXPO_PUBLIC_DOHC_PHONE_WRITES=1, and the record test9 reads, with DOHC_SERVER_RECORD in a text
-  // field that a reversible edit changes. Adds a word to that field and waits for the change to save, which offers
-  // Undo; Undo puts the value back. Each save is checked by reading the record again after a relaunch, which also
-  // ends Undo. The test then makes the change again, reads it back, and leaves the field as the seed had it.
+  // Needs the record test9 reads, with DOHC_SERVER_RECORD in a text field that a reversible edit changes. Adds a word to
+  // that field and waits for the change to save, which offers Undo; Undo puts the value back. Each save is checked by
+  // reading the record again after a relaunch, which also ends Undo. The test then makes the change again, reads it
+  // back, and leaves the field as the seed had it.
   @MainActor
   func test11_editsACollectionField() throws {
     let name = try need("DOHC_SERVER_COLLECTION")
@@ -445,10 +445,9 @@ final class ServerRoundTests: XCTestCase {
     only(value, "The server should have \(value) again")
   }
 
-  // Needs a build with EXPO_PUBLIC_DOHC_PHONE_WRITES=1, and the Collection test9 reads, whose first table takes a new
-  // record with its defaults, as a table made on the desktop does, holds fewer than 50 records, so a new one reads back
-  // on the first page, and shows first a text field an edit changes. Adds a record, names it, finds it after a relaunch,
-  // deletes it, and finds it gone after another.
+  // Needs the Collection test9 reads, whose first table takes a new record with its defaults, as a table made on the
+  // desktop does, holds fewer than 50 records, so a new one reads back on the first page, and shows first a text field
+  // an edit changes. Adds a record, names it, finds it after a relaunch, deletes it, and finds it gone after another.
   @MainActor
   func test12_addsAndDeletesARecord() throws {
     let name = try need("DOHC_SERVER_COLLECTION")

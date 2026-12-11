@@ -17,7 +17,6 @@ import type {
   RecordId,
   RecordValue,
 } from "../server/phoneCollections";
-import { phoneWrites } from "../server/phoneWrites";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { ScreenFailure } from "../workspace/ListStates";
@@ -50,8 +49,7 @@ export function FieldEditorScreen() {
     return edit && collections ? { store: collections, edit, labels, fileNames } : null;
   });
   const kind = opened ? editorKind(opened.edit.field) : null;
-  if (!phoneWrites || !opened || !kind)
-    return <ScreenFailure text={collectionWords.recordMissing} />;
+  if (!opened || !kind) return <ScreenFailure text={collectionWords.recordMissing} />;
   const { store, edit, labels, fileNames } = opened;
   const current = edit.from.value;
   return (

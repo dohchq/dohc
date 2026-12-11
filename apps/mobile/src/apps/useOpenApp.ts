@@ -6,8 +6,6 @@ import { currentApp } from "../home/homeModel";
 import type { PhoneApp } from "../server/phoneApps";
 import { useFailureReport, useProblemText } from "../workspace/useView";
 import type { AppRunner, AppScope, WorkspaceApps } from "./appStore";
-import { canOpenApps } from "./canOpenApps";
-import { opensFromHome } from "./reviewControls";
 
 /**
  * Home's tap on an app: an approved one opens, one launch at a time, and any other opens its review. Leaving Home ends
@@ -50,13 +48,13 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
       clear(id);
       const now = currentApp(apps?.state().apps ?? [], failed);
       if (!now) return;
-      if (opensFromHome(now, canOpenApps)) void latest.current.open(now, name);
+      if (now.approved) void latest.current.open(now, name);
       else review(now);
     });
   };
 
   const open = async (app: PhoneApp, name: string) => {
-    if (!opensFromHome(app, canOpenApps)) return review(app);
+    if (!app.approved) return review(app);
     if (!apps || busy.current || leaving.signal.aborted || runner.launching()) return;
     busy.current = true;
     clear(idOf(app.publicationId));

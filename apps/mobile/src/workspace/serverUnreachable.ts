@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
 import { useAccountStores, useDirectState, useSignIn } from "../account/AccountProvider";
-import { phoneWrites } from "../server/phoneWrites";
 import type { FeedState } from "../server/workspaceData";
 import type { Cover } from "./failureReports";
 
@@ -42,7 +41,7 @@ export function useReconnect(): () => void {
     if (apps?.state().problem) void apps.refresh();
     if (collections?.state().problem) void collections.refresh();
     const scope = { origin: signIn.origin, accountId: signIn.userId };
-    if (phoneWrites && data) outbox.wake({ ...scope, workspaceId: data.workspaceId });
+    if (data) outbox.wake({ ...scope, workspaceId: data.workspaceId });
   }, [data, notices, direct, apps, collections, outbox, signIn]);
 }
 
