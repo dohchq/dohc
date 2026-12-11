@@ -631,6 +631,92 @@ describe("owner app publication", () => {
       expect(api.openExternalUrl).not.toHaveBeenCalled();
     });
 
+    it.each(["approve", "discard"] as const)(
+      "shows the staged review when the app's Collection is new, and closes after you %s it",
+      async (choice) => {
+        const stage = {
+          stageId: "00000000-0000-4000-8000-000000000009",
+          appRoot: "trip",
+          reviewDigest: "d".repeat(64),
+          createdAtMs: 1,
+          sourceRevision: checkedSource.sourceRevision,
+          sourcePaths: checkedSource.sourcePaths,
+          likelySecrets: [],
+          collections: [
+            {
+              datasetId: "00000000-0000-4000-8000-00000000000a",
+              name: "Trips",
+              datasetPath: "trip/data/trips",
+              action: "create" as const,
+              targetRevision: 1,
+              targetRevisionSha256: "e".repeat(64),
+              applied: false,
+            },
+          ],
+          capabilities: [],
+          externalNetwork: true as const,
+        } satisfies StagedSummary;
+        const answers = local();
+        api.publishOwnerApp.mockImplementation(async (request) => {
+          if (request.action === "prepareLocal") return { kind: "staged", stage };
+          if (request.action === "approveStaged")
+            return {
+              kind: "stagedApproved",
+              stageId: stage.stageId,
+              publicationId: localRow.publicationId,
+              authorityRevision: 1,
+              collectionsApplied: [
+                {
+                  datasetId: stage.collections[0]!.datasetId,
+                  action: "create",
+                  revision: 1,
+                  revisionSha256: "e".repeat(64),
+                },
+              ],
+            };
+          if (request.action === "discardStaged")
+            return { kind: "stagedDiscarded", stageId: stage.stageId };
+          return answers(request);
+        });
+        const onCollectionsChange = vi.fn();
+        renderLocal({ onCollectionsChange });
+        await openLocal();
+        expect(
+          await screen.findByText("Review 1 new Collection and approve this app."),
+        ).toBeTruthy();
+        expect(
+          within(screen.getByTestId("staged-app-collections")).getByText("Trips"),
+        ).toBeTruthy();
+        expect(screen.queryByText(/could not prepare this app/)).toBeNull();
+        const approve = screen.getByTestId("staged-app-approve") as HTMLButtonElement;
+        await waitFor(() => expect(approve.disabled).toBe(false));
+        // One preparation answered with the staged review, and nothing staged it again.
+        expect(actions("prepareLocal")).toHaveLength(1);
+        expect(actions("stage")).toEqual([]);
+        if (choice === "approve") {
+          await userEvent.setup().click(approve);
+          await waitFor(() => expect(dialog()).toBeNull());
+          expect(actions("approveStaged")).toEqual([
+            expect.objectContaining({
+              action: "approveStaged",
+              workspaceId: "ws-trip",
+              stageId: stage.stageId,
+              reviewDigest: stage.reviewDigest,
+            }),
+          ]);
+          expect(onCollectionsChange).toHaveBeenCalled();
+        } else {
+          // Discarding closes the review: the Collection is still new, so reopening would stage it again.
+          await userEvent.setup().click(screen.getByTestId("staged-app-discard"));
+          await waitFor(() => expect(dialog()).toBeNull());
+          expect(actions("discardStaged")).toEqual([
+            expect.objectContaining({ action: "discardStaged", stageId: stage.stageId }),
+          ]);
+          expect(actions("prepareLocal")).toHaveLength(1);
+        }
+      },
+    );
+
     it("marks newly added fields when changed source widens createFields on an existing operation", async () => {
       const restrictedSubmit = {
         ...submitOperation,

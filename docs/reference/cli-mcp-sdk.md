@@ -3139,7 +3139,7 @@ Review the source and any Collection access it asks for, then approve. The app f
 - `appRoot`: `string`. Required.
 - `versionId`: `string`
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, externalNetwork: true, local?: true }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, externalNetwork: true, local?: true }` or `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, externalNetwork: true } }`.
 
 #### `dohc app stage`
 

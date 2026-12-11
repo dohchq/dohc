@@ -115,7 +115,7 @@ export const APP_RESULTS: Record<AppAction, AppKind[]> = {
   personalFolder: ["personalFolder"],
   listLocal: ["localListed"],
   checkLocal: ["localChecked"],
-  prepareLocal: ["prepared"],
+  prepareLocal: ["prepared", "staged"],
   launchLocal: ["localLaunched"],
   stage: ["staged"],
   listStaged: ["stagedListed"],
