@@ -1,4 +1,4 @@
-import { Bot, ContactRound, History, Link } from "lucide-react";
+import { AppWindow, Bot, ContactRound, History, Link, Paperclip, Undo2, Users } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export interface WhatsNewItem {
@@ -21,6 +21,45 @@ export interface WhatsNewRelease {
 // Newest first. Add a release here when an update brings something people
 // should know about; updates without a new entry open nothing.
 export const WHATS_NEW: readonly WhatsNewRelease[] = [
+  {
+    version: "0.2.0",
+    date: "2026-12-12",
+    items: [
+      {
+        icon: Bot,
+        title: "Your coding agents in chat",
+        body: "Connect a Claude Code, Codex, OpenCode, or T3 Code conversation as an agent. Claude Code and Codex agents remember earlier chats in each workspace.",
+      },
+      {
+        icon: Undo2,
+        title: "Undo an agent's run",
+        body: "History groups an agent's edits by run. Undo a whole run in one step, and see its changes marked in pages and Collection tables.",
+      },
+      {
+        icon: Paperclip,
+        title: "Files in chat",
+        body: "Paste, drop, or attach files in a chat. Link any chat, message, file, or Collection in a message.",
+      },
+      {
+        icon: Users,
+        title: "Workspace members",
+        body: "With a dohc server, invite people into a whole workspace with a role or an invite link, and choose who can see each folder.",
+      },
+      {
+        icon: AppWindow,
+        title: "Share apps",
+        body: "Publish an app to workspace members or on a link, where visitors sign in with an emailed code. Go back to an earlier approved version in one step.",
+      },
+    ],
+    fixes: [
+      "Renaming a page updates relative Markdown links to it.",
+      "Closing a tab whose last save failed asks first.",
+      "An edit to a large page is kept if you quit before its save finishes.",
+      "A workspace whose folder disappears stops and says how to get it back.",
+      "Timestamps and folder names have more contrast and are easier to read.",
+      "Linux has an .rpm package for Fedora.",
+    ],
+  },
   {
     version: "0.1.1",
     date: "2026-11-10",
