@@ -32,6 +32,41 @@ import { SHARE_WEB_SECURITY_HEADERS } from "./securityHeaders";
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const PUBLICATION = /^[a-f0-9]{64}$/;
 const COOKIE = "__Host-dohc-app";
+/** A share-link visitor's sign-in to the apps on that link, held on the viewer origin. Apps never see it. */
+const USER_COOKIE = "__Host-dohc-app-user-";
+const USER_SESSION_HEADER = "x-dohc-app-user-session";
+const userCookie = (discriminator: string, token: string, maxAgeSeconds: number) =>
+  `${USER_COOKIE}${discriminator}=${token}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}`;
+/** JSON for a script inside HTML: no tag, entity, or line terminator can end it early. */
+const scriptJson = (value: unknown) =>
+  JSON.stringify(value).replace(
+    /[<>&\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+const SIGN_IN_KEYS = new Map([
+  ["code", "discriminator,email,publicationId,step"],
+  ["verify", "code,discriminator,email,publicationId,step"],
+  ["sign-out", "discriminator,publicationId,step"],
+]);
+/** The visitor's session for the link's apps, from this browser's own cookie. */
+function userSession(request: Request, discriminator: string): string | null {
+  const name = `${USER_COOKIE}${discriminator}=`;
+  const found = (request.headers.get("cookie") ?? "")
+    .split(";")
+    .map((value) => value.trim())
+    .filter((value) => value.startsWith(name));
+  const value = found.length === 1 ? found[0]!.slice(name.length) : "";
+  return TOKEN.test(value) ? value : null;
+}
+function parsedUser(value: unknown): { appUserId: string; email: string } | null {
+  return exact(value, "appUserId,email") &&
+    typeof value.appUserId === "string" &&
+    value.appUserId.length <= 128 &&
+    typeof value.email === "string" &&
+    value.email.length <= 320
+    ? { appUserId: value.appUserId, email: value.email }
+    : null;
+}
 const MAX_BUNDLE = APP_PUBLICATION_MAX_BUNDLE_BYTES,
   MAX_DOCUMENT = APP_PUBLICATION_MAX_DOCUMENT_BYTES;
 const MAX_LAUNCHES = 512,
@@ -163,6 +198,10 @@ interface Launch {
   stagedExpires?: number;
   rebuilding?: boolean;
   watching?: boolean;
+  /** A link launch, where a visitor can sign in to the link's apps: its share page and who signed in, if anyone. */
+  link?: { discriminator: string; user: { appUserId: string; email: string } | null };
+  /** The signed-in visitor's session, sent only with backend calls. */
+  appUserSession?: string;
 }
 
 const gzip = promisify(gzipCallback);
@@ -228,6 +267,8 @@ export function createAppLaunchHandler(options: {
   ): Promise<AppNamedBrowserMaterial>;
   onLaunched?: (callerKind: "link" | "named") => void;
   maxBlobCacheBytes?: number;
+  /** The relay exchange key. With it, share-link visitors can sign in to the link's apps. */
+  exchangeKey?: string;
 }) {
   const config = parseAppLaunchConfig(options.config),
     viewerHost = new URL(config.viewerOrigin).host;
@@ -272,7 +313,11 @@ export function createAppLaunchHandler(options: {
     eventsPending = 0;
   const hostPattern = new RegExp(`^[a-f0-9]{48}\\.${config.appDomain.replaceAll(".", "\\.")}$`);
   const appHost = (host: string) => hostPattern.test(host);
-  async function fetchForLaunch(launch: Pick<Launch, "material">, request: Request) {
+  async function fetchForLaunch(
+    launch: Pick<Launch, "material" | "appUserSession">,
+    request: Request,
+    asUser = false,
+  ) {
     const material = launch.material;
     if (namedMaterial(material)) {
       try {
@@ -289,6 +334,12 @@ export function createAppLaunchHandler(options: {
       const headers = new Headers(request.headers);
       headers.set("authorization", `LinkCapability ${token}`);
       headers.set("x-dohc-link-profile-secret", material.profileSecret);
+      // The relay takes a visitor's session only from share-web, by its exchange key.
+      if (asUser && launch.appUserSession && options.exchangeKey) {
+        headers.set(USER_SESSION_HEADER, launch.appUserSession);
+        headers.set("origin", config.viewerOrigin);
+        headers.set("x-dohc-relay-exchange-key", options.exchangeKey);
+      }
       return options.fetchRelay(new Request(streamed ? request : request.clone(), { headers }));
     };
     try {
@@ -312,6 +363,38 @@ export function createAppLaunchHandler(options: {
       new Request(
         new URL(`/sync/link/app-publications/${launch.publicationId}${suffix}`, options.relayUrl),
         { signal, redirect: "manual" },
+      ),
+    );
+  }
+  /** One app sign-in step at the relay, for the visitor at `address`. */
+  function signInStep(
+    launch: Pick<Launch, "publicationId" | "material">,
+    step: string,
+    body: Record<string, unknown>,
+    session: string | null,
+    address: string,
+    signal: AbortSignal,
+  ) {
+    return fetchForLaunch(
+      launch,
+      new Request(
+        new URL(
+          `/sync/link/app-publications/${launch.publicationId}/sign-in/${step}`,
+          options.relayUrl,
+        ),
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: config.viewerOrigin,
+            "x-dohc-relay-exchange-key": options.exchangeKey!,
+            "x-dohc-relay-client-ip": address,
+            ...(session ? { [USER_SESSION_HEADER]: session } : {}),
+          },
+          body: JSON.stringify(body),
+          signal,
+          redirect: "manual",
+        },
       ),
     );
   }
@@ -447,6 +530,13 @@ export function createAppLaunchHandler(options: {
   // Like any launch, a phone's never outlives its handoff and one session; the relay ends its launch ID then too.
   const phoneLaunch = (launch: Launch) =>
     namedMaterial(launch.material) && launch.material.phone !== undefined;
+  // Signing in or out is a trip to the link's share page, where only dohc's own page takes the address and code.
+  const hostActions = (launch: Launch) => {
+    if (phoneLaunch(launch)) return PHONE_HOST_ACTIONS;
+    if (!launch.link) return "";
+    const page = `${config.viewerOrigin}/s/${launch.link.discriminator}?app=${launch.publicationId}`;
+    return `,undefined,undefined,{appUser:()=>({user:${scriptJson(launch.link.user)}}),signIn:()=>{location.assign(${scriptJson(`${page}&sign-in`)});return true;},signOut:()=>{location.assign(${scriptJson(`${page}&sign-out`)});return true;}}`;
+  };
   // A phone launch's limits follow its account across launches; every other launch's follow its host.
   const rateKey = (launch: Launch, host: string) => {
     const material = launch.material;
@@ -486,6 +576,7 @@ export function createAppLaunchHandler(options: {
           "/api/apps/consent",
           "/api/apps/source",
           "/api/apps/phone-launch",
+          "/api/apps/sign-in",
         ].includes(new URL(request.url).pathname)
       );
     },
@@ -511,8 +602,10 @@ export function createAppLaunchHandler(options: {
       const consentRequest = url.pathname === "/api/apps/consent";
       const sourceRequest = url.pathname === "/api/apps/source";
       const phoneIssue = host === viewerHost && url.pathname === "/api/apps/phone-launch";
+      const signInRequest = host === viewerHost && url.pathname === "/api/apps/sign-in";
       const issue =
         phoneIssue ||
+        signInRequest ||
         (host === viewerHost &&
           (url.pathname === "/api/apps/launch" ||
             summaryRequest ||
@@ -605,7 +698,7 @@ export function createAppLaunchHandler(options: {
               ? request.headers.has("origin")
               : request.headers.get("origin") !== config.viewerOrigin) ||
             request.headers.get("content-type") !== "application/json" ||
-            launches.size >= MAX_LAUNCHES
+            (!signInRequest && launches.size >= MAX_LAUNCHES)
           )
             return refusal();
           const body = await readBoundedJson(request, 1024, signal);
@@ -643,7 +736,12 @@ export function createAppLaunchHandler(options: {
               signal,
             );
           } else if (
-            exact(issueBody, "discriminator,publicationId") &&
+            exact(
+              issueBody,
+              signInRequest
+                ? (SIGN_IN_KEYS.get(String(issueBody.step)) ?? "")
+                : "discriminator,publicationId",
+            ) &&
             typeof issueBody.discriminator === "string" &&
             isSessionDiscriminator(issueBody.discriminator)
           ) {
@@ -653,6 +751,7 @@ export function createAppLaunchHandler(options: {
               signal,
             );
           } else if (
+            !signInRequest &&
             exact(
               issueBody,
               consentRequest
@@ -678,6 +777,81 @@ export function createAppLaunchHandler(options: {
             return namedIssue && material.status === 503 ? unavailable() : refusal();
           scope.material = material;
           signal.throwIfAborted();
+          if (signInRequest) {
+            // The relay limits sign-ins by the visitor's network, so a request without one goes no further.
+            if (namedMaterial(material) || !options.exchangeKey || address === "unknown")
+              return refusal();
+            const discriminator = String(issueBody.discriminator),
+              step = String(issueBody.step),
+              app = { publicationId: body.publicationId, material };
+            if (step === "sign-out") {
+              const session = userSession(request, discriminator);
+              if (session) {
+                const ended = await signInStep(app, step, {}, session, address, signal);
+                await ended.body?.cancel().catch(() => {});
+                // The cookie stays until the relay ends the session, so other open apps never act signed in after it.
+                if (ended.status === 429) return rateLimited();
+                if (ended.status >= 500) return unavailable();
+                if (ended.status !== 204) return refusal();
+              }
+              return new Response(null, {
+                status: 204,
+                headers: { ...headers, "set-cookie": userCookie(discriminator, "", 0) },
+              });
+            }
+            const { email, code } = issueBody;
+            const response = await signInStep(
+              app,
+              step,
+              step === "code" ? { email } : { email, code },
+              null,
+              address,
+              signal,
+            );
+            try {
+              if (response.status >= 500) return unavailable();
+              const data = await readBoundedJson(response, 2048, signal).catch(() => null);
+              if (response.status === 200 && step === "code")
+                return Response.json({ ok: true }, { headers });
+              const user =
+                exact(data, "appUserId,email,expiresAtMs,sessionToken") &&
+                parsedUser({ appUserId: data.appUserId, email: data.email });
+              if (
+                response.status === 200 &&
+                user &&
+                TOKEN.test(String(data.sessionToken)) &&
+                Number.isSafeInteger(data.expiresAtMs)
+              ) {
+                const seconds = Math.max(
+                  1,
+                  Math.ceil(((data.expiresAtMs as number) - now()) / 1000),
+                );
+                return Response.json(
+                  { email: user.email },
+                  {
+                    headers: {
+                      ...headers,
+                      "set-cookie": userCookie(discriminator, String(data.sessionToken), seconds),
+                    },
+                  },
+                );
+              }
+              // A wrong code, a limit, or a server that can't email codes: the form shows the relay's words.
+              const refused = data as { code?: unknown; message?: unknown } | null;
+              if (
+                [400, 409, 429].includes(response.status) &&
+                typeof refused?.code === "string" &&
+                typeof refused.message === "string"
+              )
+                return Response.json(
+                  { code: refused.code, message: refused.message },
+                  { status: response.status, headers },
+                );
+              return response.status === 429 ? rateLimited() : refusal();
+            } finally {
+              await response.body?.cancel().catch(() => {});
+            }
+          }
           if (consentRequest || sourceRequest) {
             if (
               !namedMaterial(material) ||
@@ -794,6 +968,36 @@ export function createAppLaunchHandler(options: {
               ? rateLimited()
               : Response.json(linkRefusalBody("link_read_rate_limited"), { status: 429, headers });
           signal.throwIfAborted();
+          const answer = new Headers(headers);
+          if (material.setCookie) answer.append("set-cookie", material.setCookie);
+          // A link launch binds the visitor's sign-in now, from this browser's cookie, so no one else's launch gets it.
+          let link: Launch["link"], appUserSession: string | undefined;
+          if (!namedMaterial(material) && options.exchangeKey) {
+            link = { discriminator: String(issueBody.discriminator), user: null };
+            const session = userSession(request, link.discriminator);
+            if (session) {
+              const response = await signInStep(
+                { publicationId: current.publicationId, material },
+                "session",
+                {},
+                session,
+                address,
+                signal,
+              );
+              try {
+                // A busy link keeps the sign-in, so the visitor tries again rather than signs in again.
+                if (response.status === 429) throw new RelayRateLimited();
+                if (response.status >= 500) throw new RelayUnavailable();
+                const data =
+                  response.status === 200 ? await readBoundedJson(response, 2048, signal) : null;
+                link.user = exact(data, "user") ? parsedUser(data.user) : null;
+              } finally {
+                await response.body?.cancel().catch(() => {});
+              }
+              if (link.user) appUserSession = session;
+              else answer.append("set-cookie", userCookie(link.discriminator, "", 0));
+            }
+          }
           if (launches.size >= MAX_LAUNCHES) return refusal();
           const handoff = token();
           launches.set(launchHost, {
@@ -803,15 +1007,12 @@ export function createAppLaunchHandler(options: {
             revision: current.authorityRevision,
             expires: now() + HANDOFF_MS,
             handoffHash: hash(handoff),
+            ...(link ? { link } : {}),
+            ...(appUserSession ? { appUserSession } : {}),
           });
           return Response.json(
             { action: `https://${launchHost}/bootstrap`, handoff },
-            {
-              headers: {
-                ...headers,
-                ...(material.setCookie ? { "set-cookie": material.setCookie } : {}),
-              },
-            },
+            { headers: answer },
           );
         }
         const launch = launches.get(host);
@@ -928,7 +1129,7 @@ export function createAppLaunchHandler(options: {
             launch.expires = now() + SESSION_MS;
             options.onLaunched?.(namedMaterial(launch.material) ? "named" : "link");
           }
-          const script = `(()=>{history.replaceState(null,'','/bootstrap');const proof=${JSON.stringify(proof)};let stopped=false,over=false,polling=false,pollTimer=0;const frame=document.createElement('iframe');frame.title='Shared app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.allow='fullscreen';frame.allowFullscreen=true;frame.style='display:block;border:0;width:100%;height:100vh;height:100dvh';const lifetime=new AbortController();addEventListener('message',e=>{const s=e.data?.kind==='dohc-color-scheme'?e.data.scheme:null;if(frame.contentWindow&&e.source===frame.contentWindow&&(s==='light'||s==='dark'))frame.style.colorScheme=s;},{signal:lifetime.signal});const broker=(${appBrokerSource})(frame,(body,signal)=>{const upload=body.op==='backend.upload';const{bytes,...meta}=upload?body:{bytes:null};return fetch(body.op==='backend.file'?'/file':body.op.startsWith('backend.')?'/backend':'/collection',{method:'POST',headers:{'content-type':upload?'application/octet-stream':'application/json',...(upload?{'x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))}:{}),'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:upload?bytes:JSON.stringify(body),signal}).then(r=>{if(r.status===410)gone();return r;});},lifetime.signal${phoneLaunch(launch) ? PHONE_HOST_ACTIONS : ""});const stop=()=>{stopped=true;clearTimeout(pollTimer);lifetime.abort();frame.remove();document.body.dataset.state='stopped';document.getElementById('status').textContent=${JSON.stringify(SESSION_ENDED)};${phoneLaunch(launch) ? PHONE_ENDED : ""}};const gone=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_collection_missing.error)};};const updated=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_updated.error)};};const call=path=>fetch(path,{method:'POST',headers:{'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store'});const readDocument=async()=>{let r=await call('/document');if(r.status===503)r=await call('/document');return r;};readDocument().then(async r=>{if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();const html=await r.text();if(stopped)return;frame.srcdoc=html;document.body.append(frame);document.body.dataset.state='running';document.getElementById('status').textContent='';${seen ? "void watch();" : ""}}).catch(stop);const watch=async()=>{const since=${JSON.stringify(seen ?? {})};let wait=500;while(!stopped){try{const r=await fetch('/events',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:JSON.stringify({since}),signal:lifetime.signal});if(r.status===410){gone();return;}if(r.status===404)return;if(!r.ok)throw Error();for(const{dataset,revision}of(await r.json()).changed){since[dataset]=revision;broker.notifyDatasetChanged(dataset,revision);}wait=500;}catch{if(stopped)return;await new Promise(ok=>setTimeout(ok,wait));wait=Math.min(wait*2,30000);}}};let misses=0;const poll=async()=>{if(stopped||polling)return;polling=true;clearTimeout(pollTimer);try{const r=await call('/status');if(r.status===404){stop();return;}if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();misses=0;}catch{if(++misses>=2)stop();}finally{polling=false;}if(!stopped){clearTimeout(pollTimer);pollTimer=setTimeout(poll,15000);}};pollTimer=setTimeout(poll,15000);setTimeout(stop,${Math.max(1, launch.expires - now())});addEventListener('pagehide',e=>{if(!e.persisted){over=true;stop();}});addEventListener('pageshow',e=>{if(e.persisted&&!stopped)void poll();});})();`;
+          const script = `(()=>{history.replaceState(null,'','/bootstrap');const proof=${JSON.stringify(proof)};let stopped=false,over=false,polling=false,pollTimer=0;const frame=document.createElement('iframe');frame.title='Shared app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.allow='fullscreen';frame.allowFullscreen=true;frame.style='display:block;border:0;width:100%;height:100vh;height:100dvh';const lifetime=new AbortController();addEventListener('message',e=>{const s=e.data?.kind==='dohc-color-scheme'?e.data.scheme:null;if(frame.contentWindow&&e.source===frame.contentWindow&&(s==='light'||s==='dark'))frame.style.colorScheme=s;},{signal:lifetime.signal});const broker=(${appBrokerSource})(frame,(body,signal)=>{const upload=body.op==='backend.upload';const{bytes,...meta}=upload?body:{bytes:null};return fetch(body.op==='backend.file'?'/file':body.op.startsWith('backend.')?'/backend':'/collection',{method:'POST',headers:{'content-type':upload?'application/octet-stream':'application/json',...(upload?{'x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))}:{}),'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:upload?bytes:JSON.stringify(body),signal}).then(r=>{if(r.status===410)gone();return r;});},lifetime.signal${hostActions(launch)});const stop=()=>{stopped=true;clearTimeout(pollTimer);lifetime.abort();frame.remove();document.body.dataset.state='stopped';document.getElementById('status').textContent=${JSON.stringify(SESSION_ENDED)};${phoneLaunch(launch) ? PHONE_ENDED : ""}};const gone=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_collection_missing.error)};};const updated=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_updated.error)};};const call=path=>fetch(path,{method:'POST',headers:{'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store'});const readDocument=async()=>{let r=await call('/document');if(r.status===503)r=await call('/document');return r;};readDocument().then(async r=>{if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();const html=await r.text();if(stopped)return;frame.srcdoc=html;document.body.append(frame);document.body.dataset.state='running';document.getElementById('status').textContent='';${seen ? "void watch();" : ""}}).catch(stop);const watch=async()=>{const since=${JSON.stringify(seen ?? {})};let wait=500;while(!stopped){try{const r=await fetch('/events',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:JSON.stringify({since}),signal:lifetime.signal});if(r.status===410){gone();return;}if(r.status===404)return;if(!r.ok)throw Error();for(const{dataset,revision}of(await r.json()).changed){since[dataset]=revision;broker.notifyDatasetChanged(dataset,revision);}wait=500;}catch{if(stopped)return;await new Promise(ok=>setTimeout(ok,wait));wait=Math.min(wait*2,30000);}}};let misses=0;const poll=async()=>{if(stopped||polling)return;polling=true;clearTimeout(pollTimer);try{const r=await call('/status');if(r.status===404){stop();return;}if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();misses=0;}catch{if(++misses>=2)stop();}finally{polling=false;}if(!stopped){clearTimeout(pollTimer);pollTimer=setTimeout(poll,15000);}};pollTimer=setTimeout(poll,15000);setTimeout(stop,${Math.max(1, launch.expires - now())});addEventListener('pagehide',e=>{if(!e.persisted){over=true;stop();}});addEventListener('pageshow',e=>{if(e.persisted&&!stopped)void poll();});})();`;
           const source = `'sha256-${createHash("sha256").update(script).digest("base64")}'`;
           const csp = `default-src 'none'; script-src ${source} ${doc.scriptSources.join(" ")}; style-src 'unsafe-inline'; connect-src https: http: wss: ws:; img-src data: blob: https: http:; font-src data: https: http:; media-src data: blob: https: http:; frame-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
           return new Response(
@@ -1018,7 +1219,7 @@ export function createAppLaunchHandler(options: {
                   profileSecret: launch.material.profileSecret,
                 }),
             signal,
-            fetchRelay: (request) => fetchForLaunch(launch, request),
+            fetchRelay: (request) => fetchForLaunch(launch, request, true),
           });
           if (url.pathname !== "/file" || answer.status !== 200 || !answer.body) return answer;
           held = true;

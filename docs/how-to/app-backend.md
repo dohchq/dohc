@@ -186,7 +186,7 @@ Add one to an action in `dataset.json`:
 ```
 
 - `rowStamp` on a create writes the caller into the field. `rowFilter` on a read, edit, or delete reaches only records whose field holds the caller.
-- `caller.id` is a member's account, or a share-link visitor's sign-in to the app. Share links can't sign visitors in yet, so a visitor is refused with `sign_in_required`.
+- `caller.id` is a member's account, or a share-link visitor's sign-in. A visitor who hasn't signed in is refused with `sign_in_required`. The app can offer **Sign in** with [`useAppUser`](../reference/app-kit.md#who-signed-in-on-a-share-link-useappuser), and one sign-in covers the apps on that link.
 - `caller.grantId` is the share the caller came through. Every visitor of one share link has the same one.
 - The field must be optional text and not the record ID. Only Owner creates and edits may write it, so nobody else can claim or hand off a record.
 - The owner and automations reach every record. Records they create belong to no one.
@@ -282,7 +282,7 @@ They cannot send emails or payments. See [runtime limits and isolation](../../pa
 ## Connect a custom app
 
 Put `app.publish.json` in the app folder. Declare the frontend entry, source inputs, and a `dataset` binding.
-Include `"version": 3`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
+Include `"version": 4`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
 Write entryPath, inputs, and packageMap paths relative to the app folder. Start a path with `../` to include a file beside it.
 After moving or renaming a dataset folder, update its path in commands and app manifests.
 An old path reports a broken reference. dohc does not rewrite app source when files move.

@@ -62,6 +62,7 @@ const routes = [
   ].map((path) => ["POST", "/api/live/" + path]),
   ["GET", "/api/apps"],
   ["POST", "/api/apps/launch"],
+  ["POST", "/api/apps/sign-in"],
   ["POST", "/api/apps/summary"],
   ["POST", "/api/apps/consent"],
   ["POST", "/api/apps/source"],

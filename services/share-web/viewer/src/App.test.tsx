@@ -1949,6 +1949,153 @@ describe("App", () => {
       expect(container.querySelector(".app-landing")).toBeNull();
       expect(blobRequests).toBe(1);
     });
+
+    function appTrip(signIn: (body: Record<string, string>) => Response) {
+      const steps: Array<Record<string, string>> = [];
+      const opened: string[] = [];
+      vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (
+        this: HTMLFormElement,
+      ) {
+        opened.push(this.action);
+      });
+      const fallback = viewerFetch(() => {
+        throw new Error("Unexpected handoff");
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input, init) => {
+          const route = requestPath(input);
+          if (route === "/api/apps/sign-in") {
+            const body = JSON.parse(String(init?.body)) as Record<string, string>;
+            steps.push(body);
+            return signIn(body);
+          }
+          if (route === "/api/apps/launch")
+            return jsonResponse({
+              action: `https://${"a".repeat(48)}.example.net/bootstrap`,
+              handoff: "h".repeat(43),
+            });
+          return fallback(input, init);
+        }),
+      );
+      return { steps, opened };
+    }
+    async function send(value: string) {
+      const form = container.querySelector<HTMLFormElement>("form.app-sign-in")!;
+      form.querySelector("input")!.value = value;
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+    }
+
+    it("signs a visitor in on the link's page when the app asks, then opens the app again", async () => {
+      mockPublishedApps = [{ publicationId: PUBLICATION_ID, name: "Trip poll" }];
+      history.replaceState(null, "", `/s/${SESSION}?app=${PUBLICATION_ID}&sign-in`);
+      const trip = appTrip((body) =>
+        body.step === "code"
+          ? jsonResponse({ ok: true })
+          : body.code === "123456"
+            ? jsonResponse({ email: body.email })
+            : body.code === "999999"
+              ? new Response(null, { status: 429 })
+              : jsonResponse(
+                  {
+                    code: "APP_SIGN_IN_CODE_WRONG",
+                    message: "That code is wrong or has expired. Ask for a new code.",
+                  },
+                  400,
+                ),
+      );
+      await renderApp();
+      await settle(() => container.querySelector("form.app-sign-in") !== null);
+      const form = () => container.querySelector("form.app-sign-in")!;
+      expect(form().textContent).toContain(
+        "One sign-in covers the apps on this link, and the person who shared it can see your email address.",
+      );
+      expect(buttonNamed("Open app")).toBeUndefined();
+
+      await send(" ada@example.test ");
+      expect(form().textContent).toContain("dohc sent a 6-digit code to ada@example.test.");
+      await send("000000");
+      const input = form().querySelector("input")!;
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(document.getElementById(input.getAttribute("aria-describedby")!)?.textContent).toBe(
+        "That code is wrong or has expired. Ask for a new code.",
+      );
+      expect(trip.opened).toEqual([]);
+      // A busy link refuses with no words of its own.
+      await send("999999");
+      expect(document.getElementById(input.getAttribute("aria-describedby")!)?.textContent).toBe(
+        "Too many attempts. Wait a minute, then try again.",
+      );
+
+      await send("123456");
+      await settle(() => trip.opened.length === 1);
+      expect(trip.steps).toEqual([
+        {
+          discriminator: SESSION,
+          publicationId: PUBLICATION_ID,
+          step: "code",
+          email: "ada@example.test",
+        },
+        {
+          discriminator: SESSION,
+          publicationId: PUBLICATION_ID,
+          step: "verify",
+          email: "ada@example.test",
+          code: "000000",
+        },
+        {
+          discriminator: SESSION,
+          publicationId: PUBLICATION_ID,
+          step: "verify",
+          email: "ada@example.test",
+          code: "999999",
+        },
+        {
+          discriminator: SESSION,
+          publicationId: PUBLICATION_ID,
+          step: "verify",
+          email: "ada@example.test",
+          code: "123456",
+        },
+      ]);
+      expect(trip.opened).toEqual([`https://${"a".repeat(48)}.example.net/bootstrap`]);
+      // A reload later opens the app, not the form.
+      expect(location.search).toBe(`?app=${PUBLICATION_ID}`);
+    });
+
+    it("opens the app without a sign-in when the visitor chooses", async () => {
+      history.replaceState(null, "", `/s/${SESSION}?app=${PUBLICATION_ID}&sign-in`);
+      const trip = appTrip(() => {
+        throw new Error("Unexpected sign-in");
+      });
+      await renderApp();
+      await settle(() => container.querySelector("form.app-sign-in") !== null);
+      clickButton("Open without signing in");
+      await settle(() => trip.opened.length === 1);
+      expect(trip.steps).toEqual([]);
+      expect(location.search).toBe(`?app=${PUBLICATION_ID}`);
+    });
+
+    it("signs a visitor out when the app asks, says so when it can't, and opens the app again", async () => {
+      history.replaceState(null, "", `/s/${SESSION}?app=${PUBLICATION_ID}&sign-out`);
+      let up = false;
+      const trip = appTrip(() =>
+        up ? new Response(null, { status: 204 }) : new Response(null, { status: 503 }),
+      );
+      await renderApp();
+      await settle(() => container.textContent.includes("dohc could not sign you out. Try again."));
+      expect(trip.opened).toEqual([]);
+      up = true;
+      clickButton("Try again");
+      await settle(() => trip.opened.length === 1);
+      expect(trip.steps).toEqual([
+        { discriminator: SESSION, publicationId: PUBLICATION_ID, step: "sign-out" },
+        { discriminator: SESSION, publicationId: PUBLICATION_ID, step: "sign-out" },
+      ]);
+      expect(location.search).toBe(`?app=${PUBLICATION_ID}`);
+    });
   });
 
   describe("in-session blob preview cache", () => {

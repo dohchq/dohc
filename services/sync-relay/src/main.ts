@@ -26,7 +26,11 @@ import {
 import { readApnsConfig, readPushConfig } from "./pushConfig";
 import { createPushSender } from "./pushSender";
 import { createApnsClient } from "./apnsClient";
-import { purgeAppSignInWorkspaces, sweepAppSignIns } from "@dohc/workspace-auth/appAuth";
+import {
+  createAppAuth,
+  purgeAppSignInWorkspaces,
+  sweepAppSignIns,
+} from "@dohc/workspace-auth/appAuth";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { createSmtpSender, smtpSettingsFromEnv } from "@dohc/workspace-auth/smtp";
 import { SHARE_INVITATION_EMAIL_TIMEOUT_MS } from "./shareInvitationEmail";
@@ -516,6 +520,8 @@ const smtpSettings = (() => {
     fatal(`FATAL: ${error instanceof Error ? error.message : "Invalid SMTP configuration."}`);
   }
 })();
+const sendEmail =
+  smtpSettings && createSmtpSender(smtpSettings, { timeoutMs: SHARE_INVITATION_EMAIL_TIMEOUT_MS });
 
 const documentProjection = projectionExecutable
   ? await startEngineProjection({
@@ -1064,10 +1070,16 @@ const relay = await startRelay({
     ...(pushVapidPublicKey ? { pushVapidPublicKey } : {}),
     ...(pushConfig ? { pushHosts: pushConfig.hosts } : {}),
     ...(apnsConfig ? { apnsConfig } : {}),
-    ...(smtpSettings
+    ...(sendEmail ? { sendShareInvitationEmail: sendEmail } : {}),
+    // App sign-in codes go out through the same mail server, which answers within its 5 second timeout.
+    ...(pool && shareWebOrigin
       ? {
-          sendShareInvitationEmail: createSmtpSender(smtpSettings, {
-            timeoutMs: SHARE_INVITATION_EMAIL_TIMEOUT_MS,
+          appAuth: createAppAuth({
+            pool,
+            secret,
+            siteOrigin: shareWebOrigin,
+            sendEmail:
+              sendEmail ?? (() => Promise.reject(new Error("This dohc server can't email codes."))),
           }),
         }
       : {}),

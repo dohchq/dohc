@@ -804,3 +804,55 @@ it("passes an upload over 20 MiB and refuses one over 100 MiB through the broker
     f.close();
   }
 });
+
+it("tells an app who signed in on a share link, and signs in or out only on a press", async () => {
+  let active = false;
+  const activation = () =>
+    vi.stubGlobal("navigator", {
+      userActivation: {
+        get isActive() {
+          return active;
+        },
+      },
+    });
+  const attach = new Function(`return ${appBrokerSource}`)() as typeof attachAppCollectionBroker;
+  activation();
+  const bare = harness(undefined, undefined, undefined, { attach });
+  try {
+    // Hosts without app sign-in answer null: owners and members run as their own account.
+    expect(await bare.request({ id: "a", op: "host.appUser" })).toEqual({
+      id: "a",
+      ok: true,
+      value: null,
+    });
+    active = true;
+    expect(await bare.request({ id: "b", op: "host.signIn" })).toMatchObject({ value: false });
+  } finally {
+    bare.close();
+  }
+  const signIn = vi.fn(() => true),
+    signOut = vi.fn(() => true);
+  const appUser = () => ({ user: { appUserId: "u1", email: "ada@example.test", extra: "x" } });
+  activation();
+  const f = harness(undefined, undefined, { appUser, signIn, signOut }, { attach });
+  try {
+    active = false;
+    expect(await f.request({ id: "c", op: "host.appUser" })).toEqual({
+      id: "c",
+      ok: true,
+      value: { user: { appUserId: "u1", email: "ada@example.test" } },
+    });
+    expect(await f.request({ id: "d", op: "host.signIn" })).toMatchObject({ value: false });
+    expect(signIn).not.toHaveBeenCalled();
+    active = true;
+    expect(await f.request({ id: "e", op: "host.signOut" })).toMatchObject({ value: true });
+    expect(signOut).toHaveBeenCalledOnce();
+    for (const [index, body] of [
+      { op: "host.appUser", extra: 1 },
+      { op: "host.signIn", email: "ada@example.test" },
+    ].entries())
+      expect(await f.request({ id: `x${index}`, ...body })).toMatchObject({ status: 400 });
+  } finally {
+    f.close();
+  }
+});

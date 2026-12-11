@@ -10,6 +10,8 @@ const kitExportsAtLevel: Record<number, string> = {
   2: "e8b572c3f565056238402e7266d3b24cfacf26ffd2e5bf5f8de9fe2c7263955c",
   // Level 3 adds Tailwind CSS and layered kit components; the exports are the same.
   3: "e8b572c3f565056238402e7266d3b24cfacf26ffd2e5bf5f8de9fe2c7263955c",
+  // Level 4 adds useAppUser, for a share-link visitor's sign-in.
+  4: "7b7710446aec714b8b101d4a7319c953bdda4791bc74b7e5e34354201f096652",
 };
 
 it("raises the app level when the app kit's exports change", async () => {

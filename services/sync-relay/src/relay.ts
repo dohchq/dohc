@@ -1081,10 +1081,16 @@ function boundPort(server: ReturnType<typeof serveFetchHandler>): number {
   return typeof address === "object" && address ? address.port : 0;
 }
 
+// Share-web forwards the visitor's address on these paths, for their per-network limits.
 function isLinkExchangePath(pathname: string): boolean {
   try {
     const parts = pathname.split("/").filter(Boolean).map(decodeURIComponent);
-    return parts.length === 2 && parts[0] === "sync" && parts[1] === "link-exchange";
+    return (
+      (parts.length === 2 && parts[0] === "sync" && parts[1] === "link-exchange") ||
+      (parts.length === 6 &&
+        parts.slice(0, 3).join("/") === "sync/link/app-publications" &&
+        parts[4] === "sign-in")
+    );
   } catch {
     return false;
   }

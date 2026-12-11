@@ -125,7 +125,9 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     expect(message!.to).toBe("alice@example.test");
     expect(message!.subject).toBe("Your dohc sign-in code");
     expect(message!.fromName).toBeUndefined();
-    expect(message!.text).toContain("the dohc sign-in window on share.example.test");
+    expect(message!.text).toContain(
+      "on the dohc sign-in page at share.example.test to sign in to an app.",
+    );
     expect(message!.text).toContain("An app never asks you for it.");
     expect(message!.text).toContain("5 minutes");
     for (const text of [message!.text, message!.html, message!.subject]) {
@@ -143,6 +145,17 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     const stored = await pool.query("select token_hash from app_auth_sessions");
     expect(stored.rows).toHaveLength(1);
     expect(stored.rows[0].token_hash).not.toContain(signedIn.sessionToken);
+  });
+
+  it("signs out a session only within its app", async () => {
+    const signedIn = await signIn("di@example.test");
+    const token = signedIn.sessionToken;
+    const session = { workspaceId: WORKSPACE, appScopeId: APP, token };
+    await auth.signOut({ ...session, appScopeId: "app-b" });
+    await auth.signOut({ ...session, workspaceId: "ws-b" });
+    await expect(auth.resolveSession(session)).resolves.not.toBeNull();
+    await auth.signOut(session);
+    await expect(auth.resolveSession(session)).resolves.toBeNull();
   });
 
   it("keeps the same address in two apps and two workspaces as unrelated app users", async () => {

@@ -244,6 +244,19 @@ export function createAppAuth(options: {
       );
       return rows[0] ? { appUserId: rows[0].id, email: rows[0].email } : null;
     },
+
+    /** Ends a session, only within the app it was issued for. */
+    async signOut(input: AppScope & { token: string }): Promise<void> {
+      if (typeof input.token !== "string" || input.token.length === 0 || input.token.length > 128)
+        return;
+      const scope = checkedScope(input);
+      await pool.query(
+        `delete from app_auth_sessions s using app_auth_users u
+         where s.token_hash = $1 and u.id = s.user_id
+           and u.workspace_id = $2 and u.app_scope_id = $3`,
+        [tokenHash(input.token), scope.workspaceId, scope.appScopeId],
+      );
+    },
   };
 }
 

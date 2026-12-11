@@ -18,7 +18,12 @@ vi.mock("node:zlib", async (importOriginal) => {
 });
 const config = { viewerOrigin: "https://viewer.example.com", appDomain: "example.net" },
   publicationId = "a".repeat(64);
-function fixture(hold: () => Promise<void> = async () => {}, appDomain = config.appDomain) {
+function fixture(
+  hold: () => Promise<void> = async () => {},
+  appDomain = config.appDomain,
+  exchangeKey?: string,
+) {
+  let signIn: ((step: string, request: Request) => Promise<Response>) | undefined;
   let now = 1000000,
     revision = 1,
     active = true,
@@ -35,8 +40,9 @@ function fixture(hold: () => Promise<void> = async () => {}, appDomain = config.
     config: { ...config, appDomain },
     relayUrl: "https://relay.example.org",
     nowMs: () => now,
+    ...(exchangeKey ? { exchangeKey } : {}),
     resolveMaterial: async (_d, c) =>
-      c === "viewer=session"
+      c?.split("; ").includes("viewer=session")
         ? {
             ok: true,
             capabilityToken: "server-capability",
@@ -53,8 +59,16 @@ function fixture(hold: () => Promise<void> = async () => {}, appDomain = config.
       expect(r.headers.get("x-dohc-link-profile-secret")).toBe("server-profile");
       if (!active) return new Response(null, { status: 404 });
       const u = new URL(r.url);
+      const step = /\/sign-in\/([a-z-]+)$/.exec(u.pathname)?.[1];
+      if (step && signIn) return signIn(step, r);
       if (u.pathname.endsWith("/backend/invoke")) {
         const body = await r.json();
+        // A row rule refuses a visitor who hasn't signed in.
+        if (body.operation === "mine" && !r.headers.has("x-dohc-app-user-session"))
+          return Response.json(
+            { code: "sign_in_required", message: "Sign in to use this." },
+            { status: 409 },
+          );
         return body.authorityRevision === revision
           ? Response.json({ result: body.input, revision: 1, replayed: false })
           : new Response(null, { status: 404 });
@@ -68,7 +82,7 @@ function fixture(hold: () => Promise<void> = async () => {}, appDomain = config.
   });
   const request = (url: string, body: string, headers: Record<string, string> = {}) =>
     new Request(url, { method: "POST", body, headers: { host: new URL(url).host, ...headers } });
-  const issue = () =>
+  const issue = (cookie = "viewer=session") =>
     handler.handle(
       request(
         config.viewerOrigin + "/api/apps/launch",
@@ -76,7 +90,7 @@ function fixture(hold: () => Promise<void> = async () => {}, appDomain = config.
         {
           origin: config.viewerOrigin,
           "content-type": "application/json",
-          cookie: "viewer=session",
+          cookie,
         },
       ),
     );
@@ -105,10 +119,13 @@ function fixture(hold: () => Promise<void> = async () => {}, appDomain = config.
     advance(ms: number) {
       now += ms;
     },
+    onSignIn(answer: (step: string, request: Request) => Promise<Response>) {
+      signIn = answer;
+    },
   };
 }
-async function launch(f: ReturnType<typeof fixture>) {
-  const issued = await f.issue();
+async function launch(f: ReturnType<typeof fixture>, viewerCookie?: string) {
+  const issued = await f.issue(viewerCookie);
   expect(issued.status).toBe(200);
   const handoff = await issued.json();
   const response = await f.redeem(handoff);
@@ -416,4 +433,303 @@ it("keeps the launch page policy strict and its words free of link and workspace
     "viewer.example.com",
   ])
     expect(app.html).not.toContain(detail);
+});
+
+const exchangeKey = "e".repeat(43),
+  userToken = "u".repeat(43),
+  userCookie = `__Host-dohc-app-user-abcdefghijkl=${userToken}`,
+  ada = { appUserId: "app-user-ada", email: "ada@example.test" };
+function signInFixture(key: string | undefined = exchangeKey) {
+  const f = fixture(undefined, undefined, key),
+    calls: Array<{ step: string; body: string; headers: Headers }> = [];
+  let user: typeof ada | null = ada,
+    down = false,
+    busy = false;
+  f.onSignIn(async (step, r) => {
+    const body = await r.text();
+    calls.push({ step, body, headers: r.headers });
+    const email = body ? JSON.parse(body).email : undefined;
+    if (down || email === "down@example.test") return new Response(null, { status: 500 });
+    // The relay's own read limit for the link, which answers before any sign-in step runs.
+    if (busy)
+      return Response.json(
+        { ok: false, code: "link_read_rate_limited", error: "This link is busy." },
+        { status: 429 },
+      );
+    if (step === "code")
+      return email === "busy@example.test"
+        ? Response.json(
+            { ok: false, code: "APP_SIGN_IN_LIMITED", message: "Try again in 10 minutes." },
+            { status: 429 },
+          )
+        : Response.json({ ok: true });
+    if (step === "verify")
+      return JSON.parse(body).code === "123456"
+        ? Response.json({ ...ada, sessionToken: userToken, expiresAtMs: 1000000 + 3600_000 })
+        : Response.json(
+            { ok: false, code: "APP_SIGN_IN_CODE_WRONG", message: "That code isn't right." },
+            { status: 400 },
+          );
+    if (step === "sign-out") {
+      user = null;
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({
+      user: r.headers.get("x-dohc-app-user-session") === userToken ? user : null,
+    });
+  });
+  const signIn = (body: Record<string, unknown>, custom: Record<string, string | null> = {}) =>
+    f.handler.handle(
+      f.request(
+        config.viewerOrigin + "/api/apps/sign-in",
+        JSON.stringify({ discriminator: "abcdefghijkl", publicationId, ...body }),
+        Object.fromEntries(
+          Object.entries({
+            origin: config.viewerOrigin,
+            "content-type": "application/json",
+            cookie: "viewer=session",
+            "x-dohc-share-web-client-ip": "203.0.113.7",
+            ...custom,
+          }).filter((entry): entry is [string, string] => entry[1] !== null),
+        ),
+      ),
+    );
+  return {
+    ...f,
+    calls,
+    signIn,
+    endSession() {
+      user = null;
+    },
+    breakRelay() {
+      down = true;
+    },
+    busyRelay() {
+      busy = true;
+    },
+  };
+}
+const sentToRelay = (call: { headers: Headers }) => ({
+  origin: call.headers.get("origin"),
+  key: call.headers.get("x-dohc-relay-exchange-key"),
+  address: call.headers.get("x-dohc-relay-client-ip"),
+  session: call.headers.get("x-dohc-app-user-session"),
+});
+
+it("signs a share-link visitor in on the viewer, and keeps the session in a cookie only the viewer reads", async () => {
+  const f = signInFixture();
+  const code = await f.signIn({ step: "code", email: ada.email });
+  expect(code.status).toBe(200);
+  expect(await code.json()).toEqual({ ok: true });
+  expect(f.calls[0]!.step).toBe("code");
+  expect(JSON.parse(f.calls[0]!.body)).toEqual({ email: ada.email });
+  expect(sentToRelay(f.calls[0]!)).toEqual({
+    origin: config.viewerOrigin,
+    key: exchangeKey,
+    address: "203.0.113.7",
+    session: null,
+  });
+
+  const wrong = await f.signIn({ step: "verify", email: ada.email, code: "000000" });
+  expect(wrong.status).toBe(400);
+  expect(wrong.headers.get("set-cookie")).toBeNull();
+  expect(await wrong.json()).toEqual({
+    code: "APP_SIGN_IN_CODE_WRONG",
+    message: "That code isn't right.",
+  });
+  const busy = await f.signIn({ step: "code", email: "busy@example.test" });
+  expect(busy.status).toBe(429);
+  expect(await busy.json()).toEqual({
+    code: "APP_SIGN_IN_LIMITED",
+    message: "Try again in 10 minutes.",
+  });
+  expect((await f.signIn({ step: "code", email: "down@example.test" })).status).toBe(503);
+
+  const verified = await f.signIn({ step: "verify", email: ada.email, code: "123456" });
+  expect(verified.status).toBe(200);
+  expect(verified.headers.get("set-cookie")).toBe(
+    `${userCookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=3600`,
+  );
+  expect(await verified.json()).toEqual({ email: ada.email });
+  expect(JSON.parse(f.calls.at(-1)!.body)).toEqual({ email: ada.email, code: "123456" });
+
+  const signedOut = await f.signIn(
+    { step: "sign-out" },
+    { cookie: `viewer=session; ${userCookie}` },
+  );
+  expect(signedOut.status).toBe(204);
+  expect(signedOut.headers.get("set-cookie")).toBe(
+    "__Host-dohc-app-user-abcdefghijkl=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+  );
+  expect(f.calls.at(-1)!.step).toBe("sign-out");
+  expect(sentToRelay(f.calls.at(-1)!).session).toBe(userToken);
+  // Without a session, signing out only clears the cookie.
+  const calls = f.calls.length;
+  expect((await f.signIn({ step: "sign-out" })).status).toBe(204);
+  expect(f.calls).toHaveLength(calls);
+  f.breakRelay();
+  expect(
+    (await f.signIn({ step: "sign-out" }, { cookie: `viewer=session; ${userCookie}` })).status,
+  ).toBe(503);
+});
+
+it("refuses a sign-in step from anywhere but the viewer, with any other shape, or without the visitor's address", async () => {
+  const f = signInFixture();
+  for (const [body, custom] of [
+    [{ step: "code", email: ada.email }, { origin: "null" }],
+    [{ step: "code", email: ada.email }, { origin: "https://evil.example" }],
+    [{ step: "code", email: ada.email }, { "content-type": "text/plain" }],
+    [{ step: "code", email: ada.email }, { cookie: "bad" }],
+    [{ step: "code", email: ada.email }, { "x-dohc-share-web-client-ip": null }],
+    [{ step: "code", email: ada.email, extra: 1 }, {}],
+    [{ step: "verify", email: ada.email }, {}],
+    [{ step: "session" }, {}],
+    [{ step: "code", email: ada.email, discriminator: "short" }, {}],
+    [{ step: "code", email: ada.email, workspaceId: "workspace" }, {}],
+  ] as Array<[Record<string, unknown>, Record<string, string | null>]>)
+    expect((await f.signIn(body, custom)).status).toBe(404);
+  // Another host can't reach the step at all.
+  const elsewhere = await f.handler.handle(
+    f.request(
+      "https://" + "z".repeat(48) + ".example.net/api/apps/sign-in",
+      JSON.stringify({
+        discriminator: "abcdefghijkl",
+        publicationId,
+        step: "code",
+        email: ada.email,
+      }),
+      {
+        origin: config.viewerOrigin,
+        "content-type": "application/json",
+        cookie: "viewer=session",
+      },
+    ),
+  );
+  expect(elsewhere.status).toBe(404);
+  expect(f.calls).toHaveLength(0);
+  // A share-web without the relay's exchange key can't sign anyone in.
+  const keyless = signInFixture("");
+  expect((await keyless.signIn({ step: "code", email: ada.email })).status).toBe(404);
+  expect(keyless.calls).toHaveLength(0);
+});
+
+it("binds the visitor's sign-in to their launch, and sends it only with the app's backend calls", async () => {
+  const f = signInFixture();
+  const issued = await f.issue(`viewer=session; ${userCookie}`);
+  expect(issued.status).toBe(200);
+  expect(issued.headers.get("set-cookie")).toBeNull();
+  expect(f.calls.map((call) => [call.step, sentToRelay(call)])).toEqual([
+    [
+      "session",
+      { origin: config.viewerOrigin, key: exchangeKey, address: "unknown", session: userToken },
+    ],
+  ]);
+  const handoff = await issued.json();
+  const page = await f.redeem(handoff);
+  const html = await page.text();
+  const share = `${config.viewerOrigin}/s/abcdefghijkl?app=${publicationId}`;
+  expect(html).toContain(`appUser:()=>({user:${JSON.stringify(ada)}})`);
+  // The page's script holds the address with `&` escaped, as for any JSON inside HTML.
+  expect(html).toContain(`location.assign("${share}\\u0026sign-in")`);
+  expect(html).toContain(`location.assign("${share}\\u0026sign-out")`);
+  expect(html).not.toContain(userToken);
+
+  const app = await launch(f, `viewer=session; ${userCookie}`);
+  const before = f.requests.length;
+  const invoke = await f.handler.handle(
+    f.request(
+      app.origin + "/backend",
+      JSON.stringify({
+        id: "mine",
+        op: "backend.invoke",
+        operation: "mine",
+        idempotencyKey: "attempt-1",
+        input: {},
+      }),
+      {
+        origin: app.origin,
+        cookie: app.cookie,
+        "x-dohc-app-proof": app.proof,
+        "content-type": "application/json",
+      },
+    ),
+  );
+  expect(invoke.status).toBe(200);
+  const backend = f.requests.slice(before).filter((r) => r.url.endsWith("/backend/invoke"));
+  expect(backend.map(sentToRelay)).toEqual([
+    { origin: config.viewerOrigin, key: exchangeKey, address: null, session: userToken },
+  ]);
+  // The app's own files and the launch's other relay reads never carry the session.
+  const others = f.requests.filter(
+    (r) => !r.url.endsWith("/backend/invoke") && !r.url.endsWith("/sign-in/session"),
+  );
+  expect(others.length).toBeGreaterThan(0);
+  for (const r of others) expect(r.headers.get("x-dohc-app-user-session")).toBeNull();
+});
+
+it("launches signed out when the visitor's sign-in ended, and the app hears that it needs one", async () => {
+  const f = signInFixture();
+  f.endSession();
+  const issued = await f.issue(`viewer=session; ${userCookie}`);
+  expect(issued.status).toBe(200);
+  expect(issued.headers.get("set-cookie")).toBe(
+    "__Host-dohc-app-user-abcdefghijkl=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+  );
+  const app = await launch(f, `viewer=session; ${userCookie}`);
+  expect(app.html).toContain("appUser:()=>({user:null})");
+  const invoke = await f.handler.handle(
+    f.request(
+      app.origin + "/backend",
+      JSON.stringify({
+        id: "mine",
+        op: "backend.invoke",
+        operation: "mine",
+        idempotencyKey: "attempt-1",
+        input: {},
+      }),
+      {
+        origin: app.origin,
+        cookie: app.cookie,
+        "x-dohc-app-proof": app.proof,
+        "content-type": "application/json",
+      },
+    ),
+  );
+  expect(invoke.status).toBe(200);
+  expect(invoke.headers.get("x-dohc-app-refusal")).toBe("1");
+  expect(await invoke.json()).toEqual({
+    code: "sign_in_required",
+    message: "Sign in to use this.",
+  });
+  expect(f.requests.at(-1)!.headers.get("x-dohc-app-user-session")).toBeNull();
+
+  // Without the cookie, the launch asks the relay nothing about a sign-in.
+  const calls = f.calls.length;
+  expect((await launch(f)).html).toContain("appUser:()=>({user:null})");
+  expect(f.calls).toHaveLength(calls);
+  // A relay that can't answer fails the launch, as any link launch fails, rather than opening the app signed out.
+  f.breakRelay();
+  const failed = await f.issue(`viewer=session; ${userCookie}`);
+  expect(failed.status).toBe(404);
+  expect(failed.headers.get("set-cookie")).toBeNull();
+});
+
+it("keeps the visitor's sign-in while the link is busy, and says it is busy", async () => {
+  const f = signInFixture();
+  f.busyRelay();
+  const launched = await f.issue(`viewer=session; ${userCookie}`);
+  expect(launched.status).toBe(429);
+  expect(launched.headers.get("set-cookie")).toBeNull();
+  const signedOut = await f.signIn(
+    { step: "sign-out" },
+    { cookie: `viewer=session; ${userCookie}` },
+  );
+  expect(signedOut.status).toBe(429);
+  expect(signedOut.headers.get("set-cookie")).toBeNull();
+  expect((await f.signIn({ step: "code", email: ada.email })).status).toBe(429);
+  expect(
+    (await f.signIn({ step: "verify", email: ada.email, code: "123456" })).headers.get(
+      "set-cookie",
+    ),
+  ).toBeNull();
 });

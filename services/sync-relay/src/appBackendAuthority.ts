@@ -1,5 +1,11 @@
 export type AppBackendAuth =
-  | { kind: "link"; capabilityHash: string; profileTokenHash: string }
+  | {
+      kind: "link";
+      capabilityHash: string;
+      profileTokenHash: string;
+      /** Set only by the relay, from a session share-web forwarded with its exchange key. */
+      appUserId?: string;
+    }
   | {
       kind: "named";
       workspaceId: string;

@@ -8,6 +8,7 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { accountOperationMaxBodyBytes } from "./accountOperationRoutes";
 import { ACCOUNT_WORKSPACE_MAX_BODY_BYTES } from "./accountWorkspaceRoutes";
+import { APP_SIGN_IN_BODY_BYTES } from "./appSignInRoutes";
 import { AUTOMATION_SERVER_MAX_BODY_BYTES } from "./automationServerRoutes";
 import { datasetReplicaRequestBytes } from "./datasetReplicaRoutes";
 import { datasetRequestBytes } from "./datasetRoutes";
@@ -88,6 +89,11 @@ export const RELAY_ROUTES = {
     tier: "handler",
     pattern: "/sync/link/app-publications/:publicationId/collection",
     body: APP_COLLECTION_REQUEST_BYTES,
+  },
+  "link-app-sign-in": {
+    tier: "handler",
+    pattern: "/sync/link/app-publications/:publicationId/sign-in/:step",
+    body: APP_SIGN_IN_BODY_BYTES,
   },
   "app-backend": {
     tier: "handler",

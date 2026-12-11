@@ -1,6 +1,6 @@
 import { fetchShareWeb } from "./apiVersion";
 import { buildShareHandoffUrl } from "@dohc/workspace-contracts/deep-links";
-import { OpenSharedApp } from "./OpenSharedApp";
+import { appSignInIntent, OpenSharedApp } from "./OpenSharedApp";
 import { PublishedApps, type AppsState, type PublishedAppItem } from "./PublishedApps";
 import {
   Component,
@@ -780,6 +780,7 @@ export function App() {
   const fileMap = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const rawApp = new URLSearchParams(location.search).get("app");
   const appToOpen = rawApp && PUBLICATION_ID.test(rawApp) ? rawApp : null;
+  const appIntent = appToOpen === null ? null : appSignInIntent(location.search);
   const appLanding = appToOpen !== null && !browsingFiles && !editing;
   const sessionApps = ready && publishedApps.session === ready.session ? publishedApps.items : [];
   const onlySessionApp =
@@ -1178,6 +1179,7 @@ export function App() {
                   key={ready.session}
                   session={ready.session}
                   publicationId={appToOpen}
+                  intent={appIntent}
                   leading
                   title={appTitle ?? undefined}
                   onBrowseFiles={files.length > 0 ? () => setBrowsingFiles(true) : undefined}
@@ -1190,6 +1192,7 @@ export function App() {
                     key={ready.session}
                     session={ready.session}
                     publicationId={appToOpen}
+                    intent={appIntent}
                     title={appTitle ?? undefined}
                   />
                 ) : onlySessionApp !== null && ready ? (
