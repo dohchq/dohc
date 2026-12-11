@@ -499,7 +499,7 @@ describe("useChatThreadView answer", () => {
     expect(onAgentWaitsForTrust).not.toHaveBeenCalled();
   });
 
-  it("shows an answer that lands after the conversation switched away and back", async () => {
+  it("acts on an answer that lands after the conversation switched away and back", async () => {
     chat.addThread("thread-2", "channel-2");
     chat.post("thread-2", "elsewhere");
     chat.nextSend({ waitsForTrust: true });
@@ -512,12 +512,14 @@ describe("useChatThreadView answer", () => {
     });
     rerender({ workspaceId: "workspace-a", lane: "channel-2" });
     await waitFor(() => expect(ids(result.current.shown)).toEqual(["elsewhere"]));
+    // The reply saved before its answer came back, so the read on return shows it.
     rerender({ workspaceId: "workspace-a", lane: "channel-1" });
-    await waitFor(() => expect(ids(result.current.shown)).toEqual(["first"]));
+    await waitFor(() => expect(ids(result.current.shown)).toEqual(["first", "sent-1"]));
+    expect(onAgentWaitsForTrust).not.toHaveBeenCalled();
     await act(async () => release());
     expect(await answered).toBe(true);
-    await waitFor(() => expect(ids(result.current.shown)).toEqual(["first", "sent-1"]));
     expect(onAgentWaitsForTrust).toHaveBeenCalledExactlyOnceWith("workspace-a");
+    expect(ids(result.current.shown)).toEqual(["first", "sent-1"]);
   });
 
   it("does nothing once the view closed, whatever the answer", async () => {
