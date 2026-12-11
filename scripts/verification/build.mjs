@@ -79,6 +79,24 @@ const preparationInputs = [
   "tools/rust-engine-program/build-slot.mjs",
   "apps/desktop/scripts/require-e2e-engine.mjs",
 ];
+export const ENGINE_CACHE_WARM_PATHS = [
+  "crates/**",
+  "vendor/**",
+  ".cargo/**",
+  "Cargo.toml",
+  "Cargo.lock",
+  "rust-toolchain.toml",
+  ".gitignore",
+  "apps/desktop/scripts/build-workspace-engine.mjs",
+  ...preparationInputs,
+];
+const engineRootFiles = new Set([
+  "Cargo.toml",
+  "Cargo.lock",
+  "rust-toolchain",
+  "rust-toolchain.toml",
+  ".gitignore",
+]);
 // Verification provenance: the production inputs plus tests, proofs, profiling
 // and dependency patches. artifactSourceFingerprint selects what a build consumes.
 const inputPaths = {
@@ -172,7 +190,11 @@ export function sourceFingerprint(
   const paths = [...selectedPaths, ...configFiles[kind]];
   const hash = createHash("sha256");
   hash.update(
-    JSON.stringify({ platform: process.platform, arch: process.arch, node: process.version }),
+    JSON.stringify({
+      platform: process.platform,
+      arch: process.arch,
+      ...(kind === "engine" ? {} : { node: process.version }),
+    }),
   );
   const environmentKeys = new Set();
   const environment = Object.keys(process.env)
@@ -323,10 +345,12 @@ export function artifactSourceFingerprint(
         }
     }
   const shared = (path) =>
-    (!path.includes("/") && !/\.md$/iu.test(path)) ||
-    /^(?:patches|\.cargo)\//u.test(path) ||
-    (/^scripts\/(?!verification\/)/u.test(path) && !testInput(path)) ||
-    preparationInputs.includes(path);
+    kind === "engine"
+      ? engineRootFiles.has(path) || path.startsWith(".cargo/") || preparationInputs.includes(path)
+      : (!path.includes("/") && !/\.md$/iu.test(path)) ||
+        /^(?:patches|\.cargo)\//u.test(path) ||
+        (/^scripts\/(?!verification\/)/u.test(path) && !testInput(path)) ||
+        preparationInputs.includes(path);
   const inOwner = (path) => [...owners].some((owner) => path.startsWith(owner + "/"));
   // Tailwind scans the Vite renderer root even when a file is not bundled.
   const selected = new Set(
@@ -340,6 +364,8 @@ export function artifactSourceFingerprint(
   );
   // Receipts depend on the helpers that discover inputs and launch each build.
   for (const path of preparationInputs) selected.add(path);
+  // Production Rust builds compile only crates/, vendor/, and Cargo config (verified by artifact-inputs.test.mjs).
+  if (kind === "engine") return sourceFingerprint(kind, root, [...selected], contents);
   // A test-named file can still be a production import or build resource.
   // Retain references from source, including build-script globs, before excluding it.
   const references = new Map();
@@ -434,6 +460,24 @@ export function artifactSourceFingerprint(
   }
   // Runtime bundles use the desktop's Node/esbuild environment, not Cargo.
   return sourceFingerprint(kind === "runtime" ? "desktop" : kind, root, [...selected], contents);
+}
+
+export function engineBinaryCacheKey(variant, root = repoRoot) {
+  const fingerprint = artifactSourceFingerprint("engine", root);
+  if (variant === "linux-debug") return `linux-engine-bin-v1-${fingerprint}`;
+  if (variant === "windows-release") {
+    const key = createHash("sha256")
+      .update(
+        JSON.stringify([
+          "windows-release",
+          fingerprint,
+          hashFile(join(root, "apps/desktop/scripts/build-workspace-engine.mjs")),
+        ]),
+      )
+      .digest("hex");
+    return `windows-2025-engine-bin-v1-${key}`;
+  }
+  throw new Error(`Unknown engine cache variant: ${variant}`);
 }
 
 // One listing and one read of each file serve every fingerprint of a checkout state.
@@ -737,8 +781,16 @@ export async function prepare({
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
-  prepare({ engineOnly: process.argv.includes("--engine-only") }).catch((error) => {
-    console.error(error.message);
-    process.exitCode = 1;
-  });
+  const keyFlag = process.argv.indexOf("--engine-cache-key");
+  if (keyFlag >= 0) {
+    console.log(engineBinaryCacheKey(process.argv[keyFlag + 1]));
+  } else {
+    prepare({
+      engineOnly: process.argv.includes("--engine-only"),
+      install: !process.argv.includes("--no-install"),
+    }).catch((error) => {
+      console.error(error.message);
+      process.exitCode = 1;
+    });
+  }
 }

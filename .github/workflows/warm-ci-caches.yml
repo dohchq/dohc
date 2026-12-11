@@ -4,20 +4,28 @@ on:
   push:
     branches: [main]
     paths:
+      - "crates/**"
+      - "vendor/**"
+      - ".cargo/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
-      - ".cargo/**"
+      - ".gitignore"
+      - "apps/desktop/scripts/build-workspace-engine.mjs"
+      - "scripts/verification/build.mjs"
+      - "scripts/verification/process.mjs"
+      - "scripts/verification/cancellation.mjs"
+      - "scripts/verification/windows-command.mjs"
+      - "scripts/verification/windows-job.ps1"
+      - "tools/rust-engine-program/git-read.mjs"
+      - "tools/rust-engine-program/build-slot.mjs"
+      - "apps/desktop/scripts/require-e2e-engine.mjs"
       - "pnpm-lock.yaml"
       - "apps/mobile/package.json"
       - "apps/mobile/modules/**/android/**"
       - ".github/workflows/pr-checks.yml"
       - ".github/workflows/warm-ci-caches.yml"
   workflow_dispatch:
-
-concurrency:
-  group: warm-ci-caches
-  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -32,6 +40,9 @@ env:
 jobs:
   pnpm-linux:
     name: Warm pnpm cache (Linux)
+    concurrency:
+      group: warm-ci-pnpm-linux
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -57,6 +68,9 @@ jobs:
 
   rust-linux:
     name: Warm Rust cache (${{ matrix.key }})
+    concurrency:
+      group: warm-ci-rust-linux-${{ matrix.key }}
+      cancel-in-progress: ${{ matrix.key != 'js-daemon' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -71,17 +85,35 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: matrix.key == 'js-daemon'
+        with:
+          node-version-file: .node-version
       - name: Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      - id: linux-engine-key
+        if: matrix.key == 'js-daemon'
+        run: echo "key=$(node scripts/verification/build.mjs --engine-cache-key linux-debug)" >> "$GITHUB_OUTPUT"
       - id: rust-cache
         uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
         with:
           shared-key: ${{ matrix.key }}
           cache-workspace-crates: ${{ matrix.key != 'engine-archive' }}
+      - id: linux-engine-bin
+        if: matrix.key == 'js-daemon'
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            target/debug/dohc-workspace-engine
+            .dohc-dev/verification/build.json
+          key: ${{ steps.linux-engine-key.outputs.key }}
       - uses: taiki-e/install-action@41049aa56687c35e0afa74eed4f09cec4f9afabf # v2.85.2
         if: steps.rust-cache.outputs.cache-hit != 'true' && matrix.key != 'engine-policy'
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
+      - name: Warm Linux debug engine binary
+        if: matrix.key == 'js-daemon' && steps.linux-engine-bin.outputs.cache-hit != 'true'
+        run: node scripts/verification/build.mjs --engine-only --no-install
       - name: Warm js-daemon target
         if: steps.rust-cache.outputs.cache-hit != 'true' && matrix.key == 'js-daemon'
         run: |
@@ -101,6 +133,9 @@ jobs:
 
   windows:
     name: Warm Windows caches
+    concurrency:
+      group: warm-ci-windows
+      cancel-in-progress: false
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -129,17 +164,28 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add x86_64-pc-windows-msvc
+      - id: windows-engine-key
+        shell: bash
+        run: echo "key=$(node scripts/verification/build.mjs --engine-cache-key windows-release)" >> "$GITHUB_OUTPUT"
       - id: rust-cache
         uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
         with:
           shared-key: windows-package
           cache-workspace-crates: true
+      - id: windows-engine-bin
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: apps/desktop/resources/workspace-engine/dohc-workspace-engine.exe
+          key: ${{ steps.windows-engine-key.outputs.key }}
       - name: Warm Windows engine release build
-        if: steps.rust-cache.outputs.cache-hit != 'true'
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p dohc-workspace-engine --bin dohc-workspace-engine
+        if: steps.windows-engine-bin.outputs.cache-hit != 'true' || steps.rust-cache.outputs.cache-hit != 'true'
+        run: node apps/desktop/scripts/build-workspace-engine.mjs --target x86_64-pc-windows-msvc
 
   android-gradle:
     name: Warm Android Gradle cache
+    concurrency:
+      group: warm-ci-android-gradle
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:

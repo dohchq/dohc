@@ -153,7 +153,8 @@ jobs:
               - 'docker-compose.self-host.yml'
               - '.env.self-host.example'
               - '.dockerignore'
-              # Workflow tests validate packaging and cache-warming workflows.
+              # Workflow tests validate packaging, cache-warming, and Android UI workflows.
+              - '.github/workflows/android-ui.yml'
               - '.github/workflows/desktop-release.yml'
               - '.github/workflows/warm-ci-caches.yml'
               # packages/mcp's reference test compares cli-mcp-sdk.md; apps/site renders docs/ into hosted pages.
@@ -397,10 +398,21 @@ jobs:
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
       - name: Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      - id: linux-engine-key
+        if: inputs.cache != 'cold'
+        run: echo "key=$(node scripts/verification/build.mjs --engine-cache-key linux-debug)" >> "$GITHUB_OUTPUT"
+      - id: linux-engine-bin
+        if: inputs.cache != 'cold'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            target/debug/dohc-workspace-engine
+            .dohc-dev/verification/build.json
+          key: ${{ steps.linux-engine-key.outputs.key }}
       - name: Install dependencies
         run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
-        if: inputs.cache != 'cold'
+        if: inputs.cache != 'cold' && steps.linux-engine-bin.outputs.cache-hit != 'true'
         with:
           shared-key: js-daemon
           save-if: false
@@ -489,8 +501,6 @@ jobs:
           - 11
           - 12
           - 13
-          - 14
-          - 15
     env:
       DOHC_CONFINEMENT_SUITES: exclude
       CARGO_INCREMENTAL: '0'
@@ -616,19 +626,21 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+        if: matrix.shard == 1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
       - id: pnpm-store
-        if: inputs.cache != 'cold'
+        if: matrix.shard == 1 && inputs.cache != 'cold'
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        if: inputs.cache != 'cold'
+        if: matrix.shard == 1 && inputs.cache != 'cold'
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
       - name: Install dependencies
+        if: matrix.shard == 1
         run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
       - uses: taiki-e/install-action@41049aa56687c35e0afa74eed4f09cec4f9afabf
         with:
@@ -774,7 +786,7 @@ jobs:
   # gate's time: the job has its own filter and its own limit.
   together:
     name: ${{ matrix.suite }}
-    needs: [changes, javascript-prepare]
+    needs: [changes]
     if: (github.event_name == 'workflow_dispatch' && (inputs.gate == 'all' || inputs.gate == 'together')) || needs.changes.outputs.together == 'true'
     runs-on: ${{ fromJSON((vars.BLACKSMITH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner_provider == 'blacksmith')) && format('["blacksmith-{0}vcpu-ubuntu-2404"]', inputs.runner_size == '8' && '8' || '4') || '["ubuntu-24.04"]') }}
     timeout-minutes: 20
@@ -810,12 +822,17 @@ jobs:
         run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
       - name: Install the browser
         run: pnpm --filter @dohc/desktop exec playwright install chromium
+      - id: wait-prepared
+        name: Wait for shared preparation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification/wait-preparation.mjs js
       - id: prepared-download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         timeout-minutes: 2
         continue-on-error: true
         with:
-          name: ${{ needs.javascript-prepare.outputs.artifact }}
+          name: ${{ steps.wait-prepared.outputs.name }}
           path: ${{ runner.temp }}
           run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
@@ -824,7 +841,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         timeout-minutes: 3
         with:
-          name: ${{ needs.javascript-prepare.outputs.artifact }}
+          name: ${{ steps.wait-prepared.outputs.name }}
           path: ${{ runner.temp }}
           run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
@@ -891,6 +908,16 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add x86_64-pc-windows-msvc
+      - id: windows-engine-key
+        if: inputs.cache != 'cold'
+        shell: bash
+        run: echo "key=$(node scripts/verification/build.mjs --engine-cache-key windows-release)" >> "$GITHUB_OUTPUT"
+      - id: windows-engine-bin
+        if: inputs.cache != 'cold'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: apps/desktop/resources/workspace-engine/dohc-workspace-engine.exe
+          key: ${{ steps.windows-engine-key.outputs.key }}
       # GitHub's Windows image sets TEMP to a short 8.3 path (RUNNER~1), and
       # tests compare it with the long path dohc resolves it to.
       - name: Use the runner's temp folder
@@ -901,7 +928,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
-        if: inputs.cache != 'cold'
+        if: inputs.cache != 'cold' && steps.windows-engine-bin.outputs.cache-hit != 'true'
         with:
           shared-key: windows-package
           save-if: false
@@ -910,7 +937,12 @@ jobs:
           DOHC_DESKTOP_DIST: win-x64
         run: pnpm build:desktop
       - name: Build the engine
+        if: steps.windows-engine-bin.outputs.cache-hit != 'true'
         run: pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc
+      - name: Verify cached engine binary
+        if: steps.windows-engine-bin.outputs.cache-hit == 'true'
+        shell: bash
+        run: test -s apps/desktop/resources/workspace-engine/dohc-workspace-engine.exe
       - name: Check the package's settings
         run: pnpm smoke:package:desktop
       # The unpacked app only: no installer and no signing, which the release owns.
