@@ -551,6 +551,7 @@ impl ActorHandle {
                         if !known.contains(&object)
                             && plan_open(&DocKey::new(&ws, &version, &object)?)
                         {
+                            found.unchecked.retain(|unchecked| unchecked != &path);
                             found.sources.push((object, path));
                         }
                     }
