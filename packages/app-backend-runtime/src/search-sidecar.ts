@@ -123,7 +123,9 @@ function unitVector(value: unknown, dimensions?: number): Float32Array | undefin
   }
   const norm = Math.sqrt(sum);
   if (!(norm > 0) || !Number.isFinite(norm)) return undefined;
-  return Float32Array.from(parsed as number[], (item) => item / norm);
+  const unit = new Float32Array(parsed.length);
+  for (let i = 0; i < parsed.length; i++) unit[i] = parsed[i] / norm;
+  return unit;
 }
 
 function options(value: unknown, allowed: string[], call: string): Record<string, unknown> {
@@ -161,6 +163,7 @@ export function createSearchSidecar(input: {
 }) {
   const path = join(input.directory, "search.sqlite");
   let index: DatabaseSync | undefined;
+  const textTables = new Set<number>();
   const slabs = new Map<string, Slab>();
   let vectorBytes = 0;
   // The commit the built indexes hold, and the changesets committed since.
@@ -173,6 +176,7 @@ export function createSearchSidecar(input: {
   function drop(): void {
     const open = index;
     index = at = undefined;
+    textTables.clear();
     slabs.clear();
     vectorBytes = 0;
     queue = [];
@@ -207,7 +211,6 @@ export function createSearchSidecar(input: {
   }
   function writeRows(app: DatabaseSync, table: number, ids?: Iterable<unknown>): void {
     const { key, columns, table: name } = input.spec[table]!;
-    if (!columns.length) return;
     const read = app.prepare(
       `SELECT ${[key, ...columns].map(quote).join(",")} FROM ${quote(name)}${ids ? ` WHERE ${quote(key)}=?` : ""}`,
     );
@@ -248,22 +251,23 @@ export function createSearchSidecar(input: {
       if (row) add(row);
     }
   }
-  function build(app: DatabaseSync): void {
-    closeSync(openSync(path, "wx", 0o600));
-    index = new DatabaseSync(path, { allowExtension: false });
-    const pageSize = Number(index.prepare("PRAGMA page_size").get()!.page_size);
-    index.exec(
-      `PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=${Math.floor((2 * input.databaseBytes) / pageSize)}; BEGIN;`,
-    );
-    input.spec.forEach((entry, table) => {
-      if (!entry.columns.length) return;
-      index!.exec(
-        `CREATE TABLE fts_map_${table}(rowid INTEGER PRIMARY KEY, record_id NOT NULL UNIQUE);` +
-          `CREATE VIRTUAL TABLE fts_${table} USING fts5(${entry.columns.map((_, i) => `c${i}`).join(",")}, tokenize='unicode61 remove_diacritics 2', content='', contentless_delete=1)`,
+  function build(app: DatabaseSync, table: number): void {
+    if (!index) {
+      closeSync(openSync(path, "wx", 0o600));
+      index = new DatabaseSync(path, { allowExtension: false });
+      const pageSize = Number(index.prepare("PRAGMA page_size").get()!.page_size);
+      index.exec(
+        `PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=${Math.floor((2 * input.databaseBytes) / pageSize)};`,
       );
-      writeRows(app, table);
-    });
+    }
+    const { columns } = input.spec[table]!;
+    index.exec(
+      `BEGIN; CREATE TABLE fts_map_${table}(rowid INTEGER PRIMARY KEY, record_id NOT NULL UNIQUE);` +
+        `CREATE VIRTUAL TABLE fts_${table} USING fts5(${columns.map((_, i) => `c${i}`).join(",")}, tokenize='unicode61 remove_diacritics 2', content='', contentless_delete=1)`,
+    );
+    writeRows(app, table);
     index.exec("COMMIT; PRAGMA wal_checkpoint(TRUNCATE);");
+    textTables.add(table);
   }
   function forgetVector(slab: Slab, id: RecordId | undefined): void {
     const slot = id === undefined ? undefined : slab.slots.get(id);
@@ -323,12 +327,14 @@ export function createSearchSidecar(input: {
         const values = row.operation === "insert" ? row.new : row.old;
         if (table >= 0) changed[table]!.add(values[row.primaryKey.indexOf(true)]);
       }
-    if (index) {
+    if (index && changed.some((ids, table) => ids.size && textTables.has(table))) {
       index.exec("BEGIN");
-      changed.forEach((ids, table) => writeRows(app, table, ids));
+      for (const table of textTables)
+        if (changed[table]!.size) writeRows(app, table, changed[table]);
       index.exec("COMMIT");
     }
-    for (const slab of slabs.values()) writeVectors(app, slab, changed[slab.table]!);
+    for (const slab of slabs.values())
+      if (changed[slab.table]!.size) writeVectors(app, slab, changed[slab.table]);
   }
   /** Brings every built index to cursor, then builds the one asked for if it isn't built. */
   function prepare(
@@ -419,7 +425,12 @@ export function createSearchSidecar(input: {
     if (unavailable) throw unavailable;
     timed(paused, () => {
       try {
-        prepare(cursor, budget, () => index !== undefined, build);
+        prepare(
+          cursor,
+          budget,
+          () => textTables.has(entry),
+          (app) => build(app, entry),
+        );
       } catch (error) {
         fail(error);
       }
@@ -592,6 +603,7 @@ export function createSearchSidecar(input: {
     close(): void {
       index?.close();
       index = undefined;
+      textTables.clear();
       slabs.clear();
     },
   };

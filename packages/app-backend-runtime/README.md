@@ -41,7 +41,7 @@ Operations are synchronous. They receive frozen input and a frozen context:
 - `refuse(code, message)`: refuses the candidate with a bounded public message. Catching the guest exception cannot cancel the refusal.
 - `files.attach(fileId)`: returns admitted file metadata and records its attachment. It does not expose bytes or commit the attachment.
 - `localDate(timeZone)`: the date at `nowMs` in an IANA time zone name, such as `Asia/Singapore`, as `YYYY-MM-DD`. Fixed offsets such as `+08:00` are refused.
-- `search.fts(table, query, options)`: in a persistent worker's read-only operation, returns `[{ id, score }]` from a full-text index of the table's text columns, best first. The worker builds the index in `search.sqlite` beside its database on the first search after it opens, outside the operation's CPU and time budget, and catches it up from committed changesets. The index never enters checkpoints or the journal. Elsewhere the call refuses as `search_unavailable`.
+- `search.fts(table, query, options)`: in a persistent worker's read-only operation, returns `[{ id, score }]` from a full-text index of the table's text columns, best first. The worker indexes each table in `search.sqlite` on its first search, outside the operation's CPU and time budget, and catches it up from committed changesets. The index never enters checkpoints or the journal. Elsewhere the call refuses as `search_unavailable`.
 - `search.vector(table, column, vector, options)` and `search.hybrid(table, options)`: the same, ranked by cosine similarity from the column's JSON vectors, which the worker keeps in memory up to 32 MiB, or by fusing both searches' ranks.
 
 SQL parameters are strings, finite numbers, or null. `undefined` binds as null. Convert booleans to integers.
@@ -94,6 +94,16 @@ This package uses an explicit runtime and context for those controls. One-shot s
 
 Focused tests cover candidate isolation, changesets, SQL access, read-only calls, loops, allocation pressure, serialization getters, native SQL timeouts, refusal, attachment scope, and cancellation.
 These tests do not establish shared commit, publication, or packaged desktop behavior.
+
+## Measure app operations
+
+Run `pnpm --filter @dohc/app-backend-runtime bench:operations` on both revisions with the same Node version and machine. Use the same benchmark script for both runs.
+The benchmark opens five workers in sequence from the same checkpoint and checks the records, search rankings, and updates each returns.
+Compare the first search of 4,096 documents and the first search of 49,152 archived records separately. Each search builds its own table's index. `textIndexBytes` measures the checkpointed search database file after the document search.
+
+For warm operations, compare p50, p95, and calls per second. One bulk call runs 1,000 parameterized statements. The write measurement includes worker finalization. These timings include the worker round trip and exclude the host journal and network.
+For a regression check, alternate the two builds twice. Investigate a rise above 10% in both pairs for median first-search latency, bulk latency, or index size.
+Run `pnpm --filter @dohc/app-backend-runtime bench:team-roadmap` for mixed traffic through the host and journal.
 
 ## Packaging
 
