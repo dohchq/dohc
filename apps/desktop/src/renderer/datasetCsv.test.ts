@@ -108,7 +108,7 @@ describe("dataset CSV transfers", () => {
     const captured = plan();
     const invoke = vi
       .fn<CsvInvoke>()
-      .mockResolvedValueOnce({ result: { id: "alice" } })
+      .mockResolvedValueOnce({ revision: 1, result: { id: "alice" } })
       .mockRejectedValueOnce(new Error("Connection lost"));
     const first = await runCsvImport(captured, invoke, new AbortController().signal);
     expect(first.rows.map((row) => row.outcome)).toEqual([
@@ -122,7 +122,7 @@ describe("dataset CSV transfers", () => {
       .mockRejectedValueOnce(
         Object.assign(new Error("Capacity reached"), { code: "operation_refused" }),
       )
-      .mockResolvedValueOnce({ result: { id: "charlie" } });
+      .mockResolvedValueOnce({ revision: 2, result: { id: "charlie" } });
     const second = await runCsvImport(first, invoke, new AbortController().signal);
     expect(second.rows.map((row) => row.outcome)).toEqual([
       "accepted",
@@ -142,6 +142,7 @@ describe("dataset CSV transfers", () => {
     const invoke = vi
       .fn<CsvInvoke>()
       .mockResolvedValueOnce({
+        revision: 7,
         result: {
           rows: [
             {
@@ -154,6 +155,7 @@ describe("dataset CSV transfers", () => {
         },
       })
       .mockResolvedValueOnce({
+        revision: 7,
         result: {
           rows: [{ id: "b", version: 1, values: { [id(1)]: "\t@SUM(1)", [id(2)]: 8 } }],
           nextCursor: null,
@@ -176,6 +178,7 @@ describe("dataset CSV transfers", () => {
   it("allows explicit raw export and rejects repeated page identities", async () => {
     const read = { ...create, kind: "read" as const, readOnly: true, fieldIds: [id(1)] };
     const response = {
+      revision: 7,
       result: { rows: [{ id: "a", version: 1, values: { [id(1)]: "=SUM(1)" } }], nextCursor: null },
     };
     const invoke = vi.fn<CsvInvoke>().mockResolvedValue(response);
@@ -192,6 +195,7 @@ describe("dataset CSV transfers", () => {
       ).content,
     ).toContain("\r\n=SUM(1)");
     invoke.mockResolvedValue({
+      revision: 7,
       result: { ...response.result, nextCursor: { id: "a", value: "a" } },
     });
     await expect(
