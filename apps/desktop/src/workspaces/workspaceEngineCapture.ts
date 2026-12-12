@@ -41,6 +41,7 @@ import {
   type UndoAgentRunTarget,
 } from "@dohc/workspace-contracts/agent-run-undo";
 import type { AppResponseUndoSelection, AppResponseUndoResult } from "./ownerAppResponseModeration";
+import { APP_RESPONSE_REMOVAL } from "./ownerAppResponseModeration";
 import type { WorkspacePolicyPath } from "@dohc/security-contract/effective-policy";
 import type { WatcherEvent } from "@dohc/workspace-core";
 import { validateUserMaterializePath, validateUserWritePath } from "@dohc/workspace-core";
@@ -7994,6 +7995,18 @@ export function createWorkspaceEngineCapture(
     );
   }
 
+  // Undo agent run puts back app responses, though other Collection records keep their own History.
+  function removesAppResponse(moment: {
+    operation: string;
+    metadata: { origin: string; correlationId?: string | null };
+  }): boolean {
+    return (
+      moment.operation === "delete" &&
+      moment.metadata.origin === "api" &&
+      moment.metadata.correlationId?.startsWith(APP_RESPONSE_REMOVAL) === true
+    );
+  }
+
   function computeAgentRunPlanToken(
     activeVersionId: string,
     agentRunId: string,
@@ -8071,8 +8084,11 @@ export function createWorkspaceEngineCapture(
         momentCount: number;
         latestPath: string;
         paths: Set<string>;
+        appResponseRemoval: boolean;
       }
     >();
+    // Objects this restore batch restored, until the scan reaches the change under its restores.
+    const restoredObjects = new Set<string>();
     const pathActivity = new Map<string, Map<string, number>>();
     const collectionMarkerDirs = new Set<string>();
     let agentAuthor: Extract<MomentAuthor, { kind: "agent" }> | undefined;
@@ -8127,7 +8143,18 @@ export function createWorkspaceEngineCapture(
               momentCount: 1,
               latestPath: moment.path,
               paths: new Set([moment.path]),
+              appResponseRemoval: false,
             });
+            restoredObjects.add(moment.objectId);
+          } else if (
+            restoredObjects.has(moment.objectId) &&
+            !(
+              moment.metadata.origin === "restore" &&
+              isReversibleRestoreBatchCorrelationId(moment.metadata.correlationId)
+            )
+          ) {
+            restoredObjects.delete(moment.objectId);
+            touched.get(moment.objectId)!.appResponseRemoval = removesAppResponse(moment);
           }
           continue;
         }
@@ -8145,8 +8172,10 @@ export function createWorkspaceEngineCapture(
             momentCount: 1,
             latestPath: moment.path,
             paths: new Set([moment.path]),
+            appResponseRemoval: removesAppResponse(moment),
           });
         } else {
+          existing.appResponseRemoval &&= removesAppResponse(moment);
           existing.earliestMomentId = moment.id;
           existing.earliestMomentOrder = Math.min(existing.earliestMomentOrder, moment.momentOrder);
           existing.momentCount += 1;
@@ -8251,7 +8280,7 @@ export function createWorkspaceEngineCapture(
           break;
         }
       }
-      if (belongsToCollection) {
+      if (belongsToCollection && !entry.appResponseRemoval) {
         pushSkipped(
           path,
           "collection",

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { VERSIONED_METHOD, type JsonObject } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
+import { APP_RESPONSE_REMOVAL } from "./ownerAppResponseModeration";
 import {
   createWorkspaceEngineCapture,
   type WorkspaceEngineCapture,
@@ -383,6 +384,124 @@ describe("planUndoAgentRun and undoAgentRun", () => {
         ["notes/b.md", "unchanged"],
       ]);
       spy.mockRestore();
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("puts back app responses the agent run removed from their Collection", async () => {
+    const root = await createTestScratch("dohc-agent-run-undo-responses-");
+    const loopback = new VersionedLoopbackEngine();
+    const guest = { kind: "public", principalId: "public-guest", grantId: "grant-1" } as const;
+    const responsePath = "trip/responses/accepted_a.md";
+    const response = "---\nname: Guest\n---\nCounting me in.\n";
+    const notePath = "trip/responses/note.md";
+    // A link holder's response arrives by sync, authored by the link holder.
+    // The loopback records no public author, so the moment read adds it.
+    let guestMomentId: string | undefined;
+    const send = loopback.sendRequest.bind(loopback);
+    vi.spyOn(loopback, "sendRequest").mockImplementation(async (request) => {
+      const answered = await send(request);
+      if (
+        request.method === VERSIONED_METHOD.momentsGet &&
+        (request.params as { momentId?: string }).momentId === guestMomentId &&
+        "result" in answered
+      ) {
+        return { ...answered, result: { ...(answered.result as JsonObject), authors: [guest] } };
+      }
+      return answered;
+    });
+    const engine = createCapture(root, loopback);
+    try {
+      await writeDisk(root, "trip/responses/collection.yaml", "fields:\n  name: text\n");
+      await writeDisk(root, responsePath, response);
+      await writeDisk(root, notePath, "---\nname: Owner\n---\n");
+      await engine.flush();
+      const created = (await engine.listMoments({ limit: 10 })).moments.find(
+        (moment) => moment.path === responsePath,
+      )!;
+      guestMomentId = created.id;
+
+      const removal = {
+        acceptanceId: "accepted_a",
+        objectId: created.objectId!,
+        momentId: created.id,
+        path: responsePath,
+        collectionPath: "trip/responses",
+        versionId: "main",
+        publicPrincipalId: guest.principalId,
+        grantId: guest.grantId,
+        requestId: `${APP_RESPONSE_REMOVAL}a`,
+      };
+      const removed = await engine.undoAcceptedAppResponse(removal, agentAuthor("run-responses"));
+      expect(removed.status).toBe("deleted");
+      expect(existsSync(join(root, responsePath))).toBe(false);
+      // The run's other Collection edits stay with the Collection.
+      await engine.writeAuthoredFile(
+        join(root, notePath),
+        "---\nname: Rover\n---\n",
+        agentAuthor("run-responses"),
+      );
+
+      const plan = await engine.planUndoAgentRun("run-responses");
+      expect(plan.skipped).toEqual([
+        expect.objectContaining({ path: notePath, reason: "collection" }),
+      ]);
+      expect(plan.restorable.map((item) => [item.path, item.action])).toEqual([
+        [responsePath, "restore"],
+      ]);
+
+      const undone = await engine.undoAgentRun("run-responses", RESTORER, {
+        expectedPlanToken: plan.planToken,
+      });
+      expect(undone.failed).toEqual([]);
+      expect(undone.restored.map((item) => item.path)).toEqual([responsePath]);
+      expect(await readDisk(root, responsePath)).toBe(response);
+
+      // History keeps both steps: the agent's removal, then the restore.
+      const history = (await engine.listMoments({ limit: 10 })).moments.filter(
+        (moment) => moment.path === responsePath,
+      );
+      expect(
+        history.slice(0, 2).map((moment) => [moment.operation, moment.metadata.origin]),
+      ).toEqual([
+        ["write", "restore"],
+        ["delete", "api"],
+      ]);
+      expect(history[1]!.authors).toEqual([
+        expect.objectContaining({ kind: "agent", agentRunId: "run-responses" }),
+      ]);
+      // A retried removal leaves the put-back response alone.
+      const retried = await engine.undoAcceptedAppResponse(removal, agentAuthor("run-responses"));
+      expect(retried.status).toBe("deleted");
+      expect(await readDisk(root, responsePath)).toBe(response);
+
+      // Undo restore removes the response again.
+      const batch = undone.correlationId!;
+      const reversePlan = await engine.planUndoAgentRun(batch, {
+        kind: "restore-batch",
+      });
+      expect(reversePlan.skipped).toEqual([]);
+      expect(reversePlan.restorable.map((item) => [item.path, item.action])).toEqual([
+        [responsePath, "delete"],
+      ]);
+      const reversed = await engine.undoAgentRun(batch, RESTORER, {
+        kind: "restore-batch",
+        expectedPlanToken: reversePlan.planToken,
+      });
+      expect(reversed.failed).toEqual([]);
+      expect(existsSync(join(root, responsePath))).toBe(false);
+
+      // Undoing that puts it back once more.
+      const again = reversed.correlationId!;
+      const againPlan = await engine.planUndoAgentRun(again, { kind: "restore-batch" });
+      expect(againPlan.skipped).toEqual([]);
+      const restoredAgain = await engine.undoAgentRun(again, RESTORER, {
+        kind: "restore-batch",
+        expectedPlanToken: againPlan.planToken,
+      });
+      expect(restoredAgain.restored.map((item) => item.path)).toEqual([responsePath]);
+      expect(await readDisk(root, responsePath)).toBe(response);
     } finally {
       await engine.stop();
     }

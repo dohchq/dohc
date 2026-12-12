@@ -123,7 +123,7 @@ describe("AgentRunUndoDialog", () => {
     expect(
       screen.getByText("Files saved while Rover was running on the active version."),
     ).toBeTruthy();
-    expect(screen.getByText(/Collection records keep their own History/)).toBeTruthy();
+    expect(screen.getByText(/not changed here, except removed app responses/)).toBeTruthy();
     expect(screen.getByText("Restore earlier version (2 edits)")).toBeTruthy();
     expect(screen.getByText("Remove created file")).toBeTruthy();
     expect(screen.getByText("Changed again after this agent run.")).toBeTruthy();
