@@ -1464,10 +1464,11 @@ function App() {
       // Opening a step's record, from its button or on the island, does that step.
       const beat = state.beat;
       const step = BEATS[beat]?.steps.findIndex((each) => each.open?.record === line) ?? -1;
-      void openThings({ record: line }).then((opened) => {
-        if (!opened || state.beat !== beat) return;
+      return openThings({ record: line }).then((opened) => {
+        if (!opened || state.beat !== beat) return opened;
         state.opened = Math.max(state.opened, step);
         if (!AWAY && step < 0) say(`Line ${line}. Click the record title to edit its Word.`, true);
+        return true;
       });
     },
     [openThings, say],
@@ -2552,10 +2553,10 @@ function App() {
           crates={crate?.kept.length ?? 0}
           scoring={!!bottle?.open || !!crate?.open}
           audio={audio.current}
-          onClose={(line) => {
+          onOpenRecord={openRecord}
+          onClose={() => {
             setSailing("ashore");
             canvas.current?.focus();
-            if (line !== undefined) openRecord(line);
           }}
         />
       )}

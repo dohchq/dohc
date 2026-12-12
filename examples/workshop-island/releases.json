@@ -360,7 +360,7 @@
       "files": {
         "FieldGuide.tsx": "21c5bf512f4b3521a818bc2bb333e00b36c7fdc1a0c73ba0d3f05eb65f09da6c",
         "README.md": "55e97e9a1642f13c85d50fade18a25caf7b921e7e4def0a18900b447cc6d2e16",
-        "Starwake.tsx": "99f3b3561b8eba91fbcd01fa8d8be8aeb6990eecb495e0f7b24d9078e1e83e9d",
+        "Starwake.tsx": "5b230a7332606394e4c0f2a4a021d23c95d68dc4def9973bec1f085bce61b015",
         "app.publish.json": "ac1fccc9705fced55dfb3821592f5d08022e25491e0be22d321818d0e821c08b",
         "dataset.json": "663e614d52c61295e4a6678a89fc74c093f418f0ea4690231fc51c75996091af",
         "field-guide.css": "3645edf93757d5feb7363e9caac9fd50d12ddc42d498ef712a349a12cba22929",
@@ -383,7 +383,7 @@
         "game/types.ts": "b10411f2579b92da8f37201b4cc1974985dee5b3f7698f4facf0dc1e2ef78e10",
         "game/world.ts": "b2f1e18625960b51b15437e521cd4dd27b445b272da74a4d0ff8f189267d3c6e",
         "game/writer.ts": "644eb5fbc20bfb9b1d9338853d74cc8d1e596251111471a77dd49e1f87a26393",
-        "index.tsx": "0cb88540b426d968c166753ec51010231064be4548d00ca8d237a1c985f92158",
+        "index.tsx": "85efbb054af04587272f9ee7754ca7205dd8101775b6f23f36282c3ad12105f2",
         "operations.js": "6e86a5087772d646bf563da7b5e0b65150c22e7bfef9f44d6d185052b4807a08",
         "schema.sql": "8c7b02a4ff06d86b145b4d755733fd42ca070c072e057e30be33f573cee3dd00",
         "starwake.css": "e17eef767e629515c51d8599d7950096884aca94a733cf1c2e4b8a2c24224954",

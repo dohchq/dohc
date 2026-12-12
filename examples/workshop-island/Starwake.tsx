@@ -166,7 +166,8 @@ export function Starwake(props: {
   crates: number;
   scoring: boolean;
   audio: IslandAudio | null;
-  onClose: (line?: number) => void;
+  onOpenRecord: (line: number) => Promise<boolean>;
+  onClose: () => void;
 }) {
   const { world, things, bottles, crates, audio, onClose, open } = props;
   const choices = things.filter((t) => isSpot(t.where));
@@ -177,6 +178,7 @@ export function Starwake(props: {
   const { thing, kind, sea, number, par } = trip;
   const [moves, setMoves] = useState<Boat[]>([]);
   const [hint, setHint] = useState(false);
+  const [retryOpen, setRetryOpen] = useState(false);
   const boat = moves.at(-1) ?? { at: sea.start, caught: 0 };
   const won = home(sea, boat);
   const remaining = sea.stars.filter((_, i) => !(boat.caught & (1 << i))).length;
@@ -209,8 +211,16 @@ export function Starwake(props: {
   if (!open) return null;
 
   const focus = () => dialog.current?.focus({ preventScroll: true });
+  async function openCargo() {
+    const chart = dialog.current;
+    const opened = await props.onOpenRecord(thing.line);
+    if (!chart?.open || chart !== dialog.current) return;
+    if (opened) chart.close();
+    else setRetryOpen(true);
+  }
   function reset(next = trip) {
     setTrip(next);
+    setRetryOpen(false);
     setMoves([]);
     setHint(false);
     audio?.sfx("page-turn");
@@ -247,7 +257,10 @@ export function Starwake(props: {
       ref={dialog}
       className="starwake"
       aria-label="Starwake"
-      onClose={() => onClose()}
+      onClose={() => {
+        setRetryOpen(false);
+        onClose();
+      }}
       onKeyDown={(event) => {
         if (
           event.target instanceof HTMLSelectElement ||
@@ -398,17 +411,19 @@ export function Starwake(props: {
               </button>
             )}
             {current && !props.scoring && !changed && (
-              <button type="button" onClick={() => onClose(thing.line)}>
+              <button type="button" onClick={openCargo}>
                 Open record
               </button>
             )}
           </div>
-          <small>
+          <small role="status">
             {changed
               ? current
                 ? "The tide or your Word changed. New chart restarts this passage."
                 : "This cargo left Things. Pick another Word to start over."
-              : "Pick another Word from Things to restart on a new route."}
+              : retryOpen
+                ? "Things couldn't open this record. Try Open record again in a moment."
+                : "Pick another Word from Things to restart on a new route."}
           </small>
           <small>
             {bottles || crates

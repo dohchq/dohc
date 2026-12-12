@@ -434,6 +434,43 @@ for (const theme of ["light", "dark"] as const) {
       await expect
         .poll(() => inIsland(desktop!, "document.querySelector('.island-goal li.now')?.innerText"))
         .toMatch(/lantern.*Enter/s);
+      await createRecord(beside, "lantern");
+      const read = (selector: string) =>
+        inIsland(
+          desktop!,
+          "document.querySelector(" + JSON.stringify(selector) + ")?.textContent?.trim()",
+        );
+      const action = ".island-goal li.now button";
+      for (const step of ["Pick up lantern", "Light the lamp"]) {
+        await expect.poll(() => read(action)).toBe(step);
+        await pressIsland(desktop, action);
+      }
+      await expect.poll(() => read(action)).toBe("Open tree");
+      await pressIsland(desktop, ".island-sail");
+      const turns = () => read("dialog[open] .wake-score span");
+      await expect.poll(turns).toBe("Turns 0 · Par 3");
+      await pressIsland(desktop, ".wake-lane.left");
+      await expect.poll(turns).toBe("Turns 1 · Par 3");
+
+      // A quick player can reach this button while the host still limits repeated opens.
+      const panel = page.getByTestId("collection-record-panel");
+      await pressIsland(desktop, ".wake-manifest button");
+      await expect
+        .poll(
+          async () => {
+            if (await panel.isVisible()) return true;
+            if (String(await read(".wake-log small")).includes("Try Open record")) {
+              expect(await turns()).toBe("Turns 1 · Par 3");
+              await pressIsland(desktop!, ".wake-manifest button");
+            }
+            return false;
+          },
+          { timeout: 12_000 },
+        )
+        .toBe(true);
+      await expect(panel.getByRole("button", { name: "lantern", exact: true })).toBeVisible();
+      await pressIsland(desktop, ".island-sail");
+      await expect.poll(turns).toBe("Turns 1 · Par 3");
     } finally {
       await cleanupDesktopWorkspace(desktop, workspace);
     }
@@ -462,6 +499,7 @@ test("Add Workshop Island again, after its folder is gone, opens Review app: the
       .toBe("Press any key");
     // The person deletes the folder outside dohc. Its approval and Island ledger stay.
     await rm(join(workspace.rootPath, "workshop-island"), { recursive: true, maxRetries: 5 });
+    await page.getByRole("button", { name: "Refresh files" }).click();
     await add();
     await expect(page.getByTestId("app-publication-dialog")).toBeVisible({ timeout: 120_000 });
     await shoot(desktop, "workshop-island-add-again-review");
