@@ -19,8 +19,10 @@ import {
   refreshFolderAccess,
   type AccessRuleStatements,
 } from "./accessRules";
+import { notifyDesktopReadiness } from "../desktopReadinessChanges";
 import type { StorageContext } from "./context";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
+import { getWorkspaceMembership } from "./workspaceMembers";
 import { standingFor } from "./workspaceStanding";
 
 // The folder rule operation (ADR 0017). The owner or an active admin changes
@@ -258,6 +260,10 @@ function writeMarkers(
       .get(workspaceId)?.head ?? 0,
   );
   for (const folder of input.folders) refreshFolderAccess(statements, workspaceId, folder, head);
+  // A rule change can narrow members on every page in its folders, even when
+  // no marker moment names a path, as when a rule is cleared.
+  const members = getWorkspaceMembership(storage, workspaceId);
+  if (members) notifyDesktopReadiness(storage, { shareId: members.shareId });
 }
 
 export type FolderState = "covered" | "marker-missing" | "folder-missing";

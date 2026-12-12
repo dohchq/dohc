@@ -279,6 +279,32 @@ it.each([
   },
 );
 
+// A folder rule replaces the members' level, so clearing an Edit rule over
+// View members narrows them. The cleared marker's delete moment has no path.
+it("refuses a View member's waiting open at once when the owner clears an Edit rule on the page's folder", async () => {
+  const f = await fixture({ level: "view" });
+  const created = f.storage.changeFolderRule({
+    workspaceId: scope.workspaceId,
+    actorUserId: "owner-1",
+    change: { kind: "create", folder: "docs", rule: parseAccessRule("members: edit\n")! },
+    nowMs: 7,
+  });
+  if (!created.ok) throw new Error(created.reason);
+  let status: number | undefined;
+  void f.post("open").then((response) => (status = response.status));
+  await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
+  expect(
+    f.storage.changeFolderRule({
+      workspaceId: scope.workspaceId,
+      actorUserId: "owner-1",
+      change: { kind: "clear", ruleId: created.ruleId, revision: created.revision },
+      nowMs: 8,
+    }),
+  ).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
+  expect(f.tickets.mint).toHaveBeenCalledTimes(1);
+});
+
 // Admins pass folder rules, and at member level Edit both roles hold the same
 // grant, so the demotion changes no grant row yet still wakes the open.
 it("refuses an Admin's waiting open at once when they become a Member under a View folder rule", async () => {
