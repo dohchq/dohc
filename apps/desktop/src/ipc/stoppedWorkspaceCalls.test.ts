@@ -4,6 +4,7 @@ import type { OperationFamily } from "@dohc/workspace-contracts/operation-declar
 import type { WriteFamily } from "@dohc/workspace-contracts/write-declaration";
 import { describe, expect, it, vi } from "vitest";
 import { accessOperations } from "./accessOperations";
+import { stopAndRestoreRecoveryOperations } from "./bridgeContract";
 import { chatOperations } from "./chatOperations";
 import { CHANNELS } from "./channels";
 import { datasetOperations } from "./datasetOperations";
@@ -32,11 +33,13 @@ describe("a call on the workspace its window has stopped", () => {
   it("marks a failed read so the window drops it, with its words unchanged", () => {
     for (const [channel, payload] of [
       [chatOperations.listChatMessages.channel, { workspaceId: "w1" }],
+      [stopAndRestoreRecoveryOperations.pendingStopAndRestores.channel, { workspaceId: "w1" }],
+      [CHANNELS.cloudStatus, { workspaceId: "w1" }],
       [CHANNELS.listCollections, { workspaceId: "w1" }],
       [datasetOperations.dataset.channel, { workspaceId: "w1", action: "list", limit: 50 }],
     ] as const) {
       const error = received(channel, payload, new Error(INACTIVE), "w1");
-      expect(isStoppedWorkspaceRead(error)).toBe(true);
+      expect(isStoppedWorkspaceRead(error), channel).toBe(true);
       expect(isStoppedWorkspaceCall(error)).toBe(true);
       expect(readError(error).words).toBe(readError(new Error(INACTIVE)).words);
     }
