@@ -104,9 +104,10 @@ async function sampleWait(
             }
           const count = Math.max(...counts.values());
           run.samples.push({ at, layer: shown, plain: count / total });
-          const x0 = Math.round((body.x + 40) * ratio);
-          const y0 = Math.round((body.y + 40) * ratio);
+          // The right edge stays clear of both the workspace loading panel and the game's title.
           run.crop = { w: Math.round(320 * ratio), h: Math.round(200 * ratio) };
+          const x0 = width - run.crop.w;
+          const y0 = Math.round((height + body.y * ratio - run.crop.h) / 2);
           const crop = Buffer.alloc(run.crop.w * run.crop.h * 4);
           for (let row = 0; row < run.crop.h; row++) {
             const from = ((y0 + row) * width + x0) * 4;
@@ -427,6 +428,12 @@ for (const theme of ["light", "dark"] as const) {
       expect(review.seen.review).toBe(false);
       await expect(actions).toHaveCount(0);
       await shoot(desktop, `workshop-island-added-${theme}`);
+      await pressIsland(desktop, ".island-launch button:nth-child(2)");
+      const beside = page.getByRole("region", { name: "Editor group 2" });
+      await expect(beside.getByRole("columnheader", { name: "Word" })).toBeVisible();
+      await expect
+        .poll(() => inIsland(desktop!, "document.querySelector('.island-goal li.now')?.innerText"))
+        .toMatch(/lantern.*Enter/s);
     } finally {
       await cleanupDesktopWorkspace(desktop, workspace);
     }
