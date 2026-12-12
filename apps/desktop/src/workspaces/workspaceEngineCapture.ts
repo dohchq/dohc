@@ -8090,7 +8090,7 @@ export function createWorkspaceEngineCapture(
         appResponseRemoval: boolean;
       }
     >();
-    // Objects this restore batch restored, until the scan reaches the change before the restore.
+    // Objects this restore batch restored, until the scan reaches the change under its restores.
     const restoredObjects = new Set<string>();
     const pathActivity = new Map<string, Map<string, number>>();
     const collectionMarkerDirs = new Set<string>();
@@ -8149,7 +8149,14 @@ export function createWorkspaceEngineCapture(
               appResponseRemoval: false,
             });
             restoredObjects.add(moment.objectId);
-          } else if (restoredObjects.delete(moment.objectId)) {
+          } else if (
+            restoredObjects.has(moment.objectId) &&
+            !(
+              moment.metadata.origin === "restore" &&
+              isReversibleRestoreBatchCorrelationId(moment.metadata.correlationId)
+            )
+          ) {
+            restoredObjects.delete(moment.objectId);
             touched.get(moment.objectId)!.appResponseRemoval = removesAppResponse(moment);
           }
           continue;

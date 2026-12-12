@@ -422,20 +422,18 @@ describe("planUndoAgentRun and undoAgentRun", () => {
       )!;
       guestMomentId = created.id;
 
-      const removed = await engine.undoAcceptedAppResponse(
-        {
-          acceptanceId: "accepted_a",
-          objectId: created.objectId!,
-          momentId: created.id,
-          path: responsePath,
-          collectionPath: "trip/responses",
-          versionId: "main",
-          publicPrincipalId: guest.principalId,
-          grantId: guest.grantId,
-          requestId: `${APP_RESPONSE_REMOVAL}a`,
-        },
-        agentAuthor("run-responses"),
-      );
+      const removal = {
+        acceptanceId: "accepted_a",
+        objectId: created.objectId!,
+        momentId: created.id,
+        path: responsePath,
+        collectionPath: "trip/responses",
+        versionId: "main",
+        publicPrincipalId: guest.principalId,
+        grantId: guest.grantId,
+        requestId: `${APP_RESPONSE_REMOVAL}a`,
+      };
+      const removed = await engine.undoAcceptedAppResponse(removal, agentAuthor("run-responses"));
       expect(removed.status).toBe("deleted");
       expect(existsSync(join(root, responsePath))).toBe(false);
       // The run's other Collection edits stay with the Collection.
@@ -473,6 +471,10 @@ describe("planUndoAgentRun and undoAgentRun", () => {
       expect(history[1]!.authors).toEqual([
         expect.objectContaining({ kind: "agent", agentRunId: "run-responses" }),
       ]);
+      // A retried removal leaves the put-back response alone.
+      const retried = await engine.undoAcceptedAppResponse(removal, agentAuthor("run-responses"));
+      expect(retried.status).toBe("deleted");
+      expect(await readDisk(root, responsePath)).toBe(response);
 
       // Undo restore removes the response again.
       const batch = undone.correlationId!;
@@ -489,6 +491,17 @@ describe("planUndoAgentRun and undoAgentRun", () => {
       });
       expect(reversed.failed).toEqual([]);
       expect(existsSync(join(root, responsePath))).toBe(false);
+
+      // Undoing that puts it back once more.
+      const again = reversed.correlationId!;
+      const againPlan = await engine.planUndoAgentRun(again, { kind: "restore-batch" });
+      expect(againPlan.skipped).toEqual([]);
+      const restoredAgain = await engine.undoAgentRun(again, RESTORER, {
+        kind: "restore-batch",
+        expectedPlanToken: againPlan.planToken,
+      });
+      expect(restoredAgain.restored.map((item) => item.path)).toEqual([responsePath]);
+      expect(await readDisk(root, responsePath)).toBe(response);
     } finally {
       await engine.stop();
     }
