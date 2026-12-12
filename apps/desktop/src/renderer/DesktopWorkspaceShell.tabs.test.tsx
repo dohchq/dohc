@@ -119,6 +119,30 @@ function shownAppPage(groupId: string): HTMLElement | null {
 }
 
 describe("shell tab surfaces", () => {
+  it("opens the command palette from the rail", async () => {
+    renderShell(makeBridge(Promise.resolve(storedStateWithTabs([]))));
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    fireEvent.click(screen.getByRole("button", { name: "Command palette" }));
+    expect(await screen.findByTestId("command-palette")).toBeTruthy();
+  });
+
+  it("returns to the same Home tab from the rail and keeps the page open", async () => {
+    renderShell(makeBridge(Promise.resolve(storedStateWithTabs([]))));
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    requested.path = "notes.txt";
+    fireEvent.click(screen.getByRole("button", { name: "Open test tab" }));
+    await screen.findByTestId("file-inspector");
+    const home = screen.getByTestId("activity-home");
+    expect(home.hasAttribute("aria-current")).toBe(false);
+    fireEvent.click(home);
+    await screen.findByTestId("start-surface");
+    expect(home.getAttribute("aria-current")).toBe("page");
+    fireEvent.keyDown(screen.getByRole("tab", { name: "notes.txt" }), { key: "Enter" });
+    await screen.findByTestId("file-inspector");
+    fireEvent.click(home);
+    expect(screen.getByRole("tab", { name: "Home" }).getAttribute("aria-selected")).toBe("true");
+  });
+
   it("reads the Collections list again when this computer's saved list changes, and clears its notice once a read works", async () => {
     const bridge = makeBridge(Promise.resolve(storedStateWithTabs([])));
     const copyChanged: Array<(event: { workspaceId: string; datasetId?: string }) => void> = [];

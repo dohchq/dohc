@@ -84,3 +84,78 @@ export const START_TILE_ART: Record<StartKind, ReactNode> = {
     </span>
   ),
 };
+
+export function PageLandscape() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 480 160"
+      preserveAspectRatio="xMaxYMax meet"
+      className="pointer-events-none absolute inset-y-0 right-0 hidden h-full w-[70%] @xs:block"
+    >
+      <circle cx="297" cy="57" r="29" className="fill-hue-rust/75" />
+      <path
+        className="fill-panel/80"
+        d="M240 50h55l-28 2h-41zm28 6h45l-15 1h-45zM324 38h72l-45 2h-35z"
+      />
+      <path
+        className="fill-hue-teal/10"
+        d="M20 119 90 91l14 2 38-18 16 5 28-11 27 9 10-2 37 14 20-10 10 2 56-30 18 5 56-36 60 0v102Z"
+      />
+      <path
+        className="fill-hue-teal/20"
+        d="M10 126 65 111l22-3 44-17 12 3 20-4 60-31 13 5 6 8 36 13 21 13 47-17 25-3 29-16 80-22v87Z"
+      />
+      <path className="fill-bg/60" d="m184 79 39-20 13 5 6 8 13 5-16-2-8-5-1 4-9-10-12 11 2-5z" />
+      <path
+        className="fill-hue-teal/35"
+        d="M70 120q50-9 83-20l26 1 28-10 26-3 23 6 18 1 32 12 22-7 60-6 92-19v50Z"
+      />
+      <path
+        className="fill-hue-teal/65"
+        d="m180 121 50-8 25-1 16-4 33-2 37-16 18-3 34-22 22-6 65-42v106Z"
+      />
+      <path className="fill-panel" d="M0 121h480v39H0z" />
+      <path
+        className="fill-hue-teal/20"
+        d="M95 121h385v39H0l55-6 119-4-61-2 52-5 76-4-175-3 86-3 62-5-117-3z"
+      />
+      <path
+        className="fill-panel"
+        d="M147 125h102l-22 2zm56 9h126l-69 3zm-75 10h150l-123 3zm48 10h149l-71 2z"
+      />
+      <path
+        className="fill-hue-rust/45"
+        d="M263 122h62l-38 2zm15 5h50l-17 2h-27zm-10 5h43l-23 1zm18 7h38l-33 2zm-5 7h22l-17 1z"
+      />
+      <g className="fill-accent dark:fill-hue-teal dark:opacity-75">
+        <path d="M255 160c32-5 53-7 79-14l-29-4 52-7-20-3 26-9-57-3 48-7 45-14 38-21 43-12v94Z" />
+        {[
+          [357, 115, 19],
+          [371, 112, 28],
+          [380, 110, 20],
+          [395, 107, 40],
+          [407, 104, 26],
+          [419, 95, 53],
+          [433, 94, 44],
+          [446, 90, 68],
+          [461, 88, 53],
+          [476, 84, 92],
+        ].map(([x, y, h]) => (
+          <path
+            key={x}
+            transform={`translate(${x} ${y}) scale(${h / 100})`}
+            d="M-2 3v-19l-19 4 10-15-7 2 10-18-7 4 10-22-6 4 8-26-3 4 6-21 7 25-4-4 9 24-6-4 10 22-8-5 10 20-8-5 13 18-21-7V3Z"
+          />
+        ))}
+      </g>
+      <path
+        fill="none"
+        className="stroke-muted"
+        strokeLinecap="round"
+        strokeWidth="1.6"
+        d="M123 51q8 0 11 6 3-7 11-9m5-10q6 1 8 5 3-5 8-6m-4 21q4 0 6 3 2-4 7-5"
+      />
+    </svg>
+  );
+}

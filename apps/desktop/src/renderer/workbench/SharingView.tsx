@@ -1752,7 +1752,7 @@ function LaneSwitch(props: {
       aria-label="Sharing"
       data-testid="sharing-lanes"
       onKeyDown={group.onKeyDown}
-      className={`mx-3 mb-2 flex ${SEGMENT_TRACK}`}
+      className={`mx-2.5 mb-3 flex ${SEGMENT_TRACK}`}
     >
       {LANES.map((option, index) => (
         <button
@@ -1761,7 +1761,7 @@ function LaneSwitch(props: {
           data-testid={`sharing-lane-${option.value}`}
           data-sharing-lane-focus={option.value}
           title={option.label}
-          className={`flex min-w-0 flex-auto items-center justify-center gap-1 px-1 py-1 text-xs ${segmentOption(props.lane === option.value)}`}
+          className={`flex min-w-0 flex-auto items-center justify-center gap-1 px-1 py-1.5 text-xs ${segmentOption(props.lane === option.value)}`}
         >
           <span className="sr-only">{option.label}</span>
           <span aria-hidden className="truncate">

@@ -84,7 +84,7 @@ export function segmentOption(chosen: boolean) {
   return `rounded-md border transition-colors disabled:opacity-50 ${
     chosen
       ? "border-transparent bg-bg text-ink shadow-sm dark:border-line/70 dark:bg-panel-2"
-      : "border-transparent text-muted enabled:hover:text-ink"
+      : "border-transparent text-muted enabled:hover:bg-hover enabled:hover:text-ink"
   }`;
 }
 

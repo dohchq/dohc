@@ -1449,7 +1449,7 @@ export function SettingsDialog(props: {
               activeSection === "apps" ||
               (!!query.trim() && filteredSections.length === 0 && sharingResults.length > 0)
             }
-            className="m-0 mb-6 text-base font-semibold text-ink"
+            className="m-0 mb-6 pr-8 text-xl font-semibold tracking-tight text-ink"
           >
             {activeMeta.label}
           </h3>

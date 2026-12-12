@@ -867,7 +867,7 @@ export function MentionComposer(props: {
   const form = (
     <form
       ref={formRef}
-      className={`relative flex shrink-0 flex-col overflow-hidden rounded-[10px] border border-line bg-bg transition-colors duration-75 focus-within:border-ink/45 data-dropping:border-accent! ${COMPOSER_INSET[props.inset ?? "stream"]}`}
+      className={`relative flex shrink-0 flex-col overflow-hidden rounded-xl border border-ink/20 bg-bg transition-colors duration-75 focus-within:border-accent data-dropping:border-accent! ${COMPOSER_INSET[props.inset ?? "stream"]}`}
       data-dropping={dropping || undefined}
       onSubmit={(event) => {
         event.preventDefault();
@@ -1191,7 +1191,7 @@ export function MentionComposer(props: {
         </div>
       ) : null}
       {pollBlock}
-      <div className="flex items-center gap-0.5 px-1.5 pb-1.5 pt-1">
+      <div className="flex items-center gap-0.5 px-2 pb-2 pt-1">
         {addItems.length ? (
           <Menu
             label="Add"

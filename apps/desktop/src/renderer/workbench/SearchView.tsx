@@ -146,7 +146,7 @@ const FileGroup = memo(function FileGroup(props: {
               size={13}
               className="text-subtle"
             />
-            <span className="truncate font-medium text-ink">{fileDisplayName(group.path)}</span>
+            <span className="truncate font-semibold text-ink">{fileDisplayName(group.path)}</span>
             {folder ? (
               <span className="min-w-0 truncate text-[12px] text-subtle">{folder}</span>
             ) : null}
@@ -154,7 +154,7 @@ const FileGroup = memo(function FileGroup(props: {
         )}
         <span
           data-testid="search-group-count"
-          className="ml-auto shrink-0 text-[12px] tabular-nums text-subtle"
+          className="ml-auto shrink-0 rounded bg-panel-2 px-1.5 font-mono text-[11px] tabular-nums text-muted"
         >
           {group.entries.length}
         </span>
@@ -499,8 +499,8 @@ export function SearchView(props: SearchViewProps) {
       data-search-id={model.searchId ?? ""}
       className="flex min-h-0 flex-1 flex-col"
     >
-      <div className="flex flex-col gap-1.5 border-b border-line px-2 py-2">
-        <div className="flex items-center gap-1.5 rounded-md border border-line bg-bg px-2 py-1 transition-colors focus-within:border-ink">
+      <div className="flex flex-col gap-2 border-b border-line p-2.5">
+        <div className="flex items-center gap-2 rounded-lg border border-line bg-bg px-2.5 py-1.5 transition-colors focus-within:border-ink">
           <Search size={13} aria-hidden className="shrink-0 text-subtle" />
           <input
             ref={inputRef}
@@ -689,7 +689,7 @@ export function SearchView(props: SearchViewProps) {
           ref={listRef}
           data-testid="search-results"
           aria-busy={kept || undefined}
-          className={`m-0 min-h-0 flex-1 list-none overflow-y-auto p-1 ${keptLong ? "opacity-60" : ""}`}
+          className={`m-0 min-h-0 flex-1 list-none space-y-2 overflow-y-auto p-1.5 ${keptLong ? "opacity-60" : ""}`}
         >
           {windowedGroups.map((group, groupIndex) => (
             <FileGroup

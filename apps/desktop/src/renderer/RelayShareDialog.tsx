@@ -712,12 +712,11 @@ function SetupBand(props: {
     <div
       data-testid="share-setup"
       data-reason={props.reason}
-      className="flex items-center gap-2 rounded-lg bg-panel-2 p-2 text-[12px] leading-4 text-ink"
+      className="flex flex-wrap items-center gap-3 border-t border-line pt-4 text-[13px] leading-5 text-ink"
     >
       <Icon size={14} aria-hidden className="shrink-0 text-muted" />
-      <div className="min-w-0 flex-1">{props.children}</div>
+      <div className="min-w-0 flex-1 basis-36">{props.children}</div>
       <PrimaryButton
-        size="compact"
         className="shrink-0"
         onClick={() => {
           props.onStartSetup?.();

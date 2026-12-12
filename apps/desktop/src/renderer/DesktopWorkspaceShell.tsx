@@ -10799,6 +10799,9 @@ function WorkspaceShell(props: {
                           <ActivityBar
                             activeView={shownWb.activeView}
                             sidebarVisible={wb.sidebarVisible}
+                            homeActive={focusedTabPath === null || focusedTabPath === HOME_TAB_PATH}
+                            onOpenHome={openHomeTab}
+                            onOpenCommands={() => setDialog("palette", true)}
                             graphActive={graphActive}
                             showChats={showWorkspaceRailViews}
                             showSharing={showWorkspaceRailViews}

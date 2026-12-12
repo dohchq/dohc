@@ -283,7 +283,7 @@ export function PageProvenanceStrip(props: {
       data-testid="page-provenance"
       role="group"
       aria-label="About this page"
-      className="flex min-h-[30px] shrink-0 items-center gap-1 overflow-hidden border-b border-line/50 px-4 text-[12px] text-muted"
+      className="flex min-h-[30px] shrink-0 items-center gap-1 overflow-hidden bg-panel/40 px-4 text-[12px] text-muted"
     >
       {moment ? (
         <Pill

@@ -3875,7 +3875,7 @@ export function ChatsView(props: {
         label="Posts"
         className="mt-2"
       />
-      <div className="group mt-4 flex h-6 items-center pl-3 pr-2">
+      <div className="group mt-5 mb-1 flex h-6 items-center pl-3 pr-2">
         <SectionLabel as="p" data-testid="chats-channels-heading" className="min-w-0 flex-1">
           Groups
         </SectionLabel>
@@ -4156,7 +4156,19 @@ export function ChatsView(props: {
             ) : (
               <div className="flex flex-1 py-12">
                 <EmptyState picture={EMPTY_ART.posts} title="No posts in your Groups yet.">
-                  {showDirectory ? null : (
+                  {showDirectory ? (
+                    activeGroups.length === 1 ? (
+                      <SecondaryButton
+                        className="max-w-full truncate"
+                        title={activeGroups[0].name}
+                        onClick={() =>
+                          openConversation({ level: "channel", channel: activeGroups[0] })
+                        }
+                      >
+                        Open #{activeGroups[0].name}
+                      </SecondaryButton>
+                    ) : null
+                  ) : (
                     <SecondaryButton
                       data-testid="chats-feed-empty-groups"
                       size="compact"
@@ -4442,7 +4454,7 @@ export function ChatsView(props: {
           ref={viewRef}
           data-testid="chats-view"
           data-variant={variant}
-          className="flex w-56 max-w-[42%] shrink-0 flex-col overflow-y-auto border-r border-line"
+          className="flex w-56 max-w-[42%] shrink-0 flex-col overflow-y-auto border-r border-line bg-panel px-1 py-1"
         >
           {renderDirectoryNav()}
         </div>

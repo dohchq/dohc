@@ -110,9 +110,6 @@
       "raw-curve": 1,
       "raw-duration": 3
     },
-    "apps/desktop/src/renderer/workbench/EmptyEditorGroup.tsx": {
-      "raw-duration": 5
-    },
     "apps/desktop/src/renderer/workbench/EngineHistory.tsx": {
       "impact": 1,
       "raw-duration": 4

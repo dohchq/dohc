@@ -191,7 +191,7 @@ describe("CommandPalette recent commands", () => {
 
     await userEvent.clear(input);
     await userEvent.type(input, "rec");
-    expect(rows()).toEqual(['No commands match "rec".']);
+    expect(rows()).toEqual(['No commands match "rec". Try a shorter search.']);
   });
 });
 

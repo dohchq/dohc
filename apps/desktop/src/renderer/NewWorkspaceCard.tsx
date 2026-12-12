@@ -281,8 +281,7 @@ export function NewWorkspaceCard(props: {
                     Workshop Island
                   </span>
                   <p id="workshop-island-detail" className="m-0 text-[12px] leading-5 text-muted">
-                    Add an app to your workspace where you can learn dohc and continue playing as
-                    your workspace evolves.
+                    Learn dohc by playing a game in your new workspace.
                   </p>
                 </div>
                 <SwitchControl
@@ -300,7 +299,7 @@ export function NewWorkspaceCard(props: {
           <PrimaryButton
             type="submit"
             disabled={!canCreate}
-            className="inline-flex items-center justify-center gap-1.5"
+            className="inline-flex min-h-9! items-center justify-center gap-1.5"
           >
             {island && !creating ? (
               <Play size={14} strokeWidth={1.9} aria-hidden className="shrink-0" />

@@ -61,7 +61,7 @@ export function SettingsNav(props: {
       data-testid={settingsNavPin(section.id)}
       aria-current={props.activeSection === section.id ? "page" : undefined}
       onClick={() => props.onSelect(section.id)}
-      className={`flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-75 dohc-focus-row ${
+      className={`flex h-8 w-full shrink-0 items-center gap-2.5 rounded-md px-2 text-left text-[13px] transition-colors duration-75 dohc-focus-row ${
         props.activeSection === section.id
           ? "bg-selected text-ink font-medium"
           : "text-muted hover:bg-hover hover:text-ink"
@@ -75,7 +75,7 @@ export function SettingsNav(props: {
   return (
     <aside
       data-testid="settings-sidebar"
-      className="flex w-56 shrink-0 flex-col border-r border-line bg-panel-2 px-1 py-3 max-[720px]:w-full max-[720px]:border-b max-[720px]:border-r-0"
+      className="flex w-56 shrink-0 flex-col border-r border-line bg-panel px-2 py-3 max-[720px]:w-full max-[720px]:border-b max-[720px]:border-r-0"
     >
       <div className="flex h-6 items-center gap-2 px-2 max-[720px]:pr-10">
         <h2 id="settings-title" className="m-0 text-sm font-semibold text-ink">
@@ -83,7 +83,7 @@ export function SettingsNav(props: {
         </h2>
         {props.status}
       </div>
-      <div className="relative my-2">
+      <div className="relative my-3">
         <Search
           size={14}
           aria-hidden

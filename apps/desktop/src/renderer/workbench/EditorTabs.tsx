@@ -243,9 +243,6 @@ const Tab = memo(function Tab(props: {
           </span>
         </>
       ) : null}
-      {/* The drawing's 8px from glyph to name; only the active group's
-          active glyph is muted. The other glyphs are subtle. Its color fades
-          with the name's. */}
       <span className="flex items-center gap-2">
         <TabGlyph
           glyph={props.glyph}
@@ -253,7 +250,7 @@ const Tab = memo(function Tab(props: {
           size={TAB_GLYPH_SIZE}
           className={
             props.active
-              ? `text-muted transition-colors duration-150 ${INACTIVE_GROUP_GLYPH}`
+              ? `text-ink transition-colors duration-150 ${INACTIVE_GROUP_GLYPH}`
               : "text-subtle"
           }
         />

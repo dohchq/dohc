@@ -20,8 +20,8 @@ function cx(...parts: Array<string | false | undefined>): string {
 export const PRESS = "duration-(--dohc-duration-quick) active:duration-0";
 export const ROW_PRESS = `not-disabled:not-aria-disabled:active:bg-selected ${PRESS}`;
 const FILL_PRESS = `transition-[opacity,background-color] enabled:not-aria-disabled:hover:opacity-90 enabled:not-aria-disabled:active:opacity-100 ${PRESS}`;
-const primaryButtonClass = `h-fit min-h-8 rounded-md py-1 bg-accent px-3 text-[13px] font-medium text-bg ${FILL_PRESS} enabled:not-aria-disabled:active:bg-accent-press disabled:cursor-not-allowed disabled:bg-line disabled:text-subtle`;
-const secondaryButtonClass = `h-fit min-h-8 rounded-md py-1 border border-line bg-transparent px-3 text-[13px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:text-subtle`;
+const primaryButtonClass = `h-fit min-h-8 rounded-lg py-1 bg-accent px-3 text-[13px] font-medium text-bg ${FILL_PRESS} enabled:not-aria-disabled:active:bg-accent-press disabled:cursor-not-allowed disabled:bg-line disabled:text-subtle`;
+const secondaryButtonClass = `h-fit min-h-8 rounded-lg py-1 border border-line bg-transparent px-3 text-[13px] font-medium text-muted transition-colors ${PRESS} enabled:hover:border-ink/30 enabled:hover:bg-hover enabled:hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:text-subtle`;
 const iconButtonClass = `grid size-6 place-items-center rounded-md text-subtle transition-colors ${PRESS} hover:bg-hover hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:pointer-events-none disabled:opacity-40 aria-pressed:bg-selected aria-pressed:text-ink`;
 const ghostButtonClass = `inline-flex h-6 items-center gap-2 whitespace-nowrap rounded-md px-2 text-[12px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:text-subtle`;
 // The ghost recipe at the default button height, for a page's toolbar beside
@@ -41,7 +41,7 @@ const compactSecondaryButtonClass = `h-fit min-h-7 cursor-pointer py-0.5 rounded
 // removes or revokes something. Its label clears AA at rest and on hover in
 // both themes (tokens.test.ts guards the pairs). Disabled, it looks like a
 // disabled primary, so it turns red only once pressing it will act.
-const dangerButtonClass = `h-fit min-h-8 rounded-md py-1 bg-danger-fill px-3 text-[13px] font-medium text-on-danger ${FILL_PRESS} enabled:not-aria-disabled:active:bg-danger-press disabled:cursor-not-allowed disabled:bg-line disabled:text-subtle`;
+const dangerButtonClass = `h-fit min-h-8 rounded-lg py-1 bg-danger-fill px-3 text-[13px] font-medium text-on-danger ${FILL_PRESS} enabled:not-aria-disabled:active:bg-danger-press disabled:cursor-not-allowed disabled:bg-line disabled:text-subtle`;
 const compactDangerButtonClass = `h-fit min-h-7 cursor-pointer py-0.5 rounded-md bg-danger-fill px-2.5 text-[12px] font-medium text-on-danger ${FILL_PRESS} enabled:not-aria-disabled:active:bg-danger-press disabled:cursor-wait disabled:bg-line disabled:text-subtle`;
 // The danger confirm at the secondary row button's height, so a row's
 // confirm takes its place without the row growing.
@@ -228,10 +228,14 @@ export function EmptyState({
         >
           {picture}
         </span>
-        <span className="mt-3 max-w-60 text-[13px] text-balance text-muted wrap-anywhere">
+        <span className="mt-3 max-w-64 text-sm leading-relaxed text-balance text-muted wrap-anywhere">
           {title}
         </span>
-        {children ? <div className="mt-4 flex items-center gap-2">{children}</div> : null}
+        {children ? (
+          <div className="mt-4 flex max-w-full flex-wrap items-center justify-center gap-2">
+            {children}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -246,7 +250,9 @@ export function EmptyState({
       ) : (
         <DohcMark size={30} className={toneClass.mark} />
       )}
-      <span className="max-w-sm text-[13px] text-balance text-muted wrap-anywhere">{title}</span>
+      <span className="max-w-sm text-sm leading-relaxed text-balance text-muted wrap-anywhere">
+        {title}
+      </span>
       {children}
     </div>
   );

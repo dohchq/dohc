@@ -46,6 +46,22 @@ describe("start surface tiles", () => {
     },
   );
 
+  it("only offers the available actions and keeps recent work before the app list", () => {
+    const { onOpen } = renderStart({
+      create: { collection: vi.fn() },
+      apps: [{ name: "Trip planner", tabPath: "tab://app/trip" }],
+      recent: ["Lisbon trip/Trip plan.md"],
+    });
+    const buttons = within(screen.getByTestId("start-surface")).getAllByRole("button");
+    expect(buttons).toEqual([
+      screen.getByRole("button", { name: "Collection" }),
+      screen.getByRole("button", { name: /Lisbon trip/ }),
+      screen.getByRole("button", { name: /Trip planner/ }),
+    ]);
+    fireEvent.click(buttons[1]);
+    expect(onOpen).toHaveBeenCalledWith("Lisbon trip/Trip plan.md");
+  });
+
   it("ignores presses while an action is still running", async () => {
     let finish = () => {};
     const drawing = vi.fn(

@@ -51,7 +51,7 @@ import { siteTabPath } from "./workbenchState";
 const SIDEBAR_SECTION_LIMIT = 5;
 const APP_LEDGER_LIMIT = 4;
 const APP_LEDGER_SEARCH_THRESHOLD = APP_LEDGER_LIMIT + 1;
-const HEADING = "flex h-6 min-w-0 items-center px-1.5 text-[12px] font-medium text-ink";
+const HEADING = "flex h-6 min-w-0 items-center px-1.5 text-[12px] font-semibold text-muted";
 const EMPTY_ROWS: readonly HomeRowModel[] = [];
 const MORE_KEY = "collections:more";
 
@@ -273,7 +273,7 @@ export function PinnedSection(props: {
       aria-label="Pinned"
       data-testid="sidebar-pinned"
       data-explorer-section="pinned"
-      className="px-1 pt-1"
+      className="px-1 pt-2"
     >
       <h3 data-explorer-section-header="true" className={`m-0 ${HEADING}`}>
         Pinned
@@ -920,7 +920,7 @@ export function AppsSection(props: {
       aria-label="Apps"
       data-testid="sidebar-apps"
       data-explorer-section="apps"
-      className="px-1 pt-1"
+      className="px-1 pt-2"
     >
       <div
         data-explorer-section-header="true"
@@ -932,7 +932,7 @@ export function AppsSection(props: {
             aria-expanded={expanded}
             aria-controls={listId}
             onClick={() => setExpanded((open) => !open)}
-            className={`dohc-focus-row flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 text-left font-medium text-ink transition-colors ${ROW_PRESS} hover:bg-hover`}
+            className={`dohc-focus-row flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 text-left font-semibold text-muted transition-colors ${ROW_PRESS} hover:bg-hover`}
           >
             <Chevron size={13} aria-hidden />
             <span className="truncate">Apps</span>
