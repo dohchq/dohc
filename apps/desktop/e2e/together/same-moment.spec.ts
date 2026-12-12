@@ -393,6 +393,18 @@ test("both delete neighbouring lines", async ({ scene }) => {
   );
 });
 
+test("both delete the same line", async ({ scene }) => {
+  const { one, two, watcher } = scene;
+  two.hold();
+  await deleteLine(one, "Charlie Cherry");
+  await expect(line(watcher.page, "Charlie Cherry")).toHaveCount(0);
+  await deleteLine(two, "Charlie Cherry");
+
+  judge("both delete the same line", await ending(scene, two), (end) =>
+    everyPageShows(end, without("Charlie Cherry")),
+  );
+});
+
 // On a share page, Enter at the end of a to-do starts a new unchecked to-do item.
 test("one starts a new line in a to-do while the other types at the end of it", async ({
   scene,
