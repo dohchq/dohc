@@ -511,9 +511,9 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
               data-testid="agent-run-undo-scope"
               className="m-0 rounded-lg border border-line bg-panel-2 px-3 py-2 text-[12px] text-muted"
             >
-              Collection records keep their own History and are not changed here. Protected files
-              are restored individually from History. Undoing records a new restore entry in History
-              so you can reverse it later.
+              Collection records keep their own History and are not changed here, except removed app
+              responses. Protected files are restored individually from History. Undoing records a
+              new restore entry in History so you can reverse it later.
             </p>
           </>
         )}

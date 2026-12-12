@@ -41,7 +41,7 @@ export const AGENT_RUN_UNDO_WRITE_DECLARATIONS = {
       notes: [
         "Pass the planToken returned by `dohc history agent-run-plan <agent-run-id>` (with `--restore-batch` to reverse an undo batch).",
         "Recorded in History as an agent undo on behalf of the local owner; refused for connected agents, dohc-managed or active runs, automation chains, received shares, and read-only workspaces.",
-        "Skips files with later edits, renames, path collisions, live editors, open desktop windows, Collections, created drawings, or protection.",
+        "Skips files with later edits, renames, path collisions, live editors, open desktop windows, Collections (except removed app responses), created drawings, or protection.",
       ],
       example: ["run-1", "plan-token"],
     },

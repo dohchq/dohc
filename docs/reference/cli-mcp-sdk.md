@@ -3432,7 +3432,7 @@ dohc history undo-agent-run <agent-run-id> <plan-token> [options]
 
 Undo safe file changes saved during an agent run or restore batch.
 
-Pass the planToken returned by `dohc history agent-run-plan <agent-run-id>` (with `--restore-batch` to reverse an undo batch). Recorded in History as an agent undo on behalf of the local owner; refused for connected agents, dohc-managed or active runs, automation chains, received shares, and read-only workspaces. Skips files with later edits, renames, path collisions, live editors, open desktop windows, Collections, created drawings, or protection.
+Pass the planToken returned by `dohc history agent-run-plan <agent-run-id>` (with `--restore-batch` to reverse an undo batch). Recorded in History as an agent undo on behalf of the local owner; refused for connected agents, dohc-managed or active runs, automation chains, received shares, and read-only workspaces. Skips files with later edits, renames, path collisions, live editors, open desktop windows, Collections (except removed app responses), created drawings, or protection.
 
 - `--restore-batch`: Reverse an earlier agent-run undo batch by its correlation ID.
 

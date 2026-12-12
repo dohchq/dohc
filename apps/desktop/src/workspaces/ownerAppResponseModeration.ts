@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 
+/** Starts the correlation id of each response removal, so Undo agent run can put it back. */
+export const APP_RESPONSE_REMOVAL = "app-response-undo:";
+
 export interface AppResponseAcceptance {
   acceptanceId: string;
   objectId: string;
@@ -78,7 +81,7 @@ export async function bulkUndoAppResponses(
   }
   for (const accepted of page.acceptances) {
     dependencies.assertCurrent();
-    const requestId = `app-response-undo:${createHash("sha256")
+    const requestId = `${APP_RESPONSE_REMOVAL}${createHash("sha256")
       .update(
         JSON.stringify([input.workspaceId, input.grantId, operationId, accepted.acceptanceId]),
       )
