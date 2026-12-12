@@ -39,6 +39,7 @@ import {
   hasIgnoredSegment,
   hasWebDependency,
   hasWebScript,
+  isDatabaseSidecar,
   mediaTypeForPath,
   notARealFolderRefusal,
   outsideWorkspaceRefusal,
@@ -727,14 +728,13 @@ export async function readWorkspaceFile(
 }
 
 function isSearchableText(mediaType: string, path: string, bytes: Buffer): boolean {
-  const lower = `${mediaType} ${path}`.toLowerCase();
   if (
-    lower.includes("image/") ||
-    lower.includes("audio/") ||
-    lower.includes("video/") ||
-    lower.includes("pdf") ||
-    lower.includes("sqlite") ||
-    lower.endsWith(".db")
+    mediaType.startsWith("image/") ||
+    mediaType.startsWith("audio/") ||
+    mediaType.startsWith("video/") ||
+    mediaType === "application/pdf" ||
+    mediaType === "application/vnd.sqlite3" ||
+    isDatabaseSidecar(path)
   ) {
     return false;
   }

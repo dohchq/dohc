@@ -631,6 +631,18 @@ describe("mcp tools operate on allowed paths", () => {
     });
   });
 
+  it("searches text named after file types and skips binary files", async () => {
+    await withWorkspace(async (ctx) => {
+      const text = ["Image/plan.md", "PDF notes.md", "SQLite guide.md", "recipe.custom"];
+      const binary = ["paper.PDF", "photo.png", "data.sqlite", "data.sqlite-wal", "data.db"];
+      await mkdir(join(ctx.root, "Image"));
+      for (const path of [...text, ...binary]) await writeFile(join(ctx.root, path), "Orchid");
+      await writeFile(join(ctx.root, "raw.bin"), "Orchid\0");
+      const result = await searchWorkspaceFiles(ctx, { query: "Orchid", mode: "content" });
+      expect(result.ok && result.matches.map((match) => match.path).sort()).toEqual(text.sort());
+    });
+  });
+
   it("searches visible paths and text content while hiding workspace internals", async () => {
     await withWorkspace(async (ctx) => {
       await mkdir(join(ctx.root, "docs"), { recursive: true });
