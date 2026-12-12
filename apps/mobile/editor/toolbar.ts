@@ -90,11 +90,6 @@ const FORMATS: readonly ButtonSpec[] = [
   ...MOVES,
 ];
 
-const HISTORY_BUTTONS: readonly ButtonSpec[] = [
-  { key: "undo", disabled: (s) => !s.canUndo, run: (e) => e.undo() },
-  { key: "redo", disabled: (s) => !s.canRedo, run: (e) => e.redo() },
-];
-
 function createIcon(pathData: string): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
   for (const [name, value] of Object.entries(SVG_ATTRS)) svg.setAttribute(name, value);
@@ -116,10 +111,8 @@ export function createEditorToolbar(options: {
   bar.setAttribute("role", "toolbar");
   bar.setAttribute("aria-label", documentWords.toolbar.label);
 
-  // Prevent WebKit and Android WebView from blurring the editor or dropping selection on button press.
-  const keepFocus = (event: Event) => event.preventDefault();
-  bar.addEventListener("pointerdown", keepFocus);
-  bar.addEventListener("mousedown", keepFocus);
+  // Keep the editor focused. Canceling pointerdown also suppresses WebKit's tap.
+  bar.addEventListener("mousedown", (event) => event.preventDefault());
 
   let editor: ToolbarEditor | null = null;
   let canEdit: () => boolean = () => false;
@@ -179,12 +172,18 @@ export function createEditorToolbar(options: {
   const quick = document.createElement("div");
   quick.className = "toolbar-quick";
   const buttons = new Map(FORMATS.map((spec) => [spec.key, makeButton(spec)]));
+  const history = document.createElement("div");
+  history.className = "toolbar-history";
+  history.append(makeButton({ key: "undo", disabled: (s) => !s.canUndo, run: (e) => e.undo() }));
+  const redo = makeButton({ key: "redo", disabled: (s) => !s.canRedo, run: (e) => e.redo() });
   // Keep the four editing controls in the same places as a list item moves.
   const arrange = (outline: ToolbarState["outline"]) => {
     const first: ButtonKey[] = outline?.list
       ? ["outdent", "indent", "moveUp", "moveDown"]
       : ["bold", "italic", "taskList", "bulletList", "orderedList"];
-    const slots = Math.max(0, Math.floor((window.innerWidth - 16) / options.touchSize) - 3);
+    const width = Math.floor((window.innerWidth - 16) / options.touchSize);
+    const compact = width < 8;
+    const slots = Math.max(0, width - (compact ? 2 : 3));
     if (outline?.checked != null && slots >= 5) first.unshift("toggleDone");
     const keys = first.slice(0, slots);
     quick.replaceChildren(...keys.map((key) => buttons.get(key)!));
@@ -196,7 +195,9 @@ export function createEditorToolbar(options: {
       if ((key === "moveUp" || key === "moveDown") && !outline) continue;
       others.push(button);
     }
-    const columns = Math.min(slots + 3, Math.ceil(others.length / 2));
+    if (compact) others.push(redo);
+    else history.append(redo);
+    const columns = Math.min(width, Math.ceil(others.length / 2));
     panel.style.setProperty("--columns", String(columns));
     panel.replaceChildren(...others);
   };
@@ -204,9 +205,6 @@ export function createEditorToolbar(options: {
     if (toolbarState) arrange(toolbarState.outline);
     if (!bar.hidden) options.onLayout?.();
   });
-  const history = document.createElement("div");
-  history.className = "toolbar-history";
-  for (const spec of HISTORY_BUTTONS) history.append(makeButton(spec));
   row.append(more, quick, history);
   bar.append(row, panel);
   options.root.after(bar);
@@ -244,6 +242,7 @@ export function createEditorToolbar(options: {
           (state.outline?.checked == null) !== (toolbarState.outline?.checked == null)
         ) {
           arrange(state.outline);
+          if (!panel.hidden) options.onLayout?.();
         }
         toolbarState = state;
         for (const { spec, button } of controls) {

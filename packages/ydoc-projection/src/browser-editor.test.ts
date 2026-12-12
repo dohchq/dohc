@@ -564,6 +564,46 @@ describe("mountLiveBodyEditor", () => {
     }
   });
 
+  it.each(["moveUp", "moveDown"] as const)(
+    "keeps typing in the moved item after undo and redo of %s",
+    (action) => {
+      const ctx = setup("- One\n- Two\n- Three\n", { phone: true });
+      try {
+        ctx.setCaretAt(ctx.textbox.querySelectorAll("p")[1]!.firstChild!, 2);
+        ctx.editor.outline(action);
+        ctx.editor.undo();
+        expect(window.getSelection()?.focusNode?.textContent).toBe("Two");
+        expect(window.getSelection()?.focusOffset).toBe(2);
+        ctx.editor.redo();
+        ctx.editor.undo();
+        ctx.editor.redo();
+        ctx.paste("!");
+        expect(yDocToMarkdown(ctx.doc)).toContain("- Tw!o");
+      } finally {
+        ctx.cleanup();
+      }
+    },
+  );
+
+  it.each(["moveUp", "toggleDone", "indent", "outdent"] as const)(
+    "keeps the formatting chosen for the next word through %s",
+    (action) => {
+      for (const bold of [true, false]) {
+        const ctx = setup(`- [ ] One\n- [ ] ${bold ? "**Two**" : "Two"}\n`, { phone: true });
+        try {
+          const line = ctx.textbox.querySelectorAll("p")[1]!;
+          ctx.setCaretAt(line.querySelector("strong")?.firstChild ?? line.firstChild!, 3);
+          ctx.editor.toggleMark("bold");
+          expect(ctx.editor.outline(action)).toBe(true);
+          ctx.paste("more");
+          expect(yDocToMarkdown(ctx.doc)).toContain(bold ? "**Two**more" : "Two**more**");
+        } finally {
+          ctx.cleanup();
+        }
+      }
+    },
+  );
+
   it("checks only sibling tasks in a backwards selection, then moves the selected family intact", () => {
     const ctx = setup("- [ ] First\n- [x] Middle\n  - [ ] Child\n- [ ] Last\n", { phone: true });
     try {
@@ -609,6 +649,8 @@ describe("mountLiveBodyEditor", () => {
       expect(yDocToMarkdown(here.doc)).toBe("Draft\n\n## Start here\n");
       here.editor.undo();
       expect(yDocToMarkdown(here.doc)).toBe("## Start here\n\nDraft\n");
+      here.paste("!");
+      expect(yDocToMarkdown(here.doc)).toBe("## Start here\n\nDra!ft\n");
       Y.applyUpdate(doc, Y.encodeStateAsUpdate(here.doc));
       expect(yDocToMarkdown(doc)).toBe(yDocToMarkdown(here.doc));
     } finally {
