@@ -63,7 +63,7 @@
 <link rel="preload" href="/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="preload" href="/node_modules/@fontsource-variable/source-serif-4/files/source-serif-4-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="preload" href="/node_modules/@fontsource-variable/source-serif-4/files/source-serif-4-latin-wght-italic.woff2" as="font" type="font/woff2" crossorigin />
-<link rel="preload" as="image" href="/inline-six-engine.webp" imagesrcset="/inline-six-engine-480.webp 480w, /inline-six-engine.webp 852w" imagesizes="(max-width: 780px) 90vw, (min-width: 1240px) 550px, 42vw" fetchpriority="high" />
+<link rel="preload" as="image" href="/inline-six-engine.webp" imagesrcset="/inline-six-engine-480.webp 480w, /inline-six-engine.webp 852w" imagesizes="(max-width: 760px) min(90vw, 460px), (min-width: 1320px) 640px, 48vw" fetchpriority="high" />
 <link rel="stylesheet" href="styles.css" />
 <script>
   // Set theme before first paint to avoid a flash.
@@ -129,37 +129,58 @@
 <main id="top">
 
   <!-- ============ hero ============ -->
-  <section class="hero hero-with-engine">
+  <section class="hero">
     <div class="hero-copy">
-      <h1 class="reveal d1">Put work in <em class="underlined">plain sight.<svg class="hand-underline" viewBox="0 0 220 22" preserveAspectRatio="none" aria-hidden="true"><path d="M6 14 C 60 4, 140 20, 214 9" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg></em></h1>
-      <p class="hero-sub reveal d2">
-        A free desktop app for the small apps your agents build. Keep them beside your files, documents, and chat. Share what you choose.
+      <p class="cover-label">Free &amp; open source</p>
+      <h1>A home for <em>your apps.</em></h1>
+      <p class="hero-sub">
+        Build small apps with your AI agent. dohc keeps each app beside your files, data, and chat in one folder on your computer.
       </p>
-      <div class="hero-cta reveal d3">
-        <div class="download-control" data-download-control>
-          <a class="btn btn-primary download-primary" data-download-primary href="https://github.com/dohchq/dohc/releases">
-            <svg class="download-os-icon" aria-hidden="true"><use data-download-primary-icon href="#os-download"/></svg>
-            <span data-download-primary-label>Download dohc</span>
-          </a>
-          <a class="download-other" href="#downloads">Other platforms</a>
-        </div>
+      <div class="download-control" data-download-control>
+        <a class="btn btn-primary download-primary" data-download-primary href="https://github.com/dohchq/dohc/releases">
+          <svg class="download-os-icon" aria-hidden="true"><use data-download-primary-icon href="#os-download"/></svg>
+          <span data-download-primary-label>Download dohc</span>
+        </a>
+        <a class="try-demo" href="#demo">Try the demo
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4 16 16M5 16h11V5"/></svg>
+        </a>
       </div>
-      <ul class="hero-facts reveal d4" aria-label="At a glance">
-        <li>Open source</li>
-        <li>Self-hostable</li>
-        <li>No account</li>
-        <li>Works offline</li>
-      </ul>
+      <p class="hero-note">Works offline without an account. <a href="#downloads">Other platforms</a></p>
     </div>
     <figure class="hero-engine">
+      <svg class="engine-dial" viewBox="0 0 600 520" fill="none" stroke="currentColor" aria-hidden="true">
+        <path d="M14 32h16m-8-8v16m548-8h16m-8-8v16M14 488h16m-8-8v16m548-8h16m-8-8v16" />
+        <g transform="translate(300 260)">
+          <circle r="226" opacity=".45"/>
+          <circle r="218" stroke-width="7" pathLength="180" stroke-dasharray=".1 .9"/>
+          <circle r="214" stroke-width="15" pathLength="36" stroke-dasharray=".023 .977"/>
+          <circle r="177" stroke-dasharray="3 5" opacity=".5"/>
+          <path d="M-262 0h524M0-247v494" opacity=".45"/>
+          <path class="dial-index" d="M-7-244H7L0-231Z"/>
+        </g>
+      </svg>
       <div class="hero-engine-view" data-engine-host role="group" aria-label="Interactive DOHC inline-six engine model">
-        <img class="hero-engine-poster" src="/inline-six-engine.webp" srcset="/inline-six-engine-480.webp 480w, /inline-six-engine.webp 852w" sizes="(max-width: 780px) 90vw, (min-width: 1240px) 550px, 42vw" width="852" height="852" fetchpriority="high" alt="Jaguar XK-inspired inline-six engine with a red cam cover, an exposed camshaft, and three brass intake trumpets." />
+        <img class="hero-engine-poster" src="/inline-six-engine.webp" srcset="/inline-six-engine-480.webp 480w, /inline-six-engine.webp 852w" sizes="(max-width: 760px) min(90vw, 460px), (min-width: 1320px) 640px, 48vw" width="852" height="852" fetchpriority="high" alt="Jaguar XK-inspired inline-six engine with a red cam cover, an exposed camshaft, and three brass intake trumpets." />
       </div>
+      <figcaption>
+        <span>DOHC inline-six</span>
+        <span class="rotate-hint">
+          <svg viewBox="0 0 24 18" aria-hidden="true"><path d="M14 14c5-.4 9-2.4 9-5S18 4 12 4 1 6.2 1 9c0 2.3 3 4.2 8 4.9m-3-4 4 4-4 3"/></svg>
+          Drag to rotate
+        </span>
+      </figcaption>
     </figure>
   </section>
 
   <!-- ============ interactive desktop demo ============ -->
   <section class="section demo-section" id="demo" aria-label="Interactive dohc workspace demo">
+    <div class="demo-intro">
+      <div>
+        <p class="chapter"><span>01</span> Interactive demo</p>
+        <h2>Plan a trip to Lisbon.</h2>
+      </div>
+      <p class="section-lede">Open Trip planner from Files. Mark a deposit paid, then check the guest list. Demo edits stay in this browser.</p>
+    </div>
     <div class="demo-stage">
       <div id="desktop-demo" role="group" aria-label="Interactive demo of the dohc desktop app">
         <div class="demo-loading" role="status">
@@ -174,10 +195,9 @@
   <!-- ============ capabilities ============ -->
   <section class="section" id="onboard">
     <div class="section-head reveal">
-      <h2><span>Everything an app needs,</span> <span>in one workspace.</span></h2>
+      <h2><span class="chapter"><span>02</span> Workspace</span> What goes in the folder?</h2>
       <p class="section-lede">
-        Your agent writes the app. dohc supplies its data, sharing, chat, and history in the same workspace as your documents.
-        Select any part to see how it works.
+        Start with a page or a few files. Add a Collection to track things like bookings, then build an app that uses those records. Select a circle to explore the workspace.
       </p>
     </div>
     <div class="principles-graph reveal" data-principles-graph>
@@ -274,10 +294,9 @@
   <section class="section feature-section" id="agent-chat" aria-labelledby="agent-chat-title">
     <div class="agent-demo" data-agent-demo>
       <div class="section-head reveal">
-        <h2 id="agent-chat-title">Ask for an app in chat.</h2>
+        <h2 id="agent-chat-title"><span class="chapter"><span>03</span> Chat</span> Who owes what?</h2>
         <p class="section-lede">
-          Mention your agent in any chat. It can read your files, write new
-          ones, or build an app for the group.
+          Mention your agent in the group chat to ask for an app. In this example, the agent turns three receipts into a bill splitter. Pick what you ate to see your share.
         </p>
       </div>
       <div class="agent-card reveal">
@@ -333,10 +352,9 @@
   <!-- ============ humans and agents ============ -->
   <section class="section feature-section" id="two-readers" aria-labelledby="two-readers-title">
     <div class="section-head reveal">
-      <h2 id="two-readers-title"><span>You see a workspace.</span> <span>Your agent sees files.</span></h2>
+      <h2 id="two-readers-title"><span class="chapter"><span>04</span> Files</span> One folder, <em>two views.</em></h2>
       <div class="section-lede">
-        <p>Any AI tool that reads and writes files already works with dohc.
-          No plugin is required.</p>
+        <p>Open a page in dohc and your agent can read the same page as a Markdown file. Flip the view to see how the files fit together.</p>
         <p>For chat, Collections, and sharing, dohc includes a command-line tool and an MCP server.</p>
       </div>
     </div>
@@ -380,10 +398,9 @@
   <!-- ============ local first, sync ============ -->
   <section class="section feature-section" id="sync" aria-labelledby="sync-title">
     <div class="section-head reveal">
-      <h2 id="sync-title"><span>Files on your computer.</span> <span>Sync when you need it.</span></h2>
+      <h2 id="sync-title"><span class="chapter"><span>05</span> Sync</span> Work offline. <em>Catch up later.</em></h2>
       <p class="section-lede">
-        Your files stay on your computer and work offline. Connect a sync
-        server to work across devices. Changes made offline sync when you reconnect.
+        Connect a server to sync across devices. Switch the demo offline and edit a note on the laptop. Go back online to see the change on the phone.
       </p>
     </div>
     <div class="sync-stage reveal d1">
@@ -452,9 +469,9 @@
   <section class="section feature-section" id="drive" aria-labelledby="ownership-title">
     <div class="drive-summary">
       <div class="ownership-summary reveal d1">
-        <h2 id="ownership-title">Free, open source, and self-hostable.</h2>
+        <h2 id="ownership-title"><span class="chapter"><span>06</span> Hosting</span> Choose who runs your server.</h2>
         <div class="ownership-details">
-          <p>The desktop app and its source are free. Run your own server for sync and sharing.</p>
+          <p>Local work needs no server. For sync and sharing, host your own or request an invite to dohc Drive.</p>
           <a class="ownership-source" href="/docs/self-host">Read the self-hosting guide <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
         </div>
       </div>
@@ -498,7 +515,7 @@
   <section class="section feature-section" id="downloads" aria-labelledby="downloads-title">
     <div class="downloads-inner">
       <div class="downloads-heading reveal">
-        <h2 id="downloads-title">Runs on your computer.</h2>
+        <h2 id="downloads-title"><span class="chapter"><span>07</span> Downloads</span> Get dohc for desktop.</h2>
       </div>
 
       <div class="download-grid reveal d1">
@@ -554,7 +571,7 @@
     </svg>
     <span class="wordmark">dohc</span>
   </div>
-  <p class="footer-tagline">Build and share small apps with your agents.</p>
+  <p class="footer-tagline">© 2026 dohc</p>
   <nav class="footer-links" aria-label="Footer">
     <a href="#demo">Demo</a>
     <a href="/docs">Docs</a>
@@ -566,7 +583,7 @@
     <a href="https://github.com/dohchq/dohc/discussions">Discussions</a>
     <a href="/privacy">Privacy</a>
   </nav>
-  <p class="footer-line">© 2026</p>
+  <a class="footer-line" href="#top">Back to top ↑</a>
 </footer>
 
 
