@@ -5789,9 +5789,7 @@ function inboxHostForOperation<State>(
         },
       );
       if (!outcome.ok) throw new Error(outcome.reason);
-      if (outcome.remaining.length > 0) {
-        throw new Error(outcome.remaining[0]!.reason);
-      }
+      return outcome.remaining;
     },
     onChanged: (paths) => {
       notifyRenderer({

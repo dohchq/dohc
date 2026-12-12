@@ -135,6 +135,7 @@ import {
 export { CollectionsRefusalRow } from "./SidebarSections";
 import { workspaceDestinationError } from "@dohc/workspace-contracts/workspace-paths";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
+import { withinMove } from "@dohc/workspace-contracts/history-operation";
 import { onEditHistory } from "../editHistory";
 
 // One Explorer disk operation, as the shell's onBeginChanges opens it.
@@ -1797,13 +1798,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           // their links, so tabs follow the row and the links report alone.
           const moved =
             "fromPath" in entry.change ? [entry.change.fromPath, entry.change.toPath] : [];
-          if (
-            result.remaining.some(
-              (left) =>
-                moved.length === 0 ||
-                moved.some((path) => left.path === path || left.path.startsWith(`${path}/`)),
-            )
-          ) {
+          if (result.remaining.some((left) => moved.length === 0 || withinMove(left.path, moved))) {
             throw new UndoRefusedError(
               reasons,
               result.remaining.some((left) => left.retry),

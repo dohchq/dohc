@@ -5,6 +5,7 @@ import { inputClass, selectClass } from "./collections/FieldForm";
 import type { TransactionalDatasetDescription } from "./transactionalCollectionModel";
 import {
   createCsvImportPlan,
+  CsvExportChangedError,
   exportDatasetCsv,
   parseCsvImportReport,
   parseDatasetCsv,
@@ -158,10 +159,13 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
     try {
       await action(controller.signal);
     } catch (error) {
-      if (alive.current && !controller.signal.aborted)
-        props.onError(fallback, error, () => {
-          void task(action, fallback);
-        });
+      if (alive.current && !controller.signal.aborted) {
+        if (error instanceof CsvExportChangedError) setInvalid(error.message);
+        else
+          props.onError(fallback, error, () => {
+            void task(action, fallback);
+          });
+      }
     } finally {
       if (alive.current) {
         locked.current = false;
@@ -269,14 +273,20 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
           <SecondaryButton
             disabled={busy || !!plan}
             aria-pressed={mode === "import"}
-            onClick={() => setMode("import")}
+            onClick={() => {
+              setInvalid(null);
+              setMode("import");
+            }}
           >
             Import CSV
           </SecondaryButton>
           <SecondaryButton
             disabled={busy || !!plan}
             aria-pressed={mode === "export"}
-            onClick={() => setMode("export")}
+            onClick={() => {
+              setInvalid(null);
+              setMode("export");
+            }}
           >
             Export CSV
           </SecondaryButton>
@@ -527,8 +537,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                 </select>
               </label>
               <p className="m-0 text-[12px] text-muted">
-                Export includes only fields this read action exposes. Changes during export may
-                appear on different pages.
+                Export includes only fields this read action exposes.
               </p>
               <label className="flex items-center gap-2 text-[12px]">
                 <input
@@ -555,6 +564,8 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                   onClick={() =>
                     void task(async (signal) => {
                       if (!read || !table) return;
+                      setExported(null);
+                      setSavedPath(null);
                       const result = await exportDatasetCsv({
                         scope: scope(read.operationId),
                         operation: read,

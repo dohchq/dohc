@@ -34,7 +34,7 @@ const baseProps: DatasetCsvTransferDialogProps = {
       },
     ],
   },
-  invoke: vi.fn(async () => ({ result: null })),
+  invoke: vi.fn(async () => ({ result: null, revision: 0 })),
   onSave: vi.fn(async () => undefined),
   onDiscard: vi.fn(async () => undefined),
   onClose: vi.fn(),

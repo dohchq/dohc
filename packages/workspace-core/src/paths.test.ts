@@ -647,6 +647,8 @@ describe("mediaTypeForPath (shared extension -> media-type table)", () => {
 
   it("returns null for unknown or missing extensions (fallback is the caller's)", () => {
     expect(mediaTypeForPath("bin/blob.xyz")).toBeNull();
+    expect(mediaTypeForPath("example.constructor")).toBeNull();
+    expect(mediaTypeForPath("example.__proto__")).toBeNull();
     expect(mediaTypeForPath("Makefile")).toBeNull();
     expect(mediaTypeForPath("library.excalidrawlib")).toBeNull();
   });

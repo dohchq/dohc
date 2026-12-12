@@ -16,6 +16,7 @@ import {
   markdownToYDoc,
   parseRichdocMarkdown,
   readNote,
+  serializeRichdocBody,
   yDocToMarkdown,
 } from "./import-export.js";
 import { liveEditRefusal } from "./liveDocumentValidation.js";
@@ -224,7 +225,6 @@ describe("toggleListCommand", () => {
     ["- [x] one\n- [ ] two\n", "one", "one", "bulletList", true],
     ["> - one\n> - two\n> - three\n", "two", "three", "taskList", true],
     ["- one\n\n  more\n- two\n", "one", "two", "taskList", false],
-    ["- one\n  - two\n  - three\n", "two", "three", "taskList", false],
     ["- # one\n- two\n", "one", "two", "taskList", false],
   ] as const)(
     "in %j from %s to %s, makes a %s as a lift and a wrap do",
@@ -240,6 +240,69 @@ describe("toggleListCommand", () => {
       expect(tr.selection.toJSON()).toEqual(expected.selection.toJSON());
       expect(tr.scrolledIntoView).toBe(true);
       expect(tr.steps.length === 1).toBe(oneStep);
+    },
+  );
+
+  it.each([
+    [
+      "- one\n  - two\n  - three\n",
+      "two",
+      "three",
+      "taskList",
+      "- one\n  - [ ] two\n  - [ ] three",
+    ],
+    [
+      "- one\n  - two\n  - three\n- four\n",
+      "two",
+      "two",
+      "orderedList",
+      "- one\n  1. two\n  2. three\n- four",
+    ],
+    [
+      "- [ ] one\n  - [x] two\n  - [ ] **three**\n",
+      "three",
+      "three",
+      "bulletList",
+      "- [ ] one\n  - two\n  - **three**",
+    ],
+    [
+      "1. one\n   1. two\n   2. three\n",
+      "three",
+      "three",
+      "bulletList",
+      "1. one\n   - two\n   - three",
+    ],
+    [
+      "- one\n  - [ ] two\n  - three\n",
+      "three",
+      "three",
+      "taskList",
+      "- one\n  - [ ] two\n  - [ ] three",
+    ],
+    [
+      "- one\n  - [ ] two\n\n  1. three\n",
+      "two",
+      "two",
+      "orderedList",
+      "- one\n  1. two\n  2. three",
+    ],
+  ] as const)(
+    "in %j from %s to %s, changes the whole child list to a %s under its parent",
+    (markdown, from, to, kind, expected) => {
+      const selected = selecting(markdown, from, to);
+      const state = selected.apply(selected.tr.setStoredMarks([schema.marks.bold!.create()]));
+      expect(toggleListCommand(schema, kind)(state)).toBe(true);
+      let made: Transaction | null = null;
+      toggleListCommand(schema, kind)(state, (tr) => (made = tr));
+      const tr = made! as Transaction;
+      expect(serializeRichdocBody(tr.doc.toJSON())).toBe(expected);
+      const text = (at: number) => tr.doc.textBetween(at, at + 3);
+      expect([text(tr.selection.from), text(tr.selection.to - 3)]).toEqual([
+        state.doc.textBetween(state.selection.from, state.selection.from + 3),
+        state.doc.textBetween(state.selection.to - 3, state.selection.to),
+      ]);
+      expect(tr.storedMarks).toEqual(state.storedMarks);
+      expect(tr.scrolledIntoView).toBe(true);
     },
   );
 });
@@ -351,6 +414,31 @@ describe("mountLiveBodyEditor", () => {
       expect(ctx.editor.undo()).toBe(true);
       expect(ctx.editor.getToolbarState().canRedo).toBe(true);
       expect(ctx.editor.redo()).toBe(true);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("changes a phone's nested list in place, and Undo takes each change by itself", () => {
+    const ctx = setup("- Parent\n  - First\n  - Second\n- End\n", { phone: true });
+    try {
+      ctx.setCaretAt(ctx.textbox.querySelectorAll("p")[2]!.firstChild!, 3);
+      ctx.paste("!");
+      ctx.editor.toggleMark("bold");
+      expect(ctx.editor.toggleTaskList()).toBe(true);
+      expect(yDocToMarkdown(ctx.doc)).toBe("- Parent\n  - [ ] First\n  - [ ] Sec!ond\n- End\n");
+      expect(ctx.editor.getToolbarState()).toMatchObject({ taskList: true, bulletList: false });
+      ctx.paste("x");
+      expect(yDocToMarkdown(ctx.doc)).toBe(
+        "- Parent\n  - [ ] First\n  - [ ] Sec!**x**ond\n- End\n",
+      );
+      expect(ctx.editor.toggleOrderedList()).toBe(true);
+      expect(yDocToMarkdown(ctx.doc)).toBe("- Parent\n  1. First\n  2. Sec!**x**ond\n- End\n");
+      ctx.editor.undo();
+      ctx.editor.undo();
+      expect(yDocToMarkdown(ctx.doc)).toBe("- Parent\n  - [ ] First\n  - [ ] Sec!ond\n- End\n");
+      ctx.editor.undo();
+      expect(yDocToMarkdown(ctx.doc)).toBe("- Parent\n  - First\n  - Sec!ond\n- End\n");
     } finally {
       ctx.cleanup();
     }

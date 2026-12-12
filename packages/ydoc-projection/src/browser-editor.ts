@@ -39,6 +39,7 @@ import { findWrapping } from "@tiptap/pm/transform";
 import { EditorView } from "@tiptap/pm/view";
 import type * as Y from "yjs";
 import {
+  changeChildList,
   editOutline,
   outlineState,
   parseMarkdownListClipboard,
@@ -236,6 +237,12 @@ export function toggleListCommand(
       if (!currentItemType) return false;
       if (currentList.type === listType) {
         return liftListItem(currentItemType)(state, dispatch, view);
+      }
+      const tr = dispatch ? state.tr : undefined;
+      const child = changeChildList(state, listType, targetItemType, null, tr);
+      if (child !== null) {
+        if (child && tr) dispatch?.(tr.scrollIntoView());
+        return child;
       }
       const changed = changeListKind(state, enclosingListDepth, listType, targetItemType);
       if (changed) {
@@ -945,6 +952,14 @@ export function mountLiveBodyEditor(
     return result;
   };
 
+  // Undo takes this edit by itself, apart from typing just before or after it.
+  const runAlone = (command: Command): boolean => {
+    history.stopCapturing();
+    const result = runCommand(command);
+    history.stopCapturing();
+    return result;
+  };
+
   let refocus = false;
   return {
     focus() {
@@ -963,10 +978,7 @@ export function mountLiveBodyEditor(
       };
     },
     outline(action: OutlineAction) {
-      history.stopCapturing();
-      const result = runCommand(editOutline(action));
-      history.stopCapturing();
-      return result;
+      return runAlone(editOutline(action));
     },
     toggleMark(mark: LiveEditorMark): boolean {
       const markType = schema.marks[mark];
@@ -976,13 +988,13 @@ export function mountLiveBodyEditor(
       return runCommand(setHeadingCommand(schema, level));
     },
     toggleBulletList(): boolean {
-      return runCommand(toggleListCommand(schema, "bulletList"));
+      return runAlone(toggleListCommand(schema, "bulletList"));
     },
     toggleOrderedList(): boolean {
-      return runCommand(toggleListCommand(schema, "orderedList"));
+      return runAlone(toggleListCommand(schema, "orderedList"));
     },
     toggleTaskList(): boolean {
-      return runCommand(toggleListCommand(schema, "taskList"));
+      return runAlone(toggleListCommand(schema, "taskList"));
     },
     toggleBlockquote(): boolean {
       return runCommand(toggleBlockquoteCommand(schema));

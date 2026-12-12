@@ -41,7 +41,7 @@ export interface CsvImportPlan {
 export type CsvInvoke = (
   request: TransactionalInvoke,
   signal: AbortSignal,
-) => Promise<{ result: AppBackendJson }>;
+) => Promise<{ result: AppBackendJson; revision: number }>;
 
 /** Strict bounded CSV parsing; malformed quoting must not silently change imported values. */
 export function parseDatasetCsv(text: string): CsvTable {
@@ -350,6 +350,12 @@ function csvCell(value: AppBackendJson | undefined, safe: boolean): string {
     text = "'" + text;
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
+export class CsvExportChangedError extends Error {
+  constructor() {
+    super("The Collection changed during export. Start the export again.");
+  }
+}
+
 export async function exportDatasetCsv(input: {
   scope: CsvImportPlan["scope"];
   operation: DatasetOperation;
@@ -369,6 +375,7 @@ export async function exportDatasetCsv(input: {
   const safe = input.spreadsheetSafe !== false;
   const lines = [fields.map((field) => csvCell(field.name, safe)).join(",")];
   let after: TransactionalCursor | null = null,
+    dataRevision: number | undefined,
     count = 0,
     bytes = encoder.encode(lines[0]!).byteLength;
   const cursors = new Set<string>(),
@@ -384,14 +391,15 @@ export async function exportDatasetCsv(input: {
       input.signal,
     );
     input.signal.throwIfAborted();
+    dataRevision ??= response.revision;
+    if (response.revision !== dataRevision) throw new CsvExportChangedError();
     const page = parsePage(
       response.result,
       fields.map((field) => field.fieldId),
     );
     for (const row of page.rows) {
       const key = JSON.stringify(row.id);
-      if (records.has(key))
-        throw Error("The Collection changed during export. Start the export again.");
+      if (records.has(key)) throw new CsvExportChangedError();
       records.add(key);
       const line = fields
         .map((field) => {

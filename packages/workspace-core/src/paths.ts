@@ -213,5 +213,6 @@ const MEDIA_TYPES: Record<string, string> = {
 export function mediaTypeForPath(path: string): string | null {
   const dot = path.lastIndexOf(".");
   if (dot === -1) return null;
-  return MEDIA_TYPES[path.slice(dot + 1).toLowerCase()] ?? null;
+  const extension = path.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(MEDIA_TYPES, extension) ? MEDIA_TYPES[extension]! : null;
 }

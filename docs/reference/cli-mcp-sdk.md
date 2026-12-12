@@ -339,7 +339,7 @@ Read a visible workspace file as UTF-8 text (default) or base64. Size and sha256
 - `maxBytes`: `integer`
 - `offsetBytes`: `integer`
 
-Returns `{ ok: true, path, mediaType, encoding, bytes, offsetBytes, nextOffsetBytes, sha256, truncated, content, warning? }`. `bytes` and `sha256` cover the whole file. Restart if the hash changes between reads. `content` starts at the absolute byte offset `offsetBytes` and ends just before `nextOffsetBytes`, or at EOF when `truncated` is false and `nextOffsetBytes` is null. UTF-8 reads fail if the window starts inside a character, contains invalid text, or cannot fit one character. Use `maxBytes` of at least 4 for text or `base64` for arbitrary bytes. `warning` means a shared note has edits waiting for the server and the file holds older text. The file may still be behind without a warning if the dohc app does not answer within 50 ms.
+Returns `{ ok: true, path, mediaType, encoding, bytes, offsetBytes, nextOffsetBytes, sha256, truncated, content, warning? }`. `bytes` and `sha256` cover the whole file. Restart if the hash changes between reads. A read can return fewer than `maxBytes` to fit the encoded reply. Continue at `nextOffsetBytes`. `content` starts at the absolute byte offset `offsetBytes` and ends just before `nextOffsetBytes`, or at EOF when `truncated` is false and `nextOffsetBytes` is null. UTF-8 reads fail if the window starts inside a character, contains invalid text, or cannot fit one character. Use `maxBytes` of at least 4 for text or `base64` for arbitrary bytes. `warning` means a shared note has edits waiting for the server and the file holds older text. The file may still be behind without a warning if the dohc app does not answer within 50 ms.
 
 ### `dohc_search_files`
 

@@ -51,9 +51,11 @@ function setup() {
       (
         file: { name: string; content: string; contentType: string },
         signal: AbortSignal,
-      ) => Promise<void>
-    >(async () => undefined),
-    invoke = vi.fn(async () => ({ result: { rows: [], nextCursor: null } })),
+      ) => Promise<{ path: string }>
+    >(async () => ({ path: "Exports/test.csv" })),
+    invoke = vi
+      .fn<CsvInvoke>()
+      .mockResolvedValue({ revision: 0, result: { rows: [], nextCursor: null } }),
     onDiscard = vi.fn(async () => undefined);
   render(
     <DatasetCsvTransferDialog
@@ -71,6 +73,45 @@ function setup() {
 }
 describe("DatasetCsvTransferDialog", () => {
   afterEach(cleanup);
+  it("stops before saving mixed revisions and starts the next export from scratch", async () => {
+    const { onSave, invoke } = setup();
+    const page = (revision: number, last: boolean) => ({
+      revision,
+      result: {
+        rows: [
+          {
+            id: last ? "b" : "a",
+            version: 1,
+            values: {
+              [id(3)]: last ? "Bob" : "Ada",
+              [id(4)]: (last ? revision : 1 - revision) * 100,
+            },
+          },
+        ],
+        nextCursor: last ? null : { id: "a", value: "a" },
+      },
+    });
+    for (const [first, last] of [
+      [0, 0],
+      [0, 1],
+      [1, 1],
+    ] as const)
+      invoke.mockResolvedValueOnce(page(first, false)).mockResolvedValueOnce(page(last, true));
+    const start = () => fireEvent.click(screen.getAllByRole("button", { name: "Export CSV" })[1]!);
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV", pressed: false }));
+    start();
+    await screen.findByText("Exported 2 rows");
+    expect(onSave.mock.calls[0]![0].content).toBe("Name,Amount\r\nAda,100\r\nBob,0\r\n");
+    start();
+    expect((await screen.findByRole("alert")).textContent).toContain("changed during export");
+    expect(screen.queryByText("Exported 2 rows")).toBeNull();
+    expect(screen.queryByText(/Exports\/test.csv/)).toBeNull();
+    expect(onSave).toHaveBeenCalledOnce();
+    start();
+    await screen.findByText("Exported 2 rows");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(onSave.mock.calls[1]![0].content).toBe("Name,Amount\r\nAda,0\r\nBob,100\r\n");
+  });
   it("previews an import and does not submit until the owner starts it", async () => {
     const { onSave, invoke } = setup();
     fireEvent.change(screen.getByLabelText("CSV text"), {
@@ -93,11 +134,11 @@ describe("DatasetCsvTransferDialog", () => {
     expect(screen.getByText("Émile 😀 · Empty")).toBeTruthy();
   });
   it("stops an import after the row in flight, keeps its real result, and can resume", async () => {
-    const first = deferred<{ result: AppBackendJson }>();
+    const first = deferred<{ result: AppBackendJson; revision: number }>();
     const invoke = vi
       .fn<CsvInvoke>()
       .mockImplementationOnce(() => first.promise)
-      .mockResolvedValue({ result: {} });
+      .mockResolvedValue({ revision: 2, result: {} });
     const onImported = vi.fn();
     render(
       <DatasetCsvTransferDialog
@@ -121,7 +162,7 @@ describe("DatasetCsvTransferDialog", () => {
     expect((screen.getByRole("button", { name: "Stopping…" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
-    await act(async () => first.resolve({ result: {} }));
+    await act(async () => first.resolve({ revision: 1, result: {} }));
     await screen.findByText("1 saved, 2 not sent");
     expect(invoke).toHaveBeenCalledOnce();
     expect(invoke.mock.calls[0]![1].aborted).toBe(false);

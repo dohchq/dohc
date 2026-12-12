@@ -1,4 +1,5 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -122,6 +123,54 @@ async function connectedToolNames(
   const listed = await client.listTools();
   return { names: listed.tools.map((tool) => tool.name), client };
 }
+
+it("keeps large and heavily escaped file reads on one stdio connection", async () => {
+  const root = await workspaceRoot();
+  const client = new Client({ name: "file-test", version: "1" });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [
+      join(import.meta.dirname, "../bin/dohc-mcp.js"),
+      "--workspace",
+      root,
+      "--home",
+      root,
+      "--tool",
+      "dohc_read_file",
+    ],
+  });
+  const path = "data.txt";
+  const mib = 1024 * 1024;
+  try {
+    await client.connect(transport);
+    for (const [source, encoding, maxBytes] of [
+      [Buffer.alloc(4 * mib, 255), "base64", 10 * mib],
+      [Buffer.from("\uFEFF" + "\u0001".repeat(mib - 16) + "🌍"), "utf8", undefined],
+      [Buffer.from('🌍"\\\n'.repeat(600_000)), "utf8", 10 * mib],
+    ] as const) {
+      await writeFile(join(root, path), source);
+      const sha256 = createHash("sha256").update(source).digest("hex");
+      let offsetBytes = 0;
+      while (offsetBytes < source.length) {
+        const reply = await client.callTool({
+          name: "dohc_read_file",
+          arguments: { path, encoding, maxBytes, offsetBytes },
+        });
+        const read = reply.structuredContent as { content: string };
+        expect(read).toMatchObject({ ok: true, sha256, offsetBytes, bytes: source.length });
+        const chunk = Buffer.from(read.content, encoding);
+        expect(chunk.length).toBeGreaterThan(0);
+        expect(chunk.length).toBeLessThanOrEqual(maxBytes ?? mib);
+        expect(chunk.equals(source.subarray(offsetBytes, offsetBytes + chunk.length))).toBe(true);
+        offsetBytes += chunk.length;
+        const truncated = offsetBytes < source.length;
+        expect(read).toMatchObject({ truncated, nextOffsetBytes: truncated ? offsetBytes : null });
+      }
+    }
+  } finally {
+    await client.close();
+  }
+}, 30_000);
 
 it.each(["éclair", "🌍clair"])("reads %s across the default file window", async (tail) => {
   const root = await workspaceRoot();
