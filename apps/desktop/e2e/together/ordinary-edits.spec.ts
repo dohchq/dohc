@@ -148,29 +148,38 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
       async deleteLine() {
         const id = [...doomed].find((candidate) => !deleted.has(candidate));
         if (!id) return;
-        const target = lines(page).filter({ hasText: id }).first();
-        if (!(await target.count())) return;
-        // A triple click selects the whole paragraph, however far it has wrapped.
-        await target.click({ clickCount: 3 });
-        await caretSettles(page);
-        const text = await page.evaluate(() => window.getSelection()?.toString() ?? "");
-        if (!text.includes(id)) {
-          await page.keyboard.press("ArrowLeft");
-          throw missed();
+        // Nothing reaches this person until they are done, so each key acts on what they last
+        // looked at. If someone else's deletion of the same line arrived between a look and a key,
+        // the caret would already be at the end of the line above, and Backspace would delete its
+        // last letter.
+        person.hold();
+        try {
+          const target = lines(page).filter({ hasText: id }).first();
+          if (!(await target.count())) return;
+          // A triple click selects the whole paragraph, however far it has wrapped.
+          await target.click({ clickCount: 3 });
+          await caretSettles(page);
+          const text = await page.evaluate(() => window.getSelection()?.toString() ?? "");
+          if (!text.includes(id)) {
+            await page.keyboard.press("ArrowLeft");
+            throw missed();
+          }
+          deletedText.push(text);
+          await page.keyboard.press("Backspace");
+          await caretSettles(page);
+          // Only on an empty line: on a line that still has text, a second Backspace would eat the
+          // last letter of the line above.
+          const emptied = await page.evaluate(() => {
+            const node = window.getSelection()?.anchorNode;
+            const element = node instanceof Element ? node : node?.parentElement;
+            return element?.closest("p, h1, h2, h3")?.textContent === "";
+          });
+          if (joins && emptied) await page.keyboard.press("Backspace");
+          deleted.add(id);
+          log(by, `deleted "${text.slice(0, 60)}"${joins && emptied ? " and its line" : ""}`);
+        } finally {
+          person.release();
         }
-        deletedText.push(text);
-        await page.keyboard.press("Backspace");
-        await caretSettles(page);
-        // Only on an empty line: on a line that still has text, a second Backspace would eat the
-        // last letter of the line above.
-        const emptied = await page.evaluate(() => {
-          const node = window.getSelection()?.anchorNode;
-          const element = node instanceof Element ? node : node?.parentElement;
-          return element?.closest("p, h1, h2, h3")?.textContent === "";
-        });
-        if (joins && emptied) await page.keyboard.press("Backspace");
-        deleted.add(id);
-        log(by, `deleted "${text.slice(0, 60)}"${joins && emptied ? " and its line" : ""}`);
       },
       async tick() {
         const boxes = editor(page).locator('input[type="checkbox"]');
@@ -187,13 +196,20 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
         log(by, `split "${text.slice(0, 50)}"`);
       },
       async join() {
-        const count = await lines(page).count();
-        if (count < 3) return;
-        const target = lines(page).nth(1 + Math.floor(random() * (count - 1)));
-        const text = await target.innerText();
-        await clickStartOf(target);
-        await page.keyboard.press("Backspace");
-        log(by, `joined "${text.slice(0, 50)}" to the line above`);
+        // Held as in deleteLine: someone else's join of this line, arriving before the Backspace,
+        // would move the caret to the end of the line above.
+        person.hold();
+        try {
+          const count = await lines(page).count();
+          if (count < 3) return;
+          const target = lines(page).nth(1 + Math.floor(random() * (count - 1)));
+          const text = await target.innerText();
+          await clickStartOf(target);
+          await page.keyboard.press("Backspace");
+          log(by, `joined "${text.slice(0, 50)}" to the line above`);
+        } finally {
+          person.release();
+        }
       },
       /** A new line inside a to-do: this person's own to-do while new lines are kept apart, else the last one. */
       async addToTodo() {
