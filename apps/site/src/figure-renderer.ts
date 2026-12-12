@@ -40,19 +40,18 @@ export function renderFigure(
   const studio = stageFigure(renderer, scene, model.root, texture, { animated: kind !== "engine" });
   const direction =
     kind === "engine"
-      ? new T.Vector3(-8, 8, 10)
+      ? new T.Vector3(-9.4, 7.6, 10)
       : kind === "drive"
-        ? new T.Vector3(5, 4.4, 6)
-        : new T.Vector3(-Math.sin(0.42), 0.12, Math.cos(0.42));
+        ? new T.Vector3(5.6, 5.1, 5.6)
+        : new T.Vector3(-Math.sin(0.52), 0.15, Math.cos(0.52));
   const orbit = new T.Spherical().setFromVector3(direction);
   const camera = new T.PerspectiveCamera(kind === "wheel" ? 30 : 33, 1, 0.1, 70);
   const halfFov = T.MathUtils.degToRad(camera.fov / 2);
   const distance =
     kind === "wheel"
-      ? new T.Box3().setFromObject(model.root).getSize(new T.Vector3()).y /
-        (2 * Math.tan(halfFov) * 0.55)
+      ? studio.height / (2 * Math.tan(halfFov) * 0.525)
       : (studio.radius / Math.sin(halfFov)) * 0.83;
-  if (kind === "wheel") scene.environmentRotation.y = 3;
+  if (kind === "wheel") scene.environmentRotation.y = 2.35;
   let view = initialView;
   let elapsed = 0;
   let frame = 0;
@@ -64,9 +63,12 @@ export function renderFigure(
   let pendingDraw: WebGLSync | null = null;
   let slowFrames = 0;
   let orbitChanged = false;
-  let ratio = Math.min(deviceRatio, 1.25);
+  let ratioLimit = Math.min(deviceRatio, 2);
+  let ratio = ratioLimit;
   function size() {
     if (!view.width || !view.height) return;
+    // Small high-density screens can use 2x within the desktop cover's 800 px budget.
+    ratio = Math.min(ratioLimit, 800 / Math.max(view.width, view.height));
     renderer.setDrawingBufferSize(view.width, view.height, ratio);
     camera.aspect = view.width / view.height;
     if (kind !== "wheel")
@@ -118,7 +120,7 @@ export function renderFigure(
       const activeInterval = view.animate ? interval : Math.min(interval, now - requestedAt);
       slowFrames = activeInterval > 32 ? slowFrames + 1 : 0;
       if (slowFrames >= 3 && ratio > 0.65) {
-        ratio = Math.max(0.65, ratio * 0.7);
+        ratioLimit = Math.max(0.65, ratio * 0.7);
         slowFrames = 0;
         size();
       }

@@ -67,17 +67,17 @@ export function workshop() {
   };
   const silver = metal(0xc4cbd2, 0.27);
   const bright = metal(0xe6ebef, 0.2);
-  const steel = metal(0x717b84, 0.3);
+  const steel = metal(0x57616b, 0.34);
   const dark = metal(0x242a30, 0.48, 0.75);
-  const cast = metal(0x424e50, 0.44, 0.66);
-  const brass = metal(0xbd9458, 0.31);
+  const cast = metal(0x1b403a, 0.42, 0.5);
+  const brass = metal(0xd3984e, 0.28);
   // Cut faces carry drafting hatch, the way a sectioned part is drawn in a manual.
   const hatch = figureCanvas(128, 128);
   const hatchContext = hatch.getContext("2d")!;
-  hatchContext.fillStyle = "#c25a43";
+  hatchContext.fillStyle = "#d73a20";
   hatchContext.fillRect(0, 0, 128, 128);
-  hatchContext.strokeStyle = "#76372d";
-  hatchContext.lineWidth = 1.5;
+  hatchContext.strokeStyle = "#802314";
+  hatchContext.lineWidth = 2.5;
   for (let offset = -128; offset <= 128; offset += 16) {
     hatchContext.beginPath();
     hatchContext.moveTo(offset, 128);
@@ -332,13 +332,16 @@ export function createDifferential(): DriveModel {
   for (const sign of [-1, 1]) {
     cylinder(0.19, 1.45, [0, sign * 1.45, 0], steel, axisX);
     cylinder(0.43, 0.31, [0, sign * 0.97, 0], dark, axisX);
-    ring(0.355, 0.068, [0, sign * 1.12, 0], bright, axisX);
+    ring(0.382, 0.032, [0, sign * 1.135, 0], silver, axisX);
+    ring(0.285, 0.032, [0, sign * 1.135, 0], brass, axisX);
+    cylinder(0.25, 0.18, [0, sign * 1.22, 0], steel, axisX);
+    ring(0.224, 0.026, [0, sign * 1.31, 0], bright, axisX);
     for (let i = 0; i < 12; i++) {
       const a = (i * Math.PI) / 6;
       mesh(new T.SphereGeometry(0.047, 10, 8), bright, axisX, [
-        Math.cos(a) * 0.345,
+        Math.cos(a) * 0.337,
         sign * 1.15,
-        Math.sin(a) * 0.345,
+        Math.sin(a) * 0.337,
       ]);
     }
     const flange = new T.Shape();
@@ -359,6 +362,8 @@ export function createDifferential(): DriveModel {
     });
     mesh(coupling.rotateX(-Math.PI / 2), silver, axisX, [0, sign * 2.13 - 0.045, 0]);
     cylinder(0.22, 0.068, [0, sign * 2.205, 0], steel, axisX);
+    ring(0.188, 0.018, [0, sign * 2.24, 0], brass, axisX);
+    cylinder(0.128, 0.012, [0, sign * 2.24, 0], dark, axisX, 0.128, 6);
     for (let i = 0; i < 16; i++) {
       const a = (i * Math.PI) / 8;
       const spline = box(
@@ -415,6 +420,11 @@ export function createDifferential(): DriveModel {
     },
     brass,
   );
+  ring(0.805, 0.024, [0, -0.302, 0], bright, carrier);
+  for (let i = 0; i < 12; i++) {
+    const a = (i * Math.PI) / 6;
+    bolt([Math.cos(a) * 0.745, -0.29, Math.sin(a) * 0.745], 0.04, carrier);
+  }
   for (const y of [-0.43, 0.44]) {
     const web = new T.Shape();
     web.absarc(0, 0, 0.69, 0, Math.PI * 2, false);
@@ -433,7 +443,8 @@ export function createDifferential(): DriveModel {
       curveSegments: 12,
     });
     mesh(plate.rotateX(-Math.PI / 2), steel, carrier, [0, y - 0.04, 0]);
-    cylinder(0.25, 0.14, [0, y, 0], bright, carrier);
+    cylinder(0.25, 0.14, [0, y, 0], silver, carrier);
+    ring(0.25, 0.026, [0, y + Math.sign(y) * 0.065, 0], brass, carrier);
     for (let i = 0; i < 8; i++) {
       const a = (i * Math.PI) / 4;
       bolt([Math.cos(a) * 0.62, y + 0.055, Math.sin(a) * 0.62], 0.047, carrier);
@@ -495,6 +506,7 @@ export function createDifferential(): DriveModel {
     input,
   );
   ring(0.35, 0.04, [0, 1.8, 0], silver, input);
+  ring(0.364, 0.018, [0, 1.65, 0], brass, input);
   const shaft = new T.Group();
   input.add(shaft);
   gear(shaft, [0, 0.92, 0], {
@@ -520,6 +532,7 @@ export function createDifferential(): DriveModel {
   for (const z of [-0.18, 0.18]) box([0.17, 0.38, 0.11], [0, 2.54, z], silver, shaft);
   cylinder(0.24, 0.75, [0, 3.0, 0], steel, shaft);
   ring(0.24, 0.025, [0, 2.68, 0], bright, shaft);
+  for (const y of [2.76, 3.29]) ring(0.24, 0.016, [0, y, 0], brass, shaft);
   cylinder(0.34, 0.1, [0, 3.42, 0], silver, shaft);
   cylinder(0.19, 0.02, [0, 3.48, 0], dark, shaft);
   for (let i = 0; i < 4; i++) {

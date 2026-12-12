@@ -31,7 +31,7 @@ export function createInlineSixEngine() {
     bumpScale: 0.013,
   });
   const cast = new THREE.MeshStandardMaterial({
-    color: 0x2c3935,
+    color: 0x183d37,
     metalness: 0.18,
     roughness: 0.46,
     bumpMap: grain,
@@ -65,14 +65,14 @@ export function createInlineSixEngine() {
     metalness: 0,
   });
   const copper = new THREE.MeshStandardMaterial({
-    color: 0xc29553,
+    color: 0xd6954b,
     metalness: 0.85,
     roughness: 0.35,
   });
   const red = new THREE.MeshStandardMaterial({
-    color: 0x8c191c,
-    metalness: 0.42,
-    roughness: 0.32,
+    color: 0xb5281f,
+    metalness: 0.36,
+    roughness: 0.34,
     bumpMap: grain,
     bumpScale: 0.005,
   });
@@ -199,18 +199,13 @@ export function createInlineSixEngine() {
     material: THREE.Material,
     parent: THREE.Object3D = engine,
     segments = 32,
+    sides = radius < 0.04 ? 5 : 10,
   ) {
     const curve = new THREE.CatmullRomCurve3(
       points.map((p) => new THREE.Vector3(...(p as [number, number, number]))),
     );
     return part(
-      new THREE.TubeGeometry(
-        curve,
-        Math.max(8, Math.round(segments * 0.7)),
-        radius,
-        radius < 0.04 ? 5 : 10,
-        false,
-      ),
+      new THREE.TubeGeometry(curve, Math.max(8, Math.round(segments * 0.7)), radius, sides, false),
       material,
       parent,
     );
@@ -266,10 +261,12 @@ export function createInlineSixEngine() {
   for (const side of [-1, 1]) {
     for (const z of stations) {
       box([0.065, 1.05, 0.095], [side * 0.745, -0.32, z + 0.3], cast);
-      cylinder(0.175, 0.045, [side * 0.77, -0.15, z], steel, engine, "x");
-      ring(0.146, 0.014, [side * 0.8, -0.15, z], metal, engine, "x");
+      cylinder(0.175, 0.045, [side * 0.77, -0.15, z], copper, engine, "x");
+      ring(0.146, 0.014, [side * 0.8, -0.15, z], steel, engine, "x");
       fastener([side * 0.74, -1.015, z], engine, "y", 0.043);
-      box([0.05, 0.27, 0.075], [side * 0.727, -1.48, z], metal);
+      box([0.05, 0.27, 0.075], [side * 0.727, -1.48, z], cast);
+      for (const y of [-0.54, -0.7, -0.86])
+        box([0.08, 0.058, 0.78], [side * 0.75, y, z], cast, engine, 0.015);
     }
   }
   fastener([0, -1.7, -2.52], engine, "z", 0.095);
@@ -314,7 +311,7 @@ export function createInlineSixEngine() {
         fastener([side * 0.34, 0.045, zBolt], cover, "y", 0.032);
       for (const dx of [0.165, 0.24])
         box(
-          [0.032, 0.032, length - 0.18],
+          [0.04, 0.04, length - 0.18],
           [side * dx, dx === 0.165 ? 0.368 : 0.352, 0],
           polishedAlloy,
           cover,
@@ -349,36 +346,40 @@ export function createInlineSixEngine() {
   }
   for (const z of [-1.68, 0, 1.68]) {
     box([0.58, 0.105, 0.18], [-0.51, 1.17, z], castAlloy);
-    cylinder(0.15, 0.18, [-0.51, 1.23, z], castAlloy);
+    cylinder(0.15, 0.18, [-0.51, 1.23, z], copper);
+    for (const dz of [-0.09, 0.09]) ring(0.137, 0.014, [-0.51, 1.23, z + dz], chrome);
     for (const x of [-0.74, -0.28]) fastener([x, 1.23, z], engine, "y", 0.043);
   }
   cylinder(0.18, 0.07, [0, 0.405, -2.14], polishedAlloy, intakeCover, "y");
-  cylinder(0.155, 0.027, [0, 0.45, -2.14], graphite, intakeCover, "y", 24);
+  cylinder(0.155, 0.044, [0, 0.45, -2.14], graphite, intakeCover, "y", 24);
+  ring(0.14, 0.012, [0, 0.47, -2.14], copper, intakeCover, "y");
   box([0.28, 0.047, 0.057], [0, 0.475, -2.14], chrome, intakeCover, 0.016);
   const badgeCanvas = figureCanvas(256, 64);
   const badgeContext = badgeCanvas.getContext("2d")!;
-  badgeContext.fillStyle = "#3b2424";
+  badgeContext.fillStyle = "#15191b";
   badgeContext.fillRect(0, 0, 256, 64);
-  badgeContext.strokeStyle = "#c8ac89";
+  badgeContext.strokeStyle = "#eca855";
   badgeContext.lineWidth = 3;
   badgeContext.strokeRect(3, 3, 250, 58);
   badgeContext.fillStyle = "#eee0c5";
-  badgeContext.font = "bold 50px Georgia";
+  badgeContext.font = "bold 54px Georgia";
   badgeContext.textAlign = "center";
   badgeContext.fillText("dohc", 128, 48);
   const badgeTexture = new THREE.CanvasTexture(badgeCanvas);
+  badgeTexture.anisotropy = 4;
   badgeTexture.colorSpace = THREE.SRGBColorSpace;
   textures.push(badgeTexture);
   const badgeMaterial = new THREE.MeshStandardMaterial({
     map: badgeTexture,
-    metalness: 0.48,
-    roughness: 0.32,
+    metalness: 0.24,
+    roughness: 0.57,
   });
+  box([0.3, 0.055, 1.24], [0, 0.385, 0.12], copper, intakeCover, 0.016);
   const badge = part(
-    new THREE.PlaneGeometry(1.06, 0.265),
+    new THREE.PlaneGeometry(1.2, 0.28),
     badgeMaterial,
     intakeCover,
-    [0, 0.374, 0.12],
+    [0, 0.414, 0.12],
   );
   badge.rotation.set(-Math.PI / 2, 0, -Math.PI / 2);
 
@@ -434,7 +435,7 @@ export function createInlineSixEngine() {
     );
     dome.scale.y = 0.6;
     cylinder(0.065, 0.12, [1.77, 1.4, z], black, engine, "y", 24);
-    ring(0.224, 0.019, [1.77, 0.94, z], steel, engine, "y");
+    ring(0.224, 0.019, [1.77, 0.94, z], copper, engine, "y");
     cylinder(0.15, 0.36, [1.58, 0.43, z + 0.4], metal, engine, "y");
     cylinder(0.17, 0.04, [1.58, 0.63, z + 0.4], chrome, engine, "y");
     fastener([1.58, 0.67, z + 0.4], engine, "y", 0.035);
@@ -462,7 +463,8 @@ export function createInlineSixEngine() {
       [2.05, 0.7, z],
     );
     bell.rotation.z = -Math.PI / 2;
-    cylinder(0.175, 0.012, [2.075, 0.7, z], black, engine, "x");
+    ring(0.319, 0.012, [2.468, 0.7, z], copper, engine, "x");
+    cylinder(0.175, 0.012, [2.085, 0.7, z], black, engine, "x");
     cylinder(0.025, 0.32, [2.095, 0.7, z], copper, engine, "y");
     for (const dz of [-0.2, 0.2]) fastener([2.09, 0.89, z + dz], engine, "x", 0.03);
     cylinder(0.055, 0.12, [1.58, 0.59, z + 0.56], copper);
@@ -517,21 +519,24 @@ export function createInlineSixEngine() {
       exhaustSteel,
       engine,
       48,
+      18,
     );
     const uv = header.geometry.getAttribute("uv");
     const colors = new Float32Array(uv.count * 3);
-    const hot = new THREE.Color(0x686888);
-    const straw = new THREE.Color(0xc29561);
-    const cool = new THREE.Color(0xb6bdc0);
+    const hot = new THREE.Color(0x51618b);
+    const violet = new THREE.Color(0x836276);
+    const straw = new THREE.Color(0xd5a36e);
+    const cool = new THREE.Color(0x9aa7ae);
     const color = new THREE.Color();
     for (let j = 0; j < uv.count; j++) {
       const t = uv.getX(j);
-      if (t < 0.22) color.copy(hot).lerp(straw, t / 0.22);
-      else color.copy(straw).lerp(cool, Math.min(1, (t - 0.22) / 0.55));
+      if (t < 0.22) color.copy(hot).lerp(violet, t / 0.22);
+      else if (t < 0.35) color.copy(violet).lerp(straw, (t - 0.22) / 0.13);
+      else color.copy(straw).lerp(cool, Math.min(1, (t - 0.35) / 0.48));
       color.toArray(colors, j * 3);
     }
     header.geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-    ring(0.133, 0.016, [-1.22, 0.66, z], steel, engine, "x");
+    ring(0.133, 0.016, [-1.22, 0.66, z], copper, engine, "x");
   });
   for (const z of [-1.24, 1.24]) {
     part(new THREE.CylinderGeometry(0.239, 0.18, 0.34, 36), steel, engine, [-1.64, -1.39, z]);
@@ -621,7 +626,9 @@ export function createInlineSixEngine() {
   function pulley(x: number, y: number, radius: number) {
     cylinder(radius, 0.16, [x, y, 3.06], graphite);
     for (const z of [2.99, 3.13]) ring(radius, 0.022, [x, y, z], chrome);
-    cylinder(radius * 0.76, 0.028, [x, y, 3.16], steel);
+    cylinder(radius * 0.78, 0.028, [x, y, 3.16], metal);
+    ring(radius * 0.78, 0.014, [x, y, 3.17], polishedAlloy);
+    cylinder(radius * 0.32, 0.035, [x, y, 3.185], copper);
     fastener([x, y, 3.2], engine, "z", 0.07);
     for (let i = 0; i < 6; i++) {
       const a = (i * Math.PI) / 3;

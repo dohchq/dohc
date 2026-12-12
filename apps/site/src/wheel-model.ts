@@ -11,13 +11,13 @@ const spokes = 5;
 export function createWheel(period = 8): DriveModel & { setEdge: (strength: number) => void } {
   const w = workshop();
   const { root, metal, silver, bright, steel, dark, cast, mesh, cylinder, ring, bolt } = w;
-  const rubber = metal(0x1b1c1c, 0.81, 0);
+  const rubber = metal(0x151617, 0.68, 0);
   const sidewall = metal(0xffffff, 0.74, 0);
   const mold = figureCanvas(1024, 64);
   const ink = mold.getContext("2d")!;
-  ink.fillStyle = "#272828";
+  ink.fillStyle = "#202224";
   ink.fillRect(0, 0, mold.width, mold.height);
-  ink.fillStyle = "#555655";
+  ink.fillStyle = "#72726c";
   ink.font = "bold 25px Arial";
   ink.textAlign = "center";
   ink.save();
@@ -35,7 +35,7 @@ export function createWheel(period = 8): DriveModel & { setEdge: (strength: numb
   sidewall.map.colorSpace = T.SRGBColorSpace;
   sidewall.map.wrapS = T.RepeatWrapping;
   sidewall.map.anisotropy = 4;
-  const barrel = metal(0x555c60, 0.39, 0.85);
+  const barrel = metal(0x323638, 0.39, 0.85);
   barrel.side = T.DoubleSide;
   // A glow at the tire's edges, so a black tire still reads against a dark page.
   const edge = { value: 0 };
@@ -151,6 +151,7 @@ export function createWheel(period = 8): DriveModel & { setEdge: (strength: numb
     barrel,
   );
   ring(0.712, 0.022, [0, 0.305, 0], bright, wheel);
+  ring(0.679, 0.009, [0, 0.304, 0], w.brass, wheel);
   lathe(
     [
       [0.247, 0.165],
@@ -185,22 +186,23 @@ export function createWheel(period = 8): DriveModel & { setEdge: (strength: numb
   const vertices = spoke.getAttribute("position");
   const normals = spoke.getAttribute("normal");
   const finish = new Float32Array(vertices.count * 3);
-  const flank = new T.Color(0x423e38);
+  const flank = new T.Color(0x3a332a);
   const normal = new T.Vector3();
-  const cut = new T.Color(0xb1aa98);
+  const cut = new T.Color(0xe3d7bb);
   const color = new T.Color();
+  const dishDepth = 0.048;
   for (let j = 0; j < vertices.count; j++) {
     const r = vertices.getX(j);
     const across = vertices.getY(j);
     const arc = ((r - 0.245) / 0.44) * Math.PI;
-    const dish = 0.041 * Math.sin(arc);
+    const dish = dishDepth * Math.sin(arc);
     vertices.setZ(j, vertices.getZ(j) + 0.23 - dish - 0.66 * across * across);
     normal.fromBufferAttribute(normals, j);
     color
       .copy(flank)
       .lerp(cut, Math.max(0, normal.z))
       .toArray(finish, j * 3);
-    normal.x += normal.z * ((0.041 * Math.PI) / 0.44) * Math.cos(arc);
+    normal.x += normal.z * ((dishDepth * Math.PI) / 0.44) * Math.cos(arc);
     normal.y += normal.z * 1.32 * across;
     normal.normalize();
     normals.setXYZ(j, normal.x, normal.y, normal.z);
@@ -208,7 +210,7 @@ export function createWheel(period = 8): DriveModel & { setEdge: (strength: numb
   spoke.setAttribute("color", new T.BufferAttribute(finish, 3));
   spoke.rotateX(-Math.PI / 2);
 
-  const forged = metal(0xffffff, 0.28);
+  const forged = metal(0xffffff, 0.23);
   forged.vertexColors = true;
   around(spokes, (angle) => {
     mesh(spoke, forged, wheel).rotation.y = -angle;
@@ -225,6 +227,12 @@ export function createWheel(period = 8): DriveModel & { setEdge: (strength: numb
     wheel,
     48,
   );
+
+  const enamel = metal(0xcf271a, 0.27, 0.32);
+  ring(0.111, 0.014, [0, 0.315, 0], dark, wheel);
+  cylinder(0.083, 0.024, [0, 0.337, 0], enamel, wheel);
+  ring(0.051, 0.009, [0, 0.35, 0], bright, wheel);
+  cylinder(0.014, 0.009, [0.014, 0.351, 0.012], bright, wheel);
 
   // Lug studs between the spokes. The first has no nut: its bare thread and
   // the dark seat show where the nut was.
@@ -272,8 +280,8 @@ export function createWheel(period = 8): DriveModel & { setEdge: (strength: numb
   hole(0, 0, 0.21);
   around(12, (a) => {
     for (let j = 0; j < 3; j++) {
-      const r = 0.405 + j * 0.059;
-      hole(Math.cos(a + j * 0.09) * r, Math.sin(a + j * 0.09) * r, 0.016);
+      const r = 0.384 + j * 0.069;
+      hole(Math.cos(a + j * 0.09) * r, Math.sin(a + j * 0.09) * r, 0.022);
     }
   });
   const face = new T.ExtrudeGeometry(rotor, {
@@ -282,8 +290,22 @@ export function createWheel(period = 8): DriveModel & { setEdge: (strength: numb
     curveSegments: 8,
   });
   face.rotateX(-Math.PI / 2);
-  mesh(face, steel, wheel, [0, 0.022, 0]);
-  mesh(face, steel, wheel, [0, -0.052, 0]);
+  const disc = metal(0x96999d, 0.42, 0.82);
+  // Tilt the front normals radially so the machined face catches a circular highlight.
+  const discNormals = face.getAttribute("normal");
+  const discPoints = face.getAttribute("position");
+  for (let i = 0; i < discNormals.count; i++) {
+    if (discNormals.getY(i) < 0.99) continue;
+    normal.set(discPoints.getX(i), 0, discPoints.getZ(i)).normalize();
+    normal.y = 5;
+    normal.normalize();
+    discNormals.setXYZ(i, normal.x, normal.y, normal.z);
+  }
+  mesh(face, disc, wheel, [0, 0.022, 0]);
+  mesh(face, disc, wheel, [0, -0.052, 0]);
+  ring(0.568, 0.007, [0, 0.04, 0], steel, wheel);
+  cylinder(0.32, 0.06, [0, 0.056, 0], dark, wheel);
+  ring(0.324, 0.009, [0, 0.054, 0], silver, wheel);
   around(30, (angle) => {
     const vane = mesh(new T.BoxGeometry(0.14, 0.059, 0.019), barrel, wheel);
     atAngle(vane, 0.49, angle, -0.007);
@@ -293,15 +315,14 @@ export function createWheel(period = 8): DriveModel & { setEdge: (strength: numb
   const caliper = new T.Group();
   atAngle(caliper, 0.507, turn * 0.36, 0.014);
   axle.add(caliper);
-  const enamel = metal(0xa02d24, 0.31, 0.47);
   for (const y of [-0.1, 0.087])
-    mesh(new RoundedBoxGeometry(0.17, 0.09, 0.44, 1, 0.032), enamel, caliper, [0, y, 0]);
-  for (const z of [-0.1, 0.1]) cylinder(0.065, 0.031, [-0.012, 0.141, z], enamel, caliper);
+    mesh(new RoundedBoxGeometry(0.188, 0.09, 0.475, 1, 0.032), enamel, caliper, [0, y, 0]);
+  for (const z of [-0.1, 0.1]) cylinder(0.072, 0.031, [-0.012, 0.141, z], enamel, caliper);
   for (const z of [-0.136, 0.136]) {
     mesh(new RoundedBoxGeometry(0.084, 0.2, 0.113, 1, 0.027), enamel, caliper, [0.08, 0, z]);
     bolt([0, 0.14, z], 0.025, caliper);
   }
-  cylinder(0.49, 0.018, [0, -0.24, 0], cast, axle);
+  cylinder(0.55, 0.018, [0, -0.24, 0], dark, axle);
 
   batchAssemblies([root, wheel]);
   // At time 0 the bare stud sits at one o'clock, where a still frame shows it best.
