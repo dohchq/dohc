@@ -18,10 +18,13 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createHash, randomBytes } from "node:crypto";
 import { createConnection } from "node:net";
+import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import {
   createApp,
+  dataset,
   importData,
   replyToChat,
   startGroupChat,
@@ -31,6 +34,8 @@ import {
 import { executeCli } from "@dohc/cli";
 import {
   CLI_PROTOCOL_VERSION,
+  NEXT_UPLOAD_PART,
+  UPLOAD_PART_CHARS,
   cliTransportResponseSchema,
   parseCliResult,
   type CliLinkTarget,
@@ -49,7 +54,12 @@ import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GENERAL_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
-import type { DatasetResult } from "@dohc/cli/dataset";
+import {
+  DATASET_CLI_BASE64_CHARS,
+  DATASET_CLI_FILE_BYTES,
+  runDesktopDataset,
+  type DatasetResult,
+} from "@dohc/cli/dataset";
 import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispatchStore";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import { createLiveAgentDispatchStore } from "../agents/liveAgentDispatchStore";
@@ -1468,6 +1478,164 @@ describe("CLI socket server", () => {
         await rm(outside, { recursive: true, force: true });
       }
     });
+  });
+
+  const pinned = {
+    workspaceId: WORKSPACE_ID,
+    datasetPath: "scans/dataset.json",
+    expectedDatasetId: "00000000-0000-4000-8000-000000000001",
+    revision: 2,
+    revisionSha256: "a".repeat(64),
+  };
+  const metadata = {
+    ...pinned,
+    action: "upload",
+    fieldId: "00000000-0000-4000-8000-000000000002",
+    name: "扫描.pdf",
+    contentType: "application/pdf",
+    idempotencyKey: "scan-1",
+  };
+  const cliUpload = (upload: unknown) =>
+    executeCli({
+      argv: ["dataset", "upload", "-", "--json"],
+      cwd: workspaceRoot,
+      client: { stateDir },
+      readStdin: async () => JSON.stringify(upload),
+    });
+
+  it.each([12, 20])(
+    "delivers a %i MiB Collection upload from CLI and MCP over the socket",
+    async (mib) => {
+      const bytes = randomBytes(mib * 1024 * 1024);
+      const upload = { ...metadata, bytesBase64: bytes.toString("base64") };
+      const file = {
+        fileId: "f".repeat(32),
+        name: metadata.name,
+        contentType: metadata.contentType,
+        byteLength: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+      const callers: unknown[] = [];
+      context.dataset = (input, agent) =>
+        runDesktopDataset(input, async (request) => {
+          if (request.action === "file") return { kind: "file", file, bytes };
+          if (request.action !== "upload") throw Error("Unexpected action");
+          const { bytes: received, ...fields } = request;
+          expect(fields).toEqual(metadata);
+          expect(bytes.equals(received)).toBe(true);
+          callers.push(agent);
+          return { kind: "uploaded", file, replayed: callers.length > 1 };
+        });
+      const cli = await cliUpload(upload);
+      expect(cli.stderr).toBe("");
+      expect(JSON.parse(cli.stdout)).toMatchObject({ kind: "uploaded", file, replayed: false });
+      const ctx = { root: workspaceRoot, home: stateDir, agentId: "terminal" };
+      expect(await dataset(ctx, upload)).toEqual({ kind: "uploaded", file, replayed: true });
+      expect(callers).toEqual([null, expect.objectContaining({ agentId: "terminal" })]);
+      const read = await dataset(ctx, { ...pinned, action: "file", fileId: file.fileId });
+      expect("bytesBase64" in read && read.bytesBase64 === upload.bytesBase64).toBe(true);
+    },
+  );
+
+  it("refuses a Collection file one byte over the limit before opening the workspace", async () => {
+    const upload = {
+      ...metadata,
+      bytesBase64: Buffer.alloc(DATASET_CLI_FILE_BYTES + 1).toString("base64"),
+    };
+    const cli = await cliUpload(upload);
+    expect(cli.stderr).toContain("20971521 bytes");
+    expect(await dataset({ root: workspaceRoot, home: stateDir }, upload)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("20971521 bytes"),
+    });
+    expect(calls.openWorkspace).toBe(0);
+  });
+
+  function uploadHeader(base64Length = DATASET_CLI_BASE64_CHARS) {
+    return {
+      token,
+      protocolVersion: CLI_PROTOCOL_VERSION,
+      verb: "dataset",
+      base64Length,
+      args: { actor: "agent", cwd: workspaceRoot, request: metadata },
+    };
+  }
+
+  async function beginUpload(length?: number) {
+    if (!server) throw Error("This test requires the CLI socket.");
+    const socket = createConnection(server.socketPath);
+    const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+    const send = async (line: string) => {
+      socket.write(line + "\n");
+      const response = await lines.next();
+      if (response.done) throw Error("Socket closed during upload");
+      return response.value;
+    };
+    expect(await send(JSON.stringify(uploadHeader(length)))).toBe(NEXT_UPLOAD_PART);
+    return { socket, send };
+  }
+
+  it("authenticates upload metadata and rejects invalid or repeated parts before admission", async () => {
+    for (const header of [
+      { ...uploadHeader(), token: "0".repeat(64) },
+      uploadHeader(DATASET_CLI_BASE64_CHARS + 4),
+      { ...uploadHeader(), verb: "fileWrite" },
+    ])
+      expect(await rawRequest(header)).toMatchObject({ ok: false });
+    for (const part of ["0:AA", "0:AB==", "1:AAAA", "0:AAAAA"]) {
+      const { socket, send } = await beginUpload(4);
+      expect(JSON.parse(await send(part))).toMatchObject({ ok: false });
+      socket.destroy();
+    }
+    const { socket, send } = await beginUpload(UPLOAD_PART_CHARS * 2);
+    const first = "0:" + "A".repeat(UPLOAD_PART_CHARS);
+    expect(await send(first)).toBe(NEXT_UPLOAD_PART);
+    expect(JSON.parse(await send(first))).toMatchObject({ ok: false });
+    socket.destroy();
+    expect(calls.openWorkspace).toBe(0);
+  });
+
+  it("discards interrupted uploads and frees capacity for the same key", async () => {
+    const pending = await Promise.all(Array.from({ length: 4 }, () => beginUpload()));
+    const upload = { ...metadata, bytesBase64: "A".repeat(16 * 1024 * 1024) };
+    expect((await cliUpload(upload)).stderr).toContain("4 are running");
+    for (const { socket, send } of pending) {
+      expect(await send("0:" + "A".repeat(UPLOAD_PART_CHARS))).toBe(NEXT_UPLOAD_PART);
+      socket.destroy();
+    }
+    expect(calls.openWorkspace).toBe(0);
+    context.readOnly = true;
+    expect((await cliUpload(upload)).stderr).toContain("owning workspace");
+    expect(calls.openWorkspace).toBe(1);
+  });
+
+  it("keeps a cancelled upload counted until the Collection finishes writing", async () => {
+    const entered = deferred();
+    const finish = deferred();
+    context.dataset = async () => {
+      entered.resolve();
+      await finish.promise;
+      throw Error("write stopped");
+    };
+    const controller = new AbortController();
+    const upload = { ...metadata, bytesBase64: "A".repeat(16 * 1024 * 1024) };
+    const result = dataset({ root: workspaceRoot, home: stateDir }, upload, controller.signal);
+    try {
+      await entered.promise;
+      controller.abort();
+      expect(await result).toMatchObject({
+        ok: false,
+        reason: expect.stringContaining("idempotencyKey"),
+      });
+      const pending = await Promise.all(Array.from({ length: 3 }, () => beginUpload()));
+      expect(await rawRequest(uploadHeader())).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("4 are running"),
+      });
+      for (const { socket } of pending) socket.destroy();
+    } finally {
+      finish.resolve();
+    }
   });
 
   it("refuses a fileWrite envelope larger than 14 MiB before opening the workspace", async () => {

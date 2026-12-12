@@ -7,12 +7,16 @@ import { z } from "zod";
 import { DohcCliError } from "./errors";
 import {
   CLI_PROTOCOL_VERSION,
+  MAX_CLI_REQUEST_BYTES,
+  NEXT_UPLOAD_PART,
+  UPLOAD_PART_CHARS,
   cliRequestSchema,
   cliTransportResponseSchema,
   parseCliResult,
   type CliRequest,
   type CliRequestWithoutToken,
   type CliResultByVerb,
+  type CliUploadHeader,
   type CliVerb,
 } from "./protocol";
 
@@ -199,21 +203,46 @@ export const VERSION_CHANGE_VERBS: ReadonlySet<CliVerb> = new Set([
   "versionResolve",
 ]);
 
+function uploadHeader(request: CliRequest) {
+  if (request.verb !== "dataset" || request.args.request.action !== "upload") return;
+  const { bytesBase64, ...metadata } = request.args.request;
+  const empty = {
+    ...request,
+    args: { ...request.args, request: { ...metadata, bytesBase64: "" } },
+  };
+  if (Buffer.byteLength(JSON.stringify(empty)) + bytesBase64.length + 1 <= MAX_CLI_REQUEST_BYTES)
+    return;
+  const header: CliUploadHeader = {
+    ...request,
+    args: { ...request.args, request: metadata },
+    base64Length: bytesBase64.length,
+  };
+  return { header, bytesBase64 };
+}
+
 function readResponseLine(
-  verb: CliVerb,
+  request: CliRequest,
   socketPath: string,
-  requestLine: string,
   timeoutMs: number | undefined,
   signal?: AbortSignal,
 ): Promise<unknown> {
+  const { verb } = request;
+  const upload = verb === "dataset" && request.args.request.action === "upload";
+  const retry = "The upload may still be finishing. Retry with the same idempotencyKey.";
+  const cancelled = upload
+    ? "Upload cancelled. Retry with the same idempotencyKey."
+    : "Chat wait cancelled.";
   return new Promise((resolveResponse, rejectResponse) => {
     if (signal?.aborted) {
-      rejectResponse(new DohcCliError("Chat wait cancelled."));
+      rejectResponse(new DohcCliError(cancelled));
       return;
     }
+    const parts = uploadHeader(request);
+    let sent = 0;
+    let connected = false;
     const socket = createConnection(socketPath);
     let settled = false;
-    let buffer = "";
+    const chunks: string[] = [];
     const rejectOnce = (error: DohcCliError): void => {
       if (settled) return;
       settled = true;
@@ -221,19 +250,27 @@ function readResponseLine(
       socket.destroy();
       rejectResponse(error);
     };
-    const abort = () => rejectOnce(new DohcCliError("Chat wait cancelled."));
+    const abort = () => rejectOnce(new DohcCliError(cancelled));
     signal?.addEventListener("abort", abort, { once: true });
     socket.setEncoding("utf8");
     if (timeoutMs !== undefined) socket.setTimeout(timeoutMs);
     socket.once("connect", () => {
-      socket.write(`${requestLine}\n`);
+      connected = true;
+      socket.write(`${JSON.stringify(parts?.header ?? request)}\n`);
     });
     socket.on("data", (chunk: string) => {
       if (settled) return;
-      buffer += chunk;
-      const newline = buffer.indexOf("\n");
+      const newline = chunk.indexOf("\n");
+      chunks.push(newline < 0 ? chunk : chunk.slice(0, newline));
       if (newline < 0) return;
-      const line = buffer.slice(0, newline);
+      const line = chunks.join("");
+      chunks.length = 0;
+      if (parts && line === NEXT_UPLOAD_PART && sent < parts.bytesBase64.length) {
+        const part = parts.bytesBase64.slice(sent, sent + UPLOAD_PART_CHARS);
+        socket.write(`${sent / UPLOAD_PART_CHARS}:${part}\n`);
+        sent += part.length;
+        return;
+      }
       try {
         const parsed: unknown = JSON.parse(line);
         settled = true;
@@ -247,19 +284,22 @@ function readResponseLine(
     socket.once("timeout", () => {
       rejectOnce(
         new DohcCliError(
-          verb === "historyUndo"
-            ? "Undo may still be finishing. Run the same command again to get its result."
-            : VERSION_CHANGE_VERBS.has(verb)
-              ? "The version change may still be finishing. Run dohc version list or dohc version conflicts before you try again."
-              : "desktop app did not respond",
+          upload
+            ? retry
+            : verb === "historyUndo"
+              ? "Undo may still be finishing. Run the same command again to get its result."
+              : VERSION_CHANGE_VERBS.has(verb)
+                ? "The version change may still be finishing. Run dohc version list or dohc version conflicts before you try again."
+                : "desktop app did not respond",
         ),
       );
     });
     socket.once("error", () => {
-      rejectOnce(new DohcCliError("desktop app not running"));
+      rejectOnce(new DohcCliError(upload && connected ? retry : "desktop app not running"));
     });
     socket.once("end", () => {
-      if (!settled) rejectOnce(new DohcCliError("desktop app closed the connection"));
+      if (!settled)
+        rejectOnce(new DohcCliError(upload ? retry : "desktop app closed the connection"));
     });
   });
 }
@@ -293,11 +333,9 @@ export async function sendCliRequest<Verb extends CliVerb>(
         token,
         ...runSecretOf(options),
       });
-      const rawResponse = await (
-        options.transport ??
-        ((path: string, line: string, timeout: number | undefined) =>
-          readResponseLine(request.verb, path, line, timeout, options.signal))
-      )(endpoint.socketPath, JSON.stringify(request), options.timeoutMs);
+      const rawResponse = options.transport
+        ? await options.transport(endpoint.socketPath, JSON.stringify(request), options.timeoutMs)
+        : await readResponseLine(request, endpoint.socketPath, options.timeoutMs, options.signal);
       const responseVersion = responseVersionEnvelopeSchema.safeParse(rawResponse);
       if (!responseVersion.success) {
         throw new DohcCliError("desktop app returned an invalid response");

@@ -52,7 +52,13 @@ import type {
   AutomationSwitchResult,
 } from "@dohc/workspace-contracts/automation-controls";
 import { CreationPartial } from "./creation";
-import { DATASET_CAPABILITIES, DatasetRequest, DatasetResult } from "./dataset";
+import {
+  DATASET_CAPABILITIES,
+  DATASET_CLI_BASE64_CHARS,
+  DatasetRequest,
+  DatasetResult,
+  DatasetUploadMetadata,
+} from "./dataset";
 import { OwnerAppPublicationRequest, OwnerAppPublicationResult } from "./appPublication";
 import { MEMBERS_CAPABILITIES, MembersResult, AgentMembersRequest } from "./members";
 import { OwnerAppResponsesRequest, OwnerAppResponsesResult } from "./appResponses";
@@ -561,6 +567,16 @@ export const requestIdSchema = z
 export const MAX_FILE_WRITE_BYTES = 10 * 1024 * 1024;
 export const MAX_FILE_WRITE_FILES = 256;
 export const MAX_CLI_REQUEST_BYTES = 14 * 1024 * 1024;
+// Desktop asks for each zero-based "index:base64\n" line on the same socket.
+export const UPLOAD_PART_CHARS = 4 * 1024 * 1024;
+export const NEXT_UPLOAD_PART = "next";
+export const cliUploadHeaderSchema = z.strictObject({
+  ...requestBase,
+  verb: z.literal("dataset"),
+  args: z.strictObject({ ...argsBase, request: DatasetUploadMetadata }),
+  base64Length: z.number().int().positive().multipleOf(4).max(DATASET_CLI_BASE64_CHARS),
+});
+export type CliUploadHeader = z.infer<typeof cliUploadHeaderSchema>;
 const fileWriteFileSchema = z
   .object({
     path: documentPathArg,

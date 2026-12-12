@@ -2540,7 +2540,7 @@ export async function members(ctx: ToolContext, input: unknown) {
 }
 
 /** Dataset authority comes from the owning desktop attachment. A joined workspace sends only an Admin's grants and defaults, which the relay checks. */
-export async function dataset(ctx: ToolContext, input: unknown) {
+export async function dataset(ctx: ToolContext, input: unknown, signal?: AbortSignal) {
   const parsed = (ctx.shareAccess === undefined ? DatasetRequest : DatasetAdminRequest).safeParse(
     input,
   );
@@ -2570,7 +2570,12 @@ export async function dataset(ctx: ToolContext, input: unknown) {
       reason:
         "Collection export requires an explicit absolute savePath outside the workspace ending in .dohc-recovery.",
     };
-  return requestCli(ctx, "dataset", { request: parsed.data });
+  return requestCli(
+    ctx,
+    "dataset",
+    { request: parsed.data },
+    parsed.data.action === "upload" ? signal : undefined,
+  );
 }
 
 export async function waitForMessages(

@@ -96,6 +96,10 @@ import {
   CLI_PROTOCOL_VERSION,
   CHAT_WATCH_TIMEOUT_MS,
   MAX_CLI_REQUEST_BYTES,
+  NEXT_UPLOAD_PART,
+  UPLOAD_PART_CHARS,
+  cliUploadHeaderSchema,
+  type CliUploadHeader,
   type CliFileWrite,
   cliRequestSchema,
   cliTransportResponseSchema,
@@ -257,6 +261,7 @@ const MAX_FTS_CANDIDATES = 50_000;
 const ADMIN_READS: ReadonlySet<string> = new Set(["list", "describe", "invoke"]);
 const LIST_MOMENTS_HARD_LIMIT = 500;
 const MAX_SOCKET_CONNECTIONS = 64;
+const MAX_LARGE_UPLOADS = 4;
 // A CLI request that has not answered by now loses its socket; work done for
 // it, such as waiting for a created record, ends at the same bound.
 export const CLI_REQUEST_DEADLINE_MS = 15_000;
@@ -5165,12 +5170,16 @@ async function dispatchWorkspaceStatus(
   return await options.readWorkspaceStatus(workspace, { mountedShare });
 }
 
-export async function handleCliRequestLine(
-  line: string,
-  token: string,
-  options: CliServerOptions,
-  signal?: AbortSignal,
-): Promise<string> {
+function failureLine(error: string): string {
+  const response = cliTransportResponseSchema.parse({
+    protocolVersion: CLI_PROTOCOL_VERSION,
+    ok: false,
+    error,
+  });
+  return `${JSON.stringify(response)}\n`;
+}
+
+function readCliEnvelope(line: string, token: string) {
   let raw: unknown;
   try {
     raw = JSON.parse(line) as unknown;
@@ -5179,37 +5188,39 @@ export async function handleCliRequestLine(
   }
 
   const auth = authEnvelopeSchema.safeParse(raw);
-  if (!auth.success || !tokenMatches(token, auth.data.token)) {
-    return `${JSON.stringify(
-      cliTransportResponseSchema.parse({
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        ok: false,
-        error: "dohc: CLI authentication failed",
-      }),
-    )}\n`;
-  }
+  if (!auth.success || !tokenMatches(token, auth.data.token))
+    return { error: "dohc: CLI authentication failed" };
 
   const version = versionEnvelopeSchema.safeParse(raw);
-  if (!version.success || version.data.protocolVersion !== CLI_PROTOCOL_VERSION) {
-    return `${JSON.stringify(
-      cliTransportResponseSchema.parse({
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        ok: false,
-        error: "dohc: CLI/app version mismatch — restart the app",
-      }),
-    )}\n`;
+  if (!version.success || version.data.protocolVersion !== CLI_PROTOCOL_VERSION)
+    return { error: "dohc: CLI/app version mismatch — restart the app" };
+  if ("base64Length" in auth.data) {
+    const header = cliUploadHeaderSchema.safeParse(raw);
+    if (!header.success) return { error: "dohc: invalid CLI request" };
+    return { header: header.data };
   }
+  return { raw };
+}
 
+export async function handleCliRequestLine(
+  line: string,
+  token: string,
+  options: CliServerOptions,
+  signal?: AbortSignal,
+): Promise<string> {
+  const envelope = readCliEnvelope(line, token);
+  if (envelope.error || envelope.header)
+    return failureLine(envelope.error ?? "dohc: invalid CLI request");
+  return handleCliRequest(envelope.raw, options, signal);
+}
+
+async function handleCliRequest(
+  raw: unknown,
+  options: CliServerOptions,
+  signal?: AbortSignal,
+): Promise<string> {
   const parsed = cliRequestSchema.safeParse(raw);
-  if (!parsed.success) {
-    return `${JSON.stringify(
-      cliTransportResponseSchema.parse({
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        ok: false,
-        error: "dohc: invalid CLI request",
-      }),
-    )}\n`;
-  }
+  if (!parsed.success) return failureLine("dohc: invalid CLI request");
 
   const startedAtMs = Date.now();
   const capabilityId = cliCapabilityId(parsed.data);
@@ -5271,12 +5282,7 @@ export async function handleCliRequestLine(
     if (!signal?.aborted) {
       reportTool(error instanceof CliCommandError ? "refused" : "error");
     }
-    const response = cliTransportResponseSchema.parse({
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      ok: false,
-      error: cliErrorLine(error),
-    });
-    return `${JSON.stringify(response)}\n`;
+    return failureLine(cliErrorLine(error));
   }
 }
 
@@ -5350,41 +5356,78 @@ function attachSocketHandler(
   options: CliServerOptions,
   sockets: Set<Socket>,
   inFlight: Set<Promise<void>>,
+  uploads: Set<Socket>,
 ): void {
   sockets.add(socket);
   socket.setEncoding("utf8");
   const chunks: string[] = [];
   let receivedBytes = 0;
+  let upload: { header: CliUploadHeader; parts: string[] } | undefined;
   let handled = false;
   const cancellation = new AbortController();
   const deadline = setTimeout(() => socket.destroy(), CLI_REQUEST_DEADLINE_MS);
 
-  const failOversized = () => {
+  const fail = (message: string) => {
     handled = true;
-    const response = cliTransportResponseSchema.parse({
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      ok: false,
-      error: "dohc: CLI request exceeds 14 MiB. Split the files into smaller batches.",
-    });
-    socket.end(`${JSON.stringify(response)}\n`);
+    chunks.length = 0;
+    upload = undefined;
+    uploads.delete(socket);
+    socket.end(failureLine(message));
   };
 
   socket.on("data", (chunk: string) => {
     if (handled) return;
     receivedBytes += Buffer.byteLength(chunk, "utf8");
-    if (receivedBytes > MAX_REQUEST_BYTES) {
-      failOversized();
-      return;
-    }
+    const index = upload?.parts.length ?? 0;
+    const expected = upload
+      ? Math.min(UPLOAD_PART_CHARS, upload.header.base64Length - index * UPLOAD_PART_CHARS)
+      : 0;
+    const prefix = `${index}:`;
+    if (upload && receivedBytes > expected + prefix.length + 1)
+      return fail("dohc: invalid Collection upload part");
+    if (receivedBytes > MAX_REQUEST_BYTES)
+      return fail("dohc: CLI request exceeds 14 MiB. Split the files into smaller batches.");
     const newline = chunk.indexOf("\n");
     chunks.push(newline === -1 ? chunk : chunk.slice(0, newline));
     if (newline === -1) return;
-    handled = true;
-    clearTimeout(deadline);
     const line = chunks.join("");
     chunks.length = 0;
+    receivedBytes = 0;
+    let raw: unknown;
+    if (upload) {
+      if (!line.startsWith(prefix) || line.length !== expected + prefix.length)
+        return fail("dohc: invalid Collection upload part");
+      upload.parts.push(line.slice(prefix.length));
+      if (upload.parts.length * UPLOAD_PART_CHARS < upload.header.base64Length) {
+        socket.write(`${NEXT_UPLOAD_PART}\n`);
+        return;
+      }
+      const { base64Length: _length, args, ...header } = upload.header;
+      raw = {
+        ...header,
+        args: { ...args, request: { ...args.request, bytesBase64: upload.parts.join("") } },
+      };
+      upload = undefined;
+    } else {
+      const envelope = readCliEnvelope(line, token);
+      if (envelope.error) return fail(envelope.error);
+      if (envelope.header) {
+        if (newline !== chunk.length - 1) return fail("dohc: invalid Collection upload part");
+        if (uploads.size >= MAX_LARGE_UPLOADS)
+          return fail(
+            `dohc: At most ${MAX_LARGE_UPLOADS} large Collection uploads can run at once. ${uploads.size} are running. Retry with the same idempotencyKey.`,
+          );
+        uploads.add(socket);
+        upload = { header: envelope.header, parts: [] };
+        socket.write(`${NEXT_UPLOAD_PART}\n`);
+        return;
+      }
+      raw = envelope.raw;
+    }
+    handled = true;
+    clearTimeout(deadline);
     // Keep reading so a disconnected waiter delivers its FIN immediately.
-    const task = handleCliRequestLine(line, token, options, cancellation.signal)
+    const task = handleCliRequest(raw, options, cancellation.signal)
       .then((response) => {
         socket.end(response);
       })
@@ -5392,14 +5435,21 @@ function attachSocketHandler(
         options.onError?.(error);
         socket.destroy();
       })
-      .finally(() => inFlight.delete(task));
+      .finally(() => {
+        uploads.delete(socket);
+        inFlight.delete(task);
+      });
     inFlight.add(task);
   });
   socket.on("error", () => undefined);
-  socket.on("end", () => cancellation.abort());
+  socket.on("end", () => {
+    cancellation.abort();
+    if (upload) fail("dohc: incomplete Collection upload");
+  });
   socket.on("close", () => {
     cancellation.abort();
     clearTimeout(deadline);
+    if (!handled) uploads.delete(socket);
     sockets.delete(socket);
   });
 }
@@ -5456,8 +5506,9 @@ export async function startCliServer(options: CliServerOptions): Promise<CliServ
 
   const sockets = new Set<Socket>();
   const inFlight = new Set<Promise<void>>();
+  const uploads = new Set<Socket>();
   const server = createServer((socket) =>
-    attachSocketHandler(socket, token, options, sockets, inFlight),
+    attachSocketHandler(socket, token, options, sockets, inFlight, uploads),
   );
   server.maxConnections = MAX_SOCKET_CONNECTIONS;
   try {
