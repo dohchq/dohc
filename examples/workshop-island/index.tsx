@@ -1300,7 +1300,7 @@ function App() {
         say(topic.startsWith("sky:") ? reaction("sky", topic.slice(4)) : reaction(topic));
       state.gullSaid = false;
       // Chapter one's title and reminders are its own: a crate that takes the torch or the key doesn't replay them.
-      if (!before.lampLit && settled.lampLit && !crating) {
+      if (!before.lampLit && settled.lampLit && state.reached === 1 && !crating) {
         setTitle(true);
         window.setTimeout(() => setTitle(false), 4200);
       }
@@ -1450,12 +1450,10 @@ function App() {
       // Opening a step's record, from its button or on the island, does that step.
       const beat = state.beat;
       const step = BEATS[beat]?.steps.findIndex((each) => each.open?.record === line) ?? -1;
-      const thing = game.current?.thing(line);
       void openThings({ record: line }).then((opened) => {
         if (!opened || state.beat !== beat) return;
         state.opened = Math.max(state.opened, step);
-        if (thing && !AWAY)
-          say(`Line ${line}. Click “${thing.word}” at the top to edit its Word.`, true);
+        if (!AWAY && step < 0) say(`Line ${line}. Click the record title to edit its Word.`, true);
       });
     },
     [openThings, say],
@@ -2695,10 +2693,15 @@ function GoalPanel(props: {
       : pickup && !kindOf(WORLD, pickup.word).rooted
         ? `Pick up ${pickup.word}`
         : null;
-  const fullHands = island.held && !target && (beat === 1 || (beat === 2 && current === 2));
+  const fullHands = island.held && !target && current === 2 && (beat === 1 || beat === 2);
   const opening = beat === 1 && current < 2;
   return (
-    <section className="island-goal" aria-label="What to do" data-expanded={expanded || undefined}>
+    <section
+      className="island-goal"
+      aria-label="What to do"
+      data-expanded={expanded || undefined}
+      onClick={(event) => event.detail > 0 && props.onFocus()}
+    >
       <div className="island-goal-head">
         <span className="island-goal-count">
           {beat} / {JOURNEY.length} · {JOURNEY[beat - 1]}

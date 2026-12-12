@@ -237,6 +237,8 @@ async function pressIsland(
   desktop: Awaited<ReturnType<typeof launchDesktopApp>>,
   selector: string,
 ) {
+  const win = await desktop.app.browserWindow(desktop.page);
+  await win.evaluate((window) => window.focus());
   const view = (await desktop.page
     .locator('[data-testid="app-view-webview"]:visible')
     .boundingBox())!;
@@ -493,6 +495,18 @@ test("the island's Open shows Things, a new light survives restart, and the play
         .poll(() => inApp('getComputedStyle(document.querySelector(".island-goal")).opacity'))
         .toBe("1");
     await shoot(desktop, "workshop-island-choice");
+    // Clicking a quest control leaves the island ready for keyboard play.
+    await page.keyboard.press("h");
+    await expect
+      .poll(() => inApp("document.querySelector('.island-caption')?.textContent"))
+      .toContain("Choose a light");
+    await pressIsland(desktop, ".island-steps");
+    await page.keyboard.press("m");
+    await expect
+      .poll(() => inApp("document.querySelector('.island-mute')?.textContent"))
+      .toBe("Sound off");
+    await page.keyboard.press("m");
+    await pressIsland(desktop, ".island-steps");
     await pressIsland(desktop, ".island-goal li.now button");
     const beside = page.getByRole("region", { name: "Editor group 2" });
     await expect(beside.getByRole("columnheader", { name: "Word" })).toBeVisible({

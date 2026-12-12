@@ -12,7 +12,7 @@ dialog.island-guide {
   border: 2px solid var(--guide-ink);
   border-left: 6px solid var(--wi-accent);
   border-radius: 6px;
-  background: var(--wi-card);
+  background: rgb(from var(--wi-card) r g b / 1);
   color: var(--wi-card-ink);
   font: 400 13px/1.4 var(--wi-font);
   box-shadow:
@@ -59,7 +59,7 @@ dialog.island-guide button.quiet {
   margin: 0 -14px 0 -16px;
   padding: 10px 14px 8px 16px;
   border-bottom: 2px solid var(--guide-ink);
-  background: var(--wi-card);
+  background: inherit;
 }
 
 .island-guide-head h2 {

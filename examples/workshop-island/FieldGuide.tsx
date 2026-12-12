@@ -104,7 +104,7 @@ export function FieldGuide(props: {
               !byKind.has(kind.name) &&
               kind.name.length <= 24 &&
               !["visitor", "bottle"].includes(kind.name) &&
-              !(kind.flags.hot && kind.flags.brief),
+              !kind.flags.hot,
           )
           .sort(
             (a, b) => Number(isTaughtWord(world, b.name)) - Number(isTaughtWord(world, a.name)),

@@ -292,11 +292,11 @@
         }
       },
       "files": {
-        "FieldGuide.tsx": "cdb6293ff17319288e804719114f87f727ff94384831f1488c0f25ca615d95f3",
+        "FieldGuide.tsx": "21c5bf512f4b3521a818bc2bb333e00b36c7fdc1a0c73ba0d3f05eb65f09da6c",
         "README.md": "b10426a54a17743b9cd98abb49f2106808dd0c75a734275b9f49beb4b7d02219",
         "app.publish.json": "ac1fccc9705fced55dfb3821592f5d08022e25491e0be22d321818d0e821c08b",
         "dataset.json": "663e614d52c61295e4a6678a89fc74c093f418f0ea4690231fc51c75996091af",
-        "field-guide.css": "f65d69b001af49ed0b341260bc41fa6f482f1d3052a2bf0c26db7cc3a3541504",
+        "field-guide.css": "3645edf93757d5feb7363e9caac9fd50d12ddc42d498ef712a349a12cba22929",
         "game/art.ts": "9abdfbebedc97495b625e73a4b167ccf20098360eceab942915558bea362789c",
         "game/audio.ts": "50f81a7c8b4446ab51aaf7531b091ceff11856040e677a37ce78208eba09373c",
         "game/bottles.ts": "d82a9c5aa063c884f46e471c40692bec6a8f37521740e03fd2a8efedd642ccfa",
@@ -315,10 +315,10 @@
         "game/types.ts": "b10411f2579b92da8f37201b4cc1974985dee5b3f7698f4facf0dc1e2ef78e10",
         "game/world.ts": "b2f1e18625960b51b15437e521cd4dd27b445b272da74a4d0ff8f189267d3c6e",
         "game/writer.ts": "644eb5fbc20bfb9b1d9338853d74cc8d1e596251111471a77dd49e1f87a26393",
-        "index.tsx": "9f7cd72cf39c38f62d5c612e26b4046303a5ac6bc5a8eb7e168d6804ecfb1b65",
+        "index.tsx": "bb7e3cdf8de439a89f3401c10687ad878efa76cee14d2833e2704b035a22bd05",
         "operations.js": "6e86a5087772d646bf563da7b5e0b65150c22e7bfef9f44d6d185052b4807a08",
         "schema.sql": "8c7b02a4ff06d86b145b4d755733fd42ca070c072e057e30be33f573cee3dd00",
-        "styles.css": "72e7b6bee3787a272008971c047e9b119e189cc2fc518b8879ab076e076b1767",
+        "styles.css": "fdeede645c3302b6a0325ad797bb7450ac436db49971c1f4b9ab70c0db3555cc",
         "world.json": "11b8060497b69f84a51e191f2089675d53d20b6c6aae4acf6c1bb7fae6c7069d"
       }
     }

@@ -181,7 +181,7 @@ body {
 }
 
 /* Hide, small in the header, takes a finger-sized tap. */
-.island[data-touch] .island-goal-head button {
+.island[data-touch] .island-bottle .island-goal-head button {
   margin: -12px -10px -12px 0;
   padding: 14px 12px;
 }
@@ -383,7 +383,7 @@ body {
   bottom: 82px;
 }
 .island[data-touch] .island-goal button {
-  min-height: 38px;
+  min-height: 44px;
 }
 @media (max-width: 840px) {
   .island .island-book {
@@ -675,13 +675,6 @@ body {
 
 .island-keys kbd:first-child {
   margin-left: 0;
-}
-
-/* Too narrow to sit beside Sound. */
-@media (max-width: 420px) {
-  .island-keys {
-    display: none;
-  }
 }
 
 @keyframes wi-rise {
