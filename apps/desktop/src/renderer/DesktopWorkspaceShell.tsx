@@ -12483,28 +12483,32 @@ function WorkspaceShell(props: {
                           </Overlay>
                         ) : null}
 
-                        {dialog.palette ? (
-                          <CommandPalette
-                            commands={commands}
-                            recent={recentCommands}
-                            onClose={() => setDialog("palette", null)}
-                          />
-                        ) : null}
-                        {dialog.quickOpen ? (
-                          <QuickOpenPalette
-                            files={files}
-                            recent={wb.recentFiles}
-                            pinned={wb.pinned}
-                            preparing={
-                              fileListingCommit === null &&
-                              listingsSettled === 0 &&
-                              !workspaceOpenFailure &&
-                              !workspaceStopped
-                            }
-                            onOpenPath={openFile}
-                            onClose={() => setDialog("quickOpen", null)}
-                          />
-                        ) : null}
+                        {/* Keep the workbench out of :last-child. Otherwise Chromium rechecks
+                            the editor's nested list styles across it whenever a dialog opens. */}
+                        <div className="contents">
+                          {dialog.palette ? (
+                            <CommandPalette
+                              commands={commands}
+                              recent={recentCommands}
+                              onClose={() => setDialog("palette", null)}
+                            />
+                          ) : null}
+                          {dialog.quickOpen ? (
+                            <QuickOpenPalette
+                              files={files}
+                              recent={wb.recentFiles}
+                              pinned={wb.pinned}
+                              preparing={
+                                fileListingCommit === null &&
+                                listingsSettled === 0 &&
+                                !workspaceOpenFailure &&
+                                !workspaceStopped
+                              }
+                              onOpenPath={openFile}
+                              onClose={() => setDialog("quickOpen", null)}
+                            />
+                          ) : null}
+                        </div>
                         {unsavedClose ? (
                           <ConfirmDialog
                             icon={X}
