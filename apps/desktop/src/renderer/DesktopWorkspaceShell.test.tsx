@@ -403,6 +403,32 @@ describe("content search", () => {
   });
 });
 
+describe("palette style invalidation", () => {
+  it.each([
+    ["quick-open", "p"],
+    ["command-palette", "k"],
+  ])(
+    "keeps the workbench's :last-child match stable when %s opens and closes",
+    async (palette, key) => {
+      const user = userEvent.setup();
+      renderShell(makeBridge(Promise.resolve(null)));
+      await screen.findAllByTestId("tree-row");
+      const workbench = screen
+        .getByTestId("activity-explorer")
+        .closest('[data-testid="workspace-shell"] > *');
+      expect(workbench).not.toBeNull();
+      const wasLast = workbench?.matches(":last-child");
+
+      await user.keyboard(`{Control>}${key}{/Control}`);
+      await screen.findByTestId(palette);
+      expect(workbench?.matches(":last-child")).toBe(wasLast);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByTestId(palette)).toBeNull();
+      expect(workbench?.matches(":last-child")).toBe(wasLast);
+    },
+  );
+});
+
 describe("Show Files", () => {
   it("takes focus to the tree from the palette command, and leaves it on the rail button", async () => {
     const bridge = makeBridge(Promise.resolve(null));
@@ -414,15 +440,8 @@ describe("Show Files", () => {
     await user.click(screen.getByTestId("activity-explorer"));
     expect(document.activeElement).toBe(screen.getByTestId("activity-explorer"));
 
-    // Changing :last-child here makes Chromium restyle the entire open document.
-    const workbench = screen
-      .getByTestId("activity-explorer")
-      .closest('[data-testid="workspace-shell"] > *');
-    expect(workbench).not.toBeNull();
-    const wasLast = workbench?.matches(":last-child");
     await user.keyboard("{Control>}k{/Control}");
     await screen.findByTestId("command-palette");
-    expect(workbench?.matches(":last-child")).toBe(wasLast);
     await user.keyboard("Show Files{Enter}");
     expect(document.activeElement?.getAttribute("role")).toBe("treeitem");
   });
