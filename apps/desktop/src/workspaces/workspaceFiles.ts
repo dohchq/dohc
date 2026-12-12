@@ -252,9 +252,10 @@ function rememberIcon(absolutePath: string, entry: IconCacheEntry): void {
 // Cache-checked wrapper around readMarkdownIcon. Never throws — a stat
 // failure (e.g. a TOCTOU delete mid-walk) is treated as "no icon", matching
 // readMarkdownIcon's own failure-tolerant contract.
-export async function getMarkdownListingMetadata(
+async function getMarkdownListingMetadata(
   absolutePath: string,
   source: IconSourceKind | null,
+  cacheNewIcon = true,
 ): Promise<IconCacheEntry | undefined> {
   let mtimeMs: number;
   let size: number;
@@ -279,7 +280,7 @@ export async function getMarkdownListingMetadata(
     size,
     icon: source ? await readIconForKind(absolutePath, size, source) : undefined,
   };
-  if (source) rememberIcon(absolutePath, entry);
+  if (source && (cacheNewIcon || cached)) rememberIcon(absolutePath, entry);
   return entry;
 }
 
@@ -368,6 +369,7 @@ export async function listFiles(
           }),
         );
   const entries: WorkspaceFileListingEntry[] = [];
+  let iconSources = 0;
   // Directories ride along so empty folders stay visible in the explorer
   // tree (the walk already visits every dir — this is purely additive).
   const folders: string[] = [];
@@ -407,9 +409,11 @@ export async function listFiles(
           kind === "file" &&
           (iconSource !== null || (options.includeContentIdentity === true && /\.mdx$/i.test(rel)))
         ) {
+          if (iconSource) iconSources += 1;
+          const cacheNewIcon = iconSources <= MAX_ICON_CACHE_ENTRIES;
           pending.push(
             runMarkdownIconRead(() =>
-              getMarkdownListingMetadata(join(dir, dirent.name), iconSource),
+              getMarkdownListingMetadata(join(dir, dirent.name), iconSource, cacheNewIcon),
             ).then((metadata) => {
               if (!metadata) return;
               if (options.includeContentIdentity === true) {
