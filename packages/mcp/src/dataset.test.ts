@@ -1,4 +1,9 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DATASET_CLI_FILE_BYTES } from "@dohc/cli/dataset";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import { DohcCliError } from "@dohc/cli/errors";
@@ -15,6 +20,53 @@ const request = {
   idempotencyKey: "add-1",
 };
 describe("dataset MCP transport", () => {
+  it("delivers large uploads over stdio to the Collection file limit", async () => {
+    const home = await mkdtemp(join(tmpdir(), "dohc-mcp-upload-"));
+    const client = new Client({ name: "upload-test", version: "1" });
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [
+        join(import.meta.dirname, "../bin/dohc-mcp.js"),
+        "--workspace",
+        home,
+        "--home",
+        home,
+        "--tool",
+        "dohc_dataset",
+      ],
+    });
+    try {
+      await client.connect(transport);
+      const result = await client.callTool({
+        name: "dohc_dataset",
+        arguments: {
+          request: {
+            action: "upload",
+            workspaceId: "workspace",
+            datasetPath: "equipment/dataset.json",
+            fieldId: request.operationId,
+            revision: 1,
+            revisionSha256: request.revisionSha256,
+            idempotencyKey: "scan",
+            name: "scan.pdf",
+            contentType: "application/pdf",
+            bytesBase64: Buffer.alloc(DATASET_CLI_FILE_BYTES + 1).toString("base64"),
+          },
+        },
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain("20971521 bytes");
+      await expect(
+        client.callTool({
+          name: "dohc_dataset",
+          arguments: { request: { ...request, input: { text: "x".repeat(10 * 1024 * 1024) } } },
+        }),
+      ).rejects.toThrow("Connection closed");
+    } finally {
+      await client.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 30_000);
   it("cancels a named invocation through the same Collection handler without promising rollback", async () => {
     const reply = { kind: "invoke-cancel-requested", outcome: "unknown" };
     const send = vi.fn(async () => reply),

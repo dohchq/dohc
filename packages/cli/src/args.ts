@@ -2436,7 +2436,7 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
   upload: {
     summary: "Upload a file for a file field.",
     notes: [
-      "bytesBase64 holds the file as base64, at most 20 MiB. Retry an uncertain upload with the same idempotencyKey.",
+      "Pass the whole file in bytesBase64. The file can be up to 20 MiB before encoding. The CLI and MCP send large files to dohc in parts. Retry an uncertain upload with the same idempotencyKey.",
     ],
   },
   file: {

@@ -2811,7 +2811,7 @@ Returns `{ kind: "recovery-discarded" }`.
 
 Upload a file for a file field.
 
-bytesBase64 holds the file as base64, at most 20 MiB. Retry an uncertain upload with the same idempotencyKey.
+Pass the whole file in bytesBase64. The file can be up to 20 MiB before encoding. The CLI and MCP send large files to dohc in parts. Retry an uncertain upload with the same idempotencyKey.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.

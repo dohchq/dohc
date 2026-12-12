@@ -76,13 +76,14 @@ const file = z.unknown().transform((value, context) => {
 });
 /** The CLI and MCP carry a Collection file as base64 in JSON, so they keep a lower limit than the hops that stream it. */
 export const DATASET_CLI_FILE_BYTES = 20 * 1024 * 1024;
+export const DATASET_CLI_BASE64_CHARS = Math.ceil(DATASET_CLI_FILE_BYTES / 3) * 4;
 const cliFileLimit = (byteLength: number, partial = false) =>
   appBackendLimit("Collection file", DATASET_CLI_FILE_BYTES, byteLength, "bytes", partial);
 const BASE64_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 // The max length also tells MCP clients the limit in the tool schema.
 const fileBytes = z
   .string()
-  .max(Math.ceil(DATASET_CLI_FILE_BYTES / 3) * 4, {
+  .max(DATASET_CLI_BASE64_CHARS, {
     abort: true,
     error: (issue) => cliFileLimit(Math.floor(((issue.input as string).length * 3) / 4), true),
   })
@@ -621,6 +622,7 @@ const uploadFields = {
   contentType: z.string().min(1).max(128),
 };
 const uploadRequest = datasetAction({ ...uploadFields, bytesBase64: fileBytes });
+export const DatasetUploadMetadata = uploadRequest.omit({ bytesBase64: true });
 const DATASET_REQUEST_OPTIONS = [
   datasetAction({
     ...workspace,
