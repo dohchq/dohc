@@ -1,7 +1,14 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { useRouter } from "expo-router";
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { Text } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
 import { views } from "../server/workspaceData";
@@ -9,42 +16,36 @@ import type { WorkDestination } from "../server/workspaceReads";
 import type { Theme } from "../theme";
 import { useView } from "../workspace/useView";
 import { FileChip } from "./MessageFiles";
+import { useVisible } from "./useVisible";
 import { createWorkLinks, type WorkLinks } from "./workLinkAnswers";
 
-const Links = createContext<{ readonly links: WorkLinks; readonly version: number } | null>(null);
+const Links = createContext<{ links: WorkLinks; version: number; visible: boolean } | null>(null);
 
 /** The open workspace's work links, for the conversation inside it. */
 export function WorkLinksProvider({ children }: { children: ReactNode }) {
   const { signIn, data } = useAccountStores();
+  const visible = useVisible();
   // The answers remember whose they are, so the render after a switch, before the effect closes them, shows none.
   const [made, setMade] = useState<{
     links: WorkLinks;
-    signIn: unknown;
-    workspaceId: string;
-    instance: unknown;
+    signIn: typeof signIn;
+    data: typeof data;
   } | null>(null);
   const [version, setVersion] = useState(0);
-  const workspaceId = data?.workspaceId ?? null;
-  const instance = data?.instance ?? null;
-  useEffect(() => {
-    if (!signIn || workspaceId === null || instance === null) return;
-    const links = createWorkLinks(
-      signIn.client,
-      workspaceId,
-      () => signIn.isCurrent(),
-      () => setVersion((count) => count + 1),
-    );
-    setMade({ links, signIn, workspaceId, instance });
+  useLayoutEffect(() => {
+    if (!signIn || !data) return;
+    const links = createWorkLinks(signIn, data, () => setVersion((count) => count + 1));
+    setMade({ links, signIn, data });
     return () => {
       links.close();
       setMade(null);
     };
-  }, [signIn, workspaceId, instance]);
-  const links =
-    made && made.signIn === signIn && made.workspaceId === workspaceId && made.instance === instance
-      ? made.links
-      : null;
-  const value = useMemo(() => (links ? { links, version } : null), [links, version]);
+  }, [signIn, data]);
+  const links = made && made.signIn === signIn && made.data === data ? made.links : null;
+  const value = useMemo(
+    () => (links ? { links, version, visible } : null),
+    [links, version, visible],
+  );
   return <Links.Provider value={value}>{children}</Links.Provider>;
 }
 
@@ -69,7 +70,8 @@ export function WorkChip({
 }) {
   const context = useContext(Links);
   const links = context?.links ?? null;
-  useEffect(() => links?.need(reference), [links, reference]);
+  const active = context?.visible ? links : null;
+  useLayoutEffect(() => active?.need(reference), [active, reference]);
   const destination = links?.answer(reference);
   if (destination === undefined) return <Word word={chatWords.workLink} theme={theme} />;
   if (destination === null) return <Word word={chatWords.workLinkUnavailable} theme={theme} />;
