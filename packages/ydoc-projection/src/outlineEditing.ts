@@ -1,6 +1,13 @@
-import { NodeRange, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import {
+  NodeRange,
+  Slice,
+  type Attrs,
+  type Node as ProseMirrorNode,
+  type NodeType,
+} from "@tiptap/pm/model";
 import { liftListItem, sinkListItem } from "@tiptap/pm/schema-list";
 import { TextSelection, type Command, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { canJoin } from "@tiptap/pm/transform";
 import type { EditorProps } from "@tiptap/pm/view";
 import { RESTORE_MOVE_SELECTION } from "./bodySequenceEditor.js";
 import { parseRichdocMarkdown } from "./import-export.js";
@@ -97,6 +104,62 @@ export const editOutline =
     }
     return true;
   };
+
+/**
+ * Changes the whole nested list holding the selection to `listType`, under the same parent item,
+ * in `tr` when given. Null when the selection is not in one nested list of another kind; false
+ * when an item cannot hold its content as `itemType`.
+ */
+export function changeChildList(
+  state: EditorState,
+  listType: NodeType,
+  itemType: NodeType,
+  attrs: Attrs | null,
+  tr?: Transaction,
+): boolean | null {
+  const { selection } = state;
+  const { $from } = selection;
+  let depth = $from.depth;
+  while (depth > 0 && !listTypes.has($from.node(depth).type.name)) depth--;
+  if (depth < 2 || !["listItem", "taskItem"].includes($from.node(depth - 1).type.name)) return null;
+  const list = $from.node(depth);
+  const pos = $from.before(depth);
+  const range = $from.blockRange(selection.$to);
+  if (
+    list.type === listType ||
+    !range ||
+    range.depth > depth + 1 ||
+    selection.to >= pos + list.nodeSize
+  )
+    return null;
+  const items: ProseMirrorNode[] = [];
+  for (let i = 0; i < list.childCount; i++) {
+    const item = list.child(i);
+    if (item.type !== itemType && !itemType.validContent(item.content)) return false;
+    items.push(item.type === itemType ? item : itemType.create(null, item.content, item.marks));
+  }
+  const changed = listType.create(attrs, items, list.marks);
+  if (!listType.validContent(changed.content)) return false;
+  if (!tr) return true;
+  tr.replaceWith(pos, pos + list.nodeSize, changed);
+  tr.setSelection(selection.getBookmark().resolve(tr.doc));
+  // Join a neighbor of the same kind; each join moves the selection, so find the edge again.
+  const style = (type: unknown) => (type && type !== "1" ? type : null);
+  for (const after of [false, true]) {
+    const $edge = tr.selection.$from;
+    const edge = after ? $edge.after(depth) : $edge.before(depth);
+    const { nodeBefore, nodeAfter } = tr.doc.resolve(edge);
+    if (
+      nodeBefore?.type === listType &&
+      nodeAfter?.type === listType &&
+      style(nodeBefore.attrs.type) === style(nodeAfter.attrs.type) &&
+      canJoin(tr.doc, edge)
+    )
+      tr.join(edge);
+  }
+  if (state.storedMarks) tr.setStoredMarks(state.storedMarks);
+  return true;
+}
 
 type ClipboardParser = NonNullable<EditorProps["clipboardTextParser"]>;
 
