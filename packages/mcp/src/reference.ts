@@ -339,7 +339,7 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_resolve_version_conflict: { cli: "versionResolve" },
     dohc_list_files: "`{ ok: true, root, entries: { path, kind, bytes?, mediaType? }[] }`",
     dohc_read_file:
-      "`{ ok: true, path, mediaType, encoding, bytes, offsetBytes, sha256, truncated, content, warning? }`. `warning` is present when the file is a shared note whose edits wait for the server, so the file holds older text than the note. `content` is always the file's bytes. No `warning` does not mean the file is current: it is left out when the dohc app does not answer within 50 ms.",
+      "`{ ok: true, path, mediaType, encoding, bytes, offsetBytes, nextOffsetBytes, sha256, truncated, content, warning? }`. `bytes` and `sha256` cover the whole file. Restart if the hash changes between reads. `content` starts at the absolute byte offset `offsetBytes` and ends just before `nextOffsetBytes`, or at EOF when `truncated` is false and `nextOffsetBytes` is null. UTF-8 reads fail if the window starts inside a character, contains invalid text, or cannot fit one character. Use `maxBytes` of at least 4 for text or `base64` for arbitrary bytes. `warning` means a shared note has edits waiting for the server and the file holds older text. The file may still be behind without a warning if the dohc app does not answer within 50 ms.",
     dohc_list_kept_copies: { cli: "keptCopies" },
     dohc_list_notices: { cli: "notices" },
     dohc_save_kept_copy: { cli: "saveKeptCopy" },

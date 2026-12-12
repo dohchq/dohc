@@ -4,6 +4,7 @@ import {
   lstat,
   mkdtemp,
   mkdir,
+  open,
   readFile,
   readdir,
   rename,
@@ -27,6 +28,7 @@ import {
   listChanges,
   listWorkspaces,
   moveWorkspacePath,
+  PENDING_SHARE_READ_WARNING,
   queryDatabase,
   readWorkspaceFile,
   safeResolve,
@@ -54,6 +56,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    open: vi.fn(actual.open),
     lstat: async (
       path: Parameters<typeof actual.lstat>[0],
       options?: Parameters<typeof actual.lstat>[1],
@@ -545,6 +548,86 @@ describe("mcp tools operate on allowed paths", () => {
       }
 
       expect(written).not.toHaveProperty("recordedBy");
+    });
+  });
+
+  it("keeps whole characters, including a BOM and a literal replacement character", async () => {
+    await withWorkspace(async (ctx) => {
+      const path = "note.md";
+      await writeFile(join(ctx.root, path), "é\uFEFF�🌍");
+      ctx.request = async () => ({
+        ok: true,
+        keptEdits: [],
+        pendingShare: [path],
+        pendingShareWhileOpen: [],
+      });
+      for (const maxBytes of [7, 8, 9]) {
+        await expect(
+          readWorkspaceFile(ctx, { path, offsetBytes: 2, maxBytes }),
+        ).resolves.toMatchObject({
+          ok: true,
+          content: "\uFEFF�",
+          nextOffsetBytes: 8,
+          truncated: true,
+          warning: PENDING_SHARE_READ_WARNING,
+        });
+      }
+      await expect(readWorkspaceFile(ctx, { path, offsetBytes: 20 })).resolves.toMatchObject({
+        ok: true,
+        content: "",
+        offsetBytes: 12,
+        nextOffsetBytes: null,
+        truncated: false,
+      });
+    });
+  });
+
+  it("refuses split starts, stalled windows, and malformed text without changing raw reads", async () => {
+    await withWorkspace(async (ctx) => {
+      const path = "text.txt";
+      await writeFile(join(ctx.root, path), "a🌍");
+      const inside = await readWorkspaceFile(ctx, { path, offsetBytes: 2 });
+      expect(refusalReason(inside)).toMatch(/offsetBytes.*base64/);
+      const small = await readWorkspaceFile(ctx, { path, offsetBytes: 1, maxBytes: 3 });
+      expect(refusalReason(small)).toMatch(/maxBytes.*3.*4/);
+      for (const bytes of [Buffer.from([0x61, 0xff]), Buffer.from([0x61, 0xe2, 0x82])]) {
+        await writeFile(join(ctx.root, path), bytes);
+        expect(refusalReason(await readWorkspaceFile(ctx, { path }))).toMatch(/UTF-8.*base64/);
+        await expect(
+          readWorkspaceFile(ctx, { path, encoding: "base64", maxBytes: 2 }),
+        ).resolves.toMatchObject({
+          ok: true,
+          content: bytes.subarray(0, 2).toString("base64"),
+          nextOffsetBytes: bytes.length > 2 ? 2 : null,
+        });
+      }
+    });
+  });
+
+  it("fills the window across short reads and refuses premature EOF", async () => {
+    await withWorkspace(async (ctx) => {
+      const path = "text.txt";
+      const source = "aé🌍z";
+      await writeFile(join(ctx.root, path), source);
+      for (const stopAt of [8, 6]) {
+        const handle = await open(join(ctx.root, path), "r");
+        const read = handle.read.bind(handle);
+        vi.mocked(open).mockResolvedValueOnce(
+          Object.assign(handle, {
+            read: (buffer: Buffer, offset: number, length: number, position: number) =>
+              read(buffer, offset, Math.min(length, 2, stopAt - position), position),
+          }),
+        );
+        const result = await readWorkspaceFile(ctx, { path, offsetBytes: 1, maxBytes: 6 });
+        if (stopAt === 6) expect(refusalReason(result)).toMatch(/retry/i);
+        else
+          expect(result).toMatchObject({
+            ok: true,
+            content: "é🌍",
+            nextOffsetBytes: 7,
+            sha256: createHash("sha256").update(source).digest("hex"),
+          });
+      }
     });
   });
 
