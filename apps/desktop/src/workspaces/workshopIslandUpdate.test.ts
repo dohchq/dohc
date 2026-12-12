@@ -130,9 +130,16 @@ describe("upgrading a shipped island's Collection", () => {
       schema: text(await readFile(join(RELEASE_3, "schema.sql"))),
       operations: text(await readFile(join(RELEASE_3, "operations.js"))),
     };
-    // Every release before the last shipped release 3's schema, so this one upgrade covers them all.
-    for (const release of all.slice(0, -1))
+    // Every release before the first with this build's schema shipped release 3's, so this one upgrade covers
+    // them all, and every release from it on needs none.
+    const current = all.findIndex(
+      (release) => release.files["schema.sql"] === islandFileHash(head.get("schema.sql")!),
+    );
+    expect(current).toBeGreaterThan(0);
+    for (const release of all.slice(0, current))
       expect(release.files["schema.sql"]).toBe(islandFileHash(Buffer.from(old.schema)));
+    for (const release of all.slice(current))
+      expect(release.files["schema.sql"]).toBe(all.at(-1)!.files["schema.sql"]);
 
     const db = new DatabaseSync(":memory:");
     db.exec(old.schema);
@@ -168,8 +175,8 @@ describe("upgrading a shipped island's Collection", () => {
     open(2, line);
     expect(call("forfeit", { crate: 2 })).toEqual({ crate: 2 });
     // And this build's code carries on from there.
-    const current = operations(db, text(head.get("operations.js")!));
-    expect(current.call("forfeit", { crate: 2 })).toEqual({ crate: 2 });
+    const latest = operations(db, text(head.get("operations.js")!));
+    expect(latest.call("forfeit", { crate: 2 })).toEqual({ crate: 2 });
     expect(rows("crates").at(-1)).toMatchObject({ crate: 2, fair: 0, helped: 0 });
     db.close();
   });
@@ -301,12 +308,70 @@ describe("planning an update", () => {
   });
 });
 
+// Release 3 keeps release 2's Collection and world, changes a.ts and c.ts, and adds d.ts.
+const FILES_3 = { ...FILES_2, "a.ts": "a3", "c.ts": "c3", "d.ts": "d3" };
+const SHARED = [...RELEASES, { ...release(3, FILES_3, WORLD_2), collection: "collection-2" }];
+const MY_WORLD = formatWorld({ words: { plank: { floats: false }, lens: { shiny: true } } });
+const planShared = (installed: Record<string, string>) =>
+  planIslandUpdate({
+    releases: SHARED,
+    migrations: new Map([[1, "ALTER;"]]),
+    approved: "collection-2",
+    installed: map(installed),
+    shipped: map(FILES_3),
+  });
+
+describe("planning an update that keeps the Collection", () => {
+  it("replaces code, lists the player's edits, keeps their words, and needs no migration", () => {
+    const result = planShared({
+      ...FILES_2,
+      "a.ts": "mine",
+      "b.ts": "my b",
+      "world.json": MY_WORLD,
+    })!;
+    expect(result.status).toMatchObject({
+      state: "available",
+      finish: false,
+      notes: ["note 3"],
+      changed: ["a.ts", "b.ts"],
+    });
+    expect(result.status.refusal).toBeUndefined();
+    // world.json is left alone, so an open crate keeps par.
+    expect(result.writes.map((write) => [write.path, text(write.bytes)])).toEqual([
+      ["a.ts", "a3"],
+      ["b.ts", "b1"],
+      ["c.ts", "c3"],
+      ["d.ts", "d3"],
+    ]);
+    expect(result.migration).toBeNull();
+  });
+
+  it("offers the update when the player edited every file the release changes", () => {
+    const result = planShared({
+      ...FILES_2,
+      "a.ts": "mine",
+      "c.ts": "my c",
+      "world.json": MY_WORLD,
+    });
+    expect(result?.status).toMatchObject({ notes: ["note 3"], changed: ["a.ts", "c.ts"] });
+  });
+
+  it("has nothing to do once the release's files are in", () => {
+    expect(planShared({ ...FILES_3, "a.ts": "mine", "world.json": MY_WORLD })).toBeNull();
+  });
+});
+
 describe("applying an update", () => {
   const roots: string[] = [];
   afterEach(async () => {
     for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
   });
-  async function setup() {
+  async function setup({
+    record = RELEASES,
+    approved = "collection-1",
+    shipped = FILES_2,
+    installed = { ...FILES_1, "world.json": formatWorld({ words: { plank: { floats: false } } }) },
+  } = {}) {
     const root = await mkdtemp(join(tmpdir(), "island-update-"));
     roots.push(root);
     const example = join(root, "example");
@@ -318,18 +383,16 @@ describe("applying an update", () => {
       }
     };
     const rules = { definitionSha256: "x", schemaSha256: "y", operationsSha256: "z" };
-    // The Collection the workspace runs is release 1's.
-    const [first, ...rest] = RELEASES;
-    const shipped = [{ ...first!, collection: collectionKey(rules) }, ...rest];
+    // The Collection the workspace runs is the one the record calls `approved`.
+    const releases = record.map((entry) =>
+      entry.collection === approved ? { ...entry, collection: collectionKey(rules) } : entry,
+    );
     await put(example, {
-      ...FILES_2,
-      "releases.json": JSON.stringify({ releases: shipped }),
+      ...shipped,
+      "releases.json": JSON.stringify({ releases }),
       "migrations/1.sql": "ALTER;",
     });
-    await put(join(workspace, "workshop-island"), {
-      ...FILES_1,
-      "world.json": formatWorld({ words: { plank: { floats: false } } }),
-    });
+    await put(join(workspace, "workshop-island"), installed);
     const deps = {
       exampleRoot: example,
       approvedCollection: vi.fn(async (): Promise<typeof rules | null> => rules),
@@ -373,6 +436,28 @@ describe("applying an update", () => {
     await expect(update(operation, true, stage)).rejects.toThrow(CRATE_OPEN);
     expect(deps.write).not.toHaveBeenCalled();
     expect(stage).not.toHaveBeenCalled();
+  });
+
+  it("updates code past an open crate, with no migration, when the Collection stays the same", async () => {
+    const installed = { ...FILES_2, "a.ts": "mine", "world.json": MY_WORLD };
+    const { update, deps, stage, operation } = await setup({
+      record: SHARED,
+      approved: "collection-2",
+      shipped: FILES_3,
+      installed,
+    });
+    deps.crateOpen.mockResolvedValue(true);
+    const result = await update(operation, true, stage);
+    expect(result).toMatchObject({
+      state: "available",
+      changed: ["a.ts"],
+      stage: { stageId: "s" },
+    });
+    expect(result).not.toHaveProperty("refusal");
+    const [, writes] = deps.write.mock.calls[0]! as unknown as [unknown, { path: string }[]];
+    expect(writes.map((write) => write.path)).toEqual(["a.ts", "c.ts", "d.ts"]);
+    // No world.json and no migration among the writes, and no migration to stage.
+    expect(stage).toHaveBeenCalledWith(undefined);
   });
 
   it("passes on the workspace's own refusal", async () => {

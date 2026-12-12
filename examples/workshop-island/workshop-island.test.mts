@@ -29,7 +29,6 @@ import {
   BOTTLE_ARRIVES,
   BOTTLES,
   CRATE_LINES,
-  OPENING_LINES,
   TOCK_AWAKE,
   TOCK_AWAY,
   TOCK_BUSY,
@@ -45,6 +44,9 @@ import {
   doneSteps,
   enqueue,
   hintsFor,
+  firstLight,
+  lightChoices,
+  waypoint,
   meant,
   nextCaption,
   opensMorning,
@@ -891,7 +893,7 @@ describe("Workshop Island keeper", () => {
   });
 
   it("gives every beat a goal and a few steps, in words a newcomer reads in one go", () => {
-    const said = [...OPENING_LINES, ...BOTTLE_ARRIVES];
+    const said = [...BOTTLE_ARRIVES];
     for (let beat = 1; beat <= 7; beat++) {
       const { goal, steps, intro, hints, about } = BEATS[beat]!;
       expect(goal, `beat ${beat}`).not.toBe("");
@@ -925,6 +927,46 @@ describe("Workshop Island keeper", () => {
       // dohc's words: a Collection and its records.
       expect(line, line).not.toMatch(/ledger|table/i);
     }
+  });
+
+  it("offers lasting lights and follows a real record all the way to the lamp", () => {
+    const play = new Play();
+    expect(lightChoices(play.rules)).toEqual(["torch", "lantern", "moon"]);
+    expect(firstLight(play.island)).toBeUndefined();
+    expect(waypoint(play.island)).toBeNull();
+    play.write("lantern");
+    const lamp = play.things.at(-1)!;
+    expect(firstLight(play.island)).toEqual(lamp);
+    expect(waypoint(play.island)).toEqual({ line: lamp.line });
+    play.move(2, "pack");
+    expect(waypoint(play.island)).toBeNull();
+    play.move(2, "barrel").move(lamp.line, "pack");
+    expect(waypoint(play.island)).toEqual({ spot: "lamp" });
+    play.move(lamp.line, "lamp");
+    expect(waypoint(play.island)).toEqual({ line: LINES.tree });
+    play.rewrite(LINES.tree, "stone");
+    expect(waypoint(play.island)).toEqual({ line: LINES.tree });
+    play.move(LINES.tree, "pack");
+    expect(waypoint(play.island)).toEqual({ spot: "stream" });
+    play.move(LINES.tree, "stream");
+    expect(waypoint(play.island)).toBeNull();
+  });
+
+  it("uses approved light rules even when the player redefines a suggested word", () => {
+    const changed = parseWorld(
+      JSON.stringify({
+        words: {
+          torch: { art: "stone" },
+          lantern: { hot: true, brief: true, art: "embers" },
+          firefly: { glows: true, art: "lantern" },
+        },
+      }),
+    );
+    expect(lightChoices(changed)).toEqual(["firefly"]);
+    const play = new Play(seeds(), changed);
+    expect(firstLight(play.rewrite(LINES.key, "firefly").island)).toBeUndefined();
+    expect(firstLight(play.rewrite(2, "firefly").island)?.line).toBe(2);
+    expect(firstLight(play.move(2, "islet-shore").island)).toBeUndefined();
   });
 
   it("marks the next step of each beat along the main route", () => {
@@ -1068,8 +1110,8 @@ describe("Workshop Island keeper", () => {
   });
 
   it("stops waiting for Next once the player moves on, and still gives each line time to read", () => {
-    const c: Captions = { queue: [], cut: false, next: false, renew: false, beat: 1, release: 0 };
-    const story = (text: string) => ({ text, beat: 1, wait: true });
+    const c: Captions = { queue: [], cut: false, next: false, renew: false, beat: 2, release: 0 };
+    const story = (text: string) => ({ text, beat: 2, wait: true });
     c.queue = [story("Ah, awake."), story("Here, what's written is true.")];
     let shown = nextCaption(null, c, 0);
     c.release = 1;
@@ -1079,15 +1121,15 @@ describe("Workshop Island keeper", () => {
     expect(shown?.text).toBe("Here, what's written is true.");
     expect(shown?.wait).toBe(false);
     // Moving on again drops the beat's own intro, let go before and still unsaid; the rest of the story stays.
-    const [first, second] = BEATS[1]!.intro;
-    c.queue = [{ text: first!, beat: 1, wait: false }, story(second!), story("Still to tell.")];
+    const [first, second] = BEATS[2]!.intro;
+    c.queue = [{ text: first!, beat: 2, wait: false }, story(second!), story("Still to tell.")];
     c.release = 1;
     nextCaption(shown, c, readMs("Ah, awake.") + 20);
     expect(c.queue.map((line) => [line.text, line.wait])).toEqual([
       [second, false],
       ["Still to tell.", false],
     ]);
-    // Two steps on in one go, as when the torch is written before Things is opened, drops the whole intro at once.
+    // Skipping two steps drops the whole intro at once.
     c.queue = [story(first!), story(second!), story("Still to tell.")];
     c.release = 2;
     nextCaption(shown, c, readMs("Ah, awake.") + 30);

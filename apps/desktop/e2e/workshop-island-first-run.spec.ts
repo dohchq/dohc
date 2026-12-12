@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createRecord } from "./helpers/dataCollection";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
@@ -12,10 +13,15 @@ import {
 
 const SHOT_DIR = process.env.UI_AUDIT_SHOT_DIR;
 
-async function shoot(page: Page, name: string) {
+async function shoot(desktop: Awaited<ReturnType<typeof launchDesktopApp>>, name: string) {
   if (!SHOT_DIR) return;
   await mkdir(SHOT_DIR, { recursive: true });
-  await page.screenshot({ path: join(SHOT_DIR, `${name}.png`) });
+  // A Playwright screenshot resizes the guest for a frame and can clip the island in a split.
+  const win = await desktop.app.browserWindow(desktop.page);
+  const png = await win.evaluate(async (window) =>
+    (await window.webContents.capturePage()).toPNG().toString("base64"),
+  );
+  await writeFile(join(SHOT_DIR, `${name}.png`), Buffer.from(png, "base64"));
 }
 
 const drift = (state: string) => `(() => {
@@ -231,6 +237,8 @@ async function pressIsland(
   desktop: Awaited<ReturnType<typeof launchDesktopApp>>,
   selector: string,
 ) {
+  const win = await desktop.app.browserWindow(desktop.page);
+  await win.evaluate((window) => window.focus());
   const view = (await desktop.page
     .locator('[data-testid="app-view-webview"]:visible')
     .boundingBox())!;
@@ -289,7 +297,7 @@ for (const { look, width, name } of LOOKS)
         await page.evaluate((value) => {
           document.documentElement.dataset.theme = value;
         }, theme);
-        await shoot(page, `workshop-island-switch-${theme}`);
+        await shoot(desktop, `workshop-island-switch-${theme}`);
       }
       await page.evaluate(() => delete document.documentElement.dataset.theme);
       await page.emulateMedia({
@@ -377,7 +385,7 @@ for (const { look, width, name } of LOOKS)
       await expect
         .poll(() => inApp(`document.querySelector(".island-goal h2")?.textContent ?? null`))
         .toBe("Light the lamp.");
-      await shoot(page, "workshop-island-burst");
+      await shoot(desktop, "workshop-island-burst");
     } finally {
       await printConsole().catch(() => {});
       await cleanupDesktopWorkspace(desktop, workspace);
@@ -401,7 +409,7 @@ for (const theme of ["light", "dark"] as const) {
       await actions.click();
       const add = page.getByRole("menuitem", { name: "Add Workshop Island" });
       await expect(add).toBeVisible();
-      await shoot(page, `workshop-island-add-menu-${theme}`);
+      await shoot(desktop, `workshop-island-add-menu-${theme}`);
       const review = watchForReview(page);
       await add.click();
       // An app's tab carries its folder's name.
@@ -418,7 +426,7 @@ for (const theme of ["light", "dark"] as const) {
         .toBe("Press any key");
       expect(review.seen.review).toBe(false);
       await expect(actions).toHaveCount(0);
-      await shoot(page, `workshop-island-added-${theme}`);
+      await shoot(desktop, `workshop-island-added-${theme}`);
     } finally {
       await cleanupDesktopWorkspace(desktop, workspace);
     }
@@ -449,13 +457,13 @@ test("Add Workshop Island again, after its folder is gone, opens Review app: the
     await rm(join(workspace.rootPath, "workshop-island"), { recursive: true, maxRetries: 5 });
     await add();
     await expect(page.getByTestId("app-publication-dialog")).toBeVisible({ timeout: 120_000 });
-    await shoot(page, "workshop-island-add-again-review");
+    await shoot(desktop, "workshop-island-add-again-review");
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
 
-test("the island's Open shows the Things table beside it", async () => {
+test("the island's Open shows Things, a new light survives restart, and the player crosses the stream", async () => {
   test.setTimeout(240_000);
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -471,15 +479,92 @@ test("the island's Open shows the Things table beside it", async () => {
       .poll(() => inIsland(desktop!, startLine).catch(() => null), { timeout: 120_000 })
       .toBe("Press any key");
     await pressIsland(desktop, "canvas.island-canvas");
-    const open = `document.querySelector(".island-goal li.now button")?.textContent ?? null`;
-    await expect.poll(() => inIsland(desktop!, open)).toBe("Open Things");
+    const open = `document.querySelector(".island-goal li.now button")?.textContent?.trim() ?? null`;
+    const inApp = (script: string) => inIsland(desktop!, script);
+    const button = () => inApp(open).catch(() => null);
+    const started = Date.now();
+    await expect.poll(button).toBe("Open Things");
+    await pressIsland(desktop, ".island-lights button:nth-child(2)");
+    await expect
+      .poll(() =>
+        inApp("document.querySelector('.island-lights [aria-pressed=true]')?.textContent"),
+      )
+      .toBe("lantern");
+    if (SHOT_DIR)
+      await expect
+        .poll(() => inApp('getComputedStyle(document.querySelector(".island-goal")).opacity'))
+        .toBe("1");
+    await shoot(desktop, "workshop-island-choice");
+    // Clicking a quest control leaves the island ready for keyboard play.
+    await page.keyboard.press("h");
+    await expect
+      .poll(() => inApp("document.querySelector('.island-caption')?.textContent"))
+      .toContain("Choose a light");
+    await pressIsland(desktop, ".island-steps");
+    await page.keyboard.press("m");
+    await expect
+      .poll(() => inApp("document.querySelector('.island-mute')?.textContent"))
+      .toBe("Sound off");
+    await page.keyboard.press("m");
+    await pressIsland(desktop, ".island-steps");
     await pressIsland(desktop, ".island-goal li.now button");
     const beside = page.getByRole("region", { name: "Editor group 2" });
     await expect(beside.getByRole("columnheader", { name: "Word" })).toBeVisible({
       timeout: 30_000,
     });
     await expect(beside.getByRole("columnheader", { name: "Where" })).toBeVisible();
-    await shoot(page, "workshop-island-open-things");
+    await expect
+      .poll(() => inApp("document.querySelector('.island-goal li.now')?.innerText"))
+      .toMatch(/lantern.*Enter/s);
+    await shoot(desktop, "workshop-island-open-things");
+    await createRecord(beside, "lantern");
+    await expect.poll(button).toBe("Pick up lantern");
+    console.log("Start to first light on the beach (ms)", Date.now() - started);
+    await shoot(desktop, "workshop-island-beach");
+    await desktop.close();
+    desktop = null;
+    desktop = await launchDesktopApp({ workspace });
+    await openWorkspaceFromFirstRun(desktop.page, workspace);
+    await expect.poll(button, { timeout: 60_000 }).toBe("Pick up lantern");
+    expect(await inApp(startLine)).toBeNull();
+    await pressIsland(desktop, ".island-goal li.now button");
+    await expect.poll(button).toBe("Light the lamp");
+    await shoot(desktop, "workshop-island-carry");
+    await pressIsland(desktop, ".island-goal li.now button");
+    await expect.poll(button).toBe("Open tree");
+    if (SHOT_DIR)
+      await expect
+        .poll(() =>
+          inApp('Number(getComputedStyle(document.querySelector(".island-title")).opacity)'),
+        )
+        .toBeGreaterThan(0.9);
+    await shoot(desktop, "workshop-island-lit");
+    await pressIsland(desktop, ".island-book");
+    const lantern = "dialog[open] .island-guide-records button[aria-label*='lantern']";
+    await expect
+      .poll(() => inApp(`document.querySelector("${lantern}")?.textContent`))
+      .toContain("lamp");
+    await shoot(desktop, "workshop-island-guide");
+    await desktop.page.keyboard.press("Escape");
+    await expect.poll(() => inApp("document.activeElement?.className")).toBe("island-canvas");
+
+    // Apply what the lamp taught to an existing record, using the panel the tree opens.
+    await pressIsland(desktop, ".island-goal li.now button");
+    await expect
+      .poll(() => inApp("document.querySelector('li.now')?.innerText"))
+      .toContain("record title");
+    const panel = desktop.page.getByTestId("collection-record-panel");
+    await panel.getByRole("button", { name: "tree", exact: true }).click();
+    const input = panel.getByRole("textbox", { name: "Word", exact: true });
+    await expect(input).toHaveValue("tree");
+    await input.fill("stone");
+    await input.press("Enter");
+    await expect.poll(button).toBe("Pick up stone");
+    await pressIsland(desktop, ".island-goal li.now button");
+    await expect.poll(button).toBe("Drop in stream");
+    await shoot(desktop, "workshop-island-crossing");
+    await pressIsland(desktop, ".island-goal li.now button");
+    await expect.poll(button).toBe("Open key");
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

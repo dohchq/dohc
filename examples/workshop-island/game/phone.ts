@@ -25,9 +25,11 @@ const FOR_TOUCH: readonly (readonly [RegExp, string])[] = [
 export const AWAY_LINES: Readonly<Record<string, string>> = {
   "Open Things beside the island.":
     "Open Things. It opens over the island, and Back brings you right back.",
-  "Click New record, type torch in Word, and click Create record.":
+  "Click New record, type torch in Word, then press Enter.":
     "Tap + for a new record, type torch in Word, then tap Create.",
-  "In Things, click New record, type a bright Word, then click Create record.":
+  "Click the record title, change its Word to stone, then press Enter.":
+    "Change its Word to stone.",
+  "In Things, click New record, type a bright Word, then press Enter.":
     "Things opens over the island. Tap +, type a bright Word, then tap Create.",
   "Open History for Things.": "History is on your computer. On your phone, open Things instead.",
   "Find where line 7 (the compass) became ash, and click Undo edit.":
