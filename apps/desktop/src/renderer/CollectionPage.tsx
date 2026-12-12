@@ -2296,8 +2296,13 @@ export function CollectionPage({
                   ...(moved.operationId ? { operationId: moved.operationId } : {}),
                   attachments: moved.attachments,
                 })
-                .then(() => {
+                .then(({ warnings }) => {
                   if (pageOpen.current) void refreshStore();
+                  // The note is back, and these pages keep links History could not
+                  // restore. Shown only while the window still shows this workspace.
+                  const words = warnings.join(" ");
+                  if (words)
+                    collectionChangeShell(workspaceId)?.onError(words, new Error(words), null);
                 })
                 .catch((error) => {
                   onError("dohc could not undo this move.", error);

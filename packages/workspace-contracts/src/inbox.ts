@@ -530,9 +530,11 @@ export const InboxUndoMoveInput = z
   .strict();
 export type InboxUndoMoveInput = z.infer<typeof InboxUndoMoveInput>;
 
+// Words for each page whose links History could not restore. The move itself is undone.
 export const InboxUndoMoveResult = z
   .object({
     ok: z.literal(true),
+    warnings: z.array(z.string().min(1)),
   })
   .strict();
 export type InboxUndoMoveResult = z.infer<typeof InboxUndoMoveResult>;

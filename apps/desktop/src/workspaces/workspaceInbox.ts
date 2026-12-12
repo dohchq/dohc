@@ -15,6 +15,7 @@ import {
   type CollectionValue,
 } from "@dohc/workspace-contracts";
 import type { ChangeAuthor, MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
+import { withinMove } from "@dohc/workspace-contracts/history-operation";
 import {
   DEFAULT_INBOX_LIST_LIMIT,
   defaultInboxCaptureTitle,
@@ -135,7 +136,11 @@ export interface WorkspaceInboxHost {
     toPath: string;
     author: MomentWriteAuthor;
   }): Promise<{ fromPath: string; toPath: string; operationId?: string }>;
-  undoOperation?(operationId: string, author: MomentWriteAuthor): Promise<void>;
+  // Returns the paths History could not restore, with its words for each.
+  undoOperation?(
+    operationId: string,
+    author: MomentWriteAuthor,
+  ): Promise<readonly { path: string; reason: string }[]>;
   personDisplayName?(): string;
   registeredRoots?(): readonly string[];
   onChanged?(paths?: readonly string[]): void;
@@ -1797,13 +1802,19 @@ export async function undoMoveInboxItem(
     ...[...validatedAttachments].reverse(),
   ];
   const undoneSteps: Array<{ fromPath: string; toPath: string }> = [];
+  const warnings = new Set<string>();
 
   try {
     for (const step of undoSteps) {
       let movedBack = false;
       if (step.operationId && host.undoOperation) {
         try {
-          await host.undoOperation(step.operationId, person);
+          const remaining = await host.undoOperation(step.operationId, person);
+          const own = remaining.filter((left) =>
+            withinMove(left.path, [step.fromPath, step.toPath]),
+          );
+          if (own.length > 0) throw new Error(own.map((left) => left.reason).join(" "));
+          for (const left of remaining) warnings.add(left.reason);
           movedBack =
             (await pathExists(join(rootPath, step.fromPath))) ||
             !(await pathExists(join(rootPath, step.toPath)));
@@ -1856,5 +1867,5 @@ export async function undoMoveInboxItem(
     ...validatedAttachments.flatMap((entry) => [entry.fromPath, entry.toPath]),
   ]);
 
-  return { ok: true };
+  return { ok: true, warnings: [...warnings] };
 }

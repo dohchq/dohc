@@ -114,6 +114,7 @@ async function makeWorkspace(overrides?: Partial<InboxOperationLike["workspace"]
       if (!found) throw new Error(`Unknown operation ${operationId}`);
       await mkdir(dirname(join(rootPath, found.fromPath)), { recursive: true });
       await rename(join(rootPath, found.toPath), join(rootPath, found.fromPath));
+      return [];
     },
     registeredRoots: () => [rootPath],
     onChanged: vi.fn(),
@@ -573,5 +574,70 @@ describe("workspaceInbox", () => {
     expect(await readFile(join(rootPath, movedToRoot.fromPath), "utf8")).toContain(
       "Check [Brief](../Docs/brief.md#q4) for details.",
     );
+  });
+
+  it("undoes a move whose History undo leaves other pages' links, and rolls back when a moved file stays", async () => {
+    const { rootPath, operation, host, movedOps } = await makeWorkspace();
+    await mkdir(join(rootPath, "Docs"), { recursive: true });
+    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+    const captured = await captureFilesToInbox(
+      operation,
+      {
+        title: "Trip",
+        pastedImages: [
+          { name: "train.png", mimeType: "image/png", bytesBase64: pngBase64 },
+          { name: "map.png", mimeType: "image/png", bytesBase64: pngBase64 },
+        ],
+      },
+      personAuthor,
+      host,
+    );
+    const item = captured.items[0]!;
+    const linkWarning = "dohc could not restore links in index.md. Update those links yourself.";
+    const exists = (path: string) =>
+      readFile(join(rootPath, path)).then(
+        () => true,
+        () => false,
+      );
+    const move = () =>
+      moveInboxItem(operation, { item: item.path, targetFolder: "Docs" }, personAuthor, host);
+    // History puts each file back, and reports a page whose links it could not
+    // restore. With `stays`, it leaves that move's file where it was moved.
+    const undoHost = (stays?: string): WorkspaceInboxHost => ({
+      ...host,
+      undoOperation: async (operationId) => {
+        const step = movedOps.find((entry) => entry.operationId === operationId)!;
+        if (step.toPath === stays) {
+          return [{ path: step.toPath, reason: "dohc could not restore this file." }];
+        }
+        await rename(join(rootPath, step.toPath), join(rootPath, step.fromPath));
+        return [{ path: "index.md", reason: linkWarning }];
+      },
+    });
+
+    const moved = await move();
+    expect(moved.attachments).toHaveLength(2);
+    const undone = await undoMoveInboxItem(operation, moved, personAuthor, undoHost());
+    expect(undone).toEqual({ ok: true, warnings: [linkWarning] });
+    for (const path of [item.path, ...item.attachments]) expect(await exists(path)).toBe(true);
+    expect(await readFile(join(rootPath, item.path), "utf8")).toContain("(files/");
+
+    // The first attachment is undone last. Its file stays moved, so the note
+    // and the other attachment, already back, return to Docs.
+    const again = await move();
+    await expect(
+      undoMoveInboxItem(operation, again, personAuthor, undoHost(again.attachments[0]!.toPath)),
+    ).rejects.toThrow("dohc could not restore this file.");
+    for (const path of [again.toPath, ...again.attachments.map((entry) => entry.toPath)]) {
+      expect(await exists(path)).toBe(true);
+    }
+    expect(await exists(item.path)).toBe(false);
+
+    // An occupied old path refuses before anything moves.
+    await writeFile(join(rootPath, item.attachments[1]!), "someone else");
+    await expect(undoMoveInboxItem(operation, again, personAuthor, undoHost())).rejects.toThrow(
+      /now occupies the old path/,
+    );
+    expect(await exists(again.toPath)).toBe(true);
   });
 });
