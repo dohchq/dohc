@@ -709,7 +709,6 @@ export async function readWorkspaceFile(
     const encoding = args.encoding ?? "utf8";
     // Each three source bytes produce two copies of a base64 quartet.
     const maxBytes = Math.min(
-      HARD_READ_MAX_BYTES,
       encoding === "base64"
         ? Math.floor(FILE_CONTENT_BUDGET / 8) * 3
         : Math.floor(FILE_CONTENT_BUDGET / 2),

@@ -298,11 +298,6 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
           <p className="m-0 text-[12px] text-muted">{props.initialSource.notice}</p>
         </>
       )}
-      {invalid && (
-        <p role="alert" className="m-0 text-[12px] text-danger">
-          {invalid}
-        </p>
-      )}
       {mode === "import" ? (
         <>
           {!creates.length ? (
@@ -598,6 +593,11 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
             </>
           )}
         </>
+      )}
+      {invalid && (
+        <p role="alert" className="m-0 text-[12px] text-danger">
+          {invalid}
+        </p>
       )}
       {savedPath && (
         <p role="status" className="m-0 break-all text-[12px] text-muted">
