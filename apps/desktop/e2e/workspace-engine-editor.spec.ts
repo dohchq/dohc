@@ -1,6 +1,6 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
 import { activityPin } from "../src/testPins";
-import { DOCUMENT_END, LINE_START, LINE_END } from "./helpers/keys";
+import { DOCUMENT_END } from "./helpers/keys";
 import { test, expect, type Page } from "@playwright/test";
 import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -176,9 +176,7 @@ test("moves a to-do with its children and keeps the selection for the next edit"
     await waitForWorkspaceFile(page, workspace.workspaceId, path);
     await openEngineDoc(page, path);
     const editor = page.getByTestId("markdown-editor");
-    await editor.getByText("Coffee", { exact: true }).click();
-    await page.keyboard.press(LINE_START);
-    await page.keyboard.press(`Shift+${LINE_END}`);
+    await editor.getByText("Coffee", { exact: true }).dblclick({ position: { x: 12, y: 10 } });
     const up = page.getByRole("button", { name: "Move up", exact: true });
     await up.click();
     await expect(up).toBeDisabled();
