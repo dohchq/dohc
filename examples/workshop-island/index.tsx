@@ -2182,6 +2182,8 @@ function App() {
             if (!g?.settledIsland || g.island !== guide.island) return;
             const next = waypoint(g.island);
             if (!next) return;
+            // After a restart this button can be the first gesture that unlocks sound.
+            begin();
             const item = "line" in next ? g.shown.find((s) => s.line === next.line) : null;
             if (item) actAt(g, { line: item.line, tile: tileOf(item) });
             else if ("spot" in next) actAt(g, { tile: SPOT_TILES[next.spot], line: null });
