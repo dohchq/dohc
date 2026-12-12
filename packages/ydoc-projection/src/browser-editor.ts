@@ -963,7 +963,6 @@ export function mountLiveBodyEditor(
       };
     },
     outline(action: OutlineAction) {
-      if (view.composing || !input.canEdit()) return false;
       history.stopCapturing();
       const result = runCommand(editOutline(action));
       history.stopCapturing();

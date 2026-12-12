@@ -547,7 +547,10 @@ describe("mountLiveBodyEditor", () => {
     try {
       ctx.setCaretAt(ctx.textbox.querySelector("p")!.firstChild!, 3);
       ctx.paste("!");
+      // Gboard keeps the last word in composition while offering suggestions.
+      ctx.textbox.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
       expect(ctx.editor.outline("moveDown")).toBe(true);
+      ctx.textbox.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
       ctx.paste("?");
       expect(yDocToMarkdown(ctx.doc)).toBe("- [ ] Water\n- [ ] Tea!?\n  - [x] Cups\n");
       ctx.editor.undo();
