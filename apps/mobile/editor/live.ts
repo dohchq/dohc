@@ -122,6 +122,7 @@ export function followLive(input: {
     const takesEdits = () => !refused && shown === made && made.state().status === "live";
     editor?.destroy();
     editor = mountLiveBodyEditor(next, {
+      phone: true,
       doc: made.doc,
       label: input.label,
       onLinkTap: input.onLinkTap,

@@ -89,25 +89,30 @@ body { font: 1rem/1.6 "Inter Variable", -apple-system, system-ui, sans-serif; }
 /* An image shows its alt text, quietly, until it loads, and for good if it can't; then it fits the page, as on the desktop. */
 .markdown .dohc-image { color: var(--subtle); }
 .markdown .dohc-image > img { display: block; max-width: 100%; height: auto; border-radius: 6px; }
-.toolbar { position: fixed; left: 0; right: 0; bottom: var(--keyboard, 0px); z-index: 10; display: flex; align-items: center;
-  border-top: 1px solid var(--rule); padding: 4px max(6px, env(safe-area-inset-right)) 4px max(6px, env(safe-area-inset-left));
-  background: var(--panel); user-select: none; -webkit-user-select: none; }
+.toolbar { position: fixed; left: 0; right: 0; bottom: var(--keyboard, 0px); z-index: 10; display: flex; flex-direction: column-reverse;
+  border-top: 1px solid var(--rule); padding: 3px 6px; background: var(--panel); user-select: none; -webkit-user-select: none; }
 .toolbar[hidden] { display: none; }
-.toolbar-scroll { display: flex; flex: 1; min-width: 0; flex-wrap: nowrap; align-items: center; gap: 2px;
-  overflow-x: auto; scrollbar-width: none; touch-action: pan-x; -webkit-overflow-scrolling: touch; }
-.toolbar-scroll::-webkit-scrollbar { display: none; }
-.toolbar-history { display: flex; flex: none; align-items: center; gap: 2px; margin-left: 4px; padding-left: 4px; border-left: 1px solid var(--rule); }
-.toolbar-sep { flex: none; width: 1px; height: 20px; margin: 0 4px; background: var(--rule); }
-.toolbar-button { display: inline-flex; flex: none; align-items: center; justify-content: center;
-  min-width: clamp(var(--touch, 48px), calc(36px * var(--text-scale, 1)), 56px);
+.toolbar-row, .toolbar-quick, .toolbar-history { display: flex; align-items: center; }
+.toolbar-quick { flex: 1; justify-content: space-around; }
+.toolbar-history { border-left: 1px solid var(--rule); }
+.toolbar-more { font: 600 clamp(17px, 1rem, 21px) system-ui; letter-spacing: -0.04em; }
+.toolbar-options:not([hidden]) { display: grid; grid-template-columns: repeat(var(--columns), minmax(var(--touch, 48px), 1fr));
+  border-bottom: 1px solid var(--rule); padding-bottom: 3px; margin-bottom: 3px;
+  max-height: calc(100vh - var(--keyboard, 0px) - var(--touch, 48px) - 72px); overflow-y: auto; }
+.toolbar-button { position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center;
+  min-width: var(--touch, 48px);
   min-height: clamp(var(--touch, 48px), calc(36px * var(--text-scale, 1)), 56px);
   border: 0; border-radius: 8px; padding: 0; background: transparent; color: var(--muted);
   -webkit-tap-highlight-color: transparent; transition: background-color 80ms, color 80ms; }
-.toolbar-button:active:not(:disabled) { background: var(--pressed); color: var(--ink); }
-.toolbar-button[aria-pressed="true"] { background: var(--selected); color: var(--ink); }
+.toolbar-button::before { content: ""; position:absolute; inset: 5px; border-radius: 10px; }
+.toolbar-button[aria-pressed="true"] { color: var(--ink); }
+.toolbar-button[aria-pressed="true"]::before { background: var(--selected); }
+.toolbar-more[aria-expanded="true"] { color: var(--ink); }
+.toolbar-more[aria-expanded="true"]::before { background: var(--pressed); }
+.toolbar-button:active:not(:disabled)::before { background: var(--pressed); }
 .toolbar-button:disabled { opacity: 0.35; }
 .toolbar-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.toolbar-icon { width: clamp(18px, calc(18px * var(--text-scale, 1)), 24px); height: clamp(18px, calc(18px * var(--text-scale, 1)), 24px); display: block; flex: none; }
+.toolbar-icon { position: relative; width: clamp(18px, calc(18px * var(--text-scale, 1)), 24px); height: clamp(18px, calc(18px * var(--text-scale, 1)), 24px); display: block; flex: none; }
 @media (prefers-reduced-motion: reduce) { .toolbar-button { transition: none; } }
 `;
 

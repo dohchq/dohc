@@ -39,6 +39,10 @@ import { closeHistory } from "@tiptap/pm/history";
 import { Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import {
+  ArrowDown,
+  ArrowUp,
+  CheckCheck,
+  Square,
   Bold,
   Code,
   Highlighter,
@@ -48,7 +52,7 @@ import {
   Strikethrough,
   Underline as UnderlineIcon,
 } from "lucide-react";
-import { shortcutText, type ShortcutId } from "../../shortcuts/shortcutRegistry";
+import { matchesShortcut, shortcutText, type ShortcutId } from "../../shortcuts/shortcutRegistry";
 import type * as Y from "yjs";
 import { desktopMarkdownExtensions, type DohcImageStorage } from "./extensions";
 import type { ImageSrcContext } from "./imageSrc";
@@ -181,7 +185,12 @@ import {
   literalPunctuationPlugin,
   markTypedPunctuation,
 } from "@dohc/ydoc-projection/literal-punctuation";
-import { ListConversions, parseMarkdownListClipboard } from "./listEditing";
+import { ListConversions } from "./listEditing";
+import {
+  editOutline,
+  type OutlineAction,
+  parseMarkdownListClipboard,
+} from "@dohc/ydoc-projection/outline-editing";
 import { clipboardText } from "./clipboardText";
 import { PendingState } from "../ui/PendingState";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
@@ -372,6 +381,7 @@ function BubbleButton(props: {
   label: string;
   shortcut?: ShortcutId;
   active?: boolean;
+  disabled?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -382,7 +392,8 @@ function BubbleButton(props: {
     <button
       type="button"
       aria-label={props.label}
-      aria-pressed={Boolean(props.active)}
+      aria-pressed={props.active}
+      disabled={props.disabled}
       title={title}
       className={`dohc-bubble-menu__button${props.active ? " is-active" : ""}`}
       onClick={props.onClick}
@@ -392,12 +403,37 @@ function BubbleButton(props: {
   );
 }
 
+function applyOutline(view: EditorView, action: OutlineAction, history: Y.UndoManager | null) {
+  if (!view.editable || view.composing) return false;
+  const handled = editOutline(action)(view.state, (tr) => {
+    history?.stopCapturing();
+    view.dispatch(history ? tr : closeHistory(tr));
+    if (history) history.stopCapturing();
+    else view.dispatch(closeHistory(view.state.tr));
+  });
+  if (handled) view.focus();
+  return handled;
+}
+
+function outlineShortcut(event: KeyboardEvent): OutlineAction | null {
+  if (event.isComposing || event.keyCode === 229) return null;
+  const platform = window.dohcDesktop?.platform;
+  if (event.key === "ArrowUp" && matchesShortcut(event, "editor-move-up", platform))
+    return "moveUp";
+  if (event.key === "ArrowDown" && matchesShortcut(event, "editor-move-down", platform))
+    return "moveDown";
+  if (event.key === "Enter" && matchesShortcut(event, "editor-toggle-done", platform))
+    return "toggleDone";
+  return null;
+}
+
 // The bubble menu's contents. The editor does not re-render React on each
 // transaction, so the toolbar reads the block and marks under the selection
 // from the editor's state; a render-time read showed the previous
 // selection's. selectionFormat keeps that read cheap on every keystroke.
 function SelectionToolbar(props: {
   editor: Editor;
+  history: Y.UndoManager | null;
   onOpenLink: (state: LinkMenuState) => void;
   onComment?: () => void;
 }) {
@@ -406,9 +442,49 @@ function SelectionToolbar(props: {
     editor,
     selector: ({ editor: current }) => selectionFormat(current.state),
   });
+  const outline = active.outline;
+  const run = (action: OutlineAction) => applyOutline(editor.view, action, props.history);
   return (
     <>
       <TurnIntoMenu editor={editor} activeId={active.block} />
+      {outline && (outline.moveUp || outline.moveDown || outline.checked !== null) ? (
+        <>
+          <span className="dohc-bubble-menu__divider" aria-hidden="true" />
+          {outline.checked !== null ? (
+            <BubbleButton
+              label={outline.checked ? "Reopen to-dos" : "Complete to-dos"}
+              shortcut="editor-toggle-done"
+              onClick={() => run("toggleDone")}
+            >
+              {outline.checked ? (
+                <Square size={14} aria-hidden />
+              ) : (
+                <CheckCheck size={15} aria-hidden />
+              )}
+            </BubbleButton>
+          ) : null}
+          {outline.moveUp || outline.moveDown ? (
+            <>
+              <BubbleButton
+                label="Move up"
+                shortcut="editor-move-up"
+                disabled={!outline.moveUp}
+                onClick={() => run("moveUp")}
+              >
+                <ArrowUp size={15} aria-hidden />
+              </BubbleButton>
+              <BubbleButton
+                label="Move down"
+                shortcut="editor-move-down"
+                disabled={!outline.moveDown}
+                onClick={() => run("moveDown")}
+              >
+                <ArrowDown size={15} aria-hidden />
+              </BubbleButton>
+            </>
+          ) : null}
+        </>
+      ) : null}
       <span className="dohc-bubble-menu__divider" aria-hidden="true" />
       <BubbleButton
         label="Bold"
@@ -645,6 +721,8 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     const containerRef = useRef<HTMLDivElement>(null);
     const slashStateRef = useRef<SlashCommandState>(slashState);
     const blockMenuStateRef = useRef<BlockMenuState>(blockMenuState);
+    const pickerOpen = useRef(false);
+    pickerOpen.current = acState.active || mentionState.active || emojiState.active;
     const slashCommandRunnerRef = useRef<(id: SlashCommandId) => void>(() => {});
     const blockInsertRef = useRef<(pos: number) => void>(() => {});
     const blockMenuOpenRef = useRef<(pos: number, handle: HTMLElement) => void>(() => {});
@@ -970,6 +1048,15 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
             handleImageDrop(view, event as DragEvent, pasteContextRef.current),
           handleKeyDown: (view, event) => {
             readCaretBeforeKey(view, event);
+            if (
+              !pickerOpen.current &&
+              !slashStateRef.current.open &&
+              !blockMenuStateRef.current.open &&
+              !linkMenuStateRef.current.open
+            ) {
+              const action = outlineShortcut(event);
+              if (action && applyOutline(view, action, collaborationHistory)) return true;
+            }
             return urlPasteOfferKeyDown(view, event, () =>
               urlOfferRowRef.current?.querySelector("button")?.focus(),
             );
@@ -1425,6 +1512,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
           >
             <SelectionToolbar
               editor={editor}
+              history={collaborationHistory}
               onOpenLink={setLinkMenuState}
               {...(fileComments?.canComment ? { onComment: commentOnSelection } : {})}
             />

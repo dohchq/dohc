@@ -1,4 +1,5 @@
 import { TextSelection, type EditorState, type Selection } from "@tiptap/pm/state";
+import { outlineState } from "@dohc/ydoc-projection/outline-editing";
 import { turnIntoIdAt, type BlockMenuTurnIntoId } from "./blockControls";
 import { isCodeBlock } from "./pmHelpers";
 
@@ -20,10 +21,14 @@ const FORMAT_MARKS = [
 ] as const;
 type FormatMark = (typeof FORMAT_MARKS)[number];
 
-export type SelectionFormat = { block: BlockMenuTurnIntoId } & Record<FormatMark, boolean>;
+export type SelectionFormat = {
+  block: BlockMenuTurnIntoId;
+  outline: ReturnType<typeof outlineState>;
+} & Record<FormatMark, boolean>;
 
 export const NO_SELECTION_FORMAT: SelectionFormat = Object.freeze({
   block: "paragraph",
+  outline: null,
   bold: false,
   italic: false,
   underline: false,
@@ -76,7 +81,11 @@ export function selectionFormat(state: EditorState): SelectionFormat {
     blockStart += block.nodeSize;
   }
 
-  const format: SelectionFormat = { ...NO_SELECTION_FORMAT, block: turnIntoIdAt($from) };
+  const format: SelectionFormat = {
+    ...NO_SELECTION_FORMAT,
+    block: turnIntoIdAt($from),
+    outline: outlineState(state),
+  };
   FORMAT_MARKS.forEach((name, i) => {
     format[name] = matched[i]! > 0 && matched[i]! + excluded[i]! >= selected[i]!;
   });

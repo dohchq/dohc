@@ -32,6 +32,9 @@ type EditorShortcutId =
   | "editor-strike"
   | "editor-underline"
   | "editor-ordered-list"
+  | "editor-move-up"
+  | "editor-move-down"
+  | "editor-toggle-done"
   | "editor-task-list";
 type OwnedShortcutId =
   | "command-palette"
@@ -159,6 +162,17 @@ export const SHORTCUTS = {
   "editor-heading-6": { owner: "editor", accelerators: ["CommandOrControl+Alt+6"] },
   "editor-bullet-list": { owner: "editor", accelerators: ["CommandOrControl+Shift+8"] },
   "editor-ordered-list": { owner: "editor", accelerators: ["CommandOrControl+Shift+7"] },
+  "editor-move-up": {
+    owner: "editor",
+    accelerators: ["Alt+ArrowUp"],
+    mac: { accelerators: ["Ctrl+CommandOrControl+ArrowUp"] },
+  },
+  "editor-move-down": {
+    owner: "editor",
+    accelerators: ["Alt+ArrowDown"],
+    mac: { accelerators: ["Ctrl+CommandOrControl+ArrowDown"] },
+  },
+  "editor-toggle-done": { owner: "editor", accelerators: ["CommandOrControl+Shift+Enter"] },
   "editor-task-list": { owner: "editor", accelerators: ["CommandOrControl+Shift+9"] },
   "editor-blockquote": { owner: "editor", accelerators: ["CommandOrControl+Shift+B"] },
   "editor-code-block": { owner: "editor", accelerators: ["CommandOrControl+Alt+C"] },
@@ -240,6 +254,8 @@ export function shortcutAccelerators(
 // macOS shows modifiers as symbols, in the order Control, Option, Shift, Command.
 const MAC_ORDER = ["Ctrl", "Alt", "Shift", "CommandOrControl"];
 const ANY_KEYS: Readonly<Record<string, string>> = {
+  ArrowUp: "↑",
+  ArrowDown: "↓",
   Up: "↑",
   Down: "↓",
   Plus: "+",

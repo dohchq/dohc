@@ -23,6 +23,7 @@ const hoisted = vi.hoisted(() => ({
 }));
 
 const EMPTY_TOOLBAR = {
+  outline: null,
   bold: false,
   italic: false,
   strike: false,
@@ -189,6 +190,8 @@ beforeEach(() => {
   });
   vi.stubGlobal("window", {
     getSelection: () => null,
+    addEventListener: () => undefined,
+    innerWidth: 390,
   });
   vi.stubGlobal("requestAnimationFrame", () => 0);
 });

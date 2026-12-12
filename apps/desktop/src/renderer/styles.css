@@ -1647,6 +1647,8 @@ body {
 .dohc-bubble-menu {
   z-index: 70;
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: calc(100vw - 16px);
   align-items: center;
   gap: 2px;
   padding: 4px;
@@ -1672,7 +1674,11 @@ body {
   @apply transition-[background-color,color];
 }
 
-.dohc-bubble-menu__button:hover {
+.dohc-bubble-menu__button:disabled {
+  opacity: 0.4;
+}
+
+.dohc-bubble-menu__button:hover:not(:disabled) {
   @apply bg-hover;
   color: var(--dohc-ink);
 }
