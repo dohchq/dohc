@@ -332,14 +332,14 @@ Returns `{ ok: true, root, entries: { path, kind, bytes?, mediaType? }[] }`.
 
 ### `dohc_read_file`
 
-Read any visible workspace file as UTF-8 text or base64, returning size and sha256 for safe follow-up writes. A shared note's Markdown file can trail the note while its edits wait for the server, even when the result carries no warning; dohc_workspace_status lists those notes as pendingShare, and dohc_read_document returns their current text.
+Read a visible workspace file as UTF-8 text (default) or base64. Size and sha256 cover the whole file. maxBytes limits each read to 1 MiB by default, up to 10 MiB. UTF-8 reads stop before a split character. Pass nextOffsetBytes as offsetBytes until nextOffsetBytes is null. Use base64 for binary files and decode each result separately. A shared note's Markdown file can trail the note while its edits wait for the server, even without a warning. dohc_workspace_status lists those notes as pendingShare, and dohc_read_document returns their current text.
 
 - `path`: `string`. Required.
 - `encoding`: `"utf8" | "base64"`
 - `maxBytes`: `integer`
 - `offsetBytes`: `integer`
 
-Returns `{ ok: true, path, mediaType, encoding, bytes, offsetBytes, sha256, truncated, content, warning? }`. `warning` is present when the file is a shared note whose edits wait for the server, so the file holds older text than the note. `content` is always the file's bytes. No `warning` does not mean the file is current: it is left out when the dohc app does not answer within 50 ms.
+Returns `{ ok: true, path, mediaType, encoding, bytes, offsetBytes, nextOffsetBytes, sha256, truncated, content, warning? }`. `bytes` and `sha256` cover the whole file. Restart if the hash changes between reads. `content` starts at the absolute byte offset `offsetBytes` and ends just before `nextOffsetBytes`, or at EOF when `truncated` is false and `nextOffsetBytes` is null. UTF-8 reads fail if the window starts inside a character, contains invalid text, or cannot fit one character. Use `maxBytes` of at least 4 for text or `base64` for arbitrary bytes. `warning` means a shared note has edits waiting for the server and the file holds older text. The file may still be behind without a warning if the dohc app does not answer within 50 ms.
 
 ### `dohc_search_files`
 

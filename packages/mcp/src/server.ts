@@ -935,7 +935,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_read_file",
     {
       description:
-        "Read any visible workspace file as UTF-8 text or base64, returning size and sha256 for safe follow-up writes. A shared note's Markdown file can trail the note while its edits wait for the server, even when the result carries no warning; dohc_workspace_status lists those notes as pendingShare, and dohc_read_document returns their current text.",
+        "Read a visible workspace file as UTF-8 text (default) or base64. Size and sha256 cover the whole file. maxBytes limits each read to 1 MiB by default, up to 10 MiB. UTF-8 reads stop before a split character. Pass nextOffsetBytes as offsetBytes until nextOffsetBytes is null. Use base64 for binary files and decode each result separately. A shared note's Markdown file can trail the note while its edits wait for the server, even without a warning. dohc_workspace_status lists those notes as pendingShare, and dohc_read_document returns their current text.",
       inputSchema: {
         path: z.string().min(1).max(4096),
         encoding: z.enum(["utf8", "base64"]).optional(),

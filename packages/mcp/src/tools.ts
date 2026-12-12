@@ -395,17 +395,12 @@ async function readFileWindowWithDigest(
   window: Buffer;
   sha256: string;
   offsetBytes: number;
-  truncated: boolean;
 }> {
   const file = await open(absolute, "r");
   try {
     const { size } = await file.stat();
     const offset = Math.min(size, offsetBytes);
-    const windowLength = Math.min(maxBytes, size - offset);
-    const window = Buffer.alloc(windowLength);
-    if (windowLength > 0) {
-      await file.read(window, 0, windowLength, offset);
-    }
+    const window = Buffer.alloc(Math.min(maxBytes, size - offset));
 
     const hash = createHash("sha256");
     const chunk = Buffer.allocUnsafe(64 * 1024);
@@ -413,8 +408,12 @@ async function readFileWindowWithDigest(
     while (position < size) {
       const length = Math.min(chunk.byteLength, size - position);
       const { bytesRead } = await file.read(chunk, 0, length, position);
-      if (bytesRead === 0) break;
+      if (bytesRead === 0)
+        throw new Error("The file ended before the reported size. Retry the read.");
       hash.update(chunk.subarray(0, bytesRead));
+      const start = Math.max(position, offset);
+      const end = Math.min(position + bytesRead, offset + window.length);
+      if (start < end) chunk.copy(window, start - offset, start - position, end - position);
       position += bytesRead;
     }
 
@@ -423,11 +422,32 @@ async function readFileWindowWithDigest(
       window,
       sha256: hash.digest("hex"),
       offsetBytes: offset,
-      truncated: offset + windowLength < size,
     };
   } finally {
     await file.close();
   }
+}
+
+function decodeFileText(window: Buffer, offsetBytes: number, fileBytes: number): string {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let content: string;
+  try {
+    content = decoder.decode(window, { stream: offsetBytes + window.length < fileBytes });
+  } catch {
+    throw new Error(
+      `Invalid UTF-8 in the window starting at offsetBytes ${offsetBytes}. ` +
+        "If the offset falls inside a character, use the previous nextOffsetBytes or start at 0. " +
+        "For raw bytes, use encoding base64.",
+    );
+  }
+  if (window.length > 0 && content.length === 0) {
+    const needed = window[0]! >= 0xf0 ? 4 : window[0]! >= 0xe0 ? 3 : 2;
+    throw new Error(
+      `maxBytes is ${window.length}. The UTF-8 character at offsetBytes ${offsetBytes} needs ${needed} bytes. ` +
+        "Increase maxBytes or use encoding base64.",
+    );
+  }
+  return content;
 }
 
 function failureReason(error: unknown, fallback: string): string {
@@ -675,6 +695,12 @@ export async function readWorkspaceFile(
       maxBytes,
     );
     const encoding = args.encoding ?? "utf8";
+    const content =
+      encoding === "base64"
+        ? read.window.toString("base64")
+        : decodeFileText(read.window, read.offsetBytes, read.bytes);
+    const consumed = encoding === "base64" ? read.window.length : Buffer.byteLength(content);
+    const end = read.offsetBytes + consumed;
     return {
       ok: true as const,
       path: resolved.normalized,
@@ -682,10 +708,10 @@ export async function readWorkspaceFile(
       encoding,
       bytes: read.bytes,
       offsetBytes: read.offsetBytes,
+      nextOffsetBytes: end < read.bytes ? end : null,
       sha256: read.sha256,
-      truncated: read.truncated,
-      content:
-        encoding === "base64" ? read.window.toString("base64") : read.window.toString("utf8"),
+      truncated: end < read.bytes,
+      content,
       ...((await kept)?.some(
         (path) => path === resolved.normalized || path === resolved.realRelative,
       )

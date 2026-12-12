@@ -1,6 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -121,6 +122,39 @@ async function connectedToolNames(
   const listed = await client.listTools();
   return { names: listed.tools.map((tool) => tool.name), client };
 }
+
+it.each(["éclair", "🌍clair"])("reads %s across the default file window", async (tail) => {
+  const root = await workspaceRoot();
+  const path = "text.txt";
+  const prefix = "a".repeat(1024 * 1024 - 1);
+  const source = prefix + tail;
+  await writeFile(join(root, path), source);
+  const { client } = await connectedToolNames({ root, home: root });
+  const read = async (offsetBytes?: number) => {
+    const reply = await client.callTool({
+      name: "dohc_read_file",
+      arguments: { path, offsetBytes },
+    });
+    expect(reply.isError).not.toBe(true);
+    return reply.structuredContent as { content: string; nextOffsetBytes: number | null };
+  };
+  const file = {
+    bytes: Buffer.byteLength(source),
+    sha256: createHash("sha256").update(source).digest("hex"),
+  };
+  const first = await read();
+  expect(first.content.slice(-1)).toBe("a");
+  expect(first).toMatchObject({ ...file, truncated: true, nextOffsetBytes: prefix.length });
+  const last = await read(first.nextOffsetBytes!);
+  expect(last).toMatchObject({
+    ...file,
+    offsetBytes: prefix.length,
+    truncated: false,
+    nextOffsetBytes: null,
+    content: tail,
+  });
+  expect(first.content + last.content === source).toBe(true);
+});
 
 it("returns a pending document edit as a successful tool result", async () => {
   const root = await workspaceRoot();
