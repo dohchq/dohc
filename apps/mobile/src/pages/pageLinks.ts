@@ -18,6 +18,18 @@ const decoded = (text: string): string => {
   }
 };
 
+function visiblePath(candidate: string, files: readonly WorkspaceFile[]): string | null {
+  if (files.some((file) => file.path === candidate)) return candidate;
+  const folded = candidate.toLowerCase();
+  let match: string | null = null;
+  for (const { path } of files) {
+    if (path.toLowerCase() !== folded) continue;
+    if (match !== null && match !== path) return null;
+    match = path;
+  }
+  return match;
+}
+
 /**
  * A link's `href` from the page at `currentPath`: a heading on this page, a web or mail link, or a file `files` lists,
  * relative to the page's folder or, with a leading `/`, to the workspace. A member who joined the workspace sees a
@@ -58,10 +70,11 @@ export function resolvePageLink(
     } else if (part && part !== ".") parts.push(part);
   }
   const path = parts.join("/");
-  const extensionless = !name.includes(".");
-  const matched = files?.find(
-    (file) => file.path === path || (extensionless && file.path === `${path}.md`),
-  )?.path;
+  if (!files) return null;
+  let matched = visiblePath(path, files);
+  if (!matched && !/^.+\.(md|markdown|mdx)$/i.test(name)) {
+    matched = visiblePath(`${path}.md`, files) ?? visiblePath(`${path}.markdown`, files);
+  }
   if (!matched) return null;
   const kind = fileKindForPath(matched).displayKind;
   if (kind === "markdown") return { kind: "page", path: matched, ...(heading ? { heading } : {}) };

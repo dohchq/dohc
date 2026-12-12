@@ -43,6 +43,17 @@ describe("resolvePageImage", () => {
     expect(resolve("%73hot.png")).toBe("docs/shot.png");
   });
 
+  it("keeps the exact image ahead of a Page and refuses ambiguous or omitted image extensions", () => {
+    const images = [
+      { path: "docs/shot.png.md", objectId: "page", page: true },
+      { path: "docs/SHOT.png", objectId: "other", page: false },
+      ...files,
+    ];
+    expect(resolvePageImage("shot.png", "docs/a.md", images)).toBe("docs/shot.png");
+    expect(resolvePageImage("Shot.png", "docs/a.md", images)).toBeNull();
+    expect(resolve("shot")).toBeNull();
+  });
+
   it("refuses web addresses, other schemes, and paths outside the workspace", () => {
     for (const src of [
       "https://attacker.example/pixel.png",

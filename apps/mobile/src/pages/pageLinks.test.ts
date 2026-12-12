@@ -3,7 +3,14 @@ import { headingSlug, matchHeadingIndex } from "../../editor/headingAnchor";
 import type { WorkspaceFile } from "../server/workspaceReads";
 import { resolvePageLink } from "./pageLinks";
 
-const files: readonly WorkspaceFile[] = [
+const listed = (...paths: string[]): WorkspaceFile[] =>
+  paths.map((path, index) => ({
+    path,
+    objectId: `o${index}`,
+    page: /\.(md|markdown)$/i.test(path),
+  }));
+
+const files = listed(
   "docs/a.md",
   "docs/plan.md",
   "docs/trip notes.md",
@@ -11,7 +18,7 @@ const files: readonly WorkspaceFile[] = [
   "docs/data.csv",
   "readme.md",
   "shared/b.md",
-].map((path, index) => ({ path, objectId: `o${index}`, page: path.endsWith(".md") }));
+);
 
 const resolve = (href: string, joined = false) => resolvePageLink(href, "docs/a.md", files, joined);
 
@@ -97,6 +104,57 @@ describe("resolvePageLink", () => {
     expect(resolve("plan")).toEqual({ kind: "page", path: "docs/plan.md" });
     expect(resolve("/readme#intro")).toEqual({ kind: "page", path: "readme.md", heading: "intro" });
     expect(resolve("data")).toBeNull();
+  });
+
+  it("tries the given path before .md and .markdown, regardless of list order", () => {
+    const paths = listed("docs/plan.markdown", "docs/plan.md", "docs/plan");
+    for (const order of [paths, paths.slice().reverse()]) {
+      for (const href of ["plan", "Plan"])
+        expect(resolvePageLink(href, "docs/a.md", order, false)).toEqual({
+          kind: "file",
+          path: "docs/plan",
+        });
+    }
+    expect(resolve("Plan")).toEqual({ kind: "page", path: "docs/plan.md" });
+    expect(resolvePageLink("plan", "docs/a.md", paths.slice(0, 1), false)).toEqual({
+      kind: "page",
+      path: "docs/plan.markdown",
+    });
+    expect(
+      resolvePageLink("plan", "docs/a.md", listed("docs/plan.markdown", "Docs/Plan.MD"), false),
+    ).toEqual({ kind: "page", path: "Docs/Plan.MD" });
+  });
+
+  it("prefers exact spelling and skips ambiguous matches within each candidate", () => {
+    const paths = listed("docs/PLAN.md", "docs/plan.md");
+    expect(resolvePageLink("plan", "docs/a.md", paths, false)).toEqual({
+      kind: "page",
+      path: "docs/plan.md",
+    });
+    expect(resolvePageLink("Plan", "docs/a.md", paths, false)).toBeNull();
+    expect(resolvePageLink("Plan.md", "docs/a.md", paths, false)).toBeNull();
+    expect(
+      resolvePageLink("Plan", "docs/a.md", [...paths, ...listed("docs/Plan.markdown")], false),
+    ).toEqual({ kind: "page", path: "docs/Plan.markdown" });
+    expect(resolvePageLink("Plan", "docs/a.md", paths.slice(1), true)).toEqual({
+      kind: "page",
+      path: "docs/plan.md",
+    });
+  });
+
+  it("keeps dotted names, headings, and the visible path's spelling and kind", () => {
+    const paths = listed("notes/report.v2.markdown", "report.v2.mdx", "folder/a b.md");
+    const link = (href: string) => resolvePageLink(href, "notes/source.md", paths, true);
+    expect(link("./Report.v2?query#Day%202")).toEqual({
+      kind: "page",
+      path: "notes/report.v2.markdown",
+      heading: "Day 2",
+    });
+    expect(link("../REPORT.V2.MDX")).toEqual({ kind: "file", path: "report.v2.mdx" });
+    expect(link("/folder/a%20b?query")).toEqual({ kind: "page", path: "folder/a b.md" });
+    expect(link("a%20b")).toBeNull();
+    expect(link("REPORT.V2.MDX")).toBeNull();
+    expect(link("../../REPORT.V2.MDX")).toBeNull();
   });
 
   it("goes nowhere for a file the workspace doesn't list, a folder, or before the list has loaded", () => {
