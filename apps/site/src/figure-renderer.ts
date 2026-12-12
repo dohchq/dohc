@@ -79,21 +79,29 @@ export function renderFigure(
     studio.setDark(view.dark);
     model.setEdge?.(view.dark ? 0.35 : 0);
   }
-  function requestDraw() {
-    if (!frame && !disposed && view.visible && view.width && view.height) {
-      if (!requestedAt) requestedAt = performance.now();
-      frame = requestAnimationFrame(draw);
+  function requestDraw(redraw = true) {
+    if (!disposed && view.visible && view.width && view.height) {
+      if (redraw && !requestedAt) requestedAt = performance.now();
+      if (!frame) frame = requestAnimationFrame(draw);
     }
   }
   function draw(now: number) {
     frame = 0;
     if (pendingDraw) {
-      if (gl.clientWaitSync(pendingDraw, 0, 0) === gl.TIMEOUT_EXPIRED) {
-        requestDraw();
+      const status = gl.clientWaitSync(pendingDraw, 0, 0);
+      if (status === gl.WAIT_FAILED) return failed("Could not check the WebGL frame");
+      if (status === gl.TIMEOUT_EXPIRED) {
+        requestDraw(false);
         return;
       }
       gl.deleteSync(pendingDraw);
       pendingDraw = null;
+      // Keep the poster until the GPU has finished the first frame.
+      if (!drawn) {
+        drawn = true;
+        presented();
+        if (!requestedAt) return;
+      }
     }
     const interval = previous ? now - previous : 0;
     if (drawn && interval > 0 && (view.animate || orbitChanged)) {
@@ -121,12 +129,14 @@ export function renderFigure(
     camera.lookAt(studio.center);
     renderer.render(scene, camera);
     pendingDraw = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!pendingDraw) return failed("Could not track the WebGL frame");
     requestedAt = 0;
-    if (!drawn) {
-      drawn = true;
-      presented();
-    }
     if (view.animate) requestDraw();
+    else if (!drawn) {
+      // A static view has no next render to submit the fence before we poll it.
+      gl.flush();
+      requestDraw(false);
+    }
   }
   function lost() {
     failed("WebGL context lost");
