@@ -1,4 +1,5 @@
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import {
   WorkspaceSyncPause,
   workspaceSyncPauseStatus,
@@ -271,6 +272,9 @@ export interface ToolContext {
 
 const DEFAULT_READ_MAX_BYTES = 1024 * 1024;
 const HARD_READ_MAX_BYTES = 10 * 1024 * 1024;
+// Leave 64 KiB for a 4,096-character path and the rest of the envelope, plus
+// one pipe chunk. The SDK checks its buffer before splitting complete lines.
+const FILE_CONTENT_BUDGET = STDIO_DEFAULT_MAX_BUFFER_SIZE - 128 * 1024;
 const DEFAULT_SEARCH_MAX_RESULTS = 100;
 const HARD_SEARCH_MAX_RESULTS = 1000;
 const DEFAULT_SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -427,6 +431,22 @@ async function readFileWindowWithDigest(
   } finally {
     await file.close();
   }
+}
+
+// text() includes the content as JSON and as JSON inside a second string.
+// A control byte can expand to six bytes in one copy and seven in the other.
+function fitFileText(window: Buffer): Buffer {
+  if (window.length * 13 <= FILE_CONTENT_BUDGET) return window;
+  let remaining = FILE_CONTENT_BUDGET;
+  for (let i = 0; i < window.length; i++) {
+    const byte = window[i]!;
+    if (byte === 34 || byte === 92) remaining -= 6;
+    else if (byte >= 32) remaining -= 2;
+    else if (byte === 8 || byte === 9 || byte === 10 || byte === 12 || byte === 13) remaining -= 5;
+    else remaining -= 13;
+    if (remaining < 0) return window.subarray(0, i);
+  }
+  return window;
 }
 
 function decodeFileText(window: Buffer, offsetBytes: number, fileBytes: number): string {
@@ -686,8 +706,13 @@ export async function readWorkspaceFile(
       ? askPendingShare(ctx)
       : null;
   try {
+    const encoding = args.encoding ?? "utf8";
+    // Each three source bytes produce two copies of a base64 quartet.
     const maxBytes = Math.min(
       HARD_READ_MAX_BYTES,
+      encoding === "base64"
+        ? Math.floor(FILE_CONTENT_BUDGET / 8) * 3
+        : Math.floor(FILE_CONTENT_BUDGET / 2),
       Math.max(1, Math.floor(args.maxBytes ?? DEFAULT_READ_MAX_BYTES)),
     );
     const read = await readFileWindowWithDigest(
@@ -695,11 +720,10 @@ export async function readWorkspaceFile(
       Math.max(0, Math.floor(args.offsetBytes ?? 0)),
       maxBytes,
     );
-    const encoding = args.encoding ?? "utf8";
     const content =
       encoding === "base64"
         ? read.window.toString("base64")
-        : decodeFileText(read.window, read.offsetBytes, read.bytes);
+        : decodeFileText(fitFileText(read.window), read.offsetBytes, read.bytes);
     const consumed = encoding === "base64" ? read.window.length : Buffer.byteLength(content);
     const end = read.offsetBytes + consumed;
     return {
