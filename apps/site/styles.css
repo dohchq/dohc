@@ -378,7 +378,7 @@ body {
 }
 
 .hero-copy { container-type: inline-size; }
-.cover-label, .chapter, .hero-engine figcaption {
+.cover-label, .chapter {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -421,7 +421,7 @@ body {
   font: 550 15px/1.4 var(--font-sans);
   text-decoration: none;
 }
-.try-demo svg, .rotate-hint svg {
+.try-demo svg {
   width: 18px;
   fill: none;
   stroke: currentColor;
@@ -429,9 +429,8 @@ body {
   stroke-linejoin: round;
   stroke-linecap: round;
 }
-.try-demo svg, .try-demo:hover, .hero-note a:hover { color: var(--print); }
-.hero-note { margin-top: 18px; color: var(--muted); font-size: 13px; }
-.hero-note a { margin-left: 8px; color: inherit; text-underline-offset: 3px; }
+.try-demo svg, .try-demo:hover, .hero-note:hover { color: var(--print); }
+.hero-note { display: inline-block; margin-top: 18px; color: var(--muted); font-size: 13px; text-underline-offset: 3px; }
 
 .hero-engine { position: relative; }
 .engine-dial {
@@ -450,16 +449,6 @@ body {
 .hero-engine-view.engine-loaded canvas { visibility: visible; }
 .engine-loaded .hero-engine-poster { visibility: hidden; }
 
-.hero-engine figcaption {
-  justify-content: center;
-  min-height: 22px;
-  color: var(--muted);
-  letter-spacing: .06em;
-}
-.rotate-hint { display: none; align-items: center; gap: 7px; }
-.rotate-hint::before { content: ''; height: 12px; width: 1px; background: currentColor; margin-right: 6px; }
-.engine-loaded + figcaption .rotate-hint { display: inline-flex; }
-
 @container (max-width: 400px) {
   .download-control { gap: 8px 14px; }
   .download-control .download-primary { min-width: 0; padding-inline: 14px; }
@@ -475,7 +464,6 @@ body {
 @container (max-width: 310px) {
   .try-demo svg { display: none; }
   .download-control .download-primary { font-size: 12px; padding-inline: 8px; }
-  .hero-note a { display: block; width: fit-content; margin: 4px 0 0; }
 }
 
 @media (max-width: 760px) {
@@ -485,7 +473,6 @@ body {
   .hero-sub { max-width: none; }
   .download-control { margin-top: 22px; }
   .hero-note { margin-top: 12px; }
-  .hero-engine figcaption { font-size: 11px; }
 }
 
 /* ---------- sections ---------- */
