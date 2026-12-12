@@ -263,7 +263,7 @@ Automations don't have `ctx.localDate`. They use `ctx.today()`.
 It works in operations that only read, on tables with a one-column primary key, and searches the table's text columns other than the primary key, or only those `options.columns` names.
 Every word must match. Case and accents don't matter, so `cafe` finds `Café`. `options.prefix: true` also matches words that start with each word, and `options.limit` returns 1 to 100 records, 20 by default.
 A query has at most 256 characters and 16 words; quotes, `*`, `OR`, and `NEAR` are ordinary words. A blank query returns no records.
-dohc builds the search index the first time an operation searches after the Collection opens, and brings in later changes at the next search. That work doesn't count against the operation's time or CPU.
+dohc indexes each table the first time an operation searches it after the Collection opens, and brings in later changes at the next search. That work doesn't count against the operation's time or CPU.
 The index sits beside the open Collection and never enters its files, history, or backups. Languages written without spaces, such as Chinese and Japanese, match only whole runs of text.
 `ctx.search.vector(table, column, vector, options)` finds the records whose vector field, by its SQL column name, points the most the same way as `vector`, and returns `[{ id, score }]`, where the score is the cosine similarity from -1 to 1.
 `vector` is an array of numbers as long as the field's `dimensions`, not all zero. Records without a vector are left out. `options.limit` returns 1 to 100 records, 20 by default.

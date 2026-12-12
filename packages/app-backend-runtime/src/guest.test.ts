@@ -38,6 +38,33 @@ async function withDatabase(run: (db: DatabaseSync) => Promise<void>): Promise<v
 }
 
 describe("reusable guest evaluator", () => {
+  it("binds repeated statements afresh and keeps query and execute permissions separate", async () => {
+    await withDatabase(async (db) => {
+      const operation = request(`
+        const insert = "INSERT INTO items VALUES(?,?)";
+        ctx.db.execute(insert, [1, "a"]);
+        ctx.db.execute(insert, [2, "b"]);
+        try { ctx.db.query(insert, [3, "c"]); } catch {}
+        const read = "SELECT value, ? AS label FROM items WHERE id=? OR id=1 ORDER BY id";
+        return [ctx.db.query(read, ["first", 2]), ctx.db.query(read, []),
+          ctx.db.query("SELECT count(*) AS n FROM items")];
+      `);
+      const result = await evaluate(db, operation, { persistentConnection: true });
+      expect(JSON.parse(result.resultJson)).toEqual([
+        [
+          { value: "a", label: "first" },
+          { value: "b", label: "first" },
+        ],
+        [{ value: "a", label: null }],
+        [{ n: 2 }],
+      ]);
+      expect(result.metrics).toEqual({ statementCount: 6, rowsRead: 4 });
+      await expect(
+        evaluate(db, { ...operation, readOnly: true }, { persistentConnection: true }),
+      ).rejects.toMatchObject({ refusal: { code: "sql_not_allowed" } });
+    });
+  });
+
   it.each([
     { body: "while (true) {}", source: undefined },
     { body: "return null;", source: "while (true) {}" },

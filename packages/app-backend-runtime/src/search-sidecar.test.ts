@@ -136,8 +136,10 @@ describe("ctx.search.fts", () => {
         ["UPDATE items SET title=? WHERE id=?", ["plain", 3]],
         ["DELETE FROM items WHERE id=?", [1]],
         ["INSERT INTO items VALUES(?,?,?,?)", [4, "new café", null, 4]],
+        ["INSERT INTO tags VALUES(?,?)", ["coffee", "café"]],
       ]);
       await s.write([]);
+      expect(ids(await s.search("tags", "cafe"))).toEqual(["coffee"]);
       expect(ids(await s.search("items", "cafe"))).toEqual([4]);
       const [hit] = await s.search("items", "cafe");
       expect(hit!.score).toBeGreaterThan(0);
@@ -274,8 +276,6 @@ describe("ctx.search.fts", () => {
 
   it("drops an index that fails and keeps refusing until the worker closes", async () => {
     await fixture(async (open, root) => {
-      // One word per record grows the index faster than the records, so it passes its limit,
-      // twice the Collection's 48 KiB, while the records still fit.
       const s = session(await open({ databaseBytes: 48 * 1024 }));
       await s.write([
         [
@@ -283,6 +283,8 @@ describe("ctx.search.fts", () => {
           [],
         ],
       ]);
+      // The tags index fits on its own. Adding the items index exceeds the shared 96 KiB limit.
+      expect(await s.search("tags", "w1")).toEqual([]);
       const fallback = {
         operation: "fallback",
         readOnly: true,

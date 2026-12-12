@@ -1,7 +1,7 @@
 import { randomFillSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { DatabaseSync, constants } from "node:sqlite";
+import { DatabaseSync, constants, type StatementSync } from "node:sqlite";
 import {
   newQuickJSWASMModuleFromVariant,
   newVariant,
@@ -640,6 +640,8 @@ function run(
     }
   };
   const callback = (write: boolean): CallDispatch["query"] => {
+    // SQLite authorizes at prepare time. Each operation gets separate query and execute callbacks.
+    let last: { sql: string; statement: StatementSync } | undefined;
     return (sqlValue, paramsValue) => {
       try {
         if (options.persistentConnection && !db.isTransaction)
@@ -652,13 +654,16 @@ function run(
           request.limits.sourceBytes,
           "SQL statement",
         );
-        if (!hasStatement(sql)) throw new Error("SQL statement is empty.");
-        if (
-          options.persistentConnection &&
-          write &&
-          insertsImplicitRowid(sql, persistentRowidTables.get(db)!)
-        )
-          throw new AppBackendRuntimeError({ code: "sql_not_allowed", message: implicitRowid });
+        const reuse = last?.sql === sql ? last : undefined;
+        if (!reuse) {
+          if (!hasStatement(sql)) throw new Error("SQL statement is empty.");
+          if (
+            options.persistentConnection &&
+            write &&
+            insertsImplicitRowid(sql, persistentRowidTables.get(db)!)
+          )
+            throw new AppBackendRuntimeError({ code: "sql_not_allowed", message: implicitRowid });
+        }
         const paramsJson = boundedText(
           vm.getString(paramsValue),
           Math.max(request.limits.inputBytes, request.limits.queryBytes),
@@ -686,7 +691,7 @@ function run(
         let output: string;
         try {
           denials.delete(db);
-          const statement = db.prepare(sql);
+          const statement = reuse?.statement ?? db.prepare(sql);
           if (write) {
             authState.sessionIntrospection = true;
             const result = statement.run(...params);
@@ -720,12 +725,14 @@ function run(
             }
             output = `[${rowJsons.join(",")}]`;
           }
+          last = reuse ?? { sql, statement };
         } finally {
           authState.writable = request.readOnly === false;
           authState.sessionIntrospection = false;
         }
         return reply(output);
       } catch (error) {
+        last = undefined;
         return failed(error);
       }
     };
