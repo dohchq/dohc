@@ -17,6 +17,7 @@ import {
   type Facing,
   type TerrainState,
 } from "./art.ts";
+import type { waypoint } from "./keeper.ts";
 import type { Bottles } from "./bottles.ts";
 import { STEP, type Game } from "./game.ts";
 import { CHART_TILE, HEIGHT, SPOT_TILES, TILE, TOCK_TILE, WIDTH, type Tile } from "./map.ts";
@@ -67,6 +68,7 @@ export interface Frame {
   readonly labels: boolean;
   readonly reducedMotion: boolean;
   readonly barrelBurst: boolean;
+  readonly waypoint?: ReturnType<typeof waypoint>;
   // The morning's ending is playing: the island speaks for itself, without labels.
   readonly ending: boolean;
   readonly camera: { readonly x: number; readonly y: number };
@@ -264,7 +266,10 @@ export function draw(art: CanvasRenderingContext2D, over: CanvasRenderingContext
   bodies.length = 0;
   bodies.push({
     y: CHART_TILE.y * TILE + 8,
-    paint: () => drawChart(art, frame.chart, frame.landing, frame.reducedMotion),
+    paint: () => {
+      drawChart(art, frame.chart, frame.landing, frame.reducedMotion);
+      if (frame.barrelBurst && !frame.chart) drawRoute(art, island.current);
+    },
   });
   // Awake, Tock bobs a pixel on its feet.
   const hum = frame.tockAwake && !frame.reducedMotion ? Math.round(Math.sin(now / 320)) : 0;
@@ -376,6 +381,7 @@ export function draw(art: CanvasRenderingContext2D, over: CanvasRenderingContext
   drawFog(art, light, now, frame.reducedMotion);
   drawLight(art, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
   drawBeam(art, island, light, now, frame.reducedMotion);
+  drawTarget(art, frame, now);
   const ashore =
     !!frame.westLight &&
     drawWestLight(
@@ -660,6 +666,83 @@ function chartPicture(sheet: number): HTMLCanvasElement {
   );
   return chartImage;
 }
+// The keeper's route stays pinned here until Wren sends the first piece of her chart.
+const ROUTE = [
+  [9, 35],
+  [20, 28],
+  [15, 16],
+  [28, 9],
+  [39, 17],
+  [46, 30],
+  [59, 16],
+] as const;
+
+function drawRoute(ctx: CanvasRenderingContext2D, beat: number) {
+  ctx.save();
+  ctx.translate(CHART_LEFT, CHART_TOP);
+  ctx.fillStyle = "#20455a";
+  ctx.fillRect(2, 2, BOARD.w - 4, BOARD.h - 4);
+  ctx.fillStyle = "#5c9d9d";
+  for (const [x, y] of [
+    [7, 8],
+    [28, 36],
+    [45, 6],
+    [57, 37],
+  ] as const) {
+    ctx.fillRect(x, y, 6, 1);
+    ctx.fillRect(x + 3, y + 2, 6, 1);
+  }
+  for (const [i, [x, y]] of ROUTE.entries()) {
+    const last = ROUTE[i - 1];
+    if (last) {
+      ctx.fillStyle = i < beat ? "#ffd879" : "#80b3b3";
+      for (const t of [0.3, 0.5, 0.7])
+        ctx.fillRect(Math.round(x + (last[0] - x) * t), Math.round(y + (last[1] - y) * t), 2, 2);
+    }
+    ctx.fillStyle = i < beat ? "#ffb13c" : "#689999";
+    ctx.fillRect(x - 2, y - 1, 6, 4);
+    ctx.fillRect(x - 1, y - 2, 4, 6);
+    ctx.fillStyle = i < beat ? "#fff3bf" : "#14314a";
+    ctx.fillRect(x, y, 2, 2);
+    if (i === beat - 1) {
+      ctx.fillStyle = "#fffde0";
+      ctx.fillRect(x, y - 5, 2, 12);
+      ctx.fillRect(x - 5, y, 12, 2);
+    }
+  }
+  ctx.drawImage(sprite("sun", "morning"), 51, 0);
+  ctx.restore();
+}
+
+function drawTarget(ctx: CanvasRenderingContext2D, frame: Frame, now: number) {
+  const mark = frame.waypoint;
+  if (!mark) return;
+  const spot = "spot" in mark ? SPOT_TILES[mark.spot] : null;
+  const item = "line" in mark ? frame.game.shown.find((s) => s.line === mark.line) : null;
+  if (!spot && !item) return;
+  const x = spot ? spot.x * TILE + 8 : Math.round(item!.x);
+  const y = spot ? spot.y * TILE + 8 : Math.round(item!.y - item!.z);
+  const lift = frame.reducedMotion ? 0 : Math.round(Math.sin(now / 240) * 1.5);
+  ctx.save();
+  ctx.translate(x, y);
+  for (const side of [-1, 1]) {
+    ctx.fillStyle = "#ffe395";
+    ctx.fillRect(side * 10 - 1, -4, 2, 8);
+    ctx.fillRect(side * 8 - 1, -6, 2, 2);
+    ctx.fillRect(side * 8 - 1, 4, 2, 2);
+  }
+  // The beach stacks records vertically. Point from the sea so the arrow never hides the next one.
+  if (item?.where === "beach") ctx.rotate(-Math.PI / 2);
+  ctx.translate(0, lift - 17);
+  for (let i = 0; i < 4; i++) {
+    ctx.fillStyle = "#382225";
+    ctx.fillRect(i - 6, i * 2 - 3, 12 - i * 2, 3);
+    ctx.fillStyle = i === 0 ? "#fff8c1" : "#ffc857";
+    ctx.fillRect(i - 5, i * 2 - 3, 10 - i * 2, 2);
+  }
+  ctx.restore();
+}
+
 function drawChart(
   ctx: CanvasRenderingContext2D,
   pieces: number,

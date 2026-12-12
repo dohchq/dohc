@@ -107,8 +107,10 @@ export function planIslandUpdate(input: {
   const { releases, installed, shipped } = input;
   const target = releases.at(-1)!;
   const hashes = new Map([...installed].map(([path, bytes]) => [path, islandFileHash(bytes)]));
+  // A missing new file also matches the release before it existed, even if the player edited every changed file.
+  const paths = Object.keys(target.files);
   const matching = (release: IslandRelease) =>
-    Object.entries(release.files).filter(([path, hash]) => hashes.get(path) === hash).length;
+    paths.filter((path) => hashes.get(path) === release.files[path]).length;
   const base = releases
     .filter((release) => release.collection === input.approved)
     .reduce<IslandRelease | undefined>(

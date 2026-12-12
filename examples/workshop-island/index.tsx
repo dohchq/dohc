@@ -10,6 +10,7 @@ import {
   type WorkSummary,
 } from "dohc/app";
 import worldJson from "./world.json";
+import { FieldGuide, WordSprite } from "./FieldGuide.tsx";
 import { bakeAhead } from "./game/art.ts";
 import {
   createIslandAudio,
@@ -60,7 +61,6 @@ import {
   CRATE_LAND,
   CRATE_LINES,
   CHAPTER_DONE,
-  CHART_EMPTY,
   MORNING_MS,
   WREN_LAST,
   WORK_ELSEWHERE,
@@ -79,7 +79,9 @@ import {
   enqueue,
   nextCaption,
   opensMorning,
-  OPENING_LINES,
+  firstLight,
+  lightChoices,
+  waypoint,
   stepOf,
   stepReaction,
   TOCK_AWAKE,
@@ -292,7 +294,14 @@ function App() {
   const [burst, setBurst] = useState(false);
   const [caption, setCaption] = useState<Shown | null>(null);
   // The beat the panel shows and its marked step, once the island has settled.
-  const [guide, setGuide] = useState<{ beat: number; step: number; done: number } | null>(null);
+  const [guide, setGuide] = useState<{
+    island: Island;
+    beat: number;
+    step: number;
+    done: number;
+  } | null>(null);
+  const [book, setBook] = useState(false);
+  const [requested, setRequested] = useState<number | null>(null);
   const [parcel, setParcel] = useState<{ readonly line: number; readonly word: string } | null>(
     null,
   );
@@ -737,7 +746,7 @@ function App() {
     state.keeper.x = beat.at.x * TILE + 8;
     state.keeper.y = beat.at.y * TILE + 8;
     made.emit = (event) => onEvent(event);
-    // Anyone past the first beat, holding a taught word, or back after a page turn, is long out of the barrel.
+    // Even a first light still on the beach belongs to a returning player.
     const held = made.island.held;
     const taught = held && isTaughtWord(WORLD, held.word) ? held.word : null;
     if (
@@ -745,7 +754,8 @@ function App() {
       (turning.current ||
         made.island.region !== "south" ||
         made.island.current > 1 ||
-        taught !== null)
+        taught !== null ||
+        firstLight(made.island))
     ) {
       state.barrelBurst = true;
       setBurst(true);
@@ -900,8 +910,10 @@ function App() {
           // Wren's reply holds the view until the list is up, so the board waits for it, as H does.
           if (state.lookWest || state.listAfter) break;
           const pieces = state.crates?.kept.length ?? 0;
-          say(pieces ? chartRead(pieces) : CHART_EMPTY, true);
-          if (pieces) setChartOpen(true);
+          if (pieces) {
+            say(chartRead(pieces), true);
+            setChartOpen(true);
+          } else setBook(true);
         } else say(reaction(event.topic, event.detail), true);
         // A move from the table, while a crate is open, takes its best mark.
         if (event.topic === "moved") {
@@ -1112,7 +1124,7 @@ function App() {
                 : "stand",
         alpha: k.alpha,
       };
-      if (TOUCH && time - state.insetAt > 250) {
+      if ((TOUCH || cssWidth < 680 || state.inset) && time - state.insetAt > 250) {
         state.insetAt = time;
         state.inset = topCover(overlay, state.scale / dpr);
       }
@@ -1142,6 +1154,15 @@ function App() {
         game: g,
         island,
         keeper: keeperView,
+        waypoint:
+          state.barrelBurst &&
+          !state.bottles?.active &&
+          !state.crates &&
+          !state.picking &&
+          g.settledIsland &&
+          beat <= 2
+            ? waypoint(island)
+            : null,
         effects: state.effects,
         labels: state.labels || state.picking,
         reducedMotion: state.reducedMotion,
@@ -1326,13 +1347,8 @@ function App() {
       state.opened = current > state.reached ? -1 : Infinity;
       state.reached = Math.max(state.reached, current);
       const beat: Beat = BEATS[current]!;
-      // A load past the first beat (or a Beat 1 reload holding a taught word) skips its intro: it was said when the
-      // beat began, and may no longer be true. An approval's load before morning is the beat beginning.
-      const loaded =
-        !before &&
-        (current > 1
-          ? !(state.turned && current < 8)
-          : Boolean(settled.held && isTaughtWord(WORLD, settled.held.word)));
+      // Only the first barrel burst introduces the lamp. An approval may begin a later beat.
+      const loaded = !before && (current === 1 || !state.turned || current >= 8);
       // The beats before a load were said too, so one that comes undone later says its again line.
       if (!before) for (let each = 0; each < current; each++) state.introduced.add(each);
       if (state.introduced.has(current)) {
@@ -1371,9 +1387,9 @@ function App() {
     state.step = step;
     const done = doneSteps(BEATS[current]!, settled);
     setGuide((was) =>
-      was?.beat === current && was.step === step && was.done === done
+      was?.island === settled && was.step === step && was.done === done
         ? was
-        : { beat: current, step, done },
+        : { island: settled, beat: current, step, done },
     );
     // After the beat, so a beat's intro on a reload queues ahead of the bottle instead of replacing it.
     watchBottles(settled);
@@ -1424,8 +1440,7 @@ function App() {
       shake(0.5);
       const current = g?.island.current ?? 1;
       state.introduced.add(current);
-      const intro = BEATS[current]!.intro;
-      say(current === 1 ? [...OPENING_LINES, ...intro] : intro, false, current, true);
+      say(BEATS[current]!.intro, false, current, current !== 1);
     }
   }, [started, say, things]);
 
@@ -1433,12 +1448,13 @@ function App() {
     (line: number) => {
       const state = ui.current;
       // Opening a step's record, from its button or on the island, does that step.
-      const step = BEATS[state.beat]?.steps.findIndex((each) => each.open?.record === line) ?? -1;
-      state.opened = Math.max(state.opened, step);
+      const beat = state.beat;
+      const step = BEATS[beat]?.steps.findIndex((each) => each.open?.record === line) ?? -1;
       const thing = game.current?.thing(line);
       void openThings({ record: line }).then((opened) => {
-        if (thing && !(AWAY && opened))
-          say(`Line ${line} (${thing.word}). Edit its Word in Things!`, true);
+        if (!opened || state.beat !== beat) return;
+        state.opened = Math.max(state.opened, step);
+        if (thing && !AWAY) say(`Line ${line} (${thing.word}). Edit its Word in Things!`, true);
       });
     },
     [openThings, say],
@@ -1515,7 +1531,7 @@ function App() {
       AWAY ? ON_COMPUTER.stale : null,
     );
     state.crates = now;
-    const key = `${now.out?.crate} ${now.open} ${now.carried} ${now.out?.fair} ${now.kept.length} ${now.blocked}`;
+    const key = `${now.out?.crate} ${now.open} ${now.carried} ${now.out?.fair} ${now.kept.length} ${now.blocked} ${now.next?.op}`;
     if (key !== state.crateKey) {
       state.crateKey = key;
       setCrate(now);
@@ -1842,6 +1858,7 @@ function App() {
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest("dialog")) return;
       // Escape puts the chart and the cards away, even from their own buttons, and returns focus to the canvas.
       if (event.code === "Escape") {
         closeChart();
@@ -1991,6 +2008,10 @@ function App() {
       else void openThings({});
       return;
     }
+    actAt(g, hit);
+  };
+
+  function actAt(g: Game, hit: { tile: Tile; line: number | null }) {
     // Tock answers a click from anywhere, hands full or not.
     if (hit.line === null && onTock(hit.tile)) return meetTock();
     const held = g.heldThing();
@@ -2050,7 +2071,7 @@ function App() {
     const gate = at(hit.tile.x, hit.tile.y) === "G" && !(held && g.placesAt(hit.tile));
     if (!g.island.gateOpen && (gate || (!walked && insideWorkshop(hit.tile.x, hit.tile.y))))
       say(reaction("gate-shut"), true);
-  };
+  }
 
   // Where a click sends you, or a shake and a knock where it can't.
   function mark(g: Game, tile: Tile, reached: boolean) {
@@ -2089,6 +2110,32 @@ function App() {
         ? ON_COMPUTER.crates(tide.crate)
         : workWaits(tide.crate, tide.do === "wait")
       : null;
+  const manual = !AWAY && waits && crate?.next?.op === "tide" ? crate.next.crate : null;
+  const takeCrate = manual && (
+    <button
+      type="button"
+      disabled={requested === manual}
+      onClick={() => {
+        const state = ui.current;
+        if (state.bringing || state.crates?.out || state.crateLog?.length !== manual - 1) return;
+        const failed = () => {
+          setRequested(null);
+          say("The crate couldn't land. Try bringing it in again.", true);
+        };
+        if (
+          askLedger({ op: "tide", crate: manual }, (ok) => {
+            if (!ok) failed();
+          })
+        ) {
+          setRequested(manual);
+          closeChart();
+          canvas.current?.focus();
+        } else if (!state.asking) failed();
+      }}
+    >
+      {requested === manual ? "Bringing in a crate…" : "Bring in a crate"}
+    </button>
+  );
   const teach = !AWAY && parcel && plainWord(parcel.word);
   // A click on a card's button hands the keys back to the island, so Space can't press it again.
   const handBack = (event: React.MouseEvent) => event.detail > 0 && canvas.current?.focus();
@@ -2117,16 +2164,28 @@ function App() {
       {guide && burst && guide.beat < 8 && !ending && !bottle && !crateShown && (
         <GoalPanel
           key={guide.beat}
+          island={guide.island}
           beat={guide.beat}
           step={guide.step}
           done={guide.done}
           onOpen={(index, open) => {
-            const reached = () => (ui.current.opened = Math.max(ui.current.opened, index));
-            // A file that didn't open leaves its step, and its button, for another try.
-            if (open.file) return void openOwn(open.file).then((opened) => opened && reached());
-            reached();
-            if (open.record) openRecord(open.record);
-            else void openThings({ history: open.history && !AWAY });
+            if (open.record) return openRecord(open.record);
+            const opened = open.file
+              ? openOwn(open.file)
+              : openThings({ history: open.history && !AWAY });
+            void opened.then((ok) => {
+              const state = ui.current;
+              if (ok && state.beat === guide.beat) state.opened = Math.max(state.opened, index);
+            });
+          }}
+          onGo={() => {
+            const g = game.current;
+            if (!g?.settledIsland || g.island !== guide.island) return;
+            const next = waypoint(g.island);
+            if (!next) return;
+            const item = "line" in next ? g.shown.find((s) => s.line === next.line) : null;
+            if (item) actAt(g, { line: item.line, tile: tileOf(item) });
+            else if ("spot" in next) actAt(g, { tile: SPOT_TILES[next.spot], line: null });
           }}
           onAsk={requestTock}
           onFocus={() => canvas.current?.focus()}
@@ -2253,8 +2312,14 @@ function App() {
       </div>
       {title && (
         <div className="island-title" aria-hidden="true">
+          <h1>First light!</h1>
+          <p>Your record lit the lighthouse</p>
+        </div>
+      )}
+      {showStart && things && !pageTurn && (
+        <div className="island-welcome">
           <h1>Workshop Island</h1>
-          <p>What's written is true.</p>
+          <p>Write the world back to life.</p>
         </div>
       )}
       {showStart && things && (
@@ -2265,7 +2330,15 @@ function App() {
               {TOUCH ? "Tap to see what happens." : "Press any key to see what happens."}
             </p>
           ) : (
-            <p>{TOUCH ? "Tap to start" : "Press any key"}</p>
+            <button
+              type="button"
+              onClick={() => {
+                canvas.current?.focus();
+                begin();
+              }}
+            >
+              {TOUCH ? "Tap to start" : "Press any key"}
+            </button>
           )}
         </div>
       )}
@@ -2273,9 +2346,8 @@ function App() {
         <div className="island-card island-ending" role="dialog" aria-label="Morning">
           <h2>Morning on Workshop Island</h2>
           <p>
-            You edited records in a Collection, rewound a disaster with History, and bent an app's
-            physics in its own files. Everything in dohc works just like this island: local folders
-            you own.
+            You brought the sun up. The island lives in your workspace, so you can come back to it.
+            Try a new Word in Things or look for a message in a bottle.
           </p>
           {!AWAY ? (
             <p>
@@ -2347,6 +2419,7 @@ function App() {
             changes={crateChanges}
             tag={crateShown.out ? tags.get(crateShown.out.crate) : undefined}
             waits={waits}
+            takeCrate={takeCrate}
             on={heard?.on === true}
             ready={!!heard?.on && heard.arrivals.length > 0}
             onTurnOn={turnOn}
@@ -2390,6 +2463,37 @@ function App() {
             handBack(event);
             say(TOCK_NOT_NOW, true);
             setTockCard(null);
+          }}
+        />
+      )}
+      {!showStart && things && !held && !ending && !tockCard && !parcel && !unread && (
+        <button
+          className="island-book"
+          type="button"
+          onClick={() => {
+            game.current?.releaseAll();
+            setBook(true);
+          }}
+        >
+          <WordSprite art="map" /> Field guide
+        </button>
+      )}
+      {book && things && (
+        <FieldGuide
+          world={WORLD}
+          things={things}
+          bottles={bottle?.read ?? 0}
+          crates={crate?.kept.length ?? 0}
+          scoring={!!bottle?.open || !!crate?.open}
+          onOpen={(target) => {
+            setBook(false);
+            if (typeof target === "number") openRecord(target);
+            else if (target === "world") void openOwn("world.json");
+            else void openThings({ history: target === "history" });
+          }}
+          onClose={() => {
+            setBook(false);
+            canvas.current?.focus();
           }}
         />
       )}
@@ -2546,53 +2650,139 @@ const changeCount = (count: number) => `${count} ${count === 1 ? "change" : "cha
 const verdict = (took: number, par: number) =>
   took < par ? "Under par!" : took === par ? "Right on par!" : "Over par.";
 
-// What to do: the beat's goal, how far home, and its steps with the next one marked. A puzzle's answer waits behind
-// Hint, and a press anywhere hands the keys back to the island. Hidden, it keeps the goal in view until the next beat.
+const LIGHTS = lightChoices(WORLD);
+const JOURNEY = [
+  "Make a record",
+  "Edit a word",
+  "Chain reactions",
+  "Undo an edit",
+  "Change a rule",
+  "Aim the beacon",
+  "Raise the sun",
+];
+
 function GoalPanel(props: {
+  island: Island;
   beat: number;
   step: number;
-  // The steps the island shows done, one bit each.
   done: number;
   onOpen: (index: number, open: NonNullable<Step["open"]>) => void;
+  onGo: () => void;
   onAsk: (text: string) => void;
   onFocus: () => void;
 }) {
-  const { goal, steps, about, ask } = BEATS[props.beat]!;
+  const { island, beat, step: current } = props;
+  const { goal, steps, about, ask } = BEATS[beat]!;
   const [hidden, setHidden] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [answer, setAnswer] = useState<string | null>(null);
+  const [choice, choose] = useState(LIGHTS[0]);
   if (hidden)
     return (
       <button type="button" className="island-goal-show" onClick={() => setHidden(false)}>
         What to do: {goal}
       </button>
     );
+  const target = waypoint(island);
+  const pickup = target && "line" in target ? island.line(target.line) : undefined;
+  const cargo = pickup ?? island.held;
+  const go =
+    target && "spot" in target
+      ? target.spot === "lamp"
+        ? "Light the lamp"
+        : "Drop in stream"
+      : pickup && !kindOf(WORLD, pickup.word).rooted
+        ? `Pick up ${pickup.word}`
+        : null;
+  const fullHands = island.held && !target && (beat === 1 || (beat === 2 && current === 2));
+  const opening = beat === 1 && current < 2;
   return (
-    <section className="island-goal" aria-label="What to do" onClick={props.onFocus}>
+    <section className="island-goal" aria-label="What to do" data-expanded={expanded || undefined}>
       <div className="island-goal-head">
-        <h2>{goal}</h2>
+        <span className="island-goal-count">
+          {beat} / {JOURNEY.length} · {JOURNEY[beat - 1]}
+        </span>
+        <button
+          type="button"
+          className="island-steps quiet"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Show less" : "All steps"}
+        </button>
         <button type="button" className="quiet" onClick={() => setHidden(true)}>
           Hide
         </button>
       </div>
-      <p className="island-goal-count">Getting home: {props.beat - 1} of 7</p>
-      <ol>
+      <div className="island-route" aria-hidden="true">
+        {JOURNEY.map((name, i) => (
+          <i key={name} className={i + 1 < beat ? "past" : i + 1 === beat ? "here" : ""} />
+        ))}
+      </div>
+      <h2>{goal}</h2>
+      {opening && current === 0 && LIGHTS.length > 0 && (
+        <div className="island-lights" role="group" aria-label="Choose a light">
+          {LIGHTS.map((word) => (
+            <button
+              type="button"
+              key={word}
+              aria-pressed={word === choice}
+              onClick={() => choose(word)}
+            >
+              <WordSprite art={kindOf(WORLD, word).art} />
+              {word}
+            </button>
+          ))}
+        </div>
+      )}
+      <ol aria-live="polite">
         {steps.map((step, index) => {
-          const now = index === props.step;
-          // A phone opens no files: world.json's step is done on the computer.
-          const open = AWAY && step.open?.file ? undefined : step.open;
+          const now = index === current;
+          const done = index < current || (props.done >> index) & 1;
+          // An edit in another pane has no completion signal until it changes the island.
+          const reopen =
+            !step.open && now && !go && !fullHands
+              ? steps.slice(0, index).findLastIndex((earlier) => earlier.open !== undefined)
+              : -1;
+          const open = reopen === -1 ? step.open : steps[reopen]?.open;
+          const canOpen = open && !(AWAY && open.file);
+          let text = phoneWords(step.text);
+          if (beat === 1 && index === 1) text = text.replace("torch", () => choice ?? "a light");
+          if (now && opening && current === 0 && !AWAY && choice)
+            text = `Make “${choice}” in Things and it’ll wash up here.`;
+          if (now && fullHands)
+            text = phoneWords("Click the barrel to put down what you're carrying first.");
+          if (now && beat === 2 && index === 2 && go && island.held)
+            text = phoneWords("Click the stream. A heavy object makes a stepping stone.");
           return (
             <li
               key={step.text}
               value={index + 1}
-              className={
-                now ? "now" : index < props.step || (props.done >> index) & 1 ? "done" : undefined
-              }
+              className={now ? "now" : done ? "done" : undefined}
             >
-              {phoneWords(step.text)}
-              {now && (open || step.answer) && (
+              {text}
+              {now && (canOpen || step.answer || go) && (
                 <span className="island-card-actions">
-                  {open && (
-                    <button type="button" onClick={() => props.onOpen(index, open)}>
+                  {go && cargo && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onFocus();
+                        props.onGo();
+                      }}
+                    >
+                      <WordSprite art={kindOf(WORLD, cargo.word).art} /> {go}
+                    </button>
+                  )}
+                  {canOpen && (
+                    <button
+                      type="button"
+                      className={reopen >= 0 ? "quiet" : undefined}
+                      onClick={() => {
+                        props.onFocus();
+                        props.onOpen(reopen >= 0 ? reopen : index, open);
+                      }}
+                    >
                       {AWAY && open.history ? "Open Things" : open.label}
                     </button>
                   )}
@@ -2610,13 +2800,12 @@ function GoalPanel(props: {
       </ol>
       {ask && !AWAY && (
         <div className="island-card-actions island-goal-ask">
-          <span>Or let your agent do it.</span>
-          <button type="button" onClick={() => props.onAsk(ask)}>
+          <button type="button" className="quiet" onClick={() => props.onAsk(ask)}>
             Ask Tock to do it
           </button>
         </div>
       )}
-      {about && <p className="island-goal-about">About dohc: {about}</p>}
+      {expanded && about && <p className="island-goal-about">{about}</p>}
     </section>
   );
 }
@@ -2777,6 +2966,7 @@ function CrateCard(props: {
   tag: WorkArrival | undefined;
   // Why the next crate hasn't come, and whether Work summary is on.
   waits: readonly string[] | null;
+  takeCrate: React.ReactNode;
   on: boolean;
   ready: boolean;
   onTurnOn: () => void;
@@ -2853,6 +3043,7 @@ function CrateCard(props: {
         )}
         {handOver && !props.on && !AWAY && what}
         <div className="island-card-actions">
+          {props.takeCrate}
           {handOver && !props.on && !AWAY && turnOn}
           {sheets > 1 && (
             <button type="button" className="quiet" onClick={() => setSheet(back)}>
@@ -2951,7 +3142,12 @@ function CrateCard(props: {
       <p>{CRATE_LINES[last.crate - 1]!.chart}</p>
       {props.waits && <p>{props.waits.join(" ")}</p>}
       {props.waits && !props.on && !AWAY && what}
-      {props.waits && !props.on && !AWAY && <div className="island-card-actions">{turnOn}</div>}
+      {props.waits && !AWAY && (
+        <div className="island-card-actions">
+          {props.takeCrate}
+          {!props.on && turnOn}
+        </div>
+      )}
     </div>
   );
 }

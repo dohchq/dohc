@@ -4,7 +4,7 @@
   --wi-card-ink: #2a2318;
   --wi-card-muted: #6b604c;
   --wi-card-line: rgba(60, 44, 20, 0.18);
-  --wi-accent: #b8721c;
+  --wi-accent: #995313;
   --wi-accent-ink: #ffffff;
   --wi-caption: rgba(16, 22, 34, 0.86);
   --wi-caption-ink: #f6efdf;
@@ -223,126 +223,213 @@ body {
 }
 
 .island-goal {
-  width: min(300px, calc(100% - 24px));
+  width: min(298px, calc(100% - 24px));
+  max-height: calc(100% - 110px);
+  overflow-y: auto;
   box-sizing: border-box;
-  padding: 12px 14px;
+  padding: 12px 14px 14px;
+  border: 2px solid #172939;
   border-radius: 12px;
   background: var(--wi-card);
   color: var(--wi-card-ink);
-  font: 400 13px/1.4 var(--wi-font);
+  box-shadow: 0 4px 0 #112138, var(--wi-shadow);
+  font: 400 14px/1.4 var(--wi-font);
   animation: wi-rise 220ms ease-out;
+  overflow-wrap: anywhere;
 }
-
 .island-goal-head {
   display: flex;
-  align-items: start;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
 }
-
 .island-goal h2 {
-  margin: 0;
-  font-size: 16px;
+  margin: 10px 0 5px;
+  font-size: 19px;
+  line-height: 1.18;
   text-wrap: balance;
 }
-
 .island .island-goal-head button {
-  padding: 2px 4px;
   font-size: 12px;
+  padding: 4px;
 }
-
-.island-goal p {
-  margin: 4px 0 0;
+.island .island-steps {
+  margin-left: auto;
+  margin-right: 6px;
 }
-
 .island-goal-count {
   color: var(--wi-card-muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
+  font: 600 12px/1.25 var(--wi-mono);
 }
-
-.island-goal ol {
-  margin: 10px 0 0;
-  padding-left: 20px;
-}
-
-.island-goal li + li {
+.island-route {
+  display: flex;
+  gap: 4px;
   margin-top: 6px;
 }
-
-.island-goal li:not(.now) {
-  color: var(--wi-card-muted);
-}
-
-.island-goal li.now {
-  font-weight: 600;
-}
-
-/* A done step folds to one ticked line. */
-.island-goal li.done {
-  margin-left: -20px;
-  list-style: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Inside the line, so the fold's overflow keeps the tick. */
-.island-goal li.done::before {
-  content: "✓";
-  display: inline-block;
-  width: 20px;
-  animation: wi-tick 260ms cubic-bezier(0.3, 1.6, 0.5, 1);
-}
-
-@keyframes wi-tick {
-  from {
-    scale: 0.2;
-    opacity: 0;
-  }
-}
-
-.island-goal li .island-card-actions {
-  margin-top: 6px;
-  font-weight: 400;
-}
-
-.island-goal li b {
-  display: block;
-  margin-top: 6px;
-  padding: 6px 8px;
-  border-radius: 8px;
+.island-route i {
+  flex: 1;
+  height: 4px;
+  border-radius: 1px;
   background: var(--wi-card-line);
-  font-weight: 600;
 }
-
-.island-goal-ask {
-  align-items: center;
-  margin-top: 10px;
+.island-route .past {
+  background: #339781;
+}
+.island-route .here {
+  background: var(--wi-accent);
+}
+.island-lights {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0;
+}
+.island .island-lights button {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+  justify-items: center;
+  padding: 6px 0 8px;
+  background: color-mix(in srgb,var(--wi-card-line) 42%,transparent);
+  color: var(--wi-card-ink);
+  border: 2px solid transparent;
+}
+.island .island-lights button[aria-pressed="true"] {
+  background: #ffe4a1;
+  color: #48290e;
+  border-color: #bd7021;
+  position: relative;
+}
+.island-lights button[aria-pressed="true"]::after {
+  content: "✓";
+  position: absolute;
+  right: 4px;
+  top: 4px;
+}
+.island-goal ol {
+  padding: 0;
+  list-style: none;
+  margin: 0;
+}
+.island-goal li:not(.now) {
+  display: none;
+  font-size: 13px;
   color: var(--wi-card-muted);
 }
-
-.island-goal-about {
+.island-goal[data-expanded] ol {
+  padding-left: 20px;
+  list-style: decimal;
+}
+.island-goal[data-expanded] li,
+.island-goal:has(.island-goal-ask) li:not(.done) {
+  display: list-item;
+  margin-top: 6px;
+}
+.island-goal[data-expanded] li.now {
+  font-weight: 600;
+}
+.island-goal li.done::marker {
+  content: "✓  ";
+}
+.island-goal li b, .island-goal-about {
+  display: block;
+  margin: 8px 0 0;
   padding-top: 8px;
   border-top: 1px solid var(--wi-card-line);
-  color: var(--wi-card-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
-
+.island-goal .island-card-actions {
+  margin-top: 10px;
+}
+.island-goal .island-card-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  line-height: 1.15;
+}
+.island-goal .island-card-actions .island-sprite {
+  width: 20px;
+  height: 20px;
+}
 .island .island-goal-show {
-  padding: 6px 10px;
-  font-size: 12px;
+  padding: 8px 10px;
+  font-size: 13px;
+  max-width: calc(100% - 24px);
 }
-
-/* A narrow pane keeps the island in view: the goal and the steps left. */
-@media (max-width: 520px) {
-  .island-goal li.done,
-  .island-goal-about {
+.island .island-book {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: absolute;
+  right: 12px;
+  bottom: 48px;
+  padding: 6px 10px;
+  color: var(--wi-caption-ink);
+  background: var(--wi-caption);
+  box-shadow: var(--wi-shadow);
+}
+.island-book .island-sprite {
+  width: 22px;
+  height: 22px;
+}
+.island button:not(:disabled):hover {
+  filter: brightness(1.12);
+}
+.island button.quiet:hover {
+  background: var(--wi-card-line);
+  color: var(--wi-card-ink);
+}
+.island[data-touch] .island-book {
+  bottom: 82px;
+}
+.island[data-touch] .island-goal button {
+  min-height: 38px;
+}
+@media (max-width: 840px) {
+  .island .island-book {
+    bottom: 8px;
+    right: 108px;
+  }
+  .island-keys {
     display: none;
+  }
+  .island[data-touch] .island-book {
+    bottom: 80px;
+    right: 12px;
+    font-size: 0;
+    gap: 0;
+    padding: 8px;
+  }
+  .island[data-touch] .island-caption {
+    max-width: calc(100% - 110px);
+    left: 12px;
+    transform: none;
+  }
+}
+@media (max-width: 520px), (max-height: 540px) {
+  .island-goal {
+    font-size: 13px;
+    padding: 7px 10px;
+    width: min(308px,calc(100% - 24px));
+  }
+  .island-goal h2 {
+    font-size: 16px;
+    margin-top: 7px;
+  }
+  .island-lights {
+    margin: 6px 0;
+  }
+  .island .island-lights button {
+    padding: 4px 0;
+  }
+  .island-lights .island-sprite {
+    width: 24px;
+    height: 24px;
   }
 }
 
 .island-card {
+  box-sizing: border-box;
   position: absolute;
   top: 12px;
   right: 12px;
@@ -466,6 +553,25 @@ body {
   display: block;
 }
 
+.island-welcome {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(#0d1a32ad, transparent 50%);
+  color: #fff3d6;
+  text-align: center;
+  text-shadow: 0 3px 0 #0c142b, 0 0 12px #061124;
+  pointer-events: none;
+}
+.island-welcome h1 {
+  margin: clamp(26px, 9vh, 100px) 0 8px;
+  font: 900 clamp(27px, 7vw, 64px)/1.05 var(--wi-font);
+  letter-spacing: -0.035em;
+}
+.island-welcome p {
+  margin: 0;
+  font: 600 clamp(12px, 2vw, 16px)/1.3 var(--wi-mono);
+  color: #ffe098;
+}
 .island-title {
   position: absolute;
   inset: 0;
@@ -495,11 +601,21 @@ body {
 .island-start {
   position: absolute;
   left: 50%;
-  bottom: 28%;
+  bottom: 11%;
   transform: translateX(-50%);
   pointer-events: none;
 }
 
+.island .island-start button {
+  pointer-events: auto;
+  background: #ffdb85;
+  padding: 12px 22px;
+  color: #36210b;
+  font: 700 15px/1.1 var(--wi-mono);
+  border: 2px solid #211a25;
+  box-shadow: inset 0 -4px #eca642, 0 4px 0 #211a25;
+  white-space: nowrap;
+}
 .island-start p {
   margin: 0;
   padding: 8px 14px;

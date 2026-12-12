@@ -4,6 +4,8 @@ A small puzzle island inside dohc where what's written comes true. Everything on
 
 ## How to play
 
+Choose a light, then click **Open Things**. In **Things**, click **New record**, type your choice in **Word**, and press Enter. Follow the gold marker to pick it up and light the lamp. You can also use the buttons on the quest. If you leave after saving the record, the light will still be there when you come back.
+
 - Arrow keys or WASD walk, or click where you want to go.
 - E picks up or puts down an item. Drop items in water to see where the current takes them.
 - R opens the item you're pointing at in **Things**, ready to edit.
@@ -13,11 +15,11 @@ A small puzzle island inside dohc where what's written comes true. Everything on
 
 On a phone or tablet, tap where you want to go, and tap an item to walk over and pick it up. The action button beside **Rewrite** matches E: **Pick up**, **Put down**, **Board**, **Read**, or **Meet Tock**. **Rewrite** shows every Line number: tap an item to open its record in **Things** over the island, or tap anywhere else for the full table. Back returns to the island. **Hint** matches H.
 
-**What to do**, in the top left, shows your current goal and steps, with buttons to open **Things**, **History**, or the record a step needs. Puzzle steps also include a **Show answer** button.
+**All steps** shows the whole quest. Some puzzles have a **Show answer** button. Open **Field guide** to see what's on the island, try another word on the beach, or open a record. The guide follows your current records and the rules you've approved, including new words you add to `world.json`.
 
 ## Crates from your work
 
-The first six crates arrive back to back. Starting at crate 7, a new crate washes up the morning after you finish work in this workspace: expanding a page or approving an app. A day brings at most two crates (or three on a first-time milestone), up to three can wait offshore, and days without finished work bring none. You can still use **Bring in a crate** on the Crates table to bring the next one immediately.
+The first six crates arrive back to back. Starting at crate 7, a new crate washes up the morning after you finish work in this workspace: expanding a page or approving an app. A day brings at most two crates (or three on a first-time milestone), up to three can wait offshore, and days without finished work bring none. On your computer, you can also click **Bring in a crate** on the island while you wait. This works with Work summary off.
 
 To enable work crates, turn on **Work summary** in the island's review card (the island's **Turn on Work summary** button opens it). The island only sees that you worked in this workspace, whether it was a page or an app, and whether you or an agent did it. It never sees your content.
 

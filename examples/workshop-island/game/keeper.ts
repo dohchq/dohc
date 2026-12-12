@@ -39,49 +39,76 @@ export interface Beat {
   readonly hintFrom?: (island: Island) => number;
 }
 
-// Said before the first beat, as the barrel bursts.
-export const OPENING_LINES: readonly string[] = [
-  "Hey, you're awake! Welcome to Workshop Island, a little game inside dohc.",
-  "Around here, what's written comes true. Everything's a record in Things, a Collection.",
-  "Help me light the beacon and raise the sun, and we'll get you home.",
-];
-
 const bright = (island: Island, thing: Thing) =>
   island.is(thing, "glows") || island.is(thing, "hot");
+
+export function lightChoices(world: World): string[] {
+  const choices = new Map<string, string>();
+  for (const word of ["torch", "lantern", "moon", ...world.words.keys()]) {
+    const kind = kindOf(world, word);
+    if (
+      word.length <= 24 &&
+      !choices.has(kind.name) &&
+      (has(kind, "glows") || has(kind, "hot")) &&
+      !(has(kind, "hot") && has(kind, "brief"))
+    )
+      choices.set(kind.name, word);
+    if (choices.size === 3) break;
+  }
+  return [...choices.values()];
+}
+
+export function firstLight(island: Island) {
+  const held = island.held;
+  if (held && bright(island, held)) return held;
+  return island.things.find(
+    (thing) => ["beach", "cove", "barrel", "bank"].includes(thing.where) && bright(island, thing),
+  );
+}
+
+// Mark physical actions only while the player learns to pick up and put down.
+export function waypoint(island: Island): { line: number } | { spot: "lamp" | "stream" } | null {
+  const held = island.held;
+  if (island.current === 1) {
+    if (held) return bright(island, held) ? { spot: "lamp" } : null;
+    const light = firstLight(island);
+    return light ? { line: light.line } : null;
+  }
+  if (island.current !== 2) return null;
+  if (island.bankBlocked) {
+    const tree = island.at("bank").find((item) => kindOf(island.world, item.word).rooted);
+    return tree ? { line: tree.line } : null;
+  }
+  if (held) return island.is(held, "heavy") ? { spot: "stream" } : null;
+  const stone = island.at("bank").find((item) => island.is(item, "heavy"));
+  return stone ? { line: stone.line } : null;
+}
 
 export const BEATS: Readonly<Record<number, Beat>> = {
   1: {
     at: { x: 14, y: 28 },
-    intro: [
-      "First quest: light! My lamp's out, and tripping over crabs gets old fast.",
-      "Add something bright to Things, and the tide will wash it right up.",
-    ],
+    intro: ["My lamp went out! Write something bright and the sea will bring it to us."],
     goal: "Light the lamp.",
     steps: [
       { text: "Open Things beside the island.", open: { label: "Open Things" } },
       {
-        text: "Click New record, type torch in Word, and click Create record.",
-        // A light the player can reach: a new record, one rewritten on the beach, or one put down on the way.
-        done: (island) =>
-          island.things.some(
-            (thing) =>
-              (isShore(thing.where) || ["pack", "barrel", "bank"].includes(thing.where)) &&
-              bright(island, thing),
-          ),
+        text: "Click New record, type torch in Word, then press Enter.",
+        done: (island) => !!firstLight(island),
       },
       {
-        text: "Click it on the beach to pick it up. Arrow keys and E work too.",
+        text: "Click the light to pick it up. Arrow keys and E work too.",
         done: (island) => !!island.held && bright(island, island.held),
       },
-      { text: "Click the lamp by the lighthouse door to drop it in." },
+      { text: "Click the lamp by the lighthouse door." },
     ],
-    about: "Things is a Collection. Only you or your agent can add new records, not the island.",
+    about: "Each record in the Things Collection becomes an object on the island.",
     hints: [
-      "Try adding something bright in Things, like a torch, lantern, or candle.",
-      "In Things, click New record, type a bright Word, then click Create record.",
-      "Once it washes up on the beach, carry it to the lamp by the lighthouse door.",
+      "Choose a light, then open Things to make it real.",
+      "In Things, click New record, type a bright Word, then press Enter.",
+      "Carry your light to the lamp by the lighthouse door.",
     ],
     again: "Hey, my lamp went out again!",
+    hintFrom: (island) => (firstLight(island) ? 2 : 0),
   },
   2: {
     at: { x: 21, y: 20 },
@@ -95,9 +122,12 @@ export const BEATS: Readonly<Record<number, Beat>> = {
         text: "Click the fallen tree to open its record.",
         open: { label: "Open tree", record: LINES.tree },
       },
-      { text: "Change its Word to stone.", done: (island) => !island.bankBlocked },
       {
-        text: "Drop the stone in the stream. Heavy things stay put so you can cross.",
+        text: "Change its Word to stone, then press Enter.",
+        done: (island) => !island.bankBlocked,
+      },
+      {
+        text: "Pick up the stone, then click the stream to make a crossing.",
         done: (island) => island.platforms.has("stream"),
       },
     ],
@@ -519,7 +549,6 @@ export const WORK_ELSEWHERE = [
 ];
 export const broughtBy = ({ kind, by, first }: WorkArrival) =>
   `${kind === "page" ? (by === "agent" ? "A page your agent wrote" : "A page you wrote") : by === "agent" ? "An app your agent approved" : "An app you approved"} brought this crate in.${first ? " First time!" : ""}`;
-export const CHART_EMPTY = "An empty pinboard. Wren used to pin sea charts here.";
 const SHEETS = [
   ["first", "The last piece points west of Gull Rock."],
   ["second", "A line runs from Gull Rock to the west light."],
@@ -1401,7 +1430,7 @@ const REACTIONS: Readonly<Record<string, string>> = {
   "embers-out": "Embers fizzle out on wet sand. Try something that stays lit!",
   doused: "Sizzle! Water beats fire. Light it up after it gets there.",
   "toy-sun": "A pocket-sized sun! Bright enough for the lamp, at least.",
-  "first-light": "Much better! Now I can actually see what I'm doing.",
+  "first-light": "You lit the lighthouse! Everything here starts as a record in Things.",
   drift: "Quick stream! Anything that floats gets swept right down to the cove.",
   "light-home": "The tide washes lights back to shore. The current won't take them to Gull Rock.",
   "gull-took": "Yoink! Never leave shiny loot on open water around that gull.",

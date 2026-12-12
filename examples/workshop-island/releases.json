@@ -253,6 +253,74 @@
         "styles.css": "5cb75f6a12a2e78e2c76278d3a5578125df2822abd0b79e24b8900eaef27d637",
         "world.json": "11b8060497b69f84a51e191f2089675d53d20b6c6aae4acf6c1bb7fae6c7069d"
       }
+    },
+    {
+      "id": 5,
+      "notes": [
+        "Choose a light and make it real in Things. Gold markers guide you to the lamp and across the stream.",
+        "Open the field guide to find records, see what your words do, and try a new one.",
+        "Bring in another crate while you wait for the morning tide, even with Work summary off."
+      ],
+      "collection": "c9547b141d8e3fdc333d87318faddbbeb3e894e49fcc1be38112d5e614cda3d2",
+      "world": {
+        "_example": { "raft": { "floats": true, "carries": true, "art": "boat" } },
+        "words": {
+          "plank": { "floats": true, "burns": true, "art": "plank" },
+          "stone": { "heavy": true, "floats": false, "art": "stone" },
+          "shell": { "heavy": true, "art": "shell" },
+          "key": { "shiny": true, "art": "key" },
+          "nest": { "burns": true, "art": "nest" },
+          "compass": { "shiny": true, "burns": true, "art": "compass" },
+          "map": { "burns": true, "art": "map" },
+          "embers": { "hot": true, "brief": true, "glows": true, "art": "embers" },
+          "fire": { "hot": true, "glows": true, "art": "fire" },
+          "lantern": { "glows": true, "art": "lantern" },
+          "feather": { "flies": true, "burns": true, "art": "feather" },
+          "kite": { "flies": true, "burns": true, "art": "kite" },
+          "fish": { "tasty": true, "art": "fish" },
+          "bread": { "tasty": true, "burns": true, "art": "bread" },
+          "coin": { "shiny": true, "art": "coin" },
+          "bell": { "heavy": true, "shiny": true, "art": "bell" },
+          "anchor": { "heavy": true, "art": "anchor" },
+          "lens": { "heavy": true, "shiny": true, "art": "lens" },
+          "cat": { "art": "cat" },
+          "crab": { "heavy": true, "art": "crab" },
+          "bottle": { "art": "bottle" },
+          "moon": { "glows": true, "art": "moon" },
+          "sun": { "glows": true, "art": "sun" },
+          "visitor": { "art": "visitor" }
+        }
+      },
+      "files": {
+        "FieldGuide.tsx": "cdb6293ff17319288e804719114f87f727ff94384831f1488c0f25ca615d95f3",
+        "README.md": "8f49dd8609f1aeb9f5484f448781cdf7167b23836fb7fa9080763a86e7d73d31",
+        "app.publish.json": "ac1fccc9705fced55dfb3821592f5d08022e25491e0be22d321818d0e821c08b",
+        "dataset.json": "663e614d52c61295e4a6678a89fc74c093f418f0ea4690231fc51c75996091af",
+        "field-guide.css": "f65d69b001af49ed0b341260bc41fa6f482f1d3052a2bf0c26db7cc3a3541504",
+        "game/art.ts": "9abdfbebedc97495b625e73a4b167ccf20098360eceab942915558bea362789c",
+        "game/audio.ts": "50f81a7c8b4446ab51aaf7531b091ceff11856040e677a37ce78208eba09373c",
+        "game/bottles.ts": "d82a9c5aa063c884f46e471c40692bec6a8f37521740e03fd2a8efedd642ccfa",
+        "game/crates.ts": "657748c9dd33e9730202ed9de30c4bc5806ca3c0802b8ab67ed46880d141f49f",
+        "game/game.ts": "41c16b2c11f114b120945e09a861efece4e7283465be857aa4ef8eb1330a10cd",
+        "game/host.ts": "13ba4a505515ef16a79a146e87ba938bcf372846821727434a84c21f3ad495bc",
+        "game/keeper.ts": "eb18c374bfa189f42ec55daf90e01c0092acce7584477cc0fc7895691f7ce4d9",
+        "game/laws.ts": "be2cb6683b64beacef4cc4970bdea6f2fadc97e85cecb0e483362eab9c037b9d",
+        "game/map.ts": "9fc9373569b11e15a215a207c60b3478366e266e718e086cbafdbb3085978590",
+        "game/opening.ts": "7e997a755be5e67018b8e932d244a757529f52067163d590b51d613d7d466af1",
+        "game/pace.ts": "a4f7bea5eb569e3f63dc8b629192def5f0c6e484c9db1713eafc4cf915838ef0",
+        "game/phone.ts": "8d09dce57131422c655525e3e7b048c0250f4d0d3f61141b4aee7a44230d45ef",
+        "game/progress.ts": "be8002d768c0f6f158033a9ba85f51d140cccb8ac894cac0a2336eec5ea53fcf",
+        "game/render.ts": "d8209d4eb8b33a3928f3fc9c34950afe891545d70a3a5be193ced0463a4d7048",
+        "game/scene.ts": "7a3a95fdb8693819d67df4b80100ce7715bfdc21f951a97ad4ec96b665230d26",
+        "game/types.ts": "b10411f2579b92da8f37201b4cc1974985dee5b3f7698f4facf0dc1e2ef78e10",
+        "game/world.ts": "b2f1e18625960b51b15437e521cd4dd27b445b272da74a4d0ff8f189267d3c6e",
+        "game/writer.ts": "644eb5fbc20bfb9b1d9338853d74cc8d1e596251111471a77dd49e1f87a26393",
+        "index.tsx": "35ac6a46c3239ea26b31cd4411609f320cd62a7bd9f2ff48698e9dd30bb2d54b",
+        "operations.js": "6e86a5087772d646bf563da7b5e0b65150c22e7bfef9f44d6d185052b4807a08",
+        "schema.sql": "8c7b02a4ff06d86b145b4d755733fd42ca070c072e057e30be33f573cee3dd00",
+        "styles.css": "72e7b6bee3787a272008971c047e9b119e189cc2fc518b8879ab076e076b1767",
+        "world.json": "11b8060497b69f84a51e191f2089675d53d20b6c6aae4acf6c1bb7fae6c7069d"
+      }
     }
   ]
 }

@@ -1,0 +1,229 @@
+/* The field guide: a logbook page in the island's palette. Selectors start at dialog.island-guide so they win over
+   the island's own button rules, wherever the dialog is mounted. */
+dialog.island-guide {
+  --guide-ink: color-mix(in srgb, var(--wi-card-ink) 85%, var(--wi-sea));
+  --guide-plate: color-mix(in srgb, var(--wi-accent) 16%, transparent);
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 16px));
+  max-height: min(680px, calc(100dvh - 16px));
+  margin: auto;
+  padding: 0 14px 14px 16px;
+  overflow-y: auto;
+  border: 2px solid var(--guide-ink);
+  border-left: 6px solid var(--wi-accent);
+  border-radius: 6px;
+  background: var(--wi-card);
+  color: var(--wi-card-ink);
+  font: 400 13px/1.4 var(--wi-font);
+  box-shadow:
+    4px 4px 0 var(--wi-sea),
+    var(--wi-shadow);
+  overscroll-behavior: contain;
+}
+
+dialog.island-guide::backdrop {
+  background: rgba(11, 22, 38, 0.55);
+}
+
+.island-sprite {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  image-rendering: pixelated;
+}
+
+dialog.island-guide h2,
+dialog.island-guide h3,
+dialog.island-guide p {
+  margin: 0;
+}
+
+dialog.island-guide button {
+  overflow-wrap: anywhere;
+}
+
+dialog.island-guide button.quiet {
+  background: transparent;
+  color: var(--guide-ink);
+  box-shadow: inset 0 0 0 1px var(--wi-card-line);
+}
+
+
+.island-guide-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 -14px 0 -16px;
+  padding: 10px 14px 8px 16px;
+  border-bottom: 2px solid var(--guide-ink);
+  background: var(--wi-card);
+}
+
+.island-guide-head h2 {
+  flex: 1;
+  color: var(--guide-ink);
+  font-size: 18px;
+  letter-spacing: 0.02em;
+}
+
+.island-guide-tally {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 10px 0;
+  color: var(--wi-card-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.island-guide-tally span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.island-guide-try {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 2px dashed var(--wi-accent);
+  border-radius: 6px;
+  background: var(--guide-plate);
+}
+
+.island-guide-try p + p {
+  margin-top: 4px;
+  color: var(--wi-card-muted);
+}
+
+.island-guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.island-guide-kinds {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.island-guide-kinds > li {
+  display: flex;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px dashed var(--wi-card-line);
+}
+
+.island-guide-kind {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.island-guide-kinds .island-sprite {
+  padding: 2px;
+  border-radius: 4px;
+  background: var(--guide-plate);
+}
+
+.island-guide-kind h3 {
+  margin-right: 2px;
+  color: var(--guide-ink);
+  font-size: 15px;
+}
+
+.island-guide-kind .taught {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--wi-accent);
+  color: var(--wi-accent-ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.island-guide-kinds > li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.island-guide-kind .flag,
+.island-guide-rules dt {
+  padding: 2px 6px;
+  border: 1px solid var(--wi-card-line);
+  border-radius: 4px;
+  font: 500 11px/1.3 var(--wi-mono);
+}
+
+.island-guide-note {
+  margin-top: 6px;
+  color: var(--wi-card-muted);
+  font-size: 12px;
+}
+
+.island-guide-records {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+dialog.island-guide .island-guide-records button {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  background: transparent;
+  color: var(--wi-card-ink);
+  box-shadow: inset 0 0 0 1px var(--wi-card-line);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+dialog.island-guide .island-guide-records button:hover {
+  background: var(--guide-plate);
+}
+
+.island-guide-records small {
+  color: var(--wi-card-muted);
+  font-weight: 400;
+  font-size: 11px;
+}
+
+.island-guide-rules {
+  padding-top: 10px;
+  border-top: 1px dashed var(--wi-card-line);
+}
+
+.island-guide-rules summary {
+  color: var(--guide-ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.island-guide-rules dl {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+}
+
+.island-guide-rules dl div {
+  display: grid;
+  grid-template-columns: 7ch 1fr;
+  gap: 8px;
+}
+
+.island-guide-rules dd {
+  margin: 0;
+}
+
+@media (pointer: coarse) {
+  dialog.island-guide button {
+    min-height: 44px;
+  }
+}
