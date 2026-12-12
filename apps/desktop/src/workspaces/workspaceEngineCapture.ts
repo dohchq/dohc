@@ -40,11 +40,8 @@ import {
   type UndoAgentRunResult,
   type UndoAgentRunTarget,
 } from "@dohc/workspace-contracts/agent-run-undo";
-import {
-  APP_RESPONSE_REMOVAL,
-  type AppResponseUndoSelection,
-  type AppResponseUndoResult,
-} from "./ownerAppResponseModeration";
+import type { AppResponseUndoSelection, AppResponseUndoResult } from "./ownerAppResponseModeration";
+import { APP_RESPONSE_REMOVAL } from "./ownerAppResponseModeration";
 import type { WorkspacePolicyPath } from "@dohc/security-contract/effective-policy";
 import type { WatcherEvent } from "@dohc/workspace-core";
 import { validateUserMaterializePath, validateUserWritePath } from "@dohc/workspace-core";
