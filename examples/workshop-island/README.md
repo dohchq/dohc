@@ -9,7 +9,7 @@ Choose a light, then click **Open Things**. In **Things**, click **New record**,
 - Arrow keys or WASD walk, or click where you want to go.
 - E picks up or puts down an item. Drop items in water to see where the current takes them.
 - R opens the item you're pointing at in **Things**, ready to edit.
-- Click the fallen tree to open its record.
+- Click the fallen tree to open its record. Click the title at the top to change its **Word**, then press Enter.
 - Enter, or clicking the keeper's caption, advances the story.
 - Q shows every item's Line number. H asks the keeper for a hint. M toggles sound. These keys are listed in the bottom-left corner.
 

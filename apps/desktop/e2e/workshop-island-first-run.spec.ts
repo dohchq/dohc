@@ -461,7 +461,7 @@ test("Add Workshop Island again, after its folder is gone, opens Review app: the
   }
 });
 
-test("the island's Open shows Things, a new light survives restart, and the player lights the lamp", async () => {
+test("the island's Open shows Things, a new light survives restart, and the player crosses the stream", async () => {
   test.setTimeout(240_000);
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -488,6 +488,10 @@ test("the island's Open shows Things, a new light survives restart, and the play
         inApp("document.querySelector('.island-lights [aria-pressed=true]')?.textContent"),
       )
       .toBe("lantern");
+    if (SHOT_DIR)
+      await expect
+        .poll(() => inApp('getComputedStyle(document.querySelector(".island-goal")).opacity'))
+        .toBe("1");
     await shoot(desktop, "workshop-island-choice");
     await pressIsland(desktop, ".island-goal li.now button");
     const beside = page.getByRole("region", { name: "Editor group 2" });
@@ -514,6 +518,12 @@ test("the island's Open shows Things, a new light survives restart, and the play
     await shoot(desktop, "workshop-island-carry");
     await pressIsland(desktop, ".island-goal li.now button");
     await expect.poll(button).toBe("Open tree");
+    if (SHOT_DIR)
+      await expect
+        .poll(() =>
+          inApp('Number(getComputedStyle(document.querySelector(".island-title")).opacity)'),
+        )
+        .toBeGreaterThan(0.9);
     await shoot(desktop, "workshop-island-lit");
     await pressIsland(desktop, ".island-book");
     const lantern = "dialog[open] .island-guide-records button[aria-label*='lantern']";
@@ -528,11 +538,10 @@ test("the island's Open shows Things, a new light survives restart, and the play
     await pressIsland(desktop, ".island-goal li.now button");
     await expect
       .poll(() => inApp("document.querySelector('li.now')?.innerText"))
-      .toContain("Change its Word");
-    const group = desktop.page.getByRole("region", { name: "Editor group 2" });
-    const word = group.getByRole("group", { name: "Word", exact: true });
-    await word.getByRole("button").first().click();
-    const input = group.locator("[data-cell-editor] input");
+      .toContain("record title");
+    const panel = desktop.page.getByTestId("collection-record-panel");
+    await panel.getByRole("button", { name: "tree", exact: true }).click();
+    const input = panel.getByRole("textbox", { name: "Word", exact: true });
     await expect(input).toHaveValue("tree");
     await input.fill("stone");
     await input.press("Enter");

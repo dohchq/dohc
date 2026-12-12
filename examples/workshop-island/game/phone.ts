@@ -27,7 +27,8 @@ export const AWAY_LINES: Readonly<Record<string, string>> = {
     "Open Things. It opens over the island, and Back brings you right back.",
   "Click New record, type torch in Word, then press Enter.":
     "Tap + for a new record, type torch in Word, then tap Create.",
-  "Change its Word to stone, then press Enter.": "Change its Word to stone.",
+  "Click the record title, change its Word to stone, then press Enter.":
+    "Change its Word to stone.",
   "In Things, click New record, type a bright Word, then press Enter.":
     "Things opens over the island. Tap +, type a bright Word, then tap Create.",
   "Open History for Things.": "History is on your computer. On your phone, open Things instead.",

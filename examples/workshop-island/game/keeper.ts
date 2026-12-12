@@ -123,7 +123,7 @@ export const BEATS: Readonly<Record<number, Beat>> = {
         open: { label: "Open tree", record: LINES.tree },
       },
       {
-        text: "Change its Word to stone, then press Enter.",
+        text: "Click the record title, change its Word to stone, then press Enter.",
         done: (island) => !island.bankBlocked,
       },
       {

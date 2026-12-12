@@ -1454,7 +1454,8 @@ function App() {
       void openThings({ record: line }).then((opened) => {
         if (!opened || state.beat !== beat) return;
         state.opened = Math.max(state.opened, step);
-        if (thing && !AWAY) say(`Line ${line} (${thing.word}). Edit its Word in Things!`, true);
+        if (thing && !AWAY)
+          say(`Line ${line}. Click “${thing.word}” at the top to edit its Word.`, true);
       });
     },
     [openThings, say],
