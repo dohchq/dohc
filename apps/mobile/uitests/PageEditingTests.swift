@@ -109,9 +109,8 @@ final class PageEditingTests: XCTestCase {
     let above = NSPredicate { _, _ in typed.frame.maxY <= keyboard.frame.minY }
     XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: above, object: nil)], timeout: 15), .completed,
                    "The typed line should sit above the keyboard")
-    // A double tap selects a word and brings up the text menu. On the live page, a long press in this simulator only
-    // moves the caret.
-    typed.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.25)).doubleTap()
+    // Double-tap inside “Before” to open the text menu. A quarter of the way across the quote lands on a space.
+    typed.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.25)).doubleTap()
     let paste = app.menuItems["Paste"]
     let offered = paste.waitForExistence(timeout: 15)
     // The result bundle's screenshots stay on the runner, so the log says what showed instead.
