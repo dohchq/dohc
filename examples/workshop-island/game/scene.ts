@@ -158,8 +158,7 @@ export class Scene {
         }),
       ...added,
     ];
-    for (const thing of added)
-      this.positions.set(thing.line, spotPoint(thing.where, 0, 1, this.hand));
+    for (const thing of added) this.positions.delete(thing.line);
   }
 
   update(now: number, dt: number): Shown[] {

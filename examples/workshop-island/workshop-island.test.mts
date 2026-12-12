@@ -21,6 +21,7 @@ import {
   type Opened,
 } from "./game/crates.ts";
 import { Game } from "./game/game.ts";
+import { chart, course, home, sail } from "./game/starwake.ts";
 import { askAgent, openThings, teachWordRequest } from "./game/host.ts";
 import { AWAY_LINES } from "./game/phone.ts";
 import {
@@ -852,6 +853,47 @@ describe("Workshop Island visitor", () => {
   });
 });
 
+describe("Starwake", () => {
+  it("glides through stars with a light load and stops once at each new star with a heavy one", () => {
+    const sea = { start: 0, stars: [1, 3], reefs: [5], dock: 4, heavy: false };
+    const start = { at: 0, caught: 0 };
+    expect(sail(sea, start, "left")).toEqual(start);
+    expect(home(sea, sail(sea, start, "right"))).toBe(true);
+    const heavy = { ...sea, heavy: true };
+    const one = sail(heavy, start, "right");
+    expect(one).toEqual({ at: 1, caught: 1 });
+    const two = sail(heavy, one, "right");
+    expect(two).toEqual({ at: 3, caught: 3 });
+    expect(sail(heavy, two, "left")).toEqual({ at: 0, caught: 3 });
+    expect(course(heavy, start)).toEqual({ turns: 3, first: "right" });
+    expect(course({ ...sea, reefs: [1, 6] }, start)).toBeNull();
+  });
+
+  it("draws a repeatable chart from the Word and the island's tide", () => {
+    const old = chart("lantern", false, "0/0", 3);
+    expect(chart("lantern", false, "0/0", 3)).toEqual(old);
+    expect(chart("moon", false, "0/0", 3).sea).not.toEqual(old.sea);
+    expect(chart("lantern", false, "1/0", 3).sea).not.toEqual(old.sea);
+    expect(chart("lantern", false, "0/1", 3).sea).not.toEqual(old.sea);
+  });
+
+  it("brings light cargo home in three turns and solves later seas at par with either load", () => {
+    for (const heavy of [false, true])
+      for (let i = 0; i < 60; i++) {
+        const passage = 1 + (i % 10);
+        const { sea, par } = chart("star " + i, heavy, "3/" + i, passage);
+        if (!heavy && passage === 1) expect(par).toBe(3);
+        let boat = { at: sea.start, caught: 0 };
+        for (let turn = 0; turn < par; turn++) {
+          const hint = course(sea, boat)!;
+          expect(hint.turns).toBe(par - turn);
+          boat = sail(sea, boat, hint.first!);
+        }
+        expect(home(sea, boat)).toBe(true);
+      }
+  });
+});
+
 describe("Workshop Island keeper", () => {
   it("glides between tiles as it walks, facing each way it goes", () => {
     const k: Walker = {
@@ -927,6 +969,19 @@ describe("Workshop Island keeper", () => {
       // dohc's words: a Collection and its records.
       expect(line, line).not.toMatch(/ledger|table/i);
     }
+  });
+
+  it("keeps a new light within reach on an immediate pickup", () => {
+    const game = new Game([...OPENING], world, { send: async () => {}, read: async () => [] });
+    game.update(1000, 16);
+    game.read([...OPENING, { line: 15, word: "lantern", where: "beach", version: 1 }]);
+    game.update(1056, 56);
+    const light = game.shown.find((item) => item.line === 15)!;
+    game.walkTo({ x: Math.floor(light.x / TILE), y: Math.floor(light.y / TILE) }, () =>
+      game.interact(15),
+    );
+    for (let now = 1072; now < 2000; now += 16) game.update(now, 16);
+    expect(game.island.held?.word).toBe("lantern");
   });
 
   it("offers lasting lights and follows a real record all the way to the lamp", () => {

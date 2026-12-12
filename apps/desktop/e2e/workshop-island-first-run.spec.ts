@@ -548,6 +548,21 @@ test("the island's Open shows Things, a new light survives restart, and the play
     await desktop.page.keyboard.press("Escape");
     await expect.poll(() => inApp("document.activeElement?.className")).toBe("island-canvas");
 
+    await pressIsland(desktop, ".island-sail");
+    const score = () => inApp("document.querySelector('.wake-score span')?.textContent");
+    await expect.poll(score).toBe("Turns 0 · Par 3");
+    await desktop.page.keyboard.press("ArrowLeft");
+    await expect.poll(score).toBe("Turns 1 · Par 3");
+    await pressIsland(desktop, ".wake-lane.down");
+    await expect.poll(score).toBe("Turns 2 · Par 3");
+    await desktop.page.keyboard.press("ArrowLeft");
+    await expect
+      .poll(() => inApp("document.querySelector('.wake-next')?.textContent"))
+      .toBe("Next passage");
+    await shoot(desktop, "workshop-island-starwake");
+    await desktop.page.keyboard.press("Escape");
+    await expect.poll(() => inApp("document.activeElement?.className")).toBe("island-canvas");
+
     // Apply what the lamp taught to an existing record, using the panel the tree opens.
     await pressIsland(desktop, ".island-goal li.now button");
     await expect

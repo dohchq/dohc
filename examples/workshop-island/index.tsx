@@ -11,6 +11,7 @@ import {
 } from "dohc/app";
 import worldJson from "./world.json";
 import { FieldGuide, WordSprite } from "./FieldGuide.tsx";
+import { Starwake } from "./Starwake.tsx";
 import { bakeAhead } from "./game/art.ts";
 import {
   createIslandAudio,
@@ -301,6 +302,13 @@ function App() {
     done: number;
   } | null>(null);
   const [book, setBook] = useState(false);
+  const [sailing, setSailing] = useState<"ashore" | "at sea" | null>(null);
+  const [choice, choose] = useState(LIGHTS[0]);
+  const paused = useRef(false);
+  const preview = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    paused.current = sailing === "at sea";
+  }, [sailing]);
   const [requested, setRequested] = useState<number | null>(null);
   const [parcel, setParcel] = useState<{ readonly line: number; readonly word: string } | null>(
     null,
@@ -348,6 +356,7 @@ function App() {
     beat: 0,
     // The furthest beat reached, and the step the panel marked last (-1 just after a beat changes).
     reached: 0,
+    stars: [] as readonly number[],
     step: -1,
     introduced: new Set<number>(),
     hint: 0,
@@ -457,6 +466,7 @@ function App() {
 
   // The keeper's next line, on its tick or straight after Next.
   const stepCaption = useCallback(() => {
+    if (paused.current) return;
     const now = performance.now();
     setCaption((current) => {
       const shown = nextCaption(current, ui.current, now);
@@ -509,7 +519,7 @@ function App() {
     // Out of sight, as under a phone's Things, the keeper waits, and a line on screen keeps its time.
     let hiddenAt = 0;
     const seen = () => {
-      if (document.hidden) hiddenAt = performance.now();
+      if (document.hidden || paused.current) hiddenAt ||= performance.now();
       else if (hiddenAt) {
         const gap = performance.now() - hiddenAt;
         hiddenAt = 0;
@@ -521,6 +531,7 @@ function App() {
     };
     document.addEventListener("visibilitychange", seen);
     const timer = window.setInterval(() => {
+      seen();
       if (!document.hidden) stepCaption();
     }, 120);
     return () => {
@@ -1004,7 +1015,8 @@ function App() {
       frame = 0;
       if (document.hidden) return;
       frame = requestAnimationFrame(tick);
-      step(time);
+      if (!paused.current) step(time);
+      else last = time;
     };
     const step = (time: number) => {
       const real = Math.max(0, Math.min(64, time - last));
@@ -1154,6 +1166,8 @@ function App() {
         game: g,
         island,
         keeper: keeperView,
+        stars: state.stars,
+        preview: state.step <= 1 && beat === 1 ? preview.current : undefined,
         waypoint:
           state.barrelBurst &&
           !state.bottles?.active &&
@@ -1857,7 +1871,8 @@ function App() {
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
-      if (event.target instanceof Element && event.target.closest("dialog")) return;
+      if (paused.current || (event.target instanceof Element && event.target.closest("dialog")))
+        return;
       // Escape puts the chart and the cards away, even from their own buttons, and returns focus to the canvas.
       if (event.code === "Escape") {
         closeChart();
@@ -2089,6 +2104,19 @@ function App() {
     audio.current.muted = !audio.current.muted;
     setMuted(audio.current.muted);
   };
+  function openStep(
+    beat: number,
+    index: number,
+    open: Omit<NonNullable<Step["open"]>, "label"> = {},
+  ) {
+    if (open.record) return openRecord(open.record);
+    const opened = open.file ? openOwn(open.file) : openThings({ history: open.history && !AWAY });
+    void opened.then((ok) => {
+      const state = ui.current;
+      if (ok && state.beat === beat) state.opened = Math.max(state.opened, index);
+    });
+  }
+
   const beat = game.current?.island.current ?? 1;
   const crateShown = crate && (crate.out || crate.kept.length > 0) ? crate : null;
   // The chart's lines, read at its board, or once every crate is kept until they're put away.
@@ -2163,20 +2191,17 @@ function App() {
       {guide && burst && guide.beat < 8 && !ending && !bottle && !crateShown && (
         <GoalPanel
           key={guide.beat}
+          choice={choice}
+          onPreview={(word) => {
+            if (word) choose(word);
+            preview.current = word;
+            if (word) audio.current?.sfx("tick");
+          }}
           island={guide.island}
           beat={guide.beat}
           step={guide.step}
           done={guide.done}
-          onOpen={(index, open) => {
-            if (open.record) return openRecord(open.record);
-            const opened = open.file
-              ? openOwn(open.file)
-              : openThings({ history: open.history && !AWAY });
-            void opened.then((ok) => {
-              const state = ui.current;
-              if (ok && state.beat === guide.beat) state.opened = Math.max(state.opened, index);
-            });
-          }}
+          onOpen={(index, open) => openStep(guide.beat, index, open)}
           onGo={() => {
             const g = game.current;
             if (!g?.settledIsland || g.island !== guide.island) return;
@@ -2320,7 +2345,25 @@ function App() {
       {showStart && things && !pageTurn && (
         <div className="island-welcome">
           <h1>Workshop Island</h1>
-          <p>Write the world back to life.</p>
+          <p>The stars fell into the sea. Bring them home.</p>
+          {LIGHTS.length > 0 && guide?.beat === 1 && (
+            <div className="island-launch">
+              <strong>
+                {AWAY
+                  ? "Pick a light. In Things, tap + and enter its Word."
+                  : "Pick a light to make in Things"}
+              </strong>
+              <Lights
+                onPick={(word) => {
+                  begin();
+                  choose(word);
+                  preview.current = word;
+                  canvas.current?.focus();
+                  openStep(1, 0);
+                }}
+              />
+            </div>
+          )}
         </div>
       )}
       {showStart && things && (
@@ -2468,16 +2511,53 @@ function App() {
         />
       )}
       {!showStart && things && !held && !ending && !tockCard && !parcel && !unread && (
-        <button
-          className="island-book"
-          type="button"
-          onClick={() => {
-            game.current?.releaseAll();
-            setBook(true);
+        <div className="island-tools">
+          {guide && guide.beat > 1 && things.some((t) => isSpot(t.where)) && (
+            <button
+              type="button"
+              className="island-sail"
+              title="Sail for fallen stars"
+              onClick={() => {
+                begin();
+                game.current?.releaseAll();
+                setSailing("at sea");
+              }}
+            >
+              <WordSprite art="boat" /> Starwake
+            </button>
+          )}
+          <button
+            className="island-book"
+            title="Field guide"
+            type="button"
+            onClick={() => {
+              game.current?.releaseAll();
+              setBook(true);
+            }}
+          >
+            <WordSprite art="map" /> Field guide
+          </button>
+        </div>
+      )}
+      {sailing && things && (
+        <Starwake
+          keys={KEYS}
+          open={sailing === "at sea"}
+          onWin={(stars) => {
+            ui.current.stars = stars;
           }}
-        >
-          <WordSprite art="map" /> Field guide
-        </button>
+          world={WORLD}
+          things={things}
+          bottles={bottle?.read ?? 0}
+          crates={crate?.kept.length ?? 0}
+          scoring={!!bottle?.open || !!crate?.open}
+          audio={audio.current}
+          onClose={(line) => {
+            setSailing("ashore");
+            canvas.current?.focus();
+            if (line !== undefined) openRecord(line);
+          }}
+        />
       )}
       {book && things && (
         <FieldGuide
@@ -2662,6 +2742,24 @@ const JOURNEY = [
   "Raise the sun",
 ];
 
+function Lights({ choice, onPick }: { choice?: string; onPick: (word: string) => void }) {
+  return (
+    <div className="island-lights" role="group" aria-label="Choose a light">
+      {LIGHTS.map((word) => (
+        <button
+          type="button"
+          key={word}
+          aria-pressed={choice === undefined ? undefined : word === choice}
+          onClick={() => onPick(word)}
+        >
+          <WordSprite art={kindOf(WORLD, word).art} />
+          {word}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function GoalPanel(props: {
   island: Island;
   beat: number;
@@ -2669,6 +2767,8 @@ function GoalPanel(props: {
   done: number;
   onOpen: (index: number, open: NonNullable<Step["open"]>) => void;
   onGo: () => void;
+  choice: string | undefined;
+  onPreview: (word?: string) => void;
   onAsk: (text: string) => void;
   onFocus: () => void;
 }) {
@@ -2677,7 +2777,7 @@ function GoalPanel(props: {
   const [hidden, setHidden] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [answer, setAnswer] = useState<string | null>(null);
-  const [choice, choose] = useState(LIGHTS[0]);
+  const { choice } = props;
   if (hidden)
     return (
       <button type="button" className="island-goal-show" onClick={() => setHidden(false)}>
@@ -2716,7 +2816,14 @@ function GoalPanel(props: {
         >
           {expanded ? "Show less" : "All steps"}
         </button>
-        <button type="button" className="quiet" onClick={() => setHidden(true)}>
+        <button
+          type="button"
+          className="quiet"
+          onClick={() => {
+            setHidden(true);
+            props.onPreview();
+          }}
+        >
           Hide
         </button>
       </div>
@@ -2727,19 +2834,7 @@ function GoalPanel(props: {
       </div>
       <h2>{goal}</h2>
       {opening && current === 0 && LIGHTS.length > 0 && (
-        <div className="island-lights" role="group" aria-label="Choose a light">
-          {LIGHTS.map((word) => (
-            <button
-              type="button"
-              key={word}
-              aria-pressed={word === choice}
-              onClick={() => choose(word)}
-            >
-              <WordSprite art={kindOf(WORLD, word).art} />
-              {word}
-            </button>
-          ))}
-        </div>
+        <Lights choice={choice} onPick={props.onPreview} />
       )}
       <ol aria-live="polite">
         {steps.map((step, index) => {
@@ -2755,7 +2850,7 @@ function GoalPanel(props: {
           let text = phoneWords(step.text);
           if (beat === 1 && index === 1) text = text.replace("torch", () => choice ?? "a light");
           if (now && opening && current === 0 && !AWAY && choice)
-            text = `Make “${choice}” in Things and it’ll wash up here.`;
+            text = `Write “${choice}” in Things. Watch the beach.`;
           if (now && fullHands)
             text = phoneWords("Click the barrel to put down what you're carrying first.");
           if (now && beat === 2 && index === 2 && go && island.held)
