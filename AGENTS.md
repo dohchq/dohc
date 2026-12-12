@@ -1,35 +1,35 @@
 # dohc
 
-dohc is a local-first desktop app, phone app, and runtime for personal apps. People and their agents work on files, pages, Collections, chats, and source-backed web apps inside one workspace folder. Early alpha; no external users yet.
+dohc runs personal web apps on desktop and phone. People and agents work in a local-first workspace folder. The product is in early alpha.
 
 ## Product boundaries
 
-- **Local first and user owned.** Local work needs no account or network. Keep data inspectable and exportable without dohc.
-- **Useful without apps or agents.** Routine work in pages, Collections, and chat requires no programming or agent. Controls perform their named action; never open an agent prompt from a control.
-- **Built for humans and agents.** Route UI, CLI, and MCP actions through one shared operation with the same storage, permissions, and history.
-- **Strict foundation, free workflow.** Enforce ownership, identity, permissions, sync, history, and isolation in the runtime; never ship fixed workflows, mandatory templates, or hardcoded business apps.
-- **No backward compatibility.** Replace obsolete internal contracts and update callers, tests, and docs together. Remove dead paths and fallbacks. Shipped engine migrations are append-only.
+Get human approval before breaking a boundary or invariant.
 
-## Non-checkable invariants
+- Local work needs no account or network. Keep data inspectable and exportable without dohc.
+- Pages, Collections, and chat work without code or agents. Controls perform their named action. Keep fixed workflows, mandatory templates, and business apps out of the core. Users choose their agents.
+- Route UI, CLI, and MCP through one operation with the same storage, permissions, and history. Enforce ownership, sync, and isolation in the runtime. Derive access server-side. Never trust client-supplied identity.
+- Keep app source editable. Sandbox apps and previews. Allow requests only for explicitly granted data and capabilities.
 
-- **Server derives authorization.** Never trust client-supplied identity.
-- **Sandbox apps and previews.** Grant explicit data and capabilities; make requesting unexposed data impossible in the contract.
-- **Live Y.Doc is canonical.** The engine writes Markdown on settlement.
-- **Workspace switch safety.** Read workspace data in renderer components/hooks via `useWorkspaceQuery`. Guard any other async result with a request token or abort signal so workspace A never repaints workspace B.
-- **Error routing and recovery.** Show whole-workspace failures as a top bar; other failures go to bottom-right toasts and Notices with Try again and copy (or in-place for a control's own input or open dialog). Give reversible changes an undo path; warn with the real recovery path before irreversible actions.
-- **Measure before adding limits.** Set limits above healthy use; rejection errors name the limit, unit, and actual usage.
-- **Effect cleanup.** In main/services/Node packages using Effect, preserve native resource limits, wait for owned resources to close, and report the first error rather than a cleanup error.
+## Invariants
 
-## Workflow & verification
+- Edit live pages through the canonical Y.Doc. The engine writes Markdown on settlement.
+- In desktop renderer components and hooks, read workspace data with `useWorkspaceQuery`. Guard other async results with a token or abort signal so workspace A cannot repaint B.
+- Make undo visible. Warn before irreversible actions and state the actual recovery path.
+- Set limits above measured healthy use. Report the limit, unit, and actual usage on rejection.
+- With Effect, preserve native resource limits, await cleanup, and keep the first error.
 
-- Work in an isolated worktree, profile, and disposable workspace; stop only PIDs you started. Never run fork PR code on maintainer hosts.
-- Run package `typecheck` and focused tests while editing, plus `pnpm lint`, `pnpm fmt`, and `pnpm test:repo:source`. Never run bare `cargo` (use the `rust-gate` skill).
-- Test observable behavior without sleeps; write fail-first tests for bug fixes.
+## Make a change
+
+- Replace obsolete internal contracts, updating callers, tests, and docs together. Remove dead paths and fallbacks. Shipped engine migrations are append-only.
+- Follow the [verification guide](docs/engineering/verify-agent-work.md) for setup, desktop QA, and PRs. Isolate your worktree, build, profile, and disposable workspace. Stop only processes you started. Never run fork PR code on maintainer hosts.
+- Show a failing check before fixing a bug and a pass afterward. Test observable behavior. Wait for conditions instead of sleeping.
+- Typecheck affected packages and run focused tests. Format JS and TS with `pnpm fmt`. Run `pnpm test:repo:source`, which includes lint and format checks.
+- Use [rust-gate](.agents/skills/rust-gate/SKILL.md) for Rust checks. Never run bare Cargo.
 
 ## Read when relevant
 
-- UI copy, controls, or surfaces: [.agents/skills/dohc-interface/SKILL.md](.agents/skills/dohc-interface/SKILL.md)
-- Prose or comments: [.agents/skills/dohc-writing/SKILL.md](.agents/skills/dohc-writing/SKILL.md)
-- Phone app: [apps/mobile/AGENTS.md](apps/mobile/AGENTS.md)
-- Canonical terms: [CONTEXT.md](CONTEXT.md)
-- Sign-in, sharing, sandboxes, publishing: [docs/engineering/security-boundaries.md](docs/engineering/security-boundaries.md)
+- [Phone app](apps/mobile/AGENTS.md)
+- [UI, copy, and error placement](.agents/skills/dohc-interface/SKILL.md)
+- [Prose and comments](.agents/skills/dohc-writing/SKILL.md) and [product terms](CONTEXT.md)
+- [Sign-in, sharing, sandboxing, and publishing](docs/engineering/security-boundaries.md)

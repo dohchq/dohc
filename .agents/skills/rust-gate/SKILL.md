@@ -1,81 +1,31 @@
 ---
 name: rust-gate
-description: >-
-  Run the canonical Rust engine gate within the host's build budget: disk
-  preflight, build-slot queueing, capped cargo parallelism, and a verdict read
-  from the summary block. Use for local Rust PR verification,
-  whenever a task says to run the Rust gate or cargo checks for
-  the workspace, and before starting any long cargo build outside the gate.
+description: Run dohc Rust checks, verify a Rust PR locally, or budget a long Cargo build.
 ---
 
-# Run the Rust gate
+# Rust checks
 
-One verification owner runs the full engine gate for matching changes. Other agents reuse its evidence.
-For PR verification, use `pnpm verify:pr --base <target-ref> --job rust` to include tool checks and evidence.
+One owner runs the full gate. Reuse a passing result that covers the change.
 
-The gate is one command. Run it from the root of the worktree you want
-judged:
+- For local PR verification, run `pnpm verify:pr --base <target-ref> --job rust` to include tool checks and evidence.
+- For the engine gate alone, run `node tools/rust-engine-program/run-rust-checks.mjs` from the worktree root.
+- If Cargo cannot find nextest, follow [tool setup](../../../docs/engineering/verify-agent-work.md#prepare-the-checkout). Match `CARGO_NEXTEST_VERSION` in [PR checks](../../../.github/workflows/pr-checks.yml).
 
-```
-node tools/rust-engine-program/run-rust-checks.mjs
-```
+## Verify the result
 
-Run the gate for a verdict. The verifier
-(`tools/rust-engine-program/require-ci-pass-verdict.mjs`) accepts only the
-gate's evidence line.
+Require a complete `== summary ==` with every row passing. Exit status alone is insufficient.
+Check for both `doctests` and `reader tests`. The workspace run covers neither.
+Paste the `EVIDENCE` line into the PR. The [verifier](../../../tools/rust-engine-program/require-ci-pass-verdict.mjs) parses that line.
+For gate or build changes, include before and after seconds per step.
 
-The test steps run through cargo-nextest. If the `test --workspace` step
-fails with "no such command: nextest", install the version CI pins
-(`.github/workflows/pr-checks.yml`, `CARGO_NEXTEST_VERSION`):
+## If the gate stalls
 
-```
-cargo install cargo-nextest --locked --version 0.9.143
-```
-
-The separate `doctests` row is required: nextest runs no doctests by
-design, and that row is what proves the workspace's doctests still ran.
-
-The `reader tests` row is required too. The workspace run skips the ignored
-Markdown reader regressions. This row builds a reader and runs exactly those
-regressions with it.
-
-## What the gate does for you
-
-On a host with a build-slot root, the gate keeps to a shared build budget, so
-several worktrees can build at once without exhausting the machine. It checks
-free disk, takes a build slot before any cargo runs, caps cargo's parallelism,
-and records the caps in the evidence line. You set none of this up.
-[`build-slot.mjs`](../../../tools/rust-engine-program/build-slot.mjs) holds the
-slot count, the caps, and each host's default slot root, which
-`DOHC_BUILD_SLOT_ROOT` overrides. A host with no slot root, such as a CI runner,
-runs uncapped.
-
-## Read the verdict correctly
-
-Read the `== summary ==` block. Do not trust the exit code alone: the gate
-can exit 0 while its own summary says FAIL. The evidence line under
-`EVIDENCE` is what you paste into the PR body.
-
-Each summary row carries its wall-clock seconds. If you change the gate
-or the build configuration, compare the step times before and after, and put
-the numbers in the PR.
-
-## When the gate waits or refuses
-
-- `waiting for a build slot` means other worktrees are building. Let it queue.
-  It prints who holds the slots. Do not delete another worktree's slot
-  directory while its owner is alive.
-- The gate refuses to start below 40 GB free disk, and the refusal names the
-  free space it saw. Prune stale out-of-repo cargo target directories and stale
-  worktree `target/` directories, then rerun. `DOHC_GATE_DISK_FLOOR_GB`
-  overrides the floor.
-- If the gate's output goes quiet for more than 30 minutes inside one step,
-  the step may be deadlocked. Investigate the step; do not kill unrelated
-  processes.
+- Waiting for a build slot is normal. Let it queue. Leave other owners' slots and processes alone.
+- Below the disk floor (40 GB by default), free space from your own unused build output and retry.
+- After 30 minutes without output in one step, investigate a possible deadlock.
 
 ## Cargo outside the gate
 
-A long cargo build outside the gate must respect the same budget. Cap it
-with `CARGO_BUILD_JOBS` (the gate's share is `cores / 4`), or run the gate
-instead of ad-hoc steps. Parallel uncapped cargo builds across worktrees can
-exhaust memory on a shared host.
+On shared hosts the gate checks disk, takes a slot, and caps parallelism. Hosts without a slot root run uncapped.
+For long builds outside the gate, set `CARGO_BUILD_JOBS` to the same share (one quarter of cores, rounded down, minimum one).
+[build-slot.mjs](../../../tools/rust-engine-program/build-slot.mjs) defines the budget, slot roots, and overrides.
