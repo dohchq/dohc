@@ -305,7 +305,7 @@ function App() {
   const [sailing, setSailing] = useState<"ashore" | "at sea" | null>(null);
   const [choice, choose] = useState(LIGHTS[0]);
   const paused = useRef(false);
-  const preview = useRef<string | undefined>(undefined);
+  const preview = useRef<string | undefined>(LIGHTS[0]);
   useLayoutEffect(() => {
     paused.current = sailing === "at sea";
   }, [sailing]);
@@ -1167,7 +1167,7 @@ function App() {
         island,
         keeper: keeperView,
         stars: state.stars,
-        preview: state.step <= 1 && beat === 1 ? preview.current : undefined,
+        preview: state.barrelBurst && state.step <= 1 && beat === 1 ? preview.current : undefined,
         waypoint:
           state.barrelBurst &&
           !state.bottles?.active &&
@@ -2345,7 +2345,7 @@ function App() {
       {showStart && things && !pageTurn && (
         <div className="island-welcome">
           <h1>Workshop Island</h1>
-          <p>The stars fell into the sea. Bring them home.</p>
+          <p>Light the lamp. Bring the stars home.</p>
           {LIGHTS.length > 0 && guide?.beat === 1 && (
             <div className="island-launch">
               <strong>

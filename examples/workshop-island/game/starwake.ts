@@ -73,14 +73,15 @@ export function chart(word: string, heavy: boolean, tide: string, passage: numbe
   const par = (sea: Sea) => course(sea, { at: sea.start, caught: 0 })!.turns;
   if (passage === 1) return { sea: practice, par: par(practice) };
   const count = Math.min(4, 2 + Math.floor(passage / 3));
+  const target = Math.min(12, 3 + passage);
   let best = { sea: practice, par: 0 };
   for (let attempt = 0; attempt < 36; attempt++) {
     const cells = Array.from({ length: 36 }, (_, i) => i).filter((i) => i !== 30 && i !== 5);
     const take = () => cells.splice(random(cells.length), 1)[0]!;
     const sea = make(Array.from({ length: 7 }, take), Array.from({ length: count }, take));
     const path = course(sea, { at: sea.start, caught: 0 });
-    if (path && path.turns > best.par) best = { sea, par: path.turns };
-    if (best.par >= Math.min(12, 3 + passage)) break;
+    if (path && path.turns > best.par && path.turns <= target + 2) best = { sea, par: path.turns };
+    if (best.par >= target) break;
   }
   return best.par ? best : { sea: practice, par: par(practice) };
 }

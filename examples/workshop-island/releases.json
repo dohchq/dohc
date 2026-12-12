@@ -360,7 +360,7 @@
       "files": {
         "FieldGuide.tsx": "21c5bf512f4b3521a818bc2bb333e00b36c7fdc1a0c73ba0d3f05eb65f09da6c",
         "README.md": "55e97e9a1642f13c85d50fade18a25caf7b921e7e4def0a18900b447cc6d2e16",
-        "Starwake.tsx": "ce3e1b9ce1dff382093a949c657d8ed83376ed037545b949b56c6e770085562a",
+        "Starwake.tsx": "99f3b3561b8eba91fbcd01fa8d8be8aeb6990eecb495e0f7b24d9078e1e83e9d",
         "app.publish.json": "ac1fccc9705fced55dfb3821592f5d08022e25491e0be22d321818d0e821c08b",
         "dataset.json": "663e614d52c61295e4a6678a89fc74c093f418f0ea4690231fc51c75996091af",
         "field-guide.css": "3645edf93757d5feb7363e9caac9fd50d12ddc42d498ef712a349a12cba22929",
@@ -379,15 +379,15 @@
         "game/progress.ts": "be8002d768c0f6f158033a9ba85f51d140cccb8ac894cac0a2336eec5ea53fcf",
         "game/render.ts": "cde5f4d4cbf2ba2551258c44d03c2a3c4673c538e9930dc4ca6cd9dad4413598",
         "game/scene.ts": "8293346c9f1235e3b006fe1d2347563626fde8acad624721397d933d4e277709",
-        "game/starwake.ts": "e1bc7486a49b49a33de27b8916fe9bf939b9b968ae73e73770d644425e434d79",
+        "game/starwake.ts": "a2b92633f8028c7ec6b68f1a9c445dafefdf5a165b1ac44fab617d4d5e55ade5",
         "game/types.ts": "b10411f2579b92da8f37201b4cc1974985dee5b3f7698f4facf0dc1e2ef78e10",
         "game/world.ts": "b2f1e18625960b51b15437e521cd4dd27b445b272da74a4d0ff8f189267d3c6e",
         "game/writer.ts": "644eb5fbc20bfb9b1d9338853d74cc8d1e596251111471a77dd49e1f87a26393",
-        "index.tsx": "b3b99460c1a2b10c0d5b24da1867cc7a99db8bdbe6b53f7087c47c703a75c577",
+        "index.tsx": "0cb88540b426d968c166753ec51010231064be4548d00ca8d237a1c985f92158",
         "operations.js": "6e86a5087772d646bf563da7b5e0b65150c22e7bfef9f44d6d185052b4807a08",
         "schema.sql": "8c7b02a4ff06d86b145b4d755733fd42ca070c072e057e30be33f573cee3dd00",
-        "starwake.css": "25bea3ce6b826e0b735f5c284676598bf25488772c5628cf83958b88360e90da",
-        "styles.css": "644c99bc9ce51034596fefdf5194c308d078a32ebf756bfe51829d2c5d7affba",
+        "starwake.css": "e17eef767e629515c51d8599d7950096884aca94a733cf1c2e4b8a2c24224954",
+        "styles.css": "10f03dc1b1ef2f11b67a5b0f1f53a0664d588dc061cb8341f5d02cd786237361",
         "world.json": "11b8060497b69f84a51e191f2089675d53d20b6c6aae4acf6c1bb7fae6c7069d"
       }
     }

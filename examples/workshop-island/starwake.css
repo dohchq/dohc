@@ -27,7 +27,7 @@ dialog.starwake {
   letter-spacing: -0.025em;
   text-shadow: 0 2px 0 #111934;
 }
-.starwake header span, .wake-score span {
+.wake-score span {
   color: #c4e8fb;
   font: 600 13px var(--wi-mono);
 }
@@ -137,6 +137,16 @@ dialog.starwake {
   .wake-manifest { margin-top: 9px; padding-top: 9px; }
   .wake-log small { margin-top: 5px; font-size: 12px; }
   .starwake button { padding: 10px 7px; }
+}
+@media (min-width: 540px) and (max-height: 540px) {
+  dialog.starwake { padding: 10px 14px; width: min(780px, calc(100vw - 12px)); }
+  .starwake header { margin-bottom: 8px; }
+  .wake-layout { grid-template-columns: minmax(0, min(52%, 100dvh - 100px)) minmax(248px, 1fr); gap: 14px; }
+  .wake-sea { width: 100%; }
+  .wake-sky { display: none; }
+  .wake-log p { margin: 0 0 5px; font-size: 14px; }
+  .wake-manifest { margin-top: 8px; padding-top: 8px; }
+  .wake-log small { margin-top: 5px; font-size: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .wake-sea .wake-ship { transition: none; }

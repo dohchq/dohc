@@ -412,7 +412,7 @@ export function Starwake(props: {
           </small>
           <small>
             {bottles || crates
-              ? `Tide ${1 + bottles + crates} · ${bottles} bottles read · ${crates} crates cleared`
+              ? `Tide ${1 + bottles + crates} · ${bottles} ${bottles === 1 ? "bottle" : "bottles"} read · ${crates} ${crates === 1 ? "crate" : "crates"} cleared`
               : "Read a bottle or clear a crate to shift the tide."}
           </small>
         </div>

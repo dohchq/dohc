@@ -869,6 +869,13 @@ describe("Starwake", () => {
     expect(course({ ...sea, reefs: [1, 6] }, start)).toBeNull();
   });
 
+  it("keeps the first two passages short for every starting light", () => {
+    for (const word of lightChoices(world)) {
+      expect(chart(word, false, "0/0", 1).par).toBe(3);
+      expect(chart(word, false, "0/0", 2).par).toBeLessThanOrEqual(7);
+    }
+  });
+
   it("draws a repeatable chart from the Word and the island's tide", () => {
     const old = chart("lantern", false, "0/0", 3);
     expect(chart("lantern", false, "0/0", 3)).toEqual(old);
