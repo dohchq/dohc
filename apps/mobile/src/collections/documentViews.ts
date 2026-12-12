@@ -1,5 +1,6 @@
 import { collectionWords } from "@dohc/interface-words/collections";
-import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
+import { compareCodePoints } from "@dohc/workspace-contracts/chat-order";
+import type { FieldDefinition, ViewSort } from "@dohc/workspace-contracts/collection";
 import type { RecordValue } from "../server/phoneCollections";
 import type {
   DocumentCollectionRecord,
@@ -14,7 +15,7 @@ import { dateOf, dayOf, rowText, shownValue } from "./collectionFields";
 export type RecordSort = { readonly field: string | null; readonly ascending: boolean };
 
 /** A way to show the records: a list, a board grouped by one field, or a calendar by one date field. */
-export type PhoneView = { readonly name: string; readonly sort: RecordSort | null } & (
+export type PhoneView = { readonly name: string; readonly sort: readonly ViewSort[] } & (
   | { readonly kind: "list" }
   | { readonly kind: "board"; readonly field: FieldDefinition }
   | { readonly kind: "calendar"; readonly field: string }
@@ -33,11 +34,7 @@ export function phoneViews(collection: DocumentCollectionSummary): readonly Phon
   const views: PhoneView[] = [];
   for (const view of collection.views ?? []) {
     if (!view) continue;
-    const first = view.sort[0];
-    const base = {
-      name: view.name,
-      sort: first ? { field: first.field, ascending: first.direction === "asc" } : null,
-    };
+    const base = { name: view.name, sort: view.sort };
     if (view.kind === "table") views.push({ ...base, kind: "list" });
     else if (view.kind === "board") {
       const field = fields.find((f) => f.name === view.groupBy && f.type !== "button") ?? select;
@@ -48,13 +45,13 @@ export function phoneViews(collection: DocumentCollectionSummary): readonly Phon
     }
   }
   const has = (kind: PhoneView["kind"]) => views.some((view) => view.kind === kind);
-  if (!has("list")) views.unshift({ name: collectionWords.list, sort: null, kind: "list" });
+  if (!has("list")) views.unshift({ name: collectionWords.list, sort: [], kind: "list" });
   if (!has("board") && select)
-    views.push({ name: collectionWords.board, sort: null, kind: "board", field: select });
+    views.push({ name: collectionWords.board, sort: [], kind: "board", field: select });
   if (!has("calendar") && dates[0])
     views.push({
       name: collectionWords.calendar,
-      sort: null,
+      sort: [],
       kind: "calendar",
       field: dates[0].name,
     });
@@ -75,7 +72,7 @@ export const chosenView = (views: readonly PhoneView[], key: string | null): Pho
 
 /** Whether a view needs every record the phone can read: a board, a calendar, or a sorted list. */
 export const viewReadsAll = (view: PhoneView | null) =>
-  view !== null && (view.kind !== "list" || view.sort !== null);
+  view !== null && (view.kind !== "list" || view.sort.length > 0);
 
 export const isEmptyValue = (value: RecordValue | undefined) =>
   value === null ||
@@ -95,6 +92,36 @@ export function splitRelation(
     else if (!isEmptyValue(item)) unlinked.push(item!);
   }
   return { linked, unlinked };
+}
+
+const valueKinds = ["undefined", "null", "boolean", "number", "string", "array", "object"];
+const valueKind = (value: RecordValue | undefined) =>
+  valueKinds.indexOf(value === null ? "null" : Array.isArray(value) ? "array" : typeof value);
+
+function compareSavedValues(a: RecordValue | undefined, b: RecordValue | undefined): number {
+  if (a === b) return 0;
+  const kind = valueKind(a) - valueKind(b);
+  if (kind) return kind;
+  if (typeof a === "number" || typeof a === "boolean") return Number(a) - Number(b);
+  if (typeof a === "string" && typeof b === "string") return compareCodePoints(a, b);
+  return compareCodePoints(JSON.stringify(a), JSON.stringify(b));
+}
+
+/** The desktop query breaks ties by path. The phone keeps one record per path. */
+export function sortViewRecords(
+  records: readonly DocumentCollectionRecord[],
+  sort: readonly ViewSort[],
+): readonly DocumentCollectionRecord[] {
+  if (!sort.length) return records;
+  return [...records].sort((a, b) => {
+    for (const { field, direction } of sort) {
+      const x = Object.hasOwn(a.values, field) ? a.values[field] : undefined;
+      const y = Object.hasOwn(b.values, field) ? b.values[field] : undefined;
+      const order = compareSavedValues(x, y);
+      if (order) return direction === "asc" ? order : -order;
+    }
+    return compareCodePoints(a.path, b.path);
+  });
 }
 
 function compareValues(a: RecordValue, b: RecordValue): number {

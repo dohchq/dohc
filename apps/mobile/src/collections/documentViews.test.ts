@@ -13,6 +13,7 @@ import {
   filterRecords,
   phoneViews,
   sortRecords,
+  sortViewRecords,
   splitRelation,
   viewReadsAll,
 } from "./documentViews";
@@ -60,16 +61,16 @@ const titles = (records: readonly DocumentCollectionRecord[]) => records.map((r)
 describe("phoneViews", () => {
   it("adds List, a Board by the first select and a Calendar by the first date field without saved views", () => {
     expect(phoneViews(collection([{ name: "Name", type: "text" }]))).toEqual([
-      { name: "List", sort: null, kind: "list" },
+      { name: "List", sort: [], kind: "list" },
     ]);
     expect(phoneViews(collection([due, status, { name: "Later", type: "date" }]))).toEqual([
-      { name: "List", sort: null, kind: "list" },
-      { name: "Board", sort: null, kind: "board", field: status },
-      { name: "Calendar", sort: null, kind: "calendar", field: "Due" },
+      { name: "List", sort: [], kind: "list" },
+      { name: "Board", sort: [], kind: "board", field: status },
+      { name: "Calendar", sort: [], kind: "calendar", field: "Due" },
     ]);
   });
 
-  it("keeps saved views in order with their first sort, and adds only the kinds none of them is", () => {
+  it("keeps saved views in order with their saved sort, and adds only the kinds none of them is", () => {
     const views = phoneViews(
       collection(
         [status, due, done],
@@ -87,9 +88,9 @@ describe("phoneViews", () => {
       ),
     );
     expect(views).toEqual([
-      { name: "Inbox", sort: { field: "Due", ascending: false }, kind: "list" },
-      { name: "By done", sort: null, kind: "board", field: done },
-      { name: "Calendar", sort: null, kind: "calendar", field: "Due" },
+      { name: "Inbox", sort: [{ field: "Due", direction: "desc" }], kind: "list" },
+      { name: "By done", sort: [], kind: "board", field: done },
+      { name: "Calendar", sort: [], kind: "calendar", field: "Due" },
     ]);
   });
 
@@ -106,7 +107,7 @@ describe("phoneViews", () => {
         ],
       ),
     );
-    expect(views).toEqual([{ name: "List", sort: null, kind: "list" }]);
+    expect(views).toEqual([{ name: "List", sort: [], kind: "list" }]);
     expect(
       phoneViews(
         collection(
@@ -149,6 +150,72 @@ describe("chosenView and viewReadsAll", () => {
 });
 
 describe("sortRecords", () => {
+  it("uses Due to order records with the same saved Status, under a temporary phone sort", () => {
+    const schedule = collection(
+      [{ ...status, options: ["Booked", "Todo"] }, due, done],
+      [
+        {
+          name: "Schedule",
+          kind: "table",
+          groupBy: null,
+          dateField: null,
+          sort: [
+            { field: "Status", direction: "asc" },
+            { field: "Due", direction: "asc" },
+          ],
+        },
+      ],
+    );
+    const view = chosenView(phoneViews(schedule), null);
+    const records = [
+      record("A", { Status: "Booked", Due: "2026-12-20", Done: true }),
+      record("B", { Status: "Booked", Due: "2026-12-14", Done: true }),
+      record("C", { Status: "Todo", Due: "2026-12-10", Done: false }),
+    ];
+    expect(viewReadsAll(view)).toBe(true);
+    const saved = sortViewRecords(records, view?.sort ?? []);
+    expect(titles(saved)).toEqual(["B", "A", "C"]);
+    expect(titles(sortRecords(saved, { field: "Done", ascending: true }))).toEqual(["C", "B", "A"]);
+  });
+
+  it("reverses only the descending key and breaks full ties by path", () => {
+    const records = [
+      record("Z", { Status: "Done", N: 10 }),
+      record("B", { Status: "Done", N: 2 }),
+      record("A", { Status: "Done", N: 10 }),
+      record("C", { Status: "Doing" }),
+      record("D", { Status: "Done" }),
+    ];
+    const saved = sortViewRecords(records, [
+      { field: "Status", direction: "asc" },
+      { field: "N", direction: "desc" },
+    ]);
+    expect(titles(saved)).toEqual(["C", "A", "Z", "B", "D"]);
+    expect(sortViewRecords(records, [])).toBe(records);
+  });
+
+  it("orders missing and stored values like the desktop query, with text in code point order", () => {
+    const records = [
+      record("two", { Key: "item2" }),
+      record("ten", { Key: "item10" }),
+      record("upper", { Key: "Z" }),
+      record("empty", { Key: "" }),
+      record("null", { Key: null }),
+      record("missing"),
+      record("emoji", { Key: "😀" }),
+      record("wide", { Key: "～" }),
+    ];
+    const order = ["missing", "null", "empty", "upper", "ten", "two", "wide", "emoji"];
+    expect(titles(sortViewRecords(records, [{ field: "Key", direction: "asc" }]))).toEqual(order);
+    expect(titles(sortViewRecords(records, [{ field: "Key", direction: "desc" }]))).toEqual(
+      order.reverse(),
+    );
+    expect(titles(sortRecords(records.slice(0, 2), { field: "Key", ascending: true }))).toEqual([
+      "two",
+      "ten",
+    ]);
+  });
+
   it("sorts by a field or the title, with empty values last either way", () => {
     const records = [record("b", { N: 2 }), record("a", {}), record("c", { N: 10 })];
     expect(titles(sortRecords(records, { field: "N", ascending: true }))).toEqual(["b", "c", "a"]);
