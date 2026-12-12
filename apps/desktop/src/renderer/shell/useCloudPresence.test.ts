@@ -47,6 +47,7 @@ it("settles a stopped window's refresh without offering a retry", async () => {
   await act(async () => {
     expect(await result.current.refreshCloudStatus()).toBeNull();
   });
+  expect(result.current.cloudStatusUnreadable).toBe(false);
   expect(onStatusUnavailable).not.toHaveBeenCalled();
 });
 
@@ -56,6 +57,7 @@ it("reports a failed read and retries the current workspace", async () => {
     .mockResolvedValue({ connected: true, settled: true, workspaceSynced: true });
   const { result } = renderHook(() => useCloudPresence("ws-1", onStatusUnavailable, true));
   await waitFor(() => expect(onStatusUnavailable).toHaveBeenCalledTimes(1));
+  expect(result.current.cloudStatusUnreadable).toBe(true);
   expect(result.current.workspaceSynced).toBe(false);
   await act(async () => onStatusUnavailable.mock.calls[0]![0]());
   await waitFor(() => expect(result.current.workspaceSynced).toBe(true));
