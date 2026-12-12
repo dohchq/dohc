@@ -132,7 +132,11 @@ export function renderFigure(
     if (!pendingDraw) return failed("Could not track the WebGL frame");
     requestedAt = 0;
     if (view.animate) requestDraw();
-    else if (!drawn) requestDraw(false);
+    else if (!drawn) {
+      // A static view has no next render to submit the fence before we poll it.
+      gl.flush();
+      requestDraw(false);
+    }
   }
   function lost() {
     failed("WebGL context lost");

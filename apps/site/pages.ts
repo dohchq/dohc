@@ -440,7 +440,7 @@ ${assets.headTags}
     <span class="alpha-tag">Alpha</span>
   </div>
   <nav class="nav-links" aria-label="Site">
-    <a href="/#demo">demo</a><a href="/docs"${docsCurrent}>docs</a><a href="/examples"${examplesCurrent}>examples</a><a href="/#drive">drive</a><a href="/#downloads">downloads</a>
+    <a href="/#demo">Demo</a><a href="/docs"${docsCurrent}>Docs</a><a href="/examples"${examplesCurrent}>Examples</a><a href="/#drive">Drive</a><a href="/#downloads">Downloads</a>
   </nav>
   <div class="nav-end">
     <button class="theme-toggle" type="button" aria-label="Toggle color theme" aria-pressed="false"><span class="theme-track" aria-hidden="true"><span class="theme-dial"><svg class="theme-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="theme-moon" viewBox="0 0 24 24"><path d="M20.2 14.2A8.5 8.5 0 0 1 9.8 3.8a8.5 8.5 0 1 0 10.4 10.4Z"/></svg></span></span></button>
@@ -448,7 +448,7 @@ ${assets.headTags}
     <a class="btn btn-primary btn-small nav-download" href="/#downloads">Download</a>
   </div>
 </header>
-<main class="doc-shell">
+<main id="top" class="doc-shell">
   <aside class="doc-sidebar" aria-label="${escapeHtml(sectionLabel)} navigation"><p class="doc-sidebar-label">${escapeHtml(sectionLabel)}</p><ul>${siblings}</ul></aside>
   <article class="doc-prose">
     <nav class="doc-breadcrumbs" aria-label="Breadcrumb">${crumbs}</nav>
@@ -458,11 +458,11 @@ ${assets.headTags}
 </main>
 <footer class="footer">
   <div class="footer-brand">${BRAND_MARK}<span class="wordmark">dohc</span></div>
-  <p class="footer-tagline">Build and share small apps with your agents.</p>
+  <p class="footer-tagline">© 2026</p>
   <nav class="footer-links" aria-label="Footer">
     <a href="/#demo">Demo</a><a href="/docs"${docsCurrent}>Docs</a><a href="/examples"${examplesCurrent}>Examples</a><a href="/#drive">Drive</a><a href="/#downloads">Downloads</a><a href="${GITHUB_REPO}">GitHub</a><a href="/discord">Discord</a><a href="${GITHUB_REPO}/discussions">Discussions</a><a href="/privacy">Privacy</a>
   </nav>
-  <p class="footer-line">© 2026</p>
+  <a class="footer-line" href="#top">Back to top ↑</a>
 </footer>
 <script>(function(){var r=document.documentElement,b=document.querySelector('.theme-toggle');if(!b)return;function s(){var d=r.dataset.theme==='dark';b.setAttribute('aria-pressed',String(d));b.setAttribute('aria-label',d?'Switch to light theme':'Switch to dark theme');b.title=b.getAttribute('aria-label');}b.addEventListener('click',function(){var n=r.dataset.theme==='dark'?'light':'dark';r.dataset.theme=n;try{localStorage.setItem('dohc-theme',n);}catch(_){}s();});s();})();</script>
 </body>
