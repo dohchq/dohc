@@ -162,6 +162,40 @@ async function restoreRestartTyping(
   await page.getByTestId("notice-center-toggle").click();
 }
 
+test("moves a to-do with its children and keeps the selection for the next edit", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const path = "Packing.md";
+  try {
+    await writeWorkspaceFiles(temp, [
+      { path, contents: "- [ ] Tickets\n- [ ] Coffee\n  - [x] Cups\n" },
+    ]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    const workspace = await openWorkspaceFromFirstRun(page, temp);
+    await waitForWorkspaceFile(page, workspace.workspaceId, path);
+    await openEngineDoc(page, path);
+    const editor = page.getByTestId("markdown-editor");
+    await editor.getByText("Coffee", { exact: true }).dblclick({ position: { x: 12, y: 10 } });
+    const up = page.getByRole("button", { name: "Move up", exact: true });
+    await up.click();
+    await expect(up).toBeDisabled();
+    await expect(editor.locator("li p")).toHaveText(["Coffee", "Cups", "Tickets"]);
+    await page.keyboard.press("ControlOrMeta+Shift+Enter");
+    await expect(editor.locator('li[data-checked="true"]')).toHaveCount(2);
+    await page.keyboard.press(
+      process.platform === "darwin" ? "Control+Meta+ArrowDown" : "Alt+ArrowDown",
+    );
+    await expect(editor.locator("li p")).toHaveText(["Tickets", "Coffee", "Cups"]);
+    await page.keyboard.type("Tea");
+    await expect
+      .poll(() => readFile(join(temp.rootPath, path), "utf8"), { timeout: 20_000 })
+      .toContain("- [ ] Tickets\n- [x] Tea\n  - [x] Cups");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
 test("rich doc edits through the engine Y.Doc: settle lands on .md + engine.db, only ydoc.update journals, reopen resumes", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;

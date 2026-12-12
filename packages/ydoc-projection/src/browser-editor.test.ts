@@ -50,6 +50,7 @@ function setup(
   markdown: string,
   options: {
     editable?: boolean;
+    phone?: boolean;
     resolveImage?: (src: string) => string | null;
     loadImage?: (src: string, holder: HTMLElement) => Promise<string | null>;
     onLinkTap?: (href: string) => void;
@@ -63,6 +64,7 @@ function setup(
   const editor = mountLiveBodyEditor(mount, {
     doc,
     label: "Shared file editor",
+    phone: options.phone,
     canEdit: () => editable,
     edit(change) {
       if (!editable) return false;
@@ -515,6 +517,187 @@ describe("mountLiveBodyEditor", () => {
       expect(yDocToMarkdown(hrBeforeText.doc)).toContain("Keep this text");
     } finally {
       hrBeforeText.cleanup();
+    }
+  });
+
+  it("pastes a Markdown checklist with nested items on a blank phone line only", () => {
+    const list = "- [ ] Bring **coffee**\n  - [x] Cups\n- [ ] Tickets";
+    const phone = setup("", { phone: true });
+    const web = setup("");
+    try {
+      phone.editor.focus();
+      phone.paste(list);
+      expect(phone.textbox.querySelectorAll('li[data-type="taskItem"]')).toHaveLength(3);
+      expect(phone.textbox.querySelector("li li input")?.matches(":checked")).toBe(true);
+      expect(phone.textbox.querySelector("strong")?.textContent).toBe("coffee");
+      expect(yDocToMarkdown(phone.doc)).toContain(list);
+      expect(phone.editor.undo()).toBe(true);
+      expect(phone.textbox.textContent).toBe("");
+      web.editor.focus();
+      web.paste(list);
+      expect(web.textbox.textContent).toBe(list);
+    } finally {
+      web.cleanup();
+      phone.cleanup();
+    }
+  });
+
+  it("moves only the chosen list item and keeps typing on each side of a move separate", () => {
+    const ctx = setup("- [ ] Tea\n  - [x] Cups\n- [ ] Water\n", { phone: true });
+    try {
+      ctx.setCaretAt(ctx.textbox.querySelector("p")!.firstChild!, 3);
+      ctx.paste("!");
+      // Gboard keeps the last word in composition while offering suggestions.
+      ctx.textbox.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      expect(ctx.editor.outline("moveDown")).toBe(true);
+      ctx.textbox.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      ctx.paste("?");
+      expect(yDocToMarkdown(ctx.doc)).toBe("- [ ] Water\n- [ ] Tea!?\n  - [x] Cups\n");
+      ctx.editor.undo();
+      expect(yDocToMarkdown(ctx.doc)).toBe("- [ ] Water\n- [ ] Tea!\n  - [x] Cups\n");
+      ctx.editor.undo();
+      expect(yDocToMarkdown(ctx.doc)).toBe("- [ ] Tea!\n  - [x] Cups\n- [ ] Water\n");
+      ctx.editor.redo();
+      expect(yDocToMarkdown(ctx.doc)).toBe("- [ ] Water\n- [ ] Tea!\n  - [x] Cups\n");
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it.each(["moveUp", "moveDown"] as const)(
+    "keeps typing in the moved item after undo and redo of %s",
+    (action) => {
+      const ctx = setup("- One\n- Two\n- Three\n", { phone: true });
+      try {
+        ctx.setCaretAt(ctx.textbox.querySelectorAll("p")[1]!.firstChild!, 2);
+        ctx.editor.outline(action);
+        ctx.editor.undo();
+        expect(window.getSelection()?.focusNode?.textContent).toBe("Two");
+        expect(window.getSelection()?.focusOffset).toBe(2);
+        ctx.editor.redo();
+        ctx.editor.undo();
+        ctx.editor.redo();
+        ctx.paste("!");
+        expect(yDocToMarkdown(ctx.doc)).toContain("- Tw!o");
+      } finally {
+        ctx.cleanup();
+      }
+    },
+  );
+
+  it.each(["moveUp", "toggleDone", "indent", "outdent"] as const)(
+    "keeps the formatting chosen for the next word through %s",
+    (action) => {
+      for (const bold of [true, false]) {
+        const ctx = setup(`- [ ] One\n- [ ] ${bold ? "**Two**" : "Two"}\n`, { phone: true });
+        try {
+          const line = ctx.textbox.querySelectorAll("p")[1]!;
+          ctx.setCaretAt(line.querySelector("strong")?.firstChild ?? line.firstChild!, 3);
+          ctx.editor.toggleMark("bold");
+          expect(ctx.editor.outline(action)).toBe(true);
+          ctx.paste("more");
+          expect(yDocToMarkdown(ctx.doc)).toContain(bold ? "**Two**more" : "Two**more**");
+        } finally {
+          ctx.cleanup();
+        }
+      }
+    },
+  );
+
+  it("checks only sibling tasks in a backwards selection, then moves the selected family intact", () => {
+    const ctx = setup("- [ ] First\n- [x] Middle\n  - [ ] Child\n- [ ] Last\n", { phone: true });
+    try {
+      const lines = ctx.textbox.querySelectorAll("p");
+      const sel = window.getSelection()!;
+      ctx.setCaretAt(lines[3]!.firstChild!, 3);
+      sel.extend(lines[1]!.firstChild!, 1);
+      document.dispatchEvent(new Event("selectionchange"));
+      const selected = sel.toString();
+      expect(ctx.editor.outline("toggleDone")).toBe(true);
+      expect(yDocToMarkdown(ctx.doc)).toBe(
+        "- [ ] First\n- [x] Middle\n  - [ ] Child\n- [x] Last\n",
+      );
+      expect(ctx.editor.getToolbarState().outline?.checked).toBe(true);
+      expect(ctx.editor.outline("moveUp")).toBe(true);
+      expect(yDocToMarkdown(ctx.doc)).toBe(
+        "- [x] Middle\n  - [ ] Child\n- [x] Last\n- [ ] First\n",
+      );
+      expect(sel.toString()).toBe(selected);
+      expect(sel.anchorNode?.textContent).toBe("Last");
+      expect(sel.focusNode?.textContent).toBe("Middle");
+      expect(ctx.editor.outline("moveUp")).toBe(false);
+      expect(ctx.editor.outline("toggleDone")).toBe(true);
+      expect(yDocToMarkdown(ctx.doc)).not.toContain("[x]");
+      ctx.editor.undo();
+      expect(yDocToMarkdown(ctx.doc)).toContain("[x] Last");
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("moves a paragraph past a heading without rewriting a concurrent edit in that heading", () => {
+    const here = setup("## Start\n\nDraft\n", { phone: true });
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(here.doc));
+    const there = setup("", { doc });
+    try {
+      there.setCaretAt(there.textbox.querySelector("h2")!.firstChild!, 5);
+      there.paste(" here");
+      here.setCaretAt(here.textbox.querySelector("p")!.firstChild!, 3);
+      expect(here.editor.outline("moveUp")).toBe(true);
+      Y.applyUpdate(here.doc, Y.encodeStateAsUpdate(doc));
+      expect(yDocToMarkdown(here.doc)).toBe("Draft\n\n## Start here\n");
+      here.editor.undo();
+      expect(yDocToMarkdown(here.doc)).toBe("## Start here\n\nDraft\n");
+      here.paste("!");
+      expect(yDocToMarkdown(here.doc)).toBe("## Start here\n\nDra!ft\n");
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(here.doc));
+      expect(yDocToMarkdown(doc)).toBe(yDocToMarkdown(here.doc));
+    } finally {
+      there.cleanup();
+      here.cleanup();
+    }
+  });
+
+  it("targets the inner bullet, rejects a selection across levels and obeys an edit lock", () => {
+    const ctx = setup("- [ ] Parent\n  - First\n  - Second\n- [x] End\n", { phone: true });
+    try {
+      const lines = ctx.textbox.querySelectorAll("p");
+      ctx.setCaretAt(lines[2]!.firstChild!, 2);
+      const sel = window.getSelection()!;
+      sel.extend(lines[0]!.firstChild!, 0);
+      document.dispatchEvent(new Event("selectionchange"));
+      expect(ctx.editor.outline("moveDown")).toBe(false);
+      expect(ctx.editor.outline("toggleDone")).toBe(false);
+      ctx.setCaretAt(lines[2]!.firstChild!, 2);
+      expect(ctx.editor.outline("toggleDone")).toBe(false);
+      expect(ctx.editor.getToolbarState()).toMatchObject({ taskList: false, bulletList: true });
+      expect(ctx.editor.outline("indent")).toBe(true);
+      expect(yDocToMarkdown(ctx.doc)).toContain("  - First\n    - Second");
+      expect(ctx.editor.outline("outdent")).toBe(true);
+      expect(yDocToMarkdown(ctx.doc)).toContain("  - First\n  - Second");
+      ctx.setEditable(false);
+      const before = Y.encodeStateAsUpdate(ctx.doc);
+      expect(ctx.editor.outline("moveUp")).toBe(false);
+      expect(Y.encodeStateAsUpdate(ctx.doc)).toEqual(before);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it.each([
+    ["", "- one\n  ~~~\n  two"],
+    ["Existing", "- First\n- Second"],
+    ["- Item", "- First\n- Second"],
+    ["```\ncode\n```", "- First\n- Second"],
+  ])("keeps plain paste for unsupported syntax or context in %j", (initial, text) => {
+    const ctx = setup(initial, { phone: true });
+    try {
+      ctx.editor.focus();
+      ctx.paste(text);
+      expect(ctx.textbox.textContent).toContain(text);
+    } finally {
+      ctx.cleanup();
     }
   });
 

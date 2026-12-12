@@ -16,6 +16,7 @@
     "./body-sequence-writer": "./src/bodySequenceWriter.ts",
     "./removed-text": "./src/removedText.ts",
     "./engine-markdown-reader": "./src/engine-markdown-reader.ts",
+    "./outline-editing": "./src/outlineEditing.ts",
     "./browser-editor": "./src/browser-editor.ts",
     "./caret-before-remote-changes": "./src/caretBeforeRemoteChanges.ts",
     "./frontmatter": "./src/frontmatter.ts",

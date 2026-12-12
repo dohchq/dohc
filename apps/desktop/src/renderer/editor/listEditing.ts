@@ -1,8 +1,6 @@
 import { commands, Extension, getNodeType } from "@tiptap/core";
-import { Fragment, Slice } from "@tiptap/pm/model";
+import { Fragment } from "@tiptap/pm/model";
 import { canJoin } from "@tiptap/pm/transform";
-import type { EditorProps } from "@tiptap/pm/view";
-import { parseRichdocMarkdown } from "@dohc/ydoc-projection";
 
 const listTypes = new Set(["bulletList", "orderedList", "taskList"]);
 
@@ -70,21 +68,3 @@ export const ListConversions = Extension.create({
     };
   },
 });
-
-type ClipboardParser = NonNullable<EditorProps["clipboardTextParser"]>;
-
-// ProseMirror accepts null to use its default parser, but its type omits null.
-export const parseMarkdownListClipboard = ((text, context, plainText, view) => {
-  if (
-    plainText ||
-    !text.includes("\n") ||
-    context.parentOffset !== 0 ||
-    context.parent.type.name !== "paragraph" ||
-    !/^\s*(?:[-+*]|\d+[.)])\s/.test(text)
-  )
-    return null;
-  const doc = parseRichdocMarkdown(text);
-  if (!doc.content?.length || !doc.content.every((node) => listTypes.has(node.type ?? "")))
-    return null;
-  return new Slice(view.state.schema.nodeFromJSON(doc).content, 0, 0);
-}) as ClipboardParser;

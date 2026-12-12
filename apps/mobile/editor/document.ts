@@ -317,6 +317,7 @@ export function mountDocument(page: PageConfig) {
   let syncKeyboardLayout = () => {};
   const toolbar = createEditorToolbar({
     root,
+    touchSize: page.touchSize ?? 48,
     onLayout: () => syncKeyboardLayout(),
     onCommand: () => requestAnimationFrame(revealCaret),
   });
@@ -387,6 +388,7 @@ export function mountDocument(page: PageConfig) {
     // Copy as Markdown copies the page as it is now, with the person's edits.
     app.__dohcCopyMarkdown = () => post("markdown", { markdown: yDocToMarkdown(doc) });
     readOnly = mountLiveBodyEditor(body, {
+      phone: true,
       doc,
       label: page.title,
       onLinkTap,

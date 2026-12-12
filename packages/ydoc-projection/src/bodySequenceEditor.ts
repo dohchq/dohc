@@ -107,6 +107,7 @@ export type BodySequenceUnwritten = "unwritable" | "guarded" | "guardedAfterBoun
 
 const NONE: readonly Transaction[] = [];
 const ADD_TO_HISTORY = "addToHistory";
+export const RESTORE_MOVE_SELECTION = "dohcRestoreMoveSelection";
 
 /** The plugin's key. Its state is the editor changes not yet written to the sequence. */
 export const bodySequenceKey = new PluginKey<readonly Transaction[]>("dohcBodySequence");
@@ -602,6 +603,28 @@ export function bodySequencePlugin(options: BodySequenceOptions): Plugin<readonl
         shown = view.state.doc;
       };
 
+      // A move changes two ranges. The end of the diff can belong to the stationary
+      // sibling. Follow the moved text across undo, redo and intervening peer edits.
+      const remember = ({ anchor, head }: Selection) => {
+        const at = (pos: number) =>
+          Y.createRelativePositionFromTypeIndex(sequence, indexAt(reader.reading(), pos), -1);
+        return { anchor: at(anchor), head: at(head) };
+      };
+      type SavedSelection = ReturnType<typeof remember>;
+      const moves = new WeakMap<Step, { before: SavedSelection; after: SavedSelection }>();
+      const restoreMove = () => {
+        const move = history.currStackItem && moves.get(history.currStackItem);
+        if (!move) return;
+        const opposite = (history.undoing ? history.redoStack : history.undoStack).at(-1);
+        if (opposite) moves.set(opposite, move);
+        const saved = history.undoing ? move.before : move.after;
+        const anchor = bodySequenceAnchorPosition(view.state, saved.anchor);
+        const head = bodySequenceAnchorPosition(view.state, saved.head);
+        const current = reader.reading().doc;
+        if (anchor !== null && head !== null)
+          return TextSelection.between(current.resolve(anchor), current.resolve(head));
+      };
+
       const showUnread = () => {
         const told = unread.splice(0);
         if (told.length === 0) return show();
@@ -612,14 +635,17 @@ export function bodySequencePlugin(options: BodySequenceOptions): Plugin<readonl
             ? null
             : holdSelection(before, view.state.selection);
         const found = reader.read({ transactions: told, follow: held?.follow });
-        show((transaction, end) => {
-          if (undone)
-            transaction
-              .setSelection(Selection.near(transaction.doc.resolve(end), -1))
-              .scrollIntoView();
-          else if (held)
-            transaction.setSelection(held.place(reader.reading(), found, transaction.doc));
-        });
+        show(
+          (transaction, end) => {
+            if (undone)
+              transaction
+                .setSelection(Selection.near(transaction.doc.resolve(end), -1))
+                .scrollIntoView();
+            else if (held)
+              transaction.setSelection(held.place(reader.reading(), found, transaction.doc));
+          },
+          undone ? restoreMove() : undefined,
+        );
       };
 
       const catchUp = () => {
@@ -688,6 +714,9 @@ export function bodySequencePlugin(options: BodySequenceOptions): Plugin<readonl
           const recorded = pending.some(
             (transaction) => transaction.getMeta(ADD_TO_HISTORY) !== false,
           );
+          const moving = recorded && pending[0]!.getMeta(RESTORE_MOVE_SELECTION) === true;
+          const before = moving ? remember(selections.get(pending[0]!)!) : null;
+          const previous = moving ? history.undoStack.at(-1) : undefined;
           let whole = true;
           const wrote = change(recorded, () => {
             whole = how.transactions.every((transaction) => writeTransaction(target, transaction));
@@ -696,6 +725,11 @@ export function bodySequencePlugin(options: BodySequenceOptions): Plugin<readonl
           const guarded = lines.length > 0 ? "guardedAfterBoundary" : "guarded";
           if (!wrote) why = ran ? "overtaken" : guarded;
           else if (!whole) why = "unwritable";
+          else if (before) {
+            const step = history.undoStack.at(-1);
+            if (step && step !== previous)
+              moves.set(step, { before, after: remember(view.state.selection) });
+          }
         } finally {
           writing = false;
           show(undefined, why && why !== "overtaken" ? selections.get(pending[0]!) : undefined);

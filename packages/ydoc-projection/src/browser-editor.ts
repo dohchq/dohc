@@ -38,6 +38,12 @@ import {
 import { findWrapping } from "@tiptap/pm/transform";
 import { EditorView } from "@tiptap/pm/view";
 import type * as Y from "yjs";
+import {
+  editOutline,
+  outlineState,
+  parseMarkdownListClipboard,
+  type OutlineAction,
+} from "./outlineEditing.js";
 import { caretBeforeRemoteChanges } from "./caretBeforeRemoteChanges.js";
 import { literalPunctuationPlugin } from "./literalPunctuationPlugin.js";
 import {
@@ -64,6 +70,7 @@ const OBJECT_URL = /^blob:(?:null|https?:\/\/[^/\s?#]+)\/[A-Za-z0-9-]+$/u;
 export type LiveEditorMark = "bold" | "italic" | "strike" | "code" | "highlight";
 
 export interface LiveEditorToolbarState {
+  outline: ReturnType<typeof outlineState>;
   bold: boolean;
   italic: boolean;
   strike: boolean;
@@ -114,16 +121,23 @@ function readToolbarState(
   state: EditorState,
   schema: Schema,
   history: Y.UndoManager,
+  phone?: boolean,
 ): LiveEditorToolbarState {
+  const outline = phone ? outlineState(state) : null;
   return {
+    outline,
     bold: hasMark(state, schema.marks.bold),
     italic: hasMark(state, schema.marks.italic),
     strike: hasMark(state, schema.marks.strike),
     code: hasMark(state, schema.marks.code),
     heading: activeHeading(state, schema),
-    bulletList: inAncestor(state, schema.nodes.bulletList),
-    orderedList: inAncestor(state, schema.nodes.orderedList),
-    taskList: inAncestor(state, schema.nodes.taskList),
+    bulletList: outline
+      ? outline.list === "bulletList"
+      : inAncestor(state, schema.nodes.bulletList),
+    orderedList: outline
+      ? outline.list === "orderedList"
+      : inAncestor(state, schema.nodes.orderedList),
+    taskList: outline ? outline.list === "taskList" : inAncestor(state, schema.nodes.taskList),
     blockquote: inAncestor(state, schema.nodes.blockquote),
     codeBlock: activeBlock(state).node.type === schema.nodes.codeBlock,
     canUndo: history.undoStack.length > 0,
@@ -133,6 +147,10 @@ function readToolbarState(
 
 function sameToolbarState(left: LiveEditorToolbarState, right: LiveEditorToolbarState): boolean {
   return (
+    left.outline?.moveUp === right.outline?.moveUp &&
+    left.outline?.moveDown === right.outline?.moveDown &&
+    left.outline?.list === right.outline?.list &&
+    left.outline?.checked === right.outline?.checked &&
     left.bold === right.bold &&
     left.italic === right.italic &&
     left.strike === right.strike &&
@@ -692,6 +710,7 @@ export function mountLiveBodyEditor(
     edit(change: () => void): boolean;
     label: string;
     unwritten?: (why: BodySequenceUnwritten) => void;
+    phone?: boolean;
     onLinkTap?: (href: string) => void;
   } & ImageSource,
 ) {
@@ -706,7 +725,7 @@ export function mountLiveBodyEditor(
 
   const notifyToolbar = (editorState?: EditorState) => {
     const currentState = editorState ?? view.state;
-    const next = readToolbarState(currentState, schema, history);
+    const next = readToolbarState(currentState, schema, history, input.phone);
     if (lastToolbar && sameToolbarState(lastToolbar, next)) return;
     lastToolbar = next;
     for (const listener of listeners) listener(next);
@@ -844,12 +863,31 @@ export function mountLiveBodyEditor(
         };
       },
     },
-    handlePaste(_view, event) {
+    clipboardTextParser: input.phone ? parseMarkdownListClipboard : undefined,
+    handlePaste(_view, event, parsed) {
       event.preventDefault();
       const raw = event.clipboardData?.getData("text/plain");
       if (!raw || !input.canEdit()) return true;
       const normalized = raw.replace(/\r\n?/g, "\n");
-      const inCodeBlock = view.state.selection.$from.parent.type === schema.nodes.codeBlock;
+      const { $from, empty } = view.state.selection;
+      if (
+        input.phone &&
+        empty &&
+        $from.depth === 1 &&
+        $from.parent.content.size === 0 &&
+        $from.parent.type === schema.nodes.paragraph &&
+        !event.clipboardData?.getData("text/html") &&
+        parsed.content.firstChild?.type.isInGroup("list")
+      ) {
+        const start = $from.before();
+        const tr = view.state.tr.replaceWith(start, $from.after(), parsed.content);
+        tr.setSelection(TextSelection.near(tr.doc.resolve(start + parsed.content.size), -1));
+        history.stopCapturing();
+        view.dispatch(tr.scrollIntoView());
+        history.stopCapturing();
+        return true;
+      }
+      const inCodeBlock = $from.parent.type === schema.nodes.codeBlock;
       const blocks = inCodeBlock ? [normalized] : normalized.split(/\n{2,}/);
       if (blocks.length === 1) {
         view.dispatch(view.state.tr.insertText(normalized));
@@ -913,7 +951,7 @@ export function mountLiveBodyEditor(
       view.focus();
     },
     getToolbarState(): LiveEditorToolbarState {
-      const state = readToolbarState(view.state, schema, history);
+      const state = readToolbarState(view.state, schema, history, input.phone);
       lastToolbar = state;
       return state;
     },
@@ -923,6 +961,12 @@ export function mountLiveBodyEditor(
       return () => {
         listeners.delete(listener);
       };
+    },
+    outline(action: OutlineAction) {
+      history.stopCapturing();
+      const result = runCommand(editOutline(action));
+      history.stopCapturing();
+      return result;
     },
     toggleMark(mark: LiveEditorMark): boolean {
       const markType = schema.marks[mark];
