@@ -1162,6 +1162,31 @@ const RICHDOC_PROJECTION_CASES = [
             xmlElement("rawBlock", { source: "\n\n<div>" }),
           ]),
         ]),
+        // The parts of a loose list that mixes plain and task items keep the
+        // blank line between them inside an item too.
+        xmlElement("bulletList", {}, [
+          xmlElement("listItem", {}, [
+            paragraph("trip"),
+            xmlElement("bulletList", { loose: true }, [
+              xmlElement("listItem", {}, [paragraph("buy milk")]),
+            ]),
+            xmlElement("taskList", { loose: true }, [
+              xmlElement("taskItem", { checked: false }, [paragraph("call mum")]),
+            ]),
+          ]),
+        ]),
+        // In an item of a loose list, a tight list that mixes plain and task
+        // items stays one tight list.
+        xmlElement("bulletList", { loose: true }, [
+          xmlElement("listItem", {}, [
+            paragraph("a"),
+            xmlElement("bulletList", {}, [xmlElement("listItem", {}, [paragraph("b")])]),
+            xmlElement("taskList", {}, [
+              xmlElement("taskItem", { checked: false }, [paragraph("c")]),
+            ]),
+            paragraph("d"),
+          ]),
+        ]),
         // In a cell, a piece is written in the cell's form, which has no
         // unescaped pipe and no line break.
         table([

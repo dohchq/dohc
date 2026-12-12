@@ -361,7 +361,7 @@ const STATIC_EDITOR_EXTENSIONS = [
 // editor's own empty document, which fills in a paragraph.
 /** A file's body, keeping each short link and each punctuation character as the file spells it. */
 const fileBody = (markdown: string) =>
-  readingLinkSpelling(true, () => parseRichdocMarkdown(markdown, undefined, undefined, true));
+  readingLinkSpelling(true, () => parseRichdocMarkdown(markdown, undefined, undefined, true, true));
 
 function markdownContent(markdown: string): JSONContent | string {
   const json = fileBody(markdown);

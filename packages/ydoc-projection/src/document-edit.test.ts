@@ -50,6 +50,35 @@ describe("documentMarkdown", () => {
     expect(markdownOf(markdownToYDoc(""))).toBe("");
   });
 
+  test("reads a tight list that mixes plain and task items as its file does", () => {
+    const doc = markdownToYDoc("- a\n- b\n- [ ] c\n- [ ] d\n");
+    expect(markdownOf(doc)).toBe("- a\n- b\n- [ ] c\n- [ ] d\n");
+    edited(doc, { find: "- b\n- [ ] c", replacement: "- beta\n- [x] c" });
+    expect(yDocToMarkdown(doc)).toBe("- a\n- beta\n- [x] c\n- [ ] d\n");
+  });
+
+  test.each([
+    ["- a\n- [ ] b\n", "- [ ] b", "- b", "- a\n- b\n"],
+    ["- a\n- [ ] b\n", "- a", "- [ ] a", "- [ ] a\n- [ ] b\n"],
+    ["- a\n- [ ] b\n- c\n", "- [ ] b", "- b", "- a\n- b\n- c\n"],
+  ])(
+    "keeps %j one tight list when an edit changes an item's kind",
+    (markdown, find, replacement, saved) => {
+      const doc = edited(markdownToYDoc(markdown), { find, replacement });
+      expect(yDocToMarkdown(doc)).toBe(saved);
+    },
+  );
+
+  test.each([
+    ["- a *b*\n- [ ] c\n", "a *", "a "],
+    ["- a\n- [ ] *b* c\n", "* c", " c"],
+    ["- a\n- [ ] [x](https://a.test)\n", "https://a.test", "https://b.test"],
+  ])("refuses an edit to %j that changes text outside it", (markdown, find, replacement) => {
+    const doc = markdownToYDoc(markdown);
+    expect(() => documentEditUpdate(state(doc), { find, replacement }, open)).toThrow();
+    expect(yDocToMarkdown(doc)).toBe(markdown);
+  });
+
   test("refuses settled Markdown with inline code under a link", () => {
     expect(() => settledDocumentMarkdown("[`code`](/reference)")).toThrow(
       "formatting together that a note can't hold",

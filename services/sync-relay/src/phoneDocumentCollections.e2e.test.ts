@@ -697,7 +697,7 @@ describe.skipIf(engine.missing)(
               workspaceId: WORKSPACE,
               versionId: "main",
               path: "Projects/Lossy.md",
-              text: "---\nid: rec_dddddddddddddddddddddddddd\nStatus: Todo\n---\n1. Run this:\n\n       pnpm install\n\n2. Done\n",
+              text: "---\nid: rec_dddddddddddddddddddddddddd\nStatus: Todo\n---\n1. Run this:\n\n   ![step](/docs/step.png)\n\n2. Done\n",
               publish: true,
               metadata: { origin: "api" },
             });

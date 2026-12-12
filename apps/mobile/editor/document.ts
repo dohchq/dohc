@@ -5,6 +5,7 @@ import {
   type FieldDefinition,
 } from "@dohc/workspace-contracts/collection";
 import {
+  CURRENT_READING,
   markdownToYDoc,
   NoteDoesNotFitError,
   readNote as readNoteParts,
@@ -542,12 +543,10 @@ function followCaretAboveKeyboard(toolbar: EditorToolbar) {
   return { reveal, syncLayout };
 }
 
-const READING = { linkSpelling: true, literalPunctuation: true } as const;
-
 /** The note's properties and body to draw read-only, or null for Markdown a note can't hold. */
 function readNote(markdown: string): ReturnType<typeof readNoteParts> | null {
   try {
-    return readNoteParts(markdown, READING);
+    return readNoteParts(markdown, CURRENT_READING);
   } catch (error) {
     if (error instanceof NoteDoesNotFitError) return null;
     throw error;
@@ -557,7 +556,7 @@ function readNote(markdown: string): ReturnType<typeof readNoteParts> | null {
 /** The note as a document an editor edits, or null for Markdown a note can't hold. */
 function editorNote(markdown: string): { readonly doc: Y.Doc; readonly body?: undefined } | null {
   try {
-    return { doc: markdownToYDoc(markdown, READING) };
+    return { doc: markdownToYDoc(markdown, CURRENT_READING) };
   } catch (error) {
     if (error instanceof NoteDoesNotFitError) return null;
     throw error;
@@ -566,7 +565,7 @@ function editorNote(markdown: string): { readonly doc: Y.Doc; readonly body?: un
 
 /** The Markdown Copy as Markdown gives for a note read from `markdown`, as the editor's document would write it. */
 function copiedMarkdown(markdown: string): string {
-  const doc = markdownToYDoc(markdown, READING);
+  const doc = markdownToYDoc(markdown, CURRENT_READING);
   try {
     return yDocToMarkdown(doc);
   } finally {

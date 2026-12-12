@@ -91,7 +91,7 @@ const LEXICAL: Record<string, string> = {
   "star-tasks": "* [ ] open\n* [X] done\n",
   "repeated-ordinals": "1. one\n1. two\n1. three\n",
   "paren-ordinals": "1) one\n2) two\n",
-  "loose-list": "- one\n\n- two\n",
+  "loose-list": "* one\n\n* two\n",
   "compact-table": "Left | Right\n--- | ---\na | b\n",
   "table-after-paragraph": "Scores:\n\n| Name | Score |\n|---|--:|\n| Ada | 3 |\n",
   "table-row-without-pipes": "| Name |\n|---|\nAda\n",

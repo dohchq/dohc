@@ -719,16 +719,17 @@ export function readNote(
 }
 
 /**
- * Whether a file's note keeps a link's short spelling or punctuation written as text, which gives
- * its seed another client.
+ * Whether a file's note keeps a link's short spelling, punctuation written as text, or a loose
+ * list, which gives its seed another client.
  */
 export function keepsFileSpelling(markdown: string): boolean {
   const { body } = parseFrontmatter(markdown, markdown.includes("\r\n"));
   const keeps = (node: JSONContent): boolean =>
+    node.attrs?.loose === true ||
     !!node.marks?.some((mark) => mark.attrs?.spelling || mark.type === LITERAL_PUNCTUATION) ||
     !!node.content?.some(keeps);
   return keeps(
-    readingLinkSpelling(true, () => parseRichdocMarkdown(body, undefined, undefined, true)),
+    readingLinkSpelling(true, () => parseRichdocMarkdown(body, undefined, undefined, true, true)),
   );
 }
 
@@ -766,13 +767,17 @@ export function formatOneSchema(): Schema {
 
 /**
  * Each reading a witness of a file's text may have been saved under, oldest first: before short
- * link spellings, since them, and since literal punctuation.
+ * link spellings, since them, since literal punctuation, and since loose lists.
  */
 export const MARKDOWN_READINGS = [
   {},
   { linkSpelling: true },
   { linkSpelling: true, literalPunctuation: true },
+  { linkSpelling: true, literalPunctuation: true, looseLists: true },
 ] as const satisfies readonly NewNoteOptions[];
+
+/** The reading dohc opens a file under today. */
+export const CURRENT_READING = MARKDOWN_READINGS[MARKDOWN_READINGS.length - 1];
 
 type NewNoteOptions = {
   clientID?: number;
@@ -782,13 +787,21 @@ type NewNoteOptions = {
   linkSpelling?: boolean;
   /** Whether the spellings the writer gives literal punctuation read back as it. */
   literalPunctuation?: boolean;
+  /** Whether a list the file spaces with blank lines reads as `loose`. */
+  looseLists?: boolean;
 };
 
 function newNote(markdown: string, options: NewNoteOptions) {
   const usesCrlf = markdown.includes("\r\n");
   const { meta, body, frontmatterSource } = parseFrontmatter(markdown, usesCrlf);
   const tiptapJson = readingLinkSpelling(options.linkSpelling ?? false, () =>
-    parseRichdocMarkdown(body, options.reading, undefined, options.literalPunctuation),
+    parseRichdocMarkdown(
+      body,
+      options.reading,
+      undefined,
+      options.literalPunctuation,
+      options.looseLists,
+    ),
   );
   // Checked before the Y.Doc is built, which costs far more memory than parsing.
   if (options.maxElements !== undefined && !withinElements(tiptapJson, options.maxElements))
@@ -819,6 +832,7 @@ export function parseRichdocMarkdown(
   reading: "source" | "projection" = "source",
   note?: string,
   literalPunctuation = false,
+  looseLists = false,
 ): JSONContent {
   markdown = markdown.replace(/\r\n?/gu, "\n");
   const reservedSentinels = new Set(markdown.match(PARSE_SENTINEL_RE) ?? []);
@@ -938,6 +952,7 @@ export function parseRichdocMarkdown(
   try {
     // Include escaped and multiline labels, including definitions inside quotes.
     markdownListParseState.references = markdown.includes("]:") || !!note?.includes("]:");
+    markdownListParseState.loose = looseLists;
     parsed = (reading === "projection" ? projectedMarkdownManager() : markdownManager).parse(
       prepared,
     );
@@ -947,6 +962,7 @@ export function parseRichdocMarkdown(
     noteLinks = undefined;
     literalSentinel = undefined;
     markdownListParseState.references = true;
+    markdownListParseState.loose = false;
     rawHtmlMarkup = { lt: "<", gt: ">", used: false };
     writtenLinks = { openers: new Set(), runs: new Map(), length: -1, sentinels: new WeakMap() };
   }

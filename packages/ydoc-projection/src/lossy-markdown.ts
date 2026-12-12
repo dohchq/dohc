@@ -4,6 +4,7 @@ import { Marked } from "marked";
 import * as Y from "yjs";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import {
+  CURRENT_READING,
   getDohcProseMirrorSchema,
   MARKDOWN_READINGS,
   markdownToYDoc,
@@ -59,7 +60,7 @@ export function markdownVerdict(markdown: string): NoteVerdict {
   let canonical: string;
   try {
     // Read as dohc opens a file, so a note it saved reads as itself.
-    const doc = markdownToYDoc(markdown, { linkSpelling: true, literalPunctuation: true });
+    const doc = markdownToYDoc(markdown, CURRENT_READING);
     try {
       canonical = yDocToMarkdown(doc);
     } finally {

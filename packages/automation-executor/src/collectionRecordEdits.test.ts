@@ -304,7 +304,7 @@ function contextFor(
 
 it("refuses to set fields on a lossy note before any session opens", async () => {
   const root = await createTestScratch("dohc-record-lossy-");
-  const text = "---\nstatus: open\n---\n\n1. Run this:\n\n       pnpm install\n\n2. Done\n";
+  const text = "---\nstatus: open\n---\n\n1. Run this:\n\n   ![step](/docs/step.png)\n\n2. Done\n";
   await mkdir(join(root, "tasks"));
   await writeFile(join(root, "tasks", "a.md"), text);
   const { session, log } = fakeSession();

@@ -1187,8 +1187,9 @@ export const DohcCodeBlock = Extension.create({
     ),
 });
 
-// Standalone editor managers must also wait for later reference definitions.
-export const markdownListParseState = { references: true };
+// Standalone editor managers must also wait for later reference definitions. `loose` reads a
+// list the file spaces with blank lines as `loose: true`.
+export const markdownListParseState = { references: true, loose: false };
 
 function markdownLists(projected = false) {
   const tokenizer = new Tokenizer();
@@ -1274,12 +1275,18 @@ function markdownLists(projected = false) {
           }
           item.tokens = helpers.blockTokens(item.text) as Tokens.ListItem["tokens"];
         }
+        // Marked finds a blank line between an item's blocks only in tokens lexed above.
+        list.loose ||= list.items.some((item) =>
+          item.tokens.some((block) => block.type === "space" && /\n.*\n/u.test(block.raw)),
+        );
         return list;
       },
     },
     parseMarkdown: (token, helpers) => {
       if (token.type !== "list") return [];
       const lists: JSONContent[] = [];
+      // Each part of a loose list that mixes plain and task items is loose.
+      const loose = !projected && markdownListParseState.loose && token.loose === true;
       let separate = false;
       for (const item of token.items ?? []) {
         const emptyTask = /^[ ]*[-+*] \[([ xX])\] *\n?$/u.exec(item.raw ?? "");
@@ -1287,18 +1294,19 @@ function markdownLists(projected = false) {
         const type = token.ordered ? "orderedList" : task ? "taskList" : "bulletList";
         let list = lists.at(-1);
         if (list?.type !== type || (projected && separate)) {
+          const start = token.ordered
+            ? {
+                start: Number(
+                  projected
+                    ? (/^[ ]*([0-9]+)/u.exec(item.raw ?? "")?.[1] ?? token.start ?? 1)
+                    : (token.start ?? 1),
+                ),
+              }
+            : {};
           list = {
             type,
-            ...(token.ordered
-              ? {
-                  attrs: {
-                    start: Number(
-                      projected
-                        ? (/^[ ]*([0-9]+)/u.exec(item.raw ?? "")?.[1] ?? token.start ?? 1)
-                        : (token.start ?? 1),
-                    ),
-                  },
-                }
+            ...(token.ordered || loose
+              ? { attrs: { ...start, ...(loose ? { loose: true } : {}) } }
               : {}),
             content: [],
           };
@@ -1480,13 +1488,26 @@ function renderItemBlocks(
         previous?.type ?? "",
       ) &&
         !interrupts);
+    const lists = [previous, child].map((block) =>
+      ["bulletList", "taskList"].includes(block?.type ?? "") ? block : undefined,
+    );
+    // The two halves of a tight list that mixes plain and task items stay one list.
+    const tightMixedParts =
+      lists[0] !== undefined &&
+      lists[1] !== undefined &&
+      lists[0].type !== lists[1].type &&
+      lists.every((list) => list?.attrs?.loose !== true);
     const boundary =
-      loose ||
+      (loose && !tightMixedParts) ||
       separate ||
       (["blockquote", "callout"].includes(previous?.type ?? "") &&
         ["blockquote", "callout"].includes(child.type ?? "")) ||
       (previous?.type === child.type &&
-        ["bulletList", "orderedList", "taskList"].includes(child.type ?? ""));
+        ["bulletList", "orderedList", "taskList"].includes(child.type ?? "")) ||
+      // The parts of a loose list that mixes plain and task items.
+      (["bulletList", "taskList"].includes(previous?.type ?? "") &&
+        ["bulletList", "taskList"].includes(child.type ?? "") &&
+        (previous?.attrs?.loose === true || child.attrs?.loose === true));
     output += (boundary && !(index === 0 && emptyMarker) ? "\n\n" : "\n") + rendered;
   });
   return output;

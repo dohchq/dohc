@@ -8557,13 +8557,13 @@ fn empty_link_ranges(text: &str) -> Vec<(usize, usize)> {
     }
 }
 
-fn tight_bullet_or_task_list(node: &MarkdownNode) -> Option<&str> {
+/// A bullet or task list's tag and whether it is loose.
+fn bullet_or_task_list(node: &MarkdownNode) -> Option<(&str, bool)> {
     match node {
         MarkdownNode::Element { tag, attrs, .. }
-            if matches!(tag.as_str(), "bulletList" | "taskList")
-                && attr_bool(attrs, "loose") != Some(true) =>
+            if matches!(tag.as_str(), "bulletList" | "taskList") =>
         {
-            Some(tag)
+            Some((tag, attr_bool(attrs, "loose") == Some(true)))
         }
         _ => None,
     }
@@ -8575,8 +8575,16 @@ fn tight_bullet_or_task_list(node: &MarkdownNode) -> Option<&str> {
 // one tight list they were. A list item already writes its lists that way.
 fn joins_mixed_list(previous: &MarkdownNode, node: &MarkdownNode) -> bool {
     matches!(
-        (tight_bullet_or_task_list(previous), tight_bullet_or_task_list(node)),
-        (Some(previous), Some(node)) if previous != node
+        (bullet_or_task_list(previous), bullet_or_task_list(node)),
+        (Some((previous, false)), Some((node, false))) if previous != node
+    )
+}
+
+/// Whether two lists are parts of one loose list that mixes plain and task items.
+fn parts_of_loose_list(previous: &MarkdownNode, node: &MarkdownNode) -> bool {
+    matches!(
+        (bullet_or_task_list(previous), bullet_or_task_list(node)),
+        (Some((_, previous)), Some((_, node))) if previous || node
     )
 }
 
@@ -8881,7 +8889,8 @@ fn render_list_item(
         };
         if index == 0 && empty_marker {
             output.push('\n')?;
-        } else if attr_bool(context.parent_attrs, "loose") == Some(true)
+        } else if (attr_bool(context.parent_attrs, "loose") == Some(true)
+            && !joins_mixed_list(previous, child))
             || matches!(
                 element_tag(child),
                 Some("paragraph" | "horizontalRule" | "mathBlock" | "rawBlock" | "table")
@@ -8897,6 +8906,7 @@ fn render_list_item(
                     element_tag(child),
                     Some("bulletList" | "orderedList" | "taskList")
                 ))
+            || parts_of_loose_list(previous, child)
         {
             output.push_str("\n\n")?;
         } else {
