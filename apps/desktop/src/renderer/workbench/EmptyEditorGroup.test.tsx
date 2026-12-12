@@ -6,7 +6,7 @@ import { EmptyEditorGroup } from "./EmptyEditorGroup";
 
 afterEach(cleanup);
 
-const DOCUMENT = "Page";
+const DOCUMENT = "New page";
 const LABELS = {
   app: "App",
   markdown: DOCUMENT,

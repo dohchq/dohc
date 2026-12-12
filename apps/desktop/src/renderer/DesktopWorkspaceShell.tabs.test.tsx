@@ -129,10 +129,12 @@ describe("shell tab surfaces", () => {
   it("returns to the same Home tab from the rail and keeps the page open", async () => {
     renderShell(makeBridge(Promise.resolve(storedStateWithTabs([]))));
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    const home = screen.getByTestId("activity-home");
+    fireEvent.click(home);
+    expect(screen.queryByRole("tab", { name: "Home" })).toBeNull();
     requested.path = "notes.txt";
     fireEvent.click(screen.getByRole("button", { name: "Open test tab" }));
     await screen.findByTestId("file-inspector");
-    const home = screen.getByTestId("activity-home");
     expect(home.hasAttribute("aria-current")).toBe(false);
     fireEvent.click(home);
     await screen.findByTestId("start-surface");

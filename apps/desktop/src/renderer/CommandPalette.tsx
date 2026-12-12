@@ -386,7 +386,7 @@ export function CommandPalette(props: {
           ref={listRef}
           role="listbox"
           aria-label="Results"
-          className="m-0 max-h-[min(26rem,55vh)] list-none overflow-y-auto bg-bg p-1.5"
+          className="m-0 max-h-[min(26rem,55vh)] list-none overflow-y-auto bg-bg p-1.5 empty:p-0"
         >
           {matches.length === 0 && props.pending ? null : matches.length === 0 ? (
             <li className="px-4 py-8 text-center text-[13px] text-muted wrap-anywhere">
@@ -493,7 +493,7 @@ export function CommandPalette(props: {
           )}
         </ul>
         {matches.length === 0 && props.pending ? (
-          <PendingState label={props.pending} className="-mt-2 px-4 py-3.5" />
+          <PendingState label={props.pending} className="bg-bg px-4 py-3.5" />
         ) : null}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 text-[12px] text-muted">
           <span className="flex items-center gap-1">

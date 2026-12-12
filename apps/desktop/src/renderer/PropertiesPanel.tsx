@@ -41,7 +41,7 @@ const LEADING_BLOCK = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
 const PILL =
   "group/pill relative inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-line bg-panel px-[9px] text-[12px] transition-colors duration-100 hover:bg-hover focus-within:border-muted";
 const ADD =
-  "grid size-6 shrink-0 place-items-center rounded-full border border-dashed border-line text-subtle";
+  "grid size-6 shrink-0 place-items-center rounded-md border border-dashed border-line text-subtle";
 const PILL_FIELD =
   "h-5 min-w-[2ch] max-w-64 text-ellipsis border-0 bg-transparent p-0 leading-5 field-sizing-content placeholder:text-subtle";
 
