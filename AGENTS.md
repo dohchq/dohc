@@ -1,15 +1,15 @@
 # dohc
 
-dohc runs personal web apps on desktop and phone. People and agents work in a local-first workspace folder. The product is in early alpha.
+dohc is a local-first desktop and phone app in early alpha. People and agents work on files, pages, Collections, chats, and web apps in one workspace folder.
 
 ## Product boundaries
 
 Get human approval before breaking a boundary or invariant.
 
 - Local work needs no account or network. Keep data inspectable and exportable without dohc.
-- Pages, Collections, and chat work without code or agents. Controls perform their named action. Keep fixed workflows, mandatory templates, and business apps out of the core. Users choose their agents.
+- Pages, Collections, and chat work without code or agents. Controls perform their named action without opening an agent prompt. Keep fixed workflows, mandatory templates, and business apps out of the core. Users choose their agents.
 - Route UI, CLI, and MCP through one operation with the same storage, permissions, and history. Enforce ownership, sync, and isolation in the runtime. Derive access server-side. Never trust client-supplied identity.
-- Keep app source editable. Sandbox apps and previews. Allow requests only for explicitly granted data and capabilities.
+- Keep app source editable. Sandbox apps and previews. Design the contract so apps cannot request unexposed data or capabilities.
 
 ## Invariants
 

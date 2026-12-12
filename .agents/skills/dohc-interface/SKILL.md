@@ -45,7 +45,7 @@ Reuse `ui/controls.tsx`, `ui/recipes.tsx`, `KindGlyph`, and `AgentGlyph`.
 
 ## Desktop motion
 
-- Use `styles.css` tokens for transform and opacity. Use `PRESS` or `ROW_PRESS` on enabled controls. Moving or scaling controls blurs text in software rendering.
+- Animate only transform and opacity with `styles.css` tokens. Use `PRESS` or `ROW_PRESS` on enabled controls. Moving or scaling controls blurs text in software rendering.
 - Use `dohc-pop-in` for floating surfaces, `dohc-arrive` for incoming content, and `ToastFrame` for timed exits. Reserve `dohc-landed` for the user's own completed action. Change its `key` to replay.
 - In scripts, use `animate(el, keyframes, token)` from `reducedMotion.ts`. Handle `null` for reduced motion. Use `MOTION`, `EASE`, `HOVER_INTENT_MS`, and `ACK_MS`.
 - Reserve flashes, shakes, and banners for workspace outages or edits at risk. Run `pnpm check:ui-rules`. Existing exceptions may only shrink.

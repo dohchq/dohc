@@ -29,7 +29,7 @@ The workflow builds Windows and Linux. Until the Mac files arrive, Macs silently
 Immediately [add the macOS files](../../../docs/engineering/desktop-release.md#add-the-macos-files) on the Apple silicon Mac with the release keychain.
 The scheduled job does this itself. If it fails, use the command in its report.
 
-- Ice enters the keychain password or the command retrieves it. Never request, read, pass, or modify it. If unlocking fails, report and stop.
+- Ice enters the keychain password or the command retrieves it. Never request, read, pass, create, change, or delete it. If unlocking fails, report and stop.
 - Resume interrupted uploads with the same command. It reuses the saved files. If it refuses, report why and stop. Run printed asset deletion commands only at Ice's request.
 - Publication remains unfinished until `pnpm release:macos` reads back the files and confirms they are present.
 
