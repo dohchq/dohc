@@ -78,9 +78,9 @@ export function useCloudPresence(
           return;
         }
         setScopedStatus(null);
-        settlePendingRefresh(null);
-        if (isStoppedWorkspaceRead(error)) return;
+        if (isStoppedWorkspaceRead(error)) return settlePendingRefresh(null);
         setUnreadableFor(workspaceId);
+        settlePendingRefresh(null);
         onStatusUnavailable(() => {
           if (token === cloudStatusToken.current) void refreshCloudStatus();
         });
