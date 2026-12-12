@@ -31,6 +31,8 @@ import {
 import { rowToLogRow } from "./rows";
 import { insertBrowserWakesInTransaction, type BrowserPostWakes } from "./chatWakes";
 import { notifyDesktopReadiness } from "../desktopReadinessChanges";
+import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
+import { getWorkspaceMembership } from "./workspaceMembers";
 import { forgetCollectionFilePresence } from "./collectionFilePresence";
 import { forgetDeletedOrdinaryCheckpoints } from "./ordinaryActivationCheckpoint";
 import { confirmLiveApplication } from "./liveApplicationAuthorship";
@@ -505,8 +507,14 @@ export function appendLogBatchInTransaction(
           moment.versionId,
           moment.path,
         );
-        if (moment.versionId === "main" && moment.path !== null)
+        if (moment.versionId === "main" && moment.path !== null) {
           notifyDesktopReadiness(storage, { workspaceId: input.workspaceId, path: moment.path });
+          // A folder marker moves its folder's rule, which judges members on every page in it.
+          const members = isFolderMarkerPath(moment.path)
+            ? getWorkspaceMembership(storage, input.workspaceId)
+            : null;
+          if (members) notifyDesktopReadiness(storage, { shareId: members.shareId });
+        }
         if (moment.versionId === "main") forgetCollectionFilePresence(storage, input.workspaceId);
         if (moment.versionId === "main" && moment.deleted)
           forgetDeletedOrdinaryCheckpoints(storage, input.workspaceId, moment.objectId);

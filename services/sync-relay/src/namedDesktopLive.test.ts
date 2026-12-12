@@ -4,6 +4,8 @@ import { parseAccessRule } from "@dohc/security-contract/access-rules";
 import { createNamedDesktopLive } from "./namedDesktopLive";
 import { createNamedFrameChanges } from "./namedLiveFrameHost";
 import { fixture as ticketFixture, binding, scope } from "./liveTickets.test-helper";
+import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
+import type { StorageContext } from "./storage/context";
 import { RELAY_EXCHANGE_KEY } from "./testing";
 
 // A workspace member's desktop open on a server that hosts members'
@@ -238,6 +240,16 @@ it.each([
         nowMs: 7,
       }),
   ],
+  [
+    "the owner sets a View rule on the page's folder",
+    (f: Awaited<ReturnType<typeof fixture>>) =>
+      f.storage.changeFolderRule({
+        workspaceId: scope.workspaceId,
+        actorUserId: "owner-1",
+        change: { kind: "create", folder: "docs", rule: parseAccessRule("members: view\n")! },
+        nowMs: 7,
+      }),
+  ],
 ] as const)("refuses a member's waiting open at once when %s", async (_, change) => {
   const f = await fixture();
   let status: number | undefined;
@@ -247,6 +259,25 @@ it.each([
   await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
   expect(f.tickets.mint).toHaveBeenCalledTimes(1);
 });
+
+// Deleting an account ends the shares it owns and the grants it holds.
+it.each([
+  ["the owner", "owner-1", "owner@example.test"],
+  ["the member", "member-1", "sam@example.test"],
+] as const)(
+  "refuses a member's waiting open at once when %s deletes their account",
+  async (_, userId, email) => {
+    const f = await fixture();
+    const storage = f.storage as StorageContext;
+    initializeAccountDeletion(storage, "k".repeat(32));
+    let status: number | undefined;
+    void f.post("open").then((response) => (status = response.status));
+    await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
+    expect(fenceAccount(storage, "k".repeat(32), userId, email).phase).toBe("fenced");
+    await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
+    expect(f.tickets.mint).toHaveBeenCalledTimes(1);
+  },
+);
 
 // Admins pass folder rules, and at member level Edit both roles hold the same
 // grant, so the demotion changes no grant row yet still wakes the open.
