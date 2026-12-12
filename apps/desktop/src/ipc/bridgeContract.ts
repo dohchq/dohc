@@ -6926,6 +6926,7 @@ export const stopAndRestoreRecoveryOperations = {
   pendingStopAndRestores: {
     capabilityId: "share.restore.pending.read",
     channel: "desktop:pending-stop-and-restores",
+    reads: true,
     payload: PendingStopAndRestoresPayload,
     result: PendingStopAndRestoresResult,
     guard: "active-workspace",

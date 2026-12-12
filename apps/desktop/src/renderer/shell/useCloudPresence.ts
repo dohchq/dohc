@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CloudStatusResult } from "../../ipc/bridgeContract";
-import { isWorkspaceUpdatingError } from "../../ipc/errorWords";
+import { isStoppedWorkspaceRead, isWorkspaceUpdatingError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { buildChatCollaboration } from "../collab/chatCollaboration";
 
@@ -80,6 +80,7 @@ export function useCloudPresence(
         setScopedStatus(null);
         setUnreadableFor(workspaceId);
         settlePendingRefresh(null);
+        if (isStoppedWorkspaceRead(error)) return;
         onStatusUnavailable(() => {
           if (token === cloudStatusToken.current) void refreshCloudStatus();
         });
