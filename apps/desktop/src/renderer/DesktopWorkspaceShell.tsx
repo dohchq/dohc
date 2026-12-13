@@ -10844,6 +10844,13 @@ function WorkspaceShell(props: {
                           <ChatUnreadWatcher
                             workspaceId={workspaceId}
                             enabled={watchChatUnread}
+                            localSidebarOpen={
+                              explorerChatsEnabled &&
+                              !shareView &&
+                              wb.sidebarVisible &&
+                              activeRailView === "chats"
+                            }
+                            onError={reportChatsError}
                             triggerRef={chatUnreadTriggerRef}
                             onUnread={setChatUnread}
                             runRevision={chatRunRevision}

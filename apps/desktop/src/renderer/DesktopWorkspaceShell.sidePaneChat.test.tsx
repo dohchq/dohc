@@ -95,6 +95,33 @@ function makeChatBridge(state = STORED_STATE) {
   return bridge;
 }
 
+it("opens General beside the first record without first visiting All chats", async () => {
+  const bridge = makeBridge(Promise.resolve(STORED_STATE));
+  let created = false;
+  bridge.listChatChannels.mockImplementation(async () => {
+    created = true;
+    return { channels: [], fileThreads: [] };
+  });
+  bridge.listChatUnread.mockImplementation(async () => ({
+    chats: created
+      ? [{ channelId: "general", kind: "channel", title: "General", unreadCount: 0 }]
+      : [],
+  }));
+  renderWithSettings(bridge, DEFAULT_USER_SETTINGS);
+  const user = userEvent.setup();
+  await waitFor(() => expect(bridge.listChatUnread).toHaveBeenCalled());
+  expect(created).toBe(false);
+  await user.click(await screen.findByTestId("activity-chats"));
+  const group = await within(screen.getByTestId("side-panel")).findByText("General");
+  fireEvent.contextMenu(group);
+  await user.click(await screen.findByRole("menuitem", { name: "Open beside" }));
+  expect(await screen.findByLabelText("Side pane chat draft")).not.toBeNull();
+  expect(bridge.listChatChannels).toHaveBeenCalledWith({
+    workspaceId: WORKSPACE.workspaceId,
+    localOnly: true,
+  });
+});
+
 it("preserves unsent drafts with one live host across tab <-> side-pane handoffs", async () => {
   const bridge = makeChatBridge({
     ...STORED_STATE,
