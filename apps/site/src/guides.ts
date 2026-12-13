@@ -120,21 +120,10 @@ export function setupGuides(dialog: HTMLDialogElement) {
 
   for (const block of document.querySelectorAll(".doc-prose pre")) {
     const code = block.querySelector("code");
-    if (!code) continue;
-    let button = block.previousElementSibling?.classList.contains("code-bar")
+    const copyButton = block.previousElementSibling?.classList.contains("code-bar")
       ? block.previousElementSibling.querySelector("button")
       : null;
-    if (!button) {
-      const bar = document.createElement("div");
-      bar.className = "code-bar";
-      button = document.createElement("button");
-      button.type = "button";
-      button.textContent = "Copy";
-      button.setAttribute("aria-live", "polite");
-      bar.append(code.className.replace("language-", "") || "text", button);
-      block.before(bar);
-    }
-    const copyButton = button;
+    if (!code || !copyButton) continue;
     copyButton.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(code.textContent ?? "");

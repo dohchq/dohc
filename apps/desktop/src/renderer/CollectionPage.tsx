@@ -1,3 +1,4 @@
+import { activityAffectsFiles } from "../ipc/bridgeConstants";
 import { useRequestSequence } from "./useRequestSequence";
 import { collectionReadError, normalizeCollectionIcon } from "@dohc/workspace-contracts/collection";
 import {
@@ -54,7 +55,7 @@ import type {
   OptionColor,
   ViewDefinition,
 } from "@dohc/workspace-contracts";
-import { activityAffectsFiles, type WorkspaceActivityEvent } from "../ipc/bridgeContract";
+import { type WorkspaceActivityEvent } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { createActivityCoalescer } from "./workspaceActivityCoalescer";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";

@@ -1,8 +1,4 @@
 import { useEffect } from "react";
-import {
-  admitCollectionChanges,
-  openCollectionChangeShell,
-} from "../../desktop/src/renderer/collectionChangeShells";
 import { TransactionalCollectionPage } from "../../desktop/src/renderer/TransactionalCollectionPage";
 import type { TransactionalInvoke } from "../../desktop/src/renderer/TransactionalCollectionPage";
 import type { DemoCollection } from "./demoCollection";
@@ -40,27 +36,6 @@ export default function DemoCollectionView(props: {
   useEffect(() => {
     ensureCalendarCssInShadow();
   }, []);
-
-  useEffect(() => {
-    const close = openCollectionChangeShell(workspaceId, {
-      onError: (fallback, error, retry, identity, quiet, onDismiss) =>
-        onReportShellFailure({
-          message: fallback,
-          cause: error,
-          retry,
-          ...(identity !== undefined ? { identity } : {}),
-          ...(quiet ? { quiet } : {}),
-          ...(onDismiss ? { onDismiss } : {}),
-        }),
-      onSettled,
-      onNotice: (message) => onReportShellFailure({ tone: "success", message }),
-    });
-    const end = admitCollectionChanges(workspaceId);
-    return () => {
-      end();
-      close();
-    };
-  }, [onReportShellFailure, onSettled, workspaceId]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-demo-collection={collection.path}>

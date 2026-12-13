@@ -1,6 +1,5 @@
 import { ArrowUpRight, Layers } from "lucide-react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { SyncStatusResult, WorkspaceSummary } from "../../desktop/src/ipc/bridgeContract";
 import { PageIdentity } from "../../desktop/src/renderer/PageIdentity";
 import { PropertiesPanel } from "../../desktop/src/renderer/PropertiesPanel";
 import { Titlebar } from "../../desktop/src/renderer/Titlebar";
@@ -10,78 +9,34 @@ import { EditorTabs } from "../../desktop/src/renderer/workbench/EditorTabs";
 import { NoticeCenter } from "../../desktop/src/renderer/workbench/NoticeCenter";
 import { EditorGroupFrame } from "../../desktop/src/renderer/workbench/tabRowActions";
 import { WorkspaceSyncStatus } from "../../desktop/src/renderer/workbench/WorkspaceSyncStatus";
-import {
-  CHATS_TAB_PATH,
-  GRAPH_TAB_PATH,
-  siteTabPath,
-  transactionalCollectionTabPath,
-} from "../../desktop/src/renderer/workbench/workbenchState";
+import { GRAPH_TAB_PATH } from "../../desktop/src/renderer/workbench/workbenchState";
 import { WorkspaceSessionProvider } from "../../desktop/src/renderer/workspace/workspaceSession";
 import { DemoJob } from "./DemoJob";
 import { DemoMarkdownPreview } from "./DemoMarkdownPreview";
 import { DemoPhoneBar } from "./DemoPhoneBar";
 import { DEMO_EDITOR_GROUP_ID, DemoSidebar, type DemoWorkspaceDocument } from "./DemoSidebar";
-import { DEMO_APPS, type DemoApp } from "./demoApps";
-import { DEMO_COLLECTIONS, GUESTS, type DemoCollection } from "./demoCollection";
-import { getDemoState } from "./demoStore";
+import { DEMO_APPS } from "./demoApps";
+import { DEMO_COLLECTIONS } from "./demoCollection";
 import {
-  DEMO_AUTOMATION_FILES,
-  DEMO_PAGES,
-  DEMO_PINNED_PAGES,
-  DEMO_WORKSPACE_NAME,
-} from "./demoWorkspace";
+  appTab,
+  collectionTab,
+  DEMO_SYNC_STATUS,
+  DEMO_WORKSPACE,
+  FIXED_PATHS,
+  filenameStem,
+  JOB_GUESTS,
+  JOB_PLANNER,
+  NO_PATHS,
+  TAB_ICONS,
+  TAB_LABELS,
+  TRIP_STOPS,
+  WORKSPACE_ID,
+} from "./demoConstants";
+import { getDemoState } from "./demoStore";
+import { DEMO_PAGES, DEMO_PINNED_PAGES } from "./demoWorkspace";
 import demoCss from "./demo.css?inline";
 
-const WORKSPACE_ID = "marketing-demo";
 const noop = () => {};
-
-const DEMO_WORKSPACE: WorkspaceSummary = {
-  workspaceId: WORKSPACE_ID,
-  rootPath: DEMO_WORKSPACE_NAME,
-  kind: "personal",
-  mode: "local-first",
-};
-
-const DEMO_SYNC_STATUS: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: null,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
-};
-
-const appTab = (app: DemoApp) => siteTabPath(app.root);
-const collectionTab = (collection: DemoCollection) =>
-  transactionalCollectionTabPath(collection.path, collection.tableId);
-const JOB_PLANNER = { tab: appTab(DEMO_APPS[0]!), name: DEMO_APPS[0]!.title };
-const JOB_GUESTS = { tab: collectionTab(GUESTS), name: GUESTS.description.name };
-const TRIP_STOPS = [
-  { path: JOB_PLANNER.tab, hint: "Mark a deposit paid", icon: "folder" },
-  { path: JOB_GUESTS.tab, hint: "Check the Paid column", icon: "data" },
-  { path: appTab(DEMO_APPS[1]!), hint: "Split an expense", icon: "ramen" },
-];
-const TAB_LABELS: ReadonlyMap<string, string> = new Map([
-  ...DEMO_APPS.map((app) => [appTab(app), app.title] as const),
-  ...DEMO_COLLECTIONS.map(
-    (collection) => [collectionTab(collection), collection.description.name] as const,
-  ),
-  [GRAPH_TAB_PATH, "Graph"],
-  [CHATS_TAB_PATH, "Chats"],
-]);
-const TAB_ICONS: ReadonlyMap<string, string> = new Map(
-  DEMO_APPS.flatMap((app) => (app.icon ? [[appTab(app), app.icon] as const] : [])),
-);
-const FIXED_PATHS = [
-  ...DEMO_APPS.flatMap((app) => Object.keys(app.files)),
-  ...DEMO_COLLECTIONS.map((collection) => collection.path),
-  ...DEMO_AUTOMATION_FILES.map((file) => file.path),
-];
-const NO_PATHS: ReadonlySet<string> = new Set();
-
-function filenameStem(path: string): string {
-  return (path.split("/").pop() ?? path).replace(/\.md$/i, "");
-}
 
 function withSsrGlobals<T>(run: () => T): T {
   const g = globalThis as Record<string, unknown>;
@@ -200,6 +155,7 @@ export function renderDemoSsr(): DemoSsrPayload {
           data-theme="light"
           data-sidebar-visible="true"
           data-ssr="true"
+          data-ssr-path={activePath}
           tabIndex={-1}
         >
           <Titlebar
@@ -300,7 +256,11 @@ export function renderDemoSsr(): DemoSsrPayload {
                     />
                     <PropertiesPanel body={activeFullText} onChange={noop} onShowSource={noop} />
                   </div>
-                  <DemoMarkdownPreview value={activeBody} knownFiles={knownFiles} />
+                  <DemoMarkdownPreview
+                    value={activeBody}
+                    docPath={activePath}
+                    knownFiles={knownFiles}
+                  />
                 </div>
               </EditorGroupFrame>
             </main>
@@ -310,43 +270,51 @@ export function renderDemoSsr(): DemoSsrPayload {
       </WorkspaceSessionProvider>,
     );
 
-    const jobHtml = renderToStaticMarkup(
-      <div data-demo-ssr="1">
-        <DemoJob
-          state={demo}
-          activeTab={activePath}
-          historyOpen={false}
-          planner={JOB_PLANNER}
-          guests={JOB_GUESTS}
-          savedOnlyInTab={false}
-          disabled={false}
-          onOpenTab={noop}
-          onOpenHistory={noop}
-          onOpenChannel={noop}
-        />
-      </div>,
+    // Strip any <link rel="preload"> hints React 19 hoists outside our wrapper.
+    const stripHoistedPreloads = (markup: string) =>
+      markup.replace(/<link\b[^>]*rel="preload"[^>]*\/?>/gi, "");
+
+    const jobHtml = stripHoistedPreloads(
+      renderToStaticMarkup(
+        <div data-demo-ssr="1">
+          <DemoJob
+            state={demo}
+            activeTab={activePath}
+            historyOpen={false}
+            planner={JOB_PLANNER}
+            guests={JOB_GUESTS}
+            savedOnlyInTab={false}
+            disabled={false}
+            onOpenTab={noop}
+            onOpenHistory={noop}
+            onOpenChannel={noop}
+          />
+        </div>,
+      ),
     );
 
-    const tripActionsHtml = renderToStaticMarkup(
-      <>
-        {TRIP_STOPS.map(({ path, hint, icon }) => (
-          <button key={path} type="button" data-demo-ssr="1" data-demo-trip-path={path}>
-            <img
-              src={`/${icon}.png`}
-              width="38"
-              height="38"
-              alt=""
-              loading="lazy"
-              decoding="async"
-            />
-            <span>
-              <strong>{TAB_LABELS.get(path)}</strong>
-              {hint}
-            </span>
-            <ArrowUpRight size={18} aria-hidden="true" />
-          </button>
-        ))}
-      </>,
+    const tripActionsHtml = stripHoistedPreloads(
+      renderToStaticMarkup(
+        <>
+          {TRIP_STOPS.map(({ path, hint, icon }) => (
+            <button key={path} type="button" data-demo-ssr="1" data-demo-trip-path={path}>
+              <img
+                src={`/${icon}.png`}
+                width="38"
+                height="38"
+                alt=""
+                loading="lazy"
+                decoding="async"
+              />
+              <span>
+                <strong>{TAB_LABELS.get(path)}</strong>
+                {hint}
+              </span>
+              <ArrowUpRight size={18} aria-hidden="true" />
+            </button>
+          ))}
+        </>,
+      ),
     );
 
     const demoPropertiesCss = (demoCss.match(/@property\s[^{]+\{[^}]*\}/g) ?? []).join("\n");

@@ -1,14 +1,25 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { SitePackageInfo, WorkspaceFileEntry } from "../../desktop/src/ipc/bridgeContract";
 import type { ExplorerApps } from "../../desktop/src/renderer/workbench/AppsSection";
 import { Explorer } from "../../desktop/src/renderer/workbench/Explorer";
 import { SidePanel } from "../../desktop/src/renderer/workbench/SidePanel";
+import { useWorkspaceSearch } from "../../desktop/src/renderer/workbench/useWorkspaceSearch";
 import {
   projectTreePath,
   type PendingTreeChange,
 } from "../../desktop/src/renderer/workbench/file-tree-optimistic";
 import { DEMO_APPS } from "./demoApps";
 import { DEMO_COLLECTIONS } from "./demoCollection";
+import { DemoChunkBoundary } from "./DemoChunkBoundary";
 import { DEMO_PANELS, type DemoPanelId } from "./demoPanels";
 
 const DemoSearchView = lazy(() => import("./DemoSearchView"));
@@ -98,6 +109,7 @@ export function DemoSidebar(props: {
   onNotice: (message: string, undo?: () => void) => void;
   revealPaths: readonly string[] | null;
   onRevealed: () => void;
+  toggleFolders?: readonly string[] | null;
 }) {
   const [width, setWidth] = useState(305);
   const explorerBoxRef = useRef<HTMLDivElement>(null);
@@ -118,12 +130,41 @@ export function DemoSidebar(props: {
     }
   }, [props.activePanel, props.visible]);
   const [expandedFolders, setExpandedFolders] = useState<string[]>(["Days"]);
+  const [appliedToggles, setAppliedToggles] = useState<readonly string[] | null>(null);
+  if (props.toggleFolders && props.toggleFolders !== appliedToggles) {
+    setAppliedToggles(props.toggleFolders);
+    setExpandedFolders((current) => {
+      const next = new Set(current);
+      for (const path of props.toggleFolders!) {
+        if (next.has(path)) next.delete(path);
+        else next.add(path);
+      }
+      return [...next];
+    });
+  }
   const [revealing, setRevealing] = useState(props.revealPaths);
   if (props.revealPaths !== revealing) {
     setRevealing(props.revealPaths);
     const ancestors = parentFolders([...(props.revealPaths ?? [])]);
     setExpandedFolders((current) => [...new Set([...current, ...ancestors])]);
   }
+  const [searchError, setSearchError] = useState<{
+    message: string;
+    retry: () => void;
+  } | null>(null);
+  const reportSearchError = useCallback((error: unknown, retry: () => void) => {
+    const fallback = "dohc could not search this workspace.";
+    const detail = error instanceof Error ? error.message.trim() : "";
+    setSearchError({
+      message:
+        detail && detail !== fallback && !detail.startsWith(`${fallback} `)
+          ? `${fallback} ${detail}`
+          : detail || fallback,
+      retry,
+    });
+  }, []);
+  const clearSearchError = useCallback(() => setSearchError(null), []);
+  const search = useWorkspaceSearch("marketing-demo", reportSearchError, clearSearchError);
   const files = useMemo<WorkspaceFileEntry[]>(
     () => [
       ...props.documents.map((document) => ({
@@ -260,9 +301,21 @@ export function DemoSidebar(props: {
         {!isFiles ? (
           <div className="relative z-10 flex min-h-0 flex-1 flex-col bg-panel">
             {props.activePanel === "search" ? (
-              <Suspense fallback={null}>
-                <DemoSearchView onOpenResult={props.onOpenDocument} onEscape={props.onShowFiles} />
-              </Suspense>
+              <DemoChunkBoundary>
+                <Suspense fallback={null}>
+                  <DemoSearchView
+                    search={search}
+                    searchError={searchError}
+                    onRetrySearchError={() => {
+                      const retry = searchError?.retry;
+                      setSearchError(null);
+                      retry?.();
+                    }}
+                    onOpenResult={props.onOpenDocument}
+                    onEscape={props.onShowFiles}
+                  />
+                </Suspense>
+              </DemoChunkBoundary>
             ) : props.activePanel === "chats" ? (
               props.chatsView
             ) : props.activePanel === "history" ? (

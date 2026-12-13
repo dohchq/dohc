@@ -80,7 +80,9 @@ const assetUrls = new Map<string, string>();
 const ASSET_DB_NAME = DEMO_ASSET_DATABASE;
 const ASSET_STORE_NAME = "workspace-assets";
 export const DEMO_ASSET_PERSISTENCE_EVENT = "dohc-demo-asset-persistence-unavailable";
+export const DEMO_ASSETS_HYDRATED_EVENT = "dohc-demo-assets-hydrated";
 let assetPersistenceAvailable = typeof window !== "undefined" && "indexedDB" in window;
+let assetsHydrated = !assetPersistenceAvailable;
 
 type StoredDemoAsset = {
   path: string;
@@ -197,7 +199,10 @@ function rewriteAssetUrls(prefix: string, nextPrefix: string): void {
 }
 
 export async function hydrateDemoWorkspaceAssets(): Promise<void> {
-  if (!assetPersistenceAvailable) return;
+  if (!assetPersistenceAvailable) {
+    assetsHydrated = true;
+    return;
+  }
   try {
     const assets = await readStoredAssets();
     for (const asset of assets) {
@@ -205,7 +210,16 @@ export async function hydrateDemoWorkspaceAssets(): Promise<void> {
     }
   } catch (error) {
     markAssetPersistenceUnavailable(error);
+  } finally {
+    assetsHydrated = true;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(DEMO_ASSETS_HYDRATED_EVENT));
+    }
   }
+}
+
+export function demoWorkspaceAssetsHydrated(): boolean {
+  return assetsHydrated;
 }
 
 export function demoWorkspaceAssetsPersistAcrossSessions(): boolean {
@@ -811,6 +825,9 @@ const demoBridge = {
       persistAsset({ path: payload.relativePath, mediaType, bytes }),
     );
     setAssetUrl(payload.relativePath, mediaType, bytes);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(DEMO_ASSETS_HYDRATED_EVENT));
+    }
   },
   async getWorkspaceSettings() {
     return {

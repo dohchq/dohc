@@ -1,4 +1,9 @@
 import { Fragment, type ReactNode } from "react";
+import {
+  isWorkspaceRelativeSrc,
+  joinWorkspacePath,
+} from "../../desktop/src/renderer/editor/imageSrc";
+import type { DemoEditorFocusTarget } from "./demoEarlyCapture";
 
 // Lightweight pixel-identical preview of Markdown pages rendered with the same
 // `.dohc-notion-editor` DOM and classes as MarkdownEditor. Used for instant
@@ -9,7 +14,50 @@ export type DemoPreviewKnownFile = { path: string; title: string };
 
 const WIKILINK_RE = /\[\[([^[\]|#\n]+)(?:#([^[\]|#\n]*))?(?:\|([^[\]\n]+))?\]\]/;
 const INLINE_TOKEN_RE =
-  /(\[\[[^[\]\n]+\]\]|\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\n]+\))/g;
+  /(!\[[^\]\n]*\]\([^)\n]+\)|\[\[[^[\]\n]+\]\]|\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\n]+\))/g;
+
+const CALLOUT_ICONS: Record<string, ReactNode> = {
+  note: (
+    <>
+      <path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z" />
+      <path d="M15 3v5.5a1 1 0 0 0 1 1H21" />
+    </>
+  ),
+  tip: (
+    <>
+      <path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" />
+      <path d="M9 18h6" />
+      <path d="M10 22h4" />
+    </>
+  ),
+  info: (
+    <>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 16v-4" />
+      <path d="M12 8h.01" />
+    </>
+  ),
+  warning: (
+    <>
+      <path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3Z" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+    </>
+  ),
+  danger: (
+    <>
+      <path d="M2.6 16.7A2 2 0 0 1 2 15.3V8.7a2 2 0 0 1 .6-1.4l4.7-4.7A2 2 0 0 1 8.7 2h6.6a2 2 0 0 1 1.4.6l4.7 4.7a2 2 0 0 1 .6 1.4v6.6a2 2 0 0 1-.6 1.4l-4.7 4.7a2 2 0 0 1-1.4.6H8.7a2 2 0 0 1-1.4-.6z" />
+      <path d="M12 8v4" />
+      <path d="M12 16h.01" />
+    </>
+  ),
+  quote: (
+    <>
+      <path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
+      <path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
+    </>
+  ),
+};
 
 function normalizeKey(value: string): string {
   return value.trim().replace(/\.md$/i, "").toLowerCase();
@@ -27,11 +75,16 @@ function resolveKnownFile(
   );
 }
 
-/** Toggles the Nth task checkbox (`- [ ]` / `- [x]`) in a Markdown body. */
+/**
+ * Toggles the Nth task checkbox (`- [ ]` / `- [x]`) in a Markdown body.
+ * When `expectedText` is supplied (for replaying an early SSR click), only
+ * applies if that task line still has the same label the visitor saw.
+ */
 export function toggleTaskItemInMarkdown(
   body: string,
   taskIndex: number,
   checked: boolean,
+  expectedText?: string,
 ): string {
   let seen = 0;
   let inFence = false;
@@ -43,20 +96,93 @@ export function toggleTaskItemInMarkdown(
         return line;
       }
       if (inFence) return line;
-      const match = /^(\s*[-*+]\s+\[)([ xX])(\]\s.*)$/.exec(line);
+      const match = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.*)$/.exec(line);
       if (!match) return line;
       const current = seen++;
       if (current !== taskIndex) return line;
-      return `${match[1]}${checked ? "x" : " "}${match[3]}`;
+      if (expectedText !== undefined && match[4] !== expectedText) return line;
+      return `${match[1]}${checked ? "x" : " "}${match[3]}${match[4]}`;
     })
     .join("\n");
 }
 
-function renderInline(
-  text: string,
-  knownFiles: readonly DemoPreviewKnownFile[],
-  onOpenWikilink?: (target: string) => void,
-): ReactNode[] {
+type InlineContext = {
+  knownFiles: readonly DemoPreviewKnownFile[];
+  docPath: string;
+  resolveWorkspaceAssetUrl?: (workspacePath: string) => string | null;
+  assetsHydrated: boolean;
+  onOpenWikilink?: (target: string) => void;
+};
+
+function renderPreviewImage(
+  key: number,
+  alt: string,
+  rawSrc: string,
+  ctx: InlineContext,
+): ReactNode {
+  const src = rawSrc.trim().replace(/^<|>$/g, "");
+  if (!src) {
+    return (
+      <span key={key} className="dohc-editor-image">
+        <span className="dohc-editor-image-missing">
+          <span>This image has no path</span>
+        </span>
+      </span>
+    );
+  }
+  if (isWorkspaceRelativeSrc(src)) {
+    const workspacePath = joinWorkspacePath(ctx.docPath, src);
+    if (!workspacePath || workspacePath === ".." || workspacePath.startsWith("../")) {
+      return (
+        <span key={key} className="dohc-editor-image">
+          <span className="dohc-editor-image-missing">
+            <span>This image is outside the workspace</span>
+            <span className="dohc-editor-image-path">{src}</span>
+          </span>
+        </span>
+      );
+    }
+    const resolved = ctx.resolveWorkspaceAssetUrl?.(workspacePath) ?? null;
+    if (resolved) {
+      return (
+        <span key={key} className="dohc-editor-image">
+          <img src={resolved} alt={alt} />
+        </span>
+      );
+    }
+    if (!ctx.assetsHydrated) {
+      return (
+        <span key={key} className="dohc-editor-image" data-demo-image-pending={workspacePath} />
+      );
+    }
+    return (
+      <span key={key} className="dohc-editor-image">
+        <span className="dohc-editor-image-missing">
+          <span>dohc could not load this image</span>
+          <span className="dohc-editor-image-path">{src}</span>
+        </span>
+      </span>
+    );
+  }
+  const safeExternal = /^(?:https?:|blob:|data:image\/)/i.test(src) ? src : null;
+  if (!safeExternal) {
+    return (
+      <span key={key} className="dohc-editor-image">
+        <span className="dohc-editor-image-missing">
+          <span>dohc could not load this image</span>
+          <span className="dohc-editor-image-path">{src}</span>
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span key={key} className="dohc-editor-image">
+      <img src={safeExternal} alt={alt} />
+    </span>
+  );
+}
+
+function renderInline(text: string, ctx: InlineContext): ReactNode[] {
   const nodes: ReactNode[] = [];
   let lastIndex = 0;
   let key = 0;
@@ -64,11 +190,20 @@ function renderInline(
     const start = match.index ?? 0;
     if (start > lastIndex) nodes.push(text.slice(lastIndex, start));
     const token = match[0];
-    if (token.startsWith("[[")) {
+    if (token.startsWith("![")) {
+      const image = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(token);
+      if (image) {
+        // Strip optional Markdown image title (`path "title"`).
+        const srcOnly = image[2]!.trim().replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, "");
+        nodes.push(renderPreviewImage(key++, image[1]!, srcOnly, ctx));
+      } else {
+        nodes.push(token);
+      }
+    } else if (token.startsWith("[[")) {
       const parsed = WIKILINK_RE.exec(token);
       const target = parsed?.[1]?.trim() ?? "";
       const alias = parsed?.[3]?.trim();
-      const resolved = resolveKnownFile(knownFiles, target);
+      const resolved = resolveKnownFile(ctx.knownFiles, target);
       const display = alias || resolved?.title || target;
       nodes.push(
         <span
@@ -79,13 +214,13 @@ function renderInline(
           tabIndex={0}
           onClick={(event) => {
             event.stopPropagation();
-            onOpenWikilink?.(target);
+            ctx.onOpenWikilink?.(target);
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
               event.stopPropagation();
-              onOpenWikilink?.(target);
+              ctx.onOpenWikilink?.(target);
             }
           }}
         >
@@ -144,12 +279,22 @@ function splitTableRow(line: string): string[] {
 
 export function DemoMarkdownPreview(props: {
   value: string;
+  docPath?: string;
   knownFiles: readonly DemoPreviewKnownFile[];
+  resolveWorkspaceAssetUrl?: (workspacePath: string) => string | null;
+  assetsHydrated?: boolean;
   onOpenWikilink?: (target: string) => void;
   onToggleTask?: (taskIndex: number, checked: boolean) => void;
-  onActivateEditor?: (clientPoint?: { x: number; y: number }) => void;
+  onActivateEditor?: (target?: DemoEditorFocusTarget) => void;
   onPreloadEditor?: () => void;
 }) {
+  const ctx: InlineContext = {
+    knownFiles: props.knownFiles,
+    docPath: props.docPath ?? "",
+    resolveWorkspaceAssetUrl: props.resolveWorkspaceAssetUrl,
+    assetsHydrated: props.assetsHydrated ?? true,
+    onOpenWikilink: props.onOpenWikilink,
+  };
   const lines = props.value.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -189,11 +334,11 @@ export function DemoMarkdownPreview(props: {
       continue;
     }
 
-    // Heading
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+    // Heading (handles empty `# ` lines cleanly as well as titled headings)
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       const level = heading[1]!.length;
-      const content = renderInline(heading[2]!, props.knownFiles, props.onOpenWikilink);
+      const content = renderInline(heading[2]!, ctx);
       const Tag = `h${level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
       blocks.push(<Tag key={blockKey++}>{content}</Tag>);
       i += 1;
@@ -223,13 +368,14 @@ export function DemoMarkdownPreview(props: {
                 type="checkbox"
                 checked={checked}
                 data-demo-task-index={index}
+                data-demo-task-text={label}
                 aria-label={`Task item checkbox for ${plainLabel}`}
                 onChange={(event) => props.onToggleTask?.(index, event.currentTarget.checked)}
               />
               <span />
             </label>
             <div>
-              <p>{renderInline(label, props.knownFiles, props.onOpenWikilink)}</p>
+              <p>{renderInline(label, ctx)}</p>
             </div>
           </li>,
         );
@@ -251,7 +397,7 @@ export function DemoMarkdownPreview(props: {
         if (!item || /^\[[ xX]\]\s/.test(item[1]!)) break;
         items.push(
           <li key={items.length}>
-            <p>{renderInline(item[1]!, props.knownFiles, props.onOpenWikilink)}</p>
+            <p>{renderInline(item[1]!, ctx)}</p>
           </li>,
         );
         i += 1;
@@ -268,7 +414,7 @@ export function DemoMarkdownPreview(props: {
         if (!item) break;
         items.push(
           <li key={items.length}>
-            <p>{renderInline(item[1]!, props.knownFiles, props.onOpenWikilink)}</p>
+            <p>{renderInline(item[1]!, ctx)}</p>
           </li>,
         );
         i += 1;
@@ -289,12 +435,28 @@ export function DemoMarkdownPreview(props: {
         const kind = callout[1]!.toLowerCase();
         const title = callout[2]?.trim() || kind[0]!.toUpperCase() + kind.slice(1);
         const bodyLines = quoteLines.slice(1);
+        const iconPaths = CALLOUT_ICONS[kind] ?? CALLOUT_ICONS.note;
         blocks.push(
-          <div key={blockKey++} className="dohc-callout" data-callout={kind}>
-            <div className="dohc-callout-title">{title}</div>
-            <div className="dohc-callout-content">
+          <div key={blockKey++} className="dohc-callout" data-callout-type={kind}>
+            <div className="dohc-callout-body">
+              <div className="dohc-callout-header">
+                <span className="dohc-callout-icon" aria-hidden="true">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="dohc-callout-icon-svg"
+                  >
+                    {iconPaths}
+                  </svg>
+                </span>
+                <span className="font-semibold text-[0.95em] text-ink">{title}</span>
+              </div>
               {bodyLines.map((text, idx) => (
-                <p key={idx}>{renderInline(text, props.knownFiles, props.onOpenWikilink)}</p>
+                <p key={idx}>{renderInline(text, ctx)}</p>
               ))}
             </div>
           </div>,
@@ -303,7 +465,7 @@ export function DemoMarkdownPreview(props: {
         blocks.push(
           <blockquote key={blockKey++}>
             {quoteLines.map((text, idx) => (
-              <p key={idx}>{renderInline(text, props.knownFiles, props.onOpenWikilink)}</p>
+              <p key={idx}>{renderInline(text, ctx)}</p>
             ))}
           </blockquote>,
         );
@@ -331,7 +493,7 @@ export function DemoMarkdownPreview(props: {
               <tr>
                 {headers.map((cell, idx) => (
                   <th key={idx}>
-                    <p>{renderInline(cell, props.knownFiles, props.onOpenWikilink)}</p>
+                    <p>{renderInline(cell, ctx)}</p>
                   </th>
                 ))}
               </tr>
@@ -341,7 +503,7 @@ export function DemoMarkdownPreview(props: {
                 <tr key={rIdx}>
                   {row.map((cell, cIdx) => (
                     <td key={cIdx}>
-                      <p>{renderInline(cell, props.knownFiles, props.onOpenWikilink)}</p>
+                      <p>{renderInline(cell, ctx)}</p>
                     </td>
                   ))}
                 </tr>
@@ -353,7 +515,7 @@ export function DemoMarkdownPreview(props: {
       continue;
     }
 
-    // Paragraph
+    // Paragraph (always advance at least one line so malformed markers can never stall).
     const paraLines: string[] = [];
     while (
       i < lines.length &&
@@ -363,12 +525,16 @@ export function DemoMarkdownPreview(props: {
       paraLines.push(lines[i]!);
       i += 1;
     }
+    if (paraLines.length === 0) {
+      paraLines.push(lines[i]!);
+      i += 1;
+    }
     blocks.push(
       <p key={blockKey++}>
         {paraLines.map((part, idx) => (
           <Fragment key={idx}>
             {idx > 0 ? " " : null}
-            {renderInline(part, props.knownFiles, props.onOpenWikilink)}
+            {renderInline(part, ctx)}
           </Fragment>
         ))}
       </p>,
@@ -383,7 +549,17 @@ export function DemoMarkdownPreview(props: {
       onClick={(event) => {
         const target = event.target as HTMLElement | null;
         if (target?.closest("input, label, a, [data-wikilink-target]")) return;
-        props.onActivateEditor?.({ x: event.clientX, y: event.clientY });
+        const pane = event.currentTarget.closest<HTMLElement>("[data-dohc-doc-pane]");
+        const point =
+          event.clientX !== 0 || event.clientY !== 0
+            ? {
+                x: event.clientX,
+                y: event.clientY,
+                scrollY: typeof window !== "undefined" ? window.scrollY : 0,
+                paneScrollTop: pane?.scrollTop ?? 0,
+              }
+            : "end";
+        props.onActivateEditor?.(point);
       }}
     >
       <div className="dohc-editor-surface">

@@ -1,5 +1,5 @@
+import { activityAffectsFiles } from "../ipc/bridgeConstants";
 import {
-  activityAffectsFiles,
   activityPathsAffectWorkspaceListing,
   isWorkspaceVisibilityPolicyPath,
   type WorkspacePathListing,

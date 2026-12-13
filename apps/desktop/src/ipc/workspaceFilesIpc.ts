@@ -1,3 +1,4 @@
+import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
 import { CHANNELS } from "./channels";
 import { peekVersionMismatchError } from "./errorWords";
 import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./bridgeContract";
@@ -16,7 +17,6 @@ import {
   MAX_PICKED_IMAGES,
   PickImageFilesResult,
   ReadWorkspaceTextResult,
-  WRITE_ASSET_MAX_BYTES,
 } from "./bridgeContract";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { createExactRendererWorkspaceReferenceOwner } from "../window/exactRendererWorkspaceReference";

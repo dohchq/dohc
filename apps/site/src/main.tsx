@@ -1,6 +1,5 @@
 import type { Root } from "react-dom/client";
-import type { DemoPendingAction } from "./ProductDemo";
-import type { DemoPanelId } from "./demoPanels";
+import { installDemoEarlyCapture, type DemoPendingAction } from "./demoEarlyCapture";
 
 const host = document.getElementById("desktop-demo");
 
@@ -13,38 +12,13 @@ if (host) {
   }
 
   let mounted = false;
-  let hydrated = false;
   let reactRoot: Root | undefined;
   let stopKeyboardNavigation: (() => void) | undefined;
-  const pendingActions: DemoPendingAction[] = [];
 
   const jobHost = document.getElementById("demo-job");
   const tripActions = document.getElementById("trip-actions");
   const hasSsrShadow = Boolean(host.shadowRoot?.querySelector("style[data-demo-ssr-style]"));
-
-  // Keep the SSR demo window's theme synced if the visitor toggles light/dark
-  // before React finishes hydrating.
-  let stopSsrThemeObserver: (() => void) | undefined;
-  if (host.shadowRoot) {
-    const syncSsrTheme = () => {
-      const win = host.shadowRoot?.querySelector<HTMLElement>(".demo-window[data-ssr]");
-      if (win)
-        win.dataset.theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-    };
-    syncSsrTheme();
-    const observer = new MutationObserver(syncSsrTheme);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
-    stopSsrThemeObserver = () => observer.disconnect();
-  }
-
-  const pathFromTabTestId = (testId: string): string | null => {
-    if (!testId.startsWith("tab-")) return null;
-    const raw = testId.slice("tab-".length);
-    return raw.startsWith("dohc://") ? `tab://${raw.slice("dohc://".length)}` : raw;
-  };
+  const early = installDemoEarlyCapture();
 
   const preloadForAction = (action: DemoPendingAction) => {
     if (action.kind === "open-tab") {
@@ -52,7 +26,10 @@ if (host) {
         void import("./DemoAppFrame");
         const appRoot = decodeURIComponent(action.path.slice("tab://app/".length));
         void import("./demoAppBundles").then((m) => m.loadDemoAppBundle(appRoot).catch(() => {}));
-      } else if (action.path.startsWith("tab://data-collection/")) {
+      } else if (
+        action.path.startsWith("tab://data-collection/") ||
+        action.path.endsWith("/dataset.json")
+      ) {
         void import("./DemoCollectionView");
       } else if (action.path === "tab://graph") {
         void import("./DemoGraphView");
@@ -67,131 +44,9 @@ if (host) {
       if (action.panel === "search") void import("./DemoSearchView");
       else if (action.panel === "chats") void import("./DemoChatsView");
       else if (action.panel === "history") void import("./DemoHistoryView");
-    } else if (action.kind === "open-channel") {
-      void import("./DemoChatsView");
     } else if (action.kind === "open-quick-open") {
       void import("./DemoOverlays");
     }
-  };
-
-  const queueAction = (action: DemoPendingAction) => {
-    if (hydrated) return;
-    pendingActions.push(action);
-    preloadForAction(action);
-    void mount();
-  };
-
-  const onJobClick = (event: MouseEvent) => {
-    if (hydrated) return;
-    const button =
-      event.target instanceof Element
-        ? event.target.closest<HTMLButtonElement>("button[data-demo-job-target]")
-        : null;
-    if (!button) return;
-    const target = button.dataset.demoJobTarget;
-    if (!target) return;
-    document.getElementById("demo")?.scrollIntoView();
-    if (target === "history") queueAction({ kind: "open-history", fromPage: true });
-    else queueAction({ kind: "open-tab", path: target, fromPage: true, showGuest: true });
-  };
-
-  const onTripClick = (event: MouseEvent) => {
-    if (hydrated) return;
-    const button =
-      event.target instanceof Element
-        ? event.target.closest<HTMLButtonElement>("button[data-demo-trip-path]")
-        : null;
-    const path = button?.dataset.demoTripPath;
-    if (!path) return;
-    document.getElementById("demo")?.scrollIntoView();
-    queueAction({ kind: "open-tab", path, fromPage: true });
-  };
-
-  const onShadowChange = (event: Event) => {
-    if (hydrated) return;
-    const target = event.target;
-    if (
-      target instanceof HTMLInputElement &&
-      target.type === "checkbox" &&
-      target.dataset.demoTaskIndex !== undefined
-    ) {
-      const taskIndex = Number(target.dataset.demoTaskIndex);
-      target.closest("li")?.setAttribute("data-checked", String(target.checked));
-      queueAction({ kind: "toggle-task", taskIndex, checked: target.checked });
-    }
-  };
-
-  const onShadowClick = (event: Event) => {
-    if (hydrated) return;
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target) return;
-    if (target.closest("input[type='checkbox'], label:has(input[type='checkbox'])")) return;
-
-    const wikilink = target.closest<HTMLElement>("[data-wikilink-target]");
-    if (wikilink?.dataset.wikilinkTarget) {
-      queueAction({ kind: "open-wikilink", target: wikilink.dataset.wikilinkTarget });
-      return;
-    }
-    const tab = target.closest<HTMLElement>('[role="tab"][data-testid^="tab-"]');
-    const tabPath = tab?.dataset.testid ? pathFromTabTestId(tab.dataset.testid) : null;
-    if (tabPath) {
-      queueAction({ kind: "open-tab", path: tabPath });
-      return;
-    }
-    const activity = target.closest<HTMLElement>('[data-testid^="activity-"]');
-    if (activity?.dataset.testid) {
-      const id = activity.dataset.testid.slice("activity-".length);
-      if (id === "graph") queueAction({ kind: "open-tab", path: "tab://graph" });
-      else if (id === "explorer" || id === "search" || id === "chats" || id === "history")
-        queueAction({ kind: "select-panel", panel: id });
-      else void mount();
-      return;
-    }
-    const phoneButton = target.closest<HTMLElement>("[data-demo-phone-view]");
-    if (phoneButton?.dataset.demoPhoneView) {
-      queueAction({ kind: "phone-view", view: phoneButton.dataset.demoPhoneView as DemoPanelId });
-      return;
-    }
-    if (target.closest('[data-testid="titlebar-quick-open"]')) {
-      queueAction({ kind: "open-quick-open" });
-      return;
-    }
-    if (target.closest('[data-testid="titlebar-layout-controls"] button')) {
-      queueAction({ kind: "toggle-sidebar" });
-      return;
-    }
-    const appRow = target.closest<HTMLElement>('[data-testid="sidebar-app-row"][data-app-root]');
-    if (appRow?.dataset.appRoot) {
-      queueAction({
-        kind: "open-tab",
-        path: `tab://app/${encodeURIComponent(appRow.dataset.appRoot)}`,
-      });
-      return;
-    }
-    const row = target.closest<HTMLElement>("[data-path]");
-    if (row?.dataset.path) {
-      queueAction({ kind: "open-tab", path: row.dataset.path });
-      return;
-    }
-    if (target.closest('[data-demo-preview="true"]') && !target.closest("a")) {
-      queueAction({ kind: "activate-editor" });
-      return;
-    }
-    void mount();
-  };
-
-  jobHost?.addEventListener("click", onJobClick);
-  tripActions?.addEventListener("click", onTripClick);
-  host.shadowRoot?.addEventListener("change", onShadowChange);
-  host.shadowRoot?.addEventListener("click", onShadowClick);
-
-  const removeEarlyListeners = () => {
-    jobHost?.removeEventListener("click", onJobClick);
-    tripActions?.removeEventListener("click", onTripClick);
-    host.shadowRoot?.removeEventListener("change", onShadowChange);
-    host.shadowRoot?.removeEventListener("click", onShadowClick);
-    stopSsrThemeObserver?.();
-    stopSsrThemeObserver = undefined;
   };
 
   const showFailure = () => {
@@ -216,13 +71,13 @@ if (host) {
 
   const failed = (error: unknown) => {
     console.error("Unable to load the interactive dohc demo", error);
+    early.drainAndStop();
     queueMicrotask(() => {
       reactRoot?.unmount();
       reactRoot = undefined;
       stopKeyboardNavigation?.();
       stopKeyboardNavigation = undefined;
       mounted = false;
-      hydrated = false;
       showFailure();
     });
   };
@@ -293,27 +148,45 @@ if (host) {
         shadow.append(root);
       }
 
-      hydrated = true;
-      removeEarlyListeners();
-      const queued = pendingActions.splice(0, pendingActions.length);
       // The demo's focus shows only while the keyboard moves, as in the app.
       stopKeyboardNavigation = initKeyboardNavigation(root);
       reactRoot = createRoot(root, { onUncaughtError: failed });
+      // Keep early SSR listeners active until ProductDemo commits into #root,
+      // so clicks arriving during startTransition are never dropped.
       startTransition(() => {
-        reactRoot?.render(createElement(ProductDemo, { initialActions: queued }));
+        reactRoot?.render(
+          createElement(ProductDemo, {
+            onHydrated: () => early.drainAndStop(),
+          }),
+        );
       });
     } catch (error) {
       failed(error);
     }
   };
 
-  // Warm the interactive demo on any real intent (hovering or focusing the
-  // demo/job/shortcuts, clicking "Try the demo", or first scroll/pointer/key
-  // movement on the page). Without SSR (dev mode or fallback browsers), mount
-  // as soon as the demo nears the viewport.
   const warm = () => {
     void mount();
   };
+
+  const alreadyQueued = early.attach((action) => {
+    preloadForAction(action);
+    warm();
+  }, warm);
+  if (alreadyQueued.length > 0) {
+    for (const action of alreadyQueued) preloadForAction(action);
+    warm();
+  }
+
+  // Returning visitors with saved local edits hydrate immediately so their
+  // saved workspace replaces the seeded SSR shell without waiting for input.
+  let hasSavedWorkspace = false;
+  try {
+    hasSavedWorkspace = localStorage.getItem("dohc-demo-workspace") !== null;
+  } catch {
+    // Storage is optional in privacy-restricted browsers.
+  }
+
   for (const el of [host, jobHost, tripActions]) {
     el?.addEventListener("pointerenter", warm, { once: true, passive: true });
     el?.addEventListener("focusin", warm, { once: true, passive: true });
@@ -324,7 +197,9 @@ if (host) {
     link.addEventListener("pointerenter", warm, { once: true, passive: true });
   }
 
-  if (hasSsrShadow) {
+  if (hasSavedWorkspace) {
+    warm();
+  } else if (hasSsrShadow) {
     const onFirstIntent = () => {
       window.removeEventListener("pointerdown", onFirstIntent, true);
       window.removeEventListener("pointermove", onFirstIntent, true);

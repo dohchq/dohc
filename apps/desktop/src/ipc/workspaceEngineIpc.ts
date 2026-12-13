@@ -1,3 +1,4 @@
+import { engineStoreRefusalRecovery } from "./bridgeConstants";
 import { agentColorsForPresentation } from "../settings/userSettingsStore";
 import { createWorkspaceHandler } from "./rendererWorkspaceHandler";
 import { shareRecordStatuses } from "../workspaces/shareRecordStatus";
@@ -32,7 +33,6 @@ import {
   SyncStatusResult,
   RebuildEngineStorePayload,
   RebuildEngineStoreResult,
-  engineStoreRefusalRecovery,
   GetCollectionRecordHistoryPayload,
   GetCollectionRecordHistoryResult,
   RECORD_HISTORY_PAGE,

@@ -1,3 +1,4 @@
+import { ENGINE_STORE_BACKUP_DIR, engineStoreRefusalRecovery } from "../ipc/bridgeConstants";
 import type { EngineStoreRefusal } from "@dohc/workspace-engine-client";
 import type { Stats } from "node:fs";
 import { z } from "zod";
@@ -12,11 +13,7 @@ import {
   unlink,
 } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  ENGINE_STORE_BACKUP_DIR,
-  engineStoreRefusalRecovery,
-  type RebuildEngineStoreResult,
-} from "../ipc/bridgeContract";
+import { type RebuildEngineStoreResult } from "../ipc/bridgeContract";
 import type { CreatedWorkspace } from "./createWorkspaceFolder";
 
 const MOVE_IN_PROGRESS = "MOVE_IN_PROGRESS";

@@ -1,3 +1,4 @@
+import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import {
   EmptyState,
   GhostButton,
@@ -44,7 +45,7 @@ import type {
   WorkspaceVersionFileChange,
   WorkspaceVersionRecord,
 } from "../../ipc/bridgeContract";
-import { activityAffectsFiles } from "../../ipc/bridgeContract";
+
 import { exceedsUtf8Bytes } from "../../workspaces/workspaceTextLimits";
 import { bridge } from "../bridge";
 import { Overlay } from "../Overlay";

@@ -5,6 +5,7 @@ import {
   type MarkdownEditorHandle,
   type MarkdownEditorProps,
 } from "../../desktop/src/renderer/editor/MarkdownEditor";
+import type { DemoEditorFocusTarget } from "./demoEarlyCapture";
 
 function ensureEditorCssInShadow() {
   const host = document.getElementById("desktop-demo");
@@ -19,7 +20,7 @@ function ensureEditorCssInShadow() {
 export const DemoMarkdownEditor = forwardRef<
   MarkdownEditorHandle,
   MarkdownEditorProps & {
-    focusOnMount?: "start" | "end" | null;
+    focusOnMount?: DemoEditorFocusTarget | null;
     onFocused?: () => void;
   }
 >(function DemoMarkdownEditor({ focusOnMount, onFocused, ...props }, ref) {
@@ -30,7 +31,24 @@ export const DemoMarkdownEditor = forwardRef<
   useEffect(() => {
     if (!focusOnMount) return;
     const frame = requestAnimationFrame(() => {
-      if (typeof ref !== "function") ref?.current?.focus(focusOnMount);
+      if (typeof ref !== "function") {
+        if (typeof focusOnMount === "object") {
+          const host = document.getElementById("desktop-demo");
+          const pane = host?.shadowRoot?.querySelector<HTMLElement>("[data-dohc-doc-pane]");
+          const windowDelta =
+            focusOnMount.scrollY !== undefined ? window.scrollY - focusOnMount.scrollY : 0;
+          const paneDelta =
+            focusOnMount.paneScrollTop !== undefined
+              ? (pane?.scrollTop ?? 0) - focusOnMount.paneScrollTop
+              : 0;
+          ref?.current?.focus({
+            x: focusOnMount.x,
+            y: focusOnMount.y - windowDelta - paneDelta,
+          });
+        } else {
+          ref?.current?.focus(focusOnMount);
+        }
+      }
       onFocused?.();
     });
     return () => cancelAnimationFrame(frame);

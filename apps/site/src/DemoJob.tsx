@@ -14,7 +14,15 @@ type Step = {
 };
 
 const pixel = (name: string) => (
-  <img className="job-pixel" src={`/${name}.png`} width="18" height="18" alt="" />
+  <img
+    className="job-pixel"
+    src={`/${name}.png`}
+    width="18"
+    height="18"
+    alt=""
+    loading="lazy"
+    decoding="async"
+  />
 );
 
 /**

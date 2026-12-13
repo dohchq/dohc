@@ -23,6 +23,14 @@ describe("toggleTaskItemInMarkdown", () => {
 
     expect(toggleTaskItemInMarkdown(toggled, 0, false)).toContain("- [ ] First task");
   });
+
+  it("refuses to toggle when expectedText no longer matches the Nth task", () => {
+    const edited = "- [ ] Custom first task\n- [ ] Custom second task";
+    expect(toggleTaskItemInMarkdown(edited, 1, true, "Ask Mei about Sintra")).toBe(edited);
+    expect(toggleTaskItemInMarkdown(edited, 1, true, "Custom second task")).toBe(
+      "- [ ] Custom first task\n- [x] Custom second task",
+    );
+  });
 });
 
 describe("DemoMarkdownPreview", () => {
@@ -81,5 +89,48 @@ describe("DemoMarkdownPreview", () => {
 
     act(() => host.querySelector<HTMLElement>("p")!.click());
     expect(onActivateEditor).toHaveBeenCalledOnce();
+  });
+
+  it("renders workspace images through the asset resolver and blocks path traversal", () => {
+    const resolve = vi.fn((path: string) =>
+      path === "Days/assets/shot.png" ? "blob:demo-shot" : null,
+    );
+    act(() => {
+      root.render(
+        <DemoMarkdownPreview
+          value={
+            "![Tram](assets/shot.png)\n\n![Escape](../../secret.png)\n\n![Wait](assets/late.png)"
+          }
+          docPath="Days/Day 1.md"
+          knownFiles={[]}
+          resolveWorkspaceAssetUrl={resolve}
+          assetsHydrated={false}
+        />,
+      );
+    });
+
+    const imgs = host.querySelectorAll("img");
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0]!.getAttribute("src")).toBe("blob:demo-shot");
+    expect(imgs[0]!.getAttribute("alt")).toBe("Tram");
+    expect(host.textContent).toContain("This image is outside the workspace");
+    expect(host.querySelector('[data-demo-image-pending="Days/assets/late.png"]')).not.toBeNull();
+  });
+
+  it("renders callouts with desktop callout classes and terminates on bare heading markers", () => {
+    act(() => {
+      root.render(
+        <DemoMarkdownPreview
+          value={"# \n\n## \n\n> [!tip] Book early\n> Take tram 28 at sunrise."}
+          knownFiles={[]}
+        />,
+      );
+    });
+
+    const callout = host.querySelector<HTMLElement>(".dohc-callout");
+    expect(callout?.dataset.calloutType).toBe("tip");
+    expect(callout?.querySelector(".dohc-callout-body")).not.toBeNull();
+    expect(callout?.querySelector(".dohc-callout-header")?.textContent).toContain("Book early");
+    expect(callout?.textContent).toContain("Take tram 28 at sunrise.");
   });
 });

@@ -1,24 +1,5 @@
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
-import {
-  activityAffectsFiles,
-  ENGINE_STORE_BACKUP_DIR,
-  ENGINE_STORE_UPDATE_NEXT_STEP,
-  engineStoreRefusalCopy,
-  engineStoreRefusalRecovery,
-  engineStoreRefusalSentence,
-  ISLAND_APP_ROOT,
-  WRITE_ASSET_MAX_BYTES,
-} from "./bridgeConstants";
-export {
-  activityAffectsFiles,
-  ENGINE_STORE_BACKUP_DIR,
-  ENGINE_STORE_UPDATE_NEXT_STEP,
-  engineStoreRefusalCopy,
-  engineStoreRefusalRecovery,
-  engineStoreRefusalSentence,
-  ISLAND_APP_ROOT,
-  WRITE_ASSET_MAX_BYTES,
-};
+import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
 import { RESTORE_FENCED_RECOVERY_LIMIT } from "../workspaces/ownerLiveRecoveryLimits";
 import { ChatFileMentionEntry } from "@dohc/workspace-contracts/chat-file-mentions";
 import type { agentRunHistoryOperations } from "./agentRunHistoryOperations";

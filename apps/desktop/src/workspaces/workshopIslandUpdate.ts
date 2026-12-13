@@ -1,10 +1,10 @@
+import { ISLAND_APP_ROOT } from "../ipc/bridgeConstants";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { OwnerAppPublicationResult, StagedAppSummary } from "@dohc/cli/app-publication";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
-import { ISLAND_APP_ROOT } from "../ipc/bridgeContract";
 
 type World = Record<string, unknown>;
 

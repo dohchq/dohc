@@ -315,9 +315,23 @@
   }
 }
 
-/* Desktop hides the SSR phone bottom bar until <= 720px. */
+/* Desktop hides the SSR phone bottom bar and applies macOS Titlebar insets
+   until <= 720px so traffic lights never overlap the brand mark or workspace
+   switcher before React hydrates. */
 @media (min-width: 721px) {
   .demo-window[data-ssr] [data-demo-phone-bar] {
     display: none;
+  }
+
+  .demo-window[data-ssr][data-mac] [data-testid="titlebar"] {
+    padding-left: 88px !important;
+  }
+
+  .demo-window[data-ssr][data-mac] [data-testid="titlebar-left-group"] {
+    max-width: calc(50vw - var(--quick-open-width) / 2 - 100px) !important;
+  }
+
+  .demo-window[data-ssr][data-mac] [data-testid="titlebar-right-group"] {
+    right: 28px !important;
   }
 }

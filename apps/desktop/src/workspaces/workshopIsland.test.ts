@@ -1,8 +1,9 @@
+import { ISLAND_APP_ROOT } from "../ipc/bridgeConstants";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { ISLAND_APP_ROOT } from "../ipc/bridgeContract";
+
 import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
 import { deferred } from "../testing/deferred";
 import { createWorkspaceFolderWithFreshness, type CreatedWorkspace } from "./createWorkspaceFolder";

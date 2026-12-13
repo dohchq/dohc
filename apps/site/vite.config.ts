@@ -49,10 +49,32 @@ const shadowHostTokens = {
   },
 };
 
-// Syncs the SSR shadow window's theme and macOS traffic-light layout before
-// first paint so dark mode and macOS never flash on frame 1.
-const DEMO_SSR_SYNC_SCRIPT =
-  '<script>(function(){var h=document.getElementById("desktop-demo"),s=h&&h.shadowRoot;if(!s)return;var w=s.querySelector(".demo-window");if(w)w.dataset.theme=document.documentElement.dataset.theme==="dark"?"dark":"light";if(/Mac|iP(hone|[oa]d)/.test(navigator.platform)){var c=s.querySelector(".demo-window-controls");if(c)c.dataset.mac="";}})();</script>';
+async function buildEarlyCaptureScript(): Promise<string> {
+  const result = await build({
+    configFile: false,
+    mode: "production",
+    logLevel: "warn",
+    root: SITE_ROOT,
+    build: {
+      write: false,
+      minify: true,
+      lib: {
+        entry: resolve(SITE_ROOT, "src/demoEarlyBootstrap.ts"),
+        formats: ["iife"],
+        name: "__dohcDemoEarlyInit",
+      },
+      rolldownOptions: {
+        output: { codeSplitting: false },
+      },
+    },
+  });
+  const outputs = (Array.isArray(result) ? result : [result]) as Rolldown.RolldownOutput[];
+  const chunk = outputs[0]?.output.find((entry) => entry.type === "chunk");
+  if (!chunk || chunk.type !== "chunk") {
+    throw new Error("Expected early capture chunk while bundling demoEarlyBootstrap.ts.");
+  }
+  return chunk.code.trim().replace(/<\/script/gi, "<\\/script");
+}
 
 async function renderDemoSsrAtBuild(): Promise<DemoSsrPayload> {
   const result = await build({
@@ -205,18 +227,21 @@ function dohcPagesPlugin(): Plugin {
       }
 
       // Prerender the interactive demo into Declarative Shadow DOM plus its
-      // job ticket and trip shortcuts so the workspace paints on frame 1.
-      const demoSsr = await renderDemoSsrAtBuild();
+      // job ticket, trip shortcuts, and inline early-capture bootstrap so the
+      // workspace paints and accepts clicks on frame 1 even before main.tsx downloads.
+      const [demoSsr, earlyCaptureJs] = await Promise.all([
+        renderDemoSsrAtBuild(),
+        buildEarlyCaptureScript(),
+      ]);
       const shadowMarkup = `<template shadowrootmode="open"><style data-demo-ssr-style>${escapeStyleContent(demoSsr.demoCss)}</style><div id="root" style="height:100%">${demoSsr.shadowHtml}</div></template>`;
+      const propertiesMarkup = `<style data-demo-properties>${escapeStyleContent(demoSsr.demoPropertiesCss)}</style>`;
+      const earlyScriptMarkup = `<script>${earlyCaptureJs}</script>`;
       index.source = (index.source as string)
-        .replace(
-          "<!-- demo-ssr-properties -->",
-          `<style data-demo-properties>${escapeStyleContent(demoSsr.demoPropertiesCss)}</style>`,
-        )
-        .replace("<!-- demo-ssr-job -->", demoSsr.jobHtml)
-        .replace("<!-- demo-ssr-shadow -->", shadowMarkup)
-        .replace("<!-- demo-ssr-sync -->", DEMO_SSR_SYNC_SCRIPT)
-        .replace("<!-- demo-ssr-trip-actions -->", demoSsr.tripActionsHtml);
+        .replace("<!-- demo-ssr-properties -->", () => propertiesMarkup)
+        .replace("<!-- demo-ssr-job -->", () => demoSsr.jobHtml)
+        .replace("<!-- demo-ssr-shadow -->", () => shadowMarkup)
+        .replace("<!-- demo-ssr-sync -->", () => earlyScriptMarkup)
+        .replace("<!-- demo-ssr-trip-actions -->", () => demoSsr.tripActionsHtml);
 
       const assets = extractBuildPageAssets(privacy.source as string, notFound.source as string);
       const pages = renderAllGeneratedPages(REPO_ROOT, assets);

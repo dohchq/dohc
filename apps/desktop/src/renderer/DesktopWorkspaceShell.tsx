@@ -1,3 +1,10 @@
+import {
+  activityAffectsFiles,
+  ISLAND_APP_ROOT,
+  ENGINE_STORE_BACKUP_DIR,
+  engineStoreRefusalRecovery,
+  engineStoreRefusalSentence,
+} from "../ipc/bridgeConstants";
 import type { GraphNode } from "./workbench/graphData";
 import { useIslandUpdate } from "./IslandUpdate";
 import { PendingSendNotices } from "./workbench/pendingSends";
@@ -77,14 +84,9 @@ import type {
   GetWorkspaceUiStateResult,
 } from "../ipc/bridgeContract";
 import {
-  activityAffectsFiles,
   activityPathsAffectWorkspaceListing,
   isWorkspaceVisibilityPolicyPath,
-  ISLAND_APP_ROOT,
-  ENGINE_STORE_BACKUP_DIR,
-  engineStoreRefusalRecovery,
   SHARE_EDITING_NOT_READY_MESSAGE,
-  engineStoreRefusalSentence,
   saveOnlyLiveDocuments,
 } from "../ipc/bridgeContract";
 import {
