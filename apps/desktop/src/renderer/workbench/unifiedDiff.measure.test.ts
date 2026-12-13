@@ -87,12 +87,7 @@ describe.skipIf(!measuring)("history diff work measurement", () => {
   it("reports the cost of one render pass across representative bodies", () => {
     const rows: Row[] = [];
 
-    for (const doc of [
-      "AGENTS.md",
-      "README.md",
-      ".agents/skills/dohc-interface/SKILL.md",
-      ".agents/skills/dohc-writing/SKILL.md",
-    ]) {
+    for (const doc of ["AGENTS.md", "README.md", "CONTEXT.md", "docs/README.md"]) {
       const before = readRepoDoc(doc);
       rows.push(measure(doc, before, editEveryNthLine(before, 50)));
     }

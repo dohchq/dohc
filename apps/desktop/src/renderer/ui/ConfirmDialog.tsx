@@ -35,7 +35,7 @@ type ConfirmDialogProps = {
 
 // The dialog's buttons show the global ring whenever Chromium's
 // :focus-visible matches, so a dialog opened from the keyboard shows at once
-// where Enter acts. The dohc-interface skill states the rule.
+// where Enter acts.
 export const FOCUS_RING = "focus-visible:outline-2 focus-visible:outline-focus";
 
 // What a confirmation's Overlay panel carries. The panel takes focus as the

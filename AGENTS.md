@@ -30,6 +30,5 @@ Get human approval before breaking a boundary or invariant.
 ## Read when relevant
 
 - [Phone app](apps/mobile/AGENTS.md)
-- [UI, copy, and error placement](.agents/skills/dohc-interface/SKILL.md)
-- [Prose and comments](.agents/skills/dohc-writing/SKILL.md) and [product terms](CONTEXT.md)
+- [Product terms](CONTEXT.md)
 - [Sign-in, sharing, sandboxing, and publishing](docs/engineering/security-boundaries.md)

@@ -1,6 +1,6 @@
 # dohc phone app
 
-Follow the [interface guide](../../.agents/skills/dohc-interface/SKILL.md) and reuse `@dohc/interface-words`.
+Reuse `@dohc/interface-words`.
 
 ## Builds and access
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Enforce dohc-interface copy invariants across @dohc/interface-words strings:
+// Check the wording in @dohc/interface-words strings:
 // no generic OK/Yes/Confirm labels, no "Are you sure?", no "couldn't" (use
 // "could not"), no em or en dashes, no exclamation marks, no hype or filler
 // words, and lowercase "dohc".

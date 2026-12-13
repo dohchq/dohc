@@ -3,11 +3,6 @@ import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from "react";
 import { CircleAlert, TriangleAlert, type LucideIcon } from "lucide-react";
 import { DohcMark } from "@dohc/brand";
 
-// The dohc control primitives — the canonical implementations of the recipes
-// in the dohc-interface skill. Surfaces compose these instead of re-typing
-// class strings so the language cannot drift file by file. Styling changes
-// happen here (or in the spec) — never inline at a call site.
-
 type NativeButtonProps = ButtonHTMLAttributes<HTMLButtonElement>;
 
 function cx(...parts: Array<string | false | undefined>): string {
