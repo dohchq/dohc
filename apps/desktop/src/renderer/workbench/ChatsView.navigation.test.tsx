@@ -11,6 +11,8 @@ import {
   channel,
   thread,
   message,
+  shareListing,
+  emitCloudSessionChanged,
   bridgeMock,
   renderView,
 } from "./ChatsView.testHarness";
@@ -80,6 +82,218 @@ describe("ChatsView side-pane conversation", () => {
       renderView(vi.fn(), vi.fn(), { variant: "page", initialNav, initialDrafts });
       expect(((await screen.findByTestId(composerId)) as HTMLTextAreaElement).value).toBe(body);
       expect(screen.queryByRole("button", { name: "Reference Launch checklist" })).toBeNull();
+    },
+  );
+
+  const work = {
+    label: "Record in Volunteers",
+    epoch: 1,
+    target: {
+      kind: "data" as const,
+      datasetPath: "Volunteers/dataset.json",
+      expectedDatasetId: "ds",
+      tableId: "signups",
+      recordId: "7",
+    },
+  };
+  const openGroup = { ...groupChat, fileLinks: { kind: "any" as const } };
+  const side = {
+    variant: "panel" as const,
+    sidePane: true,
+    initialNav: { level: "channel" as const, channel: openGroup },
+    currentTabReference: work,
+  };
+  const ref = "R".repeat(43);
+  it("adds a removable link to the latest draft and restores that link without sending", async () => {
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [openGroup], fileThreads: [] });
+    const answer = deferred<string>();
+    bridgeMock.makeWorkReference.mockReturnValueOnce(answer.promise).mockResolvedValue(ref);
+    const onDraftsChange = vi.fn<(drafts: ChatsDrafts) => void>();
+    const pane = renderView(vi.fn(), vi.fn(), { ...side, onDraftsChange });
+    const getBox = () => screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement;
+    const add = await screen.findByRole("button", { name: "Reference Record in Volunteers" });
+    fireEvent.click(add);
+    expect(bridgeMock.makeWorkReference).toHaveBeenCalledWith({
+      workspaceId: "workspace-a",
+      target: work.target,
+    });
+    fireEvent.change(getBox(), { target: { value: "Keep this role" } });
+    fireEvent.keyDown(getBox(), { key: "Enter" });
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+    await act(async () => answer.resolve(ref));
+    expect(await screen.findByRole("button", { name: "Remove link" })).toBeTruthy();
+    expect(getBox().value).toBe("Keep this role");
+    await userEvent.click(add);
+    expect(screen.getAllByRole("button", { name: "Remove link" })).toHaveLength(1);
+    const initialDrafts = onDraftsChange.mock.lastCall?.[0];
+    expect(JSON.stringify(initialDrafts)).toContain(`@[work:${ref}]`);
+    expect(JSON.stringify(initialDrafts)).not.toContain("Volunteers");
+    pane.unmount();
+    renderView(vi.fn(), vi.fn(), { variant: "page", initialNav: side.initialNav, initialDrafts });
+    await userEvent.click(await screen.findByRole("button", { name: "Remove link" }));
+    expect(getBox().value).toBe("Keep this role");
+    expect(screen.queryByRole("button", { name: "Remove link" })).toBeNull();
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+  });
+  it("drops a late reference when the open record changes and reports a retry for the current one", async () => {
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [openGroup], fileThreads: [] });
+    const answer = deferred<string>();
+    bridgeMock.makeWorkReference
+      .mockReturnValueOnce(answer.promise)
+      .mockRejectedValueOnce(new Error("Stopped"))
+      .mockResolvedValue(ref);
+    const pane = renderView(vi.fn(), vi.fn(), side);
+    const add = () => screen.findByRole("button", { name: "Reference Record in Volunteers" });
+    fireEvent.click(await add());
+    pane.rerender({
+      ...side,
+      currentTabReference: { ...work, target: { ...work.target, recordId: "8" } },
+    });
+    await act(async () => answer.resolve(ref));
+    expect(screen.queryByRole("button", { name: "Remove link" })).toBeNull();
+    await userEvent.click(await add());
+    await waitFor(() => expect(pane.onError).toHaveBeenCalled());
+    const retry = pane.onError.mock.lastCall?.[2];
+    await act(async () => retry?.());
+    expect(await screen.findByRole("button", { name: "Remove link" })).toBeTruthy();
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+  });
+  it.each(["completion", "retry"])("ignores a link %s after an account change", async (mode) => {
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [openGroup], fileThreads: [] });
+    const answer = deferred<string>();
+    bridgeMock.makeWorkReference.mockReturnValueOnce(answer.promise).mockResolvedValue(ref);
+    const pane = renderView(vi.fn(), vi.fn(), side);
+    const add = () => screen.findByRole("button", { name: "Reference Record in Volunteers" });
+    fireEvent.click(await add());
+    if (mode === "retry") {
+      await act(async () => answer.reject(new Error("Stopped")));
+      await waitFor(() => expect(pane.onError).toHaveBeenCalled());
+    }
+    const retry = pane.onError.mock.lastCall?.[2];
+    bridgeMock.listChatChannelShares.mockResolvedValue(shareListing({ sessionKey: "session-b" }));
+    await act(async () => emitCloudSessionChanged("session-b"));
+    await act(async () => emitCloudSessionChanged("session-b", "ready"));
+    const composer = screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "New draft" } });
+    await act(async () => (mode === "retry" ? retry?.() : answer.resolve(ref)));
+    expect(screen.queryByRole("button", { name: "Remove link" })).toBeNull();
+    expect(composer.value).toBe("New draft");
+    await userEvent.click(await add());
+    expect(await screen.findByRole("button", { name: "Remove link" })).toBeTruthy();
+  });
+
+  it("withdraws the offer and drops a pending link when a new Group grant arrives", async () => {
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [openGroup], fileThreads: [] });
+    const answer = deferred<string>();
+    bridgeMock.makeWorkReference.mockReturnValueOnce(answer.promise);
+    renderView(vi.fn(), vi.fn(), side);
+    const add = { name: "Reference Record in Volunteers" };
+    fireEvent.click(await screen.findByRole("button", add));
+    const grant = {
+      shareId: "share-1",
+      channelWireId: openGroup.wireId,
+      access: "read-write",
+      recipientEmail: "ana@example.com",
+      revokedAtMs: null,
+    };
+    bridgeMock.listChatChannelShares.mockResolvedValue(shareListing({ granted: [grant] }));
+    await act(async () => emitCloudSessionChanged("session-a", "ready"));
+    await screen.findByRole("button", { name: "1 member" });
+    await act(async () => answer.resolve(ref));
+    expect(screen.queryByRole("button", { name: "Remove link" })).toBeNull();
+    expect(screen.queryByRole("button", add)).toBeNull();
+    expect(screen.getByTestId("chats-lane-composer")).toBeTruthy();
+    bridgeMock.listChatChannelShares.mockResolvedValue(
+      shareListing({ granted: [{ ...grant, revokedAtMs: NOW }] }),
+    );
+    await act(async () => emitCloudSessionChanged("session-a", "ready"));
+    expect(await screen.findByRole("button", add)).toBeTruthy();
+  });
+
+  it("ignores a retry from an older workspace version", async () => {
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [openGroup], fileThreads: [] });
+    bridgeMock.makeWorkReference.mockRejectedValueOnce(new Error("Stopped")).mockResolvedValue(ref);
+    const pane = renderView(vi.fn(), vi.fn(), side);
+    const add = () => screen.findByRole("button", { name: "Reference Record in Volunteers" });
+    await userEvent.click(await add());
+    await waitFor(() => expect(pane.onError).toHaveBeenCalled());
+    const retry = pane.onError.mock.lastCall?.[2];
+    pane.rerender({ ...side, currentTabReference: { ...work, epoch: 2 } });
+    await act(async () => retry?.());
+    expect(screen.queryByRole("button", { name: "Remove link" })).toBeNull();
+    await userEvent.click(await add());
+    expect(await screen.findByRole("button", { name: "Remove link" })).toBeTruthy();
+  });
+
+  it("adds the current app to an agent chat and keeps a file when removing it", async () => {
+    const lane = { ...agent, fileLinks: { kind: "any" as const } };
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [lane], fileThreads: [] });
+    bridgeMock.makeWorkReference.mockResolvedValue(ref);
+    const onDraftsChange = vi.fn<(drafts: ChatsDrafts) => void>();
+    renderView(vi.fn(), vi.fn(), {
+      ...side,
+      initialNav: { level: "channel", channel: lane },
+      onDraftsChange,
+      currentTabReference: {
+        target: { kind: "app", path: "Apps/Signup" },
+        label: "App · Signup",
+        epoch: 1,
+      },
+    });
+    const composer = await screen.findByTestId("chats-lane-composer");
+    const file = formatChatFileReferenceToken(reference);
+    fireEvent.change(composer, { target: { value: "Use this page\n" + file } });
+    await userEvent.click(await screen.findByRole("button", { name: "Reference App · Signup" }));
+    const remove = await screen.findByRole("button", { name: "Remove link" });
+    expect(JSON.stringify(onDraftsChange.mock.lastCall?.[0])).toContain(
+      file + " @[work:" + ref + "]",
+    );
+    await userEvent.click(remove);
+    expect(JSON.stringify(onDraftsChange.mock.lastCall?.[0])).toContain(file);
+    expect(JSON.stringify(onDraftsChange.mock.lastCall?.[0])).not.toContain(ref);
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(["dm", "member", "joined"])("keeps the current record out of a %s chat", async (kind) => {
+    const lane = kind === "dm" ? { ...openGroup, kind: "dm" as const } : openGroup;
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [lane], fileThreads: [] });
+    if (kind === "joined")
+      bridgeMock.listChatChannelShares.mockResolvedValue(
+        shareListing({
+          joined: [
+            {
+              shareId: "share-1",
+              channelWireId: lane.wireId!,
+              access: "read-write",
+              granterEmail: "owner@example.com",
+              ended: false,
+            },
+          ],
+        }),
+      );
+    renderView(vi.fn(), vi.fn(), {
+      ...side,
+      initialNav: { level: "channel", channel: lane },
+      ...(kind === "member" ? { joinedWorkspace: { createsGroups: true } } : {}),
+    });
+    await screen.findByTestId("chats-lane-composer");
+    expect(screen.queryByRole("button", { name: "Reference Record in Volunteers" })).toBeNull();
+  });
+
+  it.each([
+    undefined,
+    { kind: "none" as const },
+    { kind: "shared" as const, shares: [["Volunteers"]] },
+  ])(
+    "withholds a work link unless the current list grants the Group full file scope (%j)",
+    async (fileLinks) => {
+      bridgeMock.listChatChannels.mockResolvedValue({
+        channels: [{ ...openGroup, fileLinks }],
+        fileThreads: [],
+      });
+      renderView(vi.fn(), vi.fn(), side);
+      await screen.findByTestId("chats-lane-composer");
+      expect(screen.queryByRole("button", { name: "Reference Record in Volunteers" })).toBeNull();
     },
   );
 

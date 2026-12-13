@@ -13,6 +13,7 @@ import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { WorkRecordId } from "@dohc/workspace-contracts/links";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import { ShareCopyInput } from "@dohc/workspace-contracts/share-copy";
 import {
@@ -1244,12 +1245,14 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_link",
     {
       description:
-        "Make a link to a chat, thread, message, file, app, or Collection. Pass exactly one of `group` (a Group, DM, or agent chat, by name, #slug, or id), `thread`, `message` (ids), or `path` (a file, or an app or a Collection by its folder). Put the returned `link` text, `@[work:...]`, in a chat message: it shows as a chip that opens what it names, and keeps working after a rename or move.",
+        "Make a link to a chat, thread, message, file, app, or Collection. Pass exactly one of `group` (a Group, DM, or agent chat, by name, #slug, or id), `thread`, `message` (ids), or `path` (a file, or an app or a Collection by its folder). With path, supply recordId for a Data Collection record, retaining the primary key's JSON type. Supply tableId for a folder with several tables. Use dohc_links_work to resolve a link and read the current record separately. Put the returned `link` text, `@[work:...]`, in a chat message: it shows as a chip that opens what it names, and keeps working after a rename or move.",
       inputSchema: {
         group: z.string().min(1).max(500).optional(),
         thread: z.string().min(1).max(200).optional(),
         message: z.string().min(1).max(200).optional(),
         path: z.string().min(1).max(4096).optional(),
+        recordId: WorkRecordId.optional(),
+        tableId: z.string().min(1).max(128).optional(),
       },
       annotations: ADD,
     },

@@ -145,7 +145,7 @@ vi.mock("./TransactionalCollectionPage", () => ({
   TransactionalCollectionPage: (props: {
     invoke: TransactionalCollectionPageProps["invoke"];
     automations?: { open: boolean; count: number; onToggle(): void; close(then: () => void): void };
-    panel?: ReactNode;
+    panel?: TransactionalCollectionPageProps["panel"];
     views?: TransactionalViewControls;
     activeView?: CollectionTableView | null;
     onOpenSource?(): void;
@@ -204,7 +204,7 @@ vi.mock("./TransactionalCollectionPage", () => ({
             </button>
           </>
         )}
-        {props.panel}
+        {props.panel?.({ tableId: "guests", fields: [], rows: new Map() })}
         {props.rulesStatus}
         {props.rulesNotice}
         {props.onOpenSource && <button onClick={props.onOpenSource}>Open source</button>}

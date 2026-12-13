@@ -442,6 +442,9 @@
     ],
     "automationApply": [
       "automation.run.apply"
+    ],
+    "linksWork": [
+      "work.reference.describe"
     ]
   },
   "public": {
@@ -633,6 +636,7 @@
     "direct send": "direct.send",
     "direct attachment": "direct.read",
     "direct mark-read": "direct.read",
-    "direct block": "direct.block"
+    "direct block": "direct.block",
+    "links work": "work.reference.describe"
   }
 }

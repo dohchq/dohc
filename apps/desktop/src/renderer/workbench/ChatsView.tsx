@@ -47,7 +47,8 @@ import { ChatLane } from "./ChatLane";
 import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { usePersonalChatFeed } from "./usePersonalChatFeed";
 import { useReactions, type ReactionView } from "./reactionStore";
-import { groupRows, PendingSendRows, usePendingSaved, usePendingSends } from "./pendingSends";
+import { groupRows, usePendingSaved, usePendingSends } from "./pendingSends";
+import { PendingSendRows } from "./PendingSendRows";
 import {
   AgentPresenceHint,
   UnreadPill,
@@ -136,6 +137,7 @@ import type {
   JoinedSharedChannelRow,
   WorkspaceFileEntry,
   WorkspaceSummary,
+  CurrentWorkTarget,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -577,7 +579,10 @@ export function ChatsView(props: {
   // thread/channel views already read as pages.
   variant?: "panel" | "page";
   sidePane?: boolean;
-  currentTabReference?: CurrentTabReference | null;
+  currentTabReference?:
+    | { path: string; label: string }
+    | { target: CurrentWorkTarget; label: string; epoch: number }
+    | null;
   // Expand-to-tab: the conversation to open once the overview is ready —
   // the shell hands the live surface's position to whichever instance mounts
   // next, so panel and tab feel like one chats surface. Applied once per
@@ -2697,23 +2702,60 @@ export function ChatsView(props: {
         currentTabReference: null,
       };
     }
-    const listed = activeChannel
-      ? (listedChannels?.find((entry) => entry.id === activeChannel.id) ?? activeChannel)
-      : null;
+    const fresh = activeChannel
+      ? listedChannels?.find((entry) => entry.id === activeChannel.id)
+      : undefined;
+    const listed = fresh ?? activeChannel;
     const wireId = listed?.wireId ?? null;
     const share = wireId === null ? null : (joinedByWire.get(wireId) ?? null);
     const mounts = share ? shareMounts.filter((mount) => mount.shareId === share.shareId) : [];
     const joined = share ? { mountLabel: mounts.length === 1 ? mounts[0]!.label : null } : null;
+    let currentTabReference: CurrentTabReference | null = null;
+    if (tabReference && "path" in tabReference && /\.md$/i.test(tabReference.path)) {
+      currentTabReference = channelFileCandidates([tabReference], listed, joined)[0] ?? null;
+    } else if (
+      tabReference &&
+      "target" in tabReference &&
+      fresh &&
+      fresh.kind !== "dm" &&
+      fresh.fileLinks?.kind === "any" &&
+      !(wireId && grantedByWire.has(wireId)) &&
+      !inJoinedWorkspace &&
+      !joined &&
+      !channelIsLocked(fresh)
+    ) {
+      const { target, label, epoch } = tabReference;
+      currentTabReference = {
+        label,
+        target,
+        scope: JSON.stringify([
+          workspaceId,
+          epoch,
+          postSession,
+          fresh.id,
+          fresh.wireId,
+          openThreadId,
+          target,
+        ]),
+        make: () => bridge().makeWorkReference({ workspaceId, target }),
+        failed: (error, retry) =>
+          props.onError(ipcErrorMessage(error, "dohc could not add this link."), error, retry),
+      };
+    }
     return {
       channelFiles: channelFileCandidates(fileMentionCandidates, listed, joined),
       channelFolder: channelFileFolder(listed, joined !== null),
-      currentTabReference:
-        tabReference && /\.md$/i.test(tabReference.path)
-          ? (channelFileCandidates([tabReference], listed, joined)[0] ?? null)
-          : null,
+      currentTabReference,
     };
   }, [
     activeChannel,
+    channelIsLocked,
+    inJoinedWorkspace,
+    workspaceId,
+    postSession,
+    grantedByWire,
+    openThreadId,
+    props.onError,
     fileMentionCandidates,
     joinedByWire,
     listedChannels,

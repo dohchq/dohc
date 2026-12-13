@@ -8,7 +8,6 @@ import { deferred } from "../../testing/deferred";
 import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import {
   PendingSendNotices,
-  PendingSendRows,
   PendingSendsProvider,
   pendingSendsAtRisk,
   usePendingSaved,
@@ -17,6 +16,7 @@ import {
   type PendingSendInput,
   type PendingSendStore,
 } from "./pendingSends";
+import { PendingSendRows } from "./PendingSendRows";
 
 type SessionEvent = { sessionKey: string | null; phase: "changing" | "ready"; settled: boolean };
 
@@ -141,8 +141,15 @@ describe("pending sends", () => {
   it("looks before Try again, says a failed lookup may have sent, and resends under the same id", async () => {
     await mount();
     bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));
-    const row = send();
+    const reference = "R".repeat(43);
+    const body = `Check the shift\n@[work:${reference}]`;
+    const row = send("thread:a", body);
+    const pendingText = () => screen.getByTestId("t-pending-row").textContent;
+    expect(pendingText()).toContain("Check the shift");
+    expect(pendingText()).not.toContain(reference);
     await waitFor(() => expect(rowState()).toBe("failed"));
+    expect(pendingText()).toContain("Link");
+    expect(pendingText()).not.toContain(reference);
 
     bridgeMock.listChatMessages.mockRejectedValueOnce(new Error("Offline."));
     act(() => store.retry(row.id));
@@ -154,7 +161,7 @@ describe("pending sends", () => {
     act(() => store.retry(row.id));
     await waitFor(() => expect(store.rows()).toEqual([]));
     expect(bridgeMock.sendChatMessage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ messageId: row.id }),
+      expect.objectContaining({ messageId: row.id, body }),
     );
   });
 

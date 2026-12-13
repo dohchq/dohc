@@ -139,6 +139,7 @@ export const bridgeMock = {
   listChatThreadAttachments: vi.fn(),
   chatRunRecordsForThread: vi.fn(),
   sendChatMessage: vi.fn(),
+  makeWorkReference: vi.fn(),
   resolveChatDecision: vi.fn(),
   markChatThreadRead: vi.fn(),
   setChatArchived: vi.fn(),

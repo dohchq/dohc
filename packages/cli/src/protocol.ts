@@ -1,3 +1,4 @@
+import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
 import { ChatLinksInput } from "@dohc/workspace-contracts/chat-links";
 import { DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-declarations";
 import { WRITE_DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-write-declarations";
@@ -135,12 +136,19 @@ const historyUndoArgsSchema = z
 
 const groupsArgsSchema = z.object(argsBase).strict();
 // What a work link names: a Group, DM, or agent chat by name, #slug, or id; a
-// thread or message by id; or a file or Collection folder by path.
+// thread or message by id; or a path with an optional Data Collection record id.
 const linkTargetSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("group"), group: z.string().min(1).max(512) }).strict(),
   z.object({ kind: z.literal("thread"), thread: z.string().min(1).max(512) }).strict(),
   z.object({ kind: z.literal("message"), message: z.string().min(1).max(512) }).strict(),
-  z.object({ kind: z.literal("path"), path: z.string().min(1).max(4_096) }).strict(),
+  z
+    .object({
+      kind: z.literal("path"),
+      path: z.string().min(1).max(4_096),
+      tableId: z.string().min(1).max(128).optional(),
+      recordId: WorkRecordId.optional(),
+    })
+    .strict(),
 ]);
 export type CliLinkTarget = z.infer<typeof linkTargetSchema>;
 const linkArgsSchema = z.object({ ...argsBase, target: linkTargetSchema }).strict();
@@ -3083,9 +3091,9 @@ export const cliResultSchemas = distinct(
     // what it names for anyone who can see it.
     link: z
       .object({
-        reference: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+        reference: WorkReference,
         link: z.string().regex(/^@\[work:[A-Za-z0-9_-]{43}\]$/),
-        kind: z.enum(["chat", "thread", "message", "file", "app", "collection"]),
+        kind: z.enum(["chat", "thread", "message", "file", "app", "collection", "record"]),
       })
       .strict(),
     shareCopy: ShareCopyResult,

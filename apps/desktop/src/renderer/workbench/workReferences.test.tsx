@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WorkReferenceView } from "../../ipc/bridgeContract";
+import type { WorkReferenceView } from "@dohc/workspace-contracts/links";
 import { peekVersionMismatchError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import {
@@ -182,7 +182,7 @@ describe("a work link in a chat message", () => {
         datasetPath: "Expenses/dataset.json",
         tableId: "tbl-1",
         datasetId: "ds-1",
-        recordKey: "42",
+        recordId: 42,
       },
     };
     const open = vi.fn(() => true);
@@ -199,7 +199,7 @@ describe("a work link in a chat message", () => {
         </WorkReferences.Provider>
       </WorkspaceSessionProvider>,
     );
-    const chip = await waitFor(() => view.getByRole("button", { name: "Open Expenses" }));
+    const chip = await waitFor(() => view.getByRole("button", { name: "Open Record in Expenses" }));
     fireEvent.focus(chip);
     const card = await waitFor(() => view.getByTestId("work-ref-peek-card"));
     await waitFor(() => expect(card.textContent).toContain("Kyoto Rail"));

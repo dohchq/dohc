@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DatasetHistoryPage } from "@dohc/cli/dataset";
+import type { TransactionalRow } from "./transactionalCollectionModel";
 import { deferred } from "../testing/deferred";
 import { CollectionHistoryPanel, type CollectionHistoryPanelProps } from "./CollectionHistoryPanel";
 import { useState } from "react";
@@ -105,7 +106,7 @@ describe("CollectionHistoryPanel", () => {
         onError,
       };
       const view = render(<HistoryOwner {...props} />);
-      fireEvent.click(await screen.findByText("submit"));
+      fireEvent.click(await screen.findByText("submit", { selector: "summary span" }));
       fireEvent.click(screen.getByRole("button", { name: "Undo edit" }));
       if (!inFlight) await screen.findByText("Undo not confirmed");
       const retry = onError.mock.calls[0]?.[2];
@@ -125,6 +126,112 @@ describe("CollectionHistoryPanel", () => {
       expect(screen.queryByRole("complementary")).toBeNull();
     },
   );
+  it("names a field edit and its author without guessing the meaning of earlier operations", async () => {
+    const rules = {
+      revisionSha256: reversal.revisionSha256,
+      operations: [
+        {
+          name: "records.edit",
+          kind: "edit" as const,
+          tableId: "guests",
+          operationId: reversal.operationId,
+        },
+        {
+          name: "records.create",
+          kind: "create" as const,
+          tableId: "guests",
+          operationId: "create",
+        },
+      ],
+    };
+    render(
+      <CollectionHistoryPanel
+        workspaceId="a"
+        datasetId={datasetId}
+        name="Guests"
+        opened={1}
+        focus={false}
+        rules={rules}
+        onClose={vi.fn()}
+        onError={vi.fn()}
+        onLoad={async () => ({
+          datasetId,
+          headRevision: 3,
+          nextBeforeRevision: null,
+          entries: [
+            {
+              ...entry(3),
+              operation: "records.edit",
+              undo: reversal,
+              by: { kind: "agent", name: "Alex", person: "You" },
+            },
+            { ...entry(2), operation: "records.create" },
+            { ...entry(1), operation: "records.create", approvedRevisionHash: "d".repeat(64) },
+          ],
+        })}
+      />,
+    );
+    const summary = (await screen.findByText("Edited Name")).closest("summary")!;
+    expect(summary.textContent).toContain("Alex");
+    expect(summary.textContent).toContain("for You");
+    expect(screen.getByText("Added a record").closest("summary")).toBeTruthy();
+    expect(screen.getByText("records.create", { selector: "summary span" })).toBeTruthy();
+    expect(screen.getByText("records.edit").closest("details")?.textContent).toContain(
+      "Technical details",
+    );
+  });
+
+  it("compares the edit only to that version of the same typed record in the visible table", async () => {
+    const field = reversal.fields[0]!;
+    const undo = { ...reversal, recordId: "7" };
+    const operation = {
+      name: "records.edit",
+      kind: "edit" as const,
+      tableId: "guests",
+      operationId: undo.operationId,
+    };
+    const row: TransactionalRow = { id: "7", version: 3, values: { [field.fieldId]: "Zoë" } };
+    const records = {
+      tableId: "guests",
+      fields: [{ ...field, type: "text" as const, required: true, unique: false }],
+      rows: new Map([
+        [JSON.stringify("7"), row],
+        [JSON.stringify(7), { ...row, id: 7, values: { [field.fieldId]: "Wrong guest" } }],
+      ]),
+    };
+    const props = {
+      workspaceId: "a",
+      datasetId,
+      name: "Guests",
+      opened: 1,
+      focus: false,
+      rules: { revisionSha256: undo.revisionSha256, operations: [operation] },
+      onClose: vi.fn(),
+      onError: vi.fn(),
+      onUndo: vi.fn(),
+      onLoad: async () => ({
+        datasetId,
+        headRevision: 1,
+        nextBeforeRevision: null,
+        entries: [{ ...entry(1), operation: operation.name, undo }],
+      }),
+    };
+    const view = render(<CollectionHistoryPanel {...props} records={records} />);
+    fireEvent.click(await screen.findByText("Edited Name"));
+    expect(screen.getByText('"Alice"')).toBeTruthy();
+    expect(screen.getByText('"Zoë"')).toBeTruthy();
+    expect(screen.queryByText(/Wrong guest/)).toBeNull();
+    for (const changed of [
+      { ...records, tableId: "elsewhere" },
+      { ...records, fields: [] },
+      { ...records, rows: new Map([[JSON.stringify("7"), { ...row, version: 4 }]]) },
+    ]) {
+      view.rerender(<CollectionHistoryPanel {...props} records={changed} />);
+      expect(screen.queryByText(/Zoë/)).toBeNull();
+      expect(screen.getByText('"Alice"')).toBeTruthy();
+    }
+  });
+
   it("shows prior values and reverses with the saved record version through the approved operation", async () => {
     const onUndo = vi.fn(async () => {}),
       onChanged = vi.fn();
@@ -148,7 +255,7 @@ describe("CollectionHistoryPanel", () => {
     );
     const prior = await screen.findByText('"Alice"');
     expect(prior).toBeTruthy();
-    fireEvent.click(screen.getByText("submit"));
+    fireEvent.click(screen.getByText("submit", { selector: "summary span" }));
     fireEvent.click(screen.getByRole("button", { name: "Undo edit" }));
     await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
     expect(onUndo).toHaveBeenCalledWith(
@@ -192,14 +299,14 @@ describe("CollectionHistoryPanel", () => {
         onError={onError}
       />,
     );
-    fireEvent.click(await screen.findByText("submit"));
+    fireEvent.click(await screen.findByText("submit", { selector: "summary span" }));
     fireEvent.click(screen.getByRole("button", { name: "Undo edit" }));
     await screen.findByRole("button", { name: "Try again" });
     fireEvent.click(screen.getByRole("button", { name: "Close history" }));
     expect(screen.queryByRole("complementary")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open history" }));
     await screen.findByText('"Alice"');
-    fireEvent.click(screen.getByText("submit"));
+    fireEvent.click(screen.getByText("submit", { selector: "summary span" }));
     expect(screen.getByRole("button", { name: "Undo edit" }).hasAttribute("disabled")).toBe(true);
     fireEvent.keyDown(screen.getByRole("complementary"), { key: "Escape" });
     expect(screen.queryByRole("complementary")).toBeNull();
@@ -242,7 +349,7 @@ describe("CollectionHistoryPanel", () => {
         nextBeforeRevision: null,
       }),
     );
-    expect(screen.queryByText("99")).toBeNull();
+    expect(screen.queryByText("#99")).toBeNull();
     const failed = await screen.findByTestId("collection-history-failed");
     expect(failed.textContent).toContain("dohc could not load Collection history.");
     expect(onError).not.toHaveBeenCalled();

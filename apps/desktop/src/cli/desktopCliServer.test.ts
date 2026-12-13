@@ -386,6 +386,7 @@ function fixture(
       linksIn: vi.fn(async () => null),
       linksResolve: vi.fn(async () => ({ versionId: "main", results: [], mountsCovered: true })),
       linksConnections: vi.fn(async () => SHARE_OMITTED_CONNECTIONS),
+      linksWork: vi.fn(async () => ({ links: [] })),
     },
     automations: () => ({
       automationIdAt: vi.fn(),

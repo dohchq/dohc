@@ -27,6 +27,8 @@ import {
   LinksEdgesInput,
   LinksInInput,
   LinksResolveInput,
+  LinksWorkInput,
+  WorkRecordId,
 } from "@dohc/workspace-contracts/links";
 import { PlanUndoAgentRunInput } from "@dohc/workspace-contracts/agent-run-undo";
 import {
@@ -1137,9 +1139,19 @@ const CHAT_VERBS = {
         value: "path",
         text: "Link a file, or an app or a Collection by its folder.",
       },
+      {
+        name: "--record",
+        value: "id-json",
+        text: 'With --path, link a Data Collection record. Keep quotes around a text ID such as "42".',
+      },
+      {
+        name: "--table",
+        value: "id",
+        text: "With --path, choose a table if the folder holds more than one.",
+      },
     ],
     notes: [
-      "Give exactly one flag. Put the printed @[work:...] text in a message: it shows as a chip that opens what it names.",
+      "Give one of --group, --thread, --message and --path. Paste the returned @[work:...] link into a message.",
       "The link keeps working after a rename or a move. Someone who cannot see what it names sees it as unavailable.",
     ],
     parse: (input) => {
@@ -1158,6 +1170,12 @@ const CHAT_VERBS = {
       if (given.length !== 1)
         fail("link needs exactly one of --group, --thread, --message, and --path");
       const { kind, value } = given[0]!;
+      const record = jsonFlag(input, "--record");
+      const tableId = lastValue(input, "--table");
+      if (kind !== "path" && (record !== undefined || tableId !== undefined))
+        fail("--record and --table need --path");
+      const recordId = WorkRecordId.optional().safeParse(record);
+      if (!recordId.success) return fail("--record needs a JSON string or a safe integer");
       const target: CliLinkTarget =
         kind === "group"
           ? { kind, group: value }
@@ -1165,7 +1183,12 @@ const CHAT_VERBS = {
             ? { kind, thread: value }
             : kind === "message"
               ? { kind, message: value }
-              : { kind, path: value };
+              : {
+                  kind,
+                  path: value,
+                  ...(recordId.data !== undefined ? { recordId: recordId.data } : {}),
+                  ...(tableId !== undefined ? { tableId } : {}),
+                };
       return { verb: "link", target };
     },
   },
@@ -2796,6 +2819,12 @@ const DECLARED_PARSERS: {
       return fail("Use a subject JSON object with path or objectId.");
     }
   },
+  linksWork: (input) => {
+    const parsed = LinksWorkInput.safeParse({ references: input.operands });
+    if (!parsed.success)
+      return fail("Give 1 to 64 references. Use the 43 characters inside each @[work:…] link.");
+    return parsed.data;
+  },
   linksResolve: (input, command) => {
     const [source, literals, ...extra] = input.operands;
     noExtraArgs(extra, command);
@@ -2955,7 +2984,7 @@ function withDeclaredVerbs(
 
 /** Every command and verb the CLI dispatches. Help reads this table too. */
 export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclaredVerbs({
-  links: { summary: "Read and resolve document links.", notes: [], verbs: {} },
+  links: { summary: "Find documents, Collections and apps behind links.", notes: [], verbs: {} },
   drawing: {
     summary: "Read, create, and edit .excalidraw drawings.",
     notes: [],

@@ -43,7 +43,7 @@ import {
 } from "./MentionComposer";
 import { RunDetails } from "./ChatPosts";
 import { showChat } from "./chatsOnScreen";
-import { PendingSendRows } from "./pendingSends";
+import { PendingSendRows } from "./PendingSendRows";
 
 // Within this distance of the end the reader is following the conversation.
 // Matches the list's own maintain-at-end threshold.

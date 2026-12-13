@@ -23,6 +23,8 @@ import { EngineMomentDiffPage } from "./workbench/EngineMomentDiffPage";
 import { StopAndRestoreDialog, useStopAndRestore } from "./StopAndRestoreDialog";
 import { useRecordHistory } from "./collections/useRecordHistory";
 import { requestTransactionalRecordFocus } from "./collections/transactionalRecordFocus";
+import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
+import type { WorkReferenceOpen } from "@dohc/workspace-contracts/links";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import { tableViewsPath } from "./collectionTableViews";
 import {
@@ -56,7 +58,7 @@ import { flushSync } from "react-dom";
 import type {
   CaptureFileHold,
   ResolveAutomationControlsResult,
-  WorkReferenceOpen,
+  CurrentWorkTarget,
   ChatFileMentionRecord,
   DesktopUserSettingsResult,
   EngineStoreRefusal,
@@ -9516,11 +9518,42 @@ function WorkspaceShell(props: {
   const graphActive = parseTab(focusedTabPath)?.kind === "graph";
   const openGraphBeside = useCallback(() => openPathBeside(GRAPH_TAB_PATH), [openPathBeside]);
   const preloadGraph = useCallback(() => preloadViewForTab(GRAPH_TAB_PATH), []);
+  const [currentData, setCurrentData] = useState<Extract<
+    CurrentWorkTarget,
+    { kind: "data" }
+  > | null>(null);
   const currentTabReference = useMemo(() => {
-    if (!activeDocumentPath) return null;
-    const label = tabLabels.get(activeDocumentPath) ?? fileDisplayName(activeDocumentPath);
-    return { path: activeDocumentPath, label };
-  }, [activeDocumentPath, tabLabels]);
+    if (activeDocumentPath) {
+      const label = tabLabels.get(activeDocumentPath) ?? fileDisplayName(activeDocumentPath);
+      return { path: activeDocumentPath, label };
+    }
+    if (shareView || !focusedTabPath) return null;
+    const tab = parseTab(focusedTabPath);
+    if (tab.kind === "site" && tab.siteRoot && !isSharedWithMePath(tab.siteRoot)) {
+      const name = tabLabels.get(focusedTabPath) ?? fileDisplayName(tab.siteRoot);
+      return {
+        label: `App · ${name}`,
+        target: { kind: "app" as const, path: tab.siteRoot },
+        epoch: versionEpoch,
+      };
+    }
+    if (
+      tab.kind === "transactionalCollection" &&
+      currentData &&
+      currentData.datasetPath === tab.datasetPath &&
+      currentData.tableId === tab.tableId &&
+      !isSharedWithMePath(tab.datasetPath)
+    ) {
+      const name =
+        tabLabels.get(focusedTabPath) ?? tab.datasetPath.split("/").at(-2) ?? "Collection";
+      return {
+        label: currentData.recordId !== undefined ? `Record in ${name}` : `Collection · ${name}`,
+        target: currentData,
+        epoch: versionEpoch,
+      };
+    }
+    return null;
+  }, [activeDocumentPath, focusedTabPath, tabLabels, currentData, shareView, versionEpoch]);
   const sidePaneChatTab = activeSidePaneChat ? parseTab(activeSidePaneChat.path) : null;
   const sidePaneChatCanMount =
     activeSidePaneChat !== null &&
@@ -9601,6 +9634,7 @@ function WorkspaceShell(props: {
     !shareView &&
     focusedTab?.kind === "chat" &&
     (focusedTab.target.kind === "channel" || focusedTab.target.kind === "dm");
+  const chatBesideData = wb.aboutVisible && sidePaneChat !== null && !shareView;
   const aboutHasSubject =
     sidePaneChat !== null ||
     activeDocumentPath !== null ||
@@ -10810,6 +10844,13 @@ function WorkspaceShell(props: {
                           <ChatUnreadWatcher
                             workspaceId={workspaceId}
                             enabled={watchChatUnread}
+                            localSidebarOpen={
+                              explorerChatsEnabled &&
+                              !shareView &&
+                              wb.sidebarVisible &&
+                              activeRailView === "chats"
+                            }
+                            onError={reportChatsError}
                             triggerRef={chatUnreadTriggerRef}
                             onUnread={setChatUnread}
                             runRevision={chatRunRevision}
@@ -11525,6 +11566,13 @@ function WorkspaceShell(props: {
                                                           workspaceId={workspaceId}
                                                           datasetPath={groupTab.datasetPath}
                                                           tableId={groupTab.tableId}
+                                                          onCurrentData={
+                                                            chatBesideData &&
+                                                            tabPath === focusedTabPath &&
+                                                            editorGroup.id === wb.activeEditorGroup
+                                                              ? setCurrentData
+                                                              : undefined
+                                                          }
                                                           icon={
                                                             dataCollections.find(
                                                               (entry) =>
@@ -11614,10 +11662,11 @@ function WorkspaceShell(props: {
                                                           suppressRightPanel={
                                                             wb.aboutVisible &&
                                                             aboutHasSubject &&
+                                                            !chatBesideData &&
                                                             isRightmostGroup
                                                           }
                                                           onOpenRightPanel={
-                                                            isRightmostGroup
+                                                            isRightmostGroup && !chatBesideData
                                                               ? closeAboutRail
                                                               : undefined
                                                           }

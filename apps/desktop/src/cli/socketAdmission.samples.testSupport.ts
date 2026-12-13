@@ -69,6 +69,7 @@ export const SOCKET_SAMPLES: {
   inboxList: [{}],
   linksEdges: [{}],
   linksConnections: [{}],
+  linksWork: [{ references: ["A".repeat(43)] }],
   linksIn: [{ subject: { path: "a.md" } }, { subject: { objectId: "obj-1" } }],
   linksResolve: [{ source: "a.md", literals: [{ kind: "wikilink", literal: "b" }] }],
   memberAppsList: [{}],

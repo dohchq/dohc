@@ -579,7 +579,7 @@ const LISTED_CAPABILITIES = {
     "Find the message a work link names, in the window's workspace or another on the link's server.",
   ),
   "work.reference.make": capability(
-    "Make a link to a chat, thread, message, file, or Collection to put in a chat message.",
+    "Make a link to a chat, thread, message, file, app, Collection or record for a chat message.",
     { mcp: { owner: ["dohc_link"] } },
   ),
   "work.reference.describe": capability(

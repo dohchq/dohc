@@ -36,6 +36,8 @@ export function ChatUnreadWatcher(props: {
   triggerRef: MutableRefObject<() => void>;
   onUnread: (state: ChatUnreadSnapshot) => void;
   runRevision?: number;
+  localSidebarOpen?: boolean;
+  onError?: (message: string, cause: unknown, retry: () => void) => void;
 }) {
   const { workspaceId, enabled, triggerRef, onUnread, runRevision } = props;
   const session = useWorkspaceSession();
@@ -92,6 +94,31 @@ export function ChatUnreadWatcher(props: {
     gate.last = chats;
     onUnread({ workspaceId, chats });
   }, [enabled, gate, holds, onUnread, query.value, workspaceId]);
+
+  // Passive badges never create General. Opening the local Chats sidebar is
+  // first use, just like visiting the full directory.
+  const firstUse =
+    enabled &&
+    props.localSidebarOpen &&
+    query.value &&
+    !query.value.chats.some((c) => c.kind === "channel");
+  const groups = useWorkspaceQuery(session, {
+    key: firstUse ? `chat-groups:${workspaceId}` : "chat-groups:off",
+    manual: !firstUse,
+    load: async () => {
+      await bridge().listChatChannels({ workspaceId, localOnly: true });
+      return true;
+    },
+  });
+  const { onError } = props;
+  useEffect(() => {
+    if (groups.value) triggerRef.current();
+  }, [groups.value, triggerRef]);
+  const error = groups.error ?? query.error;
+  const retry = groups.error ? groups.retryIfFailed : query.retryIfFailed;
+  useEffect(() => {
+    if (props.localSidebarOpen && error) onError?.("dohc could not load Chats.", error, retry);
+  }, [props.localSidebarOpen, error, onError, retry]);
 
   return null;
 }

@@ -5,12 +5,14 @@ import { uiAuditSeed } from "./fixtures/uiAuditSeed";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { editCell, fieldCells } from "./helpers/dataCollection";
 import { holdSystemClipboard } from "./helpers/systemClipboard";
+import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
   openWorkspaceFromFirstRun,
   revealExplorerPath,
+  sidebarChat,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -132,6 +134,48 @@ test("a new list gets a second field, reviews a paste, then opens a record and c
     await page.keyboard.press("Escape");
     await expect(grid).toBeFocused();
     await expect(grid.locator("[aria-selected=true]").locator("..")).toContainText("Initial");
+
+    // After a different record opens, the message must still point to Linh.
+    await action("Open Linh").click();
+    await expect(panel).toContainText("Artist");
+    const general = await sidebarChat(page, /general/i);
+    await general.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open beside" }).click();
+    const draft = page.getByTestId("chats-new-thread-composer");
+    const request = "Check this role.";
+    await draft.fill(request);
+    const add = page.getByRole("button", { name: /^Reference Record in Volunteers/ });
+    await add.click();
+    const links = page.getByRole("list", { name: "Added links and files" });
+    await expect(links).toContainText("Record in Volunteers");
+    await links.getByRole("button", { name: "Remove link" }).click();
+    await expect(links).toBeHidden();
+    await expect(draft).toHaveValue(request);
+    await add.click();
+    await expect(links).toContainText("Record in Volunteers");
+    await expect(add).toBeHidden();
+    await draft.press("Enter");
+    await expect(links).toBeHidden();
+    await panel.getByRole("button", { name: "Close record" }).click();
+    await action("Open Zoë").click();
+    await expect(panel).toContainText("Lead");
+    await page.getByRole("button", { name: "Open Record in Volunteers" }).click();
+    await expect(panel).toContainText("Artist");
+    await waitForCliEndpoint(workspace.homeDir);
+    const { stdout } = await runDohcCli(workspace, ["--json", "chat", "show", "general"]);
+    expect(stdout).toContain(request);
+    expect(stdout).not.toContain("Artist");
+    const reference = stdout.match(/@\[work:([A-Za-z0-9_-]{43})\]/)?.[1];
+    if (!reference) throw new Error("Missing record link in General.");
+    const result = await runDohcCli(workspace, ["links", "work", "--json", "--", reference]);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      links: [
+        {
+          reference,
+          open: { to: "data", datasetPath: "Volunteers/dataset.json", recordId: expect.anything() },
+        },
+      ],
+    });
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

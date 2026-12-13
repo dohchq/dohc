@@ -4,10 +4,22 @@ import { joinComposerDraft, splitComposerDraft } from "./chatDraft";
 
 const split = (value: string) => {
   const { text, files } = splitComposerDraft(value);
-  return { text, files: files.map((file) => file.path) };
+  return { text, files: files.map((file) => ("path" in file ? file.path : file.reference)) };
 };
 
 describe("splitComposerDraft", () => {
+  it("restores a mix of work links and files in the same order without moving inline mentions", () => {
+    const reference = "R".repeat(43);
+    const link = `@[work:${reference}]`;
+    const text = `Read ${link} first\n\n\`\`\`ts\nlet a`;
+    const files = [
+      { reference, text: link },
+      { path: "a.pdf", text: "@[a.pdf]" },
+    ];
+    expect(splitComposerDraft(joinComposerDraft(text, files))).toEqual({ text, files });
+    expect(splitComposerDraft(`Read ${link}`)).toEqual({ text: `Read ${link}`, files: [] });
+  });
+
   it.each([
     ["@[a.png]", "", ["a.png"]],
     ["hi\n@[a.png] @[My notes.pdf]", "hi", ["a.png", "My notes.pdf"]],

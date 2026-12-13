@@ -158,3 +158,65 @@ export const SHARE_OMITTED_CONNECTIONS: LinksConnectionsResult = {
   complete: true,
   mountsCovered: false,
 };
+
+const workId = z.string().min(1).max(200);
+export const WorkRecordId = z.union([
+  z
+    .string()
+    .min(1)
+    .max(1024)
+    .refine((value) => JSON.stringify(value).length <= 4096),
+  z.number().int(),
+]);
+export type WorkRecordId = z.infer<typeof WorkRecordId>;
+export const WorkReference = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+export const LinksWorkInput = z
+  .object({
+    references: z.array(WorkReference).min(1).max(64),
+  })
+  .strict();
+export type LinksWorkInput = z.infer<typeof LinksWorkInput>;
+// What a work link shows and where it opens. `kind` is null when this
+// workspace holds no such work, or holds it no longer. `label` is a chat's
+// name, a thread's title, or the path of a file, app, record, or Collection.
+// `open` is null when nothing here opens it.
+export const WorkReferenceOpen = z.discriminatedUnion("to", [
+  z.object({ to: z.literal("file"), path: z.string().min(1) }).strict(),
+  z.object({ to: z.literal("collection"), path: z.string().min(1) }).strict(),
+  // An app by its folder.
+  z.object({ to: z.literal("app"), path: z.string().min(1) }).strict(),
+  // A data Collection's table or record, by its dataset.json.
+  z
+    .object({
+      to: z.literal("data"),
+      datasetPath: z.string().min(1),
+      tableId: z.string().min(1),
+      datasetId: z.string().min(1).max(128),
+      recordId: WorkRecordId.optional(),
+    })
+    .strict(),
+  z.object({ to: z.literal("chat-channel"), channel: workId }).strict(),
+  z
+    .object({
+      to: z.literal("chat"),
+      thread: workId,
+      channel: workId.optional(),
+      message: workId.optional(),
+    })
+    .strict(),
+]);
+export type WorkReferenceOpen = z.infer<typeof WorkReferenceOpen>;
+export const WorkReferenceView = z
+  .object({
+    reference: WorkReference,
+    kind: z
+      .enum(["chat", "thread", "message", "file", "app", "collection", "record", "data"])
+      .nullable(),
+    label: z.string().max(4_096),
+    open: WorkReferenceOpen.nullable(),
+    versionId: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+export type WorkReferenceView = z.infer<typeof WorkReferenceView>;
+export const LinksWorkResult = z.object({ links: z.array(WorkReferenceView).max(64) }).strict();
+export type LinksWorkResult = z.infer<typeof LinksWorkResult>;

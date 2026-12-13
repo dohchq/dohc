@@ -167,6 +167,16 @@ export const CHAT_EXAMPLES: Record<string, string[][]> = {
     ["chat", "link", "--thread", "th_1"],
     ["chat", "link", "--message", "msg_1"],
     ["chat", "link", "--path", "plans/trip.md"],
+    [
+      "chat",
+      "link",
+      "--path",
+      "Volunteers",
+      "--table",
+      "c41a38d8-d313-4237-809a-3f3711d8b67f",
+      "--record",
+      '"007"',
+    ],
   ],
   "create-group": [
     ["chat", "create-group", "needs-ice", "--purpose", "Questions for Ice", "--type", "posts"],

@@ -645,6 +645,49 @@ it("parses an optional chat mention subject and cursor without changing the chat
   ).toThrow();
 });
 
+it("links and resolves a record without turning a text id into a number", () => {
+  for (const recordId of ["7", 7, 0]) {
+    expect(
+      parseCliArguments(
+        [
+          "chat",
+          "link",
+          "--path",
+          "Signups",
+          "--record",
+          JSON.stringify(recordId),
+          "--table",
+          "people",
+        ],
+        {},
+      ),
+    ).toMatchObject({
+      verb: "link",
+      target: { kind: "path", path: "Signups", tableId: "people", recordId },
+    });
+  }
+  const ref = "z".repeat(43);
+  expect(parseCliArguments(["links", "work", ref], {})).toMatchObject({
+    verb: "linksWork",
+    references: [ref],
+  });
+  const dashed = "--" + "x".repeat(41);
+  expect(
+    parseCliArguments(
+      ["links", "work", "--workspace", "ws-1", "--agent-id", "chief", "--json", "--", dashed],
+      {},
+    ),
+  ).toMatchObject({ verb: "linksWork", references: [dashed], workspaceId: "ws-1" });
+  for (const args of [
+    ["links", "work"],
+    ["links", "work", "no"],
+    ["chat", "link", "--group", "club", "--record", "0"],
+    ["chat", "link", "--path", "club", "--record", "9007199254740992"],
+    ["chat", "link", "--path", "club", "--record", "false"],
+  ])
+    expect(() => parseCliArguments(args, {})).toThrow();
+});
+
 it("takes the usual group operand for Links and continues without a page-size option", () => {
   expect(parseCliArguments(["chat", "links", "#general", "--cursor", "sealed"], {})).toMatchObject({
     verb: "chatLinks",

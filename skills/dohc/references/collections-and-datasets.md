@@ -94,6 +94,16 @@ globalThis.operations = {
 - Name rows by the table's primary key, not `rowid` (allowed only when the key is an `INTEGER PRIMARY KEY` that aliases `rowid`). Use `execute`'s `{ changes }`, not `changes()`, `total_changes()`, or `last_insert_rowid()`.
 - Default limits per call: 64 KiB input, 256 KiB result, 1,000 rows and 256 KiB per query, 128 statements, 128 parameters per statement, 24 MiB memory, and 1 s for the operation's code. Size and count refusals name the limit, its unit, and the actual usage; time and memory refusals name the limit.
 
+### Follow a link from chat
+
+In the owning workspace, pass the 43 characters inside `@[work:REF]` to `dohc_links_work` as `{ "references": ["REF"] }`, or run `dohc links work --json -- REF`. Read each `links[].open` in order. An app opens by folder. A Data Collection opens by `datasetPath`, `datasetId` and `tableId`. A record also has a `recordId`. If `open` is null, ask the sender to check the link and your access.
+
+1. Use `describe` with that path and `expectedDatasetId` set to the returned `datasetId`. Carry both into each invocation.
+2. Find the matching table and its approved read operation. Filter on the primary key with the exact `recordId`. The text `"007"` and the number `7` identify different records. Check that exactly one row matches and its ID has the same type and value. Stop if you can't verify it.
+3. Change only the requested fields. For a generated edit, pass the row's current `version` as `expectedVersion`. On conflict, read again, preserve unrelated changes and ask before replacing a competing choice. Confirm the result with a fresh read.
+
+To link back, give `dohc_link` the Collection folder as `path`, plus `tableId` and `recordId`. Include its `link` in your message. A link carries no permissions or snapshot of the row.
+
 ### `dohc_dataset` action cheat sheet
 
 Pass `{ request: { action, ... } }` to `dohc_dataset`. Through MCP, leave out `workspaceId` and dohc fills in the workspace the server serves. `expectedDatasetId` (the `datasetId` from `describe`) refuses a request when the path now names another Collection.

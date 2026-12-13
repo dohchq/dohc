@@ -236,6 +236,7 @@
     "desktop:live-draft-recovery-changed",
     "desktop:locate-record-history-run",
     "desktop:make-message-link",
+    "desktop:make-work-reference",
     "desktop:mark-chat-thread-read",
     "desktop:mark-crash-report-read",
     "desktop:mark-last-seen",

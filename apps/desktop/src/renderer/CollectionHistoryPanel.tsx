@@ -9,6 +9,14 @@ import {
   Zap,
 } from "lucide-react";
 import { DatasetHistoryPage } from "@dohc/cli/dataset";
+import type { DatasetOperation } from "@dohc/security-contract/dataset";
+import {
+  supportsInput,
+  type TransactionalField,
+  type TransactionalRow,
+} from "./transactionalCollectionModel";
+import { recordTitle } from "./transactionalVisualQueries";
+import { formatDayClock } from "./time";
 import {
   CollectionHistoryRevisionDetails,
   type HistoryRevisionControls,
@@ -28,6 +36,14 @@ export interface CollectionHistoryPanelProps extends HistoryRevisionControls {
   workspaceId: string;
   datasetId: string;
   name: string;
+  records?: HistoryRecords;
+  rules?: {
+    revisionSha256: string;
+    operations: readonly Pick<
+      DatasetOperation,
+      "name" | "kind" | "profile" | "tableId" | "operationId"
+    >[];
+  };
   /** Rises with each open from the menu, a timeline row or an app. Each shows the newest page. */
   opened: number;
   /** The open moves focus into the panel. An app's open leaves focus where it is. */
@@ -44,6 +60,93 @@ export interface CollectionHistoryPanelProps extends HistoryRevisionControls {
   refreshVersion?: number;
   onError(fallback: string, error: unknown, retry: (() => void) | null): void;
 }
+type Edit = NonNullable<DatasetHistoryPage["entries"][number]["undo"]>;
+
+export interface HistoryRecords {
+  tableId: string;
+  fields: readonly TransactionalField[];
+  rows: ReadonlyMap<string, TransactionalRow>;
+}
+
+function EditValues({
+  undo,
+  rules,
+  records,
+}: Pick<CollectionHistoryPanelProps, "records" | "rules"> & { undo: Edit }) {
+  // A newer loaded value isn't evidence of what this edit saved.
+  const row = records?.rows.get(JSON.stringify(undo.recordId));
+  const compare =
+    row?.version === undo.expectedVersion &&
+    records &&
+    rules?.revisionSha256 === undo.revisionSha256 &&
+    rules.operations.some(
+      (op) => op.operationId === undo.operationId && op.tableId === records.tableId,
+    ) &&
+    undo.fields.every(
+      ({ fieldId }) =>
+        row.values[fieldId] !== undefined &&
+        records.fields.some((field) => field.fieldId === fieldId && supportsInput(field)),
+    );
+  const title = compare && recordTitle(row, records.fields);
+  return (
+    <table className="w-full table-fixed text-left [overflow-wrap:anywhere]">
+      {title && (
+        <caption className="pb-2 text-left text-[13px] font-medium">
+          <span className="line-clamp-2" title={title}>
+            {title}
+          </span>
+        </caption>
+      )}
+      <thead className="text-muted">
+        <tr>
+          <th scope="col" className="pb-1 font-normal">
+            Field
+          </th>
+          <th scope="col" className="pb-1 font-normal">
+            {compare ? "Before" : "Previous values"}
+          </th>
+          {compare && (
+            <th scope="col" className="pb-1 font-normal">
+              After
+            </th>
+          )}
+        </tr>
+      </thead>
+      <tbody>
+        {undo.fields.map((field) => (
+          <tr key={field.fieldId} className="align-top text-[13px]">
+            <th scope="row" className="pr-2 font-normal">
+              {field.name}
+            </th>
+            <td className="whitespace-pre-wrap pr-2">{JSON.stringify(field.value)}</td>
+            {compare && (
+              <td className="whitespace-pre-wrap font-medium">
+                {JSON.stringify(row.values[field.fieldId])}
+              </td>
+            )}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function changeName(
+  entry: DatasetHistoryPage["entries"][number],
+  rules: CollectionHistoryPanelProps["rules"],
+) {
+  if (rules?.revisionSha256 !== entry.approvedRevisionHash) return entry.operation;
+  const op = rules.operations.find((item) => item.name === entry.operation);
+  if (!op || op.profile === "bulk" || op.name !== `records.${op.kind}`) return entry.operation;
+  if (op.kind === "create") return "Added a record";
+  if (op.kind === "delete") return "Deleted a record";
+  if (op.kind === "edit")
+    return entry.undo?.fields.length === 1
+      ? `Edited ${entry.undo.fields[0]!.name}`
+      : "Edited a record";
+  return entry.operation;
+}
+
 export function CollectionHistoryPanel(props: CollectionHistoryPanelProps) {
   return <History key={`${props.workspaceId}:${props.datasetId}`} {...props} />;
 }
@@ -208,52 +311,56 @@ function History(props: CollectionHistoryPanelProps) {
         <div>
           {page?.entries.map((entry) => (
             <details key={entry.revision} className="group/entry border-b border-line py-3">
-              <summary className="flex cursor-pointer list-none flex-wrap items-center gap-3 rounded-md text-[13px] [&::-webkit-details-marker]:hidden">
+              <summary className="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1 rounded-md text-[13px] [&::-webkit-details-marker]:hidden">
                 <ChevronRight
                   size={14}
                   strokeWidth={1.9}
                   aria-hidden
-                  className="shrink-0 text-muted group-open/entry:rotate-90"
+                  className="mt-0.5 text-muted group-open/entry:rotate-90"
                 />
-                <span
-                  className="rounded border border-line bg-panel-2 px-1.5 py-0.5 tabular-nums text-[12px] text-muted"
-                  title="Revision"
-                >
-                  {entry.revision}
+                <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <span className="font-medium [overflow-wrap:anywhere]">
+                    {changeName(entry, props.rules)}
+                  </span>
+                  {entry.recordedAtMs !== null && (
+                    <time
+                      className="ml-auto text-[12px] tabular-nums text-muted"
+                      title={new Date(entry.recordedAtMs).toLocaleString()}
+                      dateTime={new Date(entry.recordedAtMs).toISOString()}
+                    >
+                      {formatDayClock(entry.recordedAtMs)}
+                    </time>
+                  )}
                 </span>
-                <span className="font-medium">{entry.operation}</span>
-                {entry.by && <Author by={entry.by} />}
-                {entry.automation && (
-                  <span
-                    className="flex min-w-0 items-center gap-1 text-[12px] text-muted"
-                    title="Automation"
-                  >
-                    <Zap size={12} strokeWidth={1.9} aria-hidden />
-                    <span className="truncate">
-                      {entry.automation.name ??
-                        entry.automation.automationId.slice(
-                          entry.automation.automationId.lastIndexOf("#") + 1,
-                        )}
+                <span className="col-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                  {entry.by && <Author by={entry.by} />}
+                  {entry.automation && (
+                    <span
+                      className="flex min-w-0 items-center gap-1 text-[12px] text-muted"
+                      title="Automation"
+                    >
+                      <Zap size={12} strokeWidth={1.9} aria-hidden />
+                      <span className="truncate">
+                        {entry.automation.name ??
+                          entry.automation.automationId.slice(
+                            entry.automation.automationId.lastIndexOf("#") + 1,
+                          )}
+                      </span>
                     </span>
+                  )}
+                  {entry.attachmentCount > 0 && (
+                    <span
+                      className="flex items-center gap-1 tabular-nums text-[12px] text-muted"
+                      title="Attached files"
+                    >
+                      <Paperclip size={12} strokeWidth={1.9} aria-hidden />
+                      {entry.attachmentCount}
+                    </span>
+                  )}
+                  <span className="ml-auto text-[12px] tabular-nums text-subtle" title="Revision">
+                    #{entry.revision}
                   </span>
-                )}
-                {entry.attachmentCount > 0 && (
-                  <span
-                    className="flex items-center gap-1 tabular-nums text-[12px] text-muted"
-                    title="Attached files"
-                  >
-                    <Paperclip size={12} strokeWidth={1.9} aria-hidden />
-                    {entry.attachmentCount}
-                  </span>
-                )}
-                {entry.recordedAtMs !== null && (
-                  <time
-                    className="ml-auto text-[12px] text-muted"
-                    dateTime={new Date(entry.recordedAtMs).toISOString()}
-                  >
-                    {new Date(entry.recordedAtMs).toLocaleString()}
-                  </time>
-                )}
+                </span>
               </summary>
               {entry.schema && (
                 <CollectionHistoryRevisionDetails
@@ -268,21 +375,11 @@ function History(props: CollectionHistoryPanelProps) {
                 />
               )}
               {entry.undo && props.onUndo && (
-                <div className="my-3 rounded-lg border border-line bg-bg p-3 text-[12px]">
-                  <p className="m-0 text-muted">Previous values · Record {entry.undo.recordId}</p>
-                  <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-4 gap-y-2">
-                    {entry.undo.fields.map((field) => (
-                      <div key={field.fieldId} className="contents">
-                        <dt className="text-muted">{field.name}</dt>
-                        <dd className="m-0 whitespace-pre-wrap break-all font-mono">
-                          {JSON.stringify(field.value)}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <span className="max-w-80 text-muted">
-                      Undo works only if the record hasn't been edited since.
+                <div className="my-3 flex flex-col gap-3 rounded-lg border border-line bg-bg p-3 text-[12px]">
+                  <EditValues undo={entry.undo} rules={props.rules} records={props.records} />
+                  <div className="flex flex-wrap items-center gap-3 border-t border-line pt-3">
+                    <span className="min-w-32 flex-1 text-muted">
+                      A newer edit to this record will block Undo.
                     </span>
                     <SecondaryButton
                       className="flex items-center gap-1.5"
@@ -317,6 +414,20 @@ function History(props: CollectionHistoryPanelProps) {
                   Technical details
                 </summary>
                 <dl className="mb-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[12px]">
+                  {changeName(entry, props.rules) !== entry.operation && (
+                    <>
+                      <dt className="text-muted">Operation</dt>
+                      <dd className="m-0 break-all font-mono">{entry.operation}</dd>
+                    </>
+                  )}
+                  {entry.undo && (
+                    <>
+                      <dt className="text-muted">Record ID</dt>
+                      <dd className="m-0 break-all font-mono">
+                        {JSON.stringify(entry.undo.recordId)}
+                      </dd>
+                    </>
+                  )}
                   <dt className="text-muted">Approved rules</dt>
                   <dd className="m-0 break-all font-mono">{entry.approvedRevisionHash}</dd>
                   <dt className="text-muted">Change size</dt>

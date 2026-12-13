@@ -27,6 +27,45 @@ function renderWatcher(props: {
 }
 
 describe("ChatUnreadWatcher", () => {
+  it("recovers an empty sidebar after a failed first use and leaves other workspaces alone", async () => {
+    const held = deferred<void>();
+    const listChatChannels = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockReturnValueOnce(held.promise);
+    const listChatUnread = vi.fn(async () => ({ chats: [] }));
+    vi.stubGlobal("dohcDesktop", { listChatChannels, listChatUnread });
+    const triggerRef = { current: () => undefined };
+    const onUnread = vi.fn();
+    const onError = vi.fn();
+    const renderFor = (workspaceId: string, localSidebarOpen: boolean) => (
+      <WorkspaceSessionProvider workspaceId={workspaceId}>
+        <ChatUnreadWatcher
+          workspaceId={workspaceId}
+          enabled
+          localSidebarOpen={localSidebarOpen}
+          triggerRef={triggerRef}
+          onUnread={onUnread}
+          onError={onError}
+        />
+      </WorkspaceSessionProvider>
+    );
+    const view = render(renderFor("owner", true));
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    act(() => {
+      void onError.mock.calls[0]![2]();
+    });
+    expect(listChatChannels).toHaveBeenCalledTimes(2);
+    view.rerender(renderFor("joined", false));
+    await waitFor(() =>
+      expect(onUnread).toHaveBeenLastCalledWith({ workspaceId: "joined", chats: [] }),
+    );
+    await act(async () => held.resolve());
+    expect(listChatChannels).toHaveBeenCalledTimes(2);
+    expect(listChatUnread).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
   it("keeps one read in flight across bursts and drops answers from an earlier workspace", async () => {
     const answers: Array<ReturnType<typeof deferred<{ chats: ChatUnreadRow[] }>>> = [];
     const listChatUnread = vi.fn(() => {

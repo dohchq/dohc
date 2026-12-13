@@ -239,6 +239,7 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredWriteVerb>
   linksEdges: { share: "anywhere" },
   linksIn: { share: "anywhere" },
   linksResolve: { share: "anywhere" },
+  linksWork: { share: "owner" },
   accountDeletePreview: { share: "anywhere" },
   accountDelete: { share: "anywhere" },
   directList: { share: DIRECT_SHARE_REFUSED },
@@ -834,6 +835,7 @@ const PATH_RULES: {
 } = {
   // Keep takes its path from the caller's folder, so list from there too.
   outsideChanges: answerOnly,
+  linksWork: answerOnly,
   drawingRead: (request, paths) => {
     const read = at("path", "read")(request, paths);
     if (isSecretPath(read.args.path)) throw new CliCommandError(SECRET_READ_DENIED_REASON);

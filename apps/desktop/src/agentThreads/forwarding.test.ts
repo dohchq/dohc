@@ -147,6 +147,22 @@ describe("forwarding", () => {
     expect(marks).toEqual(["m1", "m2"]);
   });
 
+  it("shows the helper how to resolve the actual work links in this workspace", async () => {
+    const ref = "--" + "A".repeat(41);
+    const instruction = "Fix the role and keep my shift.";
+    const { forwarding, sent } = setup([
+      request("m1", 1, { body: `${instruction}\n@[work:${ref}]` }),
+      request("m2", 2, { body: `\`@[work:${ref}]\` and @[work:invalid]` }),
+    ]);
+    await forwarding.wake(WORKSPACE);
+    expect(sent[0]!.message).toContain(instruction);
+    expect(sent[0]!.message).toContain(
+      `dohc links work --workspace ws-1 --agent-id chief --json -- ${ref}`,
+    );
+    expect(sent[0]!.message).toContain("recordId");
+    expect(sent[1]!.message).not.toContain("dohc links work");
+  });
+
   it("marks a message read even when what follows a forward fails", async () => {
     const { forwarding, marks, problems } = setup([request("m1", 10)], {
       onForwarded: () => {

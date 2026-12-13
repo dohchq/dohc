@@ -13,11 +13,8 @@ import { createOwnedSiteCatalog } from "../workspaces/ownedSiteCatalog";
 import { createOwnedWorkspaceReadPort } from "../workspaces/ownedWorkspaceReadPort";
 import { createTestScratch } from "../workspaces/testTemp";
 import { readWorkspaceText } from "../workspaces/workspaceAssets";
-import {
-  workLinkOperations,
-  workspaceVersionOperations,
-  type WorkspacePathListing,
-} from "./bridgeContract";
+import { workspaceVersionOperations, type WorkspacePathListing } from "./bridgeContract";
+import { linksOperations } from "./linksOperations";
 import { registerOperations } from "./operationTable";
 import { createSitesIpcHandlers } from "./sitesIpc";
 import { createDescribeWorkReferencesHandler } from "./workLinksIpc";
@@ -132,7 +129,7 @@ async function createRealHostHarness() {
 
   registerOperations(
     boundary,
-    { describeWorkReferences: workLinkOperations.describeWorkReferences },
+    { describeWorkReferences: linksOperations.describeWorkReferences },
     {
       describeWorkReferences: createDescribeWorkReferencesHandler({
         withEngineAdapter: async (_ws, work) =>
@@ -271,7 +268,7 @@ async function createRealHostHarness() {
 
   return {
     describeWorkReferences: (payload: unknown) =>
-      invokeChannel(workLinkOperations.describeWorkReferences.channel, payload),
+      invokeChannel(linksOperations.describeWorkReferences.channel, payload),
     readWorkspaceText: (payload: unknown) =>
       invokeChannel(workspaceFileOperations.readWorkspaceText.channel, payload),
     getSitePackage: (payload: unknown) => sitesIpc.getSitePackage(trustedEvent, payload),
@@ -305,12 +302,7 @@ describe("real-host IPC version switch during WorkRef peek", () => {
       },
     } as unknown as ReturnType<typeof bridge>);
 
-    const links = createWorkReferenceLinks(
-      WORKSPACE_ID,
-      { open: vi.fn(), failed: vi.fn() },
-      (references) =>
-        host.describeWorkReferences({ workspaceId: WORKSPACE_ID, references }) as Promise<never>,
-    );
+    const links = createWorkReferenceLinks(WORKSPACE_ID, { open: vi.fn(), failed: vi.fn() });
     const view = render(
       <WorkspaceSessionProvider workspaceId={WORKSPACE_ID}>
         <WorkReferences.Provider value={links}>

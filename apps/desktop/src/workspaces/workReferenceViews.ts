@@ -1,5 +1,5 @@
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import { encodeTransactionalRecordKey, type WorkReferenceView } from "../ipc/bridgeContract";
+import { WorkRecordId, type WorkReferenceView } from "@dohc/workspace-contracts/links";
 
 type WorkReferenceResolution = Awaited<ReturnType<VersionedLiveAdapter["resolveWorkReference"]>>;
 
@@ -85,7 +85,7 @@ export function workReferenceView(
           };
     case "transactionalRecord": {
       if (datasetPath === null) return { reference, kind: "data", label: "", open: null };
-      const recordKey = encodeTransactionalRecordKey(target.recordId);
+      if (!WorkRecordId.safeParse(target.recordId).success) return unavailable;
       return {
         reference,
         kind: "data",
@@ -95,7 +95,7 @@ export function workReferenceView(
           datasetPath,
           tableId: target.tableId,
           datasetId: target.datasetId,
-          ...(recordKey !== undefined ? { recordKey } : {}),
+          recordId: target.recordId,
         },
       };
     }
