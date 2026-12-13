@@ -8946,6 +8946,7 @@ function WorkspaceShell(props: {
         recent={wb.recentFiles}
         files={fileListingCommit ? files : null}
         onOpen={openHomeTarget}
+        onQuickOpen={workspaceStopped ? undefined : commandHandlers["quick-open"]}
         workspaceName={workspaceName(props.workspace)}
         onShare={shareView ? undefined : () => openSharing({ lane: "granted", shareId: null })}
         needsAttention={homeAttention}

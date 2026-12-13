@@ -35,7 +35,16 @@ import {
   ZoomOut,
   type LucideIcon,
 } from "lucide-react";
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { rendererMarks } from "../performance/rendererMarks";
 import type { CommandIconId } from "./commands/commandRows";
 import { foldCase, foldWithOrigins } from "./workbench/quick-open-rank";
@@ -44,6 +53,7 @@ import { ROW_PRESS } from "./ui/controls";
 import { MENU_ACTIVE_OPTION, movedPointer } from "./ui/Menu";
 import { middleClick } from "./ui/middleClick";
 import { OBJECT_GLYPHS } from "./ui/KindGlyph";
+import { FolderLabel } from "./ui/PathLine";
 import { PendingState } from "./ui/PendingState";
 
 const COMMAND_ICONS: Record<CommandIconId, LucideIcon> = {
@@ -94,7 +104,7 @@ export interface Command {
   run: () => void;
   openInTab?: () => void;
   icon?: ReactNode;
-  subtitle?: string;
+  folder?: string;
   badge?: ReactNode;
   group?: string;
   shortcut?: string;
@@ -287,10 +297,13 @@ export function CommandPalette(props: {
     setSelectedIndex((selected + delta + matches.length) % matches.length);
   }
 
-  // Keep the keyboard-selected row visible inside the scrolling list.
-  useEffect(() => {
-    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [selected]);
+  // A wheel scroll can hide the first match without changing its index.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    if (selected === 0) list.scrollTop = 0;
+    else list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [selected, query]);
 
   function runCommand(command: Command | undefined, run = command?.run) {
     if (!run) return;
@@ -402,7 +415,7 @@ export function CommandPalette(props: {
                 showGroups && group && (index === 0 || group !== groupOf(index - 1)) ? group : null;
               const isRich =
                 command.icon !== undefined ||
-                command.subtitle !== undefined ||
+                command.folder !== undefined ||
                 command.badge !== undefined ||
                 command.shortcut !== undefined;
               return (
@@ -458,11 +471,7 @@ export function CommandPalette(props: {
                             <span className="truncate leading-5">
                               {renderHighlightedLabel(command.label, query)}
                             </span>
-                            {command.subtitle ? (
-                              <span className="truncate text-[12px] leading-4 text-muted">
-                                {command.subtitle}
-                              </span>
-                            ) : null}
+                            <FolderLabel folder={command.folder} className="leading-4 text-muted" />
                           </span>
                           {command.badge !== undefined || command.shortcut ? (
                             <span className="ml-auto flex shrink-0 items-center gap-2">

@@ -111,6 +111,21 @@ describe("start surface drop zone", () => {
 describe("workspace home", () => {
   const attention = { proposalCount: 0, conflictCount: 0, heldCount: 0 };
 
+  it("finds existing files from Home before and after the first file is opened", () => {
+    const onQuickOpen = vi.fn();
+    for (const recent of [[], ["a.md"]]) {
+      renderStart({ recent, onQuickOpen, create: {} });
+      fireEvent.click(screen.getByRole("button", { name: "Find a file" }));
+      cleanup();
+    }
+    expect(onQuickOpen).toHaveBeenCalledTimes(2);
+    for (const files of [null, []]) {
+      renderStart({ files, onQuickOpen });
+      expect(screen.queryByRole("button", { name: "Find a file" })).toBeNull();
+      cleanup();
+    }
+  });
+
   it("names the workspace and offers Share only to its owner", () => {
     const onShare = vi.fn();
     renderStart({ workspaceName: "Lisbon trip", onShare });

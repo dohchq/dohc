@@ -124,6 +124,19 @@ describe("CommandPalette keyboard selection", () => {
     control.remove();
   });
 
+  it("returns to the top after a manual scroll even when the first match stays selected", () => {
+    setup();
+    const input = screen.getByRole("combobox");
+    const results = screen.getByRole("listbox");
+    results.scrollTop = 200;
+    fireEvent.change(input, { target: { value: "al" } });
+    expect(selectedLabel()).toBe("alpha");
+    expect(results.scrollTop).toBe(0);
+    results.scrollTop = 200;
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(results.scrollTop).toBe(0);
+  });
+
   it("typing resets the selection to the first match", async () => {
     const { ran } = setup();
     await userEvent.keyboard("{ArrowDown}"); // beta

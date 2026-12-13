@@ -41,6 +41,7 @@ import { PendingStateAt } from "./ui/PendingState";
 import { usePendingPhase } from "./ui/useShownAfter";
 import { removalFacts } from "./workspaceRemoval";
 import { PathLine } from "./ui/PathLine";
+import { PageLandscape } from "./workbench/StartTileArt";
 import { useCommitOnRelease } from "./workbench/useCommitOnRelease";
 import { useRequestSequence } from "./useRequestSequence";
 import { revealInFileManagerLabel } from "../workspaces/explorerMenu";
@@ -66,7 +67,7 @@ function RouteButton(props: {
       aria-description={props.detail}
       data-testid={props.testId}
       onClick={props.onClick}
-      className={`group flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left @min-[45rem]:py-3 transition-colors hover:bg-hover ${ROW_PRESS}`}
+      className={`group flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left @min-[42rem]:py-3 transition-colors hover:bg-hover ${ROW_PRESS}`}
     >
       <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-bg text-muted group-hover:text-ink">
         <Icon size={17} strokeWidth={1.8} aria-hidden />
@@ -686,8 +687,8 @@ export function WorkspaceManager(props: {
         initialServerUrl={retryServerUrl}
       />
     ) : (
-      <div className="flex w-full max-w-105 flex-col items-center gap-4 @min-[45rem]:max-w-[50rem] @min-[45rem]:flex-row @min-[45rem]:gap-8 @min-[50rem]:gap-14">
-        <div className="flex w-105 max-w-full shrink-0 flex-col gap-4">
+      <div className="flex w-full max-w-105 flex-col items-center gap-4 @min-[42rem]:max-w-[50rem] @min-[42rem]:flex-row @min-[42rem]:gap-6 @min-[50rem]:gap-14">
+        <div className="flex w-full max-w-105 shrink-0 flex-col gap-4 @min-[42rem]:w-[58%]">
           <h1 className="font-serif text-3xl tracking-tight">Create a workspace</h1>
           <NewWorkspaceCard
             onWorkspaceReady={onWorkspaceReady}
@@ -695,7 +696,7 @@ export function WorkspaceManager(props: {
             islandFirst={islandFirst}
           />
         </div>
-        <div className="flex w-full min-w-0 flex-col border-t border-line pt-5 @min-[45rem]:border-t-0 @min-[45rem]:pt-0">
+        <div className="flex w-full min-w-0 flex-col border-t border-line pt-5 @min-[42rem]:border-t-0 @min-[42rem]:pt-0">
           <h2 className="mb-2 px-3 font-serif text-2xl tracking-tight">Open a workspace</h2>
           <RouteButton
             icon={FolderOpen}
@@ -812,9 +813,17 @@ export function WorkspaceManager(props: {
             />
           </aside>
         ) : null}
-        <div className="dohc-paper-grid @container flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-6 py-8">
+        <div className="dohc-paper-grid relative @container flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-6 py-8">
+          {!hasWorkspaces && !routeConnects ? (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute bottom-0 right-0 hidden h-[clamp(0px,50vh-15rem,14rem)] w-[60%] opacity-75 @min-[42rem]:block"
+            >
+              <PageLandscape />
+            </div>
+          ) : null}
           <div
-            className={`m-auto flex w-full flex-col items-center ${routeConnects ? "max-w-105" : ""}`}
+            className={`relative m-auto flex w-full flex-col items-center ${routeConnects ? "max-w-105" : ""}`}
           >
             {routeConnects ? <DohcMark size={32} className="mb-8 text-ink" /> : null}
             {routes}

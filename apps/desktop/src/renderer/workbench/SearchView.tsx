@@ -18,6 +18,7 @@ import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import type { SearchResultsEventEntry, WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { rendererMarks } from "../../performance/rendererMarks";
 import { EmptyState, ROW_PRESS, SecondaryButton, SectionLabel } from "../ui/controls";
+import { FolderLabel } from "../ui/PathLine";
 import { isComposingKey } from "../ui/keys";
 import { FileGlyph, listedFileKind } from "../ui/KindGlyph";
 import { middleClick, type OpenIn } from "../ui/middleClick";
@@ -147,9 +148,7 @@ const FileGroup = memo(function FileGroup(props: {
               className="text-subtle"
             />
             <span className="truncate font-semibold text-ink">{fileDisplayName(group.path)}</span>
-            {folder ? (
-              <span className="min-w-0 truncate text-[12px] text-subtle">{folder}</span>
-            ) : null}
+            <FolderLabel folder={folder} className="max-w-[45%] text-subtle" />
           </>
         )}
         <span
@@ -294,11 +293,7 @@ function NameSuggestions(props: {
             className="text-subtle"
           />
           <span className="truncate">{fileDisplayName(file.path)}</span>
-          {folders.get(file.path) ? (
-            <span className="min-w-0 truncate text-[12px] text-subtle">
-              {folders.get(file.path)}
-            </span>
-          ) : null}
+          <FolderLabel folder={folders.get(file.path)} className="max-w-[45%] text-subtle" />
         </button>
       ))}
     </div>

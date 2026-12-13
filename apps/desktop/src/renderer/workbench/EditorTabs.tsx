@@ -3,6 +3,7 @@ import { TabGlyph, tabMark, type TabMark } from "./tabGlyph";
 import type { ObjectKind } from "../ui/KindGlyph";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { editorTabTestId } from "../../testPins";
+import { FolderLabel } from "../ui/PathLine";
 import { focusSurface, useFocusSurface } from "../ui/focusReturn";
 import { isMacContextClick } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
@@ -256,7 +257,7 @@ const Tab = memo(function Tab(props: {
         />
         <span className="max-w-44 truncate">{name}</span>
         {props.folder ? (
-          <span className="max-w-32 truncate text-[12px] text-subtle">{props.folder}</span>
+          <FolderLabel folder={props.folder} className="max-w-32 text-subtle" />
         ) : null}
         {/* Ink when the user was addressed, as in Chats: a person or their
             agent. A group's count is quiet. */}

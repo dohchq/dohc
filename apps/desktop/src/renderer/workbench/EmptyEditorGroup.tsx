@@ -1,11 +1,12 @@
 import { useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { FilePlus2, Share2, Upload } from "lucide-react";
+import { FilePlus2, Search, Share2, Upload } from "lucide-react";
 import { FILE_KIND_RECORDS, type FileKindRecord } from "@dohc/workspace-contracts/kinds";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { shortcutAria, shortcutText } from "../../shortcuts/shortcutRegistry";
 import { dirnameOf } from "../path";
 import { cornerTime } from "../relativeTime";
 import { EmptyState, ROW_PRESS, SecondaryButton } from "../ui/controls";
+import { FolderLabel } from "../ui/PathLine";
 import { middleClick } from "../ui/middleClick";
 import { FileGlyph, KindGlyph, listedFileKind, ObjectGlyph } from "../ui/KindGlyph";
 import { fileName } from "./EditorTabs";
@@ -119,6 +120,7 @@ export function EmptyEditorGroup(props: {
   onImportFiles?: () => void;
   onConnectAgent?: () => void;
   workspaceName?: string | undefined;
+  onQuickOpen?: (() => void) | undefined;
   // Absent for a received share and wherever this person cannot share.
   onShare?: (() => void) | undefined;
   needsAttention?: HomeAttention | undefined;
@@ -169,7 +171,33 @@ export function EmptyEditorGroup(props: {
     objects.length > 0 ||
     changedItems.length > 0;
 
-  if (tiles.length === 0 && recent.length === 0 && !onDropFiles && !onConnectAgent && !home) {
+  const findFile =
+    props.onQuickOpen && props.files?.length ? (
+      <button
+        type="button"
+        onClick={props.onQuickOpen}
+        aria-keyshortcuts={shortcutAria("quick-open", props.platform)}
+        className={`dohc-focus-row flex min-w-0 items-center gap-2 text-muted hover:text-ink hover:bg-hover transition-colors ${ROW_PRESS} ${recent.length ? "-mr-1.5 h-6 rounded-md px-1.5 text-[12px]" : "h-10 rounded-lg border border-line px-3 text-[13px]"}`}
+      >
+        <Search size={14} aria-hidden />
+        <span className="truncate">Find a file</span>
+        <kbd
+          aria-hidden
+          className="ml-auto hidden font-sans text-[12px] text-subtle @min-[18rem]:block"
+        >
+          {shortcutText("quick-open", props.platform)}
+        </kbd>
+      </button>
+    ) : null;
+
+  if (
+    !findFile &&
+    tiles.length === 0 &&
+    recent.length === 0 &&
+    !onDropFiles &&
+    !onConnectAgent &&
+    !home
+  ) {
     return <EmptyState data-testid="start-surface" title="Select a file" />;
   }
 
@@ -225,14 +253,14 @@ export function EmptyEditorGroup(props: {
     >
       {/* The cards sit at a share of the group's height, so what lands later
           grows below them and never moves them. */}
-      <div aria-hidden className="max-h-32 min-h-5 shrink-0 basis-[12%]" />
-      <div className="mx-auto flex w-full max-w-[44rem] flex-col gap-5 px-4 pb-8 @sm:gap-7 @sm:px-8">
+      <div aria-hidden className="max-h-32 min-h-5 shrink-0 basis-[calc(30%_-_8rem)]" />
+      <div className="mx-auto flex w-full max-w-[44rem] flex-col gap-5 px-4 pb-6 @lg:gap-7 @lg:px-8">
         {props.workspaceName ? (
           <header className="flex min-w-0 items-center gap-3">
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <h1
                 title={props.workspaceName}
-                className="truncate font-serif text-2xl font-medium tracking-tight text-ink @sm:text-4xl"
+                className="truncate font-serif text-2xl font-medium tracking-tight text-ink @sm:text-3xl @lg:text-4xl"
               >
                 {props.workspaceName}
               </h1>
@@ -280,7 +308,7 @@ export function EmptyEditorGroup(props: {
           </section>
         ) : null}
         {lead ? (
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-2 @min-[23rem]:gap-3">
             <button
               type="button"
               aria-busy={busyKind === lead.kind || undefined}
@@ -289,22 +317,29 @@ export function EmptyEditorGroup(props: {
               }
               onClick={() => run(lead.kind, lead.create)}
               aria-disabled={busyKind !== null || undefined}
-              className={`group relative flex h-20 min-w-0 items-center overflow-hidden rounded-xl border border-line bg-panel px-4 transition-colors hover:border-ink/40 @xs:h-28 @lg:h-36 @lg:px-7 ${ROW_PRESS} ${busyTone(lead.kind)}`}
+              className={`group relative flex min-w-0 items-center overflow-hidden rounded-lg transition-colors hover:border-ink/40 @min-[23rem]:h-28 @min-[23rem]:rounded-xl @min-[23rem]:border @min-[23rem]:border-line @min-[23rem]:bg-panel @min-[23rem]:px-4 @lg:h-[clamp(6rem,25vh-3.5rem,9rem)] @lg:px-7 ${ROW_PRESS} ${busyTone(lead.kind)}`}
             >
               {lead.kind === "markdown" ? (
-                <PageLandscape />
+                <span
+                  aria-hidden
+                  className="absolute inset-0 hidden bg-linear-to-l from-hue-amber/10 via-hue-rust/5 to-transparent dark:from-hue-indigo/30 dark:via-hue-blue/10 @min-[23rem]:block"
+                >
+                  <span className="absolute inset-y-0 right-0 w-[76%]">
+                    <PageLandscape />
+                  </span>
+                </span>
               ) : (
                 <span aria-hidden className="absolute inset-y-0 right-0 hidden w-40 @sm:block">
                   {START_TILE_ART[lead.kind]}
                 </span>
               )}
-              <span className="relative inline-flex min-w-0 items-center gap-2 rounded-lg bg-accent px-3 py-2 text-[13px] font-medium text-bg transition-opacity group-hover:opacity-90">
+              <span className="relative inline-flex h-10 w-full min-w-0 items-center gap-2.5 rounded-lg bg-accent @min-[23rem]:h-auto @min-[23rem]:w-auto @min-[23rem]:gap-2 px-3 py-2 text-[13px] font-medium text-bg transition-opacity group-hover:opacity-90">
                 {lead.kind === "markdown" ? <FilePlus2 size={16} aria-hidden /> : null}
                 <span className="truncate">{lead.label}</span>
                 {lead.shortcut ? (
                   <kbd
                     aria-hidden
-                    className="ml-1 hidden font-sans text-[12px] font-normal @xs:block"
+                    className="ml-auto hidden font-sans text-[12px] font-normal @min-[14rem]:block @min-[23rem]:ml-1"
                   >
                     {shortcutText(lead.shortcut, props.platform)}
                   </kbd>
@@ -312,7 +347,7 @@ export function EmptyEditorGroup(props: {
               </span>
             </button>
             {rest.length > 0 ? (
-              <div className="flex flex-col gap-2 @min-[26rem]:flex-row">
+              <div className="flex flex-col gap-2 @min-[23rem]:flex-row">
                 {rest.map((tile) => (
                   <button
                     key={tile.kind}
@@ -320,7 +355,7 @@ export function EmptyEditorGroup(props: {
                     aria-busy={busyKind === tile.kind || undefined}
                     onClick={() => run(tile.kind, tile.create)}
                     aria-disabled={busyKind !== null || undefined}
-                    className={`flex h-10 min-w-0 items-center gap-2.5 rounded-lg border border-line px-3 text-[13px] font-medium text-ink transition-colors hover:border-ink/30 hover:bg-hover @min-[26rem]:flex-1 @lg:h-12 ${ROW_PRESS} ${busyTone(tile.kind)}`}
+                    className={`flex h-10 min-w-0 items-center gap-2.5 rounded-lg border border-line px-3 @min-[23rem]:gap-1.5 @min-[23rem]:px-2 @min-[26rem]:gap-2.5 @min-[26rem]:px-3 text-[13px] font-medium text-ink transition-colors hover:border-ink/30 hover:bg-hover @min-[23rem]:flex-1 @lg:h-12 ${ROW_PRESS} ${busyTone(tile.kind)}`}
                   >
                     {tile.glyph}
                     <span className="truncate">{tile.label}</span>
@@ -348,12 +383,12 @@ export function EmptyEditorGroup(props: {
         ) : null}
         {recent.length > 0 ? (
           <section aria-labelledby={recentId}>
-            <h2
-              id={recentId}
-              className="mb-1 border-b border-line pb-2 text-[13px] font-semibold text-ink"
-            >
-              Recent
-            </h2>
+            <div className="mb-1 flex items-center justify-between gap-2 border-b border-line pb-1.5">
+              <h2 id={recentId} className="text-[13px] font-semibold text-ink">
+                Recent
+              </h2>
+              {findFile}
+            </div>
             {/* A row's text starts on the cards' edge and its hover fill hangs outside it. */}
             <ul className="-mx-2">
               {recent.map((file) => {
@@ -376,9 +411,7 @@ export function EmptyEditorGroup(props: {
                       />
                       <span className="min-w-0 truncate">{fileName(file.path)}</span>
                       {folder ? (
-                        <span className="ml-auto min-w-0 max-w-[45%] truncate text-[12px] text-subtle">
-                          {folder}
-                        </span>
+                        <FolderLabel folder={folder} className="ml-auto max-w-[45%] text-muted" />
                       ) : null}
                     </button>
                   </li>
@@ -386,7 +419,9 @@ export function EmptyEditorGroup(props: {
               })}
             </ul>
           </section>
-        ) : null}
+        ) : (
+          findFile
+        )}
         {changedItems.length > 0 && changes ? (
           <section aria-labelledby={changesId} data-testid="start-changes">
             <div className="mb-1 flex items-center justify-between gap-2 border-b border-line pb-2">

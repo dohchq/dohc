@@ -89,58 +89,87 @@ export function PageLandscape() {
   return (
     <svg
       aria-hidden
-      viewBox="0 0 480 160"
+      viewBox="0 0 520 176"
       preserveAspectRatio="xMaxYMax meet"
-      className="pointer-events-none absolute inset-y-0 right-0 hidden h-full w-[70%] @xs:block"
+      className="pointer-events-none size-full"
     >
-      <circle cx="297" cy="57" r="29" className="fill-hue-rust/75" />
+      {/* Daylight and moonlight share a horizon. */}
+      <g className="dark:hidden">
+        <circle cx="335" cy="66" r="36" className="fill-hue-rust/80" />
+        <path className="fill-panel/85" d="M252 49h79l-50 3zm26 7h48l-29 2zm71 13h94l-47 3h-60z" />
+        <path
+          fill="none"
+          className="stroke-muted"
+          strokeLinecap="round"
+          strokeWidth="1.8"
+          d="M168 52q9-1 13 6 4-9 14-10m12-8q7 0 10 5 2-7 9-9m-25 29q5 0 8 4 2-6 8-6"
+        />
+      </g>
+      <g className="hidden dark:block">
+        <circle cx="335" cy="59" r="28" className="fill-accent" />
+        <path
+          className="fill-ink/70"
+          d="m248 26 1 5 5 1-5 1-1 5-1-5-5-1 5-1zm153 7 1 4 4 1-4 1-1 4-1-4-4-1 4-1zm-236 20 1 3 3 1-3 1-1 3-1-3-3-1 3-1z"
+        />
+        <path
+          className="stroke-hue-blue"
+          strokeWidth="2"
+          strokeLinecap="round"
+          d="M194 37h.1m17 22h.1m83-32h.1m85 28h.1m73-39h.1m-178 34h.1m-140 17h.1m91-49h.1m150-7h.1"
+        />
+      </g>
       <path
-        className="fill-panel/80"
-        d="M240 50h55l-28 2h-41zm28 6h45l-15 1h-45zM324 38h72l-45 2h-35z"
+        className="fill-hue-teal/15 dark:fill-hue-blue/30"
+        d="m51 134 50-21 24-2 34-17 17 4 30-20 11 2 19-14 17 6 12 10 18 5 43 20 41-15 13 2 50-33 25-2 65-46v121Z"
       />
       <path
-        className="fill-hue-teal/10"
-        d="M20 119 90 91l14 2 38-18 16 5 28-11 27 9 10-2 37 14 20-10 10 2 56-30 18 5 56-36 60 0v102Z"
+        className="fill-bg/90 dark:fill-hue-blue/65"
+        d="m191 99 15-21 11 2 19-14 17 6 12 10 18 5 12 6-29-5-17-9 5 11-8-6-10-15-9 15-4-5-8 9-7-4Z"
       />
       <path
-        className="fill-hue-teal/20"
-        d="M10 126 65 111l22-3 44-17 12 3 20-4 60-31 13 5 6 8 36 13 21 13 47-17 25-3 29-16 80-22v87Z"
-      />
-      <path className="fill-bg/60" d="m184 79 39-20 13 5 6 8 13 5-16-2-8-5-1 4-9-10-12 11 2-5z" />
-      <path
-        className="fill-hue-teal/35"
-        d="M70 120q50-9 83-20l26 1 28-10 26-3 23 6 18 1 32 12 22-7 60-6 92-19v50Z"
+        className="fill-hue-teal/35 dark:fill-hue-indigo/30"
+        d="M35 134q67-9 102-25l22-1 27-12 27 6 30-6 29 4 53 14 45-4 55-25 13 2 82-56v103Z"
       />
       <path
-        className="fill-hue-teal/65"
-        d="m180 121 50-8 25-1 16-4 33-2 37-16 18-3 34-22 22-6 65-42v106Z"
+        className="fill-panel/75"
+        d="m112 108 77 1-38 3h-51zm58 6h99l-29 2h-57zm131 1 70-3 24 2-81 4Z"
       />
-      <path className="fill-panel" d="M0 121h480v39H0z" />
       <path
-        className="fill-hue-teal/20"
-        d="M95 121h385v39H0l55-6 119-4-61-2 52-5 76-4-175-3 86-3 62-5-117-3z"
+        className="fill-hue-teal/75 dark:fill-bg/55"
+        d="M70 134q65-5 94-13l67 4 40-6 16 3 58-7 38-14 19-1 39-20 24-18 55-22v94Z"
+      />
+      <path
+        className="fill-hue-teal/20 dark:fill-hue-blue/25"
+        d="M50 134h470v42H0l74-6 132-6-137-3 110-6-60-2 16-2 120-5-128-3-46-2 84-3z"
       />
       <path
         className="fill-panel"
-        d="M147 125h102l-22 2zm56 9h126l-69 3zm-75 10h150l-123 3zm48 10h149l-71 2z"
+        d="m142 137 84-1-14 2zm6 21 92-3-14 3zm59 8 62-4 15 2zm-153 7 163-4-43 4zm308-31 88-2-26 4Z"
       />
       <path
-        className="fill-hue-rust/45"
-        d="M263 122h62l-38 2zm15 5h50l-17 2h-27zm-10 5h43l-23 1zm18 7h38l-33 2zm-5 7h22l-17 1z"
+        className="fill-hue-rust/65 dark:fill-accent/85"
+        d="M310 134h51l-13 2h-29zm-5 6 57-2-16 3zm15 5h31l-12 2h-32zm-26 8 81-3-15 3zm27 6 41-3-7 2-49 3zm-19 10 58-4-14 3z"
       />
-      <g className="fill-accent dark:fill-hue-teal dark:opacity-75">
-        <path d="M255 160c32-5 53-7 79-14l-29-4 52-7-20-3 26-9-57-3 48-7 45-14 38-21 43-12v94Z" />
+      {/* A boat and its reflection. */}
+      <path className="fill-accent" d="m249 142 36-2-6 6h-24zm21-35 1 34h-2z" />
+      <path
+        className="fill-bg dark:fill-hue-blue"
+        d="m267 108-1 30-18 1q13-13 19-31m6 7 10 22h-10z"
+      />
+      <path className="fill-accent/50" d="m250 149 31-1-6 3zm11 5h16l-8 2zm-3 6h11l-6 2z" />
+      <g className="fill-accent dark:fill-bg">
+        <path d="m305 176 72-11-35-2 56-5-24-4 41-6-68-8 55-7 36-22 82-56v121Z" />
         {[
-          [357, 115, 19],
-          [371, 112, 28],
-          [380, 110, 20],
-          [395, 107, 40],
-          [407, 104, 26],
-          [419, 95, 53],
-          [433, 94, 44],
-          [446, 90, 68],
-          [461, 88, 53],
-          [476, 84, 92],
+          [405, 136, 22],
+          [419, 131, 31],
+          [426, 128, 23],
+          [437, 124, 48],
+          [452, 118, 42],
+          [462, 111, 66],
+          [474, 105, 46],
+          [485, 98, 80],
+          [498, 98, 64],
+          [515, 91, 86],
         ].map(([x, y, h]) => (
           <path
             key={x}
@@ -149,13 +178,6 @@ export function PageLandscape() {
           />
         ))}
       </g>
-      <path
-        fill="none"
-        className="stroke-muted"
-        strokeLinecap="round"
-        strokeWidth="1.6"
-        d="M123 51q8 0 11 6 3-7 11-9m5-10q6 1 8 5 3-5 8-6m-4 21q4 0 6 3 2-4 7-5"
-      />
     </svg>
   );
 }

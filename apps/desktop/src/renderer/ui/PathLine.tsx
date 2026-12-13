@@ -30,6 +30,17 @@ export function splitPath(path: string): PathParts {
   };
 }
 
+// Clip the start of a long folder path so the nearest parent stays visible.
+// The inner text keeps the path's usual order.
+export function FolderLabel(props: { folder: string | undefined; className?: string }) {
+  if (!props.folder) return null;
+  return (
+    <span dir="rtl" className={`min-w-0 truncate text-left text-[12px] ${props.className ?? ""}`}>
+      <bdi dir="ltr">{props.folder}</bdi>
+    </span>
+  );
+}
+
 export function PathLine(props: { path: string; className?: string }) {
   const { first, middle, name } = splitPath(props.path);
   const line = useRef<HTMLSpanElement>(null);
