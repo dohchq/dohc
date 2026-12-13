@@ -35,7 +35,7 @@ When an agent connects, the server sends short instructions and serves the skill
 | Category | Tools |
 | --- | --- |
 | **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_inbox_list`](#dohc_inbox_list), [`dohc_inbox_add`](#dohc_inbox_add), [`dohc_inbox_archive`](#dohc_inbox_archive), [`dohc_inbox_move`](#dohc_inbox_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
-| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve) |
+| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work) |
 | **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
 | **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
 | **Versions and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_create_version`](#dohc_create_version), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo) |
@@ -414,7 +414,7 @@ Returns `{ ok: true, operationId, undo, path, trashed, trashPath?, withoutHistor
 
 ### `dohc_link`
 
-Make a link to a chat, thread, message, file, app, or Collection. Pass exactly one of `group` (a Group, DM, or agent chat, by name, #slug, or id), `thread`, `message` (ids), or `path` (a file, or an app or a Collection by its folder). Put the returned `link` text, `@[work:...]`, in a chat message: it shows as a chip that opens what it names, and keeps working after a rename or move.
+Make a link to a chat, thread, message, file, app, or Collection. Pass exactly one of `group` (a Group, DM, or agent chat, by name, #slug, or id), `thread`, `message` (ids), or `path` (a file, or an app or a Collection by its folder). With path, supply recordId for a Data Collection record, retaining the primary key's JSON type. Supply tableId for a folder with several tables. Use dohc_links_work to resolve a link and read the current record separately. Put the returned `link` text, `@[work:...]`, in a chat message: it shows as a chip that opens what it names, and keeps working after a rename or move.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -422,6 +422,8 @@ Changes the workspace, so a shared view does not offer it.
 - `thread`: `string`
 - `message`: `string`
 - `path`: `string`
+- `recordId`: `string | integer`
+- `tableId`: `string`
 
 Returns `{ kind, reference, link }`.
 
@@ -458,6 +460,16 @@ Resolve wikilink or Markdown literals from one source document using the engine'
 - `literals`: `({ kind: "wikilink" | "markdown", literal: string })[]`. Required.
 
 Returns `{ versionId, results: ({ path, fragment } | { path, create, fragment } | null)[], mountsCovered }`.
+
+### `dohc_links_work`
+
+Find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a Data Collection, use dohc_dataset describe and the approved read action. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.
+
+Work links are resolved in the owning workspace.
+
+- `references`: `string[]`. Required.
+
+Returns `{ links: { kind, reference, label, open, versionId? }[] }`.
 
 ---
 
@@ -1293,7 +1305,7 @@ On Windows, dohc starts a chat agent with `NoDefaultCurrentDirectoryInExePath=1`
 
 ### `dohc links`
 
-Read and resolve document links.
+Find documents, Collections and apps behind links.
 
 `indexBuilding` is true while the link index is being built: seed work, pending updates, or eligible files without an index row. It carries across cursor pages; start a fresh walk to observe completion. `unchecked` names sources that could not be checked, including oversized files. These can keep `complete` false after building stops. `complete` describes the local index; `mountsCovered` separately reports mounted-share coverage. IPC, CLI, and MCP return these same fields.
 
@@ -1340,6 +1352,16 @@ dohc links resolve <source> <literals-json> [options]
 Resolve links from one document.
 
 With `--json`, prints `{ schemaVersion, versionId, results: ({ path, fragment } | { path, create, fragment } | null)[], mountsCovered }`.
+
+#### `dohc links work`
+
+```sh
+dohc links work <reference>... [options]
+```
+
+Find the current app, Data Collection or record named in a chat link.
+
+With `--json`, prints `{ schemaVersion, links: { kind, reference, label, open, versionId? }[] }`.
 
 ### `dohc drawing`
 
@@ -2258,12 +2280,14 @@ dohc chat link [options]
 
 Make a link to put in a chat message.
 
-Give exactly one flag. Put the printed @[work:...] text in a message: it shows as a chip that opens what it names. The link keeps working after a rename or a move. Someone who cannot see what it names sees it as unavailable.
+Give one of --group, --thread, --message and --path. Paste the returned @[work:...] link into a message. The link keeps working after a rename or a move. Someone who cannot see what it names sees it as unavailable.
 
 - `--group <group>`: Link a Group, DM, or agent chat, by name, #slug, or id.
 - `--thread <id>`: Link a thread.
 - `--message <id>`: Link a message.
 - `--path <path>`: Link a file, or an app or a Collection by its folder.
+- `--record <id-json>`: With --path, link a Data Collection record. Keep quotes around a text ID such as "42".
+- `--table <id>`: With --path, choose a table if the folder holds more than one.
 
 With `--json`, prints `{ schemaVersion, kind, reference, link }`.
 

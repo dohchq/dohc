@@ -48,6 +48,7 @@ import {
   type CliUsageInvocation,
 } from "../usage/cliUsage";
 import { nameSlug } from "@dohc/workspace-contracts/names";
+import { makeFolderReference, missingAsNull } from "../workspaces/folderReference";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkTargetInput } from "@dohc/workspace-engine-client/daemon";
 import { SHARED_AUTOMATION_HISTORY_REASON } from "@dohc/workspace-contracts/automation-controls";
@@ -2265,65 +2266,37 @@ async function makeLink(
       return made("message", { kind: "message", messageId: found.rootMessage.id });
     }
     case "path": {
-      try {
-        return await made("collection", { kind: "documentCollection", path: target.path });
-      } catch {
-        // Not a document Collection: try the path as a file, then as an
-        // app's or a data Collection's folder.
+      const explicit = target.recordId !== undefined || target.tableId !== undefined;
+      if (!explicit) {
+        try {
+          return await made("collection", { kind: "documentCollection", path: target.path });
+        } catch {
+          // A path can also name an ordinary file or a folder.
+        }
+        const file = await missingAsNull(() => made("file", { kind: "file", path: target.path }));
+        if (file) return file;
       }
-      // Only a file the engine cannot find is missing; another failure, such
-      // as a cancelled workspace, says what it is.
-      const file = await missingAsNull(() => made("file", { kind: "file", path: target.path }));
-      if (file) return file;
-      const inFolder = (name: string) => (target.path ? `${target.path}/${name}` : name);
-      // An app link names a file that marks its folder as an app, so it
-      // moves with the folder.
-      for (const marker of APP_MARKERS) {
-        const app = await missingAsNull(() => made("app", { kind: "app", path: inFolder(marker) }));
-        if (app) return app;
-      }
-      const table = await dataCollectionTable(context, target.path, inFolder("dataset.json"));
-      if (table) return made("collection", { kind: "transactionalCollection", ...table });
+      const folder = await makeFolderReference(target, {
+        make,
+        describe: async (datasetPath) => {
+          if (!context.dataset) return null;
+          const described = await context
+            .dataset({ action: "describe", workspaceId: context.workspaceId, datasetPath }, null)
+            .catch((error: unknown) => {
+              if (explicit) throw error;
+              return null;
+            });
+          return described?.kind === "description" ? described.dataset : null;
+        },
+      });
+      if (folder) return { ...folder, link: formatChatWorkReferenceToken(folder.reference) };
       throw new CliCommandError(
-        `dohc could not find ${target.path}. Link a tracked file, or an app or a Collection by its folder.`,
+        explicit
+          ? "Choose a current Data Collection folder and table."
+          : `dohc could not find ${target.path}. Link a tracked file, or an app or a Collection by its folder.`,
       );
     }
   }
-}
-
-// The files that make a folder an app, as discoverSites reads them. A
-// dohc.json alone may name a workflow rather than an app.
-const APP_MARKERS = ["app.publish.json", "index.html"] as const;
-
-async function missingAsNull<T>(make: () => Promise<T>): Promise<T | null> {
-  try {
-    return await make();
-  } catch (error) {
-    if (error instanceof Error && error.message === "work-target-not-found") return null;
-    throw error;
-  }
-}
-
-// The table of the data Collection a dataset.json names, or null when the
-// path names none. A dataset with several tables is several Collections, so
-// its folder alone names none of them.
-async function dataCollectionTable(
-  context: CliWorkspaceContext,
-  folder: string,
-  datasetPath: string,
-): Promise<{ datasetId: string; tableId: string } | null> {
-  if (!context.dataset) return null;
-  const described = await context
-    .dataset({ action: "describe", workspaceId: context.workspaceId, datasetPath }, null)
-    .catch(() => null);
-  if (described?.kind !== "description") return null;
-  const [table, ...others] = described.dataset.tables;
-  if (!table) return null;
-  if (others.length > 0)
-    throw new CliCommandError(
-      `${folder || "This folder"} holds ${described.dataset.tables.length} Collections, and a link names one. Name them in the message instead.`,
-    );
-  return { datasetId: described.dataset.datasetId, tableId: table.tableId };
 }
 
 type WorkspaceWriteVerb = Exclude<DeclaredWriteVerb, UpdateRequest["verb"]>;

@@ -2662,7 +2662,14 @@ export async function readChat(
 // A link to put in a chat message, for exactly one of a chat, thread, message, or path.
 export async function makeLink(
   ctx: ToolContext,
-  args: { group?: string; thread?: string; message?: string; path?: string },
+  args: {
+    group?: string;
+    thread?: string;
+    message?: string;
+    path?: string;
+    recordId?: string | number;
+    tableId?: string;
+  },
 ) {
   const given = (["group", "thread", "message", "path"] as const).filter(
     (kind) => args[kind] !== undefined,
@@ -2670,6 +2677,9 @@ export async function makeLink(
   if (given.length !== 1)
     return { ok: false as const, reason: "Pass exactly one of group, thread, message, and path." };
   const kind = given[0]!;
+  const { recordId, tableId } = args;
+  if (kind !== "path" && (recordId !== undefined || tableId !== undefined))
+    return { ok: false as const, reason: "Give a Collection path with recordId or tableId." };
   const value = args[kind]!;
   const target =
     kind === "group"
@@ -2678,7 +2688,12 @@ export async function makeLink(
         ? { kind, thread: value }
         : kind === "message"
           ? { kind, message: value }
-          : { kind, path: value };
+          : {
+              kind,
+              path: value,
+              ...(recordId !== undefined ? { recordId } : {}),
+              ...(tableId !== undefined ? { tableId } : {}),
+            };
   return requestCli(ctx, "link", { target });
 }
 

@@ -957,8 +957,33 @@ describe("CLI socket server", () => {
       },
     );
 
+    for (const recordId of ["7", 7, 0]) {
+      await expect(link({ kind: "path", path: "Workout log", recordId })).resolves.toMatchObject({
+        kind: "record",
+      });
+      expect(made.at(-1)).toEqual({ kind: "transactionalRecord", datasetId, tableId, recordId });
+    }
+    await expect(mcpMakeLink(ctx, { path: "Two", tableId, recordId: "7" })).resolves.toMatchObject({
+      kind: "record",
+    });
+    expect(made.at(-1)).toEqual({ kind: "transactionalRecord", datasetId, tableId, recordId: "7" });
+    const before = made.length;
+    await expect(
+      mcpMakeLink(ctx, { thread: started.threadId, recordId: 0 }),
+    ).resolves.toMatchObject({ ok: false });
+    await expect(link({ kind: "path", path: "Workouts", recordId: "7" })).rejects.toThrow();
+    await expect(link({ kind: "path", path: "Two", recordId: "7" })).rejects.toThrow();
+    await expect(
+      link({ kind: "path", path: "Two", tableId: "gone", recordId: "7" }),
+    ).rejects.toThrow();
+    await expect(
+      link({ kind: "path", path: "shared-with-me/Workout log", recordId: 0 }),
+    ).rejects.toThrow();
+    expect(made).toHaveLength(before);
+
     context.readOnly = true;
     registryWorkspace.readOnly = true;
+    await expect(link({ kind: "path", path: "Workout log", recordId: 0 })).rejects.toThrow();
     await expect(link({ kind: "group", group: "general" })).rejects.toThrow(
       "This workspace is read-only. Make links in the owning workspace.",
     );

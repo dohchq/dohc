@@ -31,7 +31,11 @@ vi.mock("./workbench/ChatsView", async (importOriginal) => {
           data-tab-path={props.editorTabPath ?? ""}
           data-variant={props.variant ?? "panel"}
           data-has-open-in-tab={props.onOpenInTab ? "yes" : "no"}
-          data-current-ref={props.currentTabReference?.path ?? ""}
+          data-current-ref={
+            props.currentTabReference && "path" in props.currentTabReference
+              ? props.currentTabReference.path
+              : ""
+          }
           data-open-in-setting={props.userSettings?.chats.openIn ?? ""}
         >
           <input

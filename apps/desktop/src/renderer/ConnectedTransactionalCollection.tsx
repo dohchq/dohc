@@ -27,6 +27,7 @@ import { useWorkspaceSession } from "./workspace/workspaceSession";
 import { dirnameOf } from "./path";
 import {
   TransactionalCollectionPage,
+  type TransactionalCollectionPageProps,
   type TransactionalButtons,
   type TransactionalInvoke,
 } from "./TransactionalCollectionPage";
@@ -98,6 +99,7 @@ export interface ConnectedTransactionalCollectionProps {
   onLifecycleChanged?(): void;
   /** The table's name, once the page reads it. The tab shows it even when no list names the Collection, as when it is archived. */
   onTitle?(title: string): void;
+  onCurrentData?: TransactionalCollectionPageProps["onCurrentData"];
   /** A success notice; the ⚡ panel's can carry an Undo. */
   onNotice?(message: string, undo?: () => void): void;
   /**
@@ -1019,6 +1021,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           panel={historyPanel ?? automations.panel}
           initialOpenRecord={initialOpenRecord}
           onOpenRecordChange={onOpenRecordChange}
+          onCurrentData={props.onCurrentData}
           initialRecordPanelWidth={initialRecordPanelWidth}
           onRecordPanelWidthChange={onRecordPanelWidthChange}
           suppressRightPanel={suppressRightPanel}

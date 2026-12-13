@@ -63,6 +63,7 @@ import {
 } from "./ipc/bridgeContract";
 import { stoppedWorkspaceCall } from "./ipc/stoppedWorkspaceCalls";
 import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLinks";
+import { makeFolderReference } from "./workspaces/folderReference";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
 import { parseWorkLinkUrl } from "@dohc/workspace-contracts/work-links";
 import { recordHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
@@ -8686,10 +8687,23 @@ const anyAgentRun = () =>
     );
 // Each declared read once, for the window and the socket alike. Chat's and the
 // Inbox's window rows register with their own hosts in chatsIpc and inboxIpc.
+const describeWorkReferences = createDescribeWorkReferencesHandler<
+  DesktopWorkspaceOperation["workspace"],
+  DesktopWorkspaceOperation
+>({ withEngineAdapter });
 const declaredReads: DeclaredReadHandlers<DesktopWorkspaceOperation, WebContents> = {
   chatLinks: (operation, input) => workspaceChatLinks(operation.workspace.workspaceId, input),
   chatFileMentions: (operation, input) =>
     workspaceChatFileMentions(operation.workspace.workspaceId, input),
+  linksWork: async (operation, input, { door }) => {
+    const agent = door === "agent";
+    if (agent && shareViewIsPresent(operation.workspace.shareView))
+      throw new Error("Only the owning workspace can look up these links.");
+    return describeWorkReferences(
+      { workspaceId: operation.workspace.workspaceId, ...input },
+      { operation, agent },
+    );
+  },
   linksConnections: (operation) => workspaceConnections.connections(operation.workspace),
   linksEdges: (operation, input) => workspaceLinks.edges(operation.workspace, input),
   linksIn: (operation, input) => workspaceLinks.incoming(operation.workspace, input),
@@ -13682,9 +13696,32 @@ function registerIpcHandlers(): AgentDoors {
       const link = parseWorkLinkUrl(url);
       return link ? await workLinks.resolve(link, workspaceId) : null;
     },
-    describeWorkReferences: createDescribeWorkReferencesHandler({
-      withEngineAdapter,
-    }),
+    makeWorkReference: async ({ workspaceId, target }, { operation }) => {
+      if (shareViewIsPresent(operation.workspace.shareView))
+        throw new Error("Make links in the owning workspace.");
+      const made = await makeFolderReference(target, {
+        make: async (input) => {
+          const result = await withEngineAdapter(operation.workspace, (adapter) =>
+            adapter.makeWorkReference({ workspaceId, target: input, signal: operation.signal }),
+          );
+          if (!result) throw new Error("The workspace engine is not running.");
+          return result.reference;
+        },
+        describe: async (datasetPath, expectedDatasetId) => {
+          const result = await agentDataset(
+            operation,
+            { action: "describe", workspaceId, datasetPath, expectedDatasetId },
+            null,
+          );
+          return result.kind === "description" ? result.dataset : null;
+        },
+      });
+      if (!made)
+        throw new Error(
+          "This workspace could not find the open app or Collection. Reopen it and try again.",
+        );
+      return made.reference;
+    },
   });
 
   registerOperations(

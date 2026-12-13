@@ -10,11 +10,7 @@ import {
 } from "react";
 import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import {
-  parseTransactionalRecordKey,
-  type WorkReferenceOpen,
-  type WorkReferenceView,
-} from "../../ipc/bridgeContract";
+import type { WorkReferenceOpen, WorkReferenceView } from "@dohc/workspace-contracts/links";
 import { isTransientPeekReadError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import {
@@ -87,7 +83,8 @@ export interface WorkReferenceHandlers {
 export function createWorkReferenceLinks(
   workspaceId: string,
   handlers: WorkReferenceHandlers,
-  describe = (references: string[]) => bridge().describeWorkReferences({ workspaceId, references }),
+  describe = async (references: string[]) =>
+    (await bridge().describeWorkReferences({ workspaceId, references })).links,
   scope = "0",
 ): WorkReferenceLinks & { dispose(): void } {
   const views = new Map<string, { view: WorkReferenceView; at: number }>();
@@ -163,13 +160,13 @@ export function createWorkReferenceLinks(
       const target = answer.find((view) => view.reference === reference)?.open;
       if (!disposed && ticket === latestOpen && target) {
         const opened = handlers.open(target, ...openIn);
-        if (opened !== false && target.to === "data" && target.recordKey !== undefined) {
+        if (opened !== false && target.to === "data" && target.recordId !== undefined) {
           requestTransactionalRecordFocus({
             workspaceId,
             datasetPath: target.datasetPath,
             expectedDatasetId: target.datasetId,
             tableId: target.tableId,
-            lookup: { kind: "key", recordKey: target.recordKey },
+            lookup: { kind: "key", recordKey: JSON.stringify(target.recordId) },
             owner: focusOwner,
           });
         }
@@ -333,11 +330,11 @@ function WorkRefPeekBody(props: {
         };
       }
       if (fresh.kind === "data" && fresh.open.to === "data") {
-        const { datasetPath, tableId, datasetId, recordKey } = fresh.open;
+        const { datasetPath, tableId, datasetId, recordId } = fresh.open;
         const described = await bridge().dataset({
           workspaceId,
           datasetPath,
-          ...(datasetId ? { expectedDatasetId: datasetId } : {}),
+          expectedDatasetId: datasetId,
           action: "describe",
         });
         if (signal.aborted || described.kind !== "description" || described.dataset.archived)
@@ -355,7 +352,7 @@ function WorkRefPeekBody(props: {
           (f) => readOp.fieldIds.includes(f.fieldId) && !isGeneratedRecordIdField(f),
         );
         const folder = dirnameOf(datasetPath);
-        if (recordKey === undefined) {
+        if (recordId === undefined) {
           return {
             status: "dataCollection",
             name: table.name,
@@ -363,8 +360,6 @@ function WorkRefPeekBody(props: {
             fieldNames: visibleFields.slice(0, 3).map((f) => f.name),
           };
         }
-        const recordId = parseTransactionalRecordKey(recordKey);
-        if (recordId === null) return { status: "unavailable" };
         if (!pk || !readOp.fieldIds.includes(pk)) {
           return {
             status: "record",
@@ -388,7 +383,7 @@ function WorkRefPeekBody(props: {
         });
         if (signal.aborted || invoked.kind !== "invoked") return { status: "unavailable" };
         const row = parsePage(invoked.result, readOp.fieldIds, 1).rows.find(
-          (candidate) => JSON.stringify(candidate.id) === recordKey,
+          (candidate) => candidate.id === recordId,
         );
         if (!row) return { status: "unavailable" };
         return {
@@ -526,8 +521,10 @@ export function WorkRef(props: { reference: string; interactive: boolean; testId
     view.kind === "app" ||
     view.kind === "collection" ||
     named;
-  const name =
+  const place =
     (opensPath ? basenameOf(view.label) : view.label.trim()) || FALLBACK_NAMES[view.kind] || "";
+  const name =
+    view.open?.to === "data" && view.open.recordId !== undefined ? `Record in ${place}` : place;
   const canPeek =
     props.interactive &&
     links !== null &&

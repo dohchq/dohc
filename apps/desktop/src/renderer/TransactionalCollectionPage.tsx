@@ -1,3 +1,4 @@
+import type { CurrentWorkTarget } from "../ipc/bridgeContract";
 import {
   Fragment,
   memo,
@@ -202,6 +203,7 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   dataset: TransactionalDatasetDescription;
   tableId: string;
   datasetPath?: string;
+  onCurrentData?: (target: Extract<CurrentWorkTarget, { kind: "data" }> | null) => void;
   onOpenRelatedTable?(target: { datasetPath: string; tableId: string; datasetId: string }): boolean;
   invoke(request: TransactionalInvoke, signal: AbortSignal): Promise<{ result: AppBackendJson }>;
   /** `identity` names one row in Notices, which a newer report with it replaces. */
@@ -2402,6 +2404,35 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       'h2 button, .dohc-row-open .dohc-row-open-target, [data-property-value] input[type="checkbox"]:not(:disabled)';
     recordPanel.element.current?.querySelector<HTMLElement>(fields)?.focus({ preventScroll: true });
   }, [editShown]);
+
+  const { datasetPath, onCurrentData } = props;
+  // Report the row this panel actually loaded, including when it is off the
+  // current page. A remembered tab key alone may still be loading or be gone.
+  const recordId =
+    openKey !== null && details && JSON.stringify(details.id) === openKey ? details.id : undefined;
+  const canLink =
+    props.owner &&
+    table &&
+    read &&
+    !offline &&
+    !failure &&
+    !editor &&
+    !otherPanelOpen &&
+    !props.suppressRightPanel &&
+    (openKey === null
+      ? !!page || visual
+      : recordId !== undefined && detailsUnavailable?.id !== openKey);
+  useLayoutEffect(() => {
+    if (!canLink || !datasetPath || !onCurrentData) return;
+    onCurrentData({
+      kind: "data",
+      datasetPath,
+      expectedDatasetId: dataset.datasetId,
+      tableId,
+      ...(recordId !== undefined ? { recordId } : {}),
+    });
+    return () => onCurrentData(null);
+  }, [onCurrentData, canLink, datasetPath, dataset.datasetId, tableId, recordId]);
 
   if (!table || !read)
     return (

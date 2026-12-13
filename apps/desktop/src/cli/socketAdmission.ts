@@ -239,6 +239,7 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredWriteVerb>
   linksEdges: { share: "anywhere" },
   linksIn: { share: "anywhere" },
   linksResolve: { share: "anywhere" },
+  linksWork: { share: "owner" },
   accountDeletePreview: { share: "anywhere" },
   accountDelete: { share: "anywhere" },
   directList: { share: DIRECT_SHARE_REFUSED },

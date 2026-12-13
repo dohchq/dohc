@@ -1,3 +1,4 @@
+import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
 import { RESTORE_FENCED_RECOVERY_LIMIT } from "../workspaces/ownerLiveRecoveryLimits";
 import { ChatFileMentionEntry } from "@dohc/workspace-contracts/chat-file-mentions";
 import type { agentRunHistoryOperations } from "./agentRunHistoryOperations";
@@ -8316,86 +8317,24 @@ export const WorkLinkPlace = WorkspaceActivatedMessage.extend({
   workspaceId: WORKSPACE_ID,
 }).strict();
 export type WorkLinkPlace = z.infer<typeof WorkLinkPlace>;
-// The work references in chat messages' `@[work:REF]` links, which this
-// workspace's engine resolves.
-export const WORK_REFERENCE_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
-export const DescribeWorkReferencesPayload = z
-  .object({
-    workspaceId: WORKSPACE_ID,
-    references: z.array(z.string().regex(WORK_REFERENCE_PATTERN)).min(1).max(64),
-  })
-  .strict();
-export type DescribeWorkReferencesPayload = z.infer<typeof DescribeWorkReferencesPayload>;
-// What a work link shows and where it opens. `kind` is null when this
-// workspace holds no such work, or holds it no longer. `label` is a chat's
-// name, a thread's title, or the path of a file, app, record, or Collection.
-// `open` is null when nothing here opens it.
-const MAX_TRANSACTIONAL_RECORD_ID_CHARS = 1024;
-const MAX_TRANSACTIONAL_RECORD_KEY_CHARS = 4096;
-
-function isSupportedTransactionalRecordId(value: unknown): value is string | number {
-  return (
-    (typeof value === "string" &&
-      value.length > 0 &&
-      value.length <= MAX_TRANSACTIONAL_RECORD_ID_CHARS) ||
-    (typeof value === "number" && Number.isSafeInteger(value))
-  );
-}
-
 export function encodeTransactionalRecordKey(recordId: unknown): string | undefined {
-  if (!isSupportedTransactionalRecordId(recordId)) return undefined;
-  const encoded = JSON.stringify(recordId);
-  return encoded.length <= MAX_TRANSACTIONAL_RECORD_KEY_CHARS ? encoded : undefined;
+  const id = WorkRecordId.safeParse(recordId);
+  return id.success ? JSON.stringify(id.data) : undefined;
 }
 
-export function parseTransactionalRecordKey(recordKey: string): string | number | null {
-  if (recordKey.length === 0 || recordKey.length > MAX_TRANSACTIONAL_RECORD_KEY_CHARS) return null;
-  try {
-    const parsed: unknown = JSON.parse(recordKey);
-    return isSupportedTransactionalRecordId(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-export const WorkReferenceOpen = z.discriminatedUnion("to", [
-  z.object({ to: z.literal("file"), path: z.string().min(1) }).strict(),
-  z.object({ to: z.literal("collection"), path: z.string().min(1) }).strict(),
-  // An app by its folder.
-  z.object({ to: z.literal("app"), path: z.string().min(1) }).strict(),
-  // A data Collection's table or record, by its dataset.json.
+export const CurrentWorkTarget = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("app"), path: SAFE_RELATIVE_PATH }).strict(),
   z
     .object({
-      to: z.literal("data"),
-      datasetPath: z.string().min(1),
-      tableId: z.string().min(1),
-      datasetId: z.string().min(1).max(128).optional(),
-      recordKey: z.string().min(1).max(4096).optional(),
-    })
-    .strict(),
-  z.object({ to: z.literal("chat-channel"), channel: OPAQUE_ID }).strict(),
-  z
-    .object({
-      to: z.literal("chat"),
-      thread: OPAQUE_ID,
-      channel: OPAQUE_ID.optional(),
-      message: OPAQUE_ID.optional(),
+      kind: z.literal("data"),
+      datasetPath: SAFE_RELATIVE_PATH,
+      expectedDatasetId: OPAQUE_ID,
+      tableId: OPAQUE_ID,
+      recordId: WorkRecordId.optional(),
     })
     .strict(),
 ]);
-export type WorkReferenceOpen = z.infer<typeof WorkReferenceOpen>;
-export const WorkReferenceView = z
-  .object({
-    reference: z.string().regex(WORK_REFERENCE_PATTERN),
-    kind: z
-      .enum(["chat", "thread", "message", "file", "app", "collection", "record", "data"])
-      .nullable(),
-    label: z.string().max(4_096),
-    open: WorkReferenceOpen.nullable(),
-    versionId: z.string().min(1).max(200).optional(),
-  })
-  .strict();
-export type WorkReferenceView = z.infer<typeof WorkReferenceView>;
+export type CurrentWorkTarget = z.infer<typeof CurrentWorkTarget>;
 export const workLinkOperations = {
   makeMessageLink: {
     capabilityId: "chat.message.link",
@@ -8415,12 +8354,12 @@ export const workLinkOperations = {
     guard: "active-workspace",
     inactiveMessage: "This window changed workspaces.",
   },
-  describeWorkReferences: {
-    capabilityId: "work.reference.describe",
+  makeWorkReference: {
+    capabilityId: "work.reference.make",
     scope: "workspace",
-    channel: "desktop:describe-work-references",
-    payload: DescribeWorkReferencesPayload,
-    result: z.array(WorkReferenceView),
+    channel: "desktop:make-work-reference",
+    payload: z.object({ workspaceId: WORKSPACE_ID, target: CurrentWorkTarget }).strict(),
+    result: WorkReference,
     guard: "active-workspace",
     inactiveMessage: "This window changed workspaces.",
   },

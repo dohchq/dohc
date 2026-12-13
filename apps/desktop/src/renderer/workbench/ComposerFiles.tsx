@@ -1,3 +1,4 @@
+import { WorkRef } from "./workReferences";
 import { FileText, X } from "lucide-react";
 import { useState } from "react";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
@@ -18,18 +19,44 @@ export function ComposerFiles(props: {
   return (
     <ul
       className={`flex max-h-30 flex-wrap gap-2 overflow-y-auto ${props.className}`}
-      aria-label="Added files"
+      aria-label={
+        props.files.some((file) => "reference" in file) ? "Added links and files" : "Added files"
+      }
     >
-      {props.files.map((file, index) => (
-        <ComposerFile
-          key={`${file.text}:${props.files.slice(0, index).filter((other) => other.text === file.text).length}`}
-          testIdPrefix={props.testIdPrefix}
-          path={file.path}
-          src={workspaceId ? assetUrl(workspaceId, props.readPath(file.path)) : null}
-          disabled={props.disabled}
-          onRemove={() => props.onRemove(index)}
-        />
-      ))}
+      {props.files.map((file, index) => {
+        const key = `${file.text}:${props.files.slice(0, index).filter((other) => other.text === file.text).length}`;
+        if ("reference" in file)
+          return (
+            <li
+              key={key}
+              data-testid={`${props.testIdPrefix}-added-link`}
+              className="flex min-w-0 max-w-full items-center gap-1 rounded-lg border border-line bg-panel-2 px-1.5 py-1"
+            >
+              <WorkRef reference={file.reference} interactive testId={props.testIdPrefix} />
+              <button
+                type="button"
+                aria-label="Remove link"
+                title="Remove link"
+                className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-ink"
+                disabled={props.disabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => props.onRemove(index)}
+              >
+                <X size={13} aria-hidden />
+              </button>
+            </li>
+          );
+        return (
+          <ComposerFile
+            key={key}
+            testIdPrefix={props.testIdPrefix}
+            path={file.path}
+            src={workspaceId ? assetUrl(workspaceId, props.readPath(file.path)) : null}
+            disabled={props.disabled}
+            onRemove={() => props.onRemove(index)}
+          />
+        );
+      })}
     </ul>
   );
 }

@@ -1,9 +1,6 @@
 import { scanChatLinks } from "./chatMentions";
 
-export interface ComposerFile {
-  path: string;
-  text: string;
-}
+export type ComposerFile = { path: string; text: string } | { reference: string; text: string };
 
 export interface ComposerDraft {
   text: string;
@@ -15,11 +12,11 @@ export function splitComposerDraft(value: string): ComposerDraft {
   const start = value.lastIndexOf("\n") + 1;
   const line = value.slice(start);
   const { files, works } = scanChatLinks(line);
+  const links = [...files, ...works].sort((a, b) => a.start - b.start);
   const whole =
-    works.length === 0 &&
-    files.length > 0 &&
+    links.length > 0 &&
     files.every((file) => file.headingAnchor === undefined) &&
-    files.map((file) => file.text).join(" ") === line;
+    links.map((link) => link.text).join(" ") === line;
   if (!whole) return { text: value, files: [] };
   const words = value.slice(0, Math.max(0, start - 1));
   const cut = words.lastIndexOf("\n");
@@ -27,7 +24,11 @@ export function splitComposerDraft(value: string): ComposerDraft {
   const closed = cut >= 0 && words.slice(cut + 1) === closingFence(before);
   return {
     text: closed ? before : words,
-    files: files.map((file) => ({ path: file.path, text: file.text })),
+    files: links.map((link) =>
+      "path" in link
+        ? { path: link.path, text: link.text }
+        : { reference: link.reference, text: link.text },
+    ),
   };
 }
 

@@ -28,6 +28,8 @@ import {
   applyMentionCompletion,
   extractChatFileReferences,
   formatChatFileReferenceToken,
+  formatChatWorkReferenceToken,
+  extractChatWorkReferenceTokens,
   matchMentionCandidates,
   type MentionCandidate,
 } from "@dohc/workspace-contracts/chat-mentions";
@@ -192,7 +194,14 @@ const COMPOSER_INSET = {
   narrow: "mx-3 mb-3 mt-1",
 } as const;
 
-export type CurrentTabReference = { path: string; label: string };
+export type CurrentTabReference =
+  | { path: string; label: string }
+  | {
+      label: string;
+      scope: string;
+      make(): Promise<string>;
+      failed(error: unknown, retry: () => void): void;
+    };
 export const CurrentTabReferenceContext = createContext<CurrentTabReference | null>(null);
 
 export function MentionComposer(props: {
@@ -289,13 +298,25 @@ export function MentionComposer(props: {
     loading: boolean;
   } | null>(null);
   const fileRequest = useRef(0);
-  const [adding, setAdding] = useState(0);
+  const [addingFiles, setAdding] = useState(0);
+  const [linking, setLinking] = useState(false);
+  const adding = addingFiles + Number(linking);
+  const workRequest = useRef(0);
+  const workScope =
+    currentTabReference && "scope" in currentTabReference ? currentTabReference.scope : null;
+  useLayoutEffect(() => {
+    setLinking(false);
+    return () => {
+      workRequest.current += 1;
+    };
+  }, [workScope, props.composerId, props.sending, props.disabled]);
   const [dropping, setDropping] = useState(false);
   const addRequest = useRef(0);
   const latest = useRef(props);
   latest.current = props;
   const sendNow = useCallback(() => {
     addRequest.current += 1;
+    workRequest.current += 1;
     latest.current.onSend();
   }, []);
   const currentFileLoader = useRef(props.loadFileHeadings);
@@ -543,9 +564,39 @@ export function MentionComposer(props: {
   );
 
   const currentTabLimitReached =
-    extractChatFileReferences(props.value).length >= CHAT_FILE_REFERENCES_MAX;
+    workScope === null && extractChatFileReferences(props.value).length >= CHAT_FILE_REFERENCES_MAX;
+  const linkCurrentWork = async (work: Extract<CurrentTabReference, { scope: string }>) => {
+    const request = ++workRequest.current;
+    setLinking(true);
+    try {
+      const reference = await work.make();
+      if (request !== workRequest.current) return;
+      const { value, onChange } = latest.current;
+      if (!extractChatWorkReferenceTokens(value).some((token) => token.reference === reference)) {
+        const current = splitComposerDraft(value);
+        onChange(
+          joinComposerDraft(current.text, [
+            ...current.files,
+            { text: formatChatWorkReferenceToken(reference) },
+          ]),
+        );
+      }
+      textareaRef.current?.focus();
+    } catch (error) {
+      if (request === workRequest.current)
+        work.failed(error, () => {
+          if (request === workRequest.current) void linkCurrentWork(work);
+        });
+    } finally {
+      if (request === workRequest.current) setLinking(false);
+    }
+  };
   const insertCurrentTab = (reference: CurrentTabReference) => {
-    if (currentTabLimitReached) return;
+    if (currentTabLimitReached || adding > 0) return;
+    if ("scope" in reference) {
+      void linkCurrentWork(reference);
+      return;
+    }
     const separator = text && !/\s$/.test(text) ? " " : "";
     const next = `${text}${separator}${formatChatFileReferenceToken(reference)} `;
     pendingCaret.current = next.length;
@@ -895,7 +946,7 @@ export function MentionComposer(props: {
                 type="button"
                 aria-label={`Reference ${currentTabReference.label}`}
                 title={currentTabReference.label}
-                disabled={locked || currentTabLimitReached}
+                disabled={locked || currentTabLimitReached || adding > 0}
                 className="inline-flex h-6 max-w-full items-center gap-1 rounded-full bg-panel-2 px-2 text-xs text-muted hover:bg-hover hover:text-ink disabled:opacity-40"
                 onClick={() => insertCurrentTab(currentTabReference)}
               >
@@ -1187,7 +1238,7 @@ export function MentionComposer(props: {
           className="flex items-center gap-1.5 px-3 pt-1 text-[12px] text-muted"
         >
           <LoaderCircle size={12} aria-hidden className="animate-spin" />
-          Adding files
+          {linking ? "Adding link…" : "Adding files"}
         </div>
       ) : null}
       {pollBlock}

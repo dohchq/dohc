@@ -7,6 +7,8 @@ import {
   LinksInResult,
   LinksResolveInput,
   LinksResolveResult,
+  LinksWorkInput,
+  LinksWorkResult,
 } from "./links";
 import { CURSOR_FLAG, EVERY_MCP_LEVEL, type OperationFamily } from "./operationDeclaration";
 
@@ -113,6 +115,32 @@ export const LINKS_DECLARATIONS = {
       group: "files-and-links",
       description:
         "Resolve wikilink or Markdown literals from one source document using the engine's link rules.",
+    },
+  },
+  describeWorkReferences: {
+    access: "read",
+    capabilityId: "work.reference.describe",
+    input: LinksWorkInput,
+    result: LinksWorkResult,
+    ipc: {
+      channel: "desktop:describe-work-references",
+      inactiveMessage: "This window changed workspaces.",
+    },
+    cli: {
+      verb: "linksWork",
+      command: ["links", "work"],
+      summary: "Find the current app, Data Collection or record named in a chat link.",
+      operands: "<reference>...",
+      unavailable,
+      example: ["A".repeat(43)],
+    },
+    mcp: {
+      tool: "dohc_links_work",
+      levels: ["owner"],
+      notShared: "Work links are resolved in the owning workspace.",
+      group: "files-and-links",
+      description:
+        "Find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a Data Collection, use dohc_dataset describe and the approved read action. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.",
     },
   },
 } as const satisfies OperationFamily;
