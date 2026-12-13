@@ -24,7 +24,13 @@ When a payment arrives, choose **Record payment**. For a partial payment, the in
 
 ## Publishing
 
-[Publish the report app](/docs/share-an-app) in `accounting/portal`. It needs a link that includes `accounting` because it uses files from the parent folder. Check that folder before sharing it.
+The report app uses files from its parent folder. [Connect a server](/docs/share-an-app#connect-a-server) and check the whole `accounting` folder for anything you want to keep private.
+
+1. Open **Share** for `accounting`, select **Can view**, then **Create link**.
+2. Open `accounting/portal` and select **Review app**.
+3. Under **Anyone with the link**, select **Choose a link**. Under **Who can open it**, pick the link you just created.
+4. Select **Prepare app**. Review the files and data access, then select **Publish**.
+5. Use **Copy app link** to send the reports to your accountant.
 
 The accountant can read the ledger, trial balance, income statement, and balance sheet. They can't post entries.
 
