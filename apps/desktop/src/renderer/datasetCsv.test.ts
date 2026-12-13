@@ -5,6 +5,8 @@ import {
   createCsvImportPlan,
   exportDatasetCsv,
   parseDatasetCsv,
+  pastedRecords,
+  suggestCsvMapping,
   previewDatasetCsv,
   runCsvImport,
   type CsvInvoke,
@@ -57,6 +59,22 @@ function plan() {
 }
 
 describe("dataset CSV transfers", () => {
+  it("keeps every pasted row and maps only the visible columns allowed by the create action", () => {
+    const cells = pastedRecords(
+      '"Renée\tLiu"\t0\tPrivate\r\n"Two\nlines"\t3\t"Three ""quotes"""\n',
+      ["Name", "Amount", "Private"],
+    );
+    expect(cells.rows).toEqual([
+      ["Renée\tLiu", "0", "Private"],
+      ["Two\nlines", "3", 'Three "quotes"'],
+    ]);
+    expect(suggestCsvMapping(cells, fields, create)).toEqual([id(1), id(2), null]);
+    expect(pastedRecords("a\tb", ["Name"]).headers).toEqual(["Name", ""]);
+    expect(() => pastedRecords("x\t".repeat(128), [])).toThrow(/128 columns/);
+    expect(() => pastedRecords("x\n".repeat(10_001), [])).toThrow(/10,000 rows/);
+    expect(() => pastedRecords(" \t\r\n", [])).toThrow(/empty/);
+    expect(() => pastedRecords('ok\t"open', [])).toThrow(/quotes/);
+  });
   it("preserves quoted multiline cells and escaped quotes, and rejects malformed records", () => {
     expect(parseDatasetCsv('\uFEFFName,Note\r\n"Alice, Jr.","Line 1\nLine ""2"""\r\n')).toEqual({
       headers: ["Name", "Note"],

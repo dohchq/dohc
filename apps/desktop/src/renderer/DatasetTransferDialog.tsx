@@ -13,6 +13,7 @@ import { readDatabaseTableToCsv, readDocumentCollectionToCsv } from "./datasetSo
 type Source = { kind: "documents" | "sqlite"; path: string };
 
 export function DatasetTransferDialog(props: DatasetCsvTransferDialogProps) {
+  if (props.initialSource) return <DatasetCsvTransferDialog {...props} />;
   return (
     <ScopedTransfer
       key={JSON.stringify([props.workspaceId, props.dataset, props.tableId])}

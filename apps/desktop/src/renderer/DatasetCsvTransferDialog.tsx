@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight } from "lucide-react";
 import { Overlay } from "./Overlay";
 import { PrimaryButton, SecondaryButton } from "./ui/controls";
 import { inputClass, selectClass } from "./collections/FieldForm";
@@ -32,7 +33,7 @@ export interface DatasetCsvTransferDialogProps {
   workspaceId: string;
   dataset: TransactionalDatasetDescription;
   tableId: string;
-  initialSource?: { name: string; table: CsvTable; notice: string };
+  initialSource?: { name: string; table: CsvTable; notice: string; clipboard?: true };
   invoke: CsvInvoke;
   /** Must finish saving before resolving. The retry report is saved before any import writes. */
   onSave(
@@ -73,6 +74,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
           creates.find((operation) => operation.operationId === operationId),
         )
       : [];
+  const pasted = props.initialSource?.clipboard ? props.initialSource.table : null;
   const [csv, setCsv] = useState<CsvTable | null>(props.initialSource?.table ?? null),
     [mapping, setMapping] = useState<Array<string | null>>(() =>
       suggest(props.initialSource?.table, createId),
@@ -125,6 +127,14 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
     .sort((a, b) => Number(problem(b)) - Number(problem(a)))
     .slice(0, 100);
   const inputErrors = rows.filter((row) => row.errors.length).length;
+  const ready = rows.length - inputErrors;
+  const complete = !!plan && plan.rows.every((row) => row.outcome === "accepted");
+  const previewFields =
+    table?.fields.filter(
+      (field) =>
+        mapping.includes(field.fieldId) ||
+        shown.some((row) => Object.hasOwn(row.values, field.fieldId)),
+    ) ?? [];
   const counts = plan
     ? Object.entries(OUTCOMES)
         .flatMap(([state, [, words]]) => {
@@ -248,14 +258,14 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
       panelProps={{
         role: "dialog",
         "aria-modal": true,
-        "aria-label": "Import or export Collection",
+        "aria-label": pasted ? "Paste as new records" : "Import or export Collection",
         className:
           "dohc-elevated dohc-pop-in flex max-h-[90vh] w-[min(760px,92vw)] flex-col gap-4 overflow-auto rounded-xl border border-line bg-panel p-5 text-ink",
       }}
     >
       <div className="flex items-center justify-between gap-3">
         <h2 className="m-0 text-base font-semibold">
-          Import or export {table?.name ?? "Collection"}
+          {pasted ? "Paste new records into" : "Import or export"} {table?.name ?? "Collection"}
         </h2>
         <SecondaryButton
           disabled={stop ? stop.asked : busy}
@@ -294,8 +304,30 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
       )}
       {props.initialSource && (
         <>
-          <p className="m-0 text-[12px] text-ink">Source: {props.initialSource.name}</p>
-          <p className="m-0 text-[12px] text-muted">{props.initialSource.notice}</p>
+          {!pasted && (
+            <p className="m-0 text-[12px] text-ink">Source: {props.initialSource.name}</p>
+          )}
+          <p className="m-0 text-[13px] text-muted">{props.initialSource.notice}</p>
+          {pasted && pasted.rows.length > 1 && !plan && (
+            <label className="flex items-center gap-2 text-[13px]">
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={csv !== pasted}
+                onChange={(event) => {
+                  const source = event.target.checked
+                    ? {
+                        headers: pasted.headers.map((_, i) => pasted.rows[0]?.[i] ?? ""),
+                        rows: pasted.rows.slice(1),
+                      }
+                    : pasted;
+                  setCsv(source);
+                  setMapping(suggest(source, createId));
+                }}
+              />
+              The first row contains field names
+            </label>
+          )}
         </>
       )}
       {mode === "import" ? (
@@ -306,24 +338,26 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
             </p>
           ) : (
             <>
-              <label className="grid gap-1 text-[12px] text-muted">
-                Create action
-                <select
-                  className={selectClass}
-                  value={createId}
-                  disabled={busy || !!plan}
-                  onChange={(event) => {
-                    setCreateId(event.target.value);
-                    setMapping(suggest(csv, event.target.value));
-                  }}
-                >
-                  {creates.map((operation) => (
-                    <option key={operation.operationId} value={operation.operationId}>
-                      {operation.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {(!pasted || creates.length > 1) && (
+                <label className="grid gap-1 text-[12px] text-muted">
+                  Create action
+                  <select
+                    className={selectClass}
+                    value={createId}
+                    disabled={busy || !!plan}
+                    onChange={(event) => {
+                      setCreateId(event.target.value);
+                      setMapping(suggest(csv, event.target.value));
+                    }}
+                  >
+                    {creates.map((operation) => (
+                      <option key={operation.operationId} value={operation.operationId}>
+                        {operation.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {!plan && !props.initialSource && (
                 <>
                   <label className="grid gap-1 text-[12px] text-muted">
@@ -376,9 +410,22 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                   {csv.headers.map((header, index) => (
                     <label
                       key={index}
-                      className="grid grid-cols-2 items-center gap-3 text-[12px] text-muted"
+                      className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-[13px] text-ink"
                     >
-                      <span className="truncate">{header || `Column ${index + 1}`}</span>
+                      <span className="flex min-w-0 items-baseline gap-2">
+                        <span className="truncate font-medium">
+                          {csv !== pasted && header ? header : `Column ${index + 1}`}
+                        </span>
+                        {pasted && (
+                          <span
+                            className="min-w-0 flex-1 truncate text-muted"
+                            title={csv.rows[0]?.[index]}
+                          >
+                            {csv.rows[0]?.[index]}
+                          </span>
+                        )}
+                      </span>
+                      <ArrowRight size={14} className="text-subtle" aria-hidden />
                       <select
                         aria-label={`Field for column ${index + 1}`}
                         className={selectClass}
@@ -405,6 +452,12 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                   ))}
                 </div>
               )}
+              {pasted && !plan && mapping.includes(null) && (
+                <p className="m-0 text-[12px] text-warning" role="status">
+                  {mapping.filter((field) => field === null).length} of {mapping.length} columns
+                  will be skipped.
+                </p>
+              )}
               {preview.problem && !plan ? (
                 <p role="alert" className="m-0 text-[12px] text-danger">
                   {preview.problem}
@@ -414,33 +467,52 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                 <>
                   <p className="m-0 text-[12px] text-muted">
                     {rows.length} {rows.length === 1 ? "row" : "rows"}
-                    {inputErrors ? `, ${inputErrors} with input errors` : ""}
+                    {inputErrors
+                      ? `, ${inputErrors} with input errors${pasted && !plan ? " will be skipped" : ""}`
+                      : ""}
                   </p>
-                  <div className="max-h-56 overflow-auto rounded-lg border border-line">
+                  <div className="max-h-64 shrink-0 overflow-auto rounded-lg border border-line bg-bg">
                     <table className="w-full border-collapse text-left text-[12px]">
-                      <thead>
-                        <tr className="bg-panel-2">
+                      <thead className="sticky top-0 bg-panel-2 text-muted">
+                        <tr>
                           <th className="p-2">Row</th>
-                          <th className="p-2">Preview</th>
+                          {previewFields.map((field) => (
+                            <th key={field.fieldId} className="max-w-64 truncate p-2" scope="col">
+                              {field.name}
+                            </th>
+                          ))}
                           <th className="p-2">Result</th>
                         </tr>
                       </thead>
                       <tbody>
                         {shown.map((row) => (
                           <tr key={row.row} className="border-t border-line">
-                            <td className="p-2 tabular-nums">{row.row}</td>
-                            <td className="max-w-72 truncate p-2">
-                              {Object.values(row.values)
-                                .map((value) =>
-                                  value === null
+                            <td className="w-12 p-2 text-muted tabular-nums">
+                              {csv === pasted && pasted ? row.row - 1 : row.row}
+                            </td>
+                            {previewFields.map((field) => {
+                              const value = row.values[field.fieldId];
+                              const text =
+                                value === undefined
+                                  ? "—"
+                                  : value === null
                                     ? "Empty"
                                     : typeof value === "object"
                                       ? JSON.stringify(value)
-                                      : String(value),
-                                )
-                                .join(" · ")}
-                            </td>
-                            <td className="p-2">
+                                      : String(value);
+                              return (
+                                <td
+                                  key={field.fieldId}
+                                  title={text}
+                                  className={`max-w-72 truncate border-l border-line/60 px-2 py-2 text-[13px] ${typeof value === "number" ? "tabular-nums" : ""}`}
+                                >
+                                  {text}
+                                </td>
+                              );
+                            })}
+                            <td
+                              className={`min-w-28 border-l border-line/60 p-2 ${problem(row) ? "text-warning" : !("outcome" in row) || row.outcome === "accepted" ? "text-hue-teal" : "text-muted"}`}
+                            >
                               {row.errors.join(" ") ||
                                 ("outcome" in row
                                   ? `${OUTCOMES[row.outcome][0]}${row.message ? `: ${row.message}` : ""}`
@@ -470,7 +542,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                     options and JSON keys for relations.
                   </p>
                 )}
-                {!plan && (
+                {!plan && !pasted && (
                   <p className="m-0">
                     Save the retry report before importing so you can resume without duplicates.
                   </p>
@@ -488,27 +560,43 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                 </p>
               ) : null}
               <div className="flex flex-wrap justify-end gap-2">
-                {plan && (
-                  <SecondaryButton
-                    disabled={busy}
-                    onClick={() =>
-                      void task(async (signal) => {
-                        await saveReport(plan, signal);
-                      }, "dohc could not save the import report.")
-                    }
-                  >
-                    Save updated report
-                  </SecondaryButton>
+                {pasted && complete ? (
+                  <PrimaryButton disabled={busy} onClick={props.onClose}>
+                    Back to table
+                  </PrimaryButton>
+                ) : (
+                  <>
+                    {plan && (
+                      <SecondaryButton
+                        disabled={busy}
+                        onClick={() =>
+                          void task(async (signal) => {
+                            await saveReport(plan, signal);
+                          }, "dohc could not save the import report.")
+                        }
+                      >
+                        Save updated report
+                      </SecondaryButton>
+                    )}
+                    <PrimaryButton
+                      disabled={
+                        busy ||
+                        (plan ? !pending : !preview.value?.rows.some((row) => !row.errors.length))
+                      }
+                      onClick={() => void task(importRows, "dohc could not start this import.")}
+                    >
+                      {busy
+                        ? "Importing…"
+                        : plan
+                          ? "Resume import"
+                          : pasted
+                            ? ready
+                              ? `Add ${ready} ${ready === 1 ? "record" : "records"}`
+                              : "Add records"
+                            : "Save retry report and import"}
+                    </PrimaryButton>
+                  </>
                 )}
-                <PrimaryButton
-                  disabled={
-                    busy ||
-                    (plan ? !pending : !preview.value?.rows.some((row) => !row.errors.length))
-                  }
-                  onClick={() => void task(importRows, "dohc could not start this import.")}
-                >
-                  {busy ? "Importing…" : plan ? "Resume import" : "Save retry report and import"}
-                </PrimaryButton>
               </div>
             </>
           )}

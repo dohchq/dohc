@@ -43,10 +43,12 @@ export type CsvInvoke = (
   signal: AbortSignal,
 ) => Promise<{ result: AppBackendJson; revision: number }>;
 
-/** Strict bounded CSV parsing; malformed quoting must not silently change imported values. */
-export function parseDatasetCsv(text: string): CsvTable {
+/** Clipboard and CSV imports use the same bounds and quoted cells. */
+function delimitedRows(text: string, delimiter: "," | "\t") {
   if (encoder.encode(text).byteLength > CSV_IMPORT_MAX_BYTES)
-    throw Error("Choose a CSV file smaller than 4 MB.");
+    throw Error(
+      delimiter === "," ? "Choose a CSV file smaller than 4 MB." : "Paste up to 4 MB at a time.",
+    );
   const source = text.replace(/^\uFEFF/, "");
   const rows: string[][] = [];
   let row: string[] = [],
@@ -57,13 +59,14 @@ export function parseDatasetCsv(text: string): CsvTable {
     row.push(value);
     value = "";
     closed = false;
-    if (row.length > 128) throw Error("Choose a CSV file with at most 128 columns.");
+    if (row.length > 128) throw Error("Import at most 128 columns at a time.");
   }
   function line() {
     cell();
     rows.push(row);
     row = [];
-    if (rows.length > CSV_IMPORT_MAX_ROWS + 1) throw Error("Import at most 10,000 rows at a time.");
+    if (rows.length > CSV_IMPORT_MAX_ROWS + (delimiter === "," ? 1 : 0))
+      throw Error("Import at most 10,000 rows at a time.");
   }
   for (let index = 0; index < source.length; index++) {
     const char = source[index]!;
@@ -77,17 +80,39 @@ export function parseDatasetCsv(text: string): CsvTable {
           closed = true;
         }
       } else value += char;
-    } else if (char === ",") cell();
+    } else if (char === delimiter) cell();
     else if (char === "\r" || char === "\n") {
       line();
       if (char === "\r" && source[index + 1] === "\n") index++;
     } else if (char === '"' && value === "" && !closed) quoted = true;
     else if (closed || char === '"')
-      throw Error("The CSV has a misplaced quote. Fix the file and try again.");
+      throw Error(
+        delimiter === ","
+          ? "The CSV has a misplaced quote. Fix the file and try again."
+          : "Check the quotes in the pasted cells.",
+      );
     else value += char;
   }
-  if (quoted) throw Error("The CSV has an unclosed quote. Fix the file and try again.");
+  if (quoted)
+    throw Error(
+      delimiter === ","
+        ? "The CSV has an unclosed quote. Fix the file and try again."
+        : "Check the quotes in the pasted cells.",
+    );
   if (value || row.length || closed) line();
+  return rows;
+}
+
+export function pastedRecords(text: string, labels: readonly string[]): CsvTable {
+  const rows = delimitedRows(text, "\t");
+  if (!rows.some((row) => row.some((cell) => cell.trim())))
+    throw Error("The pasted cells are empty.");
+  const width = rows.reduce((n, row) => Math.max(n, row.length), 0);
+  return { headers: Array.from({ length: width }, (_, column) => labels[column] ?? ""), rows };
+}
+
+export function parseDatasetCsv(text: string): CsvTable {
+  const rows = delimitedRows(text, ",");
   if (!rows.length || rows[0]!.every((header) => !header.trim()))
     throw Error("Add a header row to this CSV file.");
   return { headers: rows[0]!, rows: rows.slice(1) };

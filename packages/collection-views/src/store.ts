@@ -108,6 +108,7 @@ export function createCollectionStore(options: CollectionStoreOptions): Collecti
   async function run(
     query: CollectionQueryInput,
     cursor: CollectionQueryCursor | null,
+    restore = 0,
   ): Promise<void> {
     const token = ++requestToken;
     if (!cursor) {
@@ -115,13 +116,29 @@ export function createCollectionStore(options: CollectionStoreOptions): Collecti
       setState({ status: "loading", query });
     }
     try {
-      const result = await executor({ collectionPath, ...query, ...(cursor ? { cursor } : {}) });
-      if (token !== requestToken) return;
+      // An invalidation must not briefly replace a long table with page one.
+      // Restore its loaded depth before publishing, within the engine's 500-row limit.
+      const records = cursor ? state.records.slice() : [];
+      let groups = cursor ? state.groups : null;
+      let next = cursor;
+      let result: CollectionQueryResult;
+      do {
+        result = await executor({
+          collectionPath,
+          ...query,
+          ...(next ? { cursor: next } : {}),
+          ...(restore > 100 ? { limit: Math.min(500, restore - records.length) } : {}),
+        });
+        if (token !== requestToken) return;
+        records.push(...result.records);
+        groups = mergeGroups(groups, result.groups);
+        next = result.nextCursor;
+      } while (next && result.records.length > 0 && records.length < restore);
       setState({
         status: "ready",
         collection: result.collection,
-        records: cursor ? [...state.records, ...result.records] : result.records,
-        groups: cursor ? mergeGroups(state.groups, result.groups) : result.groups,
+        records,
+        groups,
         nextCursor: result.nextCursor,
         error: null,
       });
@@ -140,7 +157,7 @@ export function createCollectionStore(options: CollectionStoreOptions): Collecti
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    refresh: () => run(state.query, null),
+    refresh: () => run(state.query, null, state.records.length),
     setQuery: (input) => run({ ...state.query, ...input }, null),
     loadMore() {
       if (loadingMore || !state.nextCursor || state.status !== "ready") {

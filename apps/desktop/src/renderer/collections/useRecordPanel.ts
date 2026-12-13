@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { CollectionRecord } from "@dohc/workspace-contracts";
 import { isComposingKey } from "../ui/keys";
 import { RECORD_PANEL_DEFAULT_WIDTH } from "../workbench/workbenchState";
 import { isRecordBodyTextKey } from "./RecordPanel";
@@ -49,6 +50,10 @@ export interface RecordPanelOptions extends RecordPanelHost {
 
 export function useRecordPanel(options: RecordPanelOptions) {
   // The record the panel shows, by its key. The host keeps it with the page's tab, so the panel opens again with the tab.
+  const [pinnedOrder, setPinnedOrder] = useState<{
+    source: CollectionRecord[];
+    rows: CollectionRecord[];
+  } | null>(null);
   const [openKey, setOpenKey] = useState<string | null>(options.initialOpenRecord ?? null);
   const openKeyRef = useRef(openKey);
   openKeyRef.current = openKey;
@@ -194,6 +199,25 @@ export function useRecordPanel(options: RecordPanelOptions) {
   return {
     openKey,
     openKeyRef,
+    setPinnedOrder,
+    navigation(
+      records: CollectionRecord[],
+      show: (record: CollectionRecord) => void,
+      disabled = false,
+    ) {
+      if (openKey === null) return {};
+      const ordered = pinnedOrder?.source === records ? pinnedOrder.rows : records;
+      const index = ordered.findIndex((record) => record.id === openKey);
+      if (index < 0) return {};
+      const previous = ordered[index - 1],
+        next = ordered[index + 1];
+      return {
+        onPrevious: previous ? () => show(previous) : undefined,
+        onNext: next ? () => show(next) : undefined,
+        canPrevious: !!previous && !disabled,
+        canNext: !!next && !disabled,
+      };
+    },
     /** The panel's own element, which takes focus when a record opens. */
     element,
     width,

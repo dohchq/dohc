@@ -60,6 +60,38 @@ describe("createCollectionStore", () => {
     expect(store.getState().records.map((record) => record.id)).toEqual(["rec-new"]);
   });
 
+  it("refreshes deep rows together without briefly dropping the selection off the first page", async () => {
+    const records = Array.from({ length: 650 }, (_, i) => makeRecord(String(i)));
+    const executor = vi.fn(
+      async ({
+        cursor,
+        limit = 100,
+      }: import("@dohc/workspace-contracts").CollectionQueryParams) => {
+        const start = cursor ? Number(cursor.recordId) + 1 : 0;
+        const page = records.slice(start, start + limit);
+        if (limit > 500) throw new Error("over the engine page limit");
+        return makeQueryResult(page, {
+          nextCursor:
+            start + limit < records.length ? { ...CURSOR, recordId: page.at(-1)!.id } : null,
+        });
+      },
+    );
+    const store = createCollectionStore({ collectionPath: "tasks", executor });
+    await store.refresh();
+    for (let i = 0; i < 5; i++) await store.loadMore();
+    const published: number[] = [];
+    store.subscribe(() => published.push(store.getState().records.length));
+    records[549] = makeRecord("549", [indexedValue("title", "Corrected")]);
+    await store.refresh();
+    expect(store.getState().records[549]?.values[0]?.value).toBe("Corrected");
+    expect(published.every((length) => length === 600)).toBe(true);
+    await store.loadMore();
+    expect(store.getState().records.map((r) => r.id)).toEqual(records.map((r) => r.id));
+    records.splice(40);
+    await store.refresh();
+    expect(store.getState().records).toHaveLength(40);
+  });
+
   it("surfaces a query failure and recovers on the next refresh", async () => {
     const executor = vi
       .fn()

@@ -32,12 +32,13 @@ export async function collectionCommand(collection: Locator, name: string): Prom
 }
 
 /**
- * Types a value into one text cell and saves it with Enter. A click opens
- * the cell's editor in the table's overlay, and there is no Save step. The
+ * Types a value into one text cell and saves it with Enter. Click selects
+ * the cell and F2 opens its editor. There is no separate Save step. The
  * cell shows the value at once, and marks it until the Collection confirms it.
  */
 export async function editCell(collection: Locator, cell: Locator, value: string): Promise<void> {
   await cell.click();
+  await collection.page().keyboard.press("F2");
   const input = collection.locator("[data-cell-editor] input");
   await input.fill(value);
   await input.press("Enter");

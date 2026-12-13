@@ -17,6 +17,7 @@ import type { Range } from "@tanstack/react-virtual";
 import {
   ArrowDown,
   ArrowUp,
+  Grid2X2,
   Bot,
   CircleAlert,
   Clock,
@@ -38,6 +39,10 @@ import type {
   FieldDefinition,
   OptionColor,
 } from "@dohc/workspace-contracts";
+import { tableStep, useTableSelection, type TableCell } from "./selection";
+import { copyCells } from "./tableClipboard";
+import { useRangeDrag } from "./useRangeDrag";
+import { RangeSummary } from "./RangeSummary";
 import { deriveColumns } from "../columns";
 import { recordLabel } from "../recordLabel";
 import type { CollectionQueryExecutor } from "../store";
@@ -172,6 +177,8 @@ export interface TableHostCell {
    * properties. In the table the grid is the stop.
    */
   cell(record: CollectionRecord, tabStop?: boolean): ReactNode;
+  /** Only a label the person may read. Without one a custom cell copies as blank. */
+  copyText?(record: CollectionRecord): string;
   /**
    * The cell's editor, drawn in the table's overlay. `close` ends the edit.
    * An editor that holds a value it has not saved marks a control
@@ -334,6 +341,8 @@ export interface TableViewProps {
    * host, which closes the record before the table clears its selection.
    */
   openRecordId?: string | null;
+  /** Keep panel navigation in step while newly added rows sit at the bottom. */
+  onPinnedOrder?: (order: { source: CollectionRecord[]; rows: CollectionRecord[] } | null) => void;
   /**
    * Runs the relation picker's queries against a relation field's related
    * collection. Absent means relation cells stay read-only.
@@ -368,6 +377,13 @@ export interface TableViewProps {
   newRecord?: TableNewRecord;
   /** Opens the host's add-field affordance from the trailing `+` column header. */
   onAddField?: () => void;
+  /** The host chooses between an inline row and opening the new record in a panel. */
+  onAddRecord?: (opener: HTMLElement) => void;
+  actionsDisabled?: boolean;
+  /** One-based row numbers continue from the page's offset. */
+  rowOffset?: number;
+  /** Review pasted rows as new records. An error describes a refused paste in place. */
+  onPasteRows?: (text: string, labels: string[]) => string | void;
 }
 
 const TABLE_FEATURES = tableFeatures({});
@@ -375,16 +391,14 @@ const TABLE_FEATURES = tableFeatures({});
 const TITLE_COLUMN_WIDTH = 260;
 const MIN_COLUMN_WIDTH = 72;
 const MAX_COLUMN_WIDTH = 640;
-/** The gutter left of the fields that holds each row's Open control. */
-const OPEN_COLUMN_WIDTH = 36;
-const ROW_HEIGHT = 32;
-const HEADER_HEIGHT = 32;
+const ROW_HEIGHT = 36;
+const HEADER_HEIGHT = 36;
 /** How close to the end of the loaded rows `onNearEnd` starts firing. */
 const NEAR_END_ROWS = 20;
 const helper = createColumnHelper<typeof TABLE_FEATURES, CollectionRecord>();
 
 function defaultColumnWidth(field: FieldDefinition, index: number): number {
-  if (index === 0) return TITLE_COLUMN_WIDTH;
+  if (index === 0 && field.type === "text") return TITLE_COLUMN_WIDTH;
   switch (field.type) {
     case "text":
     case "url":
@@ -400,7 +414,7 @@ function defaultColumnWidth(field: FieldDefinition, index: number): number {
     case "number":
       return 112;
     case "checkbox":
-      return 88;
+      return 112;
   }
 }
 
@@ -907,22 +921,9 @@ function CellContent(props: {
   );
 }
 
-/**
- * One cell, addressed by record id and field key so the selection and an
- * open edit survive a store refresh (a new records array), a sort-driven row
- * move, and scrolling. Row index and record object identity are both
- * unstable across refreshes; this pair is not.
- */
-interface TableCell {
-  recordId: string;
-  field: string;
-}
-
 /** The cell whose editor is open, and the character that opened it, if one did. */
 interface EditingCell extends TableCell {
   typed?: string;
-  /** The editor's left edge. A picker near the table's right edge sits left of its cell's. */
-  left: number;
 }
 
 function ResizeHandle(props: {
@@ -969,6 +970,7 @@ function ResizeHandle(props: {
 }
 
 function FieldHeader(props: {
+  highlighted: boolean;
   name: string;
   type: FieldDefinition["type"];
   width: number;
@@ -998,7 +1000,8 @@ function FieldHeader(props: {
     return (
       <div
         role="columnheader"
-        className={`${stickyClass} flex h-8 shrink-0 items-center gap-2 border-b border-r border-line px-2 text-[12px] text-muted last:border-r-0${end}`}
+        data-highlighted={props.highlighted || undefined}
+        className={`${stickyClass} flex h-full shrink-0 items-center gap-2 border-b border-r border-line px-2 text-[12px] text-muted last:border-r-0${end}`}
         style={style}
         {...(mark ? tooltip.hoverProps : {})}
       >
@@ -1025,6 +1028,7 @@ function FieldHeader(props: {
   return (
     <div
       role="columnheader"
+      data-highlighted={props.highlighted || undefined}
       aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
       className={`${stickyClass} shrink-0 border-b border-r border-line last:border-r-0`}
       style={style}
@@ -1088,6 +1092,7 @@ export function TableView({
   onOpenRecord,
   onRecordMenu,
   openRecordId,
+  onPinnedOrder,
   relationExecutor,
   personLabel,
   fieldLabel,
@@ -1097,14 +1102,46 @@ export function TableView({
   onNearEnd,
   newRecord,
   onAddField,
+  onAddRecord,
+  actionsDisabled = false,
+  rowOffset = 0,
+  onPasteRows,
 }: TableViewProps) {
   const fields = useMemo(() => deriveColumns(schema, visibleFields), [schema, visibleFields]);
+  const [viewport, setViewport] = useState(0);
+  const gutter = onOpenRecord
+    ? Math.max(40, 16 + 8 * String(rowOffset + records.length).length)
+    : 0;
+  const addFieldWidth = !onAddField ? 0 : viewport && viewport < 600 ? 40 : 110;
   const [resizedWidths, setResizedWidths] = useState<Record<string, number>>({});
-  const widths = useMemo(
-    () =>
-      fields.map((field, index) => resizedWidths[field.name] ?? defaultColumnWidth(field, index)),
-    [fields, resizedWidths],
-  );
+  const widths = useMemo(() => {
+    const preferred = fields.map((field, index) =>
+      Object.hasOwn(resizedWidths, field.name)
+        ? resizedWidths[field.name]!
+        : defaultColumnWidth(field, index),
+    );
+    if (!viewport || !fields.length) return preferred;
+    const room = viewport - gutter;
+    const spare = room - addFieldWidth - preferred.reduce((a, b) => a + b, 0);
+    const flexible = fields.filter(
+      (field) =>
+        ["text", "url", "relation"].includes(field.type) &&
+        !Object.hasOwn(resizedWidths, field.name),
+    );
+    return preferred.map((width, i) => {
+      const natural =
+        spare > 0 && flexible.includes(fields[i]!)
+          ? clampWidth(width + Math.floor(spare / flexible.length))
+          : width;
+      // Keep the next field reachable in a split, even after a wide resize.
+      if (i !== 0) return natural;
+      const limit =
+        fields.length === 1
+          ? room - addFieldWidth
+          : Math.min(Math.floor(room * 0.48), Math.max(120, room - 280));
+      return Math.min(natural, Math.max(MIN_COLUMN_WIDTH, limit));
+    });
+  }, [fields, resizedWidths, viewport, gutter, addFieldWidth]);
   const columnWidth = (index: number) => widths[index] ?? TITLE_COLUMN_WIDTH;
   const columnLeft = (index: number) => {
     let left = 0;
@@ -1112,7 +1149,7 @@ export function TableView({
     return left;
   };
 
-  const [selected, setSelected] = useState<TableCell | null>(null);
+  const [pasteProblem, setPasteProblem] = useState<string | null>(null);
   const [editing, setEditing] = useState<EditingCell | null>(null);
   const [inspectedChange, setInspectedChange] = useState<TableCell | null>(null);
   const inspectChangeCell = useCallback((recordId: string, field: string) => {
@@ -1127,7 +1164,7 @@ export function TableView({
   const hasDraft = draft !== null && newRecord !== undefined;
   const draftNote = hasDraft ? draft.note : null;
   const draftOpen = hasDraft && !editingDisabled;
-  const [pinned, setPinned] = useState<ReadonlyMap<string, number>>(new Map());
+  const [pinnedRows, setPinned] = useState<ReadonlyMap<string, number>>(new Map());
   const pinRun = useRef(0);
   const saves = useRef(0);
   const arriving = useRef(new Set<string>());
@@ -1145,9 +1182,22 @@ export function TableView({
       if (pinRun.current === run) setPinned((pins) => new Map(pins).set(recordId, at));
     };
   const ordered = useMemo(
-    () => records.toSorted((a, b) => (pinned.get(a.id) ?? 0) - (pinned.get(b.id) ?? 0)),
-    [records, pinned],
+    () =>
+      pinnedRows.size
+        ? records.toSorted((a, b) => (pinnedRows.get(a.id) ?? 0) - (pinnedRows.get(b.id) ?? 0))
+        : records,
+    [records, pinnedRows],
   );
+
+  const panelShowing = openRecordId != null;
+  useLayoutEffect(() => {
+    if (!onPinnedOrder || !panelShowing || ordered === records) return;
+    onPinnedOrder({ source: records, rows: ordered });
+    return () => onPinnedOrder(null);
+  }, [panelShowing, onPinnedOrder, records, ordered]);
+
+  const { selected, setSelected, range, extend } = useTableSelection(ordered, fields);
+  const anchor = range?.origin ?? selected;
 
   // Selection stays out of the columns: a click or an arrow key must not
   // rebuild them.
@@ -1318,6 +1368,8 @@ export function TableView({
   const measureEdge = useCallback(() => {
     const grid = scrollRef.current;
     if (!grid) return;
+    setViewport(grid.clientWidth);
+    grid.toggleAttribute("data-scrolled", grid.scrollLeft > 0);
     const next =
       grid.scrollLeft + grid.clientWidth < grid.scrollWidth - 1
         ? grid.offsetWidth - grid.clientWidth
@@ -1336,7 +1388,6 @@ export function TableView({
   const editorRef = useRef<HTMLFieldSetElement>(null);
   // Escape on the grid cancelled the open edit, so what it held is not kept.
   const cancelled = useRef(false);
-  const gutter = onOpenRecord ? OPEN_COLUMN_WIDTH : 0;
 
   /** Whether the new row takes a value in this field. A relation, a button and a host's cell are set once the record exists. */
   const typesNew = (field: FieldDefinition) =>
@@ -1365,14 +1416,25 @@ export function TableView({
   // A key that moves the selection or closes the editor sets this, always
   // with a state change. After that render the grid takes focus and scrolls
   // the selected cell clear of its edges and its sticky header.
-  const reveal = useRef(false);
+  const reveal = useRef<boolean | "panel">(false);
+  const lastViewport = useRef(viewport);
   useLayoutEffect(() => {
+    const resized = lastViewport.current !== viewport;
+    lastViewport.current = viewport;
+    if (
+      resized &&
+      !reveal.current &&
+      at &&
+      (openRecordId || scrollRef.current?.matches(":focus-within"))
+    )
+      reveal.current = "panel";
     if (!reveal.current) return;
+    const panel = reveal.current === "panel";
     reveal.current = false;
     const grid = scrollRef.current;
     if (!grid) return;
     // An editor that opened in this render keeps the focus it took.
-    if (!editorRef.current) grid.focus({ preventScroll: true });
+    if (!panel && !editorRef.current) grid.focus({ preventScroll: true });
     if (!at) return;
     const top = at.row * ROW_HEIGHT;
     const bottom = top + ROW_HEIGHT + HEADER_HEIGHT;
@@ -1385,13 +1447,37 @@ export function TableView({
       if (!editorRef.current && grid.scrollLeft > 0) grid.scrollLeft = 0;
     } else {
       const left = gutter + columnLeft(at.column);
-      const right = gutter + columnLeft(at.column + 1);
+      const right = left + columnWidth(at.column);
       if (left < grid.scrollLeft + frozenWidth) {
         grid.scrollLeft = Math.max(0, left - frozenWidth);
-      } else if (right > grid.scrollLeft + grid.clientWidth) {
-        grid.scrollLeft = Math.min(right - grid.clientWidth, Math.max(0, left - frozenWidth));
+      } else if (right > grid.scrollLeft + grid.clientWidth || resized) {
+        // Keep a whole date or number next to the pinned field when moving by key.
+        let start = left - frozenWidth;
+        for (
+          let i = at.column - 1;
+          i > 0 && right - start + columnWidth(i) <= grid.clientWidth;
+          i--
+        ) {
+          start -= columnWidth(i);
+        }
+        grid.scrollLeft = Math.max(0, start);
       }
     }
+  });
+
+  // Follow a step in the panel without taking its keyboard focus. Later clicks
+  // elsewhere in the table can still select a different record beside it.
+  const followed = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!openRecordId) {
+      followed.current = null;
+      return;
+    }
+    if (followed.current === openRecordId || !fields.length || rowIndexOf(openRecordId) < 0) return;
+    followed.current = openRecordId;
+    if (editing || hasDraft || (selected?.recordId === openRecordId && !range)) return;
+    setSelected({ recordId: openRecordId, field: fields[at?.column ?? 0]!.name });
+    reveal.current = "panel";
   });
 
   const select = (row: number, column: number) => {
@@ -1399,9 +1485,29 @@ export function TableView({
     const field = fields[column];
     if (recordId === undefined || !field) return;
     setInspectedChange(null);
+    setPasteProblem(null);
     setSelected({ recordId, field: field.name });
     reveal.current = true;
   };
+
+  const extendTo = (origin: TableCell, { row, column }: { row: number; column: number }) => {
+    const held = editorRef.current?.querySelector<HTMLElement>("[data-unsaved]");
+    if (held) return held.focus();
+    if (editorRef.current || pressHeld.current || newRow.row()) return;
+    setInspectedChange(null);
+    setPasteProblem(null);
+    extend(origin, row, column);
+    reveal.current = true;
+  };
+  const drag = useRangeDrag(
+    anchor,
+    ({ row, column }) => {
+      const record = rows[row],
+        field = fields[column];
+      return record && field ? { recordId: record.id, field: field.name } : null;
+    },
+    extendTo,
+  );
 
   // One cell on or back, wrapping to the next or previous row. Null past
   // either end of the table.
@@ -1530,18 +1636,11 @@ export function TableView({
     const field = fields[column];
     if (!field) return;
     setInspectedChange(null);
-    const grid = scrollRef.current;
-    const width = popoverWidth(field);
-    let left = gutter + columnLeft(column);
-    // A picker is wider than most cells. Near the right edge it moves left to stay in view.
-    if (width !== null && grid) {
-      const room =
-        grid.scrollLeft + grid.clientWidth - Math.max(width, columnWidth(column)) - PICKER_EDGE;
-      left = Math.min(left, Math.max(grid.scrollLeft, room));
-    }
     cancelled.current = false;
+    if (range) setSelected({ recordId, field: field.name });
+    setPasteProblem(null);
     typedInEditor.current = typed !== undefined;
-    setEditing({ recordId, field: field.name, typed, left });
+    setEditing({ recordId, field: field.name, typed });
   };
 
   const editingKey =
@@ -1635,7 +1734,8 @@ export function TableView({
   // The table closes, as with its view or its tab, which leaves the row. An open editor gives the row its text first.
   useEffect(() => () => queueMicrotask(release), [release]);
 
-  const clickCell = (row: number, column: number) => {
+  const clickCell = (row: number, column: number, edit = false) => {
+    setPasteProblem(null);
     setInspectedChange(null);
     // The press that brought this click left the new row, and a value there stops its save.
     if (pressHeld.current) {
@@ -1659,7 +1759,9 @@ export function TableView({
     const field = fields[column];
     if (!record || !field) return;
     setSelected({ recordId: record.id, field: field.name });
-    if (editsAt(record.original, field) && hasEditor(field)) startEdit(record.id, column);
+    const again = !range && at?.row === row && at.column === column;
+    if ((edit || again) && editsAt(record.original, field) && hasEditor(field))
+      startEdit(record.id, column);
     // A host-drawn button keeps the focus its press took.
     else if (field.type !== "button") scrollRef.current?.focus({ preventScroll: true });
   };
@@ -1729,8 +1831,7 @@ export function TableView({
   };
 
   const selectedCellElement = () =>
-    scrollRef.current?.querySelector<HTMLElement>('[role="gridcell"][aria-selected="true"]') ??
-    null;
+    scrollRef.current?.querySelector<HTMLElement>('[role="gridcell"][data-active]') ?? null;
 
   const selectedCellLinks = (cell = selectedCellElement()) =>
     cell ? [...cell.querySelectorAll<HTMLElement>('[role="link"]')] : [];
@@ -1844,6 +1945,14 @@ export function TableView({
     }
   };
 
+  const selectLoaded = () => {
+    if (!rows.length || !fields.length || hasDraft) return;
+    extendTo(
+      { recordId: rows[0]!.id, field: fields[0]!.name },
+      { row: rows.length - 1, column: fields.length - 1 },
+    );
+  };
+
   const onGridKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (composing(event)) return;
     if (event.key === "Escape" && changeOverlay?.explicit) {
@@ -1864,9 +1973,9 @@ export function TableView({
       return;
     }
     const { key } = event;
-    // Ctrl+Enter, or ⌘ on a Mac, opens the record. Other shortcuts are the app's.
-    const opens = (event.ctrlKey || event.metaKey) && key === "Enter";
-    if (event.altKey || ((event.ctrlKey || event.metaKey) && !opens)) return;
+    const jump = event.ctrlKey || event.metaKey;
+    const opens = jump && key === "Enter";
+    if (event.altKey) return;
     if (editorRef.current) {
       // An editor left open without focus takes the first Escape, which is then not the host's.
       // One that is paused stays open, and still takes it.
@@ -1879,20 +1988,76 @@ export function TableView({
       }
       return;
     }
-    if (!at) {
-      if (ARROWS[key]) {
+    if (pasteProblem) {
+      setPasteProblem(null);
+      if (key === "Escape") {
         event.preventDefault();
-        select(0, 0);
+        event.stopPropagation();
+        return;
+      }
+    }
+    if (jump && key.toLowerCase() === "a" && rows.length && fields.length && !hasDraft) {
+      event.preventDefault();
+      return selectLoaded();
+    }
+    if (!at) {
+      if (ARROWS[key] || key === "Home" || key === "End") {
+        event.preventDefault();
+        select(key === "End" && jump ? rows.length - 1 : 0, key === "End" ? fields.length - 1 : 0);
       }
       return;
     }
-    if (at.row === newRowIndex) return onNewRowKeyDown(event, at.column);
+    if (at.row === newRowIndex) return jump ? undefined : onNewRowKeyDown(event, at.column);
     const record = rows[at.row]?.original;
     const field = fields[at.column];
     if (!record || !field) return;
     if (opens) {
       event.preventDefault();
       return onOpenRecord?.(record);
+    }
+    const step = tableStep(
+      key,
+      jump,
+      at,
+      rows.length,
+      fields.length,
+      Math.max(
+        1,
+        Math.floor(((scrollRef.current?.clientHeight ?? 0) - HEADER_HEIGHT) / ROW_HEIGHT) - 1,
+      ),
+    );
+    if (step) {
+      event.preventDefault();
+      if (event.shiftKey && anchor) return extendTo(anchor, { row: step[0], column: step[1] });
+      return select(...step);
+    }
+    if (key === " " && (event.shiftKey || jump)) {
+      event.preventDefault();
+      return jump
+        ? extendTo(
+            { recordId: rows[0]!.id, field: field.name },
+            { row: rows.length - 1, column: at.column },
+          )
+        : extendTo(
+            { recordId: record.id, field: fields[0]!.name },
+            { row: at.row, column: fields.length - 1 },
+          );
+    }
+    if (jump) return;
+    if (range && key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      return select(at.row, at.column);
+    }
+    if (
+      range &&
+      (key === "Backspace" ||
+        key === "Delete" ||
+        (field.type === "checkbox" && (key === " " || key === "Enter")))
+    ) {
+      event.preventDefault();
+      setPasteProblem("Choose one cell to edit it.");
+      return;
     }
     // The context menu key, or Shift+F10, opens the record's menu under its selected cell.
     if (onRecordMenu && (key === "ContextMenu" || (key === "F10" && event.shiftKey))) {
@@ -1918,11 +2083,6 @@ export function TableView({
       if (openRecordId !== null && openRecordId !== undefined) return;
       return setSelected(null);
     }
-    const arrow = ARROWS[key];
-    if (arrow) {
-      event.preventDefault();
-      return select(clamp(at.row + arrow[0], rowCount), clamp(at.column + arrow[1], fields.length));
-    }
     if (key === " ") {
       event.preventDefault();
       if (field.type === "relation" || field.type === "url") {
@@ -1934,6 +2094,7 @@ export function TableView({
         }
       }
     }
+    if (key === " " && field.type !== "checkbox" && onOpenRecord) return onOpenRecord(record);
     const canEdit = onCellChange !== undefined && editsAt(record, field);
     if (!canEdit) {
       if (key === "Enter" && (field.type === "relation" || field.type === "url")) {
@@ -2123,11 +2284,32 @@ export function TableView({
     ) : (
       content
     );
+  // Both the draft row and saved records follow the current field widths, even
+  // when a side panel changes the available space during an edit.
+  const pinned = editingColumn === 0;
+  const editorWidth = Math.max(columnWidth(editingColumn), editingPickerWidth ?? 0);
+  const pickerGrid = editingPickerWidth !== null ? scrollRef.current : null;
+  const room = pickerGrid
+    ? Math.max(0, pickerGrid.clientWidth - editorWidth - PICKER_EDGE)
+    : Infinity;
+  const pinnedLeft = Math.min(gutter, room);
+  const editorLeft = Math.min(
+    gutter + columnLeft(editingColumn),
+    (pickerGrid?.scrollLeft ?? 0) + room,
+  );
   const cellOverlayStyle = (row: number, column: number, minWidth: number) =>
     column === 0
       ? { left: gutter, marginLeft: gutter, minWidth }
       : { top: (row + 1) * ROW_HEIGHT, left: gutter + columnLeft(column), minWidth };
 
+  const visibleValue = (record: CollectionRecord, field: FieldDefinition) =>
+    hostCells?.has(field.name)
+      ? undefined
+      : shownValue(
+          field.name,
+          record.values.find((entry) => entry.field === field.name),
+          statuses.get(record.id, field.name),
+        );
   const openColumn = Boolean(onOpenRecord);
   const newRowLead = hasDraft ? (
     <NewRowLead
@@ -2141,16 +2323,56 @@ export function TableView({
     <div
       ref={scrollRef}
       role="grid"
+      aria-multiselectable
+      {...drag}
       onScroll={measureEdge}
+      onCopy={(event) => {
+        if (event.target !== event.currentTarget || !at || at.row === newRowIndex || editing)
+          return;
+        event.preventDefault();
+        event.clipboardData.setData(
+          "text/plain",
+          copyCells(
+            range?.records ?? [rows[at.row]!.original],
+            range?.fields ?? [fields[at.column]!],
+            visibleValue,
+            hostCells,
+            personLabel,
+          ),
+        );
+      }}
+      onPaste={(event) => {
+        if (event.target !== event.currentTarget || editing || hasDraft || editingDisabled) return;
+        const raw = event.clipboardData.getData("text/plain");
+        if (!raw) return;
+        event.preventDefault();
+        const text = raw.replace(/(?:\r\n?|\n)$/u, "");
+        if (/[\t\r\n]/.test(text) || (!records.length && onPasteRows)) {
+          if (actionsDisabled) return setPasteProblem("Finish the open change, then paste again.");
+          if (!onPasteRows) return setPasteProblem("Paste one cell at a time in this table.");
+          const labels = fields
+            .slice(at?.column ?? 0)
+            .map((field) => fieldLabel?.(field.name) ?? field.name);
+          setPasteProblem(onPasteRows(raw, labels) ?? null);
+          return;
+        }
+        if (!at || range) return setPasteProblem("Choose one cell to paste into.");
+        const field = fields[at.column]!,
+          record = rows[at.row]!.original;
+        if (!editsAt(record, field) || !TYPED_INTO.has(field.type) || hostCells?.has(field.name))
+          return setPasteProblem("Choose an editable text or number cell to paste into.");
+        startEdit(record.id, at.column, text);
+      }}
+      style={range || pasteProblem ? { height: "calc(100% - 32px)" } : undefined}
       aria-rowcount={records.length + 1 + (hasDraft ? 1 : 0)}
       aria-activedescendant={at ? selectedCellId : undefined}
       // One Tab stop for every cell: arrow keys move inside the grid.
-      tabIndex={rowCount > 0 && fields.length > 0 ? 0 : undefined}
+      tabIndex={(rowCount > 0 || onPasteRows) && fields.length > 0 ? 0 : undefined}
       // The selected cell's ring shows where the keys act. With no cell
       // selected the grid wears the halo, inset so its scroller cannot clip it.
       // The table's layers, such as its sticky header, stack among themselves
       // and never over a menu of the page that holds the table.
-      className={`isolate h-full overflow-auto ${at ? "outline-none" : "focus-visible:-outline-offset-2"}`}
+      className={`dohc-collection-grid isolate h-full overflow-auto ${at ? "outline-none" : "focus-visible:-outline-offset-2"}`}
       onKeyDown={onGridKeyDown}
       onFocus={() => (outside.current = false)}
       onBlur={(event) => {
@@ -2180,22 +2402,39 @@ export function TableView({
         unpin();
       }}
     >
-      <div className="w-max min-w-full pb-6 pr-5">
-        <div role="row" className="sticky top-0 z-20 flex bg-bg" style={{ height: HEADER_HEIGHT }}>
+      <div className="w-max min-w-full">
+        <div
+          role="row"
+          className="dohc-grid-head sticky top-0 z-20 flex"
+          style={{ height: HEADER_HEIGHT }}
+        >
           {openColumn ? (
             <div
               role="columnheader"
-              className="sticky left-0 z-30 shrink-0 border-b border-line bg-bg"
-              style={{ width: OPEN_COLUMN_WIDTH }}
-            />
+              className="sticky left-0 z-30 grid shrink-0 place-items-center border-b border-r border-line"
+              style={{ width: gutter }}
+            >
+              <button
+                type="button"
+                className="grid size-7 place-items-center rounded text-subtle hover:bg-hover hover:text-ink disabled:opacity-50"
+                disabled={!rows.length || !fields.length || hasDraft}
+                aria-label="Select all loaded cells"
+                title="Select all loaded cells"
+                onClick={selectLoaded}
+              >
+                <Grid2X2 size={14} aria-hidden />
+              </button>
+            </div>
           ) : null}
           {fields.map((field, index) => {
             const label = fieldLabel?.(field.name) ?? field.name;
             // A button stores no value to sort by, so its header is a label.
-            const sorts = field.type !== "button" && (canSortField?.(field) ?? true);
+            const sorts =
+              onSortChange && field.type !== "button" && (canSortField?.(field) ?? true);
             return (
               <FieldHeader
                 key={field.name}
+                highlighted={at?.column === index || !!range?.columns.has(field.name)}
                 name={label}
                 type={field.type}
                 width={columnWidth(index)}
@@ -2217,16 +2456,21 @@ export function TableView({
             );
           })}
           {onAddField ? (
-            <div className="flex h-8 w-9 shrink-0 items-center justify-center border-b border-line">
+            <div
+              role="columnheader"
+              className="flex shrink-0 grow items-center border-b border-line px-1"
+              style={{ width: addFieldWidth }}
+            >
               <button
                 type="button"
-                disabled={editingDisabled}
+                disabled={editingDisabled || actionsDisabled}
                 aria-label="Add field"
                 title="Add field"
                 onClick={onAddField}
-                className="grid size-6 place-items-center rounded-md text-subtle transition-colors duration-75 hover:bg-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+                className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium whitespace-nowrap text-muted hover:bg-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40"
               >
                 <Plus size={14} strokeWidth={1.9} aria-hidden />
+                {addFieldWidth > 40 && "Add field"}
               </button>
             </div>
           ) : null}
@@ -2243,8 +2487,11 @@ export function TableView({
                       key={row.id}
                       role="row"
                       data-index={item.index}
+                      aria-rowindex={item.index + 2}
+                      data-highlighted={at?.row === item.index || undefined}
+                      data-in-range={range?.rows.has(row.id) || undefined}
                       aria-current={row.id === openRecordId ? "true" : undefined}
-                      className={`group absolute left-0 top-0 flex bg-bg hover:bg-hover aria-[current=true]:bg-selected ${arriving.current.has(row.id) ? "dohc-arrive" : ""}`}
+                      className={`group absolute left-0 top-0 flex w-full ${arriving.current.has(row.id) ? "dohc-arrive" : ""}`}
                       onAnimationEnd={(event) => {
                         if (event.target === event.currentTarget) arriving.current.delete(row.id);
                       }}
@@ -2276,26 +2523,53 @@ export function TableView({
                       {onOpenRecord ? (
                         <div
                           role="gridcell"
-                          className="sticky left-0 z-[5] flex shrink-0 items-center justify-center border-b border-line bg-bg before:pointer-events-none before:absolute before:inset-0 group-hover:before:bg-hover group-aria-[current=true]:before:bg-selected"
-                          style={{ width: OPEN_COLUMN_WIDTH }}
+                          className="dohc-grid-gutter sticky left-0 z-[5] flex shrink-0 items-center justify-center border-b border-r border-line"
+                          style={{ width: gutter }}
                         >
                           {changeMarks ? <RowChangeBar marks={marks} recordId={row.id} /> : null}
                           <button
                             type="button"
-                            // Space on a selected cell opens its record, so the
-                            // rows add no Tab stops.
+                            // Ctrl+Enter opens the selected record without a Tab stop per row.
                             tabIndex={-1}
                             aria-label={`Open ${recordName?.(row.original) ?? recordLabel(row.original)}`}
-                            title="Open"
-                            className="relative z-10 grid size-6 place-items-center rounded-md text-subtle opacity-0 transition-opacity duration-75 hover:bg-hover hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
-                            onClick={() => onOpenRecord(row.original)}
+                            title="Open record"
+                            className="relative grid size-full place-items-center text-[12px] tabular-nums hover:text-hue-teal"
+                            onClick={() => {
+                              if (
+                                pressHeld.current ||
+                                editorRef.current?.querySelector("[data-unsaved]")
+                              )
+                                return;
+                              scrollRef.current?.focus({ preventScroll: true });
+                              onOpenRecord(row.original);
+                            }}
                           >
-                            <Maximize2 size={13} strokeWidth={1.9} aria-hidden />
+                            <span aria-hidden>{rowOffset + item.index + 1}</span>
+                            <Maximize2 size={14} strokeWidth={1.9} aria-hidden />
                           </button>
                         </div>
                       ) : null}
                       {row.getAllCells().map((cell, index) => {
                         const isSelected = at?.row === item.index && at.column === index;
+                        const inRange =
+                          range?.rows.has(row.id) && range.columns.has(cell.column.id);
+                        const edges =
+                          range && inRange
+                            ? [
+                                item.index === 0 || !range.rows.has(rows[item.index - 1]!.id)
+                                  ? "t"
+                                  : "",
+                                !rows[item.index + 1] || !range.rows.has(rows[item.index + 1]!.id)
+                                  ? "b"
+                                  : "",
+                                !fields[index - 1] || !range.columns.has(fields[index - 1]!.name)
+                                  ? "l"
+                                  : "",
+                                !fields[index + 1] || !range.columns.has(fields[index + 1]!.name)
+                                  ? "r"
+                                  : "",
+                              ].join("")
+                            : undefined;
                         const isPinned = index === 0;
                         const describedBy =
                           isSelected && (note || (!invalid && changeOverlay)) ? noteId : undefined;
@@ -2304,13 +2578,12 @@ export function TableView({
                             key={cell.id}
                             role="gridcell"
                             id={isSelected ? selectedCellId : undefined}
-                            aria-selected={isSelected || undefined}
+                            data-table-column={index}
+                            data-active={isSelected || undefined}
+                            aria-selected={isSelected || inRange || undefined}
+                            data-edges={edges || undefined}
                             aria-describedby={describedBy}
-                            className={`flex shrink-0 items-center overflow-hidden border-b border-r border-line px-2 text-ink transition-colors duration-75 last:border-r-0 ${
-                              isPinned
-                                ? "sticky z-[5] bg-bg font-medium before:pointer-events-none before:absolute before:inset-0 group-hover:before:bg-hover group-aria-[current=true]:before:bg-selected"
-                                : "relative"
-                            } ${isSelected ? "ring-2 ring-inset ring-accent" : ""}`}
+                            className={`dohc-grid-cell flex shrink-0 items-center overflow-hidden border-b border-r border-line px-2.5 text-ink ${isPinned ? "sticky z-[5] font-medium" : "relative"}`}
                             style={
                               isPinned
                                 ? { width: columnWidth(index), left: gutter }
@@ -2320,7 +2593,15 @@ export function TableView({
                               // A dialog the host's button opens is the cell's
                               // child in React, not on the page.
                               if (event.currentTarget.contains(event.target as Node))
-                                clickCell(item.index, index);
+                                clickCell(
+                                  item.index,
+                                  index,
+                                  !!(event.target as Element).closest(
+                                    event.detail === 0
+                                      ? "[data-edit-cell],[data-cell-value]"
+                                      : "[data-edit-cell]",
+                                  ),
+                                );
                             }}
                           >
                             {isPinned && !onOpenRecord && changeMarks ? (
@@ -2331,7 +2612,11 @@ export function TableView({
                         );
                       })}
                       {onAddField ? (
-                        <div aria-hidden className="w-9 shrink-0 border-b border-line" />
+                        <div
+                          aria-hidden
+                          className="shrink-0 grow border-b border-line"
+                          style={{ width: addFieldWidth }}
+                        />
                       ) : null}
                     </div>
                   );
@@ -2351,7 +2636,7 @@ export function TableView({
                   <div
                     role="gridcell"
                     className="sticky left-0 z-[5] flex shrink-0 items-center justify-center border-b border-line bg-bg"
-                    style={{ width: OPEN_COLUMN_WIDTH }}
+                    style={{ width: gutter }}
                   >
                     {newRowLead}
                   </div>
@@ -2364,15 +2649,14 @@ export function TableView({
                       key={field.name}
                       role="gridcell"
                       id={isSelected ? selectedCellId : undefined}
+                      data-active={isSelected || undefined}
                       aria-selected={isSelected || undefined}
                       aria-invalid={
                         (draftNote?.state === "invalid" && draftNote.field === field.name) ||
                         undefined
                       }
                       aria-describedby={isSelected && invalid ? noteId : undefined}
-                      className={`flex shrink-0 items-center overflow-hidden border-b border-r border-line px-2 text-ink transition-colors duration-75 last:border-r-0 ${
-                        isPinned ? "sticky z-[5] bg-bg font-medium" : ""
-                      } ${isSelected ? "ring-2 ring-inset ring-accent" : ""}`}
+                      className={`dohc-grid-cell flex shrink-0 items-center overflow-hidden border-b border-r border-line px-2.5 text-ink ${isPinned ? "sticky z-[5] font-medium" : "relative"}`}
                       style={
                         isPinned
                           ? { width: columnWidth(index), left: gutter }
@@ -2399,7 +2683,11 @@ export function TableView({
                   );
                 })}
                 {onAddField ? (
-                  <div aria-hidden className="w-9 shrink-0 border-b border-line" />
+                  <div
+                    aria-hidden
+                    className="shrink-0 grow border-b border-line"
+                    style={{ width: addFieldWidth }}
+                  />
                 ) : null}
               </div>
             ) : null}
@@ -2420,15 +2708,6 @@ export function TableView({
             ) : null}
             {editing && editingNew && editingField && draft
               ? (() => {
-                  const pinned = editingColumn === 0;
-                  const editorWidth = Math.max(columnWidth(editingColumn), editingPickerWidth ?? 0);
-                  const pinnedLeft =
-                    editingPickerWidth !== null && scrollRef.current
-                      ? Math.min(
-                          gutter,
-                          Math.max(0, scrollRef.current.clientWidth - editorWidth - PICKER_EDGE),
-                        )
-                      : gutter;
                   const fieldset = (
                     <fieldset
                       // The table's editor, over a cell of the new row. It saves into the row, and the row saves the record.
@@ -2461,7 +2740,7 @@ export function TableView({
                             }
                           : {
                               top: editingRowIndex * ROW_HEIGHT,
-                              left: editing.left,
+                              left: editorLeft,
                               width: editorWidth,
                               minHeight: ROW_HEIGHT,
                             }
@@ -2552,15 +2831,6 @@ export function TableView({
               : null}
             {editing && editingRow && editingField && onCellChange
               ? (() => {
-                  const pinned = editingColumn === 0;
-                  const editorWidth = Math.max(columnWidth(editingColumn), editingPickerWidth ?? 0);
-                  const pinnedLeft =
-                    editingPickerWidth !== null && scrollRef.current
-                      ? Math.min(
-                          gutter,
-                          Math.max(0, scrollRef.current.clientWidth - editorWidth - PICKER_EDGE),
-                        )
-                      : gutter;
                   const fieldset = (
                     <fieldset
                       // One editor for every cell type, drawn in an overlay above
@@ -2597,7 +2867,7 @@ export function TableView({
                             }
                           : {
                               top: editingRowIndex * ROW_HEIGHT,
-                              left: editing.left,
+                              left: editorLeft,
                               // A picker covers its cell, so a press on the cell is a press on the picker.
                               width: editorWidth,
                               minHeight: ROW_HEIGHT,
@@ -2840,13 +3110,32 @@ export function TableView({
               : null}
           </div>
         ) : null}
+        {onAddRecord && !hasDraft ? (
+          <div className="flex h-9 items-center border-b border-line/75">
+            <button
+              type="button"
+              data-starts-new-record=""
+              className="sticky left-0 inline-flex h-8 items-center gap-2 rounded-md pr-3 text-[12px] font-medium text-muted hover:bg-hover hover:text-ink disabled:opacity-50"
+              disabled={editingDisabled || actionsDisabled}
+              onClick={(event) => onAddRecord(event.currentTarget)}
+            >
+              <span className="grid place-items-center" style={{ width: gutter || 28 }}>
+                <Plus size={15} aria-hidden />
+              </span>
+              Add record
+            </button>
+          </div>
+        ) : null}
       </div>
       {records.length === 0 && !hasDraft ? (
         <div
-          className="sticky left-0 -mt-2 pb-4 pr-2 text-sm text-muted"
-          style={{ paddingLeft: (openColumn ? OPEN_COLUMN_WIDTH : 0) + 8 }}
+          className="sticky left-0 py-6 pr-2 text-[13px] text-muted"
+          style={{ paddingLeft: gutter + 10 }}
         >
-          {emptyText ?? "No records in this Collection yet."}
+          {emptyText ??
+            (onPasteRows && !actionsDisabled && !editingDisabled
+              ? "Paste rows from a spreadsheet here to review them before adding records."
+              : "No records in this Collection yet.")}
         </div>
       ) : null}
     </div>
@@ -2854,11 +3143,35 @@ export function TableView({
   return (
     <>
       {grid}
+      {pasteProblem ? (
+        <div
+          role="alert"
+          className="flex h-8 items-center gap-2 border-t border-line bg-panel px-3 text-[12px] text-warning"
+        >
+          <CircleAlert size={14} aria-hidden className="shrink-0" />
+          <span className="truncate" title={pasteProblem}>
+            {pasteProblem}
+          </span>
+          <button
+            type="button"
+            className="ml-auto shrink-0 rounded p-1 hover:bg-hover"
+            aria-label="Dismiss"
+            onClick={() => {
+              setPasteProblem(null);
+              leaveNote();
+            }}
+          >
+            <X size={14} aria-hidden />
+          </button>
+        </div>
+      ) : range ? (
+        <RangeSummary range={range} read={visibleValue} statuses={statuses} />
+      ) : null}
       {clippedAt !== null ? (
         <div
           aria-hidden="true"
           data-table-fade=""
-          className="pointer-events-none absolute top-0 z-30 w-6 bg-linear-to-l from-bg to-transparent"
+          className="pointer-events-none absolute top-0 z-30 w-2.5 bg-linear-to-l from-ink/10 to-transparent"
           style={{ right: clippedAt, bottom: clippedAt }}
         />
       ) : null}
