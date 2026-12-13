@@ -132,6 +132,7 @@ describe("engine restore", () => {
     engine.start();
     try {
       await engine.flush();
+      const original = (await engine.listMoments()).moments[0]!;
       await write(root, "a.txt", "saved revision\n");
       engine.observeFileEvents([{ path: "a.txt", operation: "update" }]);
       await engine.flush();
@@ -179,6 +180,11 @@ describe("engine restore", () => {
       const created = (await engine.listMoments()).moments[0]!;
       if (!created.objectId) throw new Error("Expected a new file object");
       expect(created.objectId).not.toBe(edit.objectId);
+      // History can still show the original creation next to the replacement.
+      await expect(engine.restoreFileToBeforeMoment(original.id, RESTORER)).rejects.toThrow(
+        "A different file now uses this path",
+      );
+      expect(await readText(root, "a.txt")).toBe("new file\n");
       expect(await hasRetainedLiveDraft(recovery, workspaceId, "a.txt", created.objectId)).toBe(
         false,
       );
