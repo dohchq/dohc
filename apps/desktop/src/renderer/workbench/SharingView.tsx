@@ -1841,9 +1841,11 @@ function Lane(props: {
                             <Link2 size={16} />
                           </span>
                         </div>
-                        <h3 className="m-0 font-serif text-xl tracking-tight text-ink">
-                          {words.label}
-                        </h3>
+                        {!props.heading ? (
+                          <h3 className="m-0 font-serif text-xl tracking-tight text-ink">
+                            {words.label}
+                          </h3>
+                        ) : null}
                       </>
                     ) : undefined
                   }
@@ -2081,7 +2083,7 @@ export function SharingPanel(props: {
     <div
       ref={panel}
       data-testid="sharing-view"
-      className="@container/shares min-h-0 flex-1 overflow-y-auto pb-2 [&_:focus-visible]:-outline-offset-2"
+      className="@container/shares min-h-0 flex-1 overflow-y-auto scroll-pt-12 pb-2 [&_:focus-visible]:-outline-offset-2"
     >
       {props.conflictCount !== null ? (
         <div

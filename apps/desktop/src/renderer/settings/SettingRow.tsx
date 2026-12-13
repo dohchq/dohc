@@ -281,7 +281,7 @@ function WindowChoices<T extends string>(props: {
           <button
             key={option.value}
             {...group.radio(index)}
-            className={`group flex min-w-0 flex-col items-center gap-2.5 rounded-lg text-[13px] transition-colors ${
+            className={`group flex min-w-0 flex-col items-center gap-2.5 rounded-lg text-[13px] transition-colors keyboard:focus-visible:outline-offset-[5px] ${
               checked ? "text-ink" : "text-muted"
             }`}
           >

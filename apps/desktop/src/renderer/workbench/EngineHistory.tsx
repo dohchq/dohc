@@ -1873,7 +1873,7 @@ export function EngineHistoryView(props: {
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="Search"
-          className="h-8 w-full min-w-0 rounded-lg border border-line bg-bg pl-8 pr-6 text-[13px] text-ink transition-colors placeholder:text-subtle focus:border-ink [&::-webkit-search-cancel-button]:hidden"
+          className="h-8 w-full min-w-0 rounded-lg border border-line bg-bg pl-8 pr-8 text-[13px] text-ink transition-colors placeholder:text-subtle focus:border-ink [&::-webkit-search-cancel-button]:hidden"
         />
         {query.length > 0 ? (
           <button

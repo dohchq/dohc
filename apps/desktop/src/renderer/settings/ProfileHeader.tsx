@@ -96,7 +96,7 @@ export function ProfileHeader(props: {
           onChange={(event) => setDraft(event.currentTarget.value)}
           onBlur={() => void commit()}
           onKeyDown={onKeyDown}
-          className="h-9 w-full max-w-[280px] rounded-lg border border-line bg-bg px-3 text-[14px] font-medium text-ink transition-colors placeholder:font-normal placeholder:text-subtle hover:border-line hover:bg-bg focus:border-ink focus:bg-bg disabled:opacity-60"
+          className="h-9 w-full max-w-[280px] rounded-lg border border-line bg-bg px-3 text-[14px] font-medium text-ink transition-colors placeholder:font-normal placeholder:text-subtle focus:border-ink disabled:opacity-60"
         />
         <p className="m-0 mt-1.5 text-[12px] text-muted">Shown beside your chat messages.</p>
         {error ? (
