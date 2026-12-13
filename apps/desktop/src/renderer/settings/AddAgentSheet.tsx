@@ -23,7 +23,9 @@ import { AgentLinkAppMenu } from "../agentLinkApps";
 import { Overlay } from "../Overlay";
 import { CopyButton } from "../ui/CopyButton";
 import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
+import { useRadioGroup, type SegmentedOption } from "../ui/SegmentedControl";
 import { ChatAvatar } from "../workbench/ChatAvatar";
+import { AgentMcpConfig, MCP_SETUP } from "./AgentMcpConfig";
 import { HueControl, SwitchControl } from "./SettingRow";
 import { T3_CODE, T3CodeChoice, type T3CodeThreadChoice } from "./T3CodeThread";
 import { ToolThreadPicker, toolThreadNote, type ToolThreadChoice } from "./ToolThread";
@@ -394,36 +396,76 @@ export function AddAgentSheet(props: {
     }
   };
 
-  const option = (
-    id: RunsWith,
-    title: string,
-    line: ReactNode,
-    disabled: boolean,
-    hint?: string,
-  ) => (
-    <button
-      key={id}
-      type="button"
-      role="radio"
-      aria-checked={choice === id}
-      data-testid={`agent-runs-with-${id}`}
-      disabled={disabled}
-      title={hint}
-      onClick={() => setPicked(id)}
-      className={`flex min-h-[52px] min-w-0 flex-col justify-center rounded-lg border px-3 py-2 text-left transition-colors disabled:cursor-default ${
-        choice === id
-          ? "border-ink bg-hover"
-          : "border-line bg-bg hover:bg-hover disabled:hover:bg-bg"
-      }`}
-    >
-      <span
-        className={`block truncate text-[13px] font-medium ${disabled ? "text-muted" : "text-ink"}`}
-      >
-        {title}
-      </span>
-      <span className="text-[12px]">{line}</span>
-    </button>
-  );
+  const options: (SegmentedOption<RunsWith> & { detail: ReactNode; hint?: string })[] = [
+    ...tools.map((tool) => {
+      const toolName = baseName(tool);
+      const found = props.toolState(tool);
+      return {
+        value: tool,
+        label: toolName,
+        detail: found ? (
+          <ToolReadiness tone={TILE_STATE[found.status].tone} className="min-w-0">
+            {TILE_STATE[found.status].text}
+          </ToolReadiness>
+        ) : props.detectionFailed ? (
+          "Could not check"
+        ) : (
+          <span className="flex text-muted">
+            <LoaderCircle
+              size={12}
+              aria-label={`Looking for ${toolName}`}
+              className="animate-spin"
+            />
+          </span>
+        ),
+        disabled: found?.status !== "ready",
+        hint: found?.status === "update" ? `Update ${toolName} to use it here.` : undefined,
+      };
+    }),
+    { value: "t3-code", label: T3_CODE, detail: "A new or existing thread" },
+    {
+      value: "mcp",
+      label: "Another agent",
+      detail: (
+        <span className="inline-flex items-center gap-1 text-muted">
+          <Plug size={12} aria-hidden />
+          Through MCP
+        </span>
+      ),
+      hint: "Claude Desktop, Cursor, or any local MCP app",
+    },
+    {
+      value: "link",
+      label: "Agent link",
+      detail:
+        link.status === "ready" ? (
+          <span className="flex min-w-0 items-center gap-1 text-muted">
+            <Link size={12} aria-hidden className="shrink-0" />
+            <span className="truncate">{link.host}</span>
+          </span>
+        ) : link.status === "loading" ? (
+          <span className="flex text-muted">
+            <LoaderCircle
+              size={12}
+              aria-label="Looking for your server account"
+              className="animate-spin"
+            />
+          </span>
+        ) : (
+          <span className="text-muted">
+            {link.status === "failed" ? "Could not check" : "Not signed in to a server"}
+          </span>
+        ),
+      disabled: link.status !== "ready",
+      hint:
+        link.status === "no-server"
+          ? "Sign in to a server to connect Claude, ChatGPT, OpenClaw, or another agent with a link."
+          : link.status === "ready"
+            ? "Claude, ChatGPT, OpenClaw, and other MCP apps"
+            : undefined,
+    },
+  ];
+  const group = useRadioGroup({ value: choice, options, onChange: setPicked });
 
   const choosePage = (
     <>
@@ -446,7 +488,7 @@ export function AddAgentSheet(props: {
             <input
               id="agent-add-name"
               data-testid="agent-add-name"
-              autoFocus
+              autoFocus={picked === null}
               value={name}
               maxLength={MAX_PREFERRED_NAME_LENGTH}
               autoComplete="off"
@@ -489,77 +531,37 @@ export function AddAgentSheet(props: {
         <div
           role="radiogroup"
           aria-labelledby="agent-add-runs-with"
+          onKeyDown={group.onKeyDown}
           className="grid grid-cols-2 gap-2 max-[560px]:grid-cols-1"
         >
-          {tools.map((tool) => {
-            const toolName = baseName(tool);
-            const found = props.toolState(tool);
-            return option(
-              tool,
-              toolName,
-              found ? (
-                <ToolReadiness tone={TILE_STATE[found.status].tone} className="mt-0.5">
-                  {TILE_STATE[found.status].text}
-                </ToolReadiness>
-              ) : props.detectionFailed ? (
-                <span className="text-muted">Could not check</span>
-              ) : (
-                <span className="flex text-muted">
-                  <LoaderCircle
-                    size={12}
-                    aria-label={`Looking for ${toolName}`}
-                    className="animate-spin"
-                  />
+          {options.map(({ value, label, detail, hint, disabled }, index) => (
+            <button
+              key={value}
+              {...group.radio(index)}
+              data-testid={`agent-runs-with-${value}`}
+              title={hint}
+              className={`flex min-h-[52px] min-w-0 items-center gap-2 rounded-lg border px-3 py-2 text-left transition-colors disabled:cursor-default ${
+                choice === value
+                  ? "border-accent bg-selected"
+                  : "border-line bg-bg enabled:hover:bg-hover"
+              }`}
+            >
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className={`text-[13px] font-medium ${disabled ? "text-muted" : "text-ink"}`}>
+                  {label}
                 </span>
-              ),
-              found?.status !== "ready",
-              found?.status === "update" ? `Update ${toolName} to use it here.` : undefined,
-            );
-          })}
-          {option(
-            "t3-code",
-            T3_CODE,
-            <span className="text-muted">A new or existing thread</span>,
-            false,
-          )}
-          {option(
-            "mcp",
-            "Another agent",
-            <span className="inline-flex items-center gap-1 text-muted">
-              <Plug size={12} aria-hidden />
-              Through MCP
-            </span>,
-            false,
-            "Claude Desktop, Cursor, or any local MCP app",
-          )}
-          {option(
-            "link",
-            "Agent link",
-            link.status === "ready" ? (
-              <span className="flex min-w-0 items-center gap-1 text-muted">
-                <Link size={12} aria-hidden className="shrink-0" />
-                <span className="truncate">{link.host}</span>
+                <span className="text-[12px] text-muted">{detail}</span>
               </span>
-            ) : link.status === "loading" ? (
-              <span className="flex text-muted">
-                <LoaderCircle
-                  size={12}
-                  aria-label="Looking for your server account"
-                  className="animate-spin"
-                />
-              </span>
-            ) : (
-              <span className="text-muted">
-                {link.status === "failed" ? "Could not check" : "Not signed in to a server"}
-              </span>
-            ),
-            link.status !== "ready",
-            link.status === "no-server"
-              ? "Sign in to a server to connect Claude, ChatGPT, OpenClaw, or another agent with a link."
-              : link.status === "ready"
-                ? "Claude, ChatGPT, OpenClaw, and other MCP apps"
-                : undefined,
-          )}
+              {!disabled ? (
+                <span
+                  aria-hidden
+                  className={`grid size-3.5 shrink-0 place-items-center rounded-full border-[1.5px] ${choice === value ? "border-accent" : "border-subtle"}`}
+                >
+                  {choice === value ? <span className="size-1.5 rounded-full bg-accent" /> : null}
+                </span>
+              ) : null}
+            </button>
+          ))}
         </div>
       </div>
       {tool !== null ? (
@@ -616,32 +618,17 @@ export function AddAgentSheet(props: {
     ) : choice === "mcp" ? (
       <>
         <div data-testid="agent-add-connect" className="rounded-lg border border-line bg-bg">
-          <div className="flex min-h-11 items-center gap-3 border-b border-line px-3 py-2">
-            <span className="text-[13px] text-ink">Paste this into your agent's MCP settings</span>
-            <span className="ml-auto">
-              <CopyButton
-                label="Copy MCP config"
-                size="button"
-                testId="agent-add-config-copy"
-                disabled={config === null}
-                getText={() => config}
-              />
-            </span>
-          </div>
-          {config !== null ? (
-            <pre className="m-0 overflow-x-auto px-3 py-2.5 font-mono text-[11px] leading-relaxed text-ink">
-              {config}
-            </pre>
-          ) : props.mcpUnavailable ? (
-            <p className="m-0 px-3 py-2.5 text-[12px] text-danger">{props.mcpUnavailable}</p>
-          ) : null}
+          <AgentMcpConfig
+            key={props.workspaceId}
+            config={config}
+            unavailable={props.mcpUnavailable}
+            copyTestId="agent-add-config-copy"
+          />
         </div>
         {config !== null || link.status === "no-server" ? (
           <p data-testid="agent-add-mcp-note" className="m-0 -mt-2 text-[12px] text-muted">
             {[
-              config !== null
-                ? "For local apps on this computer such as Claude Desktop or Cursor. Save the app's MCP config file, then restart the app."
-                : null,
+              config !== null ? MCP_SETUP : null,
               link.status === "no-server"
                 ? "To connect Claude, ChatGPT, or OpenClaw with a link instead, sign in to a server and sync this workspace."
                 : null,
@@ -686,7 +673,10 @@ export function AddAgentSheet(props: {
     ) : null;
 
   return (
-    <Overlay onClose={props.adding ? undefined : props.onCancel}>
+    <Overlay
+      onClose={props.adding ? undefined : props.onCancel}
+      panelProps={{ className: "flex max-h-[calc(100%-1rem)] flex-col" }}
+    >
       <form
         ref={formRef}
         role="dialog"
@@ -698,7 +688,7 @@ export function AddAgentSheet(props: {
           event.preventDefault();
           submit();
         }}
-        className="dohc-elevated dohc-pop-in flex max-h-[calc(100vh-32px)] w-[min(520px,calc(100vw-32px))] flex-col gap-4 overflow-hidden rounded-xl border border-line bg-panel p-5"
+        className="dohc-elevated dohc-pop-in flex min-h-0 w-[min(520px,calc(100vw-32px))] flex-col gap-4 overflow-hidden rounded-xl border border-line bg-panel p-5"
       >
         <div className="flex shrink-0 items-center gap-2">
           {onSetup ? (

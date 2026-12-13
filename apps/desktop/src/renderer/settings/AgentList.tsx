@@ -690,7 +690,7 @@ export function AgentList(props: {
   // A personal agent answers to the same @ as an agent here, so neither takes the other's name.
   const personalKeys = new Set(entries.map((entry) => agentNameKey(entry.agent.name)));
   const takenByPersonal = (name: string) => personalKeys.has(agentNameKey(name));
-  // "No agents yet." waits until every account's agents are known.
+  // The empty state waits until every account's agents are known.
   const personalKnown =
     personal.state.status === "ready" &&
     personal.state.accounts.every((account) => account.roster !== null);
@@ -1386,7 +1386,11 @@ export function AgentList(props: {
         {none ? (
           personalKnown ? (
             <div className="py-12">
-              <EmptyState data-testid="agents-empty" icon={AgentGlyph} title="No agents yet.">
+              <EmptyState
+                data-testid="agents-empty"
+                icon={AgentGlyph}
+                title="Add an agent to help with a list or build an app."
+              >
                 {addAgent}
               </EmptyState>
             </div>

@@ -8,7 +8,7 @@ import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { ChatUnreadWatcher, NO_CHAT_UNREAD, type ChatUnreadSnapshot } from "../shell/chatUnread";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ExplorerChatsSection, type ExplorerChatsSectionProps } from "./ExplorerChatsSection";
-import { chatTabPath } from "./workbenchState";
+import { CHATS_TAB_PATH, chatTabPath } from "./workbenchState";
 
 afterEach(() => {
   cleanup();
@@ -164,6 +164,15 @@ it("lists every eligible chat in the full-height panel with unread first and All
       channel: expect.objectContaining({ id: "group-7", name: "Group 8" }),
     }),
   );
+});
+
+it("leaves the invitation to start a chat in the directory while All chats is open", async () => {
+  directMessages();
+  await renderSection(
+    input({ activeChatPath: CHATS_TAB_PATH, onNewGroup: vi.fn(), onAddAgent: vi.fn() }),
+  );
+  expect(screen.queryByText("Start a chat")).toBeNull();
+  expect(screen.getByTestId("chats-open-tab").getAttribute("aria-current")).toBe("page");
 });
 
 it("uses the watcher snapshot to add, rename, and clear a running mark", async () => {

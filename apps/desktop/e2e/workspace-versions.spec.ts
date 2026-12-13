@@ -398,12 +398,6 @@ test("binary assets switch byte-exactly and binary conflicts resolve by side", a
   }
 });
 
-// A known defect. A merge leaves the merge base where the version started,
-// so a second merge of lines the version changed again asks which copy to
-// keep, though both copies are the person's own. The test expects the clean
-// result, and is marked as failing only once the second merge answers, so a
-// failure before that still fails the run. When the fix lands it passes, and
-// Playwright reports that until the mark goes.
 test("a version merges cleanly a second time after it changes the same lines again", async () => {
   test.setTimeout(180_000);
   const temp = await createTempWorkspace();
@@ -439,7 +433,6 @@ test("a version merges cleanly a second time after it changes the same lines aga
     expect(engineSnapshotText(temp.rootPath, "main", "plan.md")).toBe("second\n");
 
     await editAndMerge("third\n");
-    test.fail(true, "Known M4 (#3211): the second merge asks which copy to keep");
     await expect(page.getByTestId("version-conflict")).toHaveCount(0, { timeout: 5_000 });
     await expect(page.getByTestId("version-merge-status")).toHaveText(/^Merged 1 file into Main$/, {
       timeout: 5_000,

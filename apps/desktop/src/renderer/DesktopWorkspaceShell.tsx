@@ -11252,6 +11252,7 @@ function WorkspaceShell(props: {
                                                           (() => undefined)
                                                         }
                                                         onRestored={onHistoryRestored}
+                                                        onClosePath={closePathTabs}
                                                         onStopAndRestore={stopAndRestore.open}
                                                         onError={reportRestoreError}
                                                         onSettled={clearIdentity}

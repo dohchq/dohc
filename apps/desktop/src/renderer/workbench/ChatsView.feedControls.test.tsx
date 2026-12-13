@@ -1,11 +1,17 @@
 import "../../testing/legendListMock";
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { CHATS_TAB_PATH } from "./workbenchState";
-import { bridgeMock, channel, renderView } from "./ChatsView.testHarness";
+import {
+  bridgeMock,
+  channel,
+  renderView,
+  emitWorkspaceActivity,
+  shareListing,
+} from "./ChatsView.testHarness";
 
 function signedIn() {
   bridgeMock.directConversations.mockResolvedValue({
@@ -22,6 +28,33 @@ const withArchived = {
 };
 
 describe("Posts in a tab", () => {
+  it("keeps a Group invitation when activity opens Posts before the share listing arrives", async () => {
+    const listing = Promise.withResolvers<ReturnType<typeof shareListing>>();
+    bridgeMock.listChatChannelShares.mockReturnValue(listing.promise);
+    renderView(vi.fn(), vi.fn(), { variant: "page", editorTabPath: CHATS_TAB_PATH });
+    await waitFor(() => expect(bridgeMock.listChatChannelShares).toHaveBeenCalled());
+    act(() => emitWorkspaceActivity());
+    await screen.findByTestId("chats-personal-feed");
+    await act(async () => {
+      listing.resolve(
+        shareListing({
+          received: [
+            {
+              shareId: "share-team",
+              channelWireId: "wire-team",
+              subjectName: "Launch team",
+              access: "read-write",
+              granterEmail: "owner@example.com",
+            },
+          ],
+        }),
+      );
+      await listing.promise;
+    });
+    expect(screen.getByTestId("chats-shared-with-you").textContent).toContain("Launch team");
+    expect((screen.getByTestId("chats-join-shared") as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("starts a Group and a message, and lists Archived with Unarchive, with no Chats list open", async () => {
     const user = userEvent.setup();
     signedIn();
@@ -99,8 +132,13 @@ describe("Posts in a tab", () => {
     await user.click(within(directory).getByTestId("chats-channel"));
     expect(onOpenInTab).toHaveBeenCalledWith({ level: "channel", channel: general });
 
-    // Toggling Archived from the Posts header opens one Archived list inside the directory.
-    await user.click(await within(feed).findByTestId("chats-feed-archived"));
+    expect(within(feed).queryByRole("button", { name: "New Group" })).toBeNull();
+    expect(within(feed).queryByRole("button", { name: "New message" })).toBeNull();
+    expect(within(feed).queryByTestId("chats-feed-archived")).toBeNull();
+    await user.click(within(directory).getByRole("button", { name: "New Group" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await user.click(await within(directory).findByTestId("chats-archived-toggle"));
     expect(screen.getAllByTestId("chats-archived-list")).toHaveLength(1);
     expect(within(directory).getByTestId("chats-archived-list").textContent).toContain("trip");
   });

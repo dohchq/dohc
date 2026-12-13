@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { waitForPathMoments } from "./waitForPathMoments";
@@ -38,6 +38,38 @@ it.skipIf(engine.missing)(
     } finally {
       await restarted?.stop();
       await opened.stop();
+    }
+  },
+  60_000,
+);
+
+it.skipIf(engine.missing)(
+  "History keeps a replacement at a deleted note’s path and can remove and undo its own creation",
+  async () => {
+    const { root, capture, stop } = await openRealCapture("outside-replacement");
+    const path = "Forecast.md";
+    const file = join(root, path);
+    const person = { kind: "human", humanId: "person" } as const;
+    try {
+      await writeFile(file, "Saturday\n");
+      const [original] = await waitForPathMoments(capture, path, 1);
+      await unlink(file);
+      await waitForPathMoments(capture, path, 2);
+      await writeFile(file, "Sunday\n");
+      const [replacement] = await waitForPathMoments(capture, path, 3);
+      await writeFile(file, "Sunday at two\n");
+      await waitForPathMoments(capture, path, 4);
+
+      await expect(capture.restoreFileToBeforeMoment(original!.id, person)).rejects.toThrow(
+        "A different file now uses this path",
+      );
+      expect(await readFile(file, "utf8")).toBe("Sunday at two\n");
+      const removed = await capture.restoreFileToBeforeMoment(replacement!.id, person);
+      await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+      await capture.restoreFileToBeforeMoment(removed.restoredMomentId, person);
+      expect(await readFile(file, "utf8")).toBe("Sunday at two\n");
+    } finally {
+      await stop();
     }
   },
   60_000,

@@ -368,7 +368,7 @@ export function VersionsPage(props: {
         <ul
           aria-label="Versions"
           data-testid="versions-page-list"
-          className="-mx-2 m-0 list-none p-0"
+          className="-mx-2 m-0 list-none space-y-1 p-0"
         >
           {listed.map((version) => (
             <VersionRow
@@ -405,7 +405,7 @@ export function VersionsPage(props: {
             <summary className="cursor-pointer py-1 text-[12px] text-muted hover:text-ink">
               Archived ({archived.length})
             </summary>
-            <ul aria-label="Archived versions" className="-mx-2 m-0 list-none p-0">
+            <ul aria-label="Archived versions" className="-mx-2 m-0 list-none space-y-1 p-0">
               {archived.map((version) => (
                 <li
                   key={version.id}
@@ -415,7 +415,7 @@ export function VersionsPage(props: {
                 >
                   <span
                     id={`archived-${version.id}`}
-                    className="min-w-0 flex-1 truncate text-[13px] leading-5 text-muted"
+                    className="min-w-0 flex-1 text-[13px] leading-5 text-muted wrap-anywhere"
                   >
                     {version.name}
                   </span>
@@ -440,17 +440,15 @@ export function VersionsPage(props: {
   return (
     <div
       data-testid="versions-page"
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg [scrollbar-gutter:stable]"
+      className="@container/versions flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-bg [scrollbar-gutter:stable]"
     >
       {/* The document column, so the page lines up with the editor's text. */}
-      <div className="mx-auto flex w-full max-w-[calc(720px+2*var(--dohc-editor-gutter))] flex-1 flex-col px-[var(--dohc-editor-gutter)] pb-6">
+      <div className="mx-auto flex w-full max-w-[calc(720px+2*var(--dohc-editor-gutter))] flex-1 flex-col px-4 pb-6 @md/versions:px-8 @min-[50rem]/versions:px-[var(--dohc-editor-gutter)]">
         {onlyMain ? (
           <h2 className="sr-only">Versions</h2>
         ) : (
-          <header className="flex shrink-0 items-center justify-between gap-4 pb-4 pt-10">
-            <h2 className="m-0 flex h-8 min-w-0 items-center text-base font-semibold text-ink">
-              Versions
-            </h2>
+          <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 pb-4 pt-5 @md/versions:pt-10">
+            <h2 className="m-0 flex h-8 items-center text-base font-semibold text-ink">Versions</h2>
             {ready ? newVersion : null}
           </header>
         )}
@@ -572,7 +570,7 @@ function VersionRow(props: {
       data-testid="versions-page-row"
       data-version-id={version.id}
       aria-current={props.active || undefined}
-      className="dohc-focus-row group flex items-center gap-2 rounded-md px-2 py-2 hover:bg-hover"
+      className={`dohc-focus-row flex flex-wrap items-center gap-2 rounded-lg px-2 py-3 ${props.active ? "bg-hue-teal/5 ring-1 ring-inset ring-hue-teal/20" : "hover:bg-hover"}`}
     >
       <span className="flex h-5 w-4 shrink-0 items-center justify-center self-start">
         {props.active ? <Check size={14} aria-hidden className="text-accent" /> : null}
@@ -582,13 +580,12 @@ function VersionRow(props: {
           <span aria-hidden className={`size-1.5 rounded-full ${versionDotClass(version.id)}`} />
         )}
       </span>
-      <div className="min-w-0 flex-1">
-        {/* The name gives way before Current does. */}
+      <div className="min-w-0 flex-[1_1_min(12rem,75%)]">
         <div className="flex min-w-0 items-baseline gap-2">
           <div
             id={nameId}
             data-testid="versions-page-name"
-            className="truncate text-[13px] font-medium leading-5 text-ink"
+            className="min-w-0 text-sm font-medium leading-5 text-ink wrap-anywhere"
           >
             {version.name}
           </div>
@@ -597,17 +594,15 @@ function VersionRow(props: {
             <span
               aria-hidden
               data-testid="versions-page-current"
-              className="shrink-0 text-[12px] leading-5 text-muted"
+              className="shrink-0 text-[12px] font-medium leading-5 text-hue-teal"
             >
               Current
             </span>
           ) : null}
         </div>
-        {/* One line that cuts off before the row's actions on a narrow tab,
-            after the count to decide, which it never cuts. */}
         <div
           data-testid="versions-page-details"
-          className="flex min-h-4 gap-3 text-[12px] leading-4 text-muted"
+          className="mt-0.5 flex min-h-4 flex-wrap gap-x-3 gap-y-1 text-[12px] leading-4 text-muted wrap-anywhere"
         >
           {toDecide ? (
             <span
@@ -618,69 +613,59 @@ function VersionRow(props: {
               {toDecide.more ? "+" : ""} to decide
             </span>
           ) : null}
-          <span className="min-w-0 truncate">
-            {parts.map(([key, part], index) => (
-              <span key={key} className={index > 0 ? "ml-3" : undefined}>
-                {part}
-              </span>
-            ))}
-          </span>
+          {parts.map(([key, part]) => (
+            <span key={key}>{part}</span>
+          ))}
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-2">
-        {/* Shown on hover and while keyboard focus is on one of them, and always
-            on the version you're in. A click on the row's text focuses the row,
-            which doesn't hold them open. */}
-        <div
-          className={`flex items-center gap-2 transition-opacity ${props.active ? "" : "opacity-70 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100"}`}
-        >
-          {props.active ? null : (
-            <SecondaryButton
-              size="row"
-              data-testid="versions-page-switch"
-              {...rowAction(props.onSwitch)}
-            >
-              Switch
-            </SecondaryButton>
-          )}
-          {isMain ? null : (
-            <SecondaryButton
-              size="row"
-              data-testid="versions-page-compare"
-              aria-describedby={nameId}
-              onClick={props.onCompare}
-            >
-              Compare
-            </SecondaryButton>
-          )}
-          {isMain || toDecide || !version.canMergeIntoMain ? null : (
-            <SecondaryButton
-              size="row"
-              data-testid="versions-page-merge"
-              {...rowAction(props.onMerge)}
-            >
-              Merge into Main
-            </SecondaryButton>
-          )}
-          {isMain || toDecide || !version.canMergeIntoMain ? null : (
-            <SecondaryButton
-              size="row"
-              data-testid="versions-page-update"
-              {...rowAction(props.onUpdate)}
-            >
-              Update from Main
-            </SecondaryButton>
-          )}
-          {isMain || props.active ? null : (
-            <SecondaryButton
-              size="row"
-              data-testid="versions-page-archive"
-              {...rowAction(props.onArchive)}
-            >
-              Archive
-            </SecondaryButton>
-          )}
-        </div>
+
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {props.active ? null : (
+          <SecondaryButton
+            size="row"
+            data-testid="versions-page-switch"
+            {...rowAction(props.onSwitch)}
+          >
+            Switch
+          </SecondaryButton>
+        )}
+        {isMain ? null : (
+          <SecondaryButton
+            size="row"
+            data-testid="versions-page-compare"
+            aria-describedby={nameId}
+            onClick={props.onCompare}
+          >
+            Compare
+          </SecondaryButton>
+        )}
+        {isMain || toDecide || !version.canMergeIntoMain ? null : (
+          <SecondaryButton
+            size="row"
+            data-testid="versions-page-merge"
+            {...rowAction(props.onMerge)}
+          >
+            Merge into Main
+          </SecondaryButton>
+        )}
+        {isMain || toDecide || !version.canMergeIntoMain ? null : (
+          <SecondaryButton
+            size="row"
+            data-testid="versions-page-update"
+            {...rowAction(props.onUpdate)}
+          >
+            Update from Main
+          </SecondaryButton>
+        )}
+        {isMain || props.active ? null : (
+          <SecondaryButton
+            size="row"
+            data-testid="versions-page-archive"
+            {...rowAction(props.onArchive)}
+          >
+            Archive
+          </SecondaryButton>
+        )}
         {/* Always shown while files wait. It opens the review the merge's
             notice opens, which lists every open conflict, not only this
             version's. */}
