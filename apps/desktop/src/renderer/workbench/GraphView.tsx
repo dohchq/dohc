@@ -1,7 +1,9 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   FileText,
-  GitFork,
+  Focus,
+  PanelRight,
+  Waypoints,
   ListFilter,
   MessageSquare,
   RefreshCw,
@@ -79,7 +81,6 @@ type GraphState =
 type GraphVariant = "panel" | "page";
 
 const EMPTY_GRAPH = emptyGraph();
-const ROW_HEIGHT = 28;
 const SEARCH_RESULTS = 8;
 
 // Settings last for the session, one set per workspace and surface.
@@ -261,14 +262,20 @@ function buildModel(
   return { nodes, sources, links, index, kindCounts, local };
 }
 
-function groupsFor(model: GraphViewModel, groups: GraphSettingsValue["groups"]): Int16Array {
+function groupsFor(
+  model: GraphViewModel,
+  groups: GraphSettingsValue["groups"],
+  page = false,
+): Int16Array {
   const result = new Int16Array(model.nodes.length).fill(-1);
   const queries = groups
     .map((group) => ({ query: group.query.trim().toLocaleLowerCase(), hue: group.hue }))
     .filter((group) => group.query);
   if (!queries.length) {
     model.sources.forEach((node, i) => {
-      result[i] = STRUCTURAL_KIND_HUE[graphKind(node)] ?? -1;
+      result[i] =
+        STRUCTURAL_KIND_HUE[graphKind(node)] ??
+        (page && graphKind(node) === "page" && model.nodes[i]!.degree > 0 ? 0 : -1);
     });
     return result;
   }
@@ -341,21 +348,26 @@ function GraphRows(props: {
   groups: Int16Array;
   activePath: string | null;
   onOpen: (node: GraphNode, openIn?: OpenIn) => void;
+  onExplore?: (path: string) => void;
   onFocusNode: (index: number) => void;
   onPointNode: (index: number) => void;
 }) {
   const folders = useGraphFolders(props.model);
-  // Rows keep their places: sorted by title, never by which page is open.
-  const order = useMemo(
-    () =>
-      props.model.sources
-        .map((node, index) => ({ node, index }))
-        .sort(
+  const directory = !!props.onExplore;
+  const rowHeight = directory ? 38 : 28;
+  const order = useMemo(() => {
+    const rows = props.model.sources.map((node, index) => ({ node, index }));
+    return directory
+      ? props.model.local
+        ? rows.sort(
+            (a, b) => props.model.nodes[b.index]!.degree - props.model.nodes[a.index]!.degree,
+          )
+        : rows
+      : rows.sort(
           (a, b) =>
             a.node.title.localeCompare(b.node.title) || a.node.path.localeCompare(b.node.path),
-        ),
-    [props.model],
-  );
+        );
+  }, [props.model, directory]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 480 });
   useLayoutEffect(() => {
@@ -369,17 +381,17 @@ function GraphRows(props: {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const first = Math.max(0, Math.floor(viewport.top / ROW_HEIGHT) - 8);
-  const last = Math.min(order.length, Math.ceil((viewport.top + viewport.height) / ROW_HEIGHT) + 8);
+  const first = Math.max(0, Math.floor(viewport.top / rowHeight) - 8);
+  const last = Math.min(order.length, Math.ceil((viewport.top + viewport.height) / rowHeight) + 8);
 
   function moveFocus(from: number, delta: number) {
     const target = Math.max(0, Math.min(order.length - 1, from + delta));
     const element = scrollRef.current;
     if (!element) return;
-    const top = target * ROW_HEIGHT;
+    const top = target * rowHeight;
     if (top < element.scrollTop) element.scrollTop = top;
-    else if (top + ROW_HEIGHT > element.scrollTop + element.clientHeight)
-      element.scrollTop = top + ROW_HEIGHT - element.clientHeight;
+    else if (top + rowHeight > element.scrollTop + element.clientHeight)
+      element.scrollTop = top + rowHeight - element.clientHeight;
     setViewport({ top: element.scrollTop, height: element.clientHeight || viewport.height });
     requestAnimationFrame(() =>
       element.querySelector<HTMLElement>(`[data-row="${target}"]`)?.focus(),
@@ -398,55 +410,69 @@ function GraphRows(props: {
       }
       className="min-h-0 flex-1 overflow-y-auto px-1 py-2"
     >
-      <div style={{ height: order.length * ROW_HEIGHT, position: "relative" }}>
+      <div style={{ height: order.length * rowHeight, position: "relative" }}>
         {order.slice(first, last).map(({ node, index }, offset) => {
           const row = first + offset;
           const active = node.path === props.activePath;
           return (
-            <button
+            <div
               key={node.path}
-              type="button"
-              data-testid="graph-file-row"
-              data-path={node.path}
-              data-active={active ? "true" : "false"}
-              data-row={row}
-              title={nodeSubtitle(node)}
-              style={{ position: "absolute", top: row * ROW_HEIGHT, left: 0, right: 0 }}
-              onClick={() => props.onOpen(node)}
-              {...middleClick(() => props.onOpen(node, "tab"))}
-              onFocus={() => props.onFocusNode(index)}
-              onBlur={() => props.onFocusNode(-1)}
-              onMouseEnter={() => props.onPointNode(index)}
-              onMouseLeave={() => props.onPointNode(-1)}
-              onKeyDown={(event) => {
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                  event.preventDefault();
-                  moveFocus(row, event.key === "ArrowDown" ? 1 : -1);
-                }
-              }}
-              className={`dohc-focus-row flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-75 ${
-                active
-                  ? "bg-selected font-medium text-ink"
-                  : "text-muted hover:bg-hover hover:text-ink"
-              }`}
+              className="group/row absolute inset-x-0 flex items-center gap-1"
+              style={{ top: row * rowHeight, height: rowHeight }}
             >
-              <GraphGlyph
-                kind={graphKind(node)}
-                className={markTone(props.groups[index] ?? -1, active)}
-              />
-              <span className="min-w-0 flex-1 truncate">
-                {node.title}
-                {folders.get(node.path) ? (
-                  <>
-                    {" "}
-                    <span className="ml-1 text-[12px] text-subtle">{folders.get(node.path)}</span>
-                  </>
-                ) : null}
-              </span>
-              <span className="text-[12px] tabular-nums text-subtle">
-                {props.model.nodes[index]!.degree.toLocaleString()}
-              </span>
-            </button>
+              <button
+                type="button"
+                data-testid="graph-file-row"
+                data-path={node.path}
+                data-active={active ? "true" : "false"}
+                data-row={row}
+                title={nodeSubtitle(node)}
+                onClick={() => props.onOpen(node)}
+                {...middleClick(() => props.onOpen(node, "tab"))}
+                onFocus={() => props.onFocusNode(index)}
+                onBlur={() => props.onFocusNode(-1)}
+                onMouseEnter={() => props.onPointNode(index)}
+                onMouseLeave={() => props.onPointNode(-1)}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    moveFocus(row, event.key === "ArrowDown" ? 1 : -1);
+                  }
+                }}
+                className={`dohc-focus-row flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors ${directory ? "h-9" : "h-7"} ${
+                  active
+                    ? "bg-selected font-medium text-ink"
+                    : "text-muted hover:bg-hover hover:text-ink"
+                }`}
+              >
+                <GraphGlyph
+                  kind={graphKind(node)}
+                  className={markTone(props.groups[index] ?? -1, active)}
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  {node.title}
+                  {folders.get(node.path) ? (
+                    <>
+                      {" "}
+                      <span className="ml-1 text-[12px] text-subtle">{folders.get(node.path)}</span>
+                    </>
+                  ) : null}
+                </span>
+                <span className="text-[12px] tabular-nums text-subtle">
+                  {props.model.nodes[index]!.degree.toLocaleString()}
+                </span>
+              </button>
+              {props.onExplore ? (
+                <IconButton
+                  aria-label={`Focus on ${node.title}`}
+                  title={`Focus on ${nodeSubtitle(node)}`}
+                  onClick={() => props.onExplore?.(node.path)}
+                  className="mr-1 shrink-0 group-hover/row:text-ink"
+                >
+                  <Focus size={15} aria-hidden />
+                </IconButton>
+              ) : null}
+            </div>
           );
         })}
       </div>
@@ -465,6 +491,7 @@ function GraphSearch(props: {
   const folders = useGraphFolders(props.model);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const selected = useRef<HTMLLIElement>(null);
   const matches = useMemo(
     () => searchMatches(props.model, props.value),
     [props.model, props.value],
@@ -474,11 +501,12 @@ function GraphSearch(props: {
   // The combobox names the active option itself, so it only lights the node.
   const { onPointNode } = props;
   useEffect(() => {
+    selected.current?.scrollIntoView?.({ block: "nearest" });
     onPointNode(activeMatch ? activeMatch.index : -1);
   }, [activeMatch, onPointNode]);
 
   return (
-    <div className="relative w-56 min-w-0 shrink">
+    <div className="relative w-64 min-w-0 shrink">
       <Search
         size={13}
         aria-hidden
@@ -520,7 +548,7 @@ function GraphSearch(props: {
             }
           }
         }}
-        className="h-7 w-full rounded-md border border-line bg-bg pl-7 pr-7 text-[13px] text-ink placeholder:text-subtle focus:border-ink"
+        className="h-8 w-full rounded-lg border border-line bg-panel pl-8 pr-7 text-[13px] text-ink placeholder:text-subtle focus:border-ink"
       />
       {props.value.length > 0 ? (
         <button
@@ -539,11 +567,12 @@ function GraphSearch(props: {
           id="graph-search-results"
           role="listbox"
           aria-label="Matching items"
-          className="dohc-popover dohc-pop-in absolute right-0 top-8 z-20 w-72 rounded-lg border border-line bg-panel p-1"
+          className="dohc-popover dohc-pop-in absolute right-0 top-9 z-20 max-h-[45vh] w-full overflow-auto rounded-lg border border-line bg-panel p-1"
         >
           {matches.map(({ node, index }, position) => (
             <li
               key={node.path}
+              ref={activeMatch?.index === index ? selected : undefined}
               id={`graph-search-option-${index}`}
               role="option"
               aria-selected={activeMatch?.index === index}
@@ -553,7 +582,7 @@ function GraphSearch(props: {
               onMouseEnter={() => setActive(position)}
               onClick={() => props.onOpen(props.model.sources[index]!)}
               onAuxClick={onMiddleAuxClick(() => props.onOpen(props.model.sources[index]!, "tab"))}
-              className={`flex h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] ${
+              className={`flex h-9 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] ${
                 activeMatch?.index === index ? "bg-selected text-ink" : "text-muted"
               }`}
             >
@@ -1015,23 +1044,53 @@ export function GraphView(props: {
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  const [showList, setShowList] = useState<boolean | null>(null);
+  const [center, setCenter] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const listVisible = showList ?? !compact;
+  useLayoutEffect(() => {
+    const el = frame.current;
+    if (!el || variant !== "page" || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([box]) => setCompact(box!.contentRect.width < 760));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [variant]);
+  useLayoutEffect(() => {
+    setShowList(null);
+  }, [compact]);
+  useLayoutEffect(() => {
+    setCenter(null);
+    setSearch("");
+    setShowList(null);
+  }, [settingsKey]);
   const deferredSearch = useDeferredValue(search);
   // The side panel is the open page's local graph; with no page open in the
   // graph, it shows the whole workspace.
-  const localPath = variant === "panel" ? shownPath : null;
+  const localPath = variant === "panel" ? shownPath : center;
   const model = useMemo(
     () =>
       buildModel(
         graph,
         { hidden: settings.hidden, orphans: settings.orphans, depth: settings.depth },
-        variant === "page" ? deferredSearch : "",
+        variant === "page" && !localPath ? deferredSearch : "",
         localPath,
       ),
     [graph, settings.hidden, settings.orphans, settings.depth, deferredSearch, localPath, variant],
   );
-  const groups = useMemo(() => groupsFor(model, settings.groups), [model, settings.groups]);
-  const activeIndex = shownPath === null ? -1 : (model.index.get(shownPath) ?? -1);
+  const groups = useMemo(
+    () => groupsFor(model, settings.groups, variant === "page"),
+    [model, settings.groups, variant],
+  );
+  const activePath = localPath ?? shownPath;
+  const activeIndex = activePath === null ? -1 : (model.index.get(activePath) ?? -1);
+  const focused = variant === "page" && model.local ? model.nodes[activeIndex] : undefined;
+  const exitFocus = useRef<HTMLButtonElement>(null);
+  const listToggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (center && !model.local && scopedState.status === "ready") setCenter(null);
+  }, [center, model.local, scopedState.status]);
   const [focusIndex, setFocusIndex] = useState(-1);
   // A pointed node is lit without keyboard focus: a hovered row or the search's active option.
   const [pointIndex, setPointIndex] = useState(-1);
@@ -1088,7 +1147,7 @@ export function GraphView(props: {
       links={model.links}
       groups={groups}
       activeIndex={activeIndex}
-      activePath={shownPath}
+      activePath={activePath}
       focusIndex={focusIndex}
       pointIndex={pointIndex}
       display={settings.display}
@@ -1096,8 +1155,14 @@ export function GraphView(props: {
       approvalSurge={approvalSurge}
       surface={variant === "page" ? "bg" : "panel"}
       local={model.local}
-      label={model.local ? "Links to and from the open page" : "Workspace graph"}
-      className={variant === "page" ? "h-full w-full" : "h-72 w-full shrink-0"}
+      label={
+        focused
+          ? `Links to and from ${focused.title}`
+          : model.local
+            ? "Links to and from the open page"
+            : "Workspace graph"
+      }
+      className={variant === "page" ? "h-full min-w-0 flex-1" : "h-72 w-full shrink-0"}
       controls={variant === "page"}
       onOpen={openIndex}
       onFocusChange={setFocusIndex}
@@ -1106,19 +1171,25 @@ export function GraphView(props: {
 
   return (
     <div
+      ref={frame}
       data-testid="graph-view"
       data-state={loadingBlank ? "loading" : scopedState.status}
       data-variant={variant}
       className={
-        variant === "page" ? "flex min-h-0 flex-1 flex-col bg-bg" : "flex min-h-0 flex-1 flex-col"
+        variant === "page"
+          ? "@container/graph flex min-h-0 min-w-0 flex-1 flex-col bg-bg"
+          : "flex min-h-0 flex-1 flex-col"
       }
     >
       <div
-        className={`flex h-9 shrink-0 items-center border-b border-line px-3 ${variant === "page" ? "gap-2" : "gap-1"}`}
+        className={`flex shrink-0 items-center border-b border-line ${variant === "page" ? "h-14 gap-2 px-4 @max-[30rem]/graph:gap-1 @max-[30rem]/graph:px-2" : "h-9 gap-1 px-3"}`}
       >
         {/* The side panel's own title names the Graph, so its row keeps the room for the counts. */}
         {variant === "page" ? (
-          <GitFork size={13} aria-hidden className="shrink-0 text-subtle" />
+          <span className="mr-2 flex shrink-0 items-center gap-2 font-serif text-[22px] tracking-tight text-ink @max-[34rem]/graph:hidden">
+            <Waypoints size={18} aria-hidden className="text-hue-teal" />
+            Graph
+          </span>
         ) : model.local ? (
           <span
             data-testid="graph-local-badge"
@@ -1129,7 +1200,7 @@ export function GraphView(props: {
         ) : null}
         <span
           title={counts}
-          className="flex min-w-0 items-center gap-1 overflow-hidden text-[12px] tabular-nums text-muted"
+          className={`flex min-w-0 items-center gap-1 overflow-hidden text-[12px] tabular-nums text-muted ${variant === "page" ? "@max-[41rem]/graph:sr-only" : ""}`}
         >
           <span className="shrink-0">
             <output data-testid="graph-doc-count">{itemCount}</output>,
@@ -1138,7 +1209,7 @@ export function GraphView(props: {
             {linkCount}
           </output>
         </span>
-        {notice && variant === "page" ? (
+        {notice && variant === "page" && !compact ? (
           <span
             data-testid="graph-unresolved-count"
             title={notice}
@@ -1169,7 +1240,23 @@ export function GraphView(props: {
           </p>
         ) : null}
         <span className="ml-auto" />
-        {variant === "page" ? (
+        {focused ? (
+          <button
+            ref={exitFocus}
+            type="button"
+            aria-label="Exit focus"
+            title="Exit focus"
+            onClick={() => {
+              setCenter(null);
+              listToggle.current?.focus();
+            }}
+            className="flex h-8 min-w-0 items-center gap-2 rounded-lg bg-hue-teal/10 px-2 text-[13px] font-medium text-hue-teal hover:bg-hue-teal/15"
+          >
+            <Focus size={15} aria-hidden className="shrink-0" />
+            <span className="truncate">{focused.title}</span>
+            <X size={14} aria-hidden className="shrink-0" />
+          </button>
+        ) : variant === "page" ? (
           <GraphSearch
             value={search}
             model={model}
@@ -1188,7 +1275,7 @@ export function GraphView(props: {
             onClick={() => setIncludeChatMentions((value) => !value)}
             className="shrink-0"
           >
-            <MessageSquare size={13} aria-hidden />
+            <MessageSquare size={15} aria-hidden />
           </IconButton>
         ) : null}
         <IconButton
@@ -1197,7 +1284,7 @@ export function GraphView(props: {
           onClick={load}
           className="shrink-0"
         >
-          <RefreshCw size={13} aria-hidden />
+          <RefreshCw size={15} aria-hidden />
         </IconButton>
         <IconButton
           ref={settingsTriggerRef}
@@ -1205,11 +1292,29 @@ export function GraphView(props: {
           aria-label="Graph settings"
           aria-pressed={settingsOpen}
           title="Graph settings"
-          onClick={() => setSettingsOpen((open) => !open)}
+          onClick={() => {
+            setSettingsOpen((open) => !open);
+            if (compact) setShowList(false);
+          }}
           className="shrink-0"
         >
-          <SlidersHorizontal size={13} aria-hidden />
+          <SlidersHorizontal size={15} aria-hidden />
         </IconButton>
+        {variant === "page" ? (
+          <IconButton
+            ref={listToggle}
+            aria-label="Graph items"
+            title="Graph items"
+            aria-pressed={listVisible}
+            onClick={() => {
+              setSettingsOpen(false);
+              setShowList(!listVisible);
+            }}
+            className="shrink-0"
+          >
+            <PanelRight size={16} aria-hidden />
+          </IconButton>
+        ) : null}
       </div>
 
       {empty ? (
@@ -1222,6 +1327,31 @@ export function GraphView(props: {
               : "relative flex min-h-0 flex-1 flex-col"
           }
         >
+          {variant === "page" && !loadingBlank ? (
+            <div className="relative flex min-w-0 flex-1">
+              {canvas}
+              {model.nodes.length === 0 && scopedState.status === "ready" ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 text-center">
+                  <p className="m-0 max-w-full text-sm text-muted wrap-anywhere">
+                    {deferredSearch.trim()
+                      ? `No items match "${deferredSearch.trim()}".`
+                      : "No items match these filters."}
+                  </p>
+                  <button
+                    type="button"
+                    className="rounded-md border border-line bg-panel px-3 py-1.5 text-[13px] hover:bg-hover"
+                    onClick={() =>
+                      deferredSearch.trim()
+                        ? setSearch("")
+                        : setSettings({ ...settings, hidden: [], orphans: true })
+                    }
+                  >
+                    {deferredSearch.trim() ? "Clear search" : "Show all items"}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           {loadingBlank ? (
             <div
               className={
@@ -1236,21 +1366,44 @@ export function GraphView(props: {
                 </p>
               ) : null}
             </div>
-          ) : (
+          ) : variant === "panel" ? (
             canvas
-          )}
+          ) : null}
           {scopedState.status === "error" ? (
             <div className="absolute left-2 top-2">
               <RetryRow testId="graph-retry" onRetry={load} />
             </div>
           ) : null}
-          {!loadingBlank &&
-          model.nodes.length === 0 &&
-          deferredSearch.trim() &&
-          variant === "page" ? (
-            <p className="absolute inset-x-0 top-1/2 text-center text-sm text-muted">
-              {`No items match "${deferredSearch.trim()}".`}
-            </p>
+          {variant === "page" && listVisible && !loadingBlank && model.nodes.length > 0 ? (
+            <aside
+              aria-label="Graph items"
+              className={`flex min-h-0 flex-col border-l border-line bg-panel ${compact ? "absolute inset-y-0 right-0 z-10 w-64 max-w-full shadow-lg" : "w-64 shrink-0"}`}
+            >
+              <div className="flex h-11 shrink-0 items-center justify-between gap-1 border-b border-line px-3 text-[13px] font-medium">
+                <span>
+                  {focused
+                    ? "Nearby items"
+                    : deferredSearch.trim()
+                      ? "Search results"
+                      : "Most linked"}
+                </span>
+                <span className="text-[12px] font-normal tabular-nums text-muted">{itemCount}</span>
+              </div>
+              <GraphRows
+                key={focused?.path ?? ""}
+                model={model}
+                groups={groups}
+                activePath={activePath}
+                onOpen={openNode}
+                onFocusNode={setFocusIndex}
+                onPointNode={setPointIndex}
+                onExplore={(path) => {
+                  setCenter(path);
+                  if (compact) setShowList(false);
+                  requestAnimationFrame(() => exitFocus.current?.focus());
+                }}
+              />
+            </aside>
           ) : null}
           {settingsOpen ? (
             <GraphSettings
@@ -1258,6 +1411,7 @@ export function GraphView(props: {
               counts={model.kindCounts}
               curved={curvesLinks(model.links.map(([, , kind = LINK_STYLE.prose]) => kind))}
               local={variant === "panel"}
+              focused={!!focused}
               triggerRef={settingsTriggerRef}
               onChange={setSettings}
               onClose={() => setSettingsOpen(false)}

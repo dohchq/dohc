@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ExternalLink, LoaderCircle, Plus, Search } from "lucide-react";
+import { ExternalLink, LoaderCircle, Check, MessageSquare, Plus, Search } from "lucide-react";
 import type {
   T3CodeAccess as T3CodeMode,
   T3CodeConnectionState,
@@ -11,7 +11,7 @@ import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { cornerTime } from "../relativeTime";
 import { FieldError, GhostButton, PrimaryButton, RetryRow, SecondaryButton } from "../ui/controls";
-import { useRadioGroup } from "../ui/SegmentedControl";
+import { SEGMENT_TRACK, segmentOption, useRadioGroup } from "../ui/SegmentedControl";
 import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -345,8 +345,10 @@ function T3CodeAllowHere(props: {
                 data-testid={`t3-code-allow-mode-${mode.value}`}
                 aria-labelledby={`${id}-${mode.value}`}
                 aria-describedby={`${id}-${mode.value}-line`}
-                className={`grid grid-cols-[14px_minmax(0,1fr)] items-center gap-x-2.5 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors duration-75 ${
-                  checked ? "bg-selected text-ink" : "text-muted hover:bg-hover hover:text-ink"
+                className={`grid grid-cols-[14px_minmax(0,1fr)] items-center gap-x-2.5 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors ${
+                  checked
+                    ? "bg-accent/10 font-medium text-ink"
+                    : "text-muted hover:bg-hover hover:text-ink"
                 }`}
               >
                 <span
@@ -360,7 +362,7 @@ function T3CodeAllowHere(props: {
                 <span id={`${id}-${mode.value}`}>{mode.label}</span>
                 <span
                   id={`${id}-${mode.value}-line`}
-                  className="col-start-2 text-[12px] text-muted"
+                  className="col-start-2 text-[12px] font-normal text-muted"
                 >
                   {mode.line}
                 </span>
@@ -444,11 +446,10 @@ export function T3CodeAllow(props: { access: T3CodeAccess; size?: "row" }) {
     return (
       <div data-testid="t3-code-allow" className="flex flex-col gap-3 text-[12px] text-muted">
         <div className="flex flex-col gap-2">
-          <p className="m-0 text-[13px] text-ink">dohc creates its own sign-in in T3 Code.</p>
+          <p className="m-0 text-[13px] text-ink">Choose what dohc can access</p>
           <p className="m-0">
-            With it, dohc can read and message threads that run with the mode you choose or lower.
-            dohc lists your threads so you can pick one, and only reads or messages threads you
-            connect to agents.
+            dohc creates its own sign-in for threads at this mode or lower. It lists your threads,
+            but only reads and messages the ones you connect to agents.
           </p>
         </div>
         <T3CodeAllowHere access={access} size={props.size} />
@@ -578,7 +579,7 @@ export function moveInRadioGroup(event: KeyboardEvent<HTMLDivElement>, list: HTM
 }
 
 export const THREAD_ROW =
-  "dohc-focus-row flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-75";
+  "dohc-focus-row flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors";
 
 // One page of a project's threads, newest first. Each page owns its read, so
 // an answer for an older project, search or page never reaches the list.
@@ -593,6 +594,7 @@ function ThreadPage(props: {
   holdsTabStop: boolean;
   onPick: (thread: T3CodeThreadChoice) => void;
   onMore: (cursor: number) => void;
+  checkAccess: () => Promise<void>;
 }) {
   const { projectId, query, cursor } = props;
   const read = useWorkspaceQuery<T3CodeThreadPage>(useWorkspaceSession(), {
@@ -604,6 +606,10 @@ function ThreadPage(props: {
         ...(cursor === null ? {} : { cursor }),
       }),
   });
+  const { checkAccess } = props;
+  useEffect(() => {
+    if (read.error !== null) void checkAccess();
+  }, [read.error, checkAccess]);
   if (read.error !== null)
     return (
       <RetryRow testId="t3-code-threads-retry" onRetry={() => void read.retry()}>
@@ -646,6 +652,11 @@ function ThreadPage(props: {
                 : "text-muted hover:bg-hover hover:text-ink"
             }`}
           >
+            {checked ? (
+              <Check size={15} aria-hidden className="shrink-0 text-accent" />
+            ) : (
+              <MessageSquare size={14} aria-hidden className="shrink-0 text-subtle" />
+            )}
             <span className="min-w-0 flex-1 truncate" title={thread.title}>
               {thread.title}
             </span>
@@ -677,6 +688,7 @@ function ThreadPage(props: {
 }
 
 export type T3CodeNewThread = {
+  created: boolean;
   title: string;
   picked: boolean;
   onPick: (projectId: string) => void;
@@ -687,19 +699,12 @@ export type T3CodeNewThread = {
 const modelValue = (model: T3CodeModelChoice) => JSON.stringify([model.instanceId, model.model]);
 
 function NewThreadModel(props: { newThread: T3CodeNewThread }) {
-  const { picked, model, onModel } = props.newThread;
+  const { model, onModel } = props.newThread;
   const id = useId();
   const read = useWorkspaceQuery(useWorkspaceSession(), {
     key: "t3-code-models",
     load: () => bridge().listT3CodeModels({}),
-    manual: true,
   });
-  const unread = read.value === undefined && !read.pending && read.error === null;
-  const { retry } = read;
-  useEffect(() => {
-    if (picked && unread) void retry();
-  }, [picked, unread, retry]);
-  if (!picked) return null;
   if (read.error !== null)
     return (
       <RetryRow testId="t3-code-models-retry" onRetry={() => void read.retry()}>
@@ -743,7 +748,13 @@ function NewThreadModel(props: { newThread: T3CodeNewThread }) {
   );
 }
 
-export function T3CodeThreadPicker(props: {
+const threadModes = [
+  { value: "existing", label: "Existing thread", icon: MessageSquare },
+  { value: "new", label: "New thread", icon: Plus },
+] as const;
+
+function T3CodeThreadPicker(props: {
+  checkAccess: () => Promise<void>;
   picked: string | null;
   onPick: (thread: T3CodeThreadChoice | null) => void;
   newThread?: T3CodeNewThread;
@@ -764,19 +775,31 @@ export function T3CodeThreadPicker(props: {
   const threadLabel = useId();
   const errorId = useId();
   const list = useRef<HTMLDivElement>(null);
-  const { onPick } = props;
+  const { onPick, newThread, checkAccess } = props;
+  const all = projects.value?.projects;
+  const projectId = all?.find((project) => project.id === chosenProject)?.id ?? all?.[0]?.id;
+  const mode = newThread?.picked ? "new" : "existing";
+  const group = useRadioGroup({
+    options: threadModes,
+    value: mode,
+    onChange: (next) => {
+      if (next === mode || !projectId) return;
+      if (next === "new") newThread?.onPick(projectId);
+      else onPick(null);
+    },
+  });
+  useEffect(() => {
+    if (projects.error !== null) void checkAccess();
+  }, [projects.error, checkAccess]);
   // A picker that goes away takes its choice with it. One that comes back
   // starts on the first project, where the old choice may not be listed.
   useEffect(() => () => onPick(null), [onPick]);
   useEffect(() => {
     const next = typed.trim();
     if (next === query) return;
-    const timer = window.setTimeout(() => {
-      setQuery(next);
-      onPick(null);
-    }, SEARCH_REST_MS);
+    const timer = window.setTimeout(() => setQuery(next), SEARCH_REST_MS);
     return () => window.clearTimeout(timer);
-  }, [typed, query, onPick]);
+  }, [typed, query]);
 
   if (projects.error !== null)
     return (
@@ -784,17 +807,21 @@ export function T3CodeThreadPicker(props: {
         {ipcErrorMessage(projects.error, "dohc could not list your T3 Code projects.")}
       </RetryRow>
     );
-  if (projects.value === undefined)
+  if (!all)
     return (
       <PendingState testId="t3-code-projects-loading" label="Loading your T3 Code projects…" />
     );
-  const all = projects.value.projects;
-  const projectId = all.find((project) => project.id === chosenProject)?.id ?? all[0]?.id;
   if (projectId === undefined)
     return (
-      <p data-testid="t3-code-projects-empty" className="m-0 text-[13px] text-muted">
-        T3 Code has no projects yet.
-      </p>
+      <div
+        data-testid="t3-code-projects-empty"
+        className="flex items-center justify-between gap-3 text-[13px] text-muted"
+      >
+        Create a project in T3 Code, then refresh.
+        <SecondaryButton onClick={() => void projects.retry()} disabled={projects.pending}>
+          Refresh
+        </SecondaryButton>
+      </div>
     );
   const listKey = JSON.stringify([projectId, query]);
   const cursors = more.list === listKey ? more.cursors : [];
@@ -811,8 +838,12 @@ export function T3CodeThreadPicker(props: {
           data-testid="t3-code-project"
           value={projectId}
           onChange={(event) => {
-            setChosenProject(event.currentTarget.value);
-            onPick(null);
+            const next = event.currentTarget.value;
+            setChosenProject(next);
+            setTyped("");
+            setQuery("");
+            if (newThread?.picked) newThread.onPick(next);
+            else onPick(null);
           }}
           className="h-8 w-full rounded-md border border-line bg-bg px-2 text-[13px] text-ink focus:border-ink"
         >
@@ -823,88 +854,106 @@ export function T3CodeThreadPicker(props: {
           ))}
         </select>
       </div>
-      <div className="flex flex-col gap-1.5">
-        <span id={threadLabel} className="text-[12px] text-muted">
-          Thread
-        </span>
-        <div className="relative">
-          <Search
-            size={14}
-            aria-hidden
-            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle"
-          />
-          <input
-            id={props.searchId}
-            type="search"
-            data-testid="t3-code-thread-search"
-            aria-label="Find a thread by title"
-            aria-invalid={props.error ? true : undefined}
-            aria-describedby={props.error ? errorId : undefined}
-            value={typed}
-            maxLength={200}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(event) => setTyped(event.currentTarget.value)}
-            // Enter here finds threads. It does not add the agent.
-            onKeyDown={(event) => {
-              if (event.key === "Enter") event.preventDefault();
-            }}
-            className="h-8 w-full rounded-md border border-line bg-bg pl-8 pr-2.5 text-[13px] text-ink focus:border-ink"
-          />
-        </div>
+      {newThread ? (
         <div
-          ref={list}
           role="radiogroup"
-          aria-labelledby={threadLabel}
-          data-testid="t3-code-threads"
-          // The list is about to be replaced by what the field now says. A
-          // thread picked from it in that moment would be dropped with it.
-          inert={typed.trim() !== query}
-          onKeyDown={(event) => moveInRadioGroup(event, list.current)}
-          className="flex max-h-44 flex-col overflow-y-auto rounded-lg border border-line bg-bg p-1"
+          aria-label="Thread"
+          onKeyDown={group.onKeyDown}
+          className={`flex ${SEGMENT_TRACK}`}
         >
-          {props.newThread ? (
+          {threadModes.map(({ value, label, icon: Icon }, index) => (
             <button
-              type="button"
-              role="radio"
-              aria-checked={props.newThread.picked}
-              data-testid="t3-code-new-thread"
-              tabIndex={props.newThread.picked || props.picked === null ? 0 : -1}
-              onClick={() => props.newThread?.onPick(projectId)}
-              className={`${THREAD_ROW} ${
-                props.newThread.picked
-                  ? "bg-selected font-medium text-ink"
-                  : "text-muted hover:bg-hover hover:text-ink"
-              }`}
+              key={value}
+              {...group.radio(index)}
+              data-testid={`t3-code-${value}-thread`}
+              className={`flex flex-1 items-center justify-center gap-2 px-2 py-1.5 text-[13px] font-medium ${segmentOption(mode === value)}`}
             >
-              <Plus size={14} aria-hidden className="shrink-0" />
-              <span className="shrink-0">New thread</span>
-              <span
-                className="min-w-0 flex-1 truncate text-right text-[12px] font-normal text-subtle"
-                title={props.newThread.title}
-              >
-                {props.newThread.title}
-              </span>
+              <Icon size={14} aria-hidden />
+              {label}
             </button>
-          ) : null}
-          {pages.map((cursor, index) => (
-            <ThreadPage
-              key={`${listKey}:${cursor}`}
-              projectId={projectId}
-              query={query}
-              cursor={cursor}
-              first={index === 0}
-              last={index === pages.length - 1}
-              picked={props.picked}
-              holdsTabStop={index === 0 && props.picked === null && !props.newThread}
-              onPick={onPick}
-              onMore={(next) => setMore({ list: listKey, cursors: [...cursors, next] })}
-            />
           ))}
         </div>
-        {props.error ? <FieldError id={errorId}>{props.error}</FieldError> : null}
-      </div>
-      {props.newThread ? <NewThreadModel newThread={props.newThread} /> : null}
+      ) : null}
+      {newThread?.picked ? (
+        <NewThreadModel newThread={newThread} />
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          <span id={threadLabel} className={newThread ? "sr-only" : "text-[12px] text-muted"}>
+            Thread
+          </span>
+          <div className="relative">
+            <Search
+              size={14}
+              aria-hidden
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle"
+            />
+            <input
+              id={props.searchId}
+              type="search"
+              data-testid="t3-code-thread-search"
+              aria-label="Find a thread by title"
+              aria-invalid={props.error ? true : undefined}
+              aria-describedby={props.error ? errorId : undefined}
+              value={typed}
+              maxLength={200}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Find a thread by title"
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                if (next.trim() !== typed.trim()) onPick(null);
+                setTyped(next);
+              }}
+              // Enter here finds threads. It does not add the agent.
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.preventDefault();
+              }}
+              className="h-8 w-full rounded-md border border-line bg-bg pl-8 pr-2.5 text-[13px] text-ink focus:border-ink"
+            />
+          </div>
+          <div
+            ref={list}
+            role="radiogroup"
+            aria-labelledby={threadLabel}
+            data-testid="t3-code-threads"
+            // The list is about to be replaced by what the field now says. A
+            // thread picked from it in that moment would be dropped with it.
+            inert={typed.trim() !== query}
+            onKeyDown={(event) => moveInRadioGroup(event, list.current)}
+            className="flex max-h-44 flex-col overflow-y-auto rounded-lg border border-line bg-bg p-1"
+          >
+            {pages.map((cursor, index) => (
+              <ThreadPage
+                key={`${listKey}:${cursor}`}
+                projectId={projectId}
+                query={query}
+                cursor={cursor}
+                first={index === 0}
+                last={index === pages.length - 1}
+                picked={props.picked}
+                holdsTabStop={index === 0 && props.picked === null}
+                checkAccess={checkAccess}
+                onPick={onPick}
+                onMore={(next) => setMore({ list: listKey, cursors: [...cursors, next] })}
+              />
+            ))}
+          </div>
+          {props.error ? <FieldError id={errorId}>{props.error}</FieldError> : null}
+        </div>
+      )}
+      {newThread ? (
+        <p className="m-0 text-[12px] text-muted">
+          {newThread.picked ? (
+            <>
+              {newThread.created
+                ? "Retry with the thread already created,"
+                : "The new thread will be named"}{" "}
+              <strong className="font-medium text-ink">{newThread.title}</strong>.{" "}
+            </>
+          ) : null}
+          dohc sends an introduction, then forwards messages for this agent from this workspace.
+        </p>
+      ) : null}
     </>
   );
 }
@@ -927,9 +976,9 @@ export function T3CodeChoice(props: {
   const ready = state !== undefined && state.canKeep && t3CodeAllowed(state);
   const { onReady } = props;
   useEffect(() => {
-    onReady(ready);
+    onReady(ready && !access.asking && access.readError === null);
     return () => onReady(false);
-  }, [onReady, ready]);
+  }, [onReady, ready, access.asking, access.readError]);
   if (access.readError !== null)
     return (
       <RetryRow testId="t3-code-access-retry" onRetry={() => void access.retryRead()}>
@@ -954,6 +1003,8 @@ export function T3CodeChoice(props: {
   return (
     <>
       <T3CodeThreadPicker
+        key={state.signedInUntilMs}
+        checkAccess={access.retryRead}
         picked={props.picked}
         onPick={props.onPick}
         newThread={props.newThread}

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentToolsResult } from "../../agents/agentToolCatalog";
@@ -316,4 +316,117 @@ it("asks before a workspace's messages go to the thread, and says what the threa
   expect(bridgeMock.setAgentThreadWorkspace).not.toHaveBeenCalled();
   expect(onSave).not.toHaveBeenCalled();
   expect(bridgeMock.readAgentThread).not.toHaveBeenCalled();
+});
+
+it("cannot submit a previous thread while a different search is pending", async () => {
+  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
+  renderList();
+  await chooseT3Code();
+  await userEvent.click((await screen.findAllByTestId("t3-code-thread"))[0]!);
+  fireEvent.change(screen.getByTestId("t3-code-thread-search"), { target: { value: "Issue" } });
+  fireEvent.submit(screen.getByTestId("agent-add-sheet"));
+  expect(bridgeMock.readyAgentThread).not.toHaveBeenCalled();
+});
+
+it("leaves a slow thread launch behind when switching workspaces", async () => {
+  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
+  const launch = deferred<{ threadId: string }>();
+  bridgeMock.startT3CodeThread.mockReturnValueOnce(launch.promise);
+  const list = renderList();
+  await chooseT3Code();
+  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  expect(bridgeMock.startT3CodeThread).toHaveBeenCalledOnce();
+  list.rerender(SETTINGS, "ws-2");
+  await act(async () => launch.resolve({ threadId: "t-new" }));
+  expect(bridgeMock.readyAgentThread).not.toHaveBeenCalled();
+  expect(list.onSave).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("agent-add-sheet")).toBeNull();
+});
+
+it("retries a failed save without creating or introducing the same thread twice", async () => {
+  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
+  const list = renderList();
+  list.onSave.mockResolvedValueOnce(null);
+  await chooseT3Code();
+  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  expect(list.onSave).toHaveBeenCalledTimes(2);
+  expect(bridgeMock.startT3CodeThread).toHaveBeenCalledOnce();
+  expect(bridgeMock.readyAgentThread).toHaveBeenCalledOnce();
+});
+
+it("keeps the chosen model for a new thread when switching projects", async () => {
+  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
+  renderList();
+  await chooseT3Code();
+  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
+  await userEvent.selectOptions(await screen.findByTestId("t3-code-model"), "gpt-6.2-sol");
+  await userEvent.selectOptions(screen.getByTestId("t3-code-project"), "p-garage");
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  expect(bridgeMock.startT3CodeThread).toHaveBeenCalledWith({
+    title: "T3 Code",
+    projectId: "p-garage",
+    requestId: expect.any(String),
+    model: { instanceId: "codex", model: "gpt-6.2-sol" },
+  });
+});
+
+it("saves against current settings after one introduction even when submitted twice", async () => {
+  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
+  const intro = deferred<void>();
+  bridgeMock.readyAgentThread.mockReturnValueOnce(intro.promise);
+  const list = renderList();
+  await chooseT3Code();
+  await userEvent.click((await screen.findAllByTestId("t3-code-thread"))[0]!);
+  const form = screen.getByTestId("agent-add-sheet");
+  act(() => {
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+  });
+  expect(bridgeMock.readyAgentThread).toHaveBeenCalledOnce();
+  const appearance = { ...SETTINGS.appearance, zoomLevel: 2 };
+  list.rerender({ ...SETTINGS, appearance });
+  await act(async () => intro.resolve());
+  expect(list.onSave).toHaveBeenCalledOnce();
+  expect(list.onSave.mock.calls[0]?.[0].appearance).toEqual(appearance);
+});
+
+it("asks again after T3 Code revokes access while listing projects", async () => {
+  bridgeMock.readT3CodeConnection
+    .mockResolvedValueOnce(SIGNED_IN)
+    .mockResolvedValueOnce({ ...SIGNED_IN, signedInUntilMs: null, canAllowHere: true });
+  bridgeMock.listT3CodeProjects.mockRejectedValueOnce(new Error("Sign-in revoked"));
+  bridgeMock.allowDohcInT3Code.mockResolvedValueOnce(SIGNED_IN);
+  renderList();
+  await chooseT3Code();
+  await userEvent.click(await screen.findByTestId("t3-code-allow-mode-approval-required"));
+  await userEvent.click(screen.getByTestId("t3-code-allow-start"));
+  expect(await screen.findAllByTestId("t3-code-thread")).toHaveLength(2);
+  expect(bridgeMock.listT3CodeProjects).toHaveBeenCalledTimes(2);
+});
+
+it("reuses a created thread after an introduction fails and the agent is renamed", async () => {
+  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
+  bridgeMock.readyAgentThread.mockRejectedValueOnce(new Error("Thread busy"));
+  const list = renderList();
+  await chooseT3Code();
+  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await screen.findByTestId("agent-add-error");
+  await userEvent.click(screen.getByTestId("agent-add-back"));
+  await userEvent.clear(nameField());
+  await userEvent.type(nameField(), "Editor");
+  await userEvent.click(screen.getByTestId("agent-add-next"));
+  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  expect(bridgeMock.startT3CodeThread).toHaveBeenCalledOnce();
+  expect(bridgeMock.readyAgentThread).toHaveBeenLastCalledWith({
+    workspaceId: "ws-1",
+    agentId: "t3-code",
+    name: "Editor",
+    threadId: "t-new",
+  });
+  expect(list.onSave).toHaveBeenCalledOnce();
 });

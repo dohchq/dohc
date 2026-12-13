@@ -69,9 +69,6 @@
     "apps/desktop/src/renderer/settings/SharingSearchResults.tsx": {
       "raw-duration": 1
     },
-    "apps/desktop/src/renderer/settings/T3CodeThread.tsx": {
-      "raw-duration": 2
-    },
     "apps/desktop/src/renderer/ui/DataGrid.tsx": {
       "raw-duration": 5
     },
@@ -111,9 +108,6 @@
       "raw-duration": 1
     },
     "apps/desktop/src/renderer/workbench/GraphSettings.tsx": {
-      "raw-duration": 1
-    },
-    "apps/desktop/src/renderer/workbench/GraphView.tsx": {
       "raw-duration": 1
     },
     "apps/desktop/src/renderer/workbench/MentionComposer.tsx": {
