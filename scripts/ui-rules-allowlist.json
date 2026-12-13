@@ -142,7 +142,7 @@
       "raw-duration": 3
     },
     "packages/collection-views/src/table/TableView.tsx": {
-      "raw-duration": 6
+      "raw-duration": 4
     },
     "packages/collection-views/src/table/cells.tsx": {
       "raw-duration": 3

@@ -314,7 +314,7 @@ function BoardCardBody({
         <span
           className={`min-w-0 break-words text-[13px] font-medium leading-5 ${title ? "text-ink" : "text-muted"}`}
         >
-          {title || "Untitled"}
+          {title || (recordName ? label : "Untitled")}
         </span>
         {marks.length > 0 ? (
           <span className="flex h-5 shrink-0 items-center">
@@ -410,9 +410,9 @@ function BoardCard({
   const name = title || label;
   return (
     <div
-      ref={ref}
+      ref={canDrag ? ref : undefined}
       role="listitem"
-      tabIndex={0}
+      tabIndex={canDrag ? 0 : undefined}
       aria-label={name}
       aria-current={open ? "true" : undefined}
       data-dragging={isDragging ? "" : undefined}

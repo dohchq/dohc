@@ -14,77 +14,9 @@ import {
 } from "./collectionTableViews";
 import type { NewCollectionView } from "./collections/CollectionFrame";
 import { withErrorWords } from "../ipc/errorWords";
-import {
-  isGeneratedRecordIdField,
-  supportsSort,
-  type TransactionalField,
-} from "./transactionalCollectionModel";
+import { isGeneratedRecordIdField, supportsSort } from "./transactionalCollectionModel";
 
-function FilterValue({
-  field,
-  value,
-  disabled,
-  onChange,
-}: {
-  field?: TransactionalField;
-  value: CollectionTableView["filters"][number]["value"];
-  disabled: boolean;
-  onChange(value: CollectionTableView["filters"][number]["value"]): void;
-}) {
-  if (field?.type === "checkbox" || field?.type === "select")
-    return (
-      <select
-        aria-label="Filter value"
-        className={selectClass}
-        disabled={disabled}
-        value={value === null ? "" : String(value)}
-        onChange={(event) =>
-          onChange(
-            event.target.value === ""
-              ? null
-              : field.type === "checkbox"
-                ? event.target.value === "true"
-                : event.target.value,
-          )
-        }
-      >
-        <option value="">Empty</option>
-        {field.type === "checkbox" ? (
-          <>
-            <option value="true">Yes</option>
-            <option value="false">No</option>
-          </>
-        ) : (
-          field.options?.map((option) => (
-            <option key={option} value={option}>
-              {option}
-            </option>
-          ))
-        )}
-      </select>
-    );
-  return (
-    <input
-      aria-label="Filter value"
-      className={inputClass}
-      disabled={disabled}
-      type={field?.type === "number" ? "number" : field?.type === "date" ? "date" : "text"}
-      placeholder="Empty"
-      value={
-        value === null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value)
-      }
-      onChange={(event) =>
-        onChange(
-          event.target.value === ""
-            ? null
-            : field?.type === "number"
-              ? Number(event.target.value)
-              : event.target.value,
-        )
-      }
-    />
-  );
-}
+import { FilterValue } from "./collections/QuickFilter";
 
 /** A table's saved views: the tabs a person who can save views gets, and what each tab's controls do. */
 export interface CollectionTableViewsState {
@@ -415,9 +347,7 @@ export function useCollectionTableViews(props: {
               </IconButton>
             </header>
             {views.length === 0 && (
-              <p className="m-0 text-sm text-muted">
-                No saved views yet. Create a view to filter or sort records.
-              </p>
+              <p className="m-0 text-sm text-muted">Save a view to reuse a filter or sort.</p>
             )}
             {views.map((view) => {
               const Icon = VIEW_ICONS[view.kind];

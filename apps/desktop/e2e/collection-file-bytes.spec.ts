@@ -57,11 +57,14 @@ async function attachAndDownload(page: Page, shot: string): Promise<number> {
 
   await createRecord(scans, "Receipt");
   await scans.getByRole("button", { name: "Add Scan", exact: true }).click();
-  await scans.getByLabel("Scan", { exact: true }).setInputFiles({
-    name: "scan.bin",
-    mimeType: "application/octet-stream",
-    buffer: bytes,
-  });
+  await scans
+    .getByLabel("Scan", { exact: true })
+    .and(scans.locator('input[type="file"]'))
+    .setInputFiles({
+      name: "scan.bin",
+      mimeType: "application/octet-stream",
+      buffer: bytes,
+    });
   await expect(
     scans.getByText(`scan.bin · ${bytes.byteLength} bytes · Save to attach`),
   ).toBeVisible({ timeout: 60_000 });

@@ -430,6 +430,47 @@ const tagPicked = (name: string) =>
   screen.getByRole("option", { name }).getAttribute("aria-selected") === "true";
 
 describe("CollectionPage", () => {
+  it("searches the shown title across the Collection and restores the table when cleared", async () => {
+    const bridge = makeBridge([record("ab", "Léa West"), record("bc", "Léa East")]);
+    const read = bridge.queryCollectionRecords.getMockImplementation()!;
+    bridge.queryCollectionRecords.mockImplementation(
+      async (params: {
+        collectionPath: string;
+        filter?: { field: string; operator: string; value: unknown };
+      }) => {
+        const result = await read(params);
+        if (!params.filter) return result;
+        const { field, operator, value } = params.filter;
+        return {
+          ...result,
+          records: result.records.filter((row) =>
+            row.values.some(
+              (item) =>
+                item.field === field &&
+                typeof item.value === "string" &&
+                (operator === "contains"
+                  ? item.value.includes(String(value))
+                  : item.value === value),
+            ),
+          ),
+        };
+      },
+    );
+    renderPage(bridge);
+    await screen.findByText("Léa West");
+    const search = screen.getByRole("searchbox", { name: "Search title" });
+    fireEvent.change(search, { target: { value: "East" } });
+    fireEvent.submit(search.closest("form")!);
+    await waitFor(() => expect(screen.queryByText("Léa West")).toBeNull());
+    expect(screen.getByText("Léa East")).toBeTruthy();
+    fireEvent.change(search, { target: { value: "east" } });
+    fireEvent.submit(search.closest("form")!);
+    await screen.findByText(/No matches/);
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    await screen.findByText("Léa West");
+    expect(screen.getByText("Léa East")).toBeTruthy();
+  });
+
   it("keeps draft delivery separate from owner application, retries, and reverses local discard", async () => {
     const draft = {
       ...record("rec_aaaaaaaaaaaaaaaaaaaaaaaaaa", "Socks"),

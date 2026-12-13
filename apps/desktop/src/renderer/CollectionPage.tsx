@@ -30,6 +30,7 @@ import {
   BoardView,
   CalendarView,
   createCollectionStore,
+  deriveColumns,
   recordLabel,
   RecordProperties,
   TableView,
@@ -42,6 +43,7 @@ import {
   type TableNewRecord,
 } from "@dohc/collection-views";
 import { CellStatusNote } from "@dohc/collection-views/record";
+import { parseIsoDate } from "@dohc/collection-views/calendar-dates";
 import type {
   CollectionQueryParams,
   CollectionQueryResult,
@@ -72,6 +74,7 @@ import {
   type NewCollectionView,
 } from "./collections/CollectionFrame";
 import { FieldsDialog } from "./collections/FieldsDialog";
+import { filterFields, QuickFilter, useColumnTools } from "./collections/QuickFilter";
 import { ViewsDialog } from "./collections/ViewsDialog";
 import { collectionChangeShell } from "./collectionChangeShells";
 import {
@@ -337,7 +340,9 @@ export function CollectionPage({
   suppressRightPanel = false,
   onOpenRightPanel,
 }: CollectionPageProps) {
-  const [details, setDetails] = useState<{ schema: CollectionSchema } | null>(null);
+  const [details, setDetails] = useState<{ schema: CollectionSchema; objectId: string } | null>(
+    null,
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
   // Latest-wins token (engineRebuildToken idiom): only the newest read may
   // write state, so a slow response can never repaint a newer one. The tab
@@ -396,7 +401,7 @@ export function CollectionPage({
         failed(readError, readError, new Error(readError));
         return;
       }
-      setDetails({ schema: result.schema });
+      setDetails({ schema: result.schema, objectId: result.objectId });
       setLoadError(null);
       // A row an earlier mount of this tab filed goes too.
       loadNotice.current.message = null;
@@ -532,13 +537,38 @@ export function CollectionPage({
   const activeViewKey = activeView
     ? JSON.stringify([activeView.name, activeView.kind, activeView.groupBy, activeView.sort])
     : "";
+  const [search, setSearch] = useState("");
+  const searchable = useMemo(
+    () => (details ? filterFields(deriveColumns(details.schema, activeView?.visibleFields)) : []),
+    [details, activeView],
+  );
+  const searchField = searchable.find((field) => field.type === "text")?.name;
+  const tools = useColumnTools(
+    JSON.stringify([workspaceId, collectionPath, details?.objectId, activeViewKey]),
+    searchable,
+    false,
+  );
+  const criteria = state.query.filter;
+  const quickSearch = criteria?.field === searchField && criteria?.operator === "contains";
+  function filter(next?: CollectionQueryParams["filter"]) {
+    setSearch(
+      next && next.field === searchField && next.operator === "contains" ? String(next.value) : "",
+    );
+    void store.setQuery({ filter: next });
+  }
+  useEffect(() => {
+    if (criteria && !searchable.some((f) => f.name === criteria.field)) filter();
+    else if (criteria && !quickSearch) setSearch("");
+  }, [searchable, criteria]);
   const detailsLoaded = details !== null;
   const activeViewRef = useRef(activeView);
   activeViewRef.current = activeView;
   useEffect(() => {
     if (!detailsLoaded) return;
     const view = activeViewRef.current;
+    setSearch("");
     void store.setQuery({
+      filter: undefined,
       groupBy: view?.kind === "board" && view.groupBy ? view.groupBy : undefined,
       sort: view && view.sort.length > 0 ? view.sort : undefined,
       resolveRelations: true,
@@ -1656,6 +1686,8 @@ export function CollectionPage({
     (dateFields.find((field) => field.name === activeView?.dateField) ?? dateFields[0])?.name;
 
   const newRecordOnDay = (day: string) => makeRecord(calendarReady || undefined, day);
+  const recordDay =
+    calendarReady && shownRecord?.values.find((item) => item.field === calendarReady)?.value;
   const loaded = new Set(
     [...state.records, ...(state.groups?.flatMap((group) => group.records) ?? [])].map(
       (record) => record.path,
@@ -1703,20 +1735,32 @@ export function CollectionPage({
   const orderedRecords =
     boardReady && state.groups ? state.groups.flatMap((group) => group.records) : state.records;
   const activeSorts = state.query.sort ?? [];
-  const activeQuery =
-    activeSorts.length > 0
-      ? {
-          items: activeSorts.map((clause) => ({
-            id: `sort:${clause.field}`,
-            label: `Sorted by ${clause.field}, ${clause.direction === "desc" ? "descending" : "ascending"}`,
-            onRemove: () =>
-              void store.setQuery({
-                sort: activeSorts.filter((entry) => entry.field !== clause.field),
-              }),
-          })),
-          onClearAll: () => void store.setQuery({ sort: [] }),
-        }
-      : undefined;
+  const activeQuery = {
+    items: [
+      ...(criteria && !quickSearch
+        ? [
+            {
+              id: "filter",
+              label: `${criteria.field} ${criteria.operator === "contains" ? "contains" : "is"} ${criteria.value === true ? "Yes" : criteria.value === false ? "No" : String(criteria.value)}`,
+              onEdit: (opener: HTMLElement) => tools.open(criteria.field, opener),
+              onRemove: () => filter(),
+            },
+          ]
+        : []),
+      ...activeSorts.map((clause) => ({
+        id: `sort:${clause.field}`,
+        label: `Sorted by ${clause.field}, ${clause.direction === "desc" ? "descending" : "ascending"}`,
+        onRemove: () =>
+          void store.setQuery({
+            sort: activeSorts.filter((entry) => entry.field !== clause.field),
+          }),
+      })),
+    ],
+    onClearAll: () => {
+      setSearch("");
+      void store.setQuery({ sort: [], filter: undefined });
+    },
+  };
 
   // The open record, in the panel: its name as the table calls it, a row for each field of the Collection with
   // the table's own editors, and its page body. The ⚡ panel has the place while it is open.
@@ -2028,7 +2072,22 @@ export function CollectionPage({
       }}
       views={frameViews}
       activeQuery={activeQuery}
+      search={
+        searchField && (!criteria || quickSearch)
+          ? {
+              label: `Search ${searchField}`,
+              hint: `Search ${searchField} with matching capitalization`,
+              value: search,
+              onChange: setSearch,
+              onSubmit: (text = search) =>
+                filter(
+                  text ? { field: searchField, operator: "contains", value: text } : undefined,
+                ),
+            }
+          : undefined
+      }
       actions={[
+        ...tools.actions,
         ...(undo && !readOnly
           ? [
               {
@@ -2209,6 +2268,9 @@ export function CollectionPage({
             cellStatuses={cells}
             records={state.records}
             dateField={calendarReady}
+            defaultDate={
+              typeof recordDay === "string" ? (parseIsoDate(recordDay) ?? undefined) : undefined
+            }
             visibleFields={activeView?.visibleFields ?? null}
             onCellChange={readOnly ? undefined : onCellChange}
             onOpenRecord={openRecord}
@@ -2226,6 +2288,13 @@ export function CollectionPage({
           <TableView
             schema={schema}
             records={state.records}
+            layoutKey={JSON.stringify([
+              workspaceId,
+              "document",
+              details.objectId || collectionPath,
+              activeView?.name,
+            ])}
+            renderColumnMenu={tools.menu}
             sort={state.query.sort ?? []}
             visibleFields={activeView?.visibleFields ?? null}
             onSortChange={(sort) => void store.setQuery({ sort })}
@@ -2234,7 +2303,16 @@ export function CollectionPage({
             editingDisabled={readOnly || writesPaused}
             cellStatuses={cells}
             changeMarks={tableChangeMarks}
-            emptyText={unreadBody}
+            emptyText={
+              unreadBody ??
+              (criteria
+                ? state.status === "loading"
+                  ? "Looking for records…"
+                  : quickSearch
+                    ? "No matches. Check the capitalization or clear your search."
+                    : "No matching records. Change or remove the filter."
+                : undefined)
+            }
             acknowledgedWriteId={acknowledgedWriteId}
             subscribeToDiscardedWrites={subscribeToDiscardedWrites}
             onCreateOption={readOnly ? undefined : createOption}
@@ -2309,6 +2387,22 @@ export function CollectionPage({
           }}
         />
       ) : null}
+      {tools.editor && (
+        <QuickFilter
+          key={tools.editor.target.id}
+          {...tools.editor}
+          documents
+          filters={
+            criteria &&
+            (typeof criteria.value === "string" ||
+              typeof criteria.value === "number" ||
+              typeof criteria.value === "boolean")
+              ? [{ fieldId: criteria.field, value: criteria.value, operator: criteria.operator }]
+              : []
+          }
+          apply={({ fieldId, value }, operator) => filter({ field: fieldId, value, operator })}
+        />
+      )}
     </CollectionFrame>
   );
 }

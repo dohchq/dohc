@@ -19,6 +19,7 @@ export type CollectionQueryExecutor = (
 ) => Promise<CollectionQueryResult>;
 
 export interface CollectionQueryInput {
+  filter?: CollectionQueryParams["filter"];
   sort?: CollectionQuerySort[];
   groupBy?: string;
   resolveRelations?: boolean;

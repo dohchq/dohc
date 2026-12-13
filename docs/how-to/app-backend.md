@@ -102,6 +102,17 @@ Use a dataset with explicitly authorized reads for private responses.
 
 ## Manage the same records
 
+Drag a column heading to move it. Open the heading menu to fit the column to the values on screen or reset the layout.
+Column order and widths stay on this device for the current view.
+
+To find one of two people with the same name, search for the name, then choose **Filter** and pick a field such as Role.
+Choose the filter above the table to change it, or use its × to remove it. These quick filters leave a saved view unchanged.
+
+To bring in a list from a spreadsheet, select a cell and paste the rows. In an empty list, click the table first.
+The owner can check the columns, mark a heading row and review the number of records to add.
+Confirm to add the rows as new records. Existing records stay as they were.
+To change an editable text cell, select it, paste one value and press Enter.
+
 The tabs above the records are the Collection's views. **All records** is always the first.
 Choose **+** beside the tabs to add a **Table**, **Board**, or **Calendar** view.
 A board asks which field to group by. A calendar asks which date field to use.

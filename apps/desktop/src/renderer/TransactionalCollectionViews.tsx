@@ -6,7 +6,7 @@ import {
   type CollectionCellChange,
 } from "@dohc/collection-views";
 import type { TableCellStatuses } from "@dohc/collection-views/table";
-import { nearestRecordDay } from "@dohc/collection-views/calendar-dates";
+import { nearestRecordDay, parseIsoDate } from "@dohc/collection-views/calendar-dates";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { CollectionRecordGroup } from "@dohc/workspace-contracts";
 import type { CollectionTableView } from "./collectionTableViews";
@@ -27,6 +27,7 @@ import {
   calendarRange,
   parseCalendarPage,
   parseGroups,
+  recordTitle,
   visualRecord,
   visualSchema,
   type GroupCursor,
@@ -36,7 +37,6 @@ type Column = { value: AppBackendJson; page: TransactionalPage };
 interface Props {
   view: CollectionTableView;
   fields: TransactionalField[];
-  search: string;
   refresh: number;
   /** Rises when records changed elsewhere; the view reads them again in place. */
   changed: number;
@@ -54,6 +54,7 @@ interface Props {
   onOpen(row: TransactionalRow): void;
   /** The record the page shows open in its panel, by its key. Its card or entry is marked. */
   openRecord?: string | null;
+  recordDay?: AppBackendJson;
   onMove(row: TransactionalRow, fieldId: string, value: AppBackendJson): void;
   canMove(fieldId: string): boolean;
   cellStatuses: TableCellStatuses;
@@ -74,9 +75,23 @@ const beginning = (): Position => ({ after: null, history: [] });
 
 /** A board requests each visible group; a calendar requests its visible date range. Neither reuses a table page. */
 export function TransactionalCollectionViews(props: Props) {
-  const [month, setMonth] = useState(() => new Date());
+  const { search, filters, sort } = props.view;
+  const navigation = useCalendarNavigation(props.recordDay);
+  // A different result set starts at its first page, in the same week or month.
+  return (
+    <PagedView key={JSON.stringify([search, filters, sort])} {...props} navigation={navigation} />
+  );
+}
+function useCalendarNavigation(recordDay: Props["recordDay"]) {
+  const [month, setMonth] = useState(
+    () => (typeof recordDay === "string" && parseIsoDate(recordDay)) || new Date(),
+  );
   const placed = useRef(false);
   const [calendarMode, setCalendarMode] = useState<CalendarViewMode>("month");
+  return { month, setMonth, placed, calendarMode, setCalendarMode };
+}
+function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNavigation> }) {
+  const { month, setMonth, placed, calendarMode, setCalendarMode } = props.navigation;
   const [offset, setOffset] = useState(0),
     [groupAfter, setGroupAfter] = useState<GroupCursor | null>(null);
   const [groupHistory, setGroupHistory] = useState<Array<GroupCursor | null>>([]);
@@ -100,7 +115,6 @@ export function TransactionalCollectionViews(props: Props) {
   }, [fieldKey]);
   const queryKey = JSON.stringify([
     props.view,
-    props.search,
     props.refresh,
     offset,
     groupAfter,
@@ -120,7 +134,7 @@ export function TransactionalCollectionViews(props: Props) {
   async function readView(signal: AbortSignal): Promise<Loaded> {
     const { view, fields, read } = latest.current;
     const base: Record<string, AppBackendJson> = {};
-    if (props.search) base.search = props.search;
+    if (view.search) base.search = view.search;
     if (view.filters.length) base.filters = view.filters;
     const readPage = async (input: Record<string, AppBackendJson>) => {
       signal.throwIfAborted();
@@ -395,11 +409,11 @@ export function TransactionalCollectionViews(props: Props) {
               groups={groups}
               groupBy={props.view.groupBy!}
               fieldLabel={fieldLabel}
-              visibleFields={
-                visibleFields.length > 1
-                  ? visibleFields.filter((fieldId) => fieldId !== props.view.groupBy)
-                  : visibleFields
-              }
+              visibleFields={visibleFields}
+              recordName={(record) => {
+                const row = indexed.get(record.id);
+                return (row && recordTitle(row, props.fields)) ?? "Untitled";
+              }}
               onCellChange={!disabled && props.canMove(props.view.groupBy!) ? move : undefined}
               onOpenRecord={(record) => {
                 const row = indexed.get(record.id);

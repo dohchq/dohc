@@ -277,6 +277,27 @@ describe("BoardView", () => {
     expect(card.className.includes("opacity-50")).toBe(false);
   });
 
+  it("keeps the host's title and Open action when a reader groups by the only named field", () => {
+    const record = makeRecord("internal-id", [indexedValue("title", "River")]);
+    const onOpenRecord = vi.fn();
+    render(
+      <BoardView
+        schema={makeSchema()}
+        visibleFields={["title"]}
+        groups={[makeGroup("River", [record])]}
+        groupBy="title"
+        recordName={() => "River"}
+        onOpenRecord={onOpenRecord}
+      />,
+    );
+    const card = within(screen.getByRole("listitem", { name: "River" }));
+    expect(card.getByText("River")).toBeTruthy();
+    const open = card.getByRole("button", { name: "Open River" });
+    expect(open.closest('[aria-disabled="true"]')).toBeNull();
+    fireEvent.click(open);
+    expect(onOpenRecord).toHaveBeenCalledWith(record);
+  });
+
   it("mounts only the cards near the column's viewport, and more on scroll", () => {
     const records = Array.from({ length: 60 }, (_, index) =>
       makeRecord(`rec-${index}`, [

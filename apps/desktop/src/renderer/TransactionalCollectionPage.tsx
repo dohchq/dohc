@@ -61,6 +61,7 @@ import type {
   FieldDefinition,
 } from "@dohc/workspace-contracts";
 import type { CollectionTableView } from "./collectionTableViews";
+import { filterFields, QuickFilter, useColumnTools } from "./collections/QuickFilter";
 import { readCollectionReopenWait } from "../ipc/errorWords";
 import { EmptyState, FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
@@ -926,7 +927,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const priorContract = useRef(contractKey);
   // The fields the shown records, Undo and a board or calendar were read under.
   const priorFields = useRef(table?.fields ?? []);
-  const activeViewKey = JSON.stringify(selectedView ?? null);
+  // Changing the grouping or date field leaves the current quick filters in place.
+  const activeViewKey = JSON.stringify([
+    selectedView?.viewId,
+    selectedView?.kind,
+    selectedView?.search,
+    selectedView?.filters,
+    selectedView?.sort,
+  ]);
+  const [queryView, setQueryView] = useState<string | null>(null);
   // A change to the fields or rules keeps the page as it is: its records, search, page, open record, new record
   // and Undo. What the change leaves stale goes, and the same records are read again in place.
   useLayoutEffect(() => {
@@ -1062,6 +1071,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }, [page, visual, visualRefresh, visualBusy]);
   useEffect(() => {
     const view = selectedView;
+    setQueryView(activeViewKey);
     setPage(null);
     setSearch(view?.search ?? "");
     void load(
@@ -1725,6 +1735,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const fieldKey = JSON.stringify(fields),
     buttonKey = JSON.stringify(buttonNames);
   const schema = useMemo(() => tableSchema(fields, buttonNames), [fieldKey, buttonKey]);
+  const searchable = useMemo(() => filterFields(fields), [fieldKey]);
+  const tools = useColumnTools(
+    JSON.stringify([activeViewKey, contractKey]),
+    searchable,
+    disabled || editor !== null,
+  );
   const { records, rows } = useMemo(() => tableRecords(page?.rows ?? [], fields), [page, fieldKey]);
   const currentValuesByRecord = useMemo(() => {
     const map = new Map<string, Readonly<Record<string, AppBackendJson>>>();
@@ -2644,13 +2660,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         })),
       ]
     : LAYOUT_TABS.filter((tab) => tab.kind !== "board" || groupable.length > 0);
+  const criteria = { search: query.search, filters: query.filters ?? [], sort: query.sort ?? null };
   const showLayout = (kind: CollectionTableView["kind"]) =>
     setLocalView({
       viewId: "local",
       name: "Current view",
-      search: query.search,
-      filters: query.filters ?? [],
-      sort: query.sort ?? null,
+      ...criteria,
       kind,
       ...(kind === "board"
         ? {
@@ -2700,6 +2715,46 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           }
         : undefined;
   const shownRecords = !visual && page ? page.rows.length : null;
+  const { filters } = criteria;
+  const filter = (next: typeof filters) => void load({ ...query, after: null, filters: next }, []);
+  const sortField = fields.find((field) => field.fieldId === query.sort?.fieldId);
+  const activeQuery = {
+    disabled: paused,
+    items: [
+      ...filters.map(({ fieldId, value }, index) => {
+        const field = searchable.find((f) => f.fieldId === fieldId);
+        const shown =
+          value === null
+            ? "empty"
+            : value === true
+              ? "Yes"
+              : value === false
+                ? "No"
+                : String(value);
+        return {
+          id: "filter-" + index,
+          label: field ? `${field.name} is ${shown}` : "Saved filter",
+          onEdit: field ? (opener: HTMLElement) => tools.open(fieldId, opener, index) : undefined,
+          onRemove: () => filter(filters.filter((_, i) => i !== index)),
+        };
+      }),
+      ...(query.sort
+        ? [
+            {
+              id: "sort",
+              label: sortField
+                ? `Sorted by ${sortField.name}, ${query.sort.direction === "asc" ? "ascending" : "descending"}`
+                : "Saved sort",
+              onRemove: () => sortTable([]),
+            },
+          ]
+        : []),
+    ],
+    onClearAll: () => {
+      setSearch("");
+      void load({ after: null, search: "" }, []);
+    },
+  };
   // The open record, in the panel. It shows no key and no version: the record's name is its heading.
   const nameField = fields.find((field) => field.fieldId === nameFieldId);
   const shownPanel = (() => {
@@ -2975,6 +3030,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       tabsDisabled={paused || saved?.busy === true}
       views={frameViews}
       viewField={viewField}
+      activeQuery={activeQuery}
       search={{
         value: search,
         onChange: setSearch,
@@ -2983,6 +3039,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           void load({ ...query, after: null, search: nextSearch }, []),
       }}
       actions={[
+        ...tools.actions,
         ...(canCreateForm && props.onCreateForm
           ? [
               {
@@ -3187,14 +3244,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             disabled={writeDisabled || editor !== null}
             onAddDateField={props.onAddDateField}
           />
-        ) : visual && shownView ? (
+        ) : visual && shownView && queryView === activeViewKey ? (
           <div className="flex min-h-0 flex-1 flex-col px-5 pb-3 first:pt-3">
             <PreloadableFallback fallback={<PendingState label="Opening view…" />}>
               <LazyTransactionalCollectionViews
-                key={JSON.stringify([activeViewKey, query.search, visualEpoch])}
-                view={shownView}
+                key={JSON.stringify([
+                  activeViewKey,
+                  shownView.groupBy,
+                  shownView.dateField,
+                  visualEpoch,
+                ])}
+                view={{ ...shownView, ...criteria }}
                 fields={fields}
-                search={query.search}
                 refresh={visualRefresh}
                 changed={visualChanged}
                 rules={contractKey}
@@ -3214,6 +3275,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                   return invoke(request(read, input, crypto.randomUUID()), signal);
                 }}
                 openRecord={openKey}
+                recordDay={
+                  shownView.dateField && openKey !== null
+                    ? details?.values[shownView.dateField]
+                    : undefined
+                }
                 onOpen={openPanel}
                 // A column's New and a day's New record open the new record in the panel, with the column's value or the day filled in.
                 canNew={(fieldId) => canCreate === true && create.fieldIds.includes(fieldId)}
@@ -3259,6 +3325,14 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               schema={schema}
               records={records}
               sort={sort}
+              layoutKey={JSON.stringify([
+                workspaceId,
+                "data",
+                dataset.datasetId,
+                tableId,
+                props.activeView?.viewId,
+              ])}
+              renderColumnMenu={tools.menu}
               onSortChange={sortTable}
               onAddField={props.onReviewSchema}
               onAddRecord={canCreate ? startRecord : undefined}
@@ -3285,11 +3359,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               onPinnedOrder={recordPanel.setPinnedOrder}
               newRecord={canCreate && !needsPanel ? tableNewRecord : undefined}
               emptyText={
-                page.rows.length > 0 || (!query.search && canCreate)
+                page.rows.length > 0 || (!filters.length && !query.search && canCreate)
                   ? undefined
-                  : query.search
-                    ? "No records match your search."
-                    : "No records yet. Refresh to check for updates."
+                  : filters.length
+                    ? "No matching records. Change or remove a filter."
+                    : query.search
+                      ? "No records match your search."
+                      : "No records yet. Refresh to check for updates."
               }
             />
             {shownRowMenu}
@@ -3334,6 +3410,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           </footer>
         ) : null}
       </div>
+      {tools.editor && (
+        <QuickFilter
+          key={JSON.stringify([tools.editor.target.id, tools.editor.target.index])}
+          {...tools.editor}
+          filters={filters}
+          apply={(next, _, at) => {
+            filter(at < 0 ? [...filters, next] : filters.map((f, i) => (i === at ? next : f)));
+          }}
+        />
+      )}
     </CollectionFrame>
   );
 }

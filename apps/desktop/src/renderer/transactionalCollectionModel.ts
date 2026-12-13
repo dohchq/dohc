@@ -205,7 +205,11 @@ export function inputProblem(field: TransactionalField, value: AppBackendJson): 
   }
   if (field.type === "url") {
     try {
-      if (typeof value !== "string" || !["https:", "http:"].includes(new URL(value).protocol))
+      if (
+        typeof value !== "string" ||
+        !/^https?:\/\/[^\s/?#]+(?:[/?#][^\s]*)?$/i.test(value) ||
+        !new URL(value).hostname
+      )
         return "Enter a web address.";
     } catch {
       return "Enter a web address.";

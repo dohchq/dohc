@@ -136,6 +136,10 @@ it("creates, reloads, renames, deletes and restores a source-backed filtered vie
   fireEvent.change(screen.getByLabelText("View name"), { target: { value: "Unpaid" } });
   fireEvent.change(screen.getByLabelText("Sort view by"), { target: { value: id(3) } });
   fireEvent.click(screen.getByRole("button", { name: "Add filter" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save view" }));
+  await screen.findByText("Choose a valid filter for Status.");
+  expect(file.text).toBeNull();
+  expect(screen.queryByRole("option", { name: "Empty" })).toBeNull();
   fireEvent.change(screen.getByLabelText("Filter value"), { target: { value: "Pending" } });
   fireEvent.click(screen.getByRole("button", { name: "Save view" }));
   await screen.findByRole("button", { name: "Edit view Unpaid" });
