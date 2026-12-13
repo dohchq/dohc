@@ -1,5 +1,5 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { CloudOff, CloudUpload, LogIn, X, type LucideIcon } from "lucide-react";
+import { CloudOff, CloudUpload, Folder, LogIn, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { withErrorWords } from "../ipc/errorWords";
 import { appShareNotices, type AppShareNotice } from "./appShareNotice";
@@ -27,6 +27,8 @@ import { ObjectGlyph } from "./ui/KindGlyph";
 import { useCopy } from "./ui/CopyButton";
 import { PendingState } from "./ui/PendingState";
 import { NameLine } from "./ui/NameLine";
+import { FolderLabel } from "./ui/PathLine";
+import { dirnameOf } from "./path";
 import {
   rowMatchesTarget,
   shareScope,
@@ -469,11 +471,20 @@ function ShareTitle(props: { target: RelayShareTarget }) {
   const [first, ...rest] = target.paths;
   const name =
     target.label ?? (rest.length > 0 ? `${target.paths.length} items` : fileDisplayName(first));
+  const folder = rest.length ? "" : dirnameOf(first);
   return (
-    <h2 className={className} aria-label={`Share ${name || first}`}>
-      {"Share "}
-      <NameLine name={name || first} title={target.paths.join(", ")} />
-    </h2>
+    <div className="flex min-w-0 flex-1 flex-col">
+      <h2 className={className} aria-label={`Share ${name || first}`}>
+        {"Share "}
+        <NameLine name={name || first} title={target.paths.join(", ")} />
+      </h2>
+      {folder ? (
+        <div title={folder} className="mt-0.5 flex min-w-0 items-center gap-1.5 text-muted">
+          <Folder size={13} aria-hidden className="shrink-0" />
+          <FolderLabel folder={folder} />
+        </div>
+      ) : null}
+    </div>
   );
 }
 

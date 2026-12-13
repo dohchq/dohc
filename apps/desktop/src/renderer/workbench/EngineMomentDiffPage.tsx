@@ -22,6 +22,9 @@ import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { Menu, type MenuItem } from "../ui/Menu";
 import type { StopTarget } from "../StopAndRestoreDialog";
 import { CopyButton } from "../ui/CopyButton";
+import { dirnameOf } from "../path";
+import { FolderLabel } from "../ui/PathLine";
+import { NameLine } from "../ui/NameLine";
 import {
   DiffCounts,
   UnifiedDiffLines,
@@ -67,12 +70,14 @@ const STEP_ARROW =
   "size-7 aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-subtle";
 
 function MomentPath({ path }: { path: string }) {
-  const slash = path.lastIndexOf("/");
+  const folder = dirnameOf(path);
   return (
-    <>
-      {slash >= 0 ? <span className="text-muted">{path.slice(0, slash + 1)}</span> : null}
-      <span className="font-semibold">{fileDisplayName(path)}</span>
-    </>
+    <span className="flex min-w-0 items-baseline">
+      {folder ? (
+        <FolderLabel folder={folder + "/"} className="max-w-[40%] shrink-0 text-muted" />
+      ) : null}
+      <NameLine name={fileDisplayName(path)} className="font-semibold" />
+    </span>
   );
 }
 
@@ -686,8 +691,8 @@ export function EngineMomentDiffPage({
         stepTo(direction);
       }}
     >
-      <header className="flex shrink-0 items-start gap-3 border-b border-line px-4 py-3">
-        <div className="grid min-w-0 flex-1 grid-cols-[18px_minmax(0,1fr)] items-center gap-x-2">
+      <header className="flex shrink-0 flex-wrap items-start gap-x-3 gap-y-2 border-b border-line px-4 py-3">
+        <div className="grid min-w-0 flex-[1_1_16rem] grid-cols-[18px_minmax(0,1fr)] items-center gap-x-2">
           <span aria-hidden className="grid place-items-center text-subtle">
             {isProtected ? (
               <Lock size={14} />
@@ -697,13 +702,17 @@ export function EngineMomentDiffPage({
               <FileText size={14} />
             )}
           </span>
-          <h2 className="m-0 min-w-0 truncate text-[14px] font-normal leading-7 text-ink">
+          <h2
+            aria-label={moment.path}
+            className="m-0 min-w-0 text-[14px] font-normal leading-7 text-ink"
+          >
             {canOpenFile ? (
               <button
                 type="button"
                 data-testid="engine-diff-title-open-file"
                 onClick={() => onOpenFile(moment.path)}
-                className="max-w-full cursor-pointer truncate rounded text-left hover:text-accent"
+                aria-label={`Open ${moment.path}`}
+                className="block max-w-full cursor-pointer rounded text-left hover:text-accent"
                 title={`Open ${moment.path}`}
               >
                 <MomentPath path={moment.path} />
@@ -713,7 +722,7 @@ export function EngineMomentDiffPage({
             )}
           </h2>
           <MomentAuthor moment={moment} fallback={<OriginMark moment={moment} />} />
-          <div className="flex min-w-0 items-center gap-2 text-[12px] text-subtle">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-muted">
             <MomentName
               moment={moment}
               testId="engine-diff-source"
@@ -757,7 +766,7 @@ export function EngineMomentDiffPage({
             ) : null}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
           {/* Kept typing's way back into a file History Restore refuses:
               the whole file as it was with the typing, to replace the
               file's text with. */}

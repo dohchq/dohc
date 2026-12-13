@@ -20,7 +20,7 @@ export function AgentMcpConfig(props: {
       {props.config !== null ? (
         <pre
           data-testid="mcp-config"
-          className="m-0 max-h-64 overflow-y-auto px-3 py-2.5 font-mono text-[12px] leading-relaxed wrap-anywhere whitespace-pre-wrap text-ink"
+          className="m-0 px-3 py-2.5 font-mono text-[12px] leading-relaxed wrap-anywhere whitespace-pre-wrap text-ink"
         >
           {props.config}
         </pre>
