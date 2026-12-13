@@ -948,14 +948,14 @@ export function SettingsDialog(props: {
       case "members":
         return (
           <div data-testid={settingsSectionPin("members")}>
-            {listsMembers ? (
+            {listsMembers && props.cloud ? (
               <MembersSettings
                 workspaceId={props.workspaceId}
                 {...(props.membership ? { joined: true } : {})}
                 workspaceName={
                   props.workspaceName ?? workspaceName({ rootPath: props.workspacePath })
                 }
-                {...(props.cloud ? { cloud: props.cloud } : {})}
+                cloud={props.cloud}
                 onOpenSync={() => {
                   setQuery("");
                   selectSection("cloud");

@@ -367,6 +367,21 @@ afterEach(() => {
 });
 
 describe("SettingsDialog", () => {
+  it("skips the Members connection check when the window has no cloud controls", async () => {
+    render(
+      <SettingsDialog
+        workspaceIsReady
+        workspaceId="ws-1"
+        workspacePath="/x"
+        initialSection="members"
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByTestId("settings-section-members");
+    expect(screen.queryByTestId("settings-members-checking")).toBeNull();
+    expect(screen.queryByTestId("settings-members-unreadable")).toBeNull();
+  });
+
   it("shows this workspace's trust in Privacy, asks main to trust it, and restricts it again", async () => {
     render(
       <SettingsDialog

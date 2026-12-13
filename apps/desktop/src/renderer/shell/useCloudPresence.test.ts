@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CloudStatusResult } from "../../ipc/bridgeContract";
+import { ipcWireError } from "../../ipc/errorWords";
 import { deferred } from "../../testing/deferred";
 import { useCloudPresence } from "./useCloudPresence";
 
@@ -39,12 +40,24 @@ it("answers for the workspace on screen, not the one the window just left", asyn
   expect(result.current.workspaceSynced).toBe(false);
 });
 
+it("settles a stopped window's refresh without offering a retry", async () => {
+  const { result } = renderHook(() => useCloudPresence("ws-1", onStatusUnavailable, true));
+  await waitFor(() => expect(result.current.cloudStatus).not.toBeNull());
+  bridgeMock.cloudStatus.mockRejectedValueOnce(ipcWireError(new Error("inactive"), "read"));
+  await act(async () => {
+    expect(await result.current.refreshCloudStatus()).toBeNull();
+  });
+  expect(result.current.cloudStatusUnreadable).toBe(false);
+  expect(onStatusUnavailable).not.toHaveBeenCalled();
+});
+
 it("reports a failed read and retries the current workspace", async () => {
   bridgeMock.cloudStatus
     .mockRejectedValueOnce(new Error("engine unavailable"))
     .mockResolvedValue({ connected: true, settled: true, workspaceSynced: true });
   const { result } = renderHook(() => useCloudPresence("ws-1", onStatusUnavailable, true));
   await waitFor(() => expect(onStatusUnavailable).toHaveBeenCalledTimes(1));
+  expect(result.current.cloudStatusUnreadable).toBe(true);
   expect(result.current.workspaceSynced).toBe(false);
   await act(async () => onStatusUnavailable.mock.calls[0]![0]());
   await waitFor(() => expect(result.current.workspaceSynced).toBe(true));

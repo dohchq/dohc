@@ -12811,7 +12811,7 @@ function WorkspaceShell(props: {
                               onSetAppPinned={(appRoot, pinned) =>
                                 void setAppPinned(appRoot, pinned)
                               }
-                              cloud={settingsCloud}
+                              cloud={workspaceStopped && !cloudStatus ? undefined : settingsCloud}
                               {...(showWorkspaceRailViews
                                 ? {
                                     onOpenSharing: (target) => {
