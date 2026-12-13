@@ -711,6 +711,7 @@ const COMMANDS_RUN_UNDER_COVER: ReadonlySet<CommandId> = new Set([
   "zoom-reset",
 ]);
 const COMMANDS_DROPPED_UNDER_COVER: ReadonlySet<CommandId> = new Set([
+  "open-home",
   "close-tab",
   "reopen-closed-tab",
   "next-tab",
@@ -5495,9 +5496,12 @@ function WorkspaceShell(props: {
     (folderPath: string) => openFolderHistory(folderPath, appTitles.get(folderPath)),
     [openFolderHistory, appTitles],
   );
-  const openHomeTab = useCallback(() => {
-    openVirtualTab(HOME_TAB_PATH, false, openTabOnce);
-  }, [openVirtualTab]);
+  const openHomeTab = useCallback(
+    (groupId?: string) => {
+      openVirtualTab(HOME_TAB_PATH, false, openTab, groupId);
+    },
+    [openVirtualTab],
+  );
   const openSharingView = useCallback(() => {
     if (!showWorkspaceRailViews) return;
     mutateWb((state) => showView(state, "sharing"));
@@ -8946,6 +8950,7 @@ function WorkspaceShell(props: {
         recent={wb.recentFiles}
         files={fileListingCommit ? files : null}
         onOpen={openHomeTarget}
+        onQuickOpen={workspaceStopped ? undefined : commandHandlers["quick-open"]}
         workspaceName={workspaceName(props.workspace)}
         onShare={shareView ? undefined : () => openSharing({ lane: "granted", shareId: null })}
         needsAttention={homeAttention}
@@ -11088,9 +11093,7 @@ function WorkspaceShell(props: {
                                             onMove={moveFileTab}
                                             onMoveToGroup={moveFileTabToGroup}
                                             onCreateGroupRight={openEditorGroupRight}
-                                            {...(isCommandAvailable("new-file", commandContext)
-                                              ? { onNewPage: () => openNewPage("") }
-                                              : {})}
+                                            onNewTab={openHomeTab}
                                             {...(wb.editorGroups.length > 1
                                               ? { onCloseGroup: closeGroupAfterFlush }
                                               : {})}

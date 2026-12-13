@@ -2270,9 +2270,9 @@ export function NoticeCenter(props: {
                   return;
                 setOpen(false);
               }}
-              className={`dohc-popover dohc-pop-in fixed ${PANEL_POSITION_CLASS[host]} z-60 flex max-h-[calc(100vh-100px)] flex-col rounded-lg border border-line bg-panel text-xs text-ink`}
+              className={`dohc-popover dohc-pop-in fixed ${PANEL_POSITION_CLASS[host]} z-60 flex max-h-[calc(100vh-100px)] flex-col rounded-xl border border-line bg-bg text-[13px] text-ink`}
             >
-              <header className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-3">
+              <header className="flex h-10 shrink-0 items-center gap-2 rounded-t-xl border-b border-line bg-panel px-3">
                 <Bell size={13} aria-hidden className="text-subtle" />
                 <span className="text-sm font-semibold text-ink">Notices</span>
                 {confirmingClear ? (

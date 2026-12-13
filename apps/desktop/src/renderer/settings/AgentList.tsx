@@ -722,6 +722,22 @@ export function AgentList(props: {
   const [adding, setAdding] = useState(false);
   // Why the sheet's last Add added nothing, shown in the sheet.
   const [addError, setAddError] = useState<string | null>(null);
+  const submitting = useRef(false);
+  const latestProps = useRef(props);
+  latestProps.current = props;
+  // Keep completed steps for a retry only while this sheet is open.
+  const introduced = useRef(new Set<string>());
+  useEffect(() => {
+    submitting.current = false;
+    setSheetOpen(false);
+    setAdding(false);
+    setAddError(null);
+  }, [workspaceId]);
+  useEffect(() => {
+    if (!sheetOpen) {
+      introduced.current.clear();
+    }
+  }, [sheetOpen]);
   const [detection, setDetection] = useState<AgentToolsResult | "failed" | null>(null);
   const tools = detection === "failed" ? null : detection;
   const toolRequests = useRequestSequence([workspaceId]);
@@ -989,39 +1005,27 @@ export function AgentList(props: {
   // A new agent dohc starts is checked at once when it is on; one you run has nothing to check.
   // An agent with a thread serves the workspace it was connected in.
   const add = async (fields: NewAgent) => {
+    if (submitting.current) return;
+    submitting.current = true;
     const id = idFor(fields.launch !== undefined, fields.idBase);
     const token = requests.current();
     setAddError(null);
     setAdding(true);
-    let thread = fields.thread;
-    if (fields.startThread) {
-      try {
-        const { threadId } = await bridge().startT3CodeThread({
-          ...fields.startThread,
-          title: fields.name,
-        });
+    const saveError = `dohc could not save ${fields.name}. Try adding the agent again.`;
+    let failure = saveError;
+    try {
+      let thread = fields.thread;
+      if (fields.startThread) {
+        failure = "dohc could not start a thread in T3 Code.";
+        const { onStarted, ...request } = fields.startThread;
+        const { threadId } = await bridge().startT3CodeThread({ ...request, title: fields.name });
+        if (!requests.isCurrent(token)) return;
+        onStarted(threadId);
         thread = { tool: "t3-code", id: threadId };
-      } catch (cause) {
-        setAdding(false);
-        if (requests.isCurrent(token))
-          setAddError(ipcErrorMessage(cause, "dohc could not start a thread in T3 Code."));
-        return;
       }
-    }
-    const agent: AgentSettings = {
-      ...newAgentDefaults(settings, settings.appearance.yourColor ?? ownPresentation.hue),
-      name: fields.name,
-      hue: fields.hue,
-      enabled: fields.enabled,
-      ...(fields.launch ? { launch: fields.launch } : {}),
-      ...(fields.memory ? { memory: fields.memory } : {}),
-      ...(thread ? { thread, workspaces: [workspaceId] } : {}),
-    };
-    const tool = fields.launch ? launchProfile(fields.launch)?.tool : undefined;
-    if (tool && fields.memory) {
-      // The thread is the agent's before the agent is saved, so its first message continues
-      // it. New thread also drops one an earlier try gave before its save failed.
-      try {
+      const tool = fields.launch ? launchProfile(fields.launch)?.tool : undefined;
+      if (tool && fields.memory) {
+        failure = `dohc could not give ${fields.name} this thread.`;
         await bridge().chooseAgentToolThread({
           workspaceId,
           agentId: id,
@@ -1029,40 +1033,54 @@ export function AgentList(props: {
           memory: fields.memory,
           threadId: fields.toolThread ?? null,
         });
-      } catch (cause) {
-        setAdding(false);
-        if (requests.isCurrent(token))
-          setAddError(ipcErrorMessage(cause, `dohc could not give ${fields.name} this thread.`));
+        if (!requests.isCurrent(token)) return;
+      }
+      if (thread) {
+        const intro = { workspaceId, agentId: id, name: fields.name, threadId: thread.id };
+        const key = JSON.stringify([fields.t3SignIn, intro]);
+        if (!introduced.current.has(key)) {
+          failure = `dohc could not connect ${fields.name} to its thread.`;
+          await bridge().readyAgentThread(intro);
+          if (!requests.isCurrent(token)) return;
+          introduced.current.add(key);
+        }
+      }
+      const latest = latestProps.current.settings;
+      if (latest.agents[id]) {
+        setAddError("Another agent was added during setup. Try again.");
         return;
       }
-    }
-    if (thread) {
-      // The thread gets dohc's introduction first. When T3 Code refuses it,
-      // nothing is saved for a thread dohc cannot message.
-      try {
-        await bridge().readyAgentThread({
-          workspaceId,
-          agentId: id,
-          name: fields.name,
-          threadId: thread.id,
-        });
-      } catch (cause) {
-        setAdding(false);
-        if (requests.isCurrent(token))
-          setAddError(
-            ipcErrorMessage(cause, `dohc could not connect ${fields.name} to its thread.`),
-          );
+      const agent: AgentSettings = {
+        ...newAgentDefaults(latest, latest.appearance.yourColor ?? ownPresentation.hue),
+        name: fields.name,
+        hue: fields.hue,
+        enabled: fields.enabled,
+        ...(fields.launch ? { launch: fields.launch } : {}),
+        ...(fields.memory ? { memory: fields.memory } : {}),
+        ...(thread ? { thread, workspaces: [workspaceId] } : {}),
+      };
+      failure = saveError;
+      const saved = await latestProps.current.onSave({
+        ...latest,
+        agents: { ...latest.agents, [id]: agent },
+      });
+      if (!requests.isCurrent(token)) return;
+      if (!saved) {
+        setAddError(saveError);
         return;
       }
+      setSheetOpen(false);
+      focusAfter.current = { row: id };
+      if (agent.launch && agent.enabled && !paused && checkNote === null)
+        void check({ id, ...agent });
+    } catch (cause) {
+      if (requests.isCurrent(token)) setAddError(ipcErrorMessage(cause, failure));
+    } finally {
+      if (requests.isCurrent(token)) {
+        submitting.current = false;
+        setAdding(false);
+      }
     }
-    const saved = await onSave({ ...settings, agents: { ...settings.agents, [id]: agent } });
-    setAdding(false);
-    if (!saved) return;
-    setSheetOpen(false);
-    if (!requests.isCurrent(token)) return;
-    focusAfter.current = { row: id };
-    if (agent.launch && agent.enabled && !paused && checkNote === null)
-      void check({ id, ...agent });
   };
 
   const neighbours = (id: string) => {
@@ -1511,6 +1529,7 @@ export function AgentList(props: {
           takenElsewhere={takenByPersonal}
           adding={adding}
           addError={addError}
+          onClearAddError={setAddError}
           onAdd={(agent) => void add(agent)}
           onCancel={() => {
             focusAfter.current = null;

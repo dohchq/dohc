@@ -1,7 +1,7 @@
 import { DohcMark } from "@dohc/brand";
-import { Tooltip, useTooltip } from "@dohc/collection-views/tooltip";
 import {
   ArrowLeft,
+  ChevronRight,
   Folder,
   FolderOpen,
   Laptop,
@@ -35,12 +35,13 @@ import { JoinedWorkspaceMark, Titlebar, workspaceName } from "./Titlebar";
 import { TitlebarUpdateButton, useDesktopUpdate, useUpdateFailureNotices } from "./UpdateButton";
 import { ipcErrorMessage } from "./ipcError";
 import { REMOVE_FAILED, RemoveFromListDialog } from "./RemoveFromListDialog";
-import { GhostButton, IconButton } from "./ui/controls";
+import { GhostButton, IconButton, ROW_PRESS } from "./ui/controls";
 import { Menu } from "./ui/Menu";
 import { PendingStateAt } from "./ui/PendingState";
 import { usePendingPhase } from "./ui/useShownAfter";
 import { removalFacts } from "./workspaceRemoval";
 import { PathLine } from "./ui/PathLine";
+import { PageLandscape } from "./workbench/StartTileArt";
 import { useCommitOnRelease } from "./workbench/useCommitOnRelease";
 import { useRequestSequence } from "./useRequestSequence";
 import { revealInFileManagerLabel } from "../workspaces/explorerMenu";
@@ -51,8 +52,6 @@ import { revealInFileManagerLabel } from "../workspaces/explorerMenu";
 // row showing the name and the path the dropdown cannot fit. Nothing new to
 // learn between the two states.
 
-// One other way in: its icon and verb, with the line on what it does in a
-// tooltip on hover or keyboard focus.
 function RouteButton(props: {
   icon: LucideIcon;
   label: string;
@@ -60,16 +59,25 @@ function RouteButton(props: {
   testId?: string;
   onClick: () => void;
 }) {
-  const tooltip = useTooltip();
   const Icon = props.icon;
   return (
-    <span {...tooltip.hoverProps} className="relative">
-      <GhostButton {...tooltip.focusProps} data-testid={props.testId} onClick={props.onClick}>
-        <Icon size={14} strokeWidth={1.9} aria-hidden className="shrink-0" />
-        {props.label}
-      </GhostButton>
-      <Tooltip {...tooltip.tooltipProps}>{props.detail}</Tooltip>
-    </span>
+    <button
+      type="button"
+      aria-label={props.label}
+      aria-description={props.detail}
+      data-testid={props.testId}
+      onClick={props.onClick}
+      className={`group flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left @min-[42rem]:py-3 transition-colors hover:bg-hover ${ROW_PRESS}`}
+    >
+      <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-bg text-muted group-hover:text-ink">
+        <Icon size={17} strokeWidth={1.8} aria-hidden />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13px] font-medium text-ink">{props.label}</span>
+        <span className="mt-0.5 block text-[12px] text-muted">{props.detail}</span>
+      </span>
+      <ChevronRight size={14} aria-hidden className="shrink-0 text-subtle group-hover:text-ink" />
+    </button>
   );
 }
 
@@ -679,19 +687,21 @@ export function WorkspaceManager(props: {
         initialServerUrl={retryServerUrl}
       />
     ) : (
-      <div className="flex w-full flex-col items-center gap-5">
-        <div className="flex w-105 max-w-full">
+      <div className="flex w-full max-w-105 flex-col items-center gap-4 @min-[42rem]:max-w-[50rem] @min-[42rem]:flex-row @min-[42rem]:gap-6 @min-[50rem]:gap-14">
+        <div className="flex w-full max-w-105 shrink-0 flex-col gap-4 @min-[42rem]:w-[58%]">
+          <h1 className="font-serif text-3xl tracking-tight">Create a workspace</h1>
           <NewWorkspaceCard
             onWorkspaceReady={onWorkspaceReady}
             islandOffered={islandOffered}
             islandFirst={islandFirst}
           />
         </div>
-        <div className="flex flex-wrap justify-center gap-1">
+        <div className="flex w-full min-w-0 flex-col border-t border-line pt-5 @min-[42rem]:border-t-0 @min-[42rem]:pt-0">
+          <h2 className="mb-2 px-3 font-serif text-2xl tracking-tight">Open a workspace</h2>
           <RouteButton
             icon={FolderOpen}
             label="Open folder"
-            detail="Open a folder you already have."
+            detail="Work with files on this computer."
             onClick={() => void openExisting()}
           />
           <RouteButton
@@ -704,7 +714,7 @@ export function WorkspaceManager(props: {
           <RouteButton
             icon={Laptop}
             label="Join a synced workspace"
-            detail="Open a workspace synced to your server."
+            detail="Continue from another device."
             testId="first-run-join-synced"
             onClick={() => setJoining(true)}
           />
@@ -803,9 +813,19 @@ export function WorkspaceManager(props: {
             />
           </aside>
         ) : null}
-        <div className="dohc-paper-grid flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-8">
-          <div className="m-auto flex w-105 max-w-full flex-col items-center gap-8">
-            <DohcMark size={32} className="text-ink" />
+        <div className="dohc-paper-grid relative @container flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-6 py-8">
+          {!hasWorkspaces && !routeConnects ? (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute bottom-0 right-0 hidden h-[clamp(0px,50vh-15rem,14rem)] w-[60%] opacity-75 @min-[42rem]:block"
+            >
+              <PageLandscape />
+            </div>
+          ) : null}
+          <div
+            className={`relative m-auto flex w-full flex-col items-center ${routeConnects ? "max-w-105" : ""}`}
+          >
+            {routeConnects ? <DohcMark size={32} className="mb-8 text-ink" /> : null}
             {routes}
           </div>
         </div>

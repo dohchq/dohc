@@ -39,9 +39,9 @@ const LEADING_BLOCK = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
 // Each property is one pill: its name, then its value. The inputs size to
 // their text, so a pill is as wide as what it says.
 const PILL =
-  "group/pill relative inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-full border border-line px-[9px] text-[12px] transition-colors duration-100 hover:bg-hover focus-within:border-muted";
+  "group/pill relative inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-line bg-panel px-[9px] text-[12px] transition-colors duration-100 hover:bg-hover focus-within:border-muted";
 const ADD =
-  "grid size-6 shrink-0 place-items-center rounded-full border border-dashed border-line text-subtle";
+  "grid size-6 shrink-0 place-items-center rounded-md border border-dashed border-line text-subtle";
 const PILL_FIELD =
   "h-5 min-w-[2ch] max-w-64 text-ellipsis border-0 bg-transparent p-0 leading-5 field-sizing-content placeholder:text-subtle";
 
@@ -696,13 +696,14 @@ export function PropertiesPanel(props: PropertiesPanelProps) {
             aria-label="Add property"
             title="Add property"
             onClick={add}
-            className={`${ADD} transition duration-100 hover:bg-hover hover:text-muted${
+            className={`${isEmpty ? "inline-flex h-6 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] text-muted" : ADD} transition duration-100 hover:bg-hover hover:text-ink${
               isEmpty
-                ? " opacity-0 group-hover/topmatter:opacity-100 focus-visible:opacity-100"
+                ? " opacity-0 group-hover/topmatter:opacity-100 group-focus-within/topmatter:opacity-100 focus-visible:opacity-100"
                 : ""
             }`}
           >
             <Plus size={12} aria-hidden />
+            {isEmpty ? <span className="truncate">Add property</span> : null}
           </button>
         )}
         {showSource ? (

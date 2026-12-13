@@ -68,7 +68,10 @@ export function ProfileHeader(props: {
 
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-      <span data-testid={`${prefix}-preview`} className="flex shrink-0">
+      <span
+        data-testid={`${prefix}-preview`}
+        className="flex size-14 shrink-0 items-center justify-center rounded-full bg-panel ring-1 ring-line"
+      >
         <ChatAvatar
           presentation={props.presentation ?? ownPresentation}
           name={preview}
@@ -93,10 +96,9 @@ export function ProfileHeader(props: {
           onChange={(event) => setDraft(event.currentTarget.value)}
           onBlur={() => void commit()}
           onKeyDown={onKeyDown}
-          // A heading until you point at it or type in it, then a field.
-          className="-ml-2 h-8 w-full max-w-[280px] rounded-md border border-transparent bg-transparent px-2 text-base font-semibold text-ink transition-colors placeholder:font-normal placeholder:text-subtle hover:border-line hover:bg-bg focus:border-ink focus:bg-bg disabled:opacity-60"
+          className="h-9 w-full max-w-[280px] rounded-lg border border-line bg-bg px-3 text-[14px] font-medium text-ink transition-colors placeholder:font-normal placeholder:text-subtle focus:border-ink disabled:opacity-60"
         />
-        <p className="m-0 mt-0.5 text-[12px] text-muted">Shown beside your chat messages.</p>
+        <p className="m-0 mt-1.5 text-[12px] text-muted">Shown beside your chat messages.</p>
         {error ? (
           <p
             data-testid={`${prefix}-error`}

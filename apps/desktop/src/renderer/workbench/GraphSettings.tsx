@@ -88,6 +88,7 @@ export const HUE_TEXT: Record<(typeof GROUP_HUES)[number], string> = {
   rose: "text-hue-rose",
 };
 export const STRUCTURAL_KIND_HUE: Partial<Record<GraphKind, number>> = {
+  page: 3,
   collection: 0,
   automation: 1,
   dataset: 2,
@@ -136,8 +137,8 @@ function Section(props: {
   action?: ReactNode;
 }) {
   return (
-    <section className="flex flex-col">
-      <div className="flex h-7 items-center gap-1 px-2">
+    <section className="flex flex-col border-b border-line last:border-0">
+      <div className="flex h-9 items-center gap-1 px-2">
         <button
           type="button"
           aria-expanded={props.open}
@@ -168,7 +169,7 @@ const LINK_KEY = [
 
 function Row(props: { label: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex h-8 items-center gap-2 px-2 pl-6">
+    <div className="flex min-h-8 items-center gap-2 px-3 pl-7">
       <span className="flex min-w-0 flex-1 items-center gap-2 truncate text-[13px] text-muted">
         {props.label}
       </span>
@@ -206,6 +207,7 @@ export function GraphSettings(props: {
   counts: Readonly<Record<GraphKind, number>>;
   curved: boolean;
   local: boolean;
+  focused?: boolean;
   triggerRef?: RefObject<HTMLButtonElement | null>;
   onChange: (value: GraphSettingsValue) => void;
   onClose: () => void;
@@ -249,7 +251,8 @@ export function GraphSettings(props: {
           : "top-3 max-h-[calc(100%-24px)]"
       }`}
     >
-      <div className="flex h-7 items-center justify-end px-2">
+      <div className="mb-1 flex h-10 shrink-0 items-center justify-between border-b border-line px-3">
+        <span className="text-sm font-semibold text-ink">Graph settings</span>
         <IconButton
           aria-label="Close graph settings"
           title="Close graph settings"
@@ -259,7 +262,7 @@ export function GraphSettings(props: {
         </IconButton>
       </div>
       <Section title="Filters" open={open.filters} onToggle={() => toggle("filters")}>
-        {props.local ? (
+        {props.local || props.focused ? (
           <Slider
             label="Depth"
             min={1}

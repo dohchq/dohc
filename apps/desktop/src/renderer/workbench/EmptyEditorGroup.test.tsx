@@ -6,7 +6,7 @@ import { EmptyEditorGroup } from "./EmptyEditorGroup";
 
 afterEach(cleanup);
 
-const DOCUMENT = "Page";
+const DOCUMENT = "New page";
 const LABELS = {
   app: "App",
   markdown: DOCUMENT,
@@ -45,6 +45,22 @@ describe("start surface tiles", () => {
       }
     },
   );
+
+  it("only offers the available actions and keeps recent work before the app list", () => {
+    const { onOpen } = renderStart({
+      create: { collection: vi.fn() },
+      apps: [{ name: "Trip planner", tabPath: "tab://app/trip" }],
+      recent: ["Lisbon trip/Trip plan.md"],
+    });
+    const buttons = within(screen.getByTestId("start-surface")).getAllByRole("button");
+    expect(buttons).toEqual([
+      screen.getByRole("button", { name: "Collection" }),
+      screen.getByRole("button", { name: /Lisbon trip/ }),
+      screen.getByRole("button", { name: /Trip planner/ }),
+    ]);
+    fireEvent.click(buttons[1]);
+    expect(onOpen).toHaveBeenCalledWith("Lisbon trip/Trip plan.md");
+  });
 
   it("ignores presses while an action is still running", async () => {
     let finish = () => {};
@@ -94,6 +110,21 @@ describe("start surface drop zone", () => {
 
 describe("workspace home", () => {
   const attention = { proposalCount: 0, conflictCount: 0, heldCount: 0 };
+
+  it("finds existing files from Home before and after the first file is opened", () => {
+    const onQuickOpen = vi.fn();
+    for (const recent of [[], ["a.md"]]) {
+      renderStart({ recent, onQuickOpen, create: {} });
+      fireEvent.click(screen.getByRole("button", { name: "Find a file" }));
+      cleanup();
+    }
+    expect(onQuickOpen).toHaveBeenCalledTimes(2);
+    for (const files of [null, []]) {
+      renderStart({ files, onQuickOpen });
+      expect(screen.queryByRole("button", { name: "Find a file" })).toBeNull();
+      cleanup();
+    }
+  });
 
   it("names the workspace and offers Share only to its owner", () => {
     const onShare = vi.fn();

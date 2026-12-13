@@ -73,7 +73,7 @@ export function ConfirmationCard(props: {
         <Icon size={16} />
       </div>
       {/* pt-1 centers the title's first line on the tile. */}
-      <div className="flex min-w-0 flex-1 flex-col gap-6 pt-1">{props.children}</div>
+      <div className="flex min-w-0 flex-1 flex-col gap-5 pt-1">{props.children}</div>
     </div>
   );
 }
@@ -93,7 +93,10 @@ export function ConfirmationHead(props: {
       >
         {props.title}
       </h2>
-      <div id={props.bodyId} className="flex flex-col gap-1 text-pretty text-[13px] text-muted">
+      <div
+        id={props.bodyId}
+        className="flex flex-col gap-1 text-pretty text-[13px] leading-relaxed text-muted"
+      >
         {props.children}
       </div>
     </div>

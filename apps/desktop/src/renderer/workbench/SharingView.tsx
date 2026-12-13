@@ -1,7 +1,11 @@
 import type { AccessAnswer, AccessShareRow } from "@dohc/workspace-contracts/access";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
+  ArrowDownLeft,
+  ArrowUpRight,
   ChevronRight,
+  Link2,
+  UserRound,
   File,
   FileDiff,
   FolderInput,
@@ -63,7 +67,7 @@ import { KindGlyph } from "../ui/KindGlyph";
 import type { MenuEntry } from "../ui/Menu";
 import { MoreMenu, type MoreMenuItem } from "../ui/MoreMenu";
 import { NameLine } from "../ui/NameLine";
-import { SEGMENT_TRACK, segmentOption, useRadioGroup } from "../ui/SegmentedControl";
+import { useRadioGroup } from "../ui/SegmentedControl";
 import { REVEAL_MS, useShownAfter } from "../ui/useShownAfter";
 import { notSentWords } from "../notSentWords";
 import { useRequestSequence } from "../useRequestSequence";
@@ -687,7 +691,7 @@ function DamagedPill() {
 const CARD = "mb-1 flex flex-col gap-2 rounded-lg border border-line bg-bg p-3";
 const ROW_MENU_WIDTH = 200;
 const ROW =
-  "group relative flex w-full flex-col justify-center gap-1 rounded-md px-2 py-0.5 text-left text-[13px] text-muted transition-colors duration-75 keyboard:focus-within:bg-hover has-[[aria-haspopup=menu][aria-expanded=true]]:bg-hover";
+  "group relative flex w-full flex-col justify-center gap-1 rounded-lg px-2 py-2 text-left text-[13px] text-muted transition-colors keyboard:focus-within:bg-hover has-[[aria-haspopup=menu][aria-expanded=true]]:bg-hover";
 const LINE = "flex min-w-0 items-center gap-2";
 const MARK_COLUMN = "flex h-5 w-[18px] shrink-0 items-center justify-center";
 const CHEVRON_COLUMN = "flex h-5 w-3 shrink-0 items-center justify-center text-subtle";
@@ -729,7 +733,7 @@ function Chevron(props: { open: boolean }) {
       <ChevronRight
         size={12}
         aria-hidden
-        className={`transition-transform duration-150 ease-out ${props.open ? "rotate-90" : ""}`}
+        className={`transition-transform duration-(--dohc-duration-move) ease-settle ${props.open ? "rotate-90" : ""}`}
       />
     </span>
   );
@@ -982,7 +986,11 @@ function PersonRow(props: {
       : []),
   ];
   return (
-    <li data-testid="sharing-person" data-grant-id={grant.grantId} className="flex flex-col gap-1">
+    <li
+      data-testid="sharing-person"
+      data-grant-id={grant.grantId}
+      className="flex flex-col gap-1 py-1"
+    >
       <div className="flex gap-2 px-2 py-1">
         <span className="w-3 shrink-0" />
         <span className="flex h-7 w-[18px] shrink-0 items-center justify-center">
@@ -1108,7 +1116,7 @@ function ItemRow(props: {
   const named = (
     <>
       <span className={MARK_COLUMN}>{subject.glyph}</span>
-      <NameLine name={item.name} className="h-5 flex-1 leading-5 text-ink" />
+      <NameLine name={item.name} className="h-5 flex-1 font-medium leading-5 text-ink" />
     </>
   );
   const rowTitle = [subject.title, who?.title].filter(Boolean).join("\n");
@@ -1228,7 +1236,11 @@ function ItemRow(props: {
         />
       ) : null}
       {props.open && hasPanel ? (
-        <div id={panelId} data-testid="sharing-item-people" className="mb-2 flex flex-col gap-1">
+        <div
+          id={panelId}
+          data-testid="sharing-item-people"
+          className="mb-2 flex flex-col gap-1 rounded-lg bg-bg py-1 ring-1 ring-line"
+        >
           <ul aria-label={`Who has ${item.name}`} className="m-0 flex list-none flex-col p-0">
             {item.people.map((grant) => (
               <PersonRow
@@ -1533,7 +1545,7 @@ function ReceivedRow(props: {
             <NameLine
               name={name}
               title={subject.title}
-              className={`h-5 flex-1 leading-5 ${entry.ended ? "" : "text-ink"}`}
+              className={`h-5 flex-1 leading-5 ${entry.ended ? "" : "font-medium text-ink"}`}
             />
           </span>
           <span className="flex h-5 shrink-0 items-center gap-2">
@@ -1671,7 +1683,7 @@ function EndedGroup(props: {
         aria-expanded={props.open}
         aria-controls={props.open ? listId : undefined}
         onClick={props.onToggle}
-        className="dohc-focus-row flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-muted transition-colors duration-75 hover:bg-hover hover:text-ink"
+        className="dohc-focus-row flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-muted transition-colors hover:bg-hover hover:text-ink"
       >
         <Chevron open={props.open} />
         Ended
@@ -1752,7 +1764,7 @@ function LaneSwitch(props: {
       aria-label="Sharing"
       data-testid="sharing-lanes"
       onKeyDown={group.onKeyDown}
-      className={`mx-3 mb-2 flex ${SEGMENT_TRACK}`}
+      className="sticky top-0 z-10 mx-2 mb-2 flex border-b border-line bg-panel"
     >
       {LANES.map((option, index) => (
         <button
@@ -1761,8 +1773,13 @@ function LaneSwitch(props: {
           data-testid={`sharing-lane-${option.value}`}
           data-sharing-lane-focus={option.value}
           title={option.label}
-          className={`flex min-w-0 flex-auto items-center justify-center gap-1 px-1 py-1 text-xs ${segmentOption(props.lane === option.value)}`}
+          className={`flex h-11 min-w-0 flex-auto items-center justify-center gap-1.5 border-b-2 text-[13px] @max-[13rem]/shares:gap-0.5 @max-[13rem]/shares:text-xs ${props.lane === option.value ? "border-ink font-medium text-ink" : "border-transparent text-muted hover:text-ink"}`}
         >
+          {option.value === "granted" ? (
+            <ArrowUpRight aria-hidden size={16} className="shrink-0 @max-[14rem]/shares:hidden" />
+          ) : (
+            <ArrowDownLeft aria-hidden size={16} className="shrink-0 @max-[14rem]/shares:hidden" />
+          )}
           <span className="sr-only">{option.label}</span>
           <span aria-hidden className="truncate">
             {option.short}
@@ -1810,6 +1827,28 @@ function Lane(props: {
                   testId={`sharing-${lane}`}
                   unexplained={words.unexplained}
                   signedOut={words.signedOut}
+                  introduction={
+                    props.empty ? (
+                      <>
+                        <div aria-hidden className="relative mb-2 flex h-20 items-center gap-2">
+                          <span className="grid size-12 -translate-y-2 place-items-center rounded-full border border-line bg-bg text-muted">
+                            <UserRound size={24} />
+                          </span>
+                          <span className="grid size-12 translate-y-2 place-items-center rounded-full bg-hue-teal text-bg">
+                            <Users size={24} />
+                          </span>
+                          <span className="absolute left-1/2 grid size-7 -translate-x-1/2 -rotate-[25deg] place-items-center rounded-full bg-ink text-bg ring-[3px] ring-panel">
+                            <Link2 size={16} />
+                          </span>
+                        </div>
+                        {!props.heading ? (
+                          <h3 className="m-0 font-serif text-xl tracking-tight text-ink">
+                            {words.label}
+                          </h3>
+                        ) : null}
+                      </>
+                    ) : undefined
+                  }
                   answer={view.answer}
                   setup={props.setup}
                   onRetry={() => actions.retry(lane)}
@@ -2044,7 +2083,7 @@ export function SharingPanel(props: {
     <div
       ref={panel}
       data-testid="sharing-view"
-      className="min-h-0 flex-1 overflow-y-auto pb-2 pt-2 [&_:focus-visible]:-outline-offset-2"
+      className="@container/shares min-h-0 flex-1 overflow-y-auto scroll-pt-12 pb-2 [&_:focus-visible]:-outline-offset-2"
     >
       {props.conflictCount !== null ? (
         <div

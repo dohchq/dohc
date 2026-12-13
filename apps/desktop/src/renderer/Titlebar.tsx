@@ -395,11 +395,13 @@ export function Titlebar(props: {
             right: `calc(50% - ${QUICK_OPEN_WIDTH} / 2)`,
             minWidth: QUICK_OPEN_MIN_WIDTH,
           }}
-          className="@container titlebar-no-drag absolute top-1/2 flex h-7 -translate-y-1/2 items-center gap-1.5 rounded-md border border-line bg-bg px-2.5 text-[12px] text-subtle hover:text-ink"
+          className="@container titlebar-no-drag absolute top-1/2 flex h-7 -translate-y-1/2 items-center gap-1.5 rounded-lg border border-line bg-bg px-2 text-[12px] text-muted transition-colors hover:border-ink/30 hover:text-ink"
         >
-          <Search size={12} aria-hidden className="shrink-0" />
+          <Search size={14} aria-hidden className="shrink-0" />
           <span className="truncate @max-[8.5rem]:sr-only">Go to…</span>
-          <kbd className="ml-auto whitespace-nowrap font-sans text-[11px]">{quickOpenShortcut}</kbd>
+          <kbd className="ml-auto whitespace-nowrap font-sans text-[11px] text-muted @min-[8.5rem]:rounded @min-[8.5rem]:bg-panel @min-[8.5rem]:px-1">
+            {quickOpenShortcut}
+          </kbd>
         </button>
       ) : null}
 

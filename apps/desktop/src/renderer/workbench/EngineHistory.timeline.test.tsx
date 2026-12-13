@@ -168,8 +168,8 @@ describe("History timeline changes", () => {
     });
     expect(screen.getAllByTestId("engine-moment-open")).toHaveLength(1);
     const head = screen.getByTestId("engine-moment-open");
-    expect(head.lastElementChild!.tagName).toBe("TIME");
-    expect(head.textContent).toMatch(/Nova.*plannotes/);
+    expect(head.querySelector("time")?.dateTime).toBeTruthy();
+    expect(head.textContent).toMatch(/plan.*Nova.*notes/);
     const toggle = screen.getByTestId("engine-moment-run-toggle");
     expect(toggle.textContent).toBe("3 changes");
     expect(toggle.getAttribute("aria-label")).toBe("3 changes");

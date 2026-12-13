@@ -59,6 +59,7 @@ import {
   StepperControl,
   SwitchControl,
   TextControl,
+  ChatLayoutControl,
   ThemeControl,
 } from "./SettingRow";
 import { SettingsNav } from "./SettingsNav";
@@ -724,6 +725,7 @@ export function SettingsDialog(props: {
             <SettingsSection title="App">
               <SettingRow
                 title="Theme"
+                fullWidth
                 searchMatch={rowSearchMatch("Theme", "light", "dark", "system")}
                 modified={isModified(
                   userSettings.appearance.themeMode,
@@ -817,25 +819,29 @@ export function SettingsDialog(props: {
                 testId="settings-row-editor-font"
                 {...customizeRow("settings-row-editor-font")}
               >
-                <SegmentedControl
-                  label="Editor font"
-                  value={userSettings.editor.fontFamily}
-                  options={[
-                    { value: "sans", label: "Sans" },
-                    { value: "serif", label: "Serif" },
-                    { value: "mono", label: "Mono" },
-                    // A font installed on this computer that the file names.
-                    ...((EDITOR_FONTS as readonly string[]).includes(userSettings.editor.fontFamily)
-                      ? []
-                      : [
-                          {
-                            value: userSettings.editor.fontFamily,
-                            label: userSettings.editor.fontFamily,
-                          },
-                        ]),
-                  ]}
-                  onChange={(fontFamily) => void saveEditor({ fontFamily })}
-                />
+                <div className="[&_[role=radio]:nth-child(2)]:font-serif [&_[role=radio]:nth-child(3)]:font-mono">
+                  <SegmentedControl
+                    label="Editor font"
+                    value={userSettings.editor.fontFamily}
+                    options={[
+                      { value: "sans", label: "Sans" },
+                      { value: "serif", label: "Serif" },
+                      { value: "mono", label: "Mono" },
+                      // A font installed on this computer that the file names.
+                      ...((EDITOR_FONTS as readonly string[]).includes(
+                        userSettings.editor.fontFamily,
+                      )
+                        ? []
+                        : [
+                            {
+                              value: userSettings.editor.fontFamily,
+                              label: userSettings.editor.fontFamily,
+                            },
+                          ]),
+                    ]}
+                    onChange={(fontFamily) => void saveEditor({ fontFamily })}
+                  />
+                </div>
               </SettingRow>
               <SettingRow
                 title="Editor text size"
@@ -1241,7 +1247,7 @@ export function SettingsDialog(props: {
       default:
         return (
           <div data-testid={settingsSectionPin("general")}>
-            <SettingsSection>
+            <SettingsSection title="Chat profile">
               <div
                 data-testid="settings-row-preferred-name"
                 {...(props.focus?.row === "settings-row-preferred-name"
@@ -1264,7 +1270,10 @@ export function SettingsDialog(props: {
                   }}
                   testIdPrefix="general-preferred-name"
                 >
-                  <div data-testid="settings-row-your-color" className="flex items-center gap-2">
+                  <div
+                    data-testid="settings-row-your-color"
+                    className="flex flex-wrap items-center gap-2"
+                  >
                     {/* Reset gives the choice back to dohc. */}
                     <ResetButton
                       onReset={
@@ -1286,6 +1295,11 @@ export function SettingsDialog(props: {
             <SettingsSection title="App">
               <SettingRow
                 title="Open chats in"
+                description={
+                  userSettings.chats.openIn === "tab"
+                    ? "Open each conversation in its own tab."
+                    : "Keep your file visible beside the conversation."
+                }
                 testId="settings-row-chats-open-in"
                 searchMatch={rowSearchMatch("Open chats in", "Tab", "Side pane", "Conversation")}
                 modified={userSettings.chats.openIn !== DEFAULT_USER_SETTINGS.chats.openIn}
@@ -1293,13 +1307,8 @@ export function SettingsDialog(props: {
                   void saveUserSettings({ ...userSettings, chats: DEFAULT_USER_SETTINGS.chats });
                 }}
               >
-                <SegmentedControl
-                  label="Open chats in"
+                <ChatLayoutControl
                   value={userSettings.chats.openIn}
-                  options={[
-                    { value: "tab", label: "Tab" },
-                    { value: "side-pane", label: "Side pane" },
-                  ]}
                   onChange={(openIn) => {
                     if (openIn !== userSettings.chats.openIn)
                       void saveUserSettings({ ...userSettings, chats: { openIn } });
@@ -1410,7 +1419,7 @@ export function SettingsDialog(props: {
       tabIndex={-1}
       data-testid={desktopPins.settingsDialog}
       data-active-section={activeSection}
-      className="dohc-elevated relative -mb-[var(--dohc-toast-room,0px)] flex h-[min(760px,calc(100vh-112px))] w-[min(1040px,calc(100vw-32px))] overflow-hidden rounded-xl border border-line bg-bg max-[720px]:flex-col"
+      className="group/settings dohc-elevated relative -mb-[var(--dohc-toast-room,0px)] flex h-[min(760px,calc(100vh-112px))] w-[min(1040px,calc(100vw-32px))] overflow-hidden rounded-2xl border border-line bg-bg max-[720px]:flex-col"
     >
       <SettingsNav
         workspacePath={props.workspacePath}
@@ -1449,7 +1458,7 @@ export function SettingsDialog(props: {
               activeSection === "apps" ||
               (!!query.trim() && filteredSections.length === 0 && sharingResults.length > 0)
             }
-            className="m-0 mb-6 text-base font-semibold text-ink"
+            className="m-0 mb-6 pr-8 font-serif text-[32px] leading-tight tracking-tight text-ink max-[720px]:text-2xl"
           >
             {activeMeta.label}
           </h3>

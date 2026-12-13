@@ -119,6 +119,24 @@ function shownAppPage(groupId: string): HTMLElement | null {
 }
 
 describe("shell tab surfaces", () => {
+  it("opens Home from New tab without closing the current file", async () => {
+    renderShell(makeBridge(Promise.resolve(storedStateWithTabs([]))));
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    requested.path = "notes.txt";
+    fireEvent.click(screen.getByRole("button", { name: "Open test tab" }));
+    await screen.findByTestId("file-inspector");
+    const rail = within(screen.getByTestId("activity-bar"));
+    expect(rail.queryByRole("button", { name: "Home" })).toBeNull();
+    expect(rail.queryByRole("button", { name: "Command palette" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    await screen.findByTestId("start-surface");
+    expect(screen.getByRole("tab", { name: "Home" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(screen.getByRole("tab", { name: "notes.txt" }), { key: "Enter" });
+    await screen.findByTestId("file-inspector");
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    expect(screen.getByRole("tab", { name: "Home" }).getAttribute("aria-selected")).toBe("true");
+  });
+
   it("reads the Collections list again when this computer's saved list changes, and clears its notice once a read works", async () => {
     const bridge = makeBridge(Promise.resolve(storedStateWithTabs([])));
     const copyChanged: Array<(event: { workspaceId: string; datasetId?: string }) => void> = [];

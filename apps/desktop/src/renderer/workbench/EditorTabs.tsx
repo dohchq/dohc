@@ -3,6 +3,7 @@ import { TabGlyph, tabMark, type TabMark } from "./tabGlyph";
 import type { ObjectKind } from "../ui/KindGlyph";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { editorTabTestId } from "../../testPins";
+import { FolderLabel } from "../ui/PathLine";
 import { focusSurface, useFocusSurface } from "../ui/focusReturn";
 import { isMacContextClick } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
@@ -243,9 +244,6 @@ const Tab = memo(function Tab(props: {
           </span>
         </>
       ) : null}
-      {/* The drawing's 8px from glyph to name; only the active group's
-          active glyph is muted. The other glyphs are subtle. Its color fades
-          with the name's. */}
       <span className="flex items-center gap-2">
         <TabGlyph
           glyph={props.glyph}
@@ -253,13 +251,13 @@ const Tab = memo(function Tab(props: {
           size={TAB_GLYPH_SIZE}
           className={
             props.active
-              ? `text-muted transition-colors duration-150 ${INACTIVE_GROUP_GLYPH}`
+              ? `text-ink transition-colors duration-150 ${INACTIVE_GROUP_GLYPH}`
               : "text-subtle"
           }
         />
         <span className="max-w-44 truncate">{name}</span>
         {props.folder ? (
-          <span className="max-w-32 truncate text-[12px] text-subtle">{props.folder}</span>
+          <FolderLabel folder={props.folder} className="max-w-32 text-subtle" />
         ) : null}
         {/* Ink when the user was addressed, as in Chats: a person or their
             agent. A group's count is quiet. */}
@@ -788,8 +786,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
   ) => void;
   onCreateGroupRight: (groupId: string) => void;
   onCloseGroup?: (groupId: string) => void;
-  // Opens a new page when the workspace is writable.
-  onNewPage?: () => void;
+  onNewTab?: (groupId: string) => void;
   // Shares the active tab's file. Absent where its view draws no Share file.
   onShare?: (path: string) => void;
   // The element the open document's actions render into (tabRowActions).
@@ -1090,13 +1087,14 @@ export const EditorTabs = memo(function EditorTabs(props: {
             onDragStart={drag.begin}
           />
         ))}
-        {props.onNewPage ? (
+        {props.onNewTab ? (
           <button
             type="button"
-            data-testid="editor-tabs-new-page"
-            aria-label="New page"
-            title="New page"
-            onClick={props.onNewPage}
+            data-testid="editor-tabs-new-tab"
+            aria-label="New tab"
+            aria-keyshortcuts={shortcutAria("open-home", platform)}
+            title={`New tab (${shortcutText("open-home", platform)})`}
+            onClick={() => props.onNewTab?.(groupId)}
             className="grid h-8 w-7 shrink-0 self-end place-items-center border-b border-line text-subtle transition-colors hover:bg-hover hover:text-ink focus-visible:-outline-offset-2"
           >
             <Plus size={14} aria-hidden />

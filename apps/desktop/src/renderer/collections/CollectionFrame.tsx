@@ -222,7 +222,7 @@ export function CollectionFrame({
       aria-label={name}
       className={`flex min-h-0 min-w-0 flex-1 flex-col bg-bg${className ? ` ${className}` : ""}`}
     >
-      <header className="flex shrink-0 items-center gap-2 px-5 pt-4">
+      <header className="flex shrink-0 items-center gap-3 px-5 pt-5">
         {onSetIcon ? (
           <>
             <button
@@ -234,9 +234,9 @@ export function CollectionFrame({
               aria-expanded={iconPickerAt !== null}
               aria-haspopup="dialog"
               onClick={openIconPicker}
-              className="dohc-focus-row grid size-6 shrink-0 place-items-center rounded-md bg-panel-2 text-muted transition-colors hover:bg-hover hover:text-ink"
+              className="dohc-focus-row grid size-8 shrink-0 place-items-center rounded-lg bg-hue-teal/10 text-hue-teal transition-colors hover:bg-hover hover:text-ink"
             >
-              <ObjectGlyph kind="collection" icon={icon} size={14} />
+              <ObjectGlyph kind="collection" icon={icon} size={16} />
             </button>
             {iconPickerAt
               ? createPortal(
@@ -266,12 +266,12 @@ export function CollectionFrame({
           <span
             aria-hidden
             data-testid="collection-icon"
-            className="grid size-6 shrink-0 place-items-center rounded-md bg-panel-2 text-muted"
+            className="grid size-8 shrink-0 place-items-center rounded-lg bg-hue-teal/10 text-hue-teal"
           >
-            <ObjectGlyph kind="collection" icon={icon} size={14} />
+            <ObjectGlyph kind="collection" icon={icon} size={16} />
           </span>
         )}
-        <h1 className="m-0 flex min-w-0 items-center gap-2 text-base font-semibold text-ink">
+        <h1 className="m-0 flex min-w-0 items-center gap-2 text-xl font-semibold tracking-tight text-ink">
           <span className="truncate">{name}</span>
         </h1>
         {count !== undefined ? (

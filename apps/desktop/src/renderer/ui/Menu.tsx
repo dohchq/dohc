@@ -66,15 +66,15 @@ type Place = { left: number; maxHeight: number; top?: number; bottom?: number; a
 
 /** The list's frame. The owner adds its position and width. */
 export const MENU_FRAME =
-  "dohc-popover overflow-y-auto overscroll-contain rounded-lg border border-line bg-panel p-1";
+  "dohc-popover overflow-y-auto overscroll-contain rounded-xl border border-line bg-panel p-1";
 /**
  * One row. The list-row ladder: hover 5%, and 14% for the current or checked
  * row whatever has focus. A disabled row dims its icon and label, not the
  * row, so its fill and any second line keep their strength.
  */
-export const MENU_ROW = `flex min-h-7 w-full items-center gap-2 rounded px-2 text-left text-[13px] transition-colors ${ROW_PRESS}`;
+export const MENU_ROW = `flex min-h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors ${ROW_PRESS}`;
 export const MENU_ROW_TONE = {
-  rest: "text-muted",
+  rest: "text-ink",
   current: "bg-selected text-ink font-medium",
   danger: "text-danger",
 };

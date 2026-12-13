@@ -1,12 +1,28 @@
-import { Dot, Hash, PanelRight, PanelsTopLeft, Plus, Square, UserRound } from "lucide-react";
+import {
+  ArrowUpRight,
+  Dot,
+  Hash,
+  MessagesSquare,
+  PanelRight,
+  PanelsTopLeft,
+  Search,
+  Square,
+  SquarePen,
+} from "lucide-react";
 import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { archivedChatsFor, hiddenChatsFor } from "../../settings/archivedChats";
 import type { DesktopUserSettings } from "../../settings/userSettings";
 import type { ChatUnreadSnapshot } from "../shell/chatUnread";
 import { chatEditorPath } from "../shell/chatsNav";
-import { ROW_PRESS, SectionActionButton } from "../ui/controls";
+import {
+  EmptyState,
+  PrimaryButton,
+  ROW_PRESS,
+  SecondaryButton,
+  SectionActionButton,
+} from "../ui/controls";
 import { AgentGlyph } from "../ui/KindGlyph";
-import { Menu, MENU_SEPARATOR, type MenuEntry } from "../ui/Menu";
+import { Menu, MENU_SEPARATOR, type MenuEntry, type MenuItem } from "../ui/Menu";
 import { middleClick } from "../ui/middleClick";
 import {
   agentChatIdentity,
@@ -14,12 +30,18 @@ import {
   type ActiveChatFilter,
   type SettingsAgent,
 } from "./agentChat";
+import { ChatAvatar } from "./ChatAvatar";
+import type { ActorPresentation } from "../../ipc/bridgeContract";
 import { NavRow } from "./ChatNavRow";
 import { markChatRead, setChatArchived } from "./chatRowActions";
 import { chatRowMenuItems, type ChatRowMenuTarget } from "./chatRowMenu";
 import { UnreadPill } from "./ChatsControls";
 import type { ChatsNav } from "./ChatsView";
-import { directPersonName, useDirectConversations } from "./directConversations";
+import {
+  directPersonName,
+  directPresentation,
+  useDirectConversations,
+} from "./directConversations";
 
 export interface ExplorerChatsSectionProps {
   workspaceId: string;
@@ -51,6 +73,7 @@ type Row = {
   title: string;
   unread: number;
   running?: boolean;
+  presentation?: ActorPresentation;
   markRead?: () => void;
 };
 
@@ -87,6 +110,8 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
   const { state, store } = useDirectConversations();
   const workspaceRef = useRef(workspaceId);
   workspaceRef.current = workspaceId;
+  const [query, setQuery] = useState("");
+  useLayoutEffect(() => setQuery(""), [workspaceId]);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
@@ -105,16 +130,18 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
     const agent = chat.kind === "agent";
     if (excluded.has(chat.channelId)) continue;
     if (agent && (agentFilter.inJoinedWorkspace || isAgentRemoved(chat, agentFilter))) continue;
-    const title = agent
+    const identity = agent
       ? agentChatIdentity(
           { agentId: chat.agentId, name: chat.title ?? "Agent chat" },
           agentFilter.settingsAgents,
-        ).label
-      : (chat.title ?? "Group");
+        )
+      : null;
+    const title = identity?.label ?? chat.title ?? "Group";
     const unread = !agent && agentFilter.joinedEnded ? 0 : chat.unreadCount;
     rows.push({
       title,
       unread,
+      presentation: identity?.presentation,
       running: chat.activeRun === true,
       nav: {
         level: "channel",
@@ -139,6 +166,10 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
     rows.push({
       nav,
       title,
+      presentation: directPresentation(
+        person.personId,
+        state.status === "ready" ? state.viewerId : null,
+      ),
       unread: person.blocked ? 0 : unread,
       markRead: () => store.markRead(conversationId, last.seq),
     });
@@ -157,7 +188,10 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
   useLayoutEffect(() => {
     order.current = { workspaceId, paths: [...visible.keys()] };
   });
-  const buttonClass = `dohc-focus-row flex h-6 items-center gap-1.5 rounded px-1.5 text-left transition-colors ${ROW_PRESS} hover:bg-hover`;
+  const needle = query.trim().toLowerCase();
+  const matches = [...visible].filter(
+    ([, row]) => !needle || row.title.toLowerCase().includes(needle),
+  );
   const openAll = (event: MouseEvent) => {
     event.preventDefault();
     onOpenAllChats();
@@ -226,7 +260,7 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
         void setChatArchived({ ...channel, archived, onNotice: props.onNotice }),
     });
   }
-  const createItems: MenuEntry[] = [];
+  const createItems: (MenuItem & { label: string })[] = [];
   if (props.onNewGroup) {
     createItems.push({
       id: "new-group",
@@ -248,7 +282,7 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
   return (
     <section
       aria-label="Chats"
-      className="flex min-h-0 flex-1 flex-col px-1 pt-1"
+      className="@container/chats flex min-h-0 flex-1 flex-col"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)}
@@ -256,61 +290,117 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
         if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
       }}
     >
-      <div className="group flex h-6 shrink-0 items-center justify-end gap-0.5 text-[12px]">
-        <button
-          type="button"
-          data-testid="chats-open-tab"
-          title="Open Chats in tab"
-          className={`${buttonClass} mr-auto text-muted hover:text-ink`}
-          {...allActions}
-        >
-          All chats
-        </button>
-        {createItems.length > 1 ? (
-          <Menu
-            label="Start a chat"
-            items={createItems}
-            open={createMenuOpen}
-            onOpenChange={setCreateMenuOpen}
-            width={200}
-            menuTestId="explorer-chats-add-menu"
-            trigger={(trigger) => (
-              <SectionActionButton {...trigger} testId="explorer-chats-add" label="New chat">
-                <Plus size={13} aria-hidden />
-              </SectionActionButton>
+      {visible.size > 0 || query ? (
+        <div className="flex shrink-0 items-center gap-1.5 px-2.5 py-3">
+          <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-line bg-bg px-2.5 text-subtle focus-within:border-focus">
+            <Search size={14} aria-hidden className="shrink-0 @max-[12rem]/chats:hidden" />
+            <input
+              type="search"
+              placeholder="Find a chat"
+              aria-label="Find a chat"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && query) {
+                  event.stopPropagation();
+                  event.preventDefault();
+                  setQuery("");
+                } else if (
+                  event.key === "Enter" &&
+                  !event.nativeEvent.isComposing &&
+                  matches.length === 1
+                ) {
+                  props.onOpenChat(matches[0][1].nav);
+                }
+              }}
+              className="min-w-0 flex-1 bg-transparent text-[13px] text-ink placeholder:text-subtle"
+            />
+          </label>
+          {createItems.length > 1 ? (
+            <Menu
+              label="Start a chat"
+              items={createItems}
+              open={createMenuOpen}
+              onOpenChange={setCreateMenuOpen}
+              width={200}
+              menuTestId="explorer-chats-add-menu"
+              trigger={(trigger) => (
+                <SectionActionButton
+                  {...trigger}
+                  className="size-8 bg-bg text-ink ring-1 ring-inset ring-line @max-[12rem]/chats:size-6"
+                  testId="explorer-chats-add"
+                  label="New chat"
+                >
+                  <SquarePen size={16} aria-hidden />
+                </SectionActionButton>
+              )}
+            />
+          ) : createItems[0] ? (
+            <SectionActionButton
+              className="size-8 bg-bg text-ink ring-1 ring-inset ring-line @max-[12rem]/chats:size-6"
+              testId="explorer-chats-add"
+              label={createItems[0].label}
+              onClick={createItems[0].onSelect}
+            >
+              <SquarePen size={16} aria-hidden />
+            </SectionActionButton>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+        {visible.size === 0 && !query ? (
+          <div className="mx-auto flex max-w-64 flex-col items-center gap-5 px-2 pt-[clamp(1.5rem,12vh,7rem)]">
+            <div aria-hidden className="relative h-20 w-28">
+              <span className="absolute left-1 top-2 flex h-12 w-[4.5rem] -rotate-[8deg] flex-col justify-center gap-1.5 rounded-2xl rounded-bl-sm border border-line bg-bg px-3">
+                <span className="h-1 w-10 rounded-full bg-hue-teal/60" />
+                <span className="h-1 w-7 rounded-full bg-hue-teal/25" />
+              </span>
+              <span className="absolute right-1 bottom-1 flex h-11 w-16 rotate-[8deg] items-center justify-center gap-1.5 rounded-2xl rounded-br-sm bg-hue-teal text-bg ring-[3px] ring-panel">
+                {[0, 1, 2].map((i) => (
+                  <span key={i} className="size-1.5 rounded-full bg-current" />
+                ))}
+              </span>
+            </div>
+            {createItems.length ? (
+              <>
+                <h3 className="m-0 text-center font-serif text-xl tracking-tight text-ink">
+                  Start a chat
+                </h3>
+                <div className="flex w-full max-w-48 flex-col gap-2">
+                  {createItems.map((item, index) => {
+                    const Button = index === 0 ? PrimaryButton : SecondaryButton;
+                    return (
+                      <Button
+                        key={item.id}
+                        data-testid={item.testId}
+                        onClick={item.onSelect}
+                        className="flex items-center justify-center gap-2 @max-[12rem]/chats:px-1"
+                      >
+                        {item.icon}
+                        {item.label}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <span className="text-[13px] text-muted">No chats to show.</span>
             )}
-          />
-        ) : createItems.length === 1 && props.onNewGroup ? (
-          <SectionActionButton
-            testId="explorer-chats-add"
-            label="New Group"
-            onClick={props.onNewGroup}
-          >
-            <Plus size={13} aria-hidden />
-          </SectionActionButton>
-        ) : createItems.length === 1 && props.onAddAgent ? (
-          <SectionActionButton
-            testId="explorer-chats-add"
-            label="Add an agent"
-            onClick={props.onAddAgent}
-          >
-            <Plus size={13} aria-hidden />
-          </SectionActionButton>
+          </div>
+        ) : matches.length === 0 ? (
+          <div className="flex py-6">
+            <EmptyState icon={Search} title="No matching chats" />
+          </div>
         ) : null}
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {visible.size === 0 ? (
-          <p className="m-0 px-2 py-2 text-[12px] leading-4 text-muted">No chats yet.</p>
-        ) : null}
-        {[...visible].map(([path, row]) => {
+        {matches.map(([path, row]) => {
           const group = row.nav.level === "channel" && row.nav.channel.kind === "channel";
-          const Icon = row.nav.level === "direct" ? UserRound : group ? Hash : AgentGlyph;
           const unread = row.unread > 0;
           return (
             <NavRow
               key={path}
               testId="explorer-chat-row"
               active={path === activeChatPath || path === activeSidePanePath}
+              spacious
               className={`rounded-md ${ROW_PRESS}`}
               unread={unread}
               label={row.title}
@@ -319,7 +409,23 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
               onMiddleClick={() => openInTab(row.nav)}
               onMenu={(at, fromKeyboard) => setMenu({ path, at, fromKeyboard })}
               menuOpen={menu?.path === path}
-              icon={<Icon size={13} aria-hidden className="shrink-0 text-muted" />}
+              icon={
+                row.presentation ? (
+                  <ChatAvatar
+                    name={row.title}
+                    kind={row.nav.level === "direct" ? "human" : "agent"}
+                    presentation={row.presentation}
+                    size="comment"
+                  />
+                ) : (
+                  <span
+                    aria-hidden
+                    className="grid size-7 shrink-0 place-items-center rounded-lg bg-hue-teal/10 text-hue-teal"
+                  >
+                    <Hash size={15} />
+                  </span>
+                )
+              }
               mark={row.running && <Square size={8} role="img" aria-label="Agent is running" />}
               trailing={
                 group ? (
@@ -331,6 +437,19 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
             />
           );
         })}
+      </div>
+      <div className="mx-2 shrink-0 border-t border-line py-2">
+        <button
+          type="button"
+          data-testid="chats-open-tab"
+          title="Open Chats in tab"
+          className={`dohc-focus-row flex h-9 w-full items-center gap-2 rounded-lg px-2 text-[13px] font-medium text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
+          {...allActions}
+        >
+          <MessagesSquare size={16} aria-hidden />
+          All chats
+          <ArrowUpRight size={14} className="ml-auto" aria-hidden />
+        </button>
       </div>
       {menu && menuRow ? (
         <Menu

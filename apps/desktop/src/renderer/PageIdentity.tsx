@@ -109,7 +109,7 @@ const TITLE_FIELD =
   "block resize-none overflow-hidden border-0 bg-transparent field-sizing-content read-only:cursor-default";
 // Its own line under the icon, as large as the drawing's title. Like the
 // body, it shows focus by its caret alone, so it draws no field edge.
-const TITLE_OPEN = `${TITLE_FIELD} w-full basis-full p-0 font-sans text-[2em] font-semibold leading-[1.15] tracking-[-0.022em] text-ink placeholder:text-muted focus:shadow-none!`;
+const TITLE_OPEN = `${TITLE_FIELD} w-full basis-full p-0 [font-family:var(--dohc-editor-font)] text-[2em] font-semibold leading-[1.15] tracking-[-0.022em] text-ink placeholder:text-muted focus:shadow-none!`;
 // Folded beside "Add icon", and shown with it while the pointer is over the
 // page's identity or the field has focus. A read-only page has nothing to
 // add, so it stays hidden. Square corners keep its focus underline straight,
@@ -118,7 +118,7 @@ const TITLE_FOLDED = `${TITLE_FIELD} px-1.5 py-[3px] text-[12px] leading-normal 
 // "Add icon" shows while the pointer is over the page's identity or focus is
 // anywhere in it, so a focused "Add title" never sits beside an empty gap.
 const ADD_ICON =
-  "inline-flex cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 py-[3px] text-[12px] text-subtle opacity-0 transition-[opacity,color] duration-100 ease-out hover:text-muted focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100";
+  "inline-flex cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 py-[3px] text-[12px] text-muted opacity-0 transition-[opacity,color] duration-100 ease-out hover:bg-hover hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100";
 // Page identity above the document body: a large title and an emoji
 // icon, both stored as reserved `title` / `icon` frontmatter keys. This is a
 // sibling React surface — not part of the ProseMirror doc — so it never
@@ -364,7 +364,7 @@ export function PageIdentity(props: PageIdentityProps) {
     <div className="dohc-page-identity group" data-testid="page-identity">
       {/* The icon's line, then the title on its own line. Folded, the title
           joins the icon's line. */}
-      <div className="dohc-page-identity__inner flex flex-wrap items-center gap-x-1 gap-y-3">
+      <div className="dohc-page-identity__inner flex flex-wrap items-center gap-x-1 gap-y-2">
         {editRefused ? (
           <ReadOnlyPropertiesFlag
             role="status"

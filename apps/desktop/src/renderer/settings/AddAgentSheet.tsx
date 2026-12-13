@@ -61,7 +61,13 @@ export type NewAgent = {
   launch?: AgentLaunch;
   // The agent's own thread in its tool. dohc forwards to it and never starts it.
   thread?: AgentThread;
-  startThread?: { projectId: string; requestId: string; model?: T3CodeModelChoice };
+  t3SignIn?: string;
+  startThread?: {
+    projectId: string;
+    requestId: string;
+    model?: T3CodeModelChoice;
+    onStarted: (id: string) => void;
+  };
   // A Claude Code, Codex, or OpenCode agent keeps its thread in each workspace under this
   // id, and continues `toolThread` in this one, or starts one with its next message.
   memory?: string;
@@ -86,7 +92,9 @@ function nameProblem(
 }
 
 const baseName = (choice: RunsWith) =>
-  AGENT_TOOLS.find((entry) => entry.id === choice)?.name ?? "Agent";
+  choice === "t3-code"
+    ? T3_CODE
+    : (AGENT_TOOLS.find((entry) => entry.id === choice)?.name ?? "Agent");
 
 const THREAD_SEARCH_ID = "agent-add-thread-search";
 
@@ -195,6 +203,7 @@ export function AddAgentSheet(props: {
   adding: boolean;
   // Why the last Add added nothing, such as a thread T3 Code would not let dohc message.
   addError?: string | null;
+  onClearAddError: (value: null) => void;
   onAdd: (agent: NewAgent) => void;
   onCancel: () => void;
 }) {
@@ -250,6 +259,7 @@ export function AddAgentSheet(props: {
     }
   }, [onSetup, choice]);
   const turn = (to: "setup" | "choice" | "name") => {
+    props.onClearAddError(null);
     turned.current = to;
     setSetup(to === "setup");
   };
@@ -257,19 +267,28 @@ export function AddAgentSheet(props: {
   const [thread, setThread] = useState<T3CodeThreadChoice | null>(null);
   const [newIn, setNewIn] = useState<string | null>(null);
   const [model, setModel] = useState<T3CodeModelChoice | null>(null);
-  const [threadMissing, setThreadMissing] = useState(false);
-  const [t3CodeReady, setT3CodeReady] = useState(false);
-  const pickThread = useCallback((next: T3CodeThreadChoice | null) => {
-    setThread(next);
-    setNewIn(null);
-    setModel(null);
-    setThreadMissing(false);
-  }, []);
-  const pickNew = useCallback((projectId: string) => {
-    setThread(null);
-    setNewIn(projectId);
-    setThreadMissing(false);
-  }, []);
+  const [t3SignIn, setT3SignIn] = useState<string | null>(null);
+  const { onClearAddError } = props;
+  const pickThread = useCallback(
+    (next: T3CodeThreadChoice | null) => {
+      onClearAddError(null);
+      setThread(next);
+      setNewIn(null);
+      setModel(null);
+    },
+    [onClearAddError],
+  );
+  const pickNew = useCallback(
+    (projectId: string) => {
+      setThread(null);
+      onClearAddError(null);
+      setNewIn(projectId);
+    },
+    [onClearAddError],
+  );
+  const [created, setCreated] = useState(new Map<string, { id: string; title: string }>());
+  const destination = JSON.stringify([newIn, model?.instanceId, model?.model]);
+  const started = created.get(destination);
   const startIds = useRef(new Map<string, string>());
   // A Claude Code, Codex, or OpenCode conversation to continue, or null for a new thread.
   // Kept with its tool, so another tool's choice never carries over.
@@ -287,7 +306,11 @@ export function AddAgentSheet(props: {
   const [hue, setHue] = useState<AgentHue>(props.hue);
   const [enabled, setEnabled] = useState(true);
   const [shownError, setShownError] = useState(false);
-  const problem = nameProblem(props.agents, name, props.takenElsewhere);
+  const problem =
+    nameProblem(props.agents, name, props.takenElsewhere) ??
+    (choice === "t3-code" && !agentHandle(name.trim())
+      ? "Use a shorter name with a letter or digit."
+      : null);
   const error = problem === "Another agent has this name." || shownError ? problem : null;
   const handle = problem ? "" : agentHandle(name.trim());
   const config = choice === "mcp" ? props.mcpConfig(props.mcpAgentId) : null;
@@ -310,31 +333,44 @@ export function AddAgentSheet(props: {
     if (choice === "link" || props.adding) return;
     if (problem) {
       setShownError(true);
-      if (onSetup) turn("name");
+      if (onSetup) {
+        setTyped(name);
+        turn("name");
+      }
       return;
     }
     const trimmed = preferredNameFromInput(name)!;
     if (choice === "t3-code") {
-      if (!t3CodeReady) return;
+      if (!t3SignIn) return;
       if (newIn !== null) {
-        const key = JSON.stringify([newIn, trimmed, model?.instanceId, model?.model]);
+        const key = JSON.stringify([destination, trimmed]);
         const requestId = startIds.current.get(key) ?? crypto.randomUUID();
         startIds.current.set(key, requestId);
         props.onAdd({
+          t3SignIn,
           name: trimmed,
           hue,
           enabled: true,
-          startThread: { projectId: newIn, requestId, ...(model ? { model } : {}) },
+          ...(started
+            ? { thread: { tool: "t3-code", id: started.id } }
+            : {
+                startThread: {
+                  projectId: newIn,
+                  requestId,
+                  ...(model ? { model } : {}),
+                  onStarted: (id: string) =>
+                    setCreated((current) =>
+                      new Map(current).set(destination, { id, title: trimmed }),
+                    ),
+                },
+              }),
           idBase: "t3-code",
         });
         return;
       }
-      if (!thread) {
-        setThreadMissing(true);
-        document.getElementById(THREAD_SEARCH_ID)?.focus();
-        return;
-      }
+      if (!thread) return;
       props.onAdd({
+        t3SignIn,
         name: trimmed,
         hue,
         enabled: true,
@@ -629,20 +665,23 @@ export function AddAgentSheet(props: {
           {toolThreadNote(tool)}
         </p>
       </>
-    ) : choice === "t3-code" ? (
+    ) : choice === "t3-code" && onSetup ? (
       <T3CodeChoice
         picked={thread?.id ?? null}
         onPick={pickThread}
         newThread={{
-          title: name.trim(),
+          title: started?.title ?? name.trim(),
+          created: !!started,
           picked: newIn !== null,
           onPick: pickNew,
           model,
-          onModel: setModel,
+          onModel: (value) => {
+            onClearAddError(null);
+            setModel(value);
+          },
         }}
-        error={threadMissing ? "Choose a thread." : null}
         searchId={THREAD_SEARCH_ID}
-        onReady={setT3CodeReady}
+        onReady={setT3SignIn}
       />
     ) : null;
 
@@ -676,7 +715,7 @@ export function AddAgentSheet(props: {
             </IconButton>
           ) : null}
           <h2 id="agent-add-title" className="m-0 text-base font-semibold text-ink">
-            Add agent
+            {onSetup && choice === "t3-code" ? "Connect T3 Code" : "Add agent"}
           </h2>
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
@@ -701,12 +740,16 @@ export function AddAgentSheet(props: {
                       {name}
                     </span>
                     <span className="block truncate text-[12px] text-muted">
-                      {RUNS_WITH_LINE[choice]}
+                      {choice === "t3-code"
+                        ? handle
+                          ? `Mention as @${handle}`
+                          : T3_CODE
+                        : RUNS_WITH_LINE[choice]}
                     </span>
                   </span>
                 </div>
               ) : null}
-              <div data-agent-add-setup className="flex flex-col gap-4">
+              <div inert={props.adding} data-agent-add-setup className="flex flex-col gap-4">
                 {setupPage}
               </div>
             </div>
@@ -741,17 +784,24 @@ export function AddAgentSheet(props: {
               disabled={link.status !== "ready" || link.link === null}
               getText={() => (link.status === "ready" ? link.link : null)}
             />
-          ) : choice === "t3-code" && !t3CodeReady ? null : (
+          ) : choice === "t3-code" && !t3SignIn ? null : (
             // Until dohc is allowed in T3 Code there is no thread to add.
             <PrimaryButton
               type="submit"
               data-testid="agent-add-confirm"
               aria-describedby={props.addError ? "agent-add-error" : undefined}
               disabled={
-                props.adding || choice === null || (tool !== null && state?.status !== "ready")
+                props.adding ||
+                choice === null ||
+                (choice === "t3-code" && !thread && !newIn) ||
+                (tool !== null && state?.status !== "ready")
               }
             >
-              {props.adding ? "Adding…" : "Add agent"}
+              {props.adding
+                ? "Adding…"
+                : choice === "t3-code" && newIn && !started
+                  ? "Create thread and add agent"
+                  : "Add agent"}
             </PrimaryButton>
           )}
         </div>

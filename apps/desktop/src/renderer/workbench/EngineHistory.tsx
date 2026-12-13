@@ -707,12 +707,11 @@ export function missingSourcesWords(
 }
 
 export const MARK_BOX = "grid size-[18px] shrink-0 place-items-center";
-// A History entry is one line: who or what made it, what it changed, and
-// when, quiet at the end.
-const ROW = `flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] leading-5 transition-colors duration-75 dohc-focus-row`;
+const ROW_BASE = `flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] leading-5 transition-colors dohc-focus-row`;
+const ROW = `${ROW_BASE} h-8`;
 const WHEN = "shrink-0 pl-2 text-[12px] tabular-nums text-subtle @max-[17.5rem]:sr-only";
 const LINE = "flex min-w-0 flex-1 items-center gap-2 text-muted";
-const ONE_LINE = `flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-75 dohc-focus-row`;
+const ONE_LINE = `flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors dohc-focus-row`;
 const rowTone = (selected: boolean) =>
   selected ? "bg-selected text-ink font-medium" : "text-muted hover:bg-hover hover:text-ink";
 const countFormat = new Intl.NumberFormat();
@@ -957,12 +956,7 @@ function FileMomentWhat(props: { moment: EngineMomentRecord }) {
   return saysIt ? null : <span className="min-w-0 truncate">{fileMomentSummary(moment)}</span>;
 }
 
-// How narrow a part of a History line cuts. A shorter part keeps its own
-// width. The actor stops at 48px beside its face. The words before a file's
-// name stop there too, or at half their summary, so the name keeps room. A
-// Collection's parts stop at a share of their line, so all of them fit at
-// the sidebar's narrowest. Inline, so no CSS tool rewrites them.
-const ACTOR_FLOOR: CSSProperties = { minWidth: "calc-size(max-content, min(size, 48px))" };
+// Keep room for the filename and for each part of a Collection change.
 const LEAD_FLOOR: CSSProperties = { minWidth: "calc-size(max-content, min(size, 48px, 50%))" };
 const PART_FLOOR: CSSProperties = { minWidth: "calc-size(max-content, min(size, 48px, 25%))" };
 const COLLECTION_FLOOR: CSSProperties = {
@@ -1002,16 +996,12 @@ function NamedSummary(props: { summary: string; name: string }) {
   );
 }
 
-// Who made a change and what it changed, on one line of the workspace's
-// History. The file's name wins. As the line runs short, a summary that
-// does not name the file gives way first, cut at its end; the folder gives
-// way and drops once it would show only an ellipsis; then the actor cuts
-// down to its floor; then the name cuts in its middle and keeps its
-// extension. A summary that names the file takes the name's place and keeps
-// the name whole as long as it can. The folder takes only the room the rest
-// leaves; below its 24px basis it wraps onto a second line that the line
-// clips. The row's tooltip keeps the path.
-function WorkspaceMomentLine(props: { moment: EngineMomentRecord; fileOnly?: boolean }) {
+// Keep the target readable even when the author or folder has a long name.
+function WorkspaceMomentLine(props: {
+  moment: EngineMomentRecord;
+  fileOnly?: boolean;
+  time: ReactNode;
+}) {
   const { moment } = props;
   const name = fileDisplayName(moment.path);
   const summary =
@@ -1026,37 +1016,32 @@ function WorkspaceMomentLine(props: { moment: EngineMomentRecord; fileOnly?: boo
       : null;
   const folder = summary === null ? dirnameOf(moment.path) : "";
   return (
-    <span
-      data-testid="engine-moment-line"
-      className="flex h-5 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden text-muted"
-    >
-      <span className="flex min-w-0 items-center gap-2">
-        <MomentName
-          moment={moment}
-          title={momentAuthorLabel(moment)}
-          style={ACTOR_FLOOR}
-          className={GIVES_THIRD}
-        />
+    <span data-testid="engine-moment-line" className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <span className="flex min-w-0 items-center gap-1.5 font-medium text-ink">
         {named !== null && summary !== null ? (
           <NamedSummary summary={summary} name={named} />
         ) : (
           <NameLine name={name} className="text-ink" />
         )}
+        <ContentMark moment={moment} />
         {summary !== null && named === null ? (
-          <span data-testid="engine-moment-summary" className={`min-w-0 ${GIVES_SECOND} truncate`}>
+          <span
+            data-testid="engine-moment-summary"
+            className={`min-w-0 ${GIVES_SECOND} truncate text-[12px] font-normal text-subtle @max-[14rem]:sr-only`}
+          >
             {summary}
           </span>
         ) : null}
-        <ContentMark moment={moment} />
       </span>
-      {folder ? (
-        <span
-          data-testid="engine-moment-folder"
-          className="min-w-0 max-w-max grow basis-6 truncate text-subtle"
-        >
-          {folder}
-        </span>
-      ) : null}
+      <span className="flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-muted">
+        <MomentName moment={moment} title={momentAuthorLabel(moment)} style={LEAD_FLOOR} />
+        {folder ? (
+          <span data-testid="engine-moment-folder" className="min-w-0 truncate text-subtle">
+            {folder}
+          </span>
+        ) : null}
+        {props.time}
+      </span>
     </span>
   );
 }
@@ -1157,22 +1142,36 @@ export function HistoryRow(props: {
       </>
     );
   }
+  const workspace = props.context === "workspace";
   const open = (
-    // A run's count sits at the end of the line, after the time.
-    <button {...shared} className={`${ROW} ${fold ? "pr-24" : rowTone(selected)}`}>
-      <MomentAuthor moment={moment} fallback={<OriginMark moment={moment} />} />
-      {props.context === "workspace" ? (
-        <WorkspaceMomentLine moment={moment} fileOnly={fold !== undefined && fold.count > 1} />
-      ) : (
-        <span className={LINE}>
-          <MomentName moment={moment} style={LEAD_FLOOR} />
-          <span className="flex min-w-0 flex-1 items-center gap-2">
-            <FileMomentWhat moment={moment} />
-            <ContentMark moment={moment} />
+    <button
+      {...shared}
+      className={`${workspace ? `${ROW_BASE} h-12` : ROW} ${fold ? "flex-1" : rowTone(selected)}`}
+    >
+      {workspace ? (
+        <>
+          <span className="grid size-7 shrink-0 place-items-center rounded-full bg-bg text-muted ring-1 ring-line @max-[12rem]:size-5">
+            <MomentAuthor moment={moment} fallback={<OriginMark moment={moment} />} />
           </span>
-        </span>
+          <WorkspaceMomentLine
+            moment={moment}
+            fileOnly={fold !== undefined && fold.count > 1}
+            time={time("ml-auto shrink-0 tabular-nums text-subtle @max-[14rem]:sr-only")}
+          />
+        </>
+      ) : (
+        <>
+          <MomentAuthor moment={moment} fallback={<OriginMark moment={moment} />} />
+          <span className={LINE}>
+            <MomentName moment={moment} style={LEAD_FLOOR} />
+            <span className="flex min-w-0 flex-1 items-center gap-2">
+              <FileMomentWhat moment={moment} />
+              <ContentMark moment={moment} />
+            </span>
+          </span>
+          {time(WHEN)}
+        </>
       )}
-      {time(WHEN)}
     </button>
   );
   if (!fold)
@@ -1190,7 +1189,7 @@ export function HistoryRow(props: {
   const Chevron = fold.expanded ? ChevronDown : ChevronRight;
   return (
     <div
-      className={`relative rounded-md transition-colors duration-75 ${rowTone(selected || holdsOpen)}`}
+      className={`flex items-center rounded-md transition-colors ${rowTone(selected || holdsOpen)}`}
     >
       {open}
       <button
@@ -1201,9 +1200,13 @@ export function HistoryRow(props: {
         aria-describedby={holdsOpen ? holdsOpenId : undefined}
         title={countWords}
         onClick={fold.onToggle}
-        className={`absolute right-1 top-1.5 flex h-5 items-center gap-1 rounded-md px-1 text-[12px] text-subtle hover:bg-hover hover:text-ink focus-visible:-outline-offset-2`}
+        className={`mr-1 flex h-7 shrink-0 items-center gap-1 rounded-md px-1 text-[12px] text-subtle hover:bg-hover hover:text-ink focus-visible:-outline-offset-2`}
       >
-        <LoadedCount count={fold.count} more={fold.more} noun={noun} />
+        <span className="tabular-nums">
+          {countFormat.format(fold.count)}
+          {fold.more ? "+" : ""}
+          <span className="sr-only"> {noun}</span>
+        </span>
         <Chevron size={12} aria-hidden />
       </button>
       {description}
@@ -1425,17 +1428,16 @@ function GroupRow(props: {
   );
 }
 
-// A version starting, as a marker between changes. It reads as a change
-// does, its time first, but it opens nothing.
+// Version markers separate changes and do not open a diff.
 function VersionMarkerRow(props: { version: VersionEntry["version"] }) {
   const createdAt = formatChatTime(props.version.createdAtMs);
   return (
-    <div className={ROW}>
-      <span className={`${MARK_BOX} text-subtle`}>
+    <div className={`${ROW_BASE} min-h-10`}>
+      <span className="grid size-7 shrink-0 place-items-center rounded-full bg-hue-teal/10 text-hue-teal @max-[12rem]:size-5">
         <Layers size={14} aria-hidden />
       </span>
       <span className={LINE}>
-        <span className="min-w-0 truncate">
+        <span className="min-w-0 truncate @max-[12rem]:whitespace-normal @max-[12rem]:wrap-anywhere">
           {props.version.kind === "main" ? (
             versionMarkerTitle(props.version)
           ) : (
@@ -1857,10 +1859,10 @@ export function EngineHistoryView(props: {
   return (
     <>
       {props.scope ? <HistoryScopeBar scope={props.scope} onClear={props.onClearScope} /> : null}
-      <div className="relative shrink-0 px-1 pb-1">
+      <div className="relative shrink-0 px-2.5 pt-3 pb-1">
         <span
           aria-hidden
-          className={`${MARK_BOX} pointer-events-none absolute left-3 top-[5px] text-subtle`}
+          className={`${MARK_BOX} pointer-events-none absolute left-[19px] top-[19px] text-subtle`}
         >
           <Search size={14} />
         </span>
@@ -1871,7 +1873,7 @@ export function EngineHistoryView(props: {
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="Search"
-          className="h-7 w-full min-w-0 rounded-md border border-line bg-bg pl-[34px] pr-8 text-[13px] text-ink transition-colors duration-75 placeholder:text-subtle focus:border-ink [&::-webkit-search-cancel-button]:hidden"
+          className="h-8 w-full min-w-0 rounded-lg border border-line bg-bg pl-8 pr-8 text-[13px] text-ink transition-colors placeholder:text-subtle focus:border-ink [&::-webkit-search-cancel-button]:hidden"
         />
         {query.length > 0 ? (
           <button
@@ -1879,7 +1881,7 @@ export function EngineHistoryView(props: {
             aria-label="Clear history search"
             title="Clear history search"
             onClick={() => setQuery("")}
-            className="absolute right-2 top-1 grid size-5 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
+            className="absolute right-3.5 top-[18px] grid size-5 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
           >
             <X size={12} aria-hidden />
           </button>
@@ -1920,7 +1922,7 @@ export function EngineHistoryView(props: {
           className="@container isolate m-0 min-h-0 flex-1 list-none p-0"
           data={rows}
           keyExtractor={(row) => row.key}
-          estimatedItemSize={32}
+          estimatedItemSize={48}
           getItemType={(row) => (row.day ? "day" : row.item.kind)}
           stickyHeaderIndices={stickyHeaderIndices}
           recycleItems={false}
@@ -1944,17 +1946,20 @@ export function EngineHistoryView(props: {
                 aria-setsize={listItemCount}
                 // The day's label sits over its first row, on the panel, so a
                 // stuck label covers the rows that scroll under it.
-                className="flex h-8 items-end bg-panel px-3 pb-1"
+                className="flex h-9 items-center gap-3 bg-panel px-3 after:h-px after:flex-1 after:bg-line"
               >
                 {item.day.dateTime === null ? (
-                  <span data-testid="engine-history-day-heading" className="dohc-section-label">
+                  <span
+                    data-testid="engine-history-day-heading"
+                    className="text-[12px] font-medium text-muted"
+                  >
                     {item.day.label}
                   </span>
                 ) : (
                   <time
                     data-testid="engine-history-day-heading"
                     dateTime={item.day.dateTime}
-                    className="dohc-section-label"
+                    className="text-[12px] font-medium text-muted"
                   >
                     {item.day.label}
                   </time>

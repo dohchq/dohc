@@ -145,8 +145,7 @@ function readPalette(canvas: HTMLCanvasElement, surface: "bg" | "panel"): Palett
   };
 }
 
-// Frames a graph's bounds in a view with a 16 px margin. A node never draws
-// larger than at 100% zoom, so a small graph doesn't blow up to fill the view.
+// The full view leaves room for labels and the floating zoom controls.
 export function fitCamera(
   x0: number,
   y0: number,
@@ -154,13 +153,14 @@ export function fitCamera(
   y1: number,
   width: number,
   height: number,
+  page = false,
 ): Camera {
-  const margin = 16;
+  const margin = page ? Math.min(64, Math.min(width, height) * 0.14) : 16;
   const scale = Math.min(
     (width - margin * 2) / Math.max(1, x1 - x0),
     (height - margin * 2) / Math.max(1, y1 - y0),
   );
-  const k = Math.max(0.02, Math.min(1, scale));
+  const k = Math.max(0.02, Math.min(page ? 2.6 : 1, scale));
   return { k, tx: width / 2 - ((x0 + x1) / 2) * k, ty: height / 2 - ((y0 + y1) / 2) * k };
 }
 
@@ -585,6 +585,8 @@ export function createGraphRenderer(
     wake();
   }
 
+  const nodeScale = (zoom: number) => (surface === "bg" && zoom > 1 ? Math.sqrt(zoom) : zoom);
+
   function fitTarget(): Camera {
     const count = model.nodes.length;
     if (count === 0 || width === 0 || height === 0) return { k: 1, tx: width / 2, ty: height / 2 };
@@ -599,7 +601,7 @@ export function createGraphRenderer(
       y0 = Math.min(y0, py(i) - r);
       y1 = Math.max(y1, py(i) + r);
     }
-    return fitCamera(x0, y0, x1, y1, width, height);
+    return fitCamera(x0, y0, x1, y1, width, height, surface === "bg");
   }
 
   function wake(): void {
@@ -673,8 +675,7 @@ export function createGraphRenderer(
     lastDraw = now;
     if (!ctx) return false;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = palette.bg;
-    ctx.fillRect(0, 0, width, height);
+    ctx.clearRect(0, 0, width, height);
     const count = model.nodes.length;
     if (count === 0) return false;
     const { display } = options;
@@ -685,7 +686,7 @@ export function createGraphRenderer(
     const sx = (i: number) => px(i) * k + tx;
     const sy = (i: number) => py(i) * k + ty;
     const minR = options.local ? 2.5 : 1.25;
-    const screenR = (i: number) => Math.max(minR, radius[i]! * k);
+    const screenR = (i: number) => Math.max(minR, radius[i]! * nodeScale(k));
     const group = (i: number) => (i < groups.length ? groups[i]! : -1);
     const outerR = (i: number) =>
       visuals.outerRadius(model.nodes[i]!.shape, screenR(i)) *
@@ -944,7 +945,14 @@ export function createGraphRenderer(
         addShape(ctx, shape === "ring" ? "circle" : shape, sx(i), sy(i), screenR(i));
         any = true;
       }
-      if (any) ctx.fill();
+      if (any) {
+        ctx.fill();
+        if (surface === "bg" && k > 0.85 && count < LABEL_LIMIT) {
+          ctx.strokeStyle = palette.bg;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+      }
     };
     const isLit = (i: number) => highlight && litSet[i] === 1;
     const plain = (i: number) => i !== active && group(i) < 0 && model.nodes[i]!.shape !== "ring";
@@ -1199,7 +1207,7 @@ export function createGraphRenderer(
       const dx = px(i) * k + tx - x,
         dy = py(i) * k + ty - y;
       const distance = Math.hypot(dx, dy);
-      const reach = Math.max(options.local ? 2.5 : 1.25, radius[i]! * k) + slack;
+      const reach = Math.max(options.local ? 2.5 : 1.25, radius[i]! * nodeScale(k)) + slack;
       if (distance <= reach && distance < bestDistance) {
         best = i;
         bestDistance = distance;
@@ -1368,7 +1376,8 @@ export function createGraphRenderer(
       canvas.width === Math.round(nextWidth * dpr)
     )
       return;
-    // Keep the same world point under the canvas centre.
+    // Refit a page on resize until someone pans or zooms it.
+    if (surface === "bg" && !cameraMoved) followLayout = true;
     tx += (nextWidth - width) / 2;
     ty += (nextHeight - height) / 2;
     width = nextWidth;
@@ -1589,6 +1598,10 @@ export function GraphCanvas(props: {
   }, [props.display, props.forces, props.local]);
 
   useEffect(() => {
+    if (props.surface === "bg") rendererRef.current?.fit();
+  }, [props.surface, props.local]);
+
+  useEffect(() => {
     rendererRef.current?.setFocus(props.focusIndex >= 0 ? props.focusIndex : props.pointIndex);
   }, [props.focusIndex, props.pointIndex]);
 
@@ -1650,6 +1663,15 @@ export function GraphCanvas(props: {
         onMouseDown={onMiddleMouseDown}
         onKeyDown={onKeyDown}
         onBlur={() => props.focusIndex >= 0 && props.onFocusChange(-1)}
+        style={
+          props.controls
+            ? {
+                backgroundImage:
+                  "radial-gradient(circle, color-mix(in srgb, var(--dohc-line) 68%, transparent) 0.8px, transparent 1px)",
+                backgroundSize: "22px 22px",
+              }
+            : undefined
+        }
         className={`block touch-none select-none ${props.className}`}
       />
       <span ref={glyphsRef} hidden>
@@ -1664,28 +1686,28 @@ export function GraphCanvas(props: {
         <div
           role="group"
           aria-label="Graph zoom"
-          className="absolute bottom-2 right-2 flex items-center gap-0.5 rounded-md border border-line bg-panel p-0.5"
+          className="absolute bottom-4 right-4 flex items-center gap-1 rounded-xl border border-line bg-bg p-1 shadow-sm [&>button]:size-8"
         >
           <IconButton
             aria-label="Zoom out"
             title="Zoom out (-)"
             onClick={() => rendererRef.current?.zoomBy(0.8)}
           >
-            <Minus size={13} aria-hidden />
+            <Minus size={15} aria-hidden />
           </IconButton>
           <IconButton
             aria-label="Fit to view"
             title="Fit to view (0)"
             onClick={() => rendererRef.current?.fit()}
           >
-            <Maximize2 size={13} aria-hidden />
+            <Maximize2 size={15} aria-hidden />
           </IconButton>
           <IconButton
             aria-label="Zoom in"
             title="Zoom in (+)"
             onClick={() => rendererRef.current?.zoomBy(1.25)}
           >
-            <Plus size={13} aria-hidden />
+            <Plus size={15} aria-hidden />
           </IconButton>
         </div>
       ) : null}

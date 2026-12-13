@@ -149,6 +149,54 @@ describe("GraphView", () => {
     expect(await screen.findByText('No items match "zzz".')).toBeTruthy();
   });
 
+  it("explores a result's links without losing its search", async () => {
+    stubPages(["alpha.md", "beta.md", "gamma.md"], [["alpha.md", "beta.md"]]);
+    const onOpenPath = vi.fn();
+    render(
+      <GraphView
+        workspaceId="ws"
+        activePath={null}
+        refreshKey="0"
+        variant="page"
+        onOpenPath={onOpenPath}
+      />,
+    );
+    const search = await screen.findByTestId("graph-search");
+    fireEvent.change(search, { target: { value: "alpha" } });
+    await waitFor(() => expect(screen.getByTestId("graph-canvas").dataset.nodeCount).toBe("1"));
+    fireEvent.click(screen.getByRole("button", { name: "Focus on alpha" }));
+    await waitFor(() => expect(screen.getByTestId("graph-canvas").dataset.nodeCount).toBe("2"));
+    expect(onOpenPath).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Exit focus" }));
+    await waitFor(() => expect(screen.getByTestId("graph-canvas").dataset.nodeCount).toBe("1"));
+    expect((screen.getByTestId("graph-search") as HTMLInputElement).value).toBe("alpha");
+  });
+
+  it("keeps search working when a filter hides the focus after a failed refresh", async () => {
+    const files = [page("alpha.md"), page("image.png")].flatMap((p) => p.files);
+    const linksEdges = vi
+      .fn()
+      .mockResolvedValueOnce({ ...page(""), files })
+      .mockRejectedValue(new Error("offline"));
+    stubDesktop({ linksEdges });
+    render(
+      <GraphView
+        workspaceId="retained"
+        activePath={null}
+        refreshKey="0"
+        variant="page"
+        onOpenPath={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByLabelText("Focus on alpha"));
+    fireEvent.click(screen.getByLabelText("Refresh graph"));
+    await screen.findByTestId("graph-retry");
+    fireEvent.click(screen.getByLabelText("Graph settings"));
+    fireEvent.click(screen.getByLabelText("Show page nodes"));
+    fireEvent.change(screen.getByTestId("graph-search"), { target: { value: "zzz" } });
+    await waitFor(() => expect(screen.getByTestId("graph-canvas").dataset.nodeCount).toBe("0"));
+  });
+
   it("offers Try again when the first read fails", async () => {
     const linksEdges = vi
       .fn()

@@ -35,7 +35,16 @@ import {
   ZoomOut,
   type LucideIcon,
 } from "lucide-react";
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { rendererMarks } from "../performance/rendererMarks";
 import type { CommandIconId } from "./commands/commandRows";
 import { foldCase, foldWithOrigins } from "./workbench/quick-open-rank";
@@ -44,6 +53,7 @@ import { ROW_PRESS } from "./ui/controls";
 import { MENU_ACTIVE_OPTION, movedPointer } from "./ui/Menu";
 import { middleClick } from "./ui/middleClick";
 import { OBJECT_GLYPHS } from "./ui/KindGlyph";
+import { FolderLabel } from "./ui/PathLine";
 import { PendingState } from "./ui/PendingState";
 
 const COMMAND_ICONS: Record<CommandIconId, LucideIcon> = {
@@ -94,7 +104,7 @@ export interface Command {
   run: () => void;
   openInTab?: () => void;
   icon?: ReactNode;
-  subtitle?: string;
+  folder?: string;
   badge?: ReactNode;
   group?: string;
   shortcut?: string;
@@ -287,10 +297,13 @@ export function CommandPalette(props: {
     setSelectedIndex((selected + delta + matches.length) % matches.length);
   }
 
-  // Keep the keyboard-selected row visible inside the scrolling list.
-  useEffect(() => {
-    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [selected]);
+  // A wheel scroll can hide the first match without changing its index.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    if (selected === 0) list.scrollTop = 0;
+    else list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [selected, query]);
 
   function runCommand(command: Command | undefined, run = command?.run) {
     if (!run) return;
@@ -318,12 +331,12 @@ export function CommandPalette(props: {
     >
       <div
         data-testid={props.testId ?? "command-palette"}
-        className="dohc-popover w-135 max-w-[80vw] overflow-hidden rounded-xl border border-line bg-panel"
+        className="dohc-elevated w-[min(40rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-line bg-panel"
       >
         {/* Focus lives on the framing row (focus-within), not the input: an
             input ring would clip into the rounded popover's overflow-hidden. */}
-        <div className="flex items-center gap-2 border-b border-line px-4 transition-colors focus-within:border-ink">
-          <Search size={14} aria-hidden className="shrink-0 text-subtle" />
+        <div className="flex items-center gap-3 border-b border-line bg-bg px-4 transition-colors focus-within:border-accent">
+          <Search size={16} aria-hidden className="shrink-0 text-subtle" />
           <input
             data-framed-input=""
             spellCheck={false}
@@ -363,7 +376,7 @@ export function CommandPalette(props: {
             // Intentional focus treatment (the input autofocuses on open): no
             // ring — the framing row and caret carry focus, and the global
             // ring's top/sides would clip into the rounded popover.
-            className="w-full bg-transparent py-3.5 text-sm text-ink outline-none placeholder:text-subtle"
+            className="w-full bg-transparent py-4 text-[15px] text-ink outline-none placeholder:text-subtle"
           />
           {query.length > 0 ? (
             <button
@@ -386,12 +399,14 @@ export function CommandPalette(props: {
           ref={listRef}
           role="listbox"
           aria-label="Results"
-          className="m-0 max-h-96 list-none overflow-y-auto p-1"
+          className="m-0 max-h-[min(26rem,55vh)] list-none overflow-y-auto bg-bg p-1.5 empty:p-0"
         >
           {matches.length === 0 && props.pending ? null : matches.length === 0 ? (
-            <li className="px-3 py-2.5 text-xs text-subtle">
+            <li className="px-4 py-8 text-center text-[13px] text-muted wrap-anywhere">
               {props.emptyText?.(query) ??
-                (query ? `No commands match "${query}".` : "No matching commands.")}
+                (query
+                  ? `No commands match "${query}". Try a shorter search.`
+                  : "No matching commands.")}
             </li>
           ) : (
             matches.map((command, index) => {
@@ -400,7 +415,7 @@ export function CommandPalette(props: {
                 showGroups && group && (index === 0 || group !== groupOf(index - 1)) ? group : null;
               const isRich =
                 command.icon !== undefined ||
-                command.subtitle !== undefined ||
+                command.folder !== undefined ||
                 command.badge !== undefined ||
                 command.shortcut !== undefined;
               return (
@@ -435,8 +450,8 @@ export function CommandPalette(props: {
                       {...middleClick(
                         command.openInTab && (() => runCommand(command, command.openInTab)),
                       )}
-                      className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors focus-visible:outline-none ${ROW_PRESS} ${MENU_ACTIVE_OPTION} ${
-                        index === selected ? "text-ink" : "text-muted"
+                      className={`flex min-h-9 w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] transition-colors focus-visible:outline-none ${ROW_PRESS} ${MENU_ACTIVE_OPTION} ${
+                        index === selected ? "font-medium text-ink" : "text-ink"
                       }`}
                     >
                       {isRich ? (
@@ -452,14 +467,12 @@ export function CommandPalette(props: {
                                 : command.icon}
                             </span>
                           ) : null}
-                          <span className="min-w-0 truncate">
-                            {renderHighlightedLabel(command.label, query)}
-                          </span>
-                          {command.subtitle ? (
-                            <span className="min-w-0 truncate text-[12px] text-subtle">
-                              {command.subtitle}
+                          <span className="flex min-w-0 flex-col">
+                            <span className="truncate leading-5">
+                              {renderHighlightedLabel(command.label, query)}
                             </span>
-                          ) : null}
+                            <FolderLabel folder={command.folder} className="leading-4 text-muted" />
+                          </span>
                           {command.badge !== undefined || command.shortcut ? (
                             <span className="ml-auto flex shrink-0 items-center gap-2">
                               {command.badge !== undefined ? (
@@ -489,9 +502,9 @@ export function CommandPalette(props: {
           )}
         </ul>
         {matches.length === 0 && props.pending ? (
-          <PendingState label={props.pending} className="-mt-2 px-4 py-3.5" />
+          <PendingState label={props.pending} className="bg-bg px-4 py-3.5" />
         ) : null}
-        <div className="flex items-center gap-3 border-t border-line px-3.5 py-2 text-[12px] text-subtle">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 text-[12px] text-muted">
           <span className="flex items-center gap-1">
             <kbd className="rounded border border-line bg-bg px-1 font-sans text-[12px]">
               {shortcutText("palette-move", window.dohcDesktop?.platform)}

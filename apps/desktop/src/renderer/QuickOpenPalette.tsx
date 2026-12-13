@@ -38,7 +38,7 @@ export function QuickOpenPalette(props: {
       return {
         id: file.path,
         label: fileDisplayName(file.path),
-        subtitle: folder || undefined,
+        folder: folder || undefined,
         ariaLabel: file.path,
         icon: <FileGlyph kind={kind} icon={file.icon} size={14} className={fileTone(kind)} />,
         badge: isPinned ? (

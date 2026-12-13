@@ -19,6 +19,7 @@ export function NavRow(props: {
   labelTestId?: string;
   // A muted line after the name, such as a conversation's last message.
   detail?: string;
+  spacious?: boolean;
   // A small mark right after the name, such as a Group's access.
   mark?: ReactNode;
   // The row's tooltip, for what the row has no room to show.
@@ -83,7 +84,7 @@ export function NavRow(props: {
             : undefined
         }
         {...props.data}
-        className={`dohc-focus-row flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left transition-colors duration-75 ${
+        className={`dohc-focus-row flex ${props.spacious ? "h-11" : "h-8"} w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left transition-colors ${
           onMenu ? "group-hover/nav:pr-8 group-focus-within/nav:pr-8" : ""
         } ${props.menuOpen ? "pr-8" : ""} ${
           props.active
@@ -129,7 +130,7 @@ export function NavRow(props: {
             const box = event.currentTarget.getBoundingClientRect();
             onMenu({ x: box.left, y: box.bottom }, event.detail === 0);
           }}
-          className={`absolute right-1 top-1 grid size-6 place-items-center rounded-md text-subtle transition-opacity duration-75 hover:bg-hover hover:text-ink ${
+          className={`absolute right-1 top-1/2 -translate-y-1/2 grid size-6 place-items-center rounded-md text-subtle transition-opacity hover:bg-hover hover:text-ink ${
             props.menuOpen
               ? "opacity-100"
               : "pointer-events-none opacity-0 group-hover/nav:pointer-events-auto group-hover/nav:opacity-100 group-focus-within/nav:pointer-events-auto group-focus-within/nav:opacity-100"

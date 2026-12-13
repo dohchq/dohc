@@ -42,7 +42,7 @@ import { bridge } from "../bridge";
 import { SYNC_UNCONFIRMED_ACCOUNT } from "../cloudSyncWords";
 import { ipcErrorMessage } from "../ipcError";
 import { formatChatTime, formatShortTime } from "../time";
-import { RetryRow, SecondaryButton, SectionActionButton } from "../ui/controls";
+import { PrimaryButton, RetryRow, SecondaryButton, SectionActionButton } from "../ui/controls";
 import { KindGlyph, ObjectGlyph } from "../ui/KindGlyph";
 import { PendingState } from "../ui/PendingState";
 import { StateMark } from "../ui/StateMark";
@@ -244,8 +244,26 @@ export function AboutNote(props: {
   children: ReactNode;
   action?: { label: string; run: () => void };
   reason?: string;
+  introduction?: ReactNode;
 }) {
   const Icon = props.icon;
+  if (props.introduction && props.action) {
+    return (
+      <div
+        data-testid={props.testId}
+        data-reason={props.reason}
+        className="mx-auto flex max-w-60 flex-col items-center gap-3 px-2 pt-[clamp(1rem,7vh,4rem)] text-center"
+      >
+        {props.introduction}
+        <p className="m-0 text-pretty text-[13px] leading-5 text-muted wrap-anywhere">
+          {props.children}
+        </p>
+        <PrimaryButton className="mt-2 w-full max-w-48" onClick={props.action.run}>
+          {props.action.label}
+        </PrimaryButton>
+      </div>
+    );
+  }
   return (
     <div
       data-testid={props.testId}
@@ -1974,6 +1992,7 @@ export function AccessUnknown(props: {
   setup: AccessSetup;
   onRetry: () => void;
   noun?: AccessNoun;
+  introduction?: ReactNode;
 }) {
   const { answer, setup, testId } = props;
   if (answer.visibility === "hidden") {
@@ -1998,6 +2017,7 @@ export function AccessUnknown(props: {
         <AboutNote
           testId={`${testId}-unknown`}
           reason="not-synced"
+          introduction={props.introduction}
           icon={CloudOff}
           action={{ label: "Sync and sharing", run: setup.openSyncSettings }}
         >
@@ -2009,6 +2029,7 @@ export function AccessUnknown(props: {
         <AboutNote
           testId={`${testId}-unknown`}
           reason="signed-out"
+          introduction={props.introduction}
           icon={LogIn}
           action={{ label: "Connect server", run: setup.connect }}
         >

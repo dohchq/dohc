@@ -25,7 +25,7 @@ function RailButton(props: {
       {props.kind === "panel" && props.active ? (
         <span
           aria-hidden
-          className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-r-full bg-ink"
+          className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-r-full bg-accent"
         />
       ) : null}
       <button
@@ -90,7 +90,7 @@ export function ActivityBar(props: {
     <nav
       aria-label="Activity bar"
       data-testid={desktopPins.activityBar}
-      className="dohc-window-chrome flex w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-panel pb-2 pt-1"
+      className="dohc-window-chrome flex w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-panel-2 pb-2 pt-1"
     >
       <div
         inert={props.viewsDisabled || undefined}

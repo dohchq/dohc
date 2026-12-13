@@ -102,6 +102,7 @@ describe("shell shortcut matching", () => {
       ["p", "quick-open"],
       ["k", "command-palette"],
       ["b", "toggle-sidebar"],
+      ["t", "open-home"],
       ["w", "close-tab"],
       [",", "settings"],
       ["\\", "new-editor-group-right"],

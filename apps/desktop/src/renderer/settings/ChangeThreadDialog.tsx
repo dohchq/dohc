@@ -25,7 +25,7 @@ export function ChangeThreadDialog(props: {
 }) {
   const { workspaceId, agentId, agentName, otherWorkspaces } = props;
   const [thread, setThread] = useState<T3CodeThreadChoice | null>(null);
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -132,7 +132,6 @@ export function ChangeThreadDialog(props: {
           <T3CodeChoice
             picked={thread?.id ?? null}
             onPick={pick}
-            error={null}
             searchId={`${id}-search`}
             onReady={setReady}
           />
