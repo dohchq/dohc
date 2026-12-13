@@ -163,6 +163,12 @@
   min-height: 0;
 }
 
+/* Demo pages are short; keep top-level editor blocks laid out at their real
+   heights so preview-to-TipTap handoff never shifts by 2em intrinsic estimates. */
+.demo-window .dohc-notion-editor > * {
+  content-visibility: visible;
+}
+
 /* Keep adjacent task checkboxes at least 24px apart (WCAG 2.5.8 target size). */
 .dohc-notion-editor li:is([data-type="taskItem"], [data-checked]) {
   min-height: 26px;

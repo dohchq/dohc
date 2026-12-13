@@ -4,13 +4,18 @@ type Props = {
   children: ReactNode;
   fallback?: ReactNode;
   inline?: boolean;
+  onError?: () => void;
+  onClose?: () => void;
+  onReload?: () => void;
 };
 
 type State = { failed: boolean };
 
 /**
  * Isolates lazy view chunk load failures so a transient network drop on one
- * panel or tab offers a local retry instead of replacing the whole demo.
+ * panel, tab, or overlay offers an explicit reload (and dismiss for overlays)
+ * instead of replacing or trapping the whole demo. Browsers permanently cache
+ * rejected ES module fetches per URL, so reloading is the only reliable recovery.
  */
 export class DemoChunkBoundary extends Component<Props, State> {
   override state: State = { failed: false };
@@ -21,7 +26,13 @@ export class DemoChunkBoundary extends Component<Props, State> {
 
   override componentDidCatch(error: unknown) {
     console.error("Demo view failed to load", error);
+    this.props.onError?.();
   }
+
+  private reload = () => {
+    if (this.props.onReload) this.props.onReload();
+    else window.location.reload();
+  };
 
   override render() {
     if (!this.state.failed) return this.props.children;
@@ -36,13 +47,24 @@ export class DemoChunkBoundary extends Component<Props, State> {
         }
       >
         <span>This view could not load.</span>
-        <button
-          type="button"
-          onClick={() => this.setState({ failed: false })}
-          className="cursor-pointer rounded-md border border-line bg-panel px-3 py-1 text-[12px] text-ink hover:bg-hover"
-        >
-          Try again
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={this.reload}
+            className="cursor-pointer rounded-md border border-line bg-panel px-3 py-1 text-[12px] text-ink hover:bg-hover"
+          >
+            Reload page
+          </button>
+          {this.props.onClose ? (
+            <button
+              type="button"
+              onClick={this.props.onClose}
+              className="cursor-pointer rounded-md border border-line bg-bg px-3 py-1 text-[12px] text-muted hover:bg-hover hover:text-ink"
+            >
+              Close
+            </button>
+          ) : null}
+        </div>
       </div>
     );
   }

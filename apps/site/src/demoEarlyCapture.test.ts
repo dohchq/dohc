@@ -117,6 +117,39 @@ describe("installDemoEarlyCapture", () => {
     expect(handle.drainAndStop()).toEqual([]);
   });
 
+  it("adopts pre-shadow clicks from __dohcDemoPre and preserves title focus across synthetic focusout", () => {
+    const preStop = vi.fn();
+    window.__dohcDemoPre = [
+      { kind: "open-tab", path: "tab://app/trip-planner", fromPage: true, showGuest: true },
+    ];
+    window.__dohcDemoPreStop = preStop;
+
+    handle = installDemoEarlyCapture();
+    expect(preStop).toHaveBeenCalledOnce();
+    expect(window.__dohcDemoPre).toBeUndefined();
+
+    const shadow = document.getElementById("desktop-demo")!.shadowRoot!;
+    const titleField = shadow.querySelector<HTMLTextAreaElement>(
+      'textarea[data-testid="page-title"]',
+    )!;
+    titleField.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    titleField.value = "Lisbon 2026";
+    titleField.setSelectionRange(11, 11);
+    titleField.dispatchEvent(new Event("input", { bubbles: true }));
+    // Synthetic focusout during React DOM replacement must NOT clear focused
+    titleField.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+
+    const all = handle.drainAndStop();
+    expect(all[0]).toMatchObject({ kind: "open-tab", path: "tab://app/trip-planner" });
+    expect(all[1]).toMatchObject({
+      kind: "edit-title",
+      title: "Lisbon 2026",
+      focused: true,
+      selectionStart: 11,
+      selectionEnd: 11,
+    });
+  });
+
   it("sets data-mac on both the SSR window and controls on macOS", () => {
     Object.defineProperty(Navigator.prototype, "platform", {
       configurable: true,

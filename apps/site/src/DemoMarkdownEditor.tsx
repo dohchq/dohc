@@ -30,28 +30,43 @@ export const DemoMarkdownEditor = forwardRef<
 
   useEffect(() => {
     if (!focusOnMount) return;
-    const frame = requestAnimationFrame(() => {
-      if (typeof ref !== "function") {
-        if (typeof focusOnMount === "object") {
-          const host = document.getElementById("desktop-demo");
-          const pane = host?.shadowRoot?.querySelector<HTMLElement>("[data-dohc-doc-pane]");
-          const windowDelta =
-            focusOnMount.scrollY !== undefined ? window.scrollY - focusOnMount.scrollY : 0;
-          const paneDelta =
-            focusOnMount.paneScrollTop !== undefined
-              ? (pane?.scrollTop ?? 0) - focusOnMount.paneScrollTop
-              : 0;
-          ref?.current?.focus({
-            x: focusOnMount.x,
-            y: focusOnMount.y - windowDelta - paneDelta,
-          });
-        } else {
-          ref?.current?.focus(focusOnMount);
+    let frame2 = 0;
+    // Wait two frames so injected TipTap styles and chrome decorations settle
+    // before resolving pointer coordinates against the live ProseMirror DOM.
+    const frame1 = requestAnimationFrame(() => {
+      frame2 = requestAnimationFrame(() => {
+        if (typeof ref !== "function") {
+          if (typeof focusOnMount === "object") {
+            const host = document.getElementById("desktop-demo");
+            const pane = host?.shadowRoot?.querySelector<HTMLElement>("[data-dohc-doc-pane]");
+            if (
+              pane &&
+              focusOnMount.paneScrollTop !== undefined &&
+              pane.scrollTop !== focusOnMount.paneScrollTop
+            ) {
+              pane.scrollTop = focusOnMount.paneScrollTop;
+            }
+            const windowDelta =
+              focusOnMount.scrollY !== undefined ? window.scrollY - focusOnMount.scrollY : 0;
+            const paneDelta =
+              focusOnMount.paneScrollTop !== undefined
+                ? (pane?.scrollTop ?? 0) - focusOnMount.paneScrollTop
+                : 0;
+            ref?.current?.focus({
+              x: focusOnMount.x,
+              y: focusOnMount.y - windowDelta - paneDelta,
+            });
+          } else {
+            ref?.current?.focus(focusOnMount);
+          }
         }
-      }
-      onFocused?.();
+        onFocused?.();
+      });
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame1);
+      cancelAnimationFrame(frame2);
+    };
   }, [focusOnMount, onFocused, ref]);
 
   return <MarkdownEditor {...props} ref={ref} />;

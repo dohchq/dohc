@@ -43,6 +43,8 @@ export type DemoEarlyHandle = {
 declare global {
   interface Window {
     __dohcDemoEarly?: DemoEarlyHandle;
+    __dohcDemoPre?: DemoPendingAction[];
+    __dohcDemoPreStop?: () => void;
   }
 }
 
@@ -91,14 +93,27 @@ export function installDemoEarlyCapture(): DemoEarlyHandle {
   }
 
   const queue: DemoPendingAction[] = [];
+  if (typeof window !== "undefined") {
+    if (Array.isArray(window.__dohcDemoPre) && window.__dohcDemoPre.length > 0) {
+      queue.push(...window.__dohcDemoPre.splice(0, window.__dohcDemoPre.length));
+    }
+    window.__dohcDemoPreStop?.();
+    delete window.__dohcDemoPre;
+    delete window.__dohcDemoPreStop;
+  }
+
   let stopped = false;
+  let titleFocused = false;
   let onActionCb: ((action: DemoPendingAction) => void) | null = null;
   let onWarmCb: (() => void) | null = null;
+
+  const isTitleField = (target: EventTarget | null): target is HTMLTextAreaElement =>
+    target instanceof HTMLTextAreaElement && target.dataset.testid === "page-title";
 
   const push = (action: DemoPendingAction) => {
     if (stopped) return;
     if (action.kind === "edit-title") {
-      // Coalesce consecutive title edits so only the latest typed value replays.
+      // Coalesce consecutive title edits so only the latest typed value & caret replay.
       const existing = queue.findIndex((item) => item.kind === "edit-title");
       if (existing >= 0) queue.splice(existing, 1);
     }
@@ -108,6 +123,25 @@ export function installDemoEarlyCapture(): DemoEarlyHandle {
 
   const warm = () => {
     if (!stopped) onWarmCb?.();
+  };
+
+  const syncTitleAction = (field: HTMLTextAreaElement, focused: boolean) => {
+    push({
+      kind: "edit-title",
+      path: ssrPath,
+      expectedTitle: field.defaultValue,
+      title: field.value.replace(/[\r\n]+/g, " "),
+      focused,
+      selectionStart: field.selectionStart,
+      selectionEnd: field.selectionEnd,
+    });
+  };
+
+  const clearTitleFocus = () => {
+    titleFocused = false;
+    for (const item of queue) {
+      if (item.kind === "edit-title") item.focused = false;
+    }
   };
 
   const onDocumentClick = (event: MouseEvent) => {
@@ -126,6 +160,16 @@ export function installDemoEarlyCapture(): DemoEarlyHandle {
     if (tripBtn?.dataset.demoTripPath) {
       document.getElementById("demo")?.scrollIntoView();
       push({ kind: "open-tab", path: tripBtn.dataset.demoTripPath, fromPage: true });
+    }
+  };
+
+  // Track user-initiated focus changes away from the SSR title field without
+  // listening to focusout (which Chromium fires when React replaces the SSR DOM).
+  const onDocumentPointerDown = (event: PointerEvent) => {
+    if (stopped || !titleFocused) return;
+    const path = event.composedPath();
+    if (!path.some((node) => isTitleField(node))) {
+      clearTitleFocus();
     }
   };
 
@@ -150,43 +194,41 @@ export function installDemoEarlyCapture(): DemoEarlyHandle {
     }
   };
 
-  const onShadowInput = (event: Event) => {
+  const onShadowFocusIn = (event: Event) => {
     if (stopped) return;
-    const target = event.target;
-    if (target instanceof HTMLTextAreaElement && target.dataset.testid === "page-title") {
-      push({
-        kind: "edit-title",
-        path: ssrPath,
-        expectedTitle: target.defaultValue,
-        title: target.value.replace(/[\r\n]+/g, " "),
-        focused: shadow?.activeElement === target,
-        selectionStart: target.selectionStart,
-        selectionEnd: target.selectionEnd,
-      });
+    if (isTitleField(event.target)) {
+      titleFocused = true;
+      syncTitleAction(event.target, true);
+      warm();
+    } else if (titleFocused) {
+      clearTitleFocus();
     }
   };
 
-  const onShadowFocusOut = (event: Event) => {
+  const onShadowInput = (event: Event) => {
     if (stopped) return;
-    const target = event.target;
-    if (target instanceof HTMLTextAreaElement && target.dataset.testid === "page-title") {
-      for (const item of queue) {
-        if (item.kind === "edit-title") item.focused = false;
-      }
+    if (isTitleField(event.target)) {
+      titleFocused = true;
+      syncTitleAction(event.target, true);
+    }
+  };
+
+  const onShadowSelectionUpdate = (event: Event) => {
+    if (stopped) return;
+    if (isTitleField(event.target) && titleFocused) {
+      syncTitleAction(event.target, true);
     }
   };
 
   const onShadowKeyDown = (event: Event) => {
     if (stopped || !(event instanceof KeyboardEvent)) return;
-    const target = event.target;
-    if (
-      target instanceof HTMLTextAreaElement &&
-      target.dataset.testid === "page-title" &&
-      event.key === "Enter" &&
-      !event.isComposing
-    ) {
+    if (!isTitleField(event.target)) return;
+    if (event.key === "Enter" && !event.isComposing) {
       event.preventDefault();
+      clearTitleFocus();
       push({ kind: "activate-editor", target: "start" });
+    } else if (event.key === "Tab") {
+      clearTitleFocus();
     }
   };
 
@@ -320,10 +362,14 @@ export function installDemoEarlyCapture(): DemoEarlyHandle {
 
   if (typeof document !== "undefined") {
     document.addEventListener("click", onDocumentClick);
+    document.addEventListener("pointerdown", onDocumentPointerDown, true);
   }
   shadow?.addEventListener("change", onShadowChange);
+  shadow?.addEventListener("focusin", onShadowFocusIn);
   shadow?.addEventListener("input", onShadowInput);
-  shadow?.addEventListener("focusout", onShadowFocusOut);
+  shadow?.addEventListener("keyup", onShadowSelectionUpdate);
+  shadow?.addEventListener("mouseup", onShadowSelectionUpdate);
+  shadow?.addEventListener("select", onShadowSelectionUpdate);
   shadow?.addEventListener("keydown", onShadowKeyDown);
   shadow?.addEventListener("click", onShadowClick);
 
@@ -338,10 +384,14 @@ export function installDemoEarlyCapture(): DemoEarlyHandle {
         stopped = true;
         if (typeof document !== "undefined") {
           document.removeEventListener("click", onDocumentClick);
+          document.removeEventListener("pointerdown", onDocumentPointerDown, true);
         }
         shadow?.removeEventListener("change", onShadowChange);
+        shadow?.removeEventListener("focusin", onShadowFocusIn);
         shadow?.removeEventListener("input", onShadowInput);
-        shadow?.removeEventListener("focusout", onShadowFocusOut);
+        shadow?.removeEventListener("keyup", onShadowSelectionUpdate);
+        shadow?.removeEventListener("mouseup", onShadowSelectionUpdate);
+        shadow?.removeEventListener("select", onShadowSelectionUpdate);
         shadow?.removeEventListener("keydown", onShadowKeyDown);
         shadow?.removeEventListener("click", onShadowClick);
         themeObserver?.disconnect();

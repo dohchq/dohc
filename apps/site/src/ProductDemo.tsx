@@ -311,6 +311,7 @@ function ProductDemoWindow(props: {
   const [, setAssetVersion] = useState(0);
   const [pendingTitleFocus, setPendingTitleFocus] = useState<{
     path: string;
+    title: string;
     selectionStart: number | null;
     selectionEnd: number | null;
   } | null>(null);
@@ -619,7 +620,13 @@ function ProductDemoWindow(props: {
     };
   }, []);
 
+  const openTabsRef = useRef(openTabs);
+  openTabsRef.current = openTabs;
+
   const showDocument = useCallback((path: string) => {
+    if (!openTabsRef.current.includes(path)) {
+      openTabsRef.current = [...openTabsRef.current, path];
+    }
     setOpenTabs((current) => (current.includes(path) ? current : [...current, path]));
     setRecentPaths((current) => [path, ...current.filter((entry) => entry !== path)].slice(0, 20));
     setShowSource(false);
@@ -704,9 +711,11 @@ function ProductDemoWindow(props: {
   // the last one leaves the group empty.
   const closeTab = useCallback(
     (path: string) => {
-      const index = openTabs.indexOf(path);
+      const current = openTabsRef.current;
+      const index = current.indexOf(path);
       if (index < 0) return;
-      const remaining = openTabs.filter((tab) => tab !== path);
+      const remaining = current.filter((tab) => tab !== path);
+      openTabsRef.current = remaining;
       if (path === activePath) {
         flushActiveDraft();
         setShowSource(false);
@@ -715,7 +724,7 @@ function ProductDemoWindow(props: {
       }
       setOpenTabs(remaining);
     },
-    [activePath, flushActiveDraft, openTabs],
+    [activePath, flushActiveDraft],
   );
 
   const closeOtherTabs = useCallback(
@@ -1133,7 +1142,7 @@ function ProductDemoWindow(props: {
   });
 
   const activateEditor = useCallback((target: DemoEditorFocusTarget = "end") => {
-    void loadMarkdownEditor();
+    void loadMarkdownEditor().catch(() => undefined);
     setEditorActivated(true);
     setEditorAutoFocus(target);
   }, []);
@@ -1271,7 +1280,16 @@ function ProductDemoWindow(props: {
             />
           </div>
           {editorActivated ? (
-            <DemoChunkBoundary fallback={markdownPreview}>
+            <DemoChunkBoundary
+              fallback={markdownPreview}
+              onError={() =>
+                reportShellFailure({
+                  identity: "demo-editor-load",
+                  message: "The editor could not load. Reload the page to edit.",
+                  action: { label: "Reload page", run: () => window.location.reload() },
+                })
+              }
+            >
               <Suspense fallback={markdownPreview}>
                 <LazyMarkdownEditor
                   key={activePath}
@@ -1417,11 +1435,10 @@ function ProductDemoWindow(props: {
     const field = windowRef.current?.querySelector<HTMLTextAreaElement>(
       'textarea[data-testid="page-title"]',
     );
-    if (field) {
-      field.focus();
-      if (pendingTitleFocus.selectionStart !== null && pendingTitleFocus.selectionEnd !== null) {
-        field.setSelectionRange(pendingTitleFocus.selectionStart, pendingTitleFocus.selectionEnd);
-      }
+    if (!field || field.value !== pendingTitleFocus.title) return;
+    field.focus();
+    if (pendingTitleFocus.selectionStart !== null && pendingTitleFocus.selectionEnd !== null) {
+      field.setSelectionRange(pendingTitleFocus.selectionStart, pendingTitleFocus.selectionEnd);
     }
     setPendingTitleFocus(null);
   }, [activeFullText, activePath, pendingTitleFocus]);
@@ -1485,6 +1502,7 @@ function ProductDemoWindow(props: {
           if (action.focused && !focusTakenLater) {
             setPendingTitleFocus({
               path: action.path,
+              title: action.title,
               selectionStart: action.selectionStart,
               selectionEnd: action.selectionEnd,
             });
@@ -1761,7 +1779,12 @@ function ProductDemoWindow(props: {
       ) : null}
       {deletion ? (
         <div className="demo-overlay">
-          <DemoChunkBoundary>
+          <DemoChunkBoundary
+            onClose={() => {
+              deletion.answer(false);
+              setDeletion(null);
+            }}
+          >
             <Suspense fallback={null}>
               <LazyDeleteCollectionRecordDialog
                 collectionName={deletion.collectionName}
@@ -1781,7 +1804,7 @@ function ProductDemoWindow(props: {
       ) : null}
       {palette ? (
         <div className="demo-overlay">
-          <DemoChunkBoundary>
+          <DemoChunkBoundary onClose={() => setPalette(null)}>
             <Suspense fallback={null}>
               {palette === "quick-open" ? (
                 <LazyQuickOpenPalette

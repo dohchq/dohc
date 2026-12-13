@@ -58,14 +58,14 @@ if (host) {
     wrap.className = "demo-error";
     wrap.setAttribute("role", "status");
     const message = document.createElement("p");
-    message.textContent = "The demo could not load. Try again.";
-    const retryButton = document.createElement("button");
-    retryButton.type = "button";
-    retryButton.textContent = "Try again";
-    retryButton.addEventListener("click", () => {
-      void mount();
+    message.textContent = "The demo could not load.";
+    const reloadButton = document.createElement("button");
+    reloadButton.type = "button";
+    reloadButton.textContent = "Reload page";
+    reloadButton.addEventListener("click", () => {
+      window.location.reload();
     });
-    wrap.append(message, retryButton);
+    wrap.append(message, reloadButton);
     shadow.replaceChildren(style, wrap);
   };
 
