@@ -78,15 +78,17 @@ export function validateTableView(
       throw Error("This view uses a field you cannot read. Edit the view before opening it.");
     const value = filter.value;
     if (
-      value !== null &&
-      (inputProblem(field, value) ||
-        (field.type === "checkbox" && typeof value !== "boolean") ||
-        (["text", "url", "date", "select", "attachment"].includes(field.type) &&
-          typeof value !== "string") ||
-        (field.type === "select" && !field.options?.includes(String(value))) ||
-        (field.type === "multi-select" &&
-          (!Array.isArray(value) ||
-            value.some((value) => typeof value !== "string" || !field.options?.includes(value)))))
+      inputProblem(field, value) ||
+      (value !== null &&
+        ((field.type === "checkbox" && typeof value !== "boolean") ||
+          (["text", "url", "date", "select", "attachment"].includes(field.type) &&
+            typeof value !== "string") ||
+          (field.type === "select" && !field.options?.includes(String(value))) ||
+          (field.type === "multi-select" &&
+            (!Array.isArray(value) ||
+              value.some(
+                (value) => typeof value !== "string" || !field.options?.includes(value),
+              )))))
     )
       throw Error(`Choose a valid filter for ${field.name}.`);
   }

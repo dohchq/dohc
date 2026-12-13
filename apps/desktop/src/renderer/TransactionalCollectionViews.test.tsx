@@ -443,6 +443,64 @@ it("offers layout changes to readers without owner view-source controls", async 
     invoke.mock.calls.some(([request]) => JSON.stringify(request.input).includes('"name"')),
   ).toBe(true);
 });
+it("regroups a reader's board with the filters currently shown", async () => {
+  const rows = ["River", "Forest"].map((name, id) => ({
+    id: id + 1,
+    version: 1,
+    values: { name, status: "Todo" },
+  }));
+  setup(
+    async (request): Promise<{ result: AppBackendJson }> => {
+      const { groupBy, group, filters } = request.input as {
+        groupBy?: string;
+        group?: { fieldId: "status" | "name"; value: string };
+        filters?: Array<{ value: string }>;
+      };
+      const matches = rows.filter(
+        ({ values }) => !filters?.length || values.name === filters[0]!.value,
+      );
+      if (groupBy)
+        return {
+          result: {
+            groupBy,
+            groups: matches.map(({ values }) => values.name),
+            nextGroupCursor: null,
+          },
+        };
+      return {
+        result: {
+          ...empty,
+          ...(group ? { group } : {}),
+          rows: matches.filter(({ values }) => !group || values[group.fieldId] === group.value),
+        },
+      };
+    },
+    { ...board, kind: "table", filters: [{ fieldId: "name", value: "River" }] },
+  );
+  const click = async (name: string) => {
+    await enabled(name);
+    fireEvent.click(screen.getByRole("button", { name }));
+  };
+  await click("Board");
+  await screen.findByText("River");
+  expect(screen.queryByText("Forest")).toBeNull();
+  await click("Clear");
+  await screen.findByText("Forest");
+  await click("Group by Status");
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Name" }));
+  await screen.findByRole("region", { name: "River" });
+  expect(screen.getByRole("region", { name: "Forest" })).toBeTruthy();
+  await click("Filter");
+  fireEvent.change(screen.getByLabelText("Filter value"), { target: { value: "River" } });
+  await click("Apply filter");
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Forest" })).toBeNull());
+  await click("Group by Name");
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Status" }));
+  await screen.findByRole("region", { name: "Todo" });
+  expect(screen.getByText("River")).toBeTruthy();
+  expect(screen.queryByText("Forest")).toBeNull();
+});
+
 it("ignores reads from a previous workspace", async () => {
   const pending = deferred<{ result: AppBackendJson }>();
   const invoke = vi.fn(async (request: TransactionalInvoke) =>

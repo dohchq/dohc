@@ -2653,13 +2653,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         })),
       ]
     : LAYOUT_TABS.filter((tab) => tab.kind !== "board" || groupable.length > 0);
+  const criteria = { search: query.search, filters: query.filters ?? [], sort: query.sort ?? null };
   const showLayout = (kind: CollectionTableView["kind"]) =>
     setLocalView({
       viewId: "local",
       name: "Current view",
-      search: query.search,
-      filters: query.filters ?? [],
-      sort: query.sort ?? null,
+      ...criteria,
       kind,
       ...(kind === "board"
         ? {
@@ -2688,7 +2687,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     if (!shownView) return;
     if (saved && localView === null && props.activeView?.viewId === shownView.viewId)
       saved.setField(shownView.viewId, field);
-    else setLocalView({ ...shownView, ...field });
+    else setLocalView({ ...shownView, ...field, ...criteria });
   };
   const viewField: CollectionFrameViewField | undefined =
     shownView?.kind === "board"
@@ -2709,7 +2708,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           }
         : undefined;
   const shownRecords = !visual && page ? page.rows.length : null;
-  const filters = query.filters ?? [];
+  const { filters } = criteria;
   const filter = (next: typeof filters) => void load({ ...query, after: null, filters: next }, []);
   const sortField = fields.find((field) => field.fieldId === query.sort?.fieldId);
   const activeQuery = {
@@ -3249,7 +3248,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                   query.sort,
                   visualEpoch,
                 ])}
-                view={{ ...shownView, filters, sort: query.sort ?? null }}
+                view={{ ...shownView, ...criteria }}
                 fields={fields}
                 search={query.search}
                 refresh={visualRefresh}

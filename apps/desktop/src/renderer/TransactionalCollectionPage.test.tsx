@@ -294,6 +294,57 @@ it("shows offline attachments as unavailable and never asks the host for file by
 });
 
 describe("a Data Collection's table", () => {
+  it("only offers an empty filter for optional fields", async () => {
+    const description = dataset();
+    const site = id(95);
+    description.tables[0]!.fields.push({
+      fieldId: site,
+      name: "Site",
+      type: "url",
+      required: false,
+      unique: false,
+    });
+    description.operations[0]!.fieldIds.push(site);
+    const { invoke } = setup({ dataset: description });
+    await screen.findByText("Alice");
+    invoke.mockImplementation(async (request) => {
+      const first = (request.input as { filters?: { fieldId: string; value: unknown }[] })
+        .filters?.[0];
+      return {
+        result:
+          first?.fieldId === amount && first.value === null
+            ? { rows: [], nextCursor: null }
+            : page(),
+      };
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    const form = within(screen.getByRole("dialog", { name: "Filter records" }));
+    const apply = form.getByRole<HTMLButtonElement>("button", { name: "Apply filter" });
+    expect(apply.disabled).toBe(true);
+    fireEvent.submit(apply.form!);
+    expect(screen.getByText("Alice")).toBeTruthy();
+    const field = form.getByLabelText("Filter field");
+    fireEvent.change(field, { target: { value: status } });
+    expect(form.queryByRole("option", { name: "Empty" })).toBeNull();
+    expect(apply.disabled).toBe(true);
+    fireEvent.change(form.getByLabelText("Filter value"), { target: { value: "New" } });
+    expect(apply.disabled).toBe(false);
+    fireEvent.change(field, { target: { value: site } });
+    fireEvent.change(form.getByLabelText("Filter value"), {
+      target: { value: "https:example.com" },
+    });
+    expect(form.getByText("Enter a web address.")).toBeTruthy();
+    expect(apply.disabled).toBe(true);
+    fireEvent.change(form.getByLabelText("Filter value"), {
+      target: { value: "https://example.com" },
+    });
+    expect(apply.disabled).toBe(false);
+    fireEvent.change(field, { target: { value: amount } });
+    fireEvent.click(apply);
+    await screen.findByText(/No matching records/);
+    expect(screen.getByRole("button", { name: "Remove Amount is empty" })).toBeTruthy();
+  });
+
   it("filters a numeric field including zero and exposes only fields the reader can see", async () => {
     const { invoke } = setup();
     await screen.findByText("Alice");

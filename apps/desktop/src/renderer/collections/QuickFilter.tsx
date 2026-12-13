@@ -10,7 +10,7 @@ import { FieldMenu } from "./FieldMenu";
 import { inputClass, selectClass } from "./FieldForm";
 
 type Filter = CollectionTableView["filters"][number];
-type Field = Pick<TransactionalField, "type" | "name" | "options" | "fieldId">;
+type Field = Pick<TransactionalField, "type" | "name" | "options" | "fieldId" | "required">;
 
 export function filterFields(fields: readonly (FieldDefinition | TransactionalField)[]): Field[] {
   return fields.flatMap((field): Field[] => {
@@ -27,6 +27,7 @@ export function filterFields(fields: readonly (FieldDefinition | TransactionalFi
     return [
       {
         fieldId: "fieldId" in field ? field.fieldId : name,
+        required: "fieldId" in field ? field.required : true,
         name,
         type,
         options: "options" in field ? field.options : undefined,
@@ -40,18 +41,17 @@ export function FilterValue({
   value,
   disabled,
   onChange,
-  allowEmpty = true,
   focus = false,
   errorId,
 }: {
-  field?: Pick<TransactionalField, "type" | "options">;
-  allowEmpty?: boolean;
+  field?: Pick<TransactionalField, "type" | "options" | "required">;
   focus?: boolean;
   errorId?: string;
   value: CollectionTableView["filters"][number]["value"];
   disabled: boolean;
   onChange(value: CollectionTableView["filters"][number]["value"]): void;
 }) {
+  const allowEmpty = !field?.required;
   if (field?.type === "checkbox" || field?.type === "select")
     return (
       <select
@@ -120,8 +120,9 @@ export function FilterValue({
 type Target = { key: string; id: string; index?: number; anchor: { current: HTMLElement } };
 export function useColumnTools(key: string, fields: Field[], disabled: boolean) {
   const [target, setTarget] = useState<Target | null>(null);
-  if (target && (target.key !== key || !fields.some((f) => f.fieldId === target.id)))
-    setTarget(null);
+  const current =
+    target?.key === key && fields.some((f) => f.fieldId === target.id) ? target : null;
+  if (target && !current) setTarget(null);
   const open = useCallback(
     (id: string, current: Element | null = document.activeElement, index?: number) => {
       if (current instanceof HTMLElement)
@@ -154,10 +155,7 @@ export function useColumnTools(key: string, fields: Field[], disabled: boolean) 
           },
         ]
       : [],
-    editor:
-      target && target.key === key && fields.some((f) => f.fieldId === target.id)
-        ? { target, fields, disabled, close: () => setTarget(null) }
-        : null,
+    editor: current ? { target: current, fields, disabled, close: () => setTarget(null) } : null,
   };
 }
 
@@ -203,10 +201,10 @@ export function QuickFilter({
   const issue =
     !documents && !editing && filters.length >= 20
       ? "All 20 filters are in use. Remove one to add another."
-      : value !== null && !documents
-        ? inputProblem({ ...field, required: false, unique: false }, value)
+      : value !== null && (!documents || field.type === "number")
+        ? inputProblem({ ...field, unique: false }, value)
         : null;
-  const blocked = disabled || !!issue || !!(documents && value === null);
+  const blocked = disabled || !!issue || (field.required && value === null);
   return (
     <Popover anchor={target.anchor} label="Filter records" held={false} onClose={close}>
       <form
@@ -264,7 +262,6 @@ export function QuickFilter({
             key={draft.id}
             field={field}
             disabled={disabled}
-            allowEmpty={!documents}
             focus
             value={value}
             onChange={(value) => setDraft({ ...draft, value })}

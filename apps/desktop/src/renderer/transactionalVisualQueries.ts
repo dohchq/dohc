@@ -153,7 +153,7 @@ export function tableRecords(
   return { records, rows: new Map(rows.map((row, index) => [records[index]!.id, row])) };
 }
 
-function recordTitle(row: TransactionalRow, fields: readonly TransactionalField[]) {
+export function recordTitle(row: TransactionalRow, fields: readonly TransactionalField[]) {
   for (const field of fields) {
     const value = row.values[field.fieldId];
     if (field.type !== "text" || isGeneratedRecordIdField(field)) continue;

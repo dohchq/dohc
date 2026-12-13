@@ -91,6 +91,11 @@ export function useTableLayout(visible: FieldDefinition[], key?: string) {
           event.currentTarget.setAttribute("data-insert", from < index ? "after" : "before");
       },
       onDragLeave(event: DragEvent) {
+        if (
+          event.relatedTarget instanceof Node &&
+          event.currentTarget.contains(event.relatedTarget)
+        )
+          return;
         event.currentTarget.removeAttribute("data-insert");
       },
       onDrop(event: DragEvent) {

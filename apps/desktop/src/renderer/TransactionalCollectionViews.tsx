@@ -27,6 +27,7 @@ import {
   calendarRange,
   parseCalendarPage,
   parseGroups,
+  recordTitle,
   visualRecord,
   visualSchema,
   type GroupCursor,
@@ -398,11 +399,11 @@ export function TransactionalCollectionViews(props: Props) {
               groups={groups}
               groupBy={props.view.groupBy!}
               fieldLabel={fieldLabel}
-              visibleFields={
-                visibleFields.length > 1
-                  ? visibleFields.filter((fieldId) => fieldId !== props.view.groupBy)
-                  : visibleFields
-              }
+              visibleFields={visibleFields}
+              recordName={(record) => {
+                const row = indexed.get(record.id);
+                return (row && recordTitle(row, props.fields)) ?? "Untitled";
+              }}
               onCellChange={!disabled && props.canMove(props.view.groupBy!) ? move : undefined}
               onOpenRecord={(record) => {
                 const row = indexed.get(record.id);
