@@ -119,6 +119,7 @@ export const SHORTCUTS = {
     accelerators: ["Ctrl+Shift+Tab", "Ctrl+PageUp"],
     mac: { accelerators: ["Ctrl+Shift+Tab", "CommandOrControl+Shift+["] },
   },
+  "open-home": { owner: "shell", accelerators: ["CommandOrControl+T"] },
   "close-tab": { owner: "shell", accelerators: ["CommandOrControl+W"] },
   "reopen-closed-tab": { owner: "shell", accelerators: ["CommandOrControl+Shift+T"] },
   "close-window": { owner: "native", accelerators: ["CommandOrControl+Shift+W"] },

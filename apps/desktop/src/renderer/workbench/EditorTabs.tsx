@@ -786,8 +786,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
   ) => void;
   onCreateGroupRight: (groupId: string) => void;
   onCloseGroup?: (groupId: string) => void;
-  // Opens a new page when the workspace is writable.
-  onNewPage?: () => void;
+  onNewTab?: (groupId: string) => void;
   // Shares the active tab's file. Absent where its view draws no Share file.
   onShare?: (path: string) => void;
   // The element the open document's actions render into (tabRowActions).
@@ -1088,13 +1087,14 @@ export const EditorTabs = memo(function EditorTabs(props: {
             onDragStart={drag.begin}
           />
         ))}
-        {props.onNewPage ? (
+        {props.onNewTab ? (
           <button
             type="button"
-            data-testid="editor-tabs-new-page"
-            aria-label="New page"
-            title="New page"
-            onClick={props.onNewPage}
+            data-testid="editor-tabs-new-tab"
+            aria-label="New tab"
+            aria-keyshortcuts={shortcutAria("open-home", platform)}
+            title={`New tab (${shortcutText("open-home", platform)})`}
+            onClick={() => props.onNewTab?.(groupId)}
             className="grid h-8 w-7 shrink-0 self-end place-items-center border-b border-line text-subtle transition-colors hover:bg-hover hover:text-ink focus-visible:-outline-offset-2"
           >
             <Plus size={14} aria-hidden />

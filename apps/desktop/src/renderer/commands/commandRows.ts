@@ -286,7 +286,7 @@ export const COMMAND_ROWS = {
     availability: "always",
     group: "Views",
     icon: "home",
-    keywords: ["start", "overview", "workspace"],
+    keywords: ["new tab", "start", "overview", "workspace"],
   },
   "open-versions": {
     label: "Show all versions",

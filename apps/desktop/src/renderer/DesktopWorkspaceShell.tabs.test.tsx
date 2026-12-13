@@ -119,29 +119,21 @@ function shownAppPage(groupId: string): HTMLElement | null {
 }
 
 describe("shell tab surfaces", () => {
-  it("opens the command palette from the rail", async () => {
+  it("opens Home from New tab without closing the current file", async () => {
     renderShell(makeBridge(Promise.resolve(storedStateWithTabs([]))));
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-    fireEvent.click(screen.getByRole("button", { name: "Command palette" }));
-    expect(await screen.findByTestId("command-palette")).toBeTruthy();
-  });
-
-  it("returns to the same Home tab from the rail and keeps the page open", async () => {
-    renderShell(makeBridge(Promise.resolve(storedStateWithTabs([]))));
-    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-    const home = screen.getByTestId("activity-home");
-    fireEvent.click(home);
-    expect(screen.queryByRole("tab", { name: "Home" })).toBeNull();
     requested.path = "notes.txt";
     fireEvent.click(screen.getByRole("button", { name: "Open test tab" }));
     await screen.findByTestId("file-inspector");
-    expect(home.hasAttribute("aria-current")).toBe(false);
-    fireEvent.click(home);
+    const rail = within(screen.getByTestId("activity-bar"));
+    expect(rail.queryByRole("button", { name: "Home" })).toBeNull();
+    expect(rail.queryByRole("button", { name: "Command palette" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
     await screen.findByTestId("start-surface");
-    expect(home.getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("tab", { name: "Home" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(screen.getByRole("tab", { name: "notes.txt" }), { key: "Enter" });
     await screen.findByTestId("file-inspector");
-    fireEvent.click(home);
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
     expect(screen.getByRole("tab", { name: "Home" }).getAttribute("aria-selected")).toBe("true");
   });
 

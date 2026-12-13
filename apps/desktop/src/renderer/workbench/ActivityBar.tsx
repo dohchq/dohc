@@ -1,6 +1,5 @@
-import { House, Settings, SquareMenu, Waypoints, type LucideIcon } from "lucide-react";
+import { Settings, Waypoints, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { shortcutName } from "../../shortcuts/shortcutNames";
 import { shortcutText } from "../../shortcuts/shortcutRegistry";
 import { activityPin, desktopPins } from "../../testPins";
 import { ROW_PRESS } from "../ui/controls";
@@ -70,9 +69,6 @@ function RailButton(props: {
 export function ActivityBar(props: {
   activeView: ViewId;
   sidebarVisible: boolean;
-  homeActive?: boolean;
-  onOpenHome?: () => void;
-  onOpenCommands?: () => void;
   graphActive: boolean;
   showChats?: boolean;
   showSharing?: boolean;
@@ -89,7 +85,6 @@ export function ActivityBar(props: {
   viewsDisabled?: boolean;
 }) {
   const platform = window.dohcDesktop?.platform;
-  const commands = shortcutName("command-palette");
   const showSharing = props.showSharing !== false;
   return (
     <nav
@@ -144,16 +139,6 @@ export function ActivityBar(props: {
           );
         })}
         <div aria-hidden className="my-1 h-px w-6 shrink-0 bg-line" />
-        {props.onOpenHome ? (
-          <RailButton
-            kind="canvas"
-            testId={activityPin("home")}
-            label="Home"
-            active={props.homeActive}
-            onClick={props.onOpenHome}
-            Icon={House}
-          />
-        ) : null}
         <RailButton
           kind="canvas"
           testId={activityPin("graph")}
@@ -168,16 +153,6 @@ export function ActivityBar(props: {
           onMiddleClick={props.onOpenGraphBeside}
           Icon={Waypoints}
         />
-        {props.onOpenCommands ? (
-          <RailButton
-            kind="action"
-            testId={activityPin("commands")}
-            label={commands}
-            title={`${commands} (${shortcutText("command-palette", platform)})`}
-            onClick={props.onOpenCommands}
-            Icon={SquareMenu}
-          />
-        ) : null}
       </div>
       <div className="mt-auto flex flex-col items-center gap-1 border-t border-line pt-2">
         {props.notices}

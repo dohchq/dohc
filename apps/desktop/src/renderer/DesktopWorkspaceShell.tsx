@@ -711,6 +711,7 @@ const COMMANDS_RUN_UNDER_COVER: ReadonlySet<CommandId> = new Set([
   "zoom-reset",
 ]);
 const COMMANDS_DROPPED_UNDER_COVER: ReadonlySet<CommandId> = new Set([
+  "open-home",
   "close-tab",
   "reopen-closed-tab",
   "next-tab",
@@ -5495,9 +5496,12 @@ function WorkspaceShell(props: {
     (folderPath: string) => openFolderHistory(folderPath, appTitles.get(folderPath)),
     [openFolderHistory, appTitles],
   );
-  const openHomeTab = useCallback(() => {
-    openVirtualTab(HOME_TAB_PATH, false, openTabOnce);
-  }, [openVirtualTab]);
+  const openHomeTab = useCallback(
+    (groupId?: string) => {
+      openVirtualTab(HOME_TAB_PATH, false, openTab, groupId);
+    },
+    [openVirtualTab],
+  );
   const openSharingView = useCallback(() => {
     if (!showWorkspaceRailViews) return;
     mutateWb((state) => showView(state, "sharing"));
@@ -10800,11 +10804,6 @@ function WorkspaceShell(props: {
                           <ActivityBar
                             activeView={shownWb.activeView}
                             sidebarVisible={wb.sidebarVisible}
-                            homeActive={focusedTabPath === null || focusedTabPath === HOME_TAB_PATH}
-                            onOpenHome={() => {
-                              if (focusedTabPath !== null) openHomeTab();
-                            }}
-                            onOpenCommands={() => setDialog("palette", true)}
                             graphActive={graphActive}
                             showChats={showWorkspaceRailViews}
                             showSharing={showWorkspaceRailViews}
@@ -11094,9 +11093,7 @@ function WorkspaceShell(props: {
                                             onMove={moveFileTab}
                                             onMoveToGroup={moveFileTabToGroup}
                                             onCreateGroupRight={openEditorGroupRight}
-                                            {...(isCommandAvailable("new-file", commandContext)
-                                              ? { onNewPage: () => openNewPage("") }
-                                              : {})}
+                                            onNewTab={openHomeTab}
                                             {...(wb.editorGroups.length > 1
                                               ? { onCloseGroup: closeGroupAfterFlush }
                                               : {})}
