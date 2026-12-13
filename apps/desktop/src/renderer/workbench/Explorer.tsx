@@ -511,8 +511,8 @@ export const TreeRow = memo(function TreeRow(props: {
   selected: boolean;
   // In a selection an action would act on that is not just the open file.
   picked: boolean;
-  // Other rows are picked, so the open file gives the fill up to them.
-  pickedElsewhere?: boolean;
+  // Another row already marks this tab or the current file selection.
+  markedElsewhere?: boolean;
   active: boolean;
   tabbable: boolean;
   dropPreview: RowDropPreview | null;
@@ -549,9 +549,7 @@ export const TreeRow = memo(function TreeRow(props: {
   const notVersioned = useNotVersionedMark(row.fullPath, !row.isFolder, rollup);
   const dimmed = notVersioned && !row.isFolder;
   const glyphClass = props.dropPreview ? "" : glyphTone(props.picked || props.active);
-  // The app card is already highlighted above Files. Point to its source
-  // folder without making it look like a second selection.
-  const openEdge = props.active && !props.dropPreview && (props.pickedElsewhere || props.app);
+  const openEdge = props.active && !props.dropPreview && (props.markedElsewhere || props.app);
   const canOpen = props.onMiddleOpen && (!row.isFolder || props.collection || props.app);
   // The view's code loads while the pointer travels to the click.
   const preloadView = () => {
@@ -1140,6 +1138,25 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       collectionIcons,
     ],
   );
+
+  const listedWithApp = useMemo(() => {
+    if (
+      activeTab === null ||
+      activeRow === null ||
+      (!dataCollectionByFolder.has(activeRow) && !props.collectionFolders.has(activeRow))
+    )
+      return false;
+    for (const rows of partitionedCollections.byApp.values()) {
+      if (rows.some((row) => row.open === activeTab)) return true;
+    }
+    return false;
+  }, [
+    activeRow,
+    activeTab,
+    partitionedCollections.byApp,
+    dataCollectionByFolder,
+    props.collectionFolders,
+  ]);
 
   const expandedSet = useMemo(() => new Set(props.expandedFolders), [props.expandedFolders]);
   const expandedSetRef = useRef(expandedSet);
@@ -3364,7 +3381,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           }
           selected={selection.has(row.fullPath)}
           picked={!selectionIsOpenFile && selection.has(row.fullPath)}
-          pickedElsewhere={activeRow === row.fullPath && !selectionIsOpenFile && selection.size > 0}
+          markedElsewhere={
+            activeRow === row.fullPath &&
+            (listedWithApp || (!selectionIsOpenFile && selection.size > 0))
+          }
           active={activeRow === row.fullPath}
           tabbable={tabbablePath === row.fullPath}
           dropPreview={dropPreviewFor(row.fullPath)}
