@@ -22,9 +22,9 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-dohc is a free, open-source desktop app and local-first runtime for personal apps. Open a folder as a workspace to build, run, and share small apps with your agents. dohc handles structured data, permissions, chat, version history, sync, and browser share links.
+dohc is a free, open-source desktop app and local-first runtime for small web apps. Open a folder as a workspace to build, run, and share apps with your own agents. Your app's source lives alongside your files, pages, Collections, and chats.
 
-When an agent builds you an app, you can run it in your workspace with only the data you approve, publish it to a share link, and keep working on it with people and agents in chat.
+You can hand a job to an agent, edit the result yourself, and hand it back. Ask an agent to turn your tournament checklist into a Data Collection of tasks with due dates. Then [move a deadline on the calendar](docs/how-to/app-backend.md#manage-the-same-records). Another agent with access can read the updated dates to check for conflicts without the original chat.
 
 [Download the latest release](https://dohc.computer/#downloads) or [run it from source](#run-it-from-source).
 
@@ -35,23 +35,21 @@ When an agent builds you an app, you can run it in your workspace with only the 
 
 ## Why this exists
 
-Agents can build a small app fast. Every app then needs the same things: a place for its data, an interface people already know, a safe way to share it, a way to work on it together, and a record of what each agent changed.
+An agent can build you a scoreboard. You still need somewhere to keep the scores, a way to decide who can change them, and a link for everyone watching. dohc provides storage, sign-in, permissions, sync, and history for the apps you build.
 
-Developers can wire that up with git, MCP servers, Tailscale, Supabase, and Cloudflare. That setup is tedious, so most of these apps stay on one laptop, and most people never build them. dohc puts that runtime in one desktop app.
+In the [tournament example](examples/tournament/README.md), the organizer and spectator apps use the same Data Collection. A scorekeeper who taps the wrong player can undo the last point and award it to the right player. Spectators see the corrected score in a browser. Their app can read scores but cannot change them.
 
-Agents now write much of the software people run, and few people read it. The more an agent builds for you, the more you depend on the layer underneath. dohc is that layer. Sync, history, permissions, and app isolation work the same for people and agents. When you approve an agent-built app, you choose which workspace data and capabilities it can reach, without reading its code. Its browser frontend can still make ordinary network requests, so review where it sends data.
-
-Keeping an app's source, data, documents, and chat in one workspace makes the work easier to use, change, and hand over. A workspace is useful on one computer, and another person or agent can continue the same work when you share it.
+Each app gets its own permissions, so you can reuse records without copying them. In the [team roadmap example](examples/team-roadmap/README.md), engineers enter estimates in one app. The leadership app shows progress by milestone without exposing individual task notes.
 
 ## Agents and workspace apps
 
-dohc is agent agnostic. It does not provide an agent or prescribe how agents should work. A human, agent, or script can change the same workspace through the access each user configures.
+Agents are optional. dohc does not supply one. [Connect your own agent](docs/how-to/build-with-agents.md) through MCP or use the `dohc` CLI while the desktop app is open. People with permission to edit the source can change it with their own tools.
 
-Workspace apps are web apps whose source lives in the workspace. Collaborators can inspect and edit the source with their own tools and agents. Apps receive only the workspace data and capabilities their owner exposes.
+You can [run an app locally](docs/how-to/app-backend.md#approve-and-open-the-local-app) without an account or server. You choose which workspace data and actions the app can use. An app's frontend can still send data over the network. Check where it sends data before you approve it.
 
-Published apps can be opened through a share link by people who do not use dohc, subject to the owner's access settings. Publishing from the packaged desktop requires Windows x64, an Apple silicon Mac running macOS 13.5 or later, or Linux x64 with Linux 5.13 or later and Landlock enabled. It also requires a self-hosted server with app publishing enabled. It is disabled in the default server bundle; see the [self-hosting guide](docs/how-to/self-host.md).
+Publish an app to a share link so people can use it in a browser without installing dohc. Publishing requires [dohc Drive](#where-it-is-today) (invite-only) or a [self-hosted server with publishing enabled](docs/how-to/self-host.md#publish-apps). The default self-hosted bundle has publishing turned off.
 
-Apps can use approved Collection data through the operations their owner grants. Creating local Collection-backed apps requires Windows x64, an Apple silicon Mac running macOS 13.5 or later, or Linux x64 with Linux 5.13 or later and Landlock enabled. See the [app backend guide](docs/how-to/app-backend.md) for data, sharing, and current limits, and the [desktop capability requirements](docs/reference/desktop-capabilities.md) for platform and service limits.
+Running a local Collection-backed app or publishing from the desktop requires Windows x64, an Apple silicon Mac with macOS 13.5 or later, or Linux x64 with Linux 5.13 or later and Landlock enabled. See the [desktop requirements](docs/reference/desktop-capabilities.md).
 
 ## Where it is today
 
@@ -76,7 +74,7 @@ The desktop app currently includes:
   <img src="social-assets/readme/graph-light.png" alt="The graph view of a sample workspace: linked notes, Collection records, chat threads, and an app with its data.">
 </picture>
 
-Local work does not require an account or server. Sync and sharing use a server you operate or dohc Drive.
+Local work needs no account or server. Sync and sharing use a server you operate or dohc Drive. [Synced Data Collections](docs/how-to/app-backend.md#where-the-records-live) need a connection to that server to save changes.
 
 **dohc Drive is in invite-only alpha.** It is the managed service, with a planned free tier, and it hosts the apps you publish. dohc handles hosting, setup, and maintenance. [Request an invite](https://dohc.computer/#drive). If you have one, connect the desktop app to `https://drive.dohc.computer`. Self-hosting provides the same collaboration capabilities; you operate the services and choose who can reach them.
 
