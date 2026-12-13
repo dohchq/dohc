@@ -26,23 +26,23 @@ const CELLS = [
 // Decorative; the tile's label names it.
 export const START_TILE_ART: Record<StartKind, ReactNode> = {
   markdown: (
-    <span className="absolute inset-x-5.5 top-4.5 -bottom-2 flex flex-col gap-1.75 rounded-md border border-line bg-bg p-3">
+    <span className="absolute inset-x-5.5 top-4.5 -bottom-2 flex flex-col gap-1.75 rounded-md border border-line bg-bg dark:border-ink/25 p-3">
       <span className="mb-0.75 h-2 w-[55%] rounded-full bg-ink/55" />
-      <span className="h-1.25 rounded-full bg-line" />
-      <span className="h-1.25 w-4/5 rounded-full bg-line" />
-      <span className="h-1.25 rounded-full bg-line" />
-      <span className="h-1.25 w-3/5 rounded-full bg-line" />
+      <span className="h-1.25 rounded-full bg-line dark:bg-ink/25" />
+      <span className="h-1.25 w-4/5 rounded-full bg-line dark:bg-ink/25" />
+      <span className="h-1.25 rounded-full bg-line dark:bg-ink/25" />
+      <span className="h-1.25 w-3/5 rounded-full bg-line dark:bg-ink/25" />
     </span>
   ),
   collection: (
-    <span className="absolute inset-x-4 top-4.5 -bottom-1.5 grid auto-rows-[17px] grid-cols-[1.4fr_1fr_1fr] overflow-hidden rounded-md border border-line bg-bg">
+    <span className="absolute inset-x-4 top-4.5 -bottom-1.5 grid auto-rows-[17px] grid-cols-[1.4fr_1fr_1fr] overflow-hidden rounded-md border border-line bg-bg dark:border-ink/25">
       {CELLS.map((cell, index) => (
         <span
           key={index}
-          className={`relative border-b border-line ${index % 3 === 2 ? "" : "border-r"} ${cell === "head" ? "bg-hue-teal/15" : ""}`}
+          className={`relative border-b border-line dark:border-ink/20 ${index % 3 === 2 ? "" : "border-r"} ${cell === "head" ? "bg-hue-teal/15" : ""}`}
         >
           {cell === "text" ? (
-            <span className="absolute top-1.5 left-1.5 h-1.25 w-3/5 rounded-full bg-line" />
+            <span className="absolute top-1.5 left-1.5 h-1.25 w-3/5 rounded-full bg-line dark:bg-ink/25" />
           ) : null}
           {cell === "tag" ? (
             <span className="absolute inset-x-1.5 top-1.25 h-1.75 rounded-full bg-hue-teal/35" />
@@ -70,15 +70,15 @@ export const START_TILE_ART: Record<StartKind, ReactNode> = {
     </svg>
   ),
   app: (
-    <span className="absolute inset-x-5 top-4.5 -bottom-1.5 overflow-hidden rounded-md border border-line bg-bg">
-      <span className="flex h-3.5 items-center gap-0.75 border-b border-line px-1.5">
-        <span className="size-1.25 rounded-full bg-line" />
-        <span className="size-1.25 rounded-full bg-line" />
-        <span className="size-1.25 rounded-full bg-line" />
+    <span className="absolute inset-x-5 top-4.5 -bottom-1.5 overflow-hidden rounded-md border border-line bg-bg dark:border-ink/25">
+      <span className="flex h-3.5 items-center gap-0.75 border-b border-line dark:border-ink/20 px-1.5">
+        <span className="size-1.25 rounded-full bg-line dark:bg-ink/25" />
+        <span className="size-1.25 rounded-full bg-line dark:bg-ink/25" />
+        <span className="size-1.25 rounded-full bg-line dark:bg-ink/25" />
       </span>
       <span className="mx-auto mt-3 flex w-[70%] flex-col gap-1.5">
-        <span className="h-2.5 rounded-sm border border-line" />
-        <span className="h-2.5 rounded-sm border border-line" />
+        <span className="h-2.5 rounded-sm border border-line dark:border-ink/25" />
+        <span className="h-2.5 rounded-sm border border-line dark:border-ink/25" />
         <span className="h-3 w-1/2 rounded bg-hue-amber/85" />
       </span>
     </span>

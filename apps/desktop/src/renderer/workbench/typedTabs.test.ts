@@ -79,7 +79,7 @@ const rows = [
   [
     "transactionalCollection",
     dataset,
-    ["Collection", "Collection", "Collection"],
+    ["data", "data", "data"],
     ["folder/Label", "Collection: folder/Label", "folder/Label"],
   ],
 ] as const;

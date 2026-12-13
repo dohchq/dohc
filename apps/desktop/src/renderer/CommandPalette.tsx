@@ -224,7 +224,10 @@ function highlightedPart(label: string, matched: Set<number> | undefined, offset
       const slice = label.slice(chunkStart, i + 1);
       parts.push(
         isHit ? (
-          <mark key={chunkStart} className="rounded-xs bg-hue-amber/20 font-semibold text-ink">
+          <mark
+            key={chunkStart}
+            className="rounded-xs bg-hue-amber/20 font-semibold text-ink forced-colors:bg-[color:Mark]"
+          >
             {slice}
           </mark>
         ) : (
