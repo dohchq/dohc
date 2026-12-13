@@ -1,4 +1,5 @@
-import { engineStoreRefusalCopy, type SyncStatusResult } from "../../ipc/bridgeContract";
+import { engineStoreRefusalCopy } from "../../ipc/bridgeConstants";
+import type { SyncStatusResult } from "../../ipc/bridgeContract";
 
 export function fileObservationFailureCopy(
   reason: NonNullable<SyncStatusResult["fileObservationFailure"]>,

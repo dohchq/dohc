@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MarkdownEditor } from "./MarkdownEditor";
-import { resolveOutlineHeadingTarget } from "./OutlinePanel";
+import { OutlinePanel, resolveOutlineHeadingTarget } from "./OutlinePanel";
 
 // Every `moveCursorTo` the editor asked for. The block seam must ask for
 // none — an external jump reveals a passage, it does not take the caret.
@@ -124,5 +124,35 @@ describe("MarkdownEditor block navigation", () => {
     await waitFor(() =>
       expect(view.container.querySelector(".dohc-target-flash")?.textContent).toBe("Third para"),
     );
+  });
+});
+
+describe("OutlinePanel destroyed-editor guard", () => {
+  it("does not access editor.view when mounted with an already-destroyed Tiptap editor", () => {
+    const scrollHost = document.createElement("div");
+    scrollHost.style.overflowY = "auto";
+    document.body.append(scrollHost);
+    const containerRef = { current: scrollHost };
+    const destroyedEditor = {
+      isDestroyed: true,
+      state: { doc: { content: { size: 0 }, descendants() {} } },
+      on: vi.fn(),
+      off: vi.fn(),
+      get view() {
+        throw new Error("[tiptap error]: The editor view is not available.");
+      },
+    };
+    try {
+      expect(() =>
+        render(
+          createElement(OutlinePanel, {
+            editor: destroyedEditor as never,
+            containerRef,
+          }),
+        ),
+      ).not.toThrow();
+    } finally {
+      scrollHost.remove();
+    }
   });
 });

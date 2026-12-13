@@ -68,15 +68,15 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import {
-  ISLAND_APP_ROOT,
-  type DeleteWorkspacePathResult,
-  type ExplorerMenuCommand,
-  type ExplorerMenuEntry,
-  type ExplorerMenuSurface,
-  type MoveWorkspacePathResult,
-  type SitePackageInfo,
-  type WorkspaceFileEntry,
+import { ISLAND_APP_ROOT } from "../../ipc/bridgeConstants";
+import type {
+  DeleteWorkspacePathResult,
+  ExplorerMenuCommand,
+  ExplorerMenuEntry,
+  ExplorerMenuSurface,
+  MoveWorkspacePathResult,
+  SitePackageInfo,
+  WorkspaceFileEntry,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import type { DraftFlush } from "../useAutosavedTextDraft";

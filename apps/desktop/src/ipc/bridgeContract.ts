@@ -1,4 +1,24 @@
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
+import {
+  activityAffectsFiles,
+  ENGINE_STORE_BACKUP_DIR,
+  ENGINE_STORE_UPDATE_NEXT_STEP,
+  engineStoreRefusalCopy,
+  engineStoreRefusalRecovery,
+  engineStoreRefusalSentence,
+  ISLAND_APP_ROOT,
+  WRITE_ASSET_MAX_BYTES,
+} from "./bridgeConstants";
+export {
+  activityAffectsFiles,
+  ENGINE_STORE_BACKUP_DIR,
+  ENGINE_STORE_UPDATE_NEXT_STEP,
+  engineStoreRefusalCopy,
+  engineStoreRefusalRecovery,
+  engineStoreRefusalSentence,
+  ISLAND_APP_ROOT,
+  WRITE_ASSET_MAX_BYTES,
+};
 import { RESTORE_FENCED_RECOVERY_LIMIT } from "../workspaces/ownerLiveRecoveryLimits";
 import { ChatFileMentionEntry } from "@dohc/workspace-contracts/chat-file-mentions";
 import type { agentRunHistoryOperations } from "./agentRunHistoryOperations";
@@ -1464,7 +1484,6 @@ export type WriteWorkspaceTextPayload = z.infer<typeof WriteWorkspaceTextPayload
 // plain `Uint8Array` and enforces the same 20MB bound the main-process writer
 // re-checks. Bounded like the text write path so a huge paste can't stream
 // unbounded bytes through IPC.
-export const WRITE_ASSET_MAX_BYTES = 20 * 1024 * 1024;
 export const CHAT_FILE_REFERENCES_MAX = 20;
 const WORKSPACE_ASSET_BYTES = z.custom<Uint8Array>(
   (value) =>
@@ -2116,50 +2135,6 @@ export const fileObservationOperations = {
     },
   },
 } satisfies OperationTable;
-
-export const ENGINE_STORE_BACKUP_DIR = ".dohc/engine/pre-v2-backup";
-
-export function engineStoreRefusalSentence(cause: EngineStoreRefusal): string {
-  switch (cause) {
-    case "unsupported-fingerprint":
-      return "This workspace's data store is not in the format this version of dohc uses.";
-    case "foreign-database":
-      return "dohc cannot read this workspace's data store.";
-    case "state-corrupt":
-      return "This workspace's data store is damaged.";
-    case "migration-failed":
-      return "dohc could not update this workspace's data store to this version.";
-    case "migrated-by-newer-build":
-      return "A newer version of dohc updated this workspace's data store.";
-  }
-}
-
-// What the refusal needs. A store from another format, a file that is not a
-// dohc database, or a damaged one, is rebuilt from the workspace files. A store this build
-// could not migrate, or one a newer build migrated, is intact and waits for a
-// build that can open it.
-export function engineStoreRefusalRecovery(cause: EngineStoreRefusal): "rebuild" | "update" {
-  switch (cause) {
-    case "unsupported-fingerprint":
-    case "foreign-database":
-    case "state-corrupt":
-      return "rebuild";
-    case "migration-failed":
-    case "migrated-by-newer-build":
-      return "update";
-  }
-}
-
-export const ENGINE_STORE_UPDATE_NEXT_STEP = "Update dohc to continue. Your files are unchanged.";
-
-// The sentence and its next step, for surfaces that show no control.
-export function engineStoreRefusalCopy(cause: EngineStoreRefusal): string {
-  const next =
-    engineStoreRefusalRecovery(cause) === "rebuild"
-      ? "Open Notices and choose Rebuild to review recovery options."
-      : ENGINE_STORE_UPDATE_NEXT_STEP;
-  return `${engineStoreRefusalSentence(cause)} ${next}`;
-}
 
 export const RebuildEngineStorePayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -4863,11 +4838,6 @@ export function activityPathsAffectWorkspaceListing(
     (path) =>
       isWorkspaceVisibilityPolicyPath(path, platform) || !hasEngineIgnoredSegment(path, platform),
   );
-}
-
-// `chatChanged` with an empty path list means only chat changed, as for an agent's CLI post.
-export function activityAffectsFiles(event: { chatChanged?: true; paths?: readonly string[] }) {
-  return !(event.chatChanged && event.paths?.length === 0);
 }
 
 export function isWorkspaceVisibilityPolicyPath(path: string, platform: NodeJS.Platform): boolean {
@@ -9844,7 +9814,6 @@ export const workspaceFolderNameOperations = {
   },
 } as const satisfies OperationTable;
 
-export const ISLAND_APP_ROOT = "workshop-island";
 export const workshopIslandOperations = {
   workshopIslandOffered: {
     capabilityId: "workspace.example.offer.read",

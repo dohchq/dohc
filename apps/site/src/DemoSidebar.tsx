@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { SitePackageInfo, WorkspaceFileEntry } from "../../desktop/src/ipc/bridgeContract";
 import type { ExplorerApps } from "../../desktop/src/renderer/workbench/AppsSection";
 import { Explorer } from "../../desktop/src/renderer/workbench/Explorer";
-import { SearchView } from "../../desktop/src/renderer/workbench/SearchView";
 import { SidePanel } from "../../desktop/src/renderer/workbench/SidePanel";
-import { useWorkspaceSearch } from "../../desktop/src/renderer/workbench/useWorkspaceSearch";
 import {
   projectTreePath,
   type PendingTreeChange,
@@ -12,6 +10,8 @@ import {
 import { DEMO_APPS } from "./demoApps";
 import { DEMO_COLLECTIONS } from "./demoCollection";
 import { DEMO_PANELS, type DemoPanelId } from "./demoPanels";
+
+const DemoSearchView = lazy(() => import("./DemoSearchView"));
 
 const noCollectionFolders: ReadonlySet<string> = new Set();
 const APP_FOLDERS: ReadonlySet<string> = new Set(DEMO_APPS.map((app) => app.root));
@@ -124,23 +124,6 @@ export function DemoSidebar(props: {
     const ancestors = parentFolders([...(props.revealPaths ?? [])]);
     setExpandedFolders((current) => [...new Set([...current, ...ancestors])]);
   }
-  const [searchError, setSearchError] = useState<{
-    message: string;
-    retry: () => void;
-  } | null>(null);
-  const reportSearchError = useCallback((error: unknown, retry: () => void) => {
-    const fallback = "dohc could not search this workspace.";
-    const detail = error instanceof Error ? error.message.trim() : "";
-    setSearchError({
-      message:
-        detail && detail !== fallback && !detail.startsWith(`${fallback} `)
-          ? `${fallback} ${detail}`
-          : detail || fallback,
-      retry,
-    });
-  }, []);
-  const clearSearchError = useCallback(() => setSearchError(null), []);
-  const search = useWorkspaceSearch("marketing-demo", reportSearchError, clearSearchError);
   const files = useMemo<WorkspaceFileEntry[]>(
     () => [
       ...props.documents.map((document) => ({
@@ -182,35 +165,6 @@ export function DemoSidebar(props: {
   }
 
   if (!props.visible) return null;
-
-  const searchView = (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {searchError ? (
-        <div
-          role="alert"
-          className="flex min-h-8 shrink-0 items-center gap-2 border-b border-line bg-danger/10 px-3 text-[12px] text-danger"
-        >
-          <span className="min-w-0 flex-1 truncate">{searchError.message}</span>
-          <button
-            type="button"
-            onClick={() => {
-              const retry = searchError.retry;
-              setSearchError(null);
-              retry();
-            }}
-            className="h-6 shrink-0 cursor-pointer rounded border border-danger/40 px-2 text-[11px] transition-colors hover:bg-danger/10"
-          >
-            Try again
-          </button>
-        </div>
-      ) : null}
-      <SearchView
-        search={search}
-        onOpenResult={props.onOpenDocument}
-        onEscape={props.onShowFiles}
-      />
-    </div>
-  );
 
   const isFiles = props.activePanel === "explorer";
   return (
@@ -305,13 +259,15 @@ export function DemoSidebar(props: {
         </div>
         {!isFiles ? (
           <div className="relative z-10 flex min-h-0 flex-1 flex-col bg-panel">
-            {props.activePanel === "search"
-              ? searchView
-              : props.activePanel === "chats"
-                ? props.chatsView
-                : props.activePanel === "history"
-                  ? props.historyView
-                  : null}
+            {props.activePanel === "search" ? (
+              <Suspense fallback={null}>
+                <DemoSearchView onOpenResult={props.onOpenDocument} onEscape={props.onShowFiles} />
+              </Suspense>
+            ) : props.activePanel === "chats" ? (
+              props.chatsView
+            ) : props.activePanel === "history" ? (
+              props.historyView
+            ) : null}
           </div>
         ) : null}
       </div>

@@ -52,8 +52,10 @@ export const NotVersionedMarks = createContext<NotVersionedPaths>(NONE);
 // `rollup` marks a folder when any file inside it is marked.
 export function useNotVersionedMark(path: string, file: boolean, rollup = false): boolean {
   const marks = useContext(NotVersionedMarks);
-  return useSyncExternalStore(marks.subscribe, () =>
-    file ? marks.has(path) : rollup && marks.under([path]).length > 0,
+  return useSyncExternalStore(
+    marks.subscribe,
+    () => (file ? marks.has(path) : rollup && marks.under([path]).length > 0),
+    () => false,
   );
 }
 

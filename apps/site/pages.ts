@@ -509,7 +509,7 @@ function guideLayout(
     <nav id="guides" aria-label="${label}">${side}</nav>
   </aside>
   <aside class="doc-outline">
-    ${toc ? `<details open><summary>On this page</summary><nav aria-label="On this page">${toc}</nav></details>` : ""}
+    ${toc ? `<details><summary>On this page</summary><nav aria-label="On this page">${toc}</nav></details><script>if(matchMedia('(min-width:1101px)').matches)document.currentScript.previousElementSibling.open=true;</script>` : ""}
     ${meta}
   </aside>
   ${article}
@@ -640,10 +640,16 @@ ${assembled}
         if (depth === 1 && page.route === "/examples")
           return `<div class="gallery-head">${heading}${searchButton}</div>`;
         if (depth === 1 && page.route === "/docs")
-          return `<img class="doc-art" width="720" height="180" src="/library.png" alt="">${heading}`;
+          return `<img class="doc-art" width="720" height="180" src="/library.png" alt="" fetchpriority="high">${heading}`;
         if (depth === 1 && example)
-          return `<img class="app-art" src="/${example.art}.png" width="544" height="344" alt="">${heading}`;
+          return `<img class="app-art" src="/${example.art}.png" width="544" height="344" alt="" fetchpriority="high">${heading}`;
         return heading + "\n";
+      },
+      code({ text, lang }) {
+        const language = (lang ?? "").trim().split(/\s+/)[0] ?? "";
+        const label = escapeHtml(language || "text");
+        const classAttr = language ? ` class="language-${escapeHtml(language)}"` : "";
+        return `<div class="code-bar">${label}<button type="button" aria-live="polite">Copy</button></div><pre><code${classAttr}>${escapeHtml(text)}</code></pre>\n`;
       },
       image({ text }) {
         return escapeHtml(text);
@@ -674,9 +680,17 @@ ${assembled}
         if (exampleArchives.has(resolved))
           return `<a class="btn btn-primary" download href="${resolved}">↓ ${text}</a>`;
         if (page.route === "/examples") {
-          const item = examples.find((row) => resolved === `/examples/${row.slug}`);
-          if (item)
-            return `<a href="${resolved}"><img width="544" height="344" src="/${item.art}.png" alt=""><strong>${text}</strong></a>`;
+          const idx = examples.findIndex((row) => resolved === `/examples/${row.slug}`);
+          const item = idx >= 0 ? examples[idx] : undefined;
+          if (item) {
+            const loading =
+              idx === 0
+                ? ' fetchpriority="high"'
+                : idx >= 3
+                  ? ' loading="lazy" decoding="async"'
+                  : "";
+            return `<a href="${resolved}"><img width="544" height="344" src="/${item.art}.png" alt=""${loading}><strong>${text}</strong></a>`;
+          }
         }
         return `<a href="${escapeHtml(resolved)}"${title ? ` title="${escapeHtml(title)}"` : ""}>${text}</a>`;
       },
@@ -697,7 +711,12 @@ ${assembled}
           page: page.navLabel,
           title: stripTagsAndDecode(match[3]!),
           url: page.route + (match[1] === "1" ? "" : "#" + match[2]),
-          text: stripTagsAndDecode(part.slice(match[0].length).replace(/<[^>]+>/g, " "))
+          text: stripTagsAndDecode(
+            part
+              .slice(match[0].length)
+              .replace(/<div class="code-bar">.*?<\/div>/g, " ")
+              .replace(/<[^>]+>/g, " "),
+          )
             .replace(/\s+/g, " ")
             .trim(),
         },
@@ -725,14 +744,21 @@ export function extractBuildPageAssets(privacyHtml: string, notFoundHtml: string
   const fontPreloads = [
     ...notFoundHtml.matchAll(/<link\b(?=[^>]*\brel="preload")(?=[^>]*\bas="font")[^>]*>/g),
   ].map((m) => m[0]!);
+  const inlineStyles = [
+    ...privacyHtml.matchAll(/<style\b[^>]*\bdata-site-styles\b[^>]*>[\s\S]*?<\/style>/g),
+  ].map((m) => m[0]!);
   const stylesheets = [
     ...privacyHtml.matchAll(/<link\b(?=[^>]*\brel="(?:stylesheet|modulepreload)")[^>]*>/g),
   ].map((m) => m[0]!);
   const moduleScripts = [
     ...privacyHtml.matchAll(/<script\b(?=[^>]*\btype="module")[^>]*><\/script>/g),
   ].map((m) => m[0]!);
-  if (!stylesheets.some((tag) => /\brel="stylesheet"/.test(tag)) || moduleScripts.length === 0) {
+  const hasStyles =
+    inlineStyles.length > 0 || stylesheets.some((tag) => /\brel="stylesheet"/.test(tag));
+  if (!hasStyles || moduleScripts.length === 0) {
     throw new Error("Expected stylesheet and module script tags in built privacy.html.");
   }
-  return { headTags: [...fontPreloads, ...stylesheets, ...moduleScripts].join("\n") };
+  return {
+    headTags: [...fontPreloads, ...inlineStyles, ...stylesheets, ...moduleScripts].join("\n"),
+  };
 }

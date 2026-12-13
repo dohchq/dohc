@@ -41,7 +41,9 @@ export const PendingShareMarks = createContext<PathMarks>(NO_MARKS);
 // `rollup` marks a folder when any file inside it is marked.
 export function usePendingShareMark(path: string, file: boolean, rollup = false): boolean {
   const marks = useContext(PendingShareMarks);
-  return useSyncExternalStore(marks.subscribe, () =>
-    file ? marks.has(path) : rollup && (marks.anyUnder?.(path) ?? false),
+  return useSyncExternalStore(
+    marks.subscribe,
+    () => (file ? marks.has(path) : rollup && (marks.anyUnder?.(path) ?? false)),
+    () => false,
   );
 }

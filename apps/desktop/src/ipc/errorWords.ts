@@ -6,7 +6,7 @@ import {
   SyncedDeletionRevivalError,
 } from "../workspaces/syncedDeletionRefusal";
 import type { FailureCode, FailureFacts } from "../notices/failure";
-import { engineStoreRefusalCopy } from "./bridgeContract";
+import { engineStoreRefusalCopy } from "./bridgeConstants";
 
 // Electron hands a rejected handler's error to the renderer as one string,
 // `error.toString()`: the class survives, the code does not. `ipcWireError`

@@ -1,4 +1,5 @@
-import { WRITE_ASSET_MAX_BYTES, type DohcDesktopBridge } from "../../ipc/bridgeContract";
+import { WRITE_ASSET_MAX_BYTES } from "../../ipc/bridgeConstants";
+import type { DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { DROP_IMPORT_LIMITS } from "../../ipc/channels";
 import { generateAssetFilename } from "../editor/imagePaste";
 

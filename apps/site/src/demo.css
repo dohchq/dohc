@@ -1,9 +1,4 @@
 @import "../../desktop/src/renderer/styles.css";
-/* The Collection calendar imports these itself, which puts them in the page's
-   head, outside the demo's shadow root. */
-@import "../../../packages/collection-views/node_modules/react-big-calendar/lib/css/react-big-calendar.css";
-@import "../../../packages/collection-views/node_modules/react-big-calendar/lib/addons/dragAndDrop/styles.css";
-@import "../../../packages/collection-views/src/calendar/calendar.css";
 @source "../../desktop/src/renderer";
 
 :host {
@@ -168,6 +163,17 @@
   min-height: 0;
 }
 
+/* Keep adjacent task checkboxes at least 24px apart (WCAG 2.5.8 target size). */
+.dohc-notion-editor li:is([data-type="taskItem"], [data-checked]) {
+  min-height: 26px;
+}
+
+.dohc-notion-editor
+  li:is([data-type="taskItem"], [data-checked])
+  + li:is([data-type="taskItem"], [data-checked]) {
+  margin-top: 2px;
+}
+
 /* The demo has one editor group, so it offers no split. */
 [data-testid="create-editor-group-right"] {
   display: none;
@@ -300,5 +306,18 @@
   [data-dohc-doc-pane] .px-14 {
     padding-left: 24px;
     padding-right: 24px;
+  }
+
+  /* Match the phone layout during build-time SSR before React hydrates. */
+  .demo-window[data-ssr] .demo-workbench > [data-testid="activity-bar"],
+  .demo-window[data-ssr] .demo-workbench > [data-testid="side-panel"] {
+    display: none;
+  }
+}
+
+/* Desktop hides the SSR phone bottom bar until <= 720px. */
+@media (min-width: 721px) {
+  .demo-window[data-ssr] [data-demo-phone-bar] {
+    display: none;
   }
 }

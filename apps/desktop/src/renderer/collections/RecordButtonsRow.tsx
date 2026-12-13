@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 // The label alone, so the document view does not load the table and board code.
 import { recordLabel } from "@dohc/collection-views/record-label";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
-import { activityAffectsFiles } from "../../ipc/bridgeContract";
+import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { isWorkspaceUpdatingError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { TOPMATTER_MEASURE, TOPMATTER_ROW } from "../pageTopmatter";
