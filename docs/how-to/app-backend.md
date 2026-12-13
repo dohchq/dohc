@@ -65,7 +65,9 @@ The combined response, including file references, must fit the 64 KiB operation 
 Larger answers can reach that limit before every field reaches its own text limit.
 The form checks the selected file count and this limit before uploading anything.
 It uploads files one at a time, each with its own retry identity, and stores the completed response before invoking its create action.
-After an uncertain submission or reload, retrying uses that same stored response and request identity.
+Reopening a generated form checks for a receipt. If the response was saved, choose **Submit another response** to start again.
+If the result is uncertain, **Try again** uses the same answers and request identity so the retry cannot create a duplicate.
+Visitors using the same browser profile share the same retry. Use separate browser profiles for private answers on a shared computer.
 
 ## Share the app
 

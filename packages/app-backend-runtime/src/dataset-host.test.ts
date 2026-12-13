@@ -1274,6 +1274,11 @@ it("lets only owners acknowledge an exact committed response without exposing pa
     () => {},
   );
   const unconfirmed = f.host.pendingAttempts("owner", scope).entries[0]!;
+  const resume = (overrides = {}, authorize = () => {}) =>
+    attempts.request({ ...attemptScope, ...overrides }, { action: "resume" }, authorize);
+  expect(resume()).toEqual(pending);
+  const updated = { revisionSha256: "a".repeat(64) };
+  expect(() => resume(updated)).toThrow("earlier Collection rules");
   expect(unconfirmed).toMatchObject({
     operation: "Submit",
     outcome: "unconfirmed",
@@ -1288,6 +1293,17 @@ it("lets only owners acknowledge an exact committed response without exposing pa
     }),
   ).toThrow("unconfirmed");
   await f.invoke("friend", id(6), { value: "private answer" }, "form");
+  expect(resume()).toEqual({ attempt: null, committedToken: pending.attempt!.token });
+  expect(resume(updated)).toEqual({ attempt: null, committedToken: pending.attempt!.token });
+  expect(attempts.request(attemptScope, { action: "get" }, () => {})).toEqual(pending);
+  for (const field of ["workspaceId", "datasetId", "principalKey", "appId", "operationId"])
+    expect(resume({ [field]: "other" })).toEqual({ attempt: null });
+  let reads = 0;
+  expect(() =>
+    resume({}, () => {
+      if (++reads === 2) throw Error("revoked");
+    }),
+  ).toThrow("revoked");
   const review = f.host.pendingAttempts("owner", scope);
   expect(review.entries[0]).toMatchObject({
     reference: unconfirmed.reference,
@@ -1331,7 +1347,7 @@ it("lets only owners acknowledge an exact committed response without exposing pa
   );
   const next = attempts.request(
     attemptScope,
-    { action: "save", idempotencyKey: "new", input: { value: "Next" } },
+    { action: "save", idempotencyKey: "request", input: { value: "Next" } },
     () => {},
   );
   f.host.reconcileAttempt("owner", {
@@ -1341,6 +1357,9 @@ it("lets only owners acknowledge an exact committed response without exposing pa
   });
   expect(attempts.request(attemptScope, { action: "get" }, () => {})).toEqual(next);
   expect(next.attempt!.token).not.toBe(pending.attempt!.token);
+  // Reusing the committed key with a different answer is never proof of that answer.
+  expect(resume()).toEqual(next);
+  expect(() => resume(updated)).toThrow("earlier Collection rules");
 });
 
 async function linkReadFixture(overrides: Partial<DatasetHostOptions<Context>> = {}) {

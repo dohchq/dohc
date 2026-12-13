@@ -109,6 +109,10 @@ function mount(
     submit,
     reply,
     success,
+    refuseAttempt: async (status: number) => {
+      port.onmessage?.({ data: { id: attempts.at(-1)!.id, ok: false, status } });
+      await Promise.resolve();
+    },
     replyAttempt: async (value: unknown) => {
       port.onmessage?.({ data: { id: attempts.at(-1)!.id, ok: true, value } });
       await Promise.resolve();
@@ -301,7 +305,7 @@ it("restores the exact saved response after reload without reuploading its recei
   await reopened.success();
 });
 
-it("waits for durable acknowledgement before invoking and adopts a competing tab's exact attempt", async () => {
+it("keeps this tab's draft and never submits another tab's answers", async () => {
   const app = mount([field("name")], { attempt: null }, true);
   await app.connect();
   expect(document.querySelector("fieldset")!.disabled).toBe(true);
@@ -319,11 +323,67 @@ it("waits for durable acknowledgement before invoking and adopts a competing tab
     input: { values: { name: "First tab" } },
   };
   await app.replyAttempt({ attempt: first });
-  expect(app.requests[0]).toMatchObject({ idempotencyKey: "first-tab", input: first.input });
-  await app.reply({ ok: false, status: 404 });
+  expect(app.requests).toHaveLength(0);
+  expect(status()).toMatch(/another response/i);
+  expect(document.querySelector<HTMLInputElement>("input")!.value).toBe("Second tab");
   expect(app.attempts.filter((request) => request.request?.action === "clear")).toHaveLength(0);
+  const key = app.attempts.at(-1)!.request!.idempotencyKey;
   await app.submit();
-  expect(app.requests[1]).toMatchObject({ idempotencyKey: "first-tab", input: first.input });
+  expect(app.attempts.at(-1)!.request).toMatchObject({
+    action: "save",
+    idempotencyKey: key,
+    input: { values: { name: "Second tab" } },
+  });
+  await app.replyAttempt({
+    attempt: {
+      token: "s".repeat(43),
+      idempotencyKey: key,
+      input: { values: { name: "Second tab" } },
+    },
+  });
+  expect(app.requests).toHaveLength(1);
+  expect(app.requests[0]).toMatchObject({
+    idempotencyKey: key,
+    input: { values: { name: "Second tab" } },
+  });
+  await app.success();
+  expect(status()).toBe("Response received.");
+});
+
+it("shows a receipt after reopening without replaying or revealing the previous answer", async () => {
+  const app = mount([field("name")], { attempt: null }, true);
+  await app.connect();
+  const token = "x".repeat(43);
+  await app.replyAttempt({ attempt: null, committedToken: token });
+  expect(status()).toBe("Response received.");
+  expect(document.querySelector("form")!.hidden).toBe(true);
+  expect(document.querySelector<HTMLInputElement>("input")!.value).toBe("");
+  expect(app.requests).toHaveLength(0);
+  document.querySelector<HTMLButtonElement>("main > button")!.click();
+  expect(app.attempts.at(-1)!.request).toEqual({ action: "clear", token });
+  await app.replyAttempt({ attempt: null });
+  expect(document.querySelector("form")!.hidden).toBe(false);
+  expect(document.querySelector("fieldset")!.disabled).toBe(false);
+  expect(document.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
+  expect(app.requests).toHaveLength(0);
+});
+
+it("can use a host without receipt checks, but keeps access refusals locked", async () => {
+  const app = mount([field("name")], { attempt: null }, true);
+  await app.connect();
+  await app.refuseAttempt(400);
+  expect(app.attempts.map((item) => item.request?.action)).toEqual(["resume", "get"]);
+  await app.replyAttempt({ attempt: null });
+  expect(document.querySelector("fieldset")!.disabled).toBe(false);
+  document.body.replaceChildren();
+  const denied = mount([field("name")], { attempt: null }, true);
+  await denied.connect();
+  await denied.refuseAttempt(404);
+  await denied.refuseAttempt(404);
+  await denied.submit();
+  expect(denied.requests).toHaveLength(0);
+  expect(document.querySelector("fieldset")!.disabled).toBe(true);
+  expect(status()).toContain("Reload");
 });
 
 it("keeps the response locked when durable lookup fails", async () => {

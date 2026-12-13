@@ -2016,6 +2016,11 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
               const current = host.authorize(context, input);
               if (
                 current.operation.readOnly ||
+                !db
+                  .prepare(
+                    "SELECT 1 FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=? AND active=1 AND approved_revision_hash=?",
+                  )
+                  .get(workspaceId, input.datasetId, current.revision.revisionSha256) ||
                 JSON.stringify(current.authority) !== JSON.stringify(authority)
               )
                 throw new Error("This app approval changed. Prepare the app again.");

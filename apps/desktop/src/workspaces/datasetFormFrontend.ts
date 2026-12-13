@@ -134,11 +134,15 @@ const send = () => {
     else port.postMessage(pending.message);
   } catch { finish({ uncertain: true }); }
 };
-const validAttempt = value => {
+const validAttempt = (value, action) => {
   if (!record(value) || !Object.hasOwn(value, "attempt")) return false;
+  if (action === "resume" && Object.keys(value).sort().join() === "attempt,committedToken")
+    return value.attempt === null && typeof value.committedToken === "string" && /^[A-Za-z0-9_-]{43}$/.test(value.committedToken);
+  if (Object.keys(value).length !== 1) return false;
   if (value.attempt === null) return true;
   const item = value.attempt;
-  return record(item) && typeof item.token === "string" && /^[A-Za-z0-9_-]{43}$/.test(item.token) &&
+  return record(item) && Object.keys(item).sort().join() === "idempotencyKey,input,token" &&
+    typeof item.token === "string" && /^[A-Za-z0-9_-]{43}$/.test(item.token) &&
     typeof item.idempotencyKey === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(item.idempotencyKey) && record(item.input);
 };
 const receiveChannel = event => {
@@ -150,7 +154,7 @@ const receiveChannel = event => {
     if (!pending || !record(data) || data.id !== pending.message.id) return;
     const value = data.value;
     if (data.ok === true && record(value)) {
-      if (pending.message.op === "backend.attempt" && validAttempt(value)) { finish(value); return; }
+      if (pending.message.op === "backend.attempt" && validAttempt(value, pending.message.request.action)) { finish(value); return; }
       if (pending.message.op === "backend.upload" && record(value.file) && typeof value.file.fileId === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value.file.fileId)) {
         finish({ fileId: value.file.fileId }); return;
       }
@@ -168,35 +172,50 @@ const receiveChannel = event => {
       const message = data.status === 409 && record(data.error) && typeof data.error.message === "string" &&
         data.error.message.length > 0 && data.error.message.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(data.error.message)
         ? data.error.message : "Check your answers and try again.";
-      finish({ refused: true, definitive: data.status === 409 && record(data.error) && typeof data.error.code === "string", message });
+      finish({ refused: true, status: data.status, definitive: data.status === 409 && record(data.error) && typeof data.error.code === "string", message });
     } else finish({ uncertain: true });
   };
   port.start();
-  request({ op: "backend.attempt", operation: definition.operation, request: { action: "get" } }).then(result => {
-    if (!result || result.uncertain || result.refused) { status.textContent = "This form could not load its pending response. Reload to try again."; status.focus(); return; }
-    if (result.attempt) {
-      attempt = { values: record(result.attempt.input.values) ? result.attempt.input.values : {}, key: result.attempt.idempotencyKey,
-        token: result.attempt.token, input: result.attempt.input, uncertain: true };
-      for (const { field, control } of controls) {
-        const value = attempt.values[field.fieldId];
-        if (value === undefined || value === null) continue;
-        if (field.type === "attachment") continue;
-        if (field.type === "checkbox") control.checked = value === true;
-        else if (field.relation) {
-          for (const key of field.relation.many && Array.isArray(value) ? value : [value]) {
-            const option = element("option", String(key)); option.value = String(key); option.selected = true; control.append(option);
-          }
+  void resume();
+};
+const showReceipt = (focus = false) => {
+  received = true; form.hidden = true; another.hidden = false;
+  status.textContent = "Response received."; status.classList.add("received");
+  if (focus) status.focus();
+};
+const resume = async () => {
+  const lookup = action => request({ op: "backend.attempt", operation: definition.operation, request: { action } });
+  let result = await lookup("resume");
+  // An older host can still recover the exact retry, without a receipt.
+  if (result.status === 400 || result.status === 404) result = await lookup("get");
+  if (result.uncertain || result.refused) { status.textContent = "This form could not check an earlier response. Reload to try again. If this continues, ask the owner to check Pending responses."; status.focus(); return; }
+  ready = true;
+  if (result.committedToken) {
+    attempt = { token: result.committedToken };
+    showReceipt(); return;
+  }
+  if (result.attempt) {
+    attempt = { values: record(result.attempt.input.values) ? result.attempt.input.values : {}, key: result.attempt.idempotencyKey,
+      token: result.attempt.token, input: result.attempt.input, uncertain: true };
+    for (const { field, control } of controls) {
+      const value = attempt.values[field.fieldId];
+      if (value === undefined || value === null) continue;
+      if (field.type === "attachment") continue;
+      if (field.type === "checkbox") control.checked = value === true;
+      else if (field.relation) {
+        for (const key of field.relation.many && Array.isArray(value) ? value : [value]) {
+          const option = element("option", String(key)); option.value = String(key); option.selected = true; control.append(option);
         }
-        else if (field.type === "multi-select") { for (const option of control.options) option.selected = Array.isArray(value) && value.includes(option.value); }
-        else if (field.type === "select") control.value = String(value);
-        else control.value = String(value);
       }
-      status.textContent = "A pending response is ready. Submit to try again.";
-      submit.textContent = "Try again";
+      else if (field.type === "multi-select") { for (const option of control.options) option.selected = Array.isArray(value) && value.includes(option.value); }
+      else if (field.type === "select") control.value = String(value);
+      else control.value = String(value);
     }
-    ready = true; fields.disabled = !!attempt; submit.disabled = false;
-    if (!attempt) void loadRelations();
-  });
+    status.textContent = "This response may already be saved. Try again to confirm the same response.";
+    submit.textContent = "Try again";
+  }
+  fields.disabled = !!attempt; submit.disabled = false;
+  if (!attempt) void loadRelations();
 };
 window.addEventListener("message", receiveChannel);
 const request = (message, transfer, timeoutMs = 30000) => new Promise(resolve => {
@@ -297,7 +316,7 @@ const saveAttempt = async () => {
   const result = await request({ op: "backend.attempt", operation: definition.operation,
     request: { action: "save", idempotencyKey: attempt.key, input: { values: attempt.values } } });
   if (!result || result.uncertain || result.refused || !result.attempt) return result?.refused ? result : { uncertain: true };
-  if (attempt.key !== result.attempt.idempotencyKey) attempt.uncertain = true;
+  if (attempt.key !== result.attempt.idempotencyKey) return { competing: true };
   attempt.token = result.attempt.token; attempt.key = result.attempt.idempotencyKey;
   attempt.input = result.attempt.input;
   attempt.values = record(result.attempt.input.values) ? result.attempt.input.values : {};
@@ -334,14 +353,15 @@ form.addEventListener("submit", async event => {
   const saved = await saveAttempt();
   if (!saved.saved) {
     busy = false; submit.disabled = false; submit.textContent = "Try again";
-    status.textContent = "The pending response is unconfirmed. Try again with the same response.";
+    status.textContent = saved.competing
+      ? "Another response is waiting in this browser. Check it in another tab and choose Submit another response there. Then try again here."
+      : "The pending response is unconfirmed. Try again with the same response.";
     status.focus(); return;
   }
   const result = await request({ op: "backend.invoke", operation: definition.operation, idempotencyKey: attempt.key, input: attempt.input });
   busy = false; submit.disabled = false;
   if (result.saved) {
-    received = true; form.hidden = true; another.hidden = false;
-    status.textContent = "Response received."; status.focus();
+    showReceipt(true);
   } else if (result.definitive && !attempt.uncertain) {
     busy = true; submit.disabled = true;
     if (await clearAttempt()) { attempt = undefined; fields.disabled = false; submit.textContent = "Submit"; status.textContent = "Response not saved. " + result.message; }
@@ -356,9 +376,10 @@ form.addEventListener("submit", async event => {
 another.addEventListener("click", async () => {
   if (busy) return;
   busy = true; another.disabled = true;
-  if (!await clearAttempt()) { busy = false; another.disabled = false; status.textContent = "The pending response is still stored. Try again to clear it."; status.focus(); return; }
+  status.classList.remove("received");
+  if (!await clearAttempt()) { busy = false; another.disabled = false; status.textContent = "Could not start another response. Reload to check the latest response in this browser."; status.focus(); return; }
   form.reset(); fields.disabled = false; form.hidden = false; another.hidden = true; received = false; attempt = undefined;
-  status.textContent = ""; submit.textContent = "Submit"; another.disabled = false; busy = false; (controls[0]?.control || submit).focus();
+  status.textContent = ""; submit.textContent = "Submit"; submit.disabled = false; another.disabled = false; busy = false; (controls[0]?.control || submit).focus();
   void loadRelations();
 });
 `;

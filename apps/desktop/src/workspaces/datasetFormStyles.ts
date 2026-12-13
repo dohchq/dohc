@@ -23,6 +23,8 @@ button:hover:not(:disabled) { opacity: .9; }
 button:active:not(:disabled) { opacity: .8; }
 .status { color: var(--muted); margin: 20px 0; overflow-wrap: anywhere; }
 .status:empty { margin: 0; }
+.status.received { display: flex; align-items: center; gap: 10px; color: var(--ink); font-weight: 500; }
+.status.received::before { content: ""; width: 14px; height: 8px; margin: -5px 0 0 2px; border: solid light-dark(#22695b, #89cfaf); border-width: 0 0 2px 2px; transform: rotate(-45deg); }
 .field-error { color: var(--danger); font-size: 14px; margin: 8px 0 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 400px) { body { padding: 0; background: var(--bg); } main { padding: 32px 20px; border: 0; box-shadow: none; } button { width: 100%; } }

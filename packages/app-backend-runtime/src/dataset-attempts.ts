@@ -308,19 +308,26 @@ export function createDatasetAttempts(options: {
           );
         const row = options.db
           .prepare(
-            "SELECT revision_sha256,attempt_json,storage_bytes FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=? AND app_id=? AND principal_key=? AND operation_id=?",
+            "SELECT * FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=? AND app_id=? AND principal_key=? AND operation_id=?",
           )
           .get(...parameters);
-        if (row && row.revision_sha256 !== scope.revisionSha256)
+        const earlier = row && row.revision_sha256 !== scope.revisionSha256;
+        const committed =
+          row &&
+          (request.action === "resume" || (earlier && request.action === "clear")) &&
+          committedAttempt(options.db, scope, row);
+        if (earlier && !committed)
           throw new Error(
             "The submission uses earlier Collection rules. Its outcome must be checked before starting another.",
           );
         const existing = row
           ? parseDatasetAttemptResult(JSON.parse(String(row.attempt_json)))
           : { attempt: null };
-        if (request.action === "get") {
+        if (request.action === "get" || request.action === "resume") {
           sync(authorize);
-          return existing;
+          return committed && existing.attempt
+            ? { attempt: null, committedToken: existing.attempt.token }
+            : existing;
         }
         if (request.action === "clear") {
           if (existing.attempt && existing.attempt.token !== request.token)
