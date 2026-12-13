@@ -61,13 +61,13 @@ export function SettingsNav(props: {
       data-testid={settingsNavPin(section.id)}
       aria-current={props.activeSection === section.id ? "page" : undefined}
       onClick={() => props.onSelect(section.id)}
-      className={`flex h-8 w-full shrink-0 items-center gap-2.5 rounded-md px-2 text-left text-[13px] transition-colors duration-75 dohc-focus-row ${
+      className={`flex h-9 w-full shrink-0 items-center gap-3 rounded-lg px-3 text-left text-[13px] transition-colors dohc-focus-row ${
         props.activeSection === section.id
-          ? "bg-selected text-ink font-medium"
+          ? "bg-bg text-ink font-medium shadow-sm ring-1 ring-inset ring-line dark:bg-panel-2"
           : "text-muted hover:bg-hover hover:text-ink"
       }`}
     >
-      <section.Icon size={15} strokeWidth={1.9} aria-hidden />
+      <section.Icon size={16} strokeWidth={1.8} aria-hidden />
       <span className="min-w-0 flex-1 truncate">{section.label}</span>
     </button>
   );
@@ -75,19 +75,19 @@ export function SettingsNav(props: {
   return (
     <aside
       data-testid="settings-sidebar"
-      className="flex w-56 shrink-0 flex-col border-r border-line bg-panel px-2 py-3 max-[720px]:w-full max-[720px]:border-b max-[720px]:border-r-0"
+      className="flex w-56 shrink-0 flex-col border-r border-line bg-panel px-3 py-5 max-[720px]:py-3 max-[720px]:w-full max-[720px]:border-b max-[720px]:border-r-0"
     >
       <div className="flex h-6 items-center gap-2 px-2 max-[720px]:pr-10">
-        <h2 id="settings-title" className="m-0 text-sm font-semibold text-ink">
+        <h2 id="settings-title" className="m-0 text-base font-semibold tracking-tight text-ink">
           Settings
         </h2>
         {props.status}
       </div>
-      <div className="relative my-3">
+      <div className="relative my-4 max-[720px]:my-2">
         <Search
           size={14}
           aria-hidden
-          className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-subtle"
+          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle"
         />
         <input
           ref={searchInputRef}
@@ -103,8 +103,8 @@ export function SettingsNav(props: {
               props.onQuery("");
             }
           }}
-          placeholder="Search"
-          className="h-8 w-full rounded-md border border-line bg-bg pl-7 pr-7 text-[13px] text-ink placeholder:text-subtle focus:border-ink"
+          placeholder="Search settings"
+          className="h-9 w-full rounded-lg border border-line bg-bg pl-8 pr-7 text-[13px] text-ink placeholder:text-subtle focus:border-ink"
         />
         {props.query.length > 0 ? (
           <button
@@ -137,7 +137,7 @@ export function SettingsNav(props: {
       </select>
       <nav
         onKeyDown={onNavKeyDown}
-        className="flex min-h-0 flex-1 flex-col overflow-auto max-[720px]:hidden"
+        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto max-[720px]:hidden"
       >
         {yours.map(item)}
         {workspace.length > 0 ? (
@@ -145,14 +145,14 @@ export function SettingsNav(props: {
             as="div"
             data-testid="settings-row-current-workspace"
             title={props.workspacePath}
-            className="mt-5 mb-1 shrink-0 truncate px-2 first:mt-0"
+            className="mt-5 mb-1 shrink-0 truncate px-3 first:mt-0"
           >
             {props.workspaceName ?? workspaceName({ rootPath: props.workspacePath })}
           </SectionLabel>
         ) : null}
         {workspace.map(item)}
         {advanced.length > 0 && advanced.length < props.sections.length ? (
-          <div aria-hidden className="mx-2 my-2 h-px shrink-0 bg-line" />
+          <div aria-hidden className="mx-3 my-3 h-px shrink-0 bg-line" />
         ) : null}
         {advanced.map(item)}
       </nav>

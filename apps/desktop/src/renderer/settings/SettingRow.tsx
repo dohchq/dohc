@@ -38,6 +38,7 @@ export function SettingRow(props: {
   // Its title needs less room than a description, so the value stays beside it
   // in a narrower pane.
   compact?: boolean;
+  fullWidth?: boolean;
   // For a control that is a list of 32 px rows: the title and Reset sit
   // beside its first row, not its middle.
   top?: boolean;
@@ -96,7 +97,7 @@ export function SettingRow(props: {
       ) : null}
       {props.children ? (
         <div
-          className={`flex max-w-full shrink-0 flex-wrap gap-2 ${props.top ? "items-start" : "items-center"}`}
+          className={`flex max-w-full shrink-0 flex-wrap gap-2 ${props.fullWidth ? "w-full" : ""} ${props.top ? "items-start" : "items-center"}`}
         >
           {props.children}
         </div>
@@ -124,11 +125,15 @@ export function ResetButton(props: { onReset?: () => void; className?: string })
 /** A named group of settings: its heading over a card of rows. A page with one group leaves out the heading. */
 export function SettingsSection(props: { title?: string; children: ReactNode }) {
   return (
-    <section aria-label={props.title} className="mt-8 first:mt-0">
+    <section aria-label={props.title} className="mt-7 first:mt-0">
       {props.title ? (
-        <h4 className="m-0 mb-2.5 text-sm font-semibold text-ink">{props.title}</h4>
+        <h4 className="m-0 mb-2.5 text-[15px] font-semibold tracking-tight text-ink">
+          {props.title}
+        </h4>
       ) : null}
-      <div className="rounded-lg border border-line bg-panel px-5">{props.children}</div>
+      <div className="rounded-xl border border-line bg-panel px-5 group-data-[active-section]/settings:bg-bg">
+        {props.children}
+      </div>
     </section>
   );
 }
@@ -154,61 +159,144 @@ function ThemeWindow(props: { theme: "light" | "dark"; half?: boolean }) {
       }}
     >
       <span
-        className="absolute inset-y-0 left-0 w-[18px]"
-        style={{ background: props.theme === "dark" ? tokens.panel2 : tokens.panel }}
-      />
+        className="absolute inset-x-0 top-0 flex h-[16%] items-center gap-[3%] border-b pl-[5%]"
+        style={{ background: tokens.panel, borderColor: tokens.line }}
+      >
+        {[0, 1, 2].map((i) => (
+          <span
+            key={i}
+            className="aspect-square w-[3%] rounded-full opacity-40"
+            style={{ background: tokens.muted }}
+          />
+        ))}
+      </span>
       <span
-        className="absolute left-[26px] top-3.5 h-1 w-9 rounded-sm opacity-40"
+        className="absolute bottom-0 left-0 top-[16%] flex w-[26%] flex-col gap-[10%] border-r px-[4%] pt-[7%]"
+        style={{ background: tokens.panel, borderColor: tokens.line }}
+      >
+        {[0, 1, 2, 3].map((i) => (
+          <span
+            key={i}
+            className="h-[7%] rounded-sm"
+            style={{ background: i === 1 ? tokens.accent : tokens.line }}
+          />
+        ))}
+      </span>
+      <svg
+        aria-hidden
+        viewBox="0 0 100 40"
+        className="absolute left-[34%] top-[28%] w-[58%] rounded-sm"
+        style={{ background: tokens.panel2 }}
+      >
+        <circle cx="72" cy="13" r="7" fill={tokens.bg} />
+        <path d="M0 32 Q20 8 48 24 T100 14 V40 H0Z" fill={tokens.agent} opacity=".5" />
+        <path d="M0 20 Q22 38 56 26 T100 30 V40 H0Z" fill={tokens.accent} />
+      </svg>
+      <span
+        className="absolute bottom-[23%] left-[34%] h-[5%] w-[40%] rounded-full"
         style={{ background: tokens.ink }}
       />
       <span
-        className="absolute left-[26px] top-6 h-1 w-6 rounded-sm opacity-20"
-        style={{ background: tokens.ink }}
+        className="absolute bottom-[12%] left-[34%] h-[4%] w-[54%] rounded-full opacity-40"
+        style={{ background: tokens.muted }}
       />
     </span>
   );
 }
 
-/** The theme as three windows, one per choice, in a radiogroup. */
 export function ThemeControl(props: { value: ThemeMode; onChange: (value: ThemeMode) => void }) {
-  const group = useRadioGroup({
-    value: props.value,
-    options: THEME_OPTIONS,
-    onChange: props.onChange,
-  });
+  return (
+    <WindowChoices
+      {...props}
+      label="Theme"
+      options={THEME_OPTIONS}
+      preview={(theme) =>
+        theme === "system" ? (
+          <>
+            <ThemeWindow theme="light" />
+            <ThemeWindow theme="dark" half />
+          </>
+        ) : (
+          <ThemeWindow theme={theme} />
+        )
+      }
+    />
+  );
+}
+
+type ChatLayout = "tab" | "side-pane";
+
+export function ChatLayoutControl(props: {
+  value: ChatLayout;
+  onChange: (value: ChatLayout) => void;
+}) {
+  return (
+    <WindowChoices
+      {...props}
+      label="Open chats in"
+      options={[
+        { value: "tab", label: "Tab" },
+        { value: "side-pane", label: "Side pane" },
+      ]}
+      preview={(layout) => (
+        <span className="absolute inset-0 flex bg-bg">
+          <span className="w-1/6 border-r border-line bg-panel-2" />
+          {layout === "side-pane" ? (
+            <span className="flex w-2/5 flex-col gap-1 border-r border-line p-2">
+              <span className="mb-1 h-1 w-2/3 rounded-full bg-muted" />
+              {[0, 1, 2].map((i) => (
+                <span key={i} className="h-0.5 rounded-full bg-line" />
+              ))}
+            </span>
+          ) : null}
+          <span className="flex flex-1 flex-col gap-1.5 p-1.5">
+            <span className="h-1/4 w-2/3 rounded-md rounded-bl-sm bg-hue-teal/25" />
+            <span className="h-1/4 w-2/3 self-end rounded-md rounded-br-sm bg-hue-teal" />
+            <span className="mt-auto h-1/5 rounded-full border border-line bg-panel" />
+          </span>
+        </span>
+      )}
+    />
+  );
+}
+
+function WindowChoices<T extends string>(props: {
+  value: T;
+  onChange: (value: T) => void;
+  label: string;
+  options: readonly { value: T; label: string }[];
+  preview: (value: T) => ReactNode;
+}) {
+  const group = useRadioGroup(props);
   return (
     <div
       role="radiogroup"
-      aria-label="Theme"
+      aria-label={props.label}
       onKeyDown={group.onKeyDown}
-      className="flex items-start gap-3.5"
+      className={`grid max-w-full gap-4 py-2 max-[720px]:gap-3 ${props.options.length === 3 ? "w-full grid-cols-3" : "w-60 grid-cols-2"}`}
     >
-      {THEME_OPTIONS.map((option, index) => {
+      {props.options.map((option, index) => {
         const checked = props.value === option.value;
         return (
           <button
             key={option.value}
             {...group.radio(index)}
-            className={`group flex flex-col items-center gap-1.5 rounded-lg text-[12px] transition-colors ${
+            className={`group flex min-w-0 flex-col items-center gap-2.5 rounded-lg text-[13px] transition-colors ${
               checked ? "text-ink" : "text-muted"
             }`}
           >
             <span
               aria-hidden
-              className={`relative h-[50px] w-[76px] overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--dohc-line),var(--dohc-muted)_60%)] transition-colors group-hover:border-muted ${
+              className={`relative aspect-[1.65] w-full overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--dohc-line),var(--dohc-muted)_60%)] transition-colors group-hover:border-muted ${
                 checked ? "outline-2 outline-offset-2 outline-accent" : ""
               }`}
             >
-              {option.value === "system" ? (
-                <>
-                  <ThemeWindow theme="light" />
-                  <ThemeWindow theme="dark" half />
-                </>
-              ) : (
-                <ThemeWindow theme={option.value} />
-              )}
+              {props.preview(option.value)}
             </span>
-            {option.label}
+            <span className="flex items-center gap-1.5">
+              {checked ? <Check size={14} aria-hidden /> : null}
+              {option.label}
+            </span>
           </button>
         );
       })}

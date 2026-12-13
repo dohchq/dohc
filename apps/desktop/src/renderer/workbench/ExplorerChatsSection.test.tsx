@@ -257,3 +257,27 @@ it("gives a chat row Mark as read and Archive, as the Chats tab does", async () 
   expect(onNotice).toHaveBeenCalledWith("Archived quiet", expect.any(Function));
   expect(onError).not.toHaveBeenCalled();
 });
+
+it("filters by displayed name, opens a single match, and clears with Escape", async () => {
+  directMessages([dm("friend", "Sam", 1)]);
+  const props = input({ chats: [group("road", "Roadmap")] });
+  await renderSection(props);
+  const search = screen.getByRole("searchbox", { name: "Find a chat" });
+  fireEvent.change(search, { target: { value: " SAM " } });
+  expect(rows()).toHaveLength(1);
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(props.onOpenChat).toHaveBeenCalledWith(expect.objectContaining({ level: "direct" }));
+  fireEvent.change(search, { target: { value: "missing" } });
+  expect(screen.getByText("No matching chats")).toBeTruthy();
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(rows()).toHaveLength(2);
+});
+
+it("only offers available creation actions in the empty panel", async () => {
+  directMessages();
+  const onNewGroup = vi.fn();
+  await renderSection(input({ onNewGroup }));
+  expect(screen.queryByText("Add an agent")).toBeNull();
+  fireEvent.click(screen.getByText("New Group"));
+  expect(onNewGroup).toHaveBeenCalledOnce();
+});

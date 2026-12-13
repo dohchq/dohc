@@ -66,9 +66,6 @@
     "apps/desktop/src/renderer/settings/ScheduleHostRow.tsx": {
       "raw-duration": 1
     },
-    "apps/desktop/src/renderer/settings/SettingsNav.tsx": {
-      "raw-duration": 1
-    },
     "apps/desktop/src/renderer/settings/SharingSearchResults.tsx": {
       "raw-duration": 1
     },
@@ -82,9 +79,6 @@
       "raw-duration": 1
     },
     "apps/desktop/src/renderer/useRelayShareLinkPane.tsx": {
-      "raw-duration": 2
-    },
-    "apps/desktop/src/renderer/workbench/ChatNavRow.tsx": {
       "raw-duration": 2
     },
     "apps/desktop/src/renderer/workbench/ChatPosts.tsx": {
@@ -111,8 +105,7 @@
       "raw-duration": 3
     },
     "apps/desktop/src/renderer/workbench/EngineHistory.tsx": {
-      "impact": 1,
-      "raw-duration": 4
+      "impact": 1
     },
     "apps/desktop/src/renderer/workbench/Explorer.tsx": {
       "raw-duration": 1
@@ -131,10 +124,6 @@
     },
     "apps/desktop/src/renderer/workbench/SearchView.tsx": {
       "impact": 1,
-      "raw-duration": 3
-    },
-    "apps/desktop/src/renderer/workbench/SharingView.tsx": {
-      "raw-curve": 1,
       "raw-duration": 3
     },
     "apps/desktop/src/renderer/workbench/WorkCard.tsx": {
