@@ -365,10 +365,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
             if (!terminal) engineProblemRecorded = true;
           }
           if (terminal && !isQuitting()) {
-            // The dialog is for the user, so it says what broke and what to do
-            // instead — no internal names, one instruction per sentence
-            // (the dohc-interface skill). Use the same workspace engine name
-            // as the runner settings.
+            // Use the same workspace engine name as the runner settings.
             //
             // Cause-neutral on purpose: a terminal failure also arrives from the
             // restart limit and the crash window, where the engine crashed

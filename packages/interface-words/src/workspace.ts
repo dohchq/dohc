@@ -56,7 +56,7 @@ export const workspaceWords = {
   chatFailed: "dohc could not read this chat.",
   /** The change feed keeps failing, so what's shown may be out of date. */
   changesFailed: (workspace: string) => `dohc could not get the latest changes in ${workspace}.`,
-  // Notices, for a chat that is gone (dohc-interface).
+  // Notices, for a chat that is gone.
   chatMissing: "dohc could not find this chat.",
   newPage: "New page",
   showAll: (count: number) => `Show all (${count})`,
