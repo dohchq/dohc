@@ -7223,6 +7223,22 @@ export function createWorkspaceEngineCapture(
     return file?.status === "found" ? file : null;
   }
 
+  async function* objectMoments(engine: VersionedTextStore, versionId: string, objectId: string) {
+    let beforeMomentOrder: number | undefined;
+    for (;;) {
+      const page = await engine.listMoments({
+        workspaceId,
+        versionId,
+        objectId,
+        limit: 100,
+        ...(beforeMomentOrder !== undefined ? { beforeMomentOrder } : {}),
+      });
+      yield* page.moments;
+      if (page.nextBeforeMomentOrder === null) return;
+      beforeMomentOrder = page.nextBeforeMomentOrder;
+    }
+  }
+
   async function restoreFileToBeforeMomentInQueue(
     engine: CaptureVersionedTextStore,
     activeVersionId: string,
@@ -7353,6 +7369,7 @@ export function createWorkspaceEngineCapture(
     const path = moment.path;
     try {
       let expectedSha256: string | undefined;
+      let pathClearSince = restoreOptions.pathClearSince;
       let expectedAbsent = false;
       if (restoreOptions.expectedHeadMomentId !== undefined) {
         const expected = await engine.getMoment({
@@ -7484,8 +7501,31 @@ export function createWorkspaceEngineCapture(
         ) {
           throw new RestoreHeadChangedError(path);
         }
-      } else if (current && current.objectId !== moment.objectId) {
-        throw new RestoreLocalChangesError(path, "A different file now uses this path.");
+      } else if (!current) {
+        expectedAbsent = true;
+      } else {
+        const differentFile = () =>
+          new RestoreLocalChangesError(path, "A different file now uses this path.");
+        if (current.objectId !== moment.objectId) throw differentFile();
+        // Capture can reuse a deleted object's ID. A later creation starts a new file,
+        // unless History itself brought the original back.
+        for await (const row of objectMoments(engine, activeVersionId, moment.objectId)) {
+          pathClearSince ??= {
+            afterMomentOrder: row.momentOrder,
+            allowedObjectId: moment.objectId,
+            expectedHeadMomentId: row.id,
+          };
+          if (row.id === moment.id) break;
+          if (
+            row.operation === "write" &&
+            row.beforePath === undefined &&
+            !row.syncRecordOnly &&
+            !isCaptureRecoveryOrigin(row.metadata.origin) &&
+            row.metadata.origin !== "restore"
+          )
+            throw differentFile();
+        }
+        expectedSha256 = current.sha256 ?? createHash("sha256").update(current.text).digest("hex");
       }
       if (
         restoreOptions.pathCollisionGuard &&
@@ -7501,13 +7541,13 @@ export function createWorkspaceEngineCapture(
       ) {
         throw new RestorePathCollisionError(path);
       }
-      const pathClearFields = restoreOptions.pathClearSince
+      const pathClearFields = pathClearSince
         ? {
-            expectedPathClearSinceOrder: restoreOptions.pathClearSince.afterMomentOrder,
-            expectedPathClearObjectId: restoreOptions.pathClearSince.allowedObjectId,
-            ...(restoreOptions.pathClearSince.expectedHeadMomentId !== undefined
+            expectedPathClearSinceOrder: pathClearSince.afterMomentOrder,
+            expectedPathClearObjectId: pathClearSince.allowedObjectId,
+            ...(pathClearSince.expectedHeadMomentId !== undefined
               ? {
-                  expectedPathClearHeadMomentId: restoreOptions.pathClearSince.expectedHeadMomentId,
+                  expectedPathClearHeadMomentId: pathClearSince.expectedHeadMomentId,
                 }
               : {}),
           }
@@ -7599,12 +7639,12 @@ export function createWorkspaceEngineCapture(
         versionId: activeVersionId,
         path,
         expectedObjectId: moment.objectId,
-        ...(expectedSha256 ? { expectedSha256, ...pathClearFields } : {}),
+        expectedSha256,
+        ...pathClearFields,
         metadata,
         author,
         ...(beforeSend ? { beforeSend } : {}),
       });
-      if (!expectedSha256) await materialize([{ kind: "delete", path }], policy);
       return {
         restored: "deleted" as const,
         restoredMomentId: result.moment.id,
@@ -7617,13 +7657,13 @@ export function createWorkspaceEngineCapture(
       if (error instanceof DaemonRefusalError && error.message === "restore-head-changed") {
         throw new RestoreHeadChangedError(path);
       }
+      if (
+        error instanceof AuthoredTextChangedError ||
+        (error instanceof VersionedTextStoreError &&
+          ["write-precondition-failed", "target-path-exists"].includes(error.code))
+      )
+        throw new RestoreLocalChangesError(path);
       if (restoreOptions.expectedHeadMomentId !== undefined) {
-        if (
-          error instanceof AuthoredTextChangedError ||
-          (error instanceof VersionedTextStoreError &&
-            ["write-precondition-failed", "target-path-exists"].includes(error.code))
-        )
-          throw new RestoreLocalChangesError(path);
         const code =
           error instanceof DaemonRefusalError
             ? error.message
@@ -9801,22 +9841,11 @@ export function createWorkspaceEngineCapture(
       await engine.flushCapture?.();
       const versionId = await activeVersionIdOf(engine);
       const after: string[] = [];
-      let beforeMomentOrder: number | undefined;
-      for (;;) {
-        const page = await engine.listMoments({
-          workspaceId,
-          versionId,
-          objectId,
-          limit: 100,
-          ...(beforeMomentOrder !== undefined ? { beforeMomentOrder } : {}),
-        });
-        for (const moment of page.moments) {
-          if (moment.id === momentId) return after;
-          if (!isCaptureRecoveryOrigin(moment.metadata.origin)) after.push(moment.id);
-        }
-        if (page.nextBeforeMomentOrder === null) return after;
-        beforeMomentOrder = page.nextBeforeMomentOrder;
+      for await (const moment of objectMoments(engine, versionId, objectId)) {
+        if (moment.id === momentId) break;
+        if (!isCaptureRecoveryOrigin(moment.metadata.origin)) after.push(moment.id);
       }
+      return after;
     },
 
     restoreFileToBeforeMoment(momentId, person, restoreOptions = {}) {
