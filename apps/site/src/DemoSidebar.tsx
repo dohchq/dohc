@@ -301,7 +301,7 @@ export function DemoSidebar(props: {
         {!isFiles ? (
           <div className="relative z-10 flex min-h-0 flex-1 flex-col bg-panel">
             {props.activePanel === "search" ? (
-              <DemoChunkBoundary>
+              <DemoChunkBoundary key="search">
                 <Suspense fallback={null}>
                   <DemoSearchView
                     search={search}

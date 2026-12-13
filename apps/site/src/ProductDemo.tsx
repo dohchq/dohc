@@ -676,14 +676,14 @@ function ProductDemoWindow(props: {
         return;
       }
       if (!demoTab(target)) return refuseOpen();
-      if (target === activePath && activeTab !== null) {
+      if (target === activePathRef.current && openTabsRef.current.includes(target)) {
         if (phoneWidth()) setSidebarVisible(false);
         return;
       }
       flushActiveDraft();
       showDocument(target);
     },
-    [activePath, activeTab, flushActiveDraft, refuseOpen, showChats, showDocument],
+    [flushActiveDraft, refuseOpen, showChats, showDocument],
   );
 
   const viewError = useCallback(
@@ -1171,7 +1171,7 @@ function ProductDemoWindow(props: {
   );
 
   const chatsSection = (
-    <DemoChunkBoundary inline>
+    <DemoChunkBoundary key="chats-section" inline>
       <Suspense fallback={null}>
         <LazyExplorerChatsSection
           workspaceId={WORKSPACE_ID}
@@ -1189,7 +1189,7 @@ function ProductDemoWindow(props: {
     </DemoChunkBoundary>
   );
   const chatsView = (
-    <DemoChunkBoundary>
+    <DemoChunkBoundary key="chats">
       <Suspense fallback={null}>
         <LazyChatsView
           workspaceId={WORKSPACE_ID}
@@ -1206,7 +1206,7 @@ function ProductDemoWindow(props: {
     </DemoChunkBoundary>
   );
   const historyView = (
-    <DemoChunkBoundary>
+    <DemoChunkBoundary key="history">
       <Suspense fallback={null}>
         <LazyHistoryView
           entries={history}
@@ -1269,14 +1269,21 @@ function ProductDemoWindow(props: {
           data-dohc-doc-pane=""
           hidden={showSource}
         >
-          <div className="group/topmatter">
+          <div
+            className="group/topmatter"
+            onFocusCapture={() => void loadMarkdownEditor().catch(() => undefined)}
+            onPointerEnter={() => void loadMarkdownEditor().catch(() => undefined)}
+          >
             <PageIdentity
               body={activeFullText}
               onChange={updateIdentity}
               filenameStem={filenameStem(activePath)}
               onEnterBody={() => {
                 if (editorActivated && editorRef.current) editorRef.current.focus("start");
-                else activateEditor("start");
+                else {
+                  windowRef.current?.focus({ preventScroll: true });
+                  activateEditor("start");
+                }
               }}
             />
             <PropertiesPanel
@@ -1285,8 +1292,9 @@ function ProductDemoWindow(props: {
               onShowSource={toggleSource}
             />
           </div>
-          {editorActivated ? (
+          {editorActivated && assetsHydrated ? (
             <DemoChunkBoundary
+              key={activeTab ?? "page"}
               fallback={
                 <>
                   <div
@@ -1357,7 +1365,7 @@ function ProductDemoWindow(props: {
             aria-label={`Read-only source of ${app.entryPath}`}
           />
         )}
-        <DemoChunkBoundary>
+        <DemoChunkBoundary key={activeTab ?? "app"}>
           <Suspense fallback={<div className="flex min-h-0 flex-1 flex-col bg-bg" />}>
             <LazyDemoAppFrame
               app={app}
@@ -1384,7 +1392,7 @@ function ProductDemoWindow(props: {
   } else if (activeView?.kind === "collection") {
     const collection = activeView.collection;
     view = (
-      <DemoChunkBoundary>
+      <DemoChunkBoundary key={activeTab ?? "collection"}>
         <Suspense fallback={<div className="flex min-h-0 flex-1 flex-col bg-bg" />}>
           <LazyCollectionView
             workspaceId={WORKSPACE_ID}
@@ -1410,7 +1418,7 @@ function ProductDemoWindow(props: {
     view = phone && sidebarVisible && activePanel === "chats" ? null : chatsView;
   } else if (activeView?.kind === "graph") {
     view = (
-      <DemoChunkBoundary>
+      <DemoChunkBoundary key={activeTab ?? "graph"}>
         <Suspense fallback={<div className="flex min-h-0 flex-1 flex-col bg-bg" />}>
           <LazyGraphView
             workspaceId={WORKSPACE_ID}
