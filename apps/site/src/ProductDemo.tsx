@@ -622,6 +622,8 @@ function ProductDemoWindow(props: {
 
   const openTabsRef = useRef(openTabs);
   openTabsRef.current = openTabs;
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
 
   const showDocument = useCallback((path: string) => {
     if (!openTabsRef.current.includes(path)) {
@@ -630,6 +632,7 @@ function ProductDemoWindow(props: {
     setOpenTabs((current) => (current.includes(path) ? current : [...current, path]));
     setRecentPaths((current) => [path, ...current.filter((entry) => entry !== path)].slice(0, 20));
     setShowSource(false);
+    activePathRef.current = path;
     setActivePath(path);
     setSaveState("saved");
     // On a phone the side panel covers what just opened.
@@ -716,15 +719,18 @@ function ProductDemoWindow(props: {
       if (index < 0) return;
       const remaining = current.filter((tab) => tab !== path);
       openTabsRef.current = remaining;
-      if (path === activePath) {
+      if (path === activePathRef.current) {
         flushActiveDraft();
         setShowSource(false);
         const next = remaining[Math.min(index, remaining.length - 1)];
-        if (next) setActivePath(next);
+        if (next) {
+          activePathRef.current = next;
+          setActivePath(next);
+        }
       }
       setOpenTabs(remaining);
     },
-    [activePath, flushActiveDraft],
+    [flushActiveDraft],
   );
 
   const closeOtherTabs = useCallback(
@@ -1281,7 +1287,24 @@ function ProductDemoWindow(props: {
           </div>
           {editorActivated ? (
             <DemoChunkBoundary
-              fallback={markdownPreview}
+              fallback={
+                <>
+                  <div
+                    role="status"
+                    className="mx-auto mb-3 flex max-w-[var(--dohc-editor-measure)] items-center justify-between gap-3 rounded-md border border-line bg-panel px-3 py-2 text-[12px] text-muted"
+                  >
+                    <span>The editor could not load. Reload the page to edit.</span>
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      className="shrink-0 cursor-pointer rounded-md border border-line bg-bg px-2.5 py-1 text-[12px] text-ink hover:bg-hover"
+                    >
+                      Reload page
+                    </button>
+                  </div>
+                  {markdownPreview}
+                </>
+              }
               onError={() =>
                 reportShellFailure({
                   identity: "demo-editor-load",
@@ -1486,10 +1509,12 @@ function ProductDemoWindow(props: {
           const parsed = parseFrontmatter(existing);
           const currentTitle = displayFrontmatterValue(parsed.meta.title);
           if (currentTitle !== action.expectedTitle) break;
-          const nextMeta = { ...parsed.meta };
-          if (action.title.length === 0) delete nextMeta.title;
-          else nextMeta.title = action.title;
-          storeDraft(action.path, applyFrontmatter(parsed.body, orderFrontmatter(nextMeta)));
+          if (action.title !== currentTitle) {
+            const nextMeta = { ...parsed.meta };
+            if (action.title.length === 0) delete nextMeta.title;
+            else nextMeta.title = action.title;
+            storeDraft(action.path, applyFrontmatter(existing, orderFrontmatter(nextMeta)));
+          }
           const focusTakenLater = actions
             .slice(idx + 1)
             .some(
