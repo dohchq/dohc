@@ -231,6 +231,35 @@ async function addAgent(id: "codex" | "mcp") {
   await userEvent.click(screen.getByTestId("agent-add-confirm"));
 }
 
+it("moves the Runs with choice by keyboard, skipping missing tools and keeping the name", async () => {
+  bridgeMock.readPersonalAgents.mockResolvedValueOnce({ accounts: [account()] });
+  const { onSave } = renderList();
+  const form = await openAdd();
+  await within(runsWith("codex")).findByText("Ready");
+  const name = () => form.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+  await userEvent.clear(name());
+  await userEvent.type(name(), "Garden helper");
+  runsWith("codex").focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(form.getByTestId("agent-runs-with-t3-code"));
+  await userEvent.keyboard("{End}");
+  expect(document.activeElement).toBe(runsWith("link"));
+  expect(form.queryByRole("textbox", { name: "Name" })).toBeNull();
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(document.activeElement).toBe(runsWith("mcp"));
+  expect(runsWith("mcp").getAttribute("aria-checked")).toBe("true");
+  expect(name().value).toBe("Garden helper");
+  const group = form.getByRole("radiogroup", { name: "Runs with" });
+  expect(
+    within(group)
+      .getAllByRole("radio")
+      .filter((radio) => radio.tabIndex === 0),
+  ).toEqual([runsWith("mcp")]);
+  await userEvent.keyboard("{Home}");
+  expect(document.activeElement).toBe(runsWith("codex"));
+  expect(onSave).not.toHaveBeenCalled();
+});
+
 it("asks before letting a Claude Code agent run any command, and turns it off at once", async () => {
   const ada = testAgent({
     name: "Ada",
