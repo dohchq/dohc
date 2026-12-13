@@ -1,75 +1,50 @@
 ---
 name: verification-triage
-description: Triage dohc's nightly verification run, run one by hand, or fix the week's flaky and slow tests. Use when a scheduled task or Ice asks for nightly triage or the weekly test cleanup.
+description: Run or triage nightly verification, or investigate the week's flaky and slow tests.
 ---
 
-# Triage verification runs
+# Verification triage
 
-The verification queue service runs local PR gates on this host. Its root is `C:\w\_verification`.
-Read [the verification queue](../../../docs/engineering/verification-queue.md) for the queue, shared failures, the [nightly run](../../../docs/engineering/verification-queue.md#nightly-run), and test times, and [the verification procedure](../../../docs/engineering/verify-agent-work.md#flaky-tests) for flaky tests.
+Use the host's [queue root](../../../docs/engineering/verification-queue.md#how-it-works) for paths below.
+Leave other agents' runs, files, and locks alone. Follow [queue ordering](../../../docs/engineering/verification-queue.md#move-a-waiting-request) for priority changes.
 
-Both procedures follow these rules:
+For fixes, use `~/dev/garage/tools/worktree.mjs`. Keep one concern per PR. Get independent review. Use passing PR checks on the head or verify missing coverage with `pnpm verify:pr --base origin/main`. Clean up your processes and worktrees afterward.
 
-- Follow `AGENTS.md`. Keep one concern per PR.
-- Create worktrees with `~/dev/garage/tools/worktree.mjs`. Remove your worktrees and processes when you finish.
-- Verify each PR with `pnpm verify:pr --base origin/main` through the queue, unless passing PR checks cover its head.
-- Owners take turns in the queue. You may move a waiting request with `pnpm verify:queue move` and a `--reason`.
-  Follow [the procedure](../../../docs/engineering/verification-queue.md#move-a-waiting-request): `--before` orders one owner's requests, and `--first` is only to unblock other work.
-- Do not cancel, kill, or edit another request, or its files under `C:\w\_verification` or `C:\w\_locks`.
-- Do not stop another agent's run.
+## Start a nightly
 
-## Run a nightly by hand
+Run `pnpm verify:queue nightly` from a checkout of `origin/main`.
+If the Windows scheduled task `dohc-verification-nightly` is missing, restore it with `pnpm verify:queue install`.
 
-Run `pnpm verify:queue nightly` from a checkout of origin/main.
-If the `dohc-verification-nightly` task is missing, run `pnpm verify:queue install`. It registers the task again.
+## Triage the latest nightly
 
-## Triage the nightly run
+Find the newest `requests/<id>/request.json` with `"nightly": true`. Read `status.json` beside it.
+For completed tests, `result` points to the last attempt's `result.json`.
 
-1. Find the newest nightly request. It is the newest folder under `C:\w\_verification\requests` whose `request.json` has `"nightly": true`.
-2. Read its `status.json`. When it passed or failed, its `result` field names the last attempt's `result.json`.
-   `pnpm verify:queue status` also shows the line and the last passing nightly.
-3. If no nightly exists, or its state is `queued` or `running`, report that in one line and stop. Do not submit another.
-4. If its state is `cancelled` or `superseded`, submit a fresh nightly with `pnpm verify:queue nightly`. Report that and stop.
-5. If its state is `error`, the host failed it after retries. Report the `reason` from `status.json` and stop. Do not change code.
-6. If its state is `passed`, report its commit, run time, `flaky` list, and `slowest` list.
-   Name a flaky test as recurring when it is also flaky in another finished run in the last 7 days of `C:\w\_verification\history.jsonl`. Stop.
-7. If its state is `failed`, find the merge that broke main:
-   1. List the failing tests from `result.json` and the failing step's log.
-   2. Run only those tests at `head` from `request.json` to confirm the failure. For a `rust-linux` failure, rerun the failing tests in your own WSL clone.
-   3. Run `git bisect start <head> <base>` with `head` and `base` from `request.json`.
-   4. Run `git bisect run <command>`, where the command runs only those tests. Do not run the full gate to bisect.
-   5. Record the first bad commit, then run `git bisect reset`.
-8. Open one PR on its own branch. Revert the culprit with `git revert <sha>`, or make a small, obvious fix.
-   Main uses squash merges, so the culprit is one commit. In the PR body, explain the failure and link the culprit PR.
-9. Verify the PR. A pure revert is routine. A fix needs an independent review. Merge the PR when it passes.
-10. Comment on the culprit PR. Say what failed and link your PR.
-11. Submit a fresh nightly with `pnpm verify:queue nightly`.
-12. Report the nightly's commit and verdict, your PR links, and anything that needs a human.
+| State | Action |
+| --- | --- |
+| Missing, queued, or running | Report the state and stop. |
+| Cancelled or superseded | Submit a fresh nightly, report it, and stop. |
+| Error | Report the host failure from `reason` and stop without changing code. |
+| Passed | Report commit, duration, `flaky`, and `slowest`. Flag flakes seen in another run in the past 7 days of `history.jsonl`. Stop. |
+| Failed | Trace the failure below. |
 
-## Fix the week's flaky and slow tests
+1. Read the failing step's log and reproduce only the failing tests at the request's `head`. For `rust-linux`, use your own WSL clone.
+2. Use the request's commits for `git bisect start <head> <base>`. Run `git bisect run <focused-command>`, record the first bad commit, then `git bisect reset`.
+3. Revert that squash commit with `git revert <sha>` or make a small, clear fix. Explain the failure and link the original PR. Treat a pure revert as routine.
+4. Once reviewed and verified, merge the fix. Comment on the original PR with the failure and fix link.
+5. Submit a fresh nightly. Report its commit and verdict, PR links, and any decisions needed.
 
-The queue appends one line with `"event": "finished"` to `C:\w\_verification\history.jsonl` for each run. Each line has these fields:
+## Review the week
 
-- `flaky`: the tests that passed only on retry.
-- `failed`: the tests that failed on their last try.
-- `slowest`: the run's ten slowest tests, with seconds.
-- `steps`: each step's seconds.
-- `load`: the lanes, peak concurrent runs, lowest free memory, and mean CPU.
-- `outcome`: the run's result.
+Read `"event": "finished"` entries in `history.jsonl` for the last 7 days. Report the top five in each table, even if nothing needs fixing.
 
-1. Read the finished events from the last 7 days. Build three tables:
-   - flaky tests by count;
-   - slow tests by total seconds, which is the count times the median seconds;
-   - steps by median seconds, compared with the week before when that data exists.
-2. Pick at most three problems, most costly first. A problem is one of these:
-   - a test that was flaky in two or more runs;
-   - a test or suite whose time dominates its step;
-   - a step whose median grew by more than about 10%.
-3. For each problem, find the root cause. Open one PR that fixes it without weakening what the test proves.
-   Remove the race and wait for the actual condition. Do not add a sleep or raise a timeout.
-   Split a scenario that does several jobs, or cut repeated setup.
-4. Measure the test before and after the fix on this host.
-5. Verify each PR, get an independent review, and merge the PR when it passes.
-6. Report the top five rows of each table, the merged PRs with the measured time saved, and any problem that needs a human decision.
-   A per-PR gate should take 15 minutes or less on an idle lane. Report how far the median gate is from that.
-   If nothing is worth changing, report the tables and stop.
+| Rank by | Candidates |
+| --- | --- |
+| `flaky` count per test | Flaky in at least two runs |
+| Estimated total seconds per test in `slowest` (appearances × median seconds) | Test or suite dominates its step |
+| Median seconds per step in `steps`, compared with last week where available | Median grew by more than about 10% |
+
+Compare the median PR gate on an idle lane with the 15-minute target.
+Fix up to three causes, costliest first. Wait for the actual condition, split unrelated scenarios, or cut repeated setup.
+Preserve coverage. Never hide a race with sleeps or longer timeouts.
+Measure before and after on the same host. Merge verified, reviewed fixes. Report PR links, time saved, and open decisions.

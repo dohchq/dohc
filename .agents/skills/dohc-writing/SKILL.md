@@ -1,18 +1,12 @@
 ---
 name: dohc-writing
-description: >-
-  Use when writing or editing prose in this repository: docs, specs, PR bodies, commit messages, code comments, AGENTS.md, and skills.
+description: Write or edit dohc docs, specs, AGENTS.md, skills, PRs, commits, and code comments.
 ---
 
 # Writing for dohc
 
-Write plain, exact, understated prose. State facts, instructions, or reasons in short sentences with concrete measurements and units. Cut hype, filler, em dashes, and decorative triads. Write `dohc` in lowercase, use `CONTEXT.md` terms consistently, sentence-case headings, straight quotes, and the serial comma.
+Lead with the fact, action, or reason. Use short sentences and give measurements with units. Cut hype and filler.
 
-## Code comments
+Use [product terms](../../../CONTEXT.md), lowercase `dohc`, sentence case, straight quotes, and the serial comma. Avoid em dashes and decorative lists of three.
 
-Prefer clear names, small functions, and types over comments. Keep comments only for:
-- License headers.
-- Constraints imposed by an external dependency, OS, platform, or protocol.
-- Public API doc comments.
-- Links to an issue or RFC explaining a non-obvious constraint.
-- Justified lint suppressions.
+Let names, types, and small functions explain the code. Keep comments only for licenses, public APIs, external constraints, justified lint suppressions, and issue or RFC links that explain a constraint.
