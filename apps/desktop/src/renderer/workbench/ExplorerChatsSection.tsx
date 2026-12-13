@@ -395,16 +395,17 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
         {matches.map(([path, row]) => {
           const group = row.nav.level === "channel" && row.nav.channel.kind === "channel";
           const unread = row.unread > 0;
+          const beside = path === activeSidePanePath;
           return (
             <NavRow
               key={path}
               testId="explorer-chat-row"
-              active={path === activeChatPath || path === activeSidePanePath}
+              active={path === activeChatPath}
               spacious
               className={`rounded-md ${ROW_PRESS}`}
               unread={unread}
               label={row.title}
-              title={row.title}
+              title={beside ? `${row.title} · In side panel` : row.title}
               onClick={() => props.onOpenChat(row.nav)}
               onMiddleClick={() => openInTab(row.nav)}
               onMenu={(at, fromKeyboard) => setMenu({ path, at, fromKeyboard })}
@@ -426,7 +427,16 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
                   </span>
                 )
               }
-              mark={row.running && <Square size={8} role="img" aria-label="Agent is running" />}
+              mark={
+                (beside || row.running) && (
+                  <>
+                    {beside && (
+                      <PanelRight size={14} className="shrink-0 text-accent" aria-hidden />
+                    )}
+                    {row.running && <Square size={8} role="img" aria-label="Agent is running" />}
+                  </>
+                )
+              }
               trailing={
                 group ? (
                   unread && <Dot size={14} strokeWidth={5} role="img" aria-label="Unread" />

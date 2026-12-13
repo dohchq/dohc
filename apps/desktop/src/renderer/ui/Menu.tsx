@@ -17,6 +17,7 @@ import { useDismiss } from "./useDismiss";
 export type MenuItem = {
   id: string;
   label: ReactNode;
+  ariaLabel?: string;
   onSelect: () => void;
   disabled?: boolean;
   /** Set to make the row a menuitemradio; the checked row shows a check mark. */
@@ -78,20 +79,10 @@ export const MENU_ROW_TONE = {
   current: "bg-selected text-ink font-medium",
   danger: "text-danger",
 };
-/**
- * The active option of a list whose focus stays on its frame, with
- * aria-activedescendant naming the option: the selected fill, whether the
- * keyboard or the pointer moved it, since it is where Enter acts. Nothing
- * else in the list is filled, so the fill alone marks it. A rest row also
- * takes `data-active:text-ink`; a destructive row keeps its color.
- */
-export const MENU_ACTIVE_OPTION = "data-active:bg-selected";
-/**
- * The active option of a list that also fills its current row, such as Turn
- * into. While the keyboard moves, it adds the row's accent line, which tells
- * the two apart.
- */
-export const MENU_ACTIVE_OPTION_BESIDE_CURRENT = `${MENU_ACTIVE_OPTION} keyboard:data-active:outline-1 keyboard:data-active:-outline-offset-1 keyboard:data-active:outline-accent`;
+// The active descendant gets the same inset keyboard outline as a focused
+// menu row. The fill alone disappears in forced colors.
+export const MENU_ACTIVE_OPTION =
+  "data-active:bg-selected keyboard:data-active:outline-1 keyboard:data-active:-outline-offset-1 keyboard:data-active:outline-accent forced-colors:data-active:outline-1 forced-colors:data-active:-outline-offset-1 forced-colors:data-active:outline-[Highlight]";
 /** The leading icon column; a destructive row keeps its own color here. */
 export const MENU_ICON = "grid size-3.5 shrink-0 place-items-center";
 export const MENU_LABEL = "min-w-0 flex-1 truncate";
@@ -181,12 +172,8 @@ export function moveInMenu(
 // The Menu part's own rows take DOM focus, so focus is the active row. A
 // menu opened with the pointer marks none: focus waits on the row it opened
 // on for the keys, and the hover fill follows the pointer, as in a native
-// menu. A menu opened from the keyboard, or the first key that moves, marks
-// the focused row as MENU_ACTIVE_OPTION draws it: the fill alone, or the fill
-// and the row's line in a menu that also fills a current or checked row. The
-// mark then follows focus wherever the pointer moves it.
-const MARKED = "focus:bg-selected";
-const ROW_FOCUS = { besideCurrent: "dohc-focus-row", alone: "focus-visible:outline-none" };
+// menu. A keyboard opening or the first navigation key marks the focused row.
+const MARKED = "dohc-focus-row focus:bg-selected";
 // Hover paints only after the pointer moves, so a menu opened from the
 // keyboard under a still pointer shows one active row.
 const ROW_TONE = {
@@ -273,9 +260,6 @@ export function Menu(props: {
   const descriptionId = useId();
   // One leading column for every row when any row needs it, so labels line up.
   const lead = rows.some((row) => row.icon !== undefined || row.checked !== undefined);
-  const rowFocus = rows.some((row) => row.current || row.checked)
-    ? ROW_FOCUS.besideCurrent
-    : ROW_FOCUS.alone;
 
   // Measured before the first paint, at its full height, so the side with
   // room is known before anything shows. A context menu's point is a trigger
@@ -520,6 +504,7 @@ export function Menu(props: {
                   ref={setElement}
                   type="button"
                   role={entry.checked === undefined ? "menuitem" : "menuitemradio"}
+                  aria-label={entry.ariaLabel}
                   aria-checked={entry.checked}
                   aria-current={entry.current || undefined}
                   aria-disabled={entry.disabled || undefined}
@@ -538,7 +523,7 @@ export function Menu(props: {
                     }
                   }}
                   onClick={() => pick(entry)}
-                  className={`${MENU_ROW} ${rowFocus} ${tone.base} ${marked ? `${MARKED} ${tone.marked}` : "outline-none"} ${hover} ${describedBy ? "py-1" : ""}`}
+                  className={`${MENU_ROW} ${tone.base} ${marked ? `${MARKED} ${tone.marked}` : "outline-none"} ${hover} ${describedBy ? "py-1" : ""}`}
                 >
                   {lead ? (
                     // Beside a description, the icon sits on the label's line.

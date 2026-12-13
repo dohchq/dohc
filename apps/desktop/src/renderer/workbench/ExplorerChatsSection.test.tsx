@@ -123,6 +123,7 @@ it("lists every eligible chat in the full-height panel with unread first and All
       },
     ],
     activeChatPath: chatTabPath({ kind: "channel", id: "read" }),
+    activeSidePanePath: chatTabPath({ kind: "channel", id: "other" }),
     userSettings: {
       ...DEFAULT_USER_SETTINGS,
       sidebar: {
@@ -148,7 +149,9 @@ it("lists every eligible chat in the full-height panel with unread first and All
   );
   expect(screen.getByRole("img", { name: "3 unread" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Blocked person" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Read Group" })).toBeTruthy();
+  const beside = screen.getByRole("button", { name: "Read Group" });
+  expect(beside.hasAttribute("aria-current")).toBe(false);
+  expect(beside.title).toContain("In side panel");
   for (const name of ["Archived Group", "Hidden Group", "Removed agent"]) {
     expect(screen.queryByText(name)).toBeNull();
   }

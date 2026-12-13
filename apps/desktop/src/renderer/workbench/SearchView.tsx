@@ -18,6 +18,7 @@ import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import type { SearchResultsEventEntry, WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { rendererMarks } from "../../performance/rendererMarks";
 import { EmptyState, ROW_PRESS, SecondaryButton, SectionLabel } from "../ui/controls";
+import { MiddleCutName } from "../ui/MiddleCutName";
 import { FolderLabel } from "../ui/PathLine";
 import { isComposingKey } from "../ui/keys";
 import { FileGlyph, listedFileKind } from "../ui/KindGlyph";
@@ -81,7 +82,7 @@ function HighlightedPreview(props: { entry: SearchResultsEventEntry; active: boo
       ) : null}
       <span className="min-w-0 truncate">
         <mark
-          className={`rounded-[2px] px-px font-semibold ${props.active ? "bg-match text-bg" : "bg-match/22 text-ink"}`}
+          className={`rounded-[2px] px-px font-semibold forced-colors:bg-[color:Mark] ${props.active ? "bg-match text-bg" : "bg-match/22 text-ink"}`}
         >
           {match}
         </mark>
@@ -124,6 +125,9 @@ const FileGroup = memo(function FileGroup(props: {
         type="button"
         data-testid="search-group-toggle"
         aria-expanded={!props.collapsed}
+        aria-label={
+          chatEntry ? undefined : `${group.path}, ${counted(group.entries.length, "result")}`
+        }
         title={chatTitle ?? group.path}
         onClick={() => props.onToggle(group.path)}
         className="dohc-focus-row flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-[13px] text-ink transition-colors duration-75 hover:bg-hover"
@@ -147,7 +151,9 @@ const FileGroup = memo(function FileGroup(props: {
               size={13}
               className="text-subtle"
             />
-            <span className="truncate font-semibold text-ink">{fileDisplayName(group.path)}</span>
+            <span className="flex min-w-0 font-semibold text-ink">
+              <MiddleCutName name={fileDisplayName(group.path)} />
+            </span>
             <FolderLabel folder={folder} className="max-w-[45%] text-subtle" />
           </>
         )}
@@ -168,6 +174,7 @@ const FileGroup = memo(function FileGroup(props: {
                 data-path={group.path}
                 data-line={entry.line}
                 data-selected={index === props.selectedEntryIndex || undefined}
+                aria-current={index === props.selectedEntryIndex || undefined}
                 onClick={() => props.onOpen(group.path, entry.line, entry.column, entry)}
                 {...middleClick(() =>
                   props.onOpen(group.path, entry.line, entry.column, entry, "tab"),
@@ -267,6 +274,7 @@ function useNameSuggestions(
 
 function NameSuggestions(props: {
   suggestions: readonly WorkspaceFileEntry[];
+  selected: number;
   onOpen: (path: string) => void;
 }) {
   const { suggestions } = props;
@@ -274,17 +282,22 @@ function NameSuggestions(props: {
     suggestions.map((file) => ({ path: file.path, name: fileDisplayName(file.path) })),
   );
   return (
-    <div data-testid="search-name-suggestions" className="flex w-60 min-w-0 flex-col text-left">
-      <SectionLabel className="px-1.5 pb-1">Files named like this</SectionLabel>
-      {suggestions.map((file) => (
+    <div
+      data-testid="search-name-suggestions"
+      className="flex min-h-0 flex-col overflow-y-auto p-1.5"
+    >
+      <SectionLabel className="px-1.5 py-2">Similar filenames</SectionLabel>
+      {suggestions.map((file, index) => (
         <button
           key={file.path}
           type="button"
           data-testid="search-name-suggestion"
+          aria-label={file.path}
+          aria-current={props.selected === index || undefined}
           title={file.path}
           onClick={() => props.onOpen(file.path)}
           {...middleClick(() => props.onOpen(file.path))}
-          className={`dohc-focus-row flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-[13px] text-ink transition-colors hover:bg-hover ${ROW_PRESS}`}
+          className={`dohc-focus-row flex h-8 w-full shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[13px] text-ink transition-colors ${props.selected === index ? "bg-selected font-medium" : "hover:bg-hover"} ${ROW_PRESS}`}
         >
           <FileGlyph
             kind={listedFileKind(file.path, file.kind)}
@@ -292,7 +305,7 @@ function NameSuggestions(props: {
             size={13}
             className="text-subtle"
           />
-          <span className="truncate">{fileDisplayName(file.path)}</span>
+          <MiddleCutName name={fileDisplayName(file.path)} />
           <FolderLabel folder={folders.get(file.path)} className="max-w-[45%] text-subtle" />
         </button>
       ))}
@@ -325,7 +338,7 @@ export function SearchView(props: SearchViewProps) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [showAllGroups, setShowAllGroups] = useState<ReadonlySet<string>>(new Set());
   const [groupWindow, setGroupWindow] = useState(GROUP_WINDOW_STEP);
-  const [selected, setSelected] = useState(-1);
+  const [selected, setSelected] = useState<number | string>(-1);
   const [shown, setShown] = useState(model);
   const waiting =
     model.searchId !== null && model.status !== "complete" && model.totalMatches === 0;
@@ -342,7 +355,7 @@ export function SearchView(props: SearchViewProps) {
   const keptLong = useShownAfter(kept, REVEAL_MS);
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
+  const searchRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -385,6 +398,7 @@ export function SearchView(props: SearchViewProps) {
   // Debounced search-as-you-type (Enter searches immediately, below).
   function onQueryChange(value: string): void {
     const next = applyCriteria({ query: value });
+    setSelected(-1);
     if (isBlankSearchQuery(value)) {
       issueNow(next);
       return;
@@ -442,25 +456,43 @@ export function SearchView(props: SearchViewProps) {
     () => visibleFlatEntries(windowedGroups, collapsed, showAllGroups),
     [windowedGroups, collapsed, showAllGroups],
   );
-  // The list can shrink under the selection (narrowed search, collapse).
-  const selectedIndex = Math.min(selected, flat.length - 1);
-  const selectedFlat = selectedIndex >= 0 ? flat[selectedIndex] : null;
+  const groupCount = shown.groups.length;
+  const hasGlobs = includeGlob.trim() !== "" || excludeGlob.trim() !== "";
+  const narrowed = caseSensitive || wholeWord || regex || includeGlob !== "" || excludeGlob !== "";
+  const offerNames =
+    shown.query === query &&
+    shown.status === "complete" &&
+    shown.totalMatches === 0 &&
+    !narrowed &&
+    !shown.notice;
+  const suggestions = useNameSuggestions(offerNames ? shown.query : null, props.names);
+  // A listing refresh can reorder the filename suggestions while the user is choosing one.
+  const selectedIndex =
+    typeof selected === "string"
+      ? suggestions.findIndex((file) => file.path === selected)
+      : Math.min(selected, flat.length - 1);
+  const selectedFlat = flat[selectedIndex];
+  const selectedFile = suggestions[selectedIndex];
 
   // Keep the keyboard-selected row visible inside the scrolling list.
   useEffect(() => {
-    listRef.current?.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    searchRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
   }, [selectedIndex]);
 
   function onInputKeyDown(event: React.KeyboardEvent): void {
     if (isComposingKey(event)) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      setSelected(
-        moveSearchSelection(selectedIndex, event.key === "ArrowDown" ? 1 : -1, flat.length),
+      const next = moveSearchSelection(
+        selectedIndex,
+        event.key === "ArrowDown" ? 1 : -1,
+        suggestions.length || flat.length,
       );
+      setSelected(suggestions[next]?.path ?? next);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      if (selectedFlat) {
+      if (selectedFile && props.names) props.names.onOpen(selectedFile.path);
+      else if (selectedFlat) {
         props.onOpenResult(
           selectedFlat.path,
           selectedFlat.entry.line,
@@ -478,17 +510,12 @@ export function SearchView(props: SearchViewProps) {
     }
   }
 
-  const groupCount = shown.groups.length;
-  const hasGlobs = includeGlob.trim() !== "" || excludeGlob.trim() !== "";
-  const narrowed = caseSensitive || wholeWord || regex || includeGlob !== "" || excludeGlob !== "";
-  const offerNames =
-    shown.status === "complete" && shown.totalMatches === 0 && !narrowed && !shown.notice;
-  const suggestions = useNameSuggestions(offerNames ? shown.query : null, props.names);
   const allCollapsed =
     windowedGroups.length > 0 && windowedGroups.every((group) => collapsed.has(group.path));
 
   return (
     <div
+      ref={searchRef}
       data-testid="search-view"
       data-state={model.status}
       data-search-id={model.searchId ?? ""}
@@ -599,9 +626,12 @@ export function SearchView(props: SearchViewProps) {
               </span>
             ) : (
               <span data-testid="search-summary">
-                {shown.totalMatches === 0
-                  ? "No results"
-                  : `${shown.totalMatches} result${shown.totalMatches === 1 ? "" : "s"} in ${placesLabel(shown.groups)}`}
+                {suggestions.length
+                  ? `No text matches · ${counted(suggestions.length, "filename suggestion")}`
+                  : shown.totalMatches === 0
+                    ? "No results"
+                    : `${shown.totalMatches} result${shown.totalMatches === 1 ? "" : "s"} in ${placesLabel(shown.groups)}`}
+                {selectedFile && <span className="sr-only"> {selectedFile.path}</span>}
               </span>
             )}
           </div>
@@ -649,15 +679,19 @@ export function SearchView(props: SearchViewProps) {
 
       {shown.status === "idle" ? (
         <EmptyState icon={Search} title="Search files and chats" />
+      ) : props.names && suggestions.length > 0 ? (
+        <NameSuggestions
+          suggestions={suggestions}
+          selected={selectedIndex}
+          onOpen={props.names.onOpen}
+        />
       ) : shown.status === "complete" && shown.totalMatches === 0 ? (
         <EmptyState
           data-testid="search-empty-state"
           picture={EMPTY_ART.search}
           title={`No files or chats match "${shown.query}".`}
         >
-          {props.names && suggestions.length > 0 ? (
-            <NameSuggestions suggestions={suggestions} onOpen={props.names.onOpen} />
-          ) : narrowed ? (
+          {narrowed ? (
             <SecondaryButton
               size="compact"
               className="inline-flex items-center gap-1.5"
@@ -681,7 +715,6 @@ export function SearchView(props: SearchViewProps) {
         </EmptyState>
       ) : (
         <ul
-          ref={listRef}
           data-testid="search-results"
           aria-busy={kept || undefined}
           className={`m-0 min-h-0 flex-1 list-none space-y-2 overflow-y-auto p-1.5 ${keptLong ? "opacity-60" : ""}`}

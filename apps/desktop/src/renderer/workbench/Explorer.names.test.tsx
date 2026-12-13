@@ -139,7 +139,10 @@ describe("splitName", () => {
     expect(splitName("a     b.md")).toEqual({ start: "", end: "a     b.md" });
   });
 
-  it("never splits a character made of two code units", () => {
+  it("keeps whole letters and emoji at the cut, including next to a space", () => {
+    expect(splitName("Trip to Montre\u0301al 2026.md").end).toBe("l 2026.md");
+    expect(splitName("Cafe\u0301 notes.md").end).toBe("e\u0301 notes.md");
+    expect(splitName("art-👩‍🎨-001.png").end).toBe("👩‍🎨-001.png");
     expect(splitName("launch-plan-🚀🚀🚀🚀🚀")).toEqual({
       start: "launch-plan-",
       end: "🚀🚀🚀🚀🚀",

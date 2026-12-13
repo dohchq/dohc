@@ -242,7 +242,8 @@ const diffTitle: TabTitle = (_tab, label) => {
   const name = label === undefined ? undefined : fileDisplayName(label);
   return name ? `${name}, changes` : "History change";
 };
-const collectionTitle: TabTitle = (_tab, label) => label ?? "Collection";
+const collectionTitle: TabTitle = (tab, label) =>
+  label ?? (basenameOf(tabFilePath(tab) ?? "") || "Collection");
 const appTitle: TabTitle = (tab, label) =>
   label ?? basenameOf(tab.kind === "site" && tab.siteRoot !== null ? tab.siteRoot : tab.path);
 const collectionFolder = (tab: ParsedTab) =>
@@ -345,7 +346,7 @@ export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
     virtual: true,
     singleton: false,
     title: collectionTitle,
-    tooltip: (_tab, label) => (label ? `Collection: ${label}` : "Collection"),
+    tooltip: (tab, label) => (label ? `Collection: ${label}` : (tabFilePath(tab) ?? "Collection")),
     explorerTitle: collectionTitle,
     glyph: () => "collection",
   },

@@ -291,80 +291,55 @@ test("an agent's edit merges into a document the person is typing in", async ({}
     // so the person's next typing is in their editor but not in main while
     // the agent edits. A barrier the test opens, not a timer.
     await holdEditorUpdates(desktop);
-    await page.keyboard.type(" Queued.");
-    await expect(editor).toContainText("Typed before. Queued.");
+    try {
+      await page.keyboard.type(" Queued.");
+      await expect(editor).toContainText("Typed before. Queued.");
 
-    const during = await agentCli(temp, "documentRead", { path: "notes/plan.md" });
-    if (!during.ok) throw new Error(`documentRead failed: ${during.reason}`);
-    expect(during.markdown).toContain("The person writes here. Typed before.");
-    expect(during.markdown).not.toContain("Queued.");
-    await expect(
-      agentCli(temp, "documentEdit", {
-        agent: "e2e-agent",
-        path: "notes/plan.md",
-        find: "person writes here",
-        replacement: "person wrote here",
-      }),
-    ).resolves.toEqual({
-      ok: true,
-      path: "notes/plan.md",
-      changed: true,
-      warning: expect.stringContaining("Someone may be changing this document"),
-    });
-    await expect(
-      agentCli(temp, "documentEdit", {
-        agent: "e2e-agent",
-        path: "notes/plan.md",
-        find: "The agent edits this line.",
-        replacement: "The agent edited this line.\n\n## Added by the agent\n\nA new section.",
-      }),
-    ).resolves.toEqual({
-      ok: true,
-      path: "notes/plan.md",
-      changed: true,
-      warning: expect.stringContaining("Someone may be changing this document"),
-    });
-    // Turning the paragraph the person is typing in into a heading would
-    // lose their typing, so the edit is refused with what to do instead.
-    await expect(
-      agentCli(temp, "documentEdit", {
-        agent: "e2e-agent",
-        path: "notes/plan.md",
-        find: "The person wrote here.",
-        replacement: "# The person wrote here.",
-      }),
-    ).resolves.toMatchObject({ ok: false, reason: expect.stringContaining("ask the person") });
-
-    await releaseEditorUpdates(desktop);
+      const during = await agentCli(temp, "documentRead", { path: "notes/plan.md" });
+      if (!during.ok) throw new Error(during.reason);
+      expect(during.markdown).toContain("The person writes here. Typed before.");
+      expect(during.markdown).not.toContain("Queued.");
+      for (const edit of [
+        { find: "person writes here", replacement: "person wrote here" },
+        {
+          find: "The agent edits this line.",
+          replacement: "The agent edited this line.\n\n## Added by the agent\n\nA new section.",
+        },
+        { find: "The person wrote here.", replacement: "# The person wrote here." },
+      ]) {
+        await expect(
+          agentCli(temp, "documentEdit", { agent: "e2e-agent", path: "notes/plan.md", ...edit }),
+        ).resolves.toEqual({
+          ok: true,
+          path: "notes/plan.md",
+          changed: true,
+          warning: expect.stringContaining("Someone may be changing this document"),
+        });
+      }
+    } finally {
+      await releaseEditorUpdates(desktop);
+    }
     await page.keyboard.type(" Typed after.");
 
-    await expect(editor).toContainText("The person wrote here. Typed before. Queued. Typed after.");
+    const heading = "The person wrote here. Typed before. Queued. Typed after.";
+    await expect(
+      editor.getByRole("heading", { name: heading, exact: true, level: 1 }),
+    ).toBeVisible();
     await expect(editor).toContainText("The agent edited this line.");
     await expect(editor.getByRole("heading", { name: "Added by the agent" })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("agent-edit-merged.png") });
 
-    const merged = [
-      "The person wrote here. Typed before. Queued. Typed after.",
-      "The agent edited this line.\n\n## Added by the agent\n\nA new section.",
-    ];
+    const merged = `# Plan\n\n# ${heading}\n\nThe agent edited this line.\n\n## Added by the agent\n\nA new section.\n`;
     await expect
       .poll(
         async () => {
           const next = await agentCli(temp, "documentRead", { path: "notes/plan.md" });
-          return next.ok && merged.every((part) => next.markdown.includes(part));
+          return next.ok ? next.markdown : next.reason;
         },
         { timeout: 30_000 },
       )
-      .toBe(true);
-    await expect
-      .poll(
-        async () => {
-          const text = await fileText(temp, "notes/plan.md");
-          return merged.every((part) => text.includes(part));
-        },
-        { timeout: 30_000 },
-      )
-      .toBe(true);
+      .toBe(merged);
+    await expect.poll(() => fileText(temp, "notes/plan.md"), { timeout: 30_000 }).toBe(merged);
 
     // The engine records the agent's update as the unnamed agent's, since no
     // dohc run started it, and the person's typing as a person's.

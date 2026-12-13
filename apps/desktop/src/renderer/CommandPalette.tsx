@@ -53,6 +53,7 @@ import { ROW_PRESS } from "./ui/controls";
 import { MENU_ACTIVE_OPTION, movedPointer } from "./ui/Menu";
 import { middleClick } from "./ui/middleClick";
 import { OBJECT_GLYPHS } from "./ui/KindGlyph";
+import { MiddleCutName } from "./ui/MiddleCutName";
 import { FolderLabel } from "./ui/PathLine";
 import { PendingState } from "./ui/PendingState";
 
@@ -181,9 +182,9 @@ function rankCommands(query: string, commands: Command[]): Command[] {
   return scored.map((entry) => entry.command);
 }
 
-function renderHighlightedLabel(label: string, query: string): ReactNode {
+function matchPositions(label: string, query: string): Set<number> | undefined {
   const needle = foldCase(query.trim());
-  if (!needle) return label;
+  if (!needle) return;
   // Matches are found in the folded label, so "resume" marks "Résumé".
   const { folded: lower, starts, ends } = foldWithOrigins(label);
   const found = new Set<number>();
@@ -202,23 +203,31 @@ function renderHighlightedLabel(label: string, query: string): ReactNode {
     let cursor = 0;
     for (let i = 0; i < needle.length; i += 1) {
       const next = lower.indexOf(needle[i]!, cursor);
-      if (next < 0) return label;
+      if (next < 0) return;
       found.add(next);
       cursor = next + 1;
     }
   }
   const matched = new Set<number>();
   for (const i of found) for (let j = starts[i]!; j < ends[i]!; j += 1) matched.add(j);
+  return matched;
+}
+
+function highlightedPart(label: string, matched: Set<number> | undefined, offset = 0): ReactNode {
+  if (!matched) return label;
   const parts: ReactNode[] = [];
   let chunkStart = 0;
   for (let i = 0; i < label.length; i += 1) {
-    const isHit = matched.has(i);
-    const nextHit = i + 1 < label.length && matched.has(i + 1);
+    const isHit = matched.has(offset + i);
+    const nextHit = i + 1 < label.length && matched.has(offset + i + 1);
     if (isHit !== nextHit || i === label.length - 1) {
       const slice = label.slice(chunkStart, i + 1);
       parts.push(
         isHit ? (
-          <mark key={chunkStart} className="bg-transparent font-semibold text-ink">
+          <mark
+            key={chunkStart}
+            className="rounded-xs bg-hue-amber/20 font-semibold text-ink forced-colors:bg-[color:Mark]"
+          >
             {slice}
           </mark>
         ) : (
@@ -413,6 +422,7 @@ export function CommandPalette(props: {
               const group = groupOf(index);
               const groupHeader =
                 showGroups && group && (index === 0 || group !== groupOf(index - 1)) ? group : null;
+              const matched = matchPositions(command.label, query);
               const isRich =
                 command.icon !== undefined ||
                 command.folder !== undefined ||
@@ -440,8 +450,7 @@ export function CommandPalette(props: {
                       // The row cuts a long name; the pointer reads all of it.
                       title={command.ariaLabel}
                       data-active={index === selected || undefined}
-                      // A result Tab reaches becomes the selected one, so its fill
-                      // shows focus without a halo, as the arrows' does.
+                      // Tab and the arrows move the same selection.
                       onFocus={() => setSelectedIndex(index)}
                       onMouseMove={(event) => {
                         if (movedPointer(event)) setSelectedIndex(index);
@@ -468,9 +477,21 @@ export function CommandPalette(props: {
                             </span>
                           ) : null}
                           <span className="flex min-w-0 flex-col">
-                            <span className="truncate leading-5">
-                              {renderHighlightedLabel(command.label, query)}
-                            </span>
+                            {props.toggleShortcut === "quick-open" ? (
+                              <span className="flex min-w-0 leading-5">
+                                <MiddleCutName
+                                  name={command.label}
+                                  keepFrom={matched?.values().next().value}
+                                  renderPart={(part, offset) =>
+                                    highlightedPart(part, matched, offset)
+                                  }
+                                />
+                              </span>
+                            ) : (
+                              <span className="truncate leading-5">
+                                {highlightedPart(command.label, matched)}
+                              </span>
+                            )}
                             <FolderLabel folder={command.folder} className="leading-4 text-muted" />
                           </span>
                           {command.badge !== undefined || command.shortcut ? (
@@ -492,7 +513,7 @@ export function CommandPalette(props: {
                           ) : null}
                         </>
                       ) : (
-                        renderHighlightedLabel(command.label, query)
+                        highlightedPart(command.label, matched)
                       )}
                     </button>
                   </li>

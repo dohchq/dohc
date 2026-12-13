@@ -1163,10 +1163,10 @@ export function SitePreviewPage(props: {
     >
       <header
         data-testid="site-preview-header"
-        className="@container flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-3 py-0.5"
+        className="@container flex min-h-9 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-line px-2 py-0.5"
       >
         {needsPublication ? (
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center @[360px]:gap-1">
             <IconButton
               data-testid="app-view-back"
               aria-label="Back"
@@ -1201,7 +1201,7 @@ export function SitePreviewPage(props: {
           </div>
         ) : null}
         <div
-          className="flex min-w-0 flex-[1_1_184px] items-center gap-1.5"
+          className="flex min-w-0 flex-[1_1_112px] items-center gap-1 @[360px]:basis-[184px] @[360px]:gap-1.5"
           title={site?.summary ? `${site.title}\n${site.summary}` : (site?.title ?? props.siteRoot)}
         >
           <ObjectGlyph kind="app" icon={site?.icon} size={14} className="text-subtle" />
@@ -1263,7 +1263,7 @@ export function SitePreviewPage(props: {
             Read-only preview
           </span>
         ) : null}
-        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1">
+        <div className="ml-auto contents min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1 @[660px]:flex">
           <div role="group" aria-label="Open" className="flex shrink-0 items-center gap-1">
             {!needsPublication && !showPreviewPopover ? (
               <IconButton
@@ -1309,7 +1309,11 @@ export function SitePreviewPage(props: {
             <div
               role={showDistributeGroup ? "group" : undefined}
               aria-label={showDistributeGroup ? "Publish and share" : undefined}
-              className={showDistributeGroup ? "flex shrink-0 items-center gap-1" : "contents"}
+              className={
+                showDistributeGroup
+                  ? "flex max-w-full flex-wrap items-center gap-1 @max-[540px]:[&>button]:px-1.5"
+                  : "contents"
+              }
             >
               {showPublication && needsPublication && props.islandUpdate ? (
                 <IslandUpdateButton
@@ -1396,7 +1400,7 @@ export function SitePreviewPage(props: {
             <div
               role="group"
               aria-label="Source and preview"
-              className="flex shrink-0 items-center gap-1"
+              className="flex max-w-full flex-wrap items-center gap-1 @max-[540px]:[&>button]:px-1.5"
             >
               {canOpenSourceBeside ? (
                 <SecondaryButton

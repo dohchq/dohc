@@ -3,6 +3,7 @@ import { TabGlyph, tabMark, type TabMark } from "./tabGlyph";
 import type { ObjectKind } from "../ui/KindGlyph";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { editorTabTestId } from "../../testPins";
+import { MiddleCutName } from "../ui/MiddleCutName";
 import { FolderLabel } from "../ui/PathLine";
 import { focusSurface, useFocusSurface } from "../ui/focusReturn";
 import { isMacContextClick } from "../ui/keys";
@@ -182,11 +183,13 @@ const Tab = memo(function Tab(props: {
 }) {
   const name = fileName(props.path, props.label);
   const named = props.folder ? `${name} ${props.folder}` : name;
+  const unread = !props.active && props.unread > 0 ? `, ${props.unread} unread` : "";
   return (
     <div
       role="tab"
       tabIndex={props.active ? 0 : -1}
       aria-selected={props.active}
+      aria-label={named + unread + (props.dirty ? ", Unsaved changes" : "")}
       data-testid={editorTabTestId(props.path)}
       data-active={props.active || undefined}
       title={tabTitle(props.path, props.label)}
@@ -236,6 +239,10 @@ const Tab = memo(function Tab(props: {
     >
       {props.active ? (
         <>
+          <span
+            aria-hidden
+            className="pointer-events-none absolute inset-x-2 -top-px rounded-full border-t-2 border-accent forced-colors:border-[Highlight] [[data-split]_&]:hidden"
+          />
           <span aria-hidden data-tab-join="left" data-arc="br" className={`${TAB_JOIN} right-full`}>
             <span className={`${TAB_JOIN_ARC} border-r`} />
           </span>
@@ -255,7 +262,9 @@ const Tab = memo(function Tab(props: {
               : "text-subtle"
           }
         />
-        <span className="max-w-44 truncate">{name}</span>
+        <span className="flex min-w-0 max-w-44">
+          <MiddleCutName name={name} />
+        </span>
         {props.folder ? (
           <FolderLabel folder={props.folder} className="max-w-32 text-subtle" />
         ) : null}
@@ -271,9 +280,7 @@ const Tab = memo(function Tab(props: {
       </span>
       {/* The close's slot. An unsaved tab shows its dot here, so it is as
           wide as a saved one. Hover, keyboard focus on the tab, or focus on
-          the close swap the dot for the close, at once. The dot is an image,
-          so every browser reads its label into the tab's name; ARIA does not
-          name a span with no role. */}
+          the close swap the dot for the close, at once. */}
       <span className="grid size-5 shrink-0 place-items-center">
         {props.dirty ? (
           <span
@@ -986,14 +993,12 @@ export const EditorTabs = memo(function EditorTabs(props: {
       resize?.disconnect();
     };
   }, [drag, props.tabs, props.activeTab]);
-  // The tab list ends with the group's own actions. Split right and
-  // Share… are always here, because a narrow group hides their buttons
-  // (NARROW_GROUP_HIDDEN). Share sits next to Close editor group. Their ids start
-  // with "/", which no tab's path does.
+  // Keep the actions a narrow group hides above even a long tab list.
+  // Their ids start with "/", which no tab's path does.
   const { onShare, onCloseGroup: closeGroup, activeTab, groupId } = props;
   const platform = window.dohcDesktop?.platform;
+  const shareFile = onShare && activeTab ? () => onShare(activeTab) : undefined;
   const groupActions: MenuEntry[] = [
-    MENU_SEPARATOR,
     {
       id: "/new-group-right",
       label: SPLIT_RIGHT,
@@ -1004,26 +1009,17 @@ export const EditorTabs = memo(function EditorTabs(props: {
       },
       onSelect: () => props.onCreateGroupRight(groupId),
     },
-    ...(onShare && activeTab
+    ...(shareFile
       ? [
           {
             id: "/share",
-            label: "Share…",
+            label: "Share file…",
             icon: <Share2 size={14} aria-hidden />,
-            onSelect: () => onShare(activeTab),
+            onSelect: shareFile,
           },
         ]
       : []),
-    ...(closeGroup
-      ? [
-          {
-            id: "/close-group",
-            label: "Close editor group",
-            icon: <X size={14} aria-hidden />,
-            onSelect: () => closeGroup(groupId),
-          },
-        ]
-      : []),
+    MENU_SEPARATOR,
   ];
   return (
     <div
@@ -1240,9 +1236,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
           }`}
         />
       </div>
-      {/* Overflow affordance: every open tab, reachable even when the strip
-          scrolls, then Close editor group. The list is placed against the window,
-          so the strip's scroller cannot clip it. */}
+      {/* The menu sits outside the scroller so the strip cannot clip it. */}
       {!empty ? (
         <Menu
           label={`Tabs in editor group ${props.groupNumber}`}
@@ -1256,48 +1250,62 @@ export const EditorTabs = memo(function EditorTabs(props: {
               type="button"
               data-testid="tabs-overflow"
               aria-label={`All tabs in editor group ${props.groupNumber}`}
-              title={`All tabs in editor group ${props.groupNumber}`}
+              title={
+                shareFile ? "All tabs, Split right and Share file" : "All tabs and Split right"
+              }
               className={STRIP_BUTTON}
             >
               <ChevronDown size={14} aria-hidden />
             </button>
           )}
           items={[
-            ...props.tabs.map((tab) => ({
-              id: tab.path,
-              label: (
-                <>
-                  {fileName(tab.path, props.tabLabels?.get(tab.path))}
-                  {folders.get(tab.path) ? (
-                    <>
-                      {" "}
-                      <span className="ml-1 text-[12px] text-subtle">{folders.get(tab.path)}</span>
-                    </>
-                  ) : null}
-                </>
-              ),
-              title: tabTitle(tab.path, props.tabLabels?.get(tab.path)),
-              // Ink on the current row's selected fill and subtle elsewhere,
-              // as Explorer's open editors tone the same glyph.
-              icon: (
-                <TabGlyph
-                  {...tabMark(
-                    tab.path,
-                    props.files,
-                    props.tabGlyphs?.get(tab.path),
-                    props.tabIcons,
-                  )}
-                  size={TAB_GLYPH_SIZE}
-                  className={tab.path === props.activeTab ? "text-ink" : "text-subtle"}
-                />
-              ),
-              current: tab.path === props.activeTab,
-              onSelect: () => {
-                props.onActivate(props.groupId, tab.path);
-                props.onPress?.(props.groupId, tab.path);
-              },
-            })),
             ...groupActions,
+            ...props.tabs.map((tab) => {
+              const label = props.tabLabels?.get(tab.path);
+              const name = fileName(tab.path, label);
+              const folder = folders.get(tab.path);
+              return {
+                id: tab.path,
+                ariaLabel: folder ? `${name} ${folder}` : name,
+                label: (
+                  <span className="flex min-w-0 items-center gap-2">
+                    <MiddleCutName name={name} />
+                    <FolderLabel folder={folder} className="max-w-[40%] text-subtle" />
+                  </span>
+                ),
+                title: tabTitle(tab.path, label),
+                // Ink on the current row's selected fill and subtle elsewhere,
+                // as Explorer's open editors tone the same glyph.
+                icon: (
+                  <TabGlyph
+                    {...tabMark(
+                      tab.path,
+                      props.files,
+                      props.tabGlyphs?.get(tab.path),
+                      props.tabIcons,
+                    )}
+                    size={TAB_GLYPH_SIZE}
+                    className={tab.path === props.activeTab ? "text-ink" : "text-subtle"}
+                  />
+                ),
+                current: tab.path === props.activeTab,
+                onSelect: () => {
+                  props.onActivate(props.groupId, tab.path);
+                  props.onPress?.(props.groupId, tab.path);
+                },
+              };
+            }),
+            ...(closeGroup
+              ? ([
+                  MENU_SEPARATOR,
+                  {
+                    id: "/close-group",
+                    label: "Close editor group",
+                    icon: <X size={14} aria-hidden />,
+                    onSelect: () => closeGroup(groupId),
+                  },
+                ] satisfies MenuEntry[])
+              : []),
           ]}
         />
       ) : null}

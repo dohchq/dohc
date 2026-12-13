@@ -46,6 +46,36 @@ describe("EditorTabs strip scrolling", () => {
     }
   });
 
+  it("distinguishes a file's version in the strip and menu without losing its unsaved mark", () => {
+    const prefix = "Volunteers for Saturday at the garden and spring fundraiser ";
+    const files = ["12A", "12B"].map((version) => ({
+      path: prefix + "roster-" + version + ".csv",
+    }));
+    render(
+      <EditorTabs
+        groupId="left"
+        groupNumber={1}
+        tabs={files}
+        activeTab={files[1]!.path}
+        activeTabDirty
+        recoveryPaths={new Set()}
+        onActivate={noop}
+        onClose={noop}
+        onContextMenu={noop}
+        onMove={noop}
+        onMoveToGroup={noop}
+        onCreateGroupRight={noop}
+      />,
+    );
+    const chosen = screen.getByRole("tab", { selected: true });
+    expect(chosen.querySelector("[data-name-end]")?.textContent).toMatch(/12B[.]csv$/);
+    expect(screen.getByRole("tab", { name: /12B[.]csv.*Unsaved changes/ })).toBe(chosen);
+    fireEvent.click(screen.getByTestId("tabs-overflow"));
+    const other = screen.getByRole("menuitem", { name: files[0]!.path });
+    expect(other.querySelector("[data-name-end]")?.textContent).toMatch(/12A[.]csv$/);
+    expect(screen.queryByRole("menuitem", { name: /^Share/ })).toBeNull();
+  });
+
   describe("revealing the active tab", () => {
     // jsdom has no layout: five 100px tabs at 100px steps, then the strip's
     // 16px of trailing hairline, in a strip `width.current` wide.

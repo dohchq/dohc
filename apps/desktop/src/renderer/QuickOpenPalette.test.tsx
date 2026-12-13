@@ -51,6 +51,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("keeps the version and whole accented letters in long matches and opens the chosen file", () => {
+  const prefix = "Personnel/" + "Spring fundraiser ".repeat(6) + "Re\u0301sume\u0301-";
+  const files = ["12A", "12B"].map((version) => ({ path: prefix + version + ".csv" }));
+  const opened: string[] = [];
+  render(palette({ files, onOpenPath: (path) => opened.push(path) }));
+
+  const field = screen.getByRole("combobox", { name: "File" });
+  fireEvent.change(field, { target: { value: "resume" } });
+  const second = screen.getByRole("option", { name: files[1]!.path });
+  expect(second.querySelector("[data-name-end]")?.textContent).toMatch(
+    /Re\u0301sume\u0301-12B[.]csv$/,
+  );
+  expect(Array.from(second.querySelectorAll("mark"), (m) => m.textContent).join("")).toBe(
+    "Re\u0301sume\u0301",
+  );
+  fireEvent.keyDown(field, { key: "ArrowDown" });
+  expect(second.getAttribute("aria-selected")).toBe("true");
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(opened).toEqual([files[1]!.path]);
+});
+
 it("says it is loading files until they arrive, then shows what the typed words match", () => {
   const view = render(palette({ files: [], preparing: true }));
   fireEvent.change(screen.getByRole("combobox", { name: "File" }), {

@@ -34,7 +34,7 @@ import { HtmlPreviewView } from "./HtmlPreviewView";
 import type { PendingFileUndo } from "./fileEditorUndo";
 import { CsvControls, CsvView } from "./CsvView";
 import { ImageView } from "./ImageView";
-import { extensionOf, isHtmlPath } from "./path";
+import { basenameOf, extensionOf, isHtmlPath } from "./path";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { DraftFlush } from "./useAutosavedTextDraft";
 import type { LevelMark } from "./workbench/membershipWords";
@@ -58,7 +58,7 @@ import { editingStopped } from "./readOnlyReasons";
 import { useBoundNoteCheck, useLossyNote, warmLossyNoteCheck } from "./editor/lossyNote";
 import { useAuthorCapacityNotice } from "./collab/useAuthorCapacityNotice";
 import type { WikilinkFile } from "./editor/wikilinkPlugin";
-import { Layers, TriangleAlert } from "lucide-react";
+import { File as FileIcon, FileText, Headphones, Layers, TriangleAlert } from "lucide-react";
 import { EmptyState, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import type { ExcalidrawPresenceFactory } from "./collab/excalidrawPresence";
@@ -82,6 +82,46 @@ import { pathAllows, type PathAllows } from "./shell/pathAllows";
 function assetUrl(workspaceId: string, path: string, refreshKey: number): string {
   const encoded = path.split("/").map(encodeURIComponent).join("/");
   return `dohc-file://${workspaceId}/${encoded}?v=${refreshKey}`;
+}
+
+function AudioPreview({ url, name }: { url: string; name: string }) {
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const player = useRef<HTMLAudioElement>(null);
+  useLayoutEffect(() => {
+    if (retry) player.current?.focus();
+  }, [retry]);
+  return (
+    <figure className="m-0 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 py-6">
+      <figcaption className="mt-auto flex max-w-sm flex-col items-center gap-3 text-center text-sm font-medium text-ink wrap-anywhere">
+        <Headphones size={24} className="text-hue-plum" aria-hidden />
+        {name}
+      </figcaption>
+      {failed ? (
+        <div className="mt-2 mb-auto flex flex-col items-center gap-4 text-sm text-muted">
+          <span role="alert">dohc could not play this audio file.</span>
+          <SecondaryButton
+            onClick={() => {
+              setRetry((n) => n + 1);
+              setFailed(false);
+            }}
+          >
+            Try again
+          </SecondaryButton>
+        </div>
+      ) : (
+        <audio
+          ref={player}
+          data-testid="view-audio"
+          aria-label={name}
+          className="mt-4 mb-auto w-full max-w-sm shrink-0"
+          controls
+          src={retry ? `${url}&r=${retry}` : url}
+          onError={() => setFailed(true)}
+        />
+      )}
+    </figure>
+  );
 }
 
 // Text content comes over IPC, not via fetch — a file:// renderer can't fetch
@@ -1275,23 +1315,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
         <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
           <ViewActions onShare={onShareCurrentPath} />
           {recoveryNotices}
-          <div className="flex flex-1 items-center justify-center p-4">
-            <audio data-testid="view-audio" controls src={url} />
-          </div>
-        </div>
-      );
-    case "pdf":
-      return (
-        <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
-          <ViewActions onShare={onShareCurrentPath} />
-          {recoveryNotices}
-          <EmptyState data-testid="view-pdf" title="dohc cannot preview PDF files.">
-            <OpenExternallyButton
-              workspaceId={props.workspaceId}
-              path={props.path}
-              onError={props.onButtonError}
-            />
-          </EmptyState>
+          <AudioPreview key={url} url={url} name={basenameOf(props.path)} />
         </div>
       );
     case "database":
@@ -1323,7 +1347,18 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
         <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
           <ViewActions onShare={onShareCurrentPath} />
           {recoveryNotices}
-          <EmptyState data-testid="view-binary" title="dohc cannot preview this type of file.">
+          <EmptyState
+            data-testid={kind === "pdf" ? "view-pdf" : "view-binary"}
+            icon={kind === "pdf" ? FileText : FileIcon}
+            title={
+              <>
+                <span className="mb-1 block font-medium text-ink">{basenameOf(props.path)}</span>
+                {kind === "pdf"
+                  ? "dohc cannot preview PDF files."
+                  : "dohc cannot preview this type of file."}
+              </>
+            }
+          >
             <OpenExternallyButton
               workspaceId={props.workspaceId}
               path={props.path}

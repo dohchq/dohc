@@ -3,7 +3,6 @@ import { numberColumns, OBJECT } from "./tableNumbers";
 import { makeGutterSvg } from "./blockControls";
 import {
   MENU_ACTIVE_OPTION,
-  MENU_ACTIVE_OPTION_BESIDE_CURRENT,
   MENU_ENTER,
   MENU_FRAME,
   MENU_ICON,
@@ -611,9 +610,6 @@ export function buildTableMenu(
   menu.setAttribute("aria-label", "Table controls");
   menu.tabIndex = -1;
   menu.id = menuId;
-  const activeClass = rows.some((row) => row.checked)
-    ? MENU_ACTIVE_OPTION_BESIDE_CURRENT
-    : MENU_ACTIVE_OPTION;
   const buttons = rows.map((row, index) => {
     if (row.separatorBefore) {
       const line = ownerDocument.createElement("div");
@@ -627,7 +623,7 @@ export function buildTableMenu(
     button.tabIndex = -1;
     button.setAttribute("role", row.role ?? "menuitem");
     if (row.role) button.setAttribute("aria-checked", String(!!row.checked));
-    button.className = `dohc-table-menu__item ${MENU_ROW} ${activeClass} ${
+    button.className = `dohc-table-menu__item ${MENU_ROW} ${MENU_ACTIVE_OPTION} ${
       row.destructive
         ? MENU_ROW_TONE.danger
         : row.checked
