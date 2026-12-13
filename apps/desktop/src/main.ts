@@ -7499,7 +7499,7 @@ function createCollectionAutomationsFor(
       ),
     // A watcher batch reaches the executor before the engine records it.
     recorded: async () => {
-      await activity.engineCaptureFor(workspaceId)?.flush();
+      await activity.engineCaptureFor(workspaceId)?.flush({ watcherOnly: true });
     },
     roster: () => shareRosters.forRun(workspaceId),
     cachedRoster: () => shareRosters.cached(workspaceId),

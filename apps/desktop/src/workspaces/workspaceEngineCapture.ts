@@ -1004,8 +1004,9 @@ export interface WorkspaceEngineCapture {
   // Journaled edits only. Owner-outbox acknowledgements use their live lane.
   onDurableLocalChange(handler: (path: string) => void): () => void;
   readonly shuttingDown: boolean;
-  // Resolves when everything enqueued so far has been captured.
-  flush(): Promise<void>;
+  // The automation index can list recorded Collections
+  // while the engine is still importing their note IDs.
+  flush(options?: { watcherOnly: true }): Promise<void>;
   // Captures files the watcher has not reported yet. It scans the whole folder.
   captureUnreported(): Promise<void>;
   // Stops accepting work and resolves once in-flight capture is durably
@@ -2377,7 +2378,14 @@ export function createWorkspaceEngineCapture(
       provider: EngineYdocProviderSession;
     }
   >();
-  let pendingCollectionAdoptionDrain: Promise<void> | null = null;
+  type Adoption = CollectionPendingAdoptionsPage["adoptions"][number];
+  type AdoptionPass = {
+    versionId: string | null;
+    cursor: CollectionPendingAdoptionCursor | null;
+    pending: Set<string>;
+  };
+  let backgroundAdoption: AdoptionPass | null = null;
+  let needsAdoptionReconcile = false;
 
   const publishCaptureOutcome = (): void => {
     const failure =
@@ -5237,10 +5245,11 @@ export function createWorkspaceEngineCapture(
   // going. Rethrows so enqueue's catch still logs via onError. An engine
   // still taking in files is busy, not broken (`isCaptureBusy`): that
   // answer leaves the previous outcome standing.
-  async function reportCaptureOutcome(task: () => Promise<boolean>): Promise<void> {
-    let ok: boolean;
+  async function reportCaptureOutcome(task: () => Promise<boolean | void>): Promise<void> {
+    let ok: boolean | void;
     try {
       ok = await task();
+      if (ok === undefined) return; // A continuation reports failures only.
       storeRefused = null;
       storeRefusedDetail = null;
     } catch (error) {
@@ -5256,137 +5265,212 @@ export function createWorkspaceEngineCapture(
     emitCaptureOutcome(ok);
   }
 
-  function drainPendingCollectionAdoptions(engine: CaptureVersionedTextStore): Promise<void> {
-    if (pendingCollectionAdoptionDrain !== null) {
-      return pendingCollectionAdoptionDrain;
-    }
-    const pending = drainPendingCollectionAdoptionsOnce(engine).finally(() => {
-      if (pendingCollectionAdoptionDrain === pending) {
-        pendingCollectionAdoptionDrain = null;
-      }
-    });
-    pendingCollectionAdoptionDrain = pending;
-    return pending;
+  // Run one page per turn on the capture chain. An explicit drain takes over
+  // inline because its continuation could be queued behind the drain.
+  function scheduleCollectionAdoptions(engine: CaptureVersionedTextStore): void {
+    if (
+      !engine.listPendingCollectionAdoptions ||
+      backgroundAdoption ||
+      stopped ||
+      captureWaitAbort.signal.aborted
+    )
+      return;
+    const pass: AdoptionPass = { versionId: null, cursor: null, pending: new Set() };
+    backgroundAdoption = pass;
+    const next = () =>
+      enqueue("collection adoption", () =>
+        reportCaptureOutcome(async () => {
+          if (pass !== backgroundAdoption) return;
+          let more = false;
+          try {
+            if (stopped || captureWaitAbort.signal.aborted) return;
+            if (pass.versionId !== null && pass.versionId !== (await activeVersionIdOf(engine))) {
+              pass.cursor = null;
+              pass.pending.clear();
+              pass.versionId = null;
+            }
+            more = await adoptPage(engine, pass, true);
+            if (more) next();
+          } finally {
+            if (!more) backgroundAdoption = null;
+          }
+        }),
+      );
+    next();
   }
 
-  async function drainPendingCollectionAdoptionsOnce(
+  async function drainPendingCollectionAdoptions(engine: CaptureVersionedTextStore): Promise<void> {
+    backgroundAdoption = null;
+    const pass: AdoptionPass = { versionId: null, cursor: null, pending: new Set() };
+    while (await adoptPage(engine, pass, false)) {
+      // Finish the pass on this turn.
+    }
+  }
+
+  async function adoptPage(
     engine: CaptureVersionedTextStore,
-  ): Promise<void> {
-    const workspace = { workspaceId, rootPath, attachmentId };
-    let cursor: CollectionPendingAdoptionCursor | null = null;
-    let found = false;
-    let reconcileReady = false;
-    const pendingAdoptionKeys = new Set<string>();
-    do {
-      const pending: CollectionPendingAdoptionsPage | undefined =
-        await engine.listPendingCollectionAdoptions?.({
-          ...(cursor !== null ? { cursor } : {}),
-        });
-      if (!pending) return;
-      found ||= pending.adoptions.length > 0;
-      for (const adoption of pending.adoptions) {
-        const adoptionKey =
-          `${adoption.versionId}\0${adoption.recordId}\0` +
-          `${adoption.objectId}\0${adoption.filePath}`;
-        pendingAdoptionKeys.add(adoptionKey);
-        let retained = pendingCollectionAdoptionProviders.get(adoptionKey);
-        try {
-          const live = liveYDocSessions.get(adoption.filePath);
-          if (live !== undefined && !live.orphaned) {
-            if (
-              live.versionId !== adoption.versionId ||
-              live.publicSession?.objectId !== adoption.objectId ||
-              live.publicSession.contentKind !== "richdoc"
-            ) {
-              continue;
-            }
-            if (live.closing || live.status === "failing-close" || live.publicSession === null) {
-              continue;
-            }
-            const borrowed = borrowRecordSession(live);
-            try {
-              await live.session.adoptCollectionRecord?.();
-            } finally {
-              await borrowed.close();
-            }
-            continue;
-          }
-          await options.rustEngineSessions.run(
-            workspace,
-            async (binding) => {
-              if (retained !== undefined && retained.binding.workspace !== binding.workspace) {
-                const evicted = retained;
-                retained = undefined;
-                try {
-                  await evicted.provider.evict();
-                } catch (error) {
-                  onError(`collection adoption provider eviction of ${adoption.filePath}`, error);
-                }
-              }
-              let provider = retained?.provider;
-              if (provider === undefined) {
-                const openProvider =
-                  options.openRustYDocProviderSession ?? openEngineYdocProviderSession;
-                provider = await openProvider({
-                  transport: binding.client as EngineTransport,
-                  workspace: binding.workspace,
-                  versionId: adoption.versionId,
-                  path: adoption.filePath,
-                  expectedObjectId: adoption.objectId,
-                  contentKind: "richdoc",
-                  seedAbsentLineage: true,
-                  largeSeed: { workspaceId, maxBytes: WYSIWYG_MARKDOWN_THRESHOLD_BYTES },
-                  // File-backed adoption state needs no draft writer; terminal eviction releases its lease.
-                  onRemoteUpdate: () => undefined,
-                });
-                retained = { binding, provider };
-              }
-              // Keep the imported lineage durable until reconciliation applies the
-              // record id. A seed-only settling close can prove the artifact already
-              // covers the document and prune the lineage before adoption uses it.
-              await provider.evict();
-            },
-            { retryTransportErrors: true },
-          );
-          pendingCollectionAdoptionProviders.delete(adoptionKey);
-          reconcileReady = true;
-        } catch (error) {
-          if (error instanceof YdocOwnerDraftPendingError) {
-            continue;
-          }
-          // Every unconfirmed eviction — busy, cancelled while queued, or any
-          // other failure — leaves the daemon session live and its lease
-          // held. Deleting the only handle here would leak that lease:
-          // adoption then keeps waiting, and later drains can only open
-          // another provider into the same lease. Retain until eviction is
-          // confirmed. A daemon restart makes the handle stale; the binding check
-          // above replaces it then. The not-pending sweep below releases it
-          // once the adoption clears.
-          if (retained !== undefined) {
-            pendingCollectionAdoptionProviders.set(adoptionKey, retained);
-          } else {
-            pendingCollectionAdoptionProviders.delete(adoptionKey);
-          }
-          // A refusal that clears by itself leaves the adoption pending; a
-          // later drain pass retries it.
-          if (isTransientEngineRefusal(error)) {
-            continue;
-          }
-          onError(`collection adoption of ${adoption.filePath}`, error);
+    pass: AdoptionPass,
+    background: boolean,
+  ): Promise<boolean> {
+    const page = await engine.listPendingCollectionAdoptions?.({
+      ...(pass.cursor ? { cursor: pass.cursor } : {}),
+      ...(background ? { limit: 8 } : {}),
+    });
+    if (!page) return false;
+    if (background && !pass.cursor && page.adoptions[0]) {
+      pass.versionId = page.adoptions[0].versionId;
+      // A grid editor can borrow a note that opened before its folder
+      // became a Collection. That edit won't open a new session here.
+      for (const live of liveYDocSessions.values()) {
+        if (
+          live.publicSession?.contentKind === "richdoc" &&
+          !live.orphaned &&
+          !page.adoptions.some((row) => row.filePath === live.path)
+        ) {
+          await adoptAhead(engine, live.versionId, live.path);
         }
       }
-      cursor = pending.nextCursor;
-    } while (cursor !== null);
-    await releaseRetainedCollectionAdoptionProviders(pendingAdoptionKeys);
-    if (!found || !reconcileReady) return;
-    await engine.reconcileCapture?.();
+    }
+    for (const adoption of page.adoptions) await adoptRecord(pass, adoption);
+    pass.cursor = page.nextCursor;
+    if (pass.cursor !== null) return true;
+    await releaseRetainedCollectionAdoptionProviders((key) => !pass.pending.has(key));
+    if (needsAdoptionReconcile) {
+      await engine.reconcileCapture?.();
+      needsAdoptionReconcile = false;
+    }
+    return false;
+  }
+
+  async function adoptAhead(
+    engine: CaptureVersionedTextStore,
+    versionId: string,
+    path: string,
+  ): Promise<void> {
+    const pass = backgroundAdoption;
+    if (!pass || (pass.versionId && pass.versionId !== versionId)) return;
+    // Valid record ids sort after their prefix. A cursor just before this
+    // path's first id also finds handwritten records whose id isn't on disk.
+    const page = await engine.listPendingCollectionAdoptions?.({
+      cursor: { filePath: path, recordId: "rec_" },
+      limit: 1,
+    });
+    const candidate = page?.adoptions[0];
+    if (candidate?.filePath === path && candidate.versionId === versionId) {
+      await adoptRecord(pass, candidate);
+    }
+  }
+
+  async function adoptRecord(pass: AdoptionPass, adoption: Adoption): Promise<void> {
+    const workspace = { workspaceId, rootPath, attachmentId };
+    const adoptionKey =
+      `${adoption.versionId}\0${adoption.recordId}\0` +
+      `${adoption.objectId}\0${adoption.filePath}`;
+    if (pendingCollectionAdoptionProviders.has(adoptionKey)) pass.pending.add(adoptionKey);
+    let retained = pendingCollectionAdoptionProviders.get(adoptionKey);
+    try {
+      const live = liveYDocSessions.get(adoption.filePath);
+      if (live !== undefined && !live.orphaned) {
+        if (
+          live.versionId !== adoption.versionId ||
+          live.publicSession?.objectId !== adoption.objectId ||
+          live.publicSession.contentKind !== "richdoc"
+        ) {
+          return;
+        }
+        if (live.closing || live.status === "failing-close" || live.publicSession === null) {
+          return;
+        }
+        const borrowed = borrowRecordSession(live);
+        try {
+          await live.session.adoptCollectionRecord?.();
+        } finally {
+          await borrowed.close();
+        }
+        return;
+      }
+      await options.rustEngineSessions.run(
+        workspace,
+        async (binding) => {
+          if (retained !== undefined && retained.binding.workspace !== binding.workspace) {
+            const evicted = retained;
+            retained = undefined;
+            try {
+              await evicted.provider.evict();
+            } catch (error) {
+              onError(`collection adoption provider eviction of ${adoption.filePath}`, error);
+            }
+          }
+          let provider = retained?.provider;
+          if (provider === undefined) {
+            const openProvider =
+              options.openRustYDocProviderSession ?? openEngineYdocProviderSession;
+            provider = await openProvider({
+              transport: binding.client as EngineTransport,
+              workspace: binding.workspace,
+              versionId: adoption.versionId,
+              path: adoption.filePath,
+              expectedObjectId: adoption.objectId,
+              contentKind: "richdoc",
+              seedAbsentLineage: true,
+              largeSeed: { workspaceId, maxBytes: WYSIWYG_MARKDOWN_THRESHOLD_BYTES },
+              // File-backed adoption state needs no draft writer; terminal eviction releases its lease.
+              onRemoteUpdate: () => undefined,
+            });
+            retained = { binding, provider };
+          }
+          // Adopt on the engine's own turn so a final reconcile need not
+          // project a whole folder of notes at once. Leave drafts and drift
+          // to the ordinary reconciliation checks.
+          try {
+            if (
+              !provider.ownerBound &&
+              !provider.unsettled &&
+              provider.head === "present" &&
+              provider.headSha256
+            ) {
+              const disk = await digestSettledFile(rootPath, adoption.filePath);
+              if (disk.kind === "sha256" && disk.sha256 === provider.headSha256)
+                await provider.adoptCollectionRecord?.();
+            }
+          } finally {
+            await provider.evict();
+            retained = undefined;
+            pendingCollectionAdoptionProviders.delete(adoptionKey);
+            needsAdoptionReconcile = true;
+          }
+        },
+        { retryTransportErrors: true },
+      );
+    } catch (error) {
+      // Every unconfirmed eviction — busy, cancelled while queued, or any
+      // other failure — leaves the daemon session live and its lease
+      // held. Deleting the only handle here would leak that lease:
+      // adoption then keeps waiting, and later drains can only open
+      // another provider into the same lease. Retain until eviction is
+      // confirmed. A daemon restart makes the handle stale; the binding check
+      // above replaces it then. The not-pending sweep below releases it
+      // once the adoption clears.
+      if (retained !== undefined) {
+        pass.pending.add(adoptionKey);
+        pendingCollectionAdoptionProviders.set(adoptionKey, retained);
+      } else {
+        pendingCollectionAdoptionProviders.delete(adoptionKey);
+      }
+      // A refusal that clears by itself leaves the adoption pending; a
+      // later drain pass retries it.
+      if (error instanceof YdocOwnerDraftPendingError || isTransientEngineRefusal(error)) {
+        return;
+      }
+      onError(`collection adoption of ${adoption.filePath}`, error);
+    }
   }
 
   async function releaseRetainedCollectionAdoptionProviders(
-    pendingAdoptionKeys: ReadonlySet<string>,
+    release: (key: string, provider: EngineYdocProviderSession) => boolean,
   ): Promise<void> {
     for (const [adoptionKey, retained] of pendingCollectionAdoptionProviders) {
-      if (pendingAdoptionKeys.has(adoptionKey)) continue;
+      if (!release(adoptionKey, retained.provider)) continue;
       try {
         await retained.provider.evict();
         if (pendingCollectionAdoptionProviders.get(adoptionKey) === retained) {
@@ -5455,10 +5539,7 @@ export function createWorkspaceEngineCapture(
         }
         const healthy = captureWorks(status);
         if (status === undefined || (status.running && !status.terminal)) {
-          await drainPendingCollectionAdoptions(engine).catch((error: unknown) => {
-            // Busy leaves a healthy outcome standing; it cannot hide a degraded one.
-            if (healthy || !isCaptureBusy(error)) throw error;
-          });
+          scheduleCollectionAdoptions(engine);
         }
         return healthy;
       }).finally(() => {
@@ -5579,6 +5660,17 @@ export function createWorkspaceEngineCapture(
       // version work, and Y.Doc work therefore share one daemon workspace lease.
       const engine = await engineStore();
       const versionId = await activeVersionIdOf(engine);
+      if (backgroundAdoption && input.contentKind === "richdoc") {
+        await adoptAhead(engine, versionId, input.path).catch((error: unknown) => {
+          if (!isTransientEngineRefusal(error))
+            onError(`collection adoption of ${input.path}`, error);
+        });
+      }
+      if (pendingCollectionAdoptionProviders.size > 0) {
+        await releaseRetainedCollectionAdoptionProviders(
+          (_, provider) => provider.path === input.path,
+        );
+      }
       // Provider tokens repeat after a daemon restart. Give save observers
       // identities that belong to this logical session; reserve 0 for open.
       let saveStateTokens = 0;
@@ -9363,6 +9455,7 @@ export function createWorkspaceEngineCapture(
           // Fork from exactly what's on disk right now — capture the latest
           // edits first so the new version starts as a faithful copy.
           await engine.flushCapture?.();
+          await drainPendingCollectionAdoptions(engine);
           const version = await engine.createNamedVersion({
             workspaceId,
             name,
@@ -10920,12 +11013,17 @@ export function createWorkspaceEngineCapture(
       });
     },
 
-    flush() {
+    flush(flushOptions) {
       if (captureWaitAbort.signal.aborted) {
         return Promise.reject(captureWaitAbort.signal.reason);
       }
       return enqueueResult("flush capture", async () => {
         const engine = await engineStore();
+        if (flushOptions?.watcherOnly) {
+          await engine.flushCapture?.();
+          scheduleCollectionAdoptions(engine);
+          return;
+        }
         await drainPendingCollectionAdoptions(engine);
         await engine.flushCapture?.();
         await drainPendingCollectionAdoptions(engine);
@@ -10965,7 +11063,7 @@ export function createWorkspaceEngineCapture(
       } finally {
         captureWaitAbort.abort();
         admittedCaptureWaitAbort.abort(captureWaitAbort.signal.reason);
-        await releaseRetainedCollectionAdoptionProviders(new Set());
+        await releaseRetainedCollectionAdoptionProviders(() => true);
         // App quit may abandon a dead generation's retained release obligation:
         // the daemon process exits immediately afterward and releases every
         // workspace/session lease. Interactive lifecycle operations never use
