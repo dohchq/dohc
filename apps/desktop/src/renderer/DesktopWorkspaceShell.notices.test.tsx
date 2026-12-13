@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ENGINE_STORE_BACKUP_DIR } from "../ipc/bridgeConstants";
 import {
   DesktopWorkspaceShell,
   WORKSPACE,
@@ -20,7 +21,7 @@ import "./CollectionPage";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { ENGINE_STORE_BACKUP_DIR } from "../ipc/bridgeContract";
+
 import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 
 import type { Workspace } from "./DesktopWorkspaceShell";

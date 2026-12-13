@@ -1,3 +1,4 @@
+import { engineStoreRefusalRecovery } from "./bridgeConstants";
 import { randomUUID } from "node:crypto";
 import { normalizeRootPath } from "@dohc/workspace-core";
 import { shareCaptureNoticeState } from "../workspaces/shareCaptureNotice";
@@ -8,7 +9,6 @@ import {
   sharedViewAccessOperations,
   SHARE_EDITING_NOT_READY_MESSAGE,
   type CheckSharedViewAccessResult,
-  engineStoreRefusalRecovery,
   UPDATING_ACCESS_MESSAGE,
 } from "./bridgeContract";
 import { registerOperations } from "./operationTable";

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_USER_SETTINGS } from "../../desktop/src/settings/userSettings";
 import {
   answerDemoJoinedLane,
   configureDemoDesktopBridge,
   demoExplorerMenu,
   demoLinkEdges,
+  demoUserSettings,
   searchDemoDocuments,
   type DemoBridgeDocument,
 } from "./demoDesktopBridge";
@@ -204,5 +206,9 @@ describe("a send that names its ids", () => {
       "message-0f8fad5b-d9cb-469f-a165-70867728950e",
       "message-7c9e6679-7425-40de-944b-e07fc1f90ae7",
     ]);
+  });
+
+  it("matches desktop DEFAULT_USER_SETTINGS when no chats are archived", () => {
+    expect(demoUserSettings([])).toEqual(DEFAULT_USER_SETTINGS);
   });
 });

@@ -493,30 +493,34 @@ const EMPTY_ROWS: readonly OrphanedDraftRow[] = [];
 // that use this (the close-warning dialog and the notice center) must not
 // depend on any path still existing.
 export function useAllOrphanedDrafts(): readonly OrphanedDraftRow[] {
-  return useSyncExternalStore(subscribe, () => {
-    if (allRowsCache && allRowsCache.version === storeVersion) {
-      return allRowsCache.rows;
-    }
-    const rows: OrphanedDraftRow[] = [];
-    for (const [key, kept] of drafts) {
-      const [workspaceId, path] = JSON.parse(key) as [string, string];
-      const workspaceLabel = workspaceLabels.get(workspaceId) ?? workspaceId;
-      for (const draft of kept) {
-        rows.push({
-          workspaceId,
-          workspaceLabel,
-          path,
-          draft,
-          persisted: isOrphanedDraftStored(draft.id),
-        });
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      if (allRowsCache && allRowsCache.version === storeVersion) {
+        return allRowsCache.rows;
       }
-    }
-    allRowsCache = {
-      version: storeVersion,
-      rows: rows.length === 0 ? EMPTY_ROWS : rows,
-    };
-    return allRowsCache.rows;
-  });
+      const rows: OrphanedDraftRow[] = [];
+      for (const [key, kept] of drafts) {
+        const [workspaceId, path] = JSON.parse(key) as [string, string];
+        const workspaceLabel = workspaceLabels.get(workspaceId) ?? workspaceId;
+        for (const draft of kept) {
+          rows.push({
+            workspaceId,
+            workspaceLabel,
+            path,
+            draft,
+            persisted: isOrphanedDraftStored(draft.id),
+          });
+        }
+      }
+      allRowsCache = {
+        version: storeVersion,
+        rows: rows.length === 0 ? EMPTY_ROWS : rows,
+      };
+      return allRowsCache.rows;
+    },
+    () => EMPTY_ROWS,
+  );
 }
 
 // Test seam: counts the mutations this run has made. Resetting the store is

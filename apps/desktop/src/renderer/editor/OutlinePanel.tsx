@@ -379,11 +379,12 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
   // document has not received that heading yet, keep one lightweight editor
   // update listener until it appears instead of silently losing the jump.
   useEffect(() => {
-    if (!editor || !headingTarget) return;
+    if (!editor || editor.isDestroyed || !headingTarget) return;
     let cleanupFlash: (() => void) | undefined;
     let firstFrame = 0;
     let secondFrame = 0;
     const applyTarget = () => {
+      if (editor.isDestroyed) return;
       const heading = resolveOutlineHeadingTarget(extractOutline(editor.state.doc), headingTarget);
       if (!heading) return;
       editor.off("update", applyTarget);
@@ -412,7 +413,7 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
   // length. Every signal that can move content under that line schedules
   // one frame.
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     const scrollEl = findScrollParent(containerRef.current);
     if (!scrollEl) return;
 
@@ -420,6 +421,7 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
     let needsHitTest = true;
     const updateActiveHeading = () => {
       frame = 0;
+      if (editor.isDestroyed) return;
       const forceHitTest = needsHitTest;
       needsHitTest = false;
       const current = outlineRef.current;
@@ -446,6 +448,7 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleUpdate);
     const observedElements = new Set<HTMLElement>();
     const refreshResizeTargets = () => {
+      if (editor.isDestroyed) return;
       const nextElements = new Set<HTMLElement>([
         scrollEl,
         editor.view.dom,

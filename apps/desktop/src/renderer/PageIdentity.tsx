@@ -102,7 +102,11 @@ function useLiveOpensWithH1(ydoc: Y.Doc | null): boolean {
     },
     [ydoc],
   );
-  return useSyncExternalStore(subscribe, () => (ydoc ? bodySequenceOpensWithH1(ydoc) : false));
+  return useSyncExternalStore(
+    subscribe,
+    () => (ydoc ? bodySequenceOpensWithH1(ydoc) : false),
+    () => false,
+  );
 }
 
 const TITLE_FIELD =

@@ -1,6 +1,8 @@
 import { ArrowUpRight, Layers } from "lucide-react";
 import { createPortal } from "react-dom";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,54 +11,39 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { SyncStatusResult, WorkspaceSummary } from "../../desktop/src/ipc/bridgeContract";
+import type { Command } from "../../desktop/src/renderer/CommandPalette";
+import { COMMAND_ROWS } from "../../desktop/src/renderer/commands/commandRows";
 import {
   admitCollectionChanges,
   openCollectionChangeShell,
 } from "../../desktop/src/renderer/collectionChangeShells";
-import { CommandPalette, type Command } from "../../desktop/src/renderer/CommandPalette";
-import { COMMAND_ROWS } from "../../desktop/src/renderer/commands/commandRows";
-import {
-  MarkdownEditor,
-  type MarkdownEditorHandle,
-} from "../../desktop/src/renderer/editor/MarkdownEditor";
+import type { MarkdownEditorHandle } from "../../desktop/src/renderer/editor/MarkdownEditor";
 import { DocumentControls, ViewActions } from "../../desktop/src/renderer/fileInspectorUi";
 import { PageIdentity } from "../../desktop/src/renderer/PageIdentity";
 import { PropertiesPanel } from "../../desktop/src/renderer/PropertiesPanel";
-import { QuickOpenPalette } from "../../desktop/src/renderer/QuickOpenPalette";
 import { Titlebar } from "../../desktop/src/renderer/Titlebar";
 import { ActivityBar } from "../../desktop/src/renderer/workbench/ActivityBar";
-import { DeleteCollectionRecordDialog } from "../../desktop/src/renderer/DeleteCollectionRecordDialog";
-import { TransactionalCollectionPage } from "../../desktop/src/renderer/TransactionalCollectionPage";
 import { Menu, MENU_SEPARATOR, type MenuEntry } from "../../desktop/src/renderer/ui/Menu";
 import {
   applyFrontmatter,
+  displayFrontmatterValue,
+  orderFrontmatter,
   parseFrontmatter,
 } from "../../desktop/src/renderer/markdown/frontmatter";
-import { ChatsView, type ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
-import { ExplorerChatsSection } from "../../desktop/src/renderer/workbench/ExplorerChatsSection";
+import type { ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
 import { EditorTabs } from "../../desktop/src/renderer/workbench/EditorTabs";
-import {
-  EngineHistoryView,
-  type HistoryCollections,
-} from "../../desktop/src/renderer/workbench/EngineHistory";
-import type { GraphNode } from "../../desktop/src/renderer/workbench/graphData";
-import { GraphView } from "../../desktop/src/renderer/workbench/GraphView";
-import { graphChatOpenTarget } from "../../desktop/src/renderer/shell/chatOpenTarget";
+import type { HistoryCollections } from "../../desktop/src/renderer/workbench/EngineHistory";
 import { EmptyEditorGroup } from "../../desktop/src/renderer/workbench/EmptyEditorGroup";
 import { NoticeCenter } from "../../desktop/src/renderer/workbench/NoticeCenter";
 import {
   PendingSendNotices,
   PendingSendsProvider,
 } from "../../desktop/src/renderer/workbench/pendingSends";
-import { ReactionStoreProvider } from "../../desktop/src/renderer/workbench/reactionStore";
 import { EditorGroupFrame } from "../../desktop/src/renderer/workbench/tabRowActions";
 import {
   CHATS_TAB_PATH,
   GRAPH_TAB_PATH,
   parseTab,
-  siteTabPath,
-  transactionalCollectionTabPath,
 } from "../../desktop/src/renderer/workbench/workbenchState";
 import { WorkspaceSyncStatus } from "../../desktop/src/renderer/workbench/WorkspaceSyncStatus";
 import {
@@ -66,18 +53,40 @@ import {
 } from "../../desktop/src/renderer/shell/useShellError";
 import { WorkspaceSessionProvider } from "../../desktop/src/renderer/workspace/workspaceSession";
 import { matchShellShortcut } from "../../desktop/src/shortcuts/shortcutRegistry";
+import { DemoChunkBoundary } from "./DemoChunkBoundary";
 import { DEMO_EDITOR_GROUP_ID, DemoSidebar, type DemoWorkspaceDocument } from "./DemoSidebar";
-import { DemoAppFrame } from "./DemoAppFrame";
 import { DemoJob } from "./DemoJob";
+import { DemoMarkdownPreview, toggleTaskItemInMarkdown } from "./DemoMarkdownPreview";
 import { DemoPhoneBar } from "./DemoPhoneBar";
+import { loadDemoAppBundle } from "./demoAppBundles";
 import { DEMO_APPS, type DemoApp } from "./demoApps";
 import { DEMO_PEOPLE, demoChannelRecords } from "./demoChat";
-import { DEMO_COLLECTIONS, GUESTS, type DemoCollection } from "./demoCollection";
+import { DEMO_COLLECTIONS, type DemoCollection } from "./demoCollection";
+import {
+  appTab,
+  collectionTab,
+  DEMO_SYNC_STATUS,
+  DEMO_WORKSPACE,
+  FIXED_FILES,
+  FIXED_PATHS,
+  filename,
+  filenameStem,
+  JOB_GUESTS,
+  JOB_PLANNER,
+  NO_PATHS,
+  TAB_ICONS,
+  TAB_LABELS,
+  TRIP_STOPS,
+  WORKSPACE_ID,
+} from "./demoConstants";
+import type { DemoEditorFocusTarget, DemoPendingAction } from "./demoEarlyCapture";
 import { startDemoMoments } from "./demoScript";
 import type { DemoPanelId } from "./demoPanels";
 import {
   configureDemoDesktopBridge,
   DEMO_ASSET_PERSISTENCE_EVENT,
+  DEMO_ASSETS_HYDRATED_EVENT,
+  demoWorkspaceAssetsHydrated,
   demoWorkspaceAssetsPersistAcrossSessions,
   demoUserSettings,
   resolveDemoWorkspaceAssetUrl,
@@ -87,17 +96,11 @@ import {
   demoStorePersists,
   demoTimeline,
   getDemoState,
-  invokeDemoCollection,
   subscribeDemo,
   withFileMoment,
   type DemoState,
 } from "./demoStore";
-import {
-  DEMO_PAGES,
-  DEMO_PINNED_PAGES,
-  DEMO_WORKSPACE_NAME,
-  DEMO_AUTOMATION_FILES,
-} from "./demoWorkspace";
+import { DEMO_PAGES, DEMO_PINNED_PAGES } from "./demoWorkspace";
 import {
   collectWorkspacePaths,
   isPathAtOrBelow,
@@ -105,58 +108,38 @@ import {
   rewritePathPrefix,
 } from "./demoWorkspacePaths";
 
+const loadMarkdownEditor = () => import("./DemoMarkdownEditor");
+const loadCollectionView = () => import("./DemoCollectionView");
+const loadChatsView = () => import("./DemoChatsView");
+const loadGraphView = () => import("./DemoGraphView");
+const loadHistoryView = () => import("./DemoHistoryView");
+const loadAppFrame = () => import("./DemoAppFrame");
+const loadSearchView = () => import("./DemoSearchView");
+const loadOverlays = () => import("./DemoOverlays");
+
+const LazyMarkdownEditor = lazy(loadMarkdownEditor);
+const LazyCollectionView = lazy(loadCollectionView);
+const LazyChatsView = lazy(loadChatsView);
+const LazyExplorerChatsSection = lazy(() =>
+  loadChatsView().then((module) => ({ default: module.DemoExplorerChatsSection })),
+);
+const LazyGraphView = lazy(loadGraphView);
+const LazyHistoryView = lazy(loadHistoryView);
+const LazyDemoAppFrame = lazy(() =>
+  loadAppFrame().then((module) => ({ default: module.DemoAppFrame })),
+);
+const LazyCommandPalette = lazy(() =>
+  loadOverlays().then((module) => ({ default: module.CommandPalette })),
+);
+const LazyQuickOpenPalette = lazy(() =>
+  loadOverlays().then((module) => ({ default: module.QuickOpenPalette })),
+);
+const LazyDeleteCollectionRecordDialog = lazy(() =>
+  loadOverlays().then((module) => ({ default: module.DeleteCollectionRecordDialog })),
+);
+
 type SaveState = "saved" | "saving";
 
-const WORKSPACE_ID = "marketing-demo";
-
-const DEMO_WORKSPACE: WorkspaceSummary = {
-  workspaceId: WORKSPACE_ID,
-  rootPath: DEMO_WORKSPACE_NAME,
-  kind: "personal",
-  mode: "local-first",
-};
-
-// The demo keeps every edit in this browser and has no sync to report.
-const DEMO_SYNC_STATUS: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: null,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
-};
-
-const appTab = (app: DemoApp) => siteTabPath(app.root);
-const collectionTab = (collection: DemoCollection) =>
-  transactionalCollectionTabPath(collection.path, collection.tableId);
-const tripActions = document.getElementById("trip-actions");
-const jobHost = document.getElementById("demo-job");
-const JOB_PLANNER = { tab: appTab(DEMO_APPS[0]!), name: DEMO_APPS[0]!.title };
-const JOB_GUESTS = { tab: collectionTab(GUESTS), name: GUESTS.description.name };
-const tripStops = [
-  { path: JOB_PLANNER.tab, hint: "Mark a deposit paid", icon: "folder" },
-  { path: JOB_GUESTS.tab, hint: "Check the Paid column", icon: "data" },
-  { path: appTab(DEMO_APPS[1]!), hint: "Split an expense", icon: "ramen" },
-];
-const TAB_LABELS: ReadonlyMap<string, string> = new Map([
-  ...DEMO_APPS.map((app) => [appTab(app), app.title] as const),
-  ...DEMO_COLLECTIONS.map(
-    (collection) => [collectionTab(collection), collection.description.name] as const,
-  ),
-  [GRAPH_TAB_PATH, "Graph"],
-  [CHATS_TAB_PATH, "Chats"],
-]);
-const TAB_ICONS: ReadonlyMap<string, string> = new Map(
-  DEMO_APPS.flatMap((app) => (app.icon ? [[appTab(app), app.icon] as const] : [])),
-);
-// Files the visitor reads but does not edit, with their text. A Collection's
-// dataset.json opens as the Collection.
-const FIXED_FILES: ReadonlyMap<string, string> = new Map([
-  ...DEMO_APPS.flatMap((app) => Object.entries(app.files)),
-  ...DEMO_COLLECTIONS.map((collection) => [collection.path, ""] as const),
-  ...DEMO_AUTOMATION_FILES.map((file) => [file.path, file.text] as const),
-]);
-const FIXED_PATHS = [...FIXED_FILES.keys()];
 const PAGE_SETTLE_MS = 800;
 const MENTION_CANDIDATES = (["sam", "priya", "jonas", "mei", "sam-agent"] as const).map((id) => ({
   id: `${DEMO_PEOPLE[id].kind === "agent" ? "agent" : "user"}:${id}`,
@@ -217,14 +200,6 @@ function graphKey(state: DemoState): string {
   return `${state.history.length}:${moment}:${state.chat.messages.length}`;
 }
 
-function filename(path: string): string {
-  return path.split("/").pop() ?? path;
-}
-
-function filenameStem(path: string): string {
-  return filename(path).replace(/\.md$/i, "");
-}
-
 function currentTheme(): "light" | "dark" {
   return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
 }
@@ -262,10 +237,34 @@ const SESSION_ONLY_MESSAGES = {
     "This browser does not let the demo store images. Your images last until you close this tab.",
 } as const;
 
-// The demo has no editing pipeline, so no tab ever holds a set-aside draft.
-const NO_PATHS: ReadonlySet<string> = new Set();
+function preloadTabView(path: string): void {
+  const tab = demoTab(path);
+  if (!tab) return;
+  if (tab.kind === "app") {
+    void loadAppFrame();
+    void loadDemoAppBundle(tab.app.root).catch(() => {});
+  } else if (tab.kind === "collection") {
+    void loadCollectionView();
+  } else if (tab.kind === "graph") {
+    void loadGraphView();
+  } else if (tab.kind === "chats") {
+    void loadChatsView();
+  }
+}
 
-function ProductDemoWindow() {
+function preloadPanelView(panel: string): void {
+  if (panel === "search") void loadSearchView();
+  else if (panel === "chats") void loadChatsView();
+  else if (panel === "history") void loadHistoryView();
+}
+
+function ProductDemoWindow(props: {
+  initialActions?: readonly DemoPendingAction[];
+  onHydrated?: () => readonly DemoPendingAction[];
+}) {
+  const jobHost = typeof document !== "undefined" ? document.getElementById("demo-job") : null;
+  const tripActions =
+    typeof document !== "undefined" ? document.getElementById("trip-actions") : null;
   const {
     shellErrors,
     reportShellFailure,
@@ -305,6 +304,17 @@ function ProductDemoWindow() {
   const [pinnedApps, setPinnedApps] = useState<string[]>(() => DEMO_APPS.map((app) => app.root));
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const [showSource, setShowSource] = useState(false);
+  const [editorActivated, setEditorActivated] = useState(false);
+  const [editorAutoFocus, setEditorAutoFocus] = useState<DemoEditorFocusTarget | null>(null);
+  const [toggleFolders, setToggleFolders] = useState<readonly string[] | null>(null);
+  const [assetsHydrated, setAssetsHydrated] = useState(demoWorkspaceAssetsHydrated);
+  const [, setAssetVersion] = useState(0);
+  const [pendingTitleFocus, setPendingTitleFocus] = useState<{
+    path: string;
+    title: string;
+    selectionStart: number | null;
+    selectionEnd: number | null;
+  } | null>(null);
   const editorRef = useRef<MarkdownEditorHandle>(null);
   const saveTimer = useRef<number | null>(null);
   const sessionOnly = useRef<keyof typeof SESSION_ONLY_MESSAGES | null>(null);
@@ -452,6 +462,32 @@ function ProductDemoWindow() {
     };
   }, [clearIdentity, reportShellFailure]);
 
+  useEffect(() => {
+    const onAssetsHydrated = () => {
+      setAssetsHydrated(demoWorkspaceAssetsHydrated());
+      setAssetVersion((v) => v + 1);
+    };
+    if (demoWorkspaceAssetsHydrated()) onAssetsHydrated();
+    window.addEventListener(DEMO_ASSETS_HYDRATED_EVENT, onAssetsHydrated);
+    return () => window.removeEventListener(DEMO_ASSETS_HYDRATED_EVENT, onAssetsHydrated);
+  }, []);
+
+  // Atomically detach early SSR listeners and drain queued actions on commit,
+  // and remove build-time SSR placeholders in the same commit frame that portals
+  // mount the live DemoJob and trip action buttons so there is no layout shift.
+  const drainedRef = useRef(false);
+  const pendingReplayRef = useRef<DemoPendingAction[]>([]);
+  useLayoutEffect(() => {
+    for (const host of [jobHost, tripActions]) {
+      host?.querySelectorAll("[data-demo-ssr]").forEach((node) => node.remove());
+    }
+    if (!drainedRef.current) {
+      drainedRef.current = true;
+      const drained = props.onHydrated?.() ?? [];
+      pendingReplayRef.current = [...(props.initialActions ?? []), ...drained];
+    }
+  }, [jobHost, props.initialActions, props.onHydrated, tripActions]);
+
   const composeCurrentDocument = useCallback(
     (path = activePath, fallback = getDemoState().pages[path] ?? "") => {
       const editorMarkdown = path === activePath ? editorRef.current?.getMarkdown() : null;
@@ -584,10 +620,19 @@ function ProductDemoWindow() {
     };
   }, []);
 
+  const openTabsRef = useRef(openTabs);
+  openTabsRef.current = openTabs;
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
+
   const showDocument = useCallback((path: string) => {
+    if (!openTabsRef.current.includes(path)) {
+      openTabsRef.current = [...openTabsRef.current, path];
+    }
     setOpenTabs((current) => (current.includes(path) ? current : [...current, path]));
     setRecentPaths((current) => [path, ...current.filter((entry) => entry !== path)].slice(0, 20));
     setShowSource(false);
+    activePathRef.current = path;
     setActivePath(path);
     setSaveState("saved");
     // On a phone the side panel covers what just opened.
@@ -631,28 +676,14 @@ function ProductDemoWindow() {
         return;
       }
       if (!demoTab(target)) return refuseOpen();
-      if (target === activePath && activeTab !== null) {
+      if (target === activePathRef.current && openTabsRef.current.includes(target)) {
         if (phoneWidth()) setSidebarVisible(false);
         return;
       }
       flushActiveDraft();
       showDocument(target);
     },
-    [activePath, activeTab, flushActiveDraft, refuseOpen, showChats, showDocument],
-  );
-
-  const openChatThread = useCallback(
-    (node: GraphNode) => {
-      const target = graphChatOpenTarget(node);
-      if (target.surface === "channel") return showChats(target.nav);
-      const path =
-        target.surface === "file"
-          ? getDemoState().chat.threads.find((thread) => thread.id === target.thread.id)?.path
-          : null;
-      if (path) openDocument(path);
-      else showChats(null);
-    },
-    [openDocument, showChats],
+    [flushActiveDraft, refuseOpen, showChats, showDocument],
   );
 
   const viewError = useCallback(
@@ -683,18 +714,23 @@ function ProductDemoWindow() {
   // the last one leaves the group empty.
   const closeTab = useCallback(
     (path: string) => {
-      const index = openTabs.indexOf(path);
+      const current = openTabsRef.current;
+      const index = current.indexOf(path);
       if (index < 0) return;
-      const remaining = openTabs.filter((tab) => tab !== path);
-      if (path === activePath) {
+      const remaining = current.filter((tab) => tab !== path);
+      openTabsRef.current = remaining;
+      if (path === activePathRef.current) {
         flushActiveDraft();
         setShowSource(false);
         const next = remaining[Math.min(index, remaining.length - 1)];
-        if (next) setActivePath(next);
+        if (next) {
+          activePathRef.current = next;
+          setActivePath(next);
+        }
       }
       setOpenTabs(remaining);
     },
-    [activePath, flushActiveDraft, openTabs],
+    [flushActiveDraft],
   );
 
   const closeOtherTabs = useCallback(
@@ -800,6 +836,8 @@ function ProductDemoWindow() {
       }
       storeDraft(path, newPageMarkdown(filenameStem(path)), true);
       showDocument(path);
+      setEditorActivated(true);
+      setEditorAutoFocus("start");
     },
     [emptyFolders, flushActiveDraft, showDocument, storeDraft],
   );
@@ -811,6 +849,8 @@ function ProductDemoWindow() {
       // React has published the new documents prop. Select it here so the new
       // file still opens in that same interaction.
       showDocument(path);
+      setEditorActivated(true);
+      setEditorAutoFocus("start");
     },
     [showDocument, storeDraft],
   );
@@ -1107,54 +1147,90 @@ function ProductDemoWindow() {
     onClick: toggleSource,
   });
 
+  const activateEditor = useCallback((target: DemoEditorFocusTarget = "end") => {
+    void loadMarkdownEditor().catch(() => undefined);
+    setEditorActivated(true);
+    setEditorAutoFocus(target);
+  }, []);
+
+  const clearEditorAutoFocus = useCallback(() => {
+    setEditorAutoFocus(null);
+  }, []);
+
+  const togglePreviewTask = useCallback(
+    (taskIndex: number, checked: boolean, expected?: { path: string; text: string }) => {
+      if (expected && expected.path !== activePath) return;
+      const currentFull = getDemoState().pages[activePath];
+      if (currentFull === undefined) return;
+      const parsed = parseFrontmatter(currentFull);
+      const nextBody = toggleTaskItemInMarkdown(parsed.body, taskIndex, checked, expected?.text);
+      if (nextBody === parsed.body) return;
+      storeDraft(activePath, applyFrontmatter(nextBody, parsed.meta));
+    },
+    [activePath, storeDraft],
+  );
+
   const chatsSection = (
-    <ExplorerChatsSection
-      workspaceId={WORKSPACE_ID}
-      chatsEnabled
-      chats={demoChannelRecords(demo.chat).map((channel) => ({
-        channelId: channel.id,
-        kind: channel.kind,
-        title: channel.name,
-        unreadCount: channel.unreadCount,
-      }))}
-      userSettings={userSettings}
-      agentFilter={{
-        hasSettings: true,
-        settingsAgents: [],
-        personalRosterHolds: () => null,
-        inJoinedWorkspace: false,
-        joinedEnded: false,
-      }}
-      onOpenChat={showChats}
-      onOpenAllChats={() => showChats(null)}
-    />
+    <DemoChunkBoundary key="chats-section" inline>
+      <Suspense fallback={null}>
+        <LazyExplorerChatsSection
+          workspaceId={WORKSPACE_ID}
+          chats={demoChannelRecords(demo.chat).map((channel) => ({
+            channelId: channel.id,
+            kind: channel.kind,
+            title: channel.name,
+            unreadCount: channel.unreadCount,
+          }))}
+          userSettings={userSettings}
+          onOpenChat={showChats}
+          onOpenAllChats={() => showChats(null)}
+        />
+      </Suspense>
+    </DemoChunkBoundary>
   );
   const chatsView = (
-    <ReactionStoreProvider workspaceId={WORKSPACE_ID}>
-      <ChatsView
-        key={chatsNav.key}
-        workspaceId={WORKSPACE_ID}
-        {...(chatsNav.nav ? { initialNav: chatsNav.nav } : {})}
-        onOpenFileChat={(thread) => thread.path && openDocument(thread.path)}
-        onOpenPath={openDocument}
-        onError={viewError}
-        onNotice={showSuccessNotice}
-        userSettings={userSettings}
-        mentionCandidates={MENTION_CANDIDATES}
-      />
-    </ReactionStoreProvider>
+    <DemoChunkBoundary key="chats">
+      <Suspense fallback={null}>
+        <LazyChatsView
+          workspaceId={WORKSPACE_ID}
+          navKey={chatsNav.key}
+          initialNav={chatsNav.nav}
+          onOpenFileChat={(thread) => thread.path && openDocument(thread.path)}
+          onOpenPath={openDocument}
+          onError={viewError}
+          onNotice={showSuccessNotice}
+          userSettings={userSettings}
+          mentionCandidates={MENTION_CANDIDATES}
+        />
+      </Suspense>
+    </DemoChunkBoundary>
   );
   const historyView = (
-    <EngineHistoryView
-      entries={history}
-      hasMore={false}
-      loadingMore={false}
-      onLoadMore={() => undefined}
-      collections={historyCollections}
-      onOpenMoment={(_momentId, path) => {
-        if (documents.some((document) => document.path === path) || FIXED_FILES.has(path))
-          openDocument(path);
-      }}
+    <DemoChunkBoundary key="history">
+      <Suspense fallback={null}>
+        <LazyHistoryView
+          entries={history}
+          collections={historyCollections}
+          onOpenMoment={(_momentId, path) => {
+            if (documents.some((document) => document.path === path) || FIXED_FILES.has(path))
+              openDocument(path);
+          }}
+        />
+      </Suspense>
+    </DemoChunkBoundary>
+  );
+
+  const markdownPreview = (
+    <DemoMarkdownPreview
+      value={activeBody}
+      docPath={activePath}
+      knownFiles={knownFiles}
+      resolveWorkspaceAssetUrl={resolveDemoWorkspaceAssetUrl}
+      assetsHydrated={assetsHydrated}
+      onOpenWikilink={openWikilink}
+      onToggleTask={(index, checked) => togglePreviewTask(index, checked)}
+      onPreloadEditor={() => void loadMarkdownEditor()}
+      onActivateEditor={(target) => activateEditor(target ?? "end")}
     />
   );
 
@@ -1193,12 +1269,22 @@ function ProductDemoWindow() {
           data-dohc-doc-pane=""
           hidden={showSource}
         >
-          <div className="group/topmatter">
+          <div
+            className="group/topmatter"
+            onFocusCapture={() => void loadMarkdownEditor().catch(() => undefined)}
+            onPointerEnter={() => void loadMarkdownEditor().catch(() => undefined)}
+          >
             <PageIdentity
               body={activeFullText}
               onChange={updateIdentity}
               filenameStem={filenameStem(activePath)}
-              onEnterBody={() => editorRef.current?.focus("start")}
+              onEnterBody={() => {
+                if (editorActivated && editorRef.current) editorRef.current.focus("start");
+                else {
+                  windowRef.current?.focus({ preventScroll: true });
+                  activateEditor("start");
+                }
+              }}
             />
             <PropertiesPanel
               body={activeFullText}
@@ -1206,18 +1292,55 @@ function ProductDemoWindow() {
               onShowSource={toggleSource}
             />
           </div>
-          <MarkdownEditor
-            key={activePath}
-            ref={editorRef}
-            value={activeBody}
-            onDirty={scheduleSave}
-            workspaceId={WORKSPACE_ID}
-            path={activePath}
-            knownFiles={knownFiles}
-            onOpenWikilink={openWikilink}
-            resolveWorkspaceAssetUrl={resolveDemoWorkspaceAssetUrl}
-            collab={null}
-          />
+          {editorActivated && assetsHydrated ? (
+            <DemoChunkBoundary
+              key={activeTab ?? "page"}
+              fallback={
+                <>
+                  <div
+                    role="status"
+                    className="mx-auto mb-3 flex max-w-[var(--dohc-editor-measure)] items-center justify-between gap-3 rounded-md border border-line bg-panel px-3 py-2 text-[12px] text-muted"
+                  >
+                    <span>The editor could not load. Reload the page to edit.</span>
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      className="shrink-0 cursor-pointer rounded-md border border-line bg-bg px-2.5 py-1 text-[12px] text-ink hover:bg-hover"
+                    >
+                      Reload page
+                    </button>
+                  </div>
+                  {markdownPreview}
+                </>
+              }
+              onError={() =>
+                reportShellFailure({
+                  identity: "demo-editor-load",
+                  message: "The editor could not load. Reload the page to edit.",
+                  action: { label: "Reload page", run: () => window.location.reload() },
+                })
+              }
+            >
+              <Suspense fallback={markdownPreview}>
+                <LazyMarkdownEditor
+                  key={activePath}
+                  ref={editorRef}
+                  value={activeBody}
+                  onDirty={scheduleSave}
+                  workspaceId={WORKSPACE_ID}
+                  path={activePath}
+                  knownFiles={knownFiles}
+                  onOpenWikilink={openWikilink}
+                  resolveWorkspaceAssetUrl={resolveDemoWorkspaceAssetUrl}
+                  collab={null}
+                  focusOnMount={editorAutoFocus}
+                  onFocused={clearEditorAutoFocus}
+                />
+              </Suspense>
+            </DemoChunkBoundary>
+          ) : (
+            markdownPreview
+          )}
         </div>
       </>
     );
@@ -1242,14 +1365,18 @@ function ProductDemoWindow() {
             aria-label={`Read-only source of ${app.entryPath}`}
           />
         )}
-        <DemoAppFrame
-          app={app}
-          theme={theme}
-          hidden={showSource}
-          onError={(message, cause, retry) =>
-            reportShellFailure({ message, cause, retry, identity: `demo-app-${app.root}` })
-          }
-        />
+        <DemoChunkBoundary key={activeTab ?? "app"}>
+          <Suspense fallback={<div className="flex min-h-0 flex-1 flex-col bg-bg" />}>
+            <LazyDemoAppFrame
+              app={app}
+              theme={theme}
+              hidden={showSource}
+              onError={(message, cause, retry) =>
+                reportShellFailure({ message, cause, retry, identity: `demo-app-${app.root}` })
+              }
+            />
+          </Suspense>
+        </DemoChunkBoundary>
       </>
     );
   } else if (activeView?.kind === "source") {
@@ -1265,54 +1392,43 @@ function ProductDemoWindow() {
   } else if (activeView?.kind === "collection") {
     const collection = activeView.collection;
     view = (
-      <div className="flex min-h-0 flex-1 flex-col" data-demo-collection={collection.path}>
-        <TransactionalCollectionPage
-          key={collection.path}
-          workspaceId={WORKSPACE_ID}
-          dataset={collection.description}
-          tableId={collection.tableId}
-          invoke={async (request) =>
-            invokeDemoCollection(collection.path, request.operationId, request.input)
-          }
-          recordsChanged={demo.revisions[collection.path] ?? 1}
-          onError={(fallback, error, retry, identity) =>
-            reportShellFailure({
-              message: fallback,
-              cause: error,
-              retry,
-              ...(identity !== undefined ? { identity } : {}),
-            })
-          }
-          onSettled={clearIdentity}
-          onNotice={(message) => reportShellFailure({ tone: "success", message })}
-          confirmDelete={(row) =>
-            new Promise((answer) =>
-              setDeletion({
-                recordId: row.id,
-                collectionName: collection.description.name,
-                answer,
-              }),
-            )
-          }
-        />
-      </div>
+      <DemoChunkBoundary key={activeTab ?? "collection"}>
+        <Suspense fallback={<div className="flex min-h-0 flex-1 flex-col bg-bg" />}>
+          <LazyCollectionView
+            workspaceId={WORKSPACE_ID}
+            collection={collection}
+            recordsChanged={demo.revisions[collection.path] ?? 1}
+            onReportShellFailure={reportShellFailure}
+            onSettled={clearIdentity}
+            confirmDelete={(row) => {
+              void loadOverlays();
+              return new Promise((answer) =>
+                setDeletion({
+                  recordId: row.id,
+                  collectionName: collection.description.name,
+                  answer,
+                }),
+              );
+            }}
+          />
+        </Suspense>
+      </DemoChunkBoundary>
     );
   } else if (activeView?.kind === "chats") {
     view = phone && sidebarVisible && activePanel === "chats" ? null : chatsView;
   } else if (activeView?.kind === "graph") {
     view = (
-      <div className="flex min-h-0 flex-1 flex-col">
-        <GraphView
-          workspaceId={WORKSPACE_ID}
-          activePath={null}
-          refreshKey={graphKey(demo)}
-          onOpenPath={openDocument}
-          onOpenChatThread={openChatThread}
-          chatMentionsAvailable
-          onError={viewError}
-          variant="page"
-        />
-      </div>
+      <DemoChunkBoundary key={activeTab ?? "graph"}>
+        <Suspense fallback={<div className="flex min-h-0 flex-1 flex-col bg-bg" />}>
+          <LazyGraphView
+            workspaceId={WORKSPACE_ID}
+            refreshKey={graphKey(demo)}
+            onOpenPath={openDocument}
+            onShowChats={showChats}
+            onError={viewError}
+          />
+        </Suspense>
+      </DemoChunkBoundary>
     );
   } else {
     view = (
@@ -1327,17 +1443,134 @@ function ProductDemoWindow() {
   }
 
   // Keep the job in view. On short screens make room for Priya's row below the steps.
-  const openFromPage = (open: () => void, showGuest = false) => {
-    setPalette(null);
-    setShowSource(false);
-    open();
-    windowRef.current?.focus({ preventScroll: true });
-    const steps =
-      showGuest && jobHost && window.innerHeight - jobHost.clientHeight < 540
-        ? jobHost.querySelector(".job-steps")
-        : null;
-    (steps ?? document.getElementById("demo"))?.scrollIntoView();
-  };
+  const openFromPage = useCallback(
+    (open: () => void, showGuest = false) => {
+      setPalette(null);
+      setShowSource(false);
+      open();
+      windowRef.current?.focus({ preventScroll: true });
+      const steps =
+        showGuest && jobHost && window.innerHeight - jobHost.clientHeight < 540
+          ? jobHost.querySelector(".job-steps")
+          : null;
+      (steps ?? document.getElementById("demo"))?.scrollIntoView();
+    },
+    [jobHost],
+  );
+
+  // Restore focus & caret into the live PageIdentity textarea once React
+  // commits an early SSR title edit so PageIdentity initializes titleDraft from
+  // the edited value instead of the stale seed.
+  useEffect(() => {
+    if (!pendingTitleFocus || activePath !== pendingTitleFocus.path) return;
+    const field = windowRef.current?.querySelector<HTMLTextAreaElement>(
+      'textarea[data-testid="page-title"]',
+    );
+    if (!field || field.value !== pendingTitleFocus.title) return;
+    field.focus();
+    if (pendingTitleFocus.selectionStart !== null && pendingTitleFocus.selectionEnd !== null) {
+      field.setSelectionRange(pendingTitleFocus.selectionStart, pendingTitleFocus.selectionEnd);
+    }
+    setPendingTitleFocus(null);
+  }, [activeFullText, activePath, pendingTitleFocus]);
+
+  // Replay interactions made on the SSR shell before React committed.
+  const replayedRef = useRef(false);
+  useEffect(() => {
+    const actions = pendingReplayRef.current;
+    if (replayedRef.current || actions.length === 0) return;
+    replayedRef.current = true;
+    pendingReplayRef.current = [];
+    const folderToggles: string[] = [];
+    for (let idx = 0; idx < actions.length; idx += 1) {
+      const action = actions[idx]!;
+      switch (action.kind) {
+        case "open-tab":
+          if (action.fromPage) openFromPage(() => openDocument(action.path), action.showGuest);
+          else openDocument(action.path);
+          break;
+        case "close-tab":
+          closeTab(action.path);
+          break;
+        case "open-history":
+          if (action.fromPage) openFromPage(showHistory);
+          else showHistory();
+          break;
+        case "select-panel":
+          selectPanel(action.panel);
+          break;
+        case "toggle-sidebar":
+          toggleSidebar();
+          break;
+        case "toggle-folder":
+          folderToggles.push(action.path);
+          break;
+        case "toggle-task":
+          togglePreviewTask(action.taskIndex, action.checked, {
+            path: action.path,
+            text: action.expectedText,
+          });
+          break;
+        case "edit-title": {
+          const existing = getDemoState().pages[action.path];
+          if (existing === undefined) break;
+          const parsed = parseFrontmatter(existing);
+          const currentTitle = displayFrontmatterValue(parsed.meta.title);
+          if (currentTitle !== action.expectedTitle) break;
+          if (action.title !== currentTitle) {
+            const nextMeta = { ...parsed.meta };
+            if (action.title.length === 0) delete nextMeta.title;
+            else nextMeta.title = action.title;
+            storeDraft(action.path, applyFrontmatter(existing, orderFrontmatter(nextMeta)));
+          }
+          const focusTakenLater = actions
+            .slice(idx + 1)
+            .some(
+              (later) =>
+                later.kind === "open-tab" ||
+                later.kind === "activate-editor" ||
+                later.kind === "open-quick-open" ||
+                later.kind === "open-wikilink",
+            );
+          if (action.focused && !focusTakenLater) {
+            setPendingTitleFocus({
+              path: action.path,
+              title: action.title,
+              selectionStart: action.selectionStart,
+              selectionEnd: action.selectionEnd,
+            });
+          }
+          break;
+        }
+        case "activate-editor":
+          activateEditor(action.target ?? "end");
+          break;
+        case "open-wikilink":
+          openWikilink(action.target);
+          break;
+        case "open-quick-open":
+          void loadOverlays();
+          setPalette("quick-open");
+          break;
+        case "phone-view":
+          selectPhoneView(action.view);
+          break;
+      }
+    }
+    if (folderToggles.length > 0) setToggleFolders(folderToggles);
+  }, [
+    activateEditor,
+    closeTab,
+    openDocument,
+    openFromPage,
+    openWikilink,
+    selectPanel,
+    selectPhoneView,
+    showHistory,
+    storeDraft,
+    togglePreviewTask,
+    toggleSidebar,
+  ]);
 
   const notices = (
     <NoticeCenter
@@ -1379,6 +1612,8 @@ function ProductDemoWindow() {
             disabled={!!deletion}
             onOpenTab={(path) => openFromPage(() => openDocument(path), true)}
             onOpenHistory={() => openFromPage(showHistory)}
+            onPointTab={preloadTabView}
+            onPointHistory={() => void loadHistoryView()}
             onOpenChannel={(name) =>
               openFromPage(() => {
                 const channel = demoChannelRecords(getDemoState().chat).find(
@@ -1393,14 +1628,24 @@ function ProductDemoWindow() {
         )}
       {tripActions &&
         createPortal(
-          tripStops.map(({ path, hint, icon }) => (
+          TRIP_STOPS.map(({ path, hint, icon }) => (
             <button
               key={path}
               type="button"
               disabled={!!deletion}
+              data-demo-trip-path={path}
+              onPointerEnter={() => preloadTabView(path)}
+              onFocus={() => preloadTabView(path)}
               onClick={() => openFromPage(() => openDocument(path))}
             >
-              <img src={`/${icon}.png`} width="38" height="38" alt="" />
+              <img
+                src={`/${icon}.png`}
+                width="38"
+                height="38"
+                alt=""
+                loading="lazy"
+                decoding="async"
+              />
               <span>
                 <strong>{TAB_LABELS.get(path)}</strong>
                 {hint}
@@ -1447,7 +1692,9 @@ function ProductDemoWindow() {
                   onSelectView={(view) => {
                     if (view !== "sharing") selectPanel(view);
                   }}
+                  onViewPointed={preloadPanelView}
                   onOpenGraph={() => openDocument(GRAPH_TAB_PATH)}
+                  onGraphPointed={() => void loadGraphView()}
                   onOpenSettings={openSettings}
                   notices={notices}
                 />
@@ -1484,12 +1731,26 @@ function ProductDemoWindow() {
                 onNotice={showSuccessNotice}
                 revealPaths={explorerReveal}
                 onRevealed={clearExplorerReveal}
+                toggleFolders={toggleFolders}
               />
 
               <main
                 // On a phone the side panel covers the editor, so nothing behind it takes focus.
                 inert={phone && sidebarVisible}
                 className="flex min-w-0 flex-1 flex-col bg-bg"
+                onPointerOverCapture={(event) => {
+                  const tab =
+                    event.target instanceof Element
+                      ? event.target.closest<HTMLElement>('[role="tab"][data-testid^="tab-"]')
+                      : null;
+                  const testId = tab?.dataset.testid;
+                  if (testId?.startsWith("tab-")) {
+                    const raw = testId.slice("tab-".length);
+                    preloadTabView(
+                      raw.startsWith("dohc://") ? `tab://${raw.slice("dohc://".length)}` : raw,
+                    );
+                  }
+                }}
                 onContextMenuCapture={(event) => {
                   tabMenuPoint.current = { x: event.clientX, y: event.clientY };
                 }}
@@ -1551,48 +1812,64 @@ function ProductDemoWindow() {
       ) : null}
       {deletion ? (
         <div className="demo-overlay">
-          <DeleteCollectionRecordDialog
-            collectionName={deletion.collectionName}
-            recordId={deletion.recordId}
-            onCancel={() => {
+          <DemoChunkBoundary
+            onClose={() => {
               deletion.answer(false);
               setDeletion(null);
             }}
-            onConfirm={() => {
-              deletion.answer(true);
-              setDeletion(null);
-            }}
-          />
+          >
+            <Suspense fallback={null}>
+              <LazyDeleteCollectionRecordDialog
+                collectionName={deletion.collectionName}
+                recordId={deletion.recordId}
+                onCancel={() => {
+                  deletion.answer(false);
+                  setDeletion(null);
+                }}
+                onConfirm={() => {
+                  deletion.answer(true);
+                  setDeletion(null);
+                }}
+              />
+            </Suspense>
+          </DemoChunkBoundary>
         </div>
       ) : null}
       {palette ? (
         <div className="demo-overlay">
-          {palette === "quick-open" ? (
-            <QuickOpenPalette
-              files={workspaceFiles}
-              recent={recentPaths}
-              pinned={pinnedPages}
-              onOpenPath={openDocument}
-              onClose={() => setPalette(null)}
-            />
-          ) : (
-            <CommandPalette
-              testId="command-palette"
-              toggleShortcut="command-palette"
-              commands={commands}
-              onClose={() => setPalette(null)}
-            />
-          )}
+          <DemoChunkBoundary onClose={() => setPalette(null)}>
+            <Suspense fallback={null}>
+              {palette === "quick-open" ? (
+                <LazyQuickOpenPalette
+                  files={workspaceFiles}
+                  recent={recentPaths}
+                  pinned={pinnedPages}
+                  onOpenPath={openDocument}
+                  onClose={() => setPalette(null)}
+                />
+              ) : (
+                <LazyCommandPalette
+                  testId="command-palette"
+                  toggleShortcut="command-palette"
+                  commands={commands}
+                  onClose={() => setPalette(null)}
+                />
+              )}
+            </Suspense>
+          </DemoChunkBoundary>
         </div>
       ) : null}
     </div>
   );
 }
 
-export function ProductDemo() {
+export function ProductDemo(props: {
+  initialActions?: readonly DemoPendingAction[];
+  onHydrated?: () => readonly DemoPendingAction[];
+}) {
   return (
     <WorkspaceSessionProvider workspaceId={WORKSPACE_ID}>
-      <ProductDemoWindow />
+      <ProductDemoWindow initialActions={props.initialActions} onHydrated={props.onHydrated} />
     </WorkspaceSessionProvider>
   );
 }

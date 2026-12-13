@@ -57,7 +57,12 @@
 </script>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <link rel="preload" href="/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/day.png" as="image" fetchpriority="high" media="(min-width: 601px) and (prefers-color-scheme: light)" />
+<link rel="preload" href="/night.png" as="image" fetchpriority="high" media="(min-width: 601px) and (prefers-color-scheme: dark)" />
+<link rel="preload" href="/day-small.png" as="image" fetchpriority="high" media="(max-width: 600px) and (prefers-color-scheme: light)" />
+<link rel="preload" href="/night-small.png" as="image" fetchpriority="high" media="(max-width: 600px) and (prefers-color-scheme: dark)" />
 <link rel="stylesheet" href="styles.css" />
+<!-- demo-ssr-properties -->
 <script>
   // Set theme before first paint to avoid a flash.
   (function () {
@@ -102,23 +107,11 @@
     </div>
   </section>
   <section class="demo-section" id="demo" aria-label="Interactive dohc workspace demo">
-    <div id="demo-job">
-      <div class="job job-intro">
-        <div>
-          <p class="job-eyebrow">Try the demo</p>
-          <h2>Help plan a trip to Lisbon</h2>
-          <p class="job-hint">Mark a deposit paid in the app, then find your change in the guest list.</p>
-        </div>
-      </div>
-    </div>
+    <!-- demo-ssr-early-doc -->
+    <div id="demo-job"><!-- demo-ssr-job --></div>
     <div class="demo-stage">
-      <div id="desktop-demo" role="group" aria-label="Interactive demo of the dohc desktop app">
-        <div class="demo-loading" role="status">
-          <span class="demo-loading-mark" aria-hidden="true">dohc</span>
-          <p data-demo-status>Loading workspace…</p>
-          <button type="button" data-demo-retry hidden>Try again</button>
-        </div>
-      </div>
+      <div id="desktop-demo" role="group" aria-label="Interactive demo of the dohc desktop app"><!-- demo-ssr-shadow --></div>
+      <!-- demo-ssr-sync -->
     </div>
   </section>
 
@@ -130,10 +123,10 @@
       <a href="/docs/app-backend#create-the-collection-first">Make your first form</a>
     </div>
     <div class="ticket">
-      <img src="/tram.png" alt="A yellow Lisbon tram beside the Tagus" width="544" height="240" />
+      <img src="/tram.png" alt="A yellow Lisbon tram beside the Tagus" width="544" height="240" loading="lazy" decoding="async" />
       <div class="ticket-stub">
         <div class="ticket-title"><h3>Lisbon trip</h3><span>Live demo</span></div>
-        <div id="trip-actions"><a href="#demo">Open the workspace ↑</a></div>
+        <div id="trip-actions"><!-- demo-ssr-trip-actions --></div>
       </div>
     </div>
   </section>
@@ -142,9 +135,9 @@
     <h2 id="under-title">What can the app see?</h2>
     <button type="button" class="bench" aria-expanded="false" aria-controls="access">
       <span class="engine-art">
-        <img class="block" src="/inline-six.png" width="248" height="218" alt="Twin-cam engine on a workbench" />
-        <img class="covers" src="/cam-covers.png" width="248" height="218" alt="" />
-        <img class="cat" src="/awake.png" width="26" height="11" alt="" />
+        <img class="block" src="/inline-six.png" width="248" height="218" alt="Twin-cam engine on a workbench" loading="lazy" decoding="async" />
+        <img class="covers" src="/cam-covers.png" width="248" height="218" alt="" loading="lazy" decoding="async" />
+        <img class="cat" src="/awake.png" width="26" height="11" alt="" loading="lazy" decoding="async" />
       </span>
       <span class="btn"><span>Lift the covers</span><span>Lower the covers</span></span>
     </button>
@@ -167,7 +160,7 @@
 
   <section class="section" id="drive" aria-labelledby="sharing-title">
     <div class="section-head">
-      <img src="/mailbox.png" alt="" width="76" height="76" />
+      <img src="/mailbox.png" alt="" width="76" height="76" loading="lazy" decoding="async" />
       <h2 id="sharing-title">Share it with friends</h2>
       <p class="section-lede">Drop a link in the group chat. Everyone can check the bookings in their browser without installing dohc.</p>
       <p>Host the app on dohc Drive or your own server.</p>
@@ -196,9 +189,9 @@
     <h2 id="ideas-title">Apps you can change</h2>
     <p class="section-lede">Each app comes with its code. Edit it yourself or ask your agent.</p>
     <div class="idea-picker" role="group" aria-label="Choose an example">
-      <button type="button" aria-pressed="true" aria-controls="photos"><img src="/lightbox.png" width="32" height="32" alt="" />Photos</button>
-      <button type="button" aria-pressed="false" aria-controls="events"><img src="/fundraiser.png" width="32" height="32" alt="" />Events</button>
-      <button type="button" aria-pressed="false" aria-controls="money"><img src="/accounting.png" width="32" height="32" alt="" />Money</button>
+      <button type="button" aria-pressed="true" aria-controls="photos"><img src="/lightbox.png" width="32" height="32" alt="" loading="lazy" decoding="async" />Photos</button>
+      <button type="button" aria-pressed="false" aria-controls="events"><img src="/fundraiser.png" width="32" height="32" alt="" loading="lazy" decoding="async" />Events</button>
+      <button type="button" aria-pressed="false" aria-controls="money"><img src="/accounting.png" width="32" height="32" alt="" loading="lazy" decoding="async" />Money</button>
     </div>
     <article class="idea" id="photos">
       <img src="/coast.png" loading="lazy" width="544" height="344" alt="A camera on a terrace above Positano at sunset" />

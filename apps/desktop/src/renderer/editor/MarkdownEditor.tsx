@@ -196,7 +196,7 @@ import { PendingState } from "../ui/PendingState";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
 
 export type MarkdownEditorHandle = {
-  focus: (position?: "start" | "end" | number) => void;
+  focus: (position?: "start" | "end" | number | { x: number; y: number }) => void;
   /** Where the caret is while this editor has focus. */
   caret: () => number | null;
   getMarkdown: () => string;
@@ -1387,10 +1387,22 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         focus(position) {
           if (!editor || editor.isDestroyed) return;
           const { view } = editor;
-          const selection = resolveFocusPosition(view.state.doc, position);
+          let selection = null;
+          let matchedPoint = false;
+          if (typeof position === "object" && position !== null) {
+            const hit = view.posAtCoords({ left: position.x, top: position.y });
+            if (hit) {
+              selection = TextSelection.near(view.state.doc.resolve(hit.pos));
+              matchedPoint = true;
+            } else {
+              selection = resolveFocusPosition(view.state.doc, "end");
+            }
+          } else {
+            selection = resolveFocusPosition(view.state.doc, position);
+          }
           if (selection) view.dispatch(view.state.tr.setSelection(selection));
           view.focus();
-          view.dispatch(view.state.tr.scrollIntoView());
+          if (!matchedPoint) view.dispatch(view.state.tr.scrollIntoView());
         },
         caret() {
           if (!editor || editor.isDestroyed || !editor.isFocused) return null;

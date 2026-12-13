@@ -1,4 +1,5 @@
-import { activityAffectsFiles, type ReadOnlyTransitionCause } from "../../ipc/bridgeContract";
+import { activityAffectsFiles } from "../../ipc/bridgeConstants";
+import { type ReadOnlyTransitionCause } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { rearmDesktopAdmission } from "./rearmDesktopAdmission";
 import type { SharedDocumentOpenState } from "../../ipc/sharedDocumentOpenState";

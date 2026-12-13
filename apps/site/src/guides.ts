@@ -120,30 +120,25 @@ export function setupGuides(dialog: HTMLDialogElement) {
 
   for (const block of document.querySelectorAll(".doc-prose pre")) {
     const code = block.querySelector("code");
-    if (!code) continue;
-    const bar = document.createElement("div");
-    bar.className = "code-bar";
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = "Copy";
-    button.setAttribute("aria-live", "polite");
-    bar.append(code.className.replace("language-", "") || "text", button);
-    block.before(bar);
-    button.addEventListener("click", async () => {
+    const copyButton = block.previousElementSibling?.classList.contains("code-bar")
+      ? block.previousElementSibling.querySelector("button")
+      : null;
+    if (!code || !copyButton) continue;
+    copyButton.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(code.textContent ?? "");
-        button.textContent = "Copied";
+        copyButton.textContent = "Copied";
       } catch {
         const range = document.createRange();
         range.selectNodeContents(code);
         window.getSelection()?.removeAllRanges();
         window.getSelection()?.addRange(range);
-        button.textContent = "Selected. Copy manually";
+        copyButton.textContent = "Selected. Copy manually";
       }
-      button.addEventListener(
+      copyButton.addEventListener(
         "blur",
         () => {
-          button.textContent = "Copy";
+          copyButton.textContent = "Copy";
         },
         { once: true },
       );

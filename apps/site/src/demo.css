@@ -1,9 +1,4 @@
 @import "../../desktop/src/renderer/styles.css";
-/* The Collection calendar imports these itself, which puts them in the page's
-   head, outside the demo's shadow root. */
-@import "../../../packages/collection-views/node_modules/react-big-calendar/lib/css/react-big-calendar.css";
-@import "../../../packages/collection-views/node_modules/react-big-calendar/lib/addons/dragAndDrop/styles.css";
-@import "../../../packages/collection-views/src/calendar/calendar.css";
 @source "../../desktop/src/renderer";
 
 :host {
@@ -168,6 +163,23 @@
   min-height: 0;
 }
 
+/* Demo pages are short; keep top-level editor blocks laid out at their real
+   heights so preview-to-TipTap handoff never shifts by 2em intrinsic estimates. */
+.demo-window .dohc-notion-editor > * {
+  content-visibility: visible;
+}
+
+/* Keep adjacent task checkboxes at least 24px apart (WCAG 2.5.8 target size). */
+.dohc-notion-editor li:is([data-type="taskItem"], [data-checked]) {
+  min-height: 26px;
+}
+
+.dohc-notion-editor
+  li:is([data-type="taskItem"], [data-checked])
+  + li:is([data-type="taskItem"], [data-checked]) {
+  margin-top: 2px;
+}
+
 /* The demo has one editor group, so it offers no split. */
 [data-testid="create-editor-group-right"] {
   display: none;
@@ -300,5 +312,32 @@
   [data-dohc-doc-pane] .px-14 {
     padding-left: 24px;
     padding-right: 24px;
+  }
+
+  /* Match the phone layout during build-time SSR before React hydrates. */
+  .demo-window[data-ssr] .demo-workbench > [data-testid="activity-bar"],
+  .demo-window[data-ssr] .demo-workbench > [data-testid="side-panel"] {
+    display: none;
+  }
+}
+
+/* Desktop hides the SSR phone bottom bar and applies macOS Titlebar insets
+   until <= 720px so traffic lights never overlap the brand mark or workspace
+   switcher before React hydrates. */
+@media (min-width: 721px) {
+  .demo-window[data-ssr] [data-demo-phone-bar] {
+    display: none;
+  }
+
+  .demo-window[data-ssr][data-mac] [data-testid="titlebar"] {
+    padding-left: 88px !important;
+  }
+
+  .demo-window[data-ssr][data-mac] [data-testid="titlebar-left-group"] {
+    max-width: calc(50vw - var(--quick-open-width) / 2 - 100px) !important;
+  }
+
+  .demo-window[data-ssr][data-mac] [data-testid="titlebar-right-group"] {
+    right: 28px !important;
   }
 }

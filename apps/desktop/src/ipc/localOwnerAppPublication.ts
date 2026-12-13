@@ -1,3 +1,4 @@
+import { ISLAND_APP_ROOT } from "./bridgeConstants";
 import {
   parseApprovalAgent,
   type ApprovalAgent,
@@ -41,7 +42,6 @@ import { JournalError } from "@dohc/app-backend-runtime/journal";
 import type { DatasetMigrationCandidate } from "@dohc/cli/dataset";
 import { isDatasetServerNotFound, withErrorWords } from "./errorWords";
 import { MAIN_ONLY_SCHEMA_CHANGES } from "../workspaces/localPreviewStore";
-import { ISLAND_APP_ROOT } from "./bridgeContract";
 
 type SourceAdapter = AppPublicationPreparationDependencies["adapter"];
 

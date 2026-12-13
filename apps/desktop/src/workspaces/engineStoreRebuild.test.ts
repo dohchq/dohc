@@ -1,3 +1,4 @@
+import { ENGINE_STORE_BACKUP_DIR } from "../ipc/bridgeConstants";
 import {
   lstat,
   mkdir,
@@ -11,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ENGINE_STORE_BACKUP_DIR } from "../ipc/bridgeContract";
+
 import {
   completePendingEngineStoreMove,
   moveEngineStoreAside,

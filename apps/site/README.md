@@ -56,7 +56,7 @@ workflow pins.
 
 ## Design
 
-The site uses local Inter and Source Serif 4 fonts. The demo also loads IBM Plex Mono.
+The site uses local Inter and IBM Plex Mono fonts.
 The site's accent follows the desktop palette, checked in `apps/desktop/src/renderer/tokens.test.ts`.
 
 The valley uses one pixel illustration per theme and a separate composition for narrow screens.

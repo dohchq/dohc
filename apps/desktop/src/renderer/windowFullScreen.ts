@@ -19,5 +19,9 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function useWindowFullScreen(): boolean {
-  return useSyncExternalStore(subscribe, () => fullScreen);
+  return useSyncExternalStore(
+    subscribe,
+    () => fullScreen,
+    () => false,
+  );
 }

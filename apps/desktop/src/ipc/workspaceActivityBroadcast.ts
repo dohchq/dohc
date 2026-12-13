@@ -1,8 +1,5 @@
-import {
-  activityAffectsFiles,
-  MAX_ACTIVITY_EVENT_PATHS,
-  type WorkspaceActivityEvent,
-} from "./bridgeContract";
+import { activityAffectsFiles } from "./bridgeConstants";
+import { MAX_ACTIVITY_EVENT_PATHS, type WorkspaceActivityEvent } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 
 // What a call site knows about the activity it reports. `workspaceId` scopes

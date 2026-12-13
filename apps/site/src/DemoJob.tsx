@@ -3,10 +3,26 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { JOB_GUEST, jobGuestPaid, nextJobSeen, type JobSeen } from "./demoJobProgress";
 import type { DemoState } from "./demoStore";
 
-type Step = { label: string; hint: string; done: boolean; icon: ReactNode; open(): void };
+type Step = {
+  label: string;
+  hint: string;
+  done: boolean;
+  icon: ReactNode;
+  target: string;
+  open(): void;
+  point?(): void;
+};
 
 const pixel = (name: string) => (
-  <img className="job-pixel" src={`/${name}.png`} width="18" height="18" alt="" />
+  <img
+    className="job-pixel"
+    src={`/${name}.png`}
+    width="18"
+    height="18"
+    alt=""
+    loading="lazy"
+    decoding="async"
+  />
 );
 
 /**
@@ -26,6 +42,8 @@ export function DemoJob(props: {
   onOpenTab(path: string): void;
   onOpenHistory(): void;
   onOpenChannel(name: string): void;
+  onPointTab?(path: string): void;
+  onPointHistory?(): void;
 }) {
   const { planner, guests, activeTab, historyOpen } = props;
   const paid = jobGuestPaid(props.state);
@@ -51,21 +69,27 @@ export function DemoJob(props: {
           : `Open ${planner.name} and tick Paid next to ${JOB_GUEST}.`,
       done: paid === true,
       icon: pixel("folder"),
+      target: paid === null ? guests.tab : planner.tab,
       open: () => props.onOpenTab(paid === null ? guests.tab : planner.tab),
+      point: () => props.onPointTab?.(paid === null ? guests.tab : planner.tab),
     },
     {
       label: `Check ${other.name}`,
       hint: `Now open ${other.name}. It shows the same list, so her tick is there too.`,
       done: seen?.sawOtherView === true,
       icon: pixel(other === guests ? "data" : "folder"),
+      target: other.tab,
       open: () => props.onOpenTab(other.tab),
+      point: () => props.onPointTab?.(other.tab),
     },
     {
       label: "Find it in History",
       hint: "History says who changed what. Your tick is the one marked You.",
       done: seen?.sawHistory === true,
       icon: <History size={16} aria-hidden="true" />,
+      target: "history",
       open: props.onOpenHistory,
+      point: props.onPointHistory,
     },
   ];
   const current = steps.findIndex((step) => !step.done);
@@ -152,6 +176,9 @@ export function DemoJob(props: {
                 disabled={props.disabled}
                 aria-current={index === current ? "step" : undefined}
                 data-done={step.done || undefined}
+                data-demo-job-target={step.target}
+                onPointerEnter={step.point}
+                onFocus={step.point}
                 onClick={step.open}
               >
                 <span className="job-punch">

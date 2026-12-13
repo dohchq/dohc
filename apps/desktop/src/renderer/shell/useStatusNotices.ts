@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
-import { AlertTriangle, CloudOff, RefreshCw } from "lucide-react";
 import {
   ENGINE_STORE_BACKUP_DIR,
   ENGINE_STORE_UPDATE_NEXT_STEP,
   engineStoreRefusalRecovery,
   engineStoreRefusalSentence,
-  type SyncStatusResult,
-} from "../../ipc/bridgeContract";
+} from "../../ipc/bridgeConstants";
+import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { AlertTriangle, CloudOff, RefreshCw } from "lucide-react";
+import { type SyncStatusResult } from "../../ipc/bridgeContract";
 import { RELAY_API_VERSION_CAUSE } from "@dohc/workspace-contracts/relay";
 import { historyHeldWords } from "@dohc/interface-words/notices";
 import type { NoticeTarget } from "../../notices/noticeTarget";

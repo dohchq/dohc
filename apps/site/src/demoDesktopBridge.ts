@@ -8,11 +8,7 @@ import type {
   SearchResultsEventEntry,
   WorkspaceActivityEvent,
 } from "../../desktop/src/ipc/bridgeContract";
-import {
-  DEFAULT_SIDEBAR_SETTINGS,
-  DEFAULT_USER_SETTINGS,
-  type DesktopUserSettings,
-} from "../../desktop/src/settings/userSettings";
+import type { DesktopUserSettings } from "../../desktop/src/settings/userSettings";
 import { explorerMenuEntries } from "../../desktop/src/workspaces/explorerMenu";
 import type { LinksConnectionsResult } from "../../../packages/workspace-contracts/src/links";
 import { DEMO_APPS, demoAppDatasets } from "./demoApps";
@@ -84,7 +80,9 @@ const assetUrls = new Map<string, string>();
 const ASSET_DB_NAME = DEMO_ASSET_DATABASE;
 const ASSET_STORE_NAME = "workspace-assets";
 export const DEMO_ASSET_PERSISTENCE_EVENT = "dohc-demo-asset-persistence-unavailable";
+export const DEMO_ASSETS_HYDRATED_EVENT = "dohc-demo-assets-hydrated";
 let assetPersistenceAvailable = typeof window !== "undefined" && "indexedDB" in window;
+let assetsHydrated = !assetPersistenceAvailable;
 
 type StoredDemoAsset = {
   path: string;
@@ -201,7 +199,10 @@ function rewriteAssetUrls(prefix: string, nextPrefix: string): void {
 }
 
 export async function hydrateDemoWorkspaceAssets(): Promise<void> {
-  if (!assetPersistenceAvailable) return;
+  if (!assetPersistenceAvailable) {
+    assetsHydrated = true;
+    return;
+  }
   try {
     const assets = await readStoredAssets();
     for (const asset of assets) {
@@ -209,7 +210,16 @@ export async function hydrateDemoWorkspaceAssets(): Promise<void> {
     }
   } catch (error) {
     markAssetPersistenceUnavailable(error);
+  } finally {
+    assetsHydrated = true;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(DEMO_ASSETS_HYDRATED_EVENT));
+    }
   }
+}
+
+export function demoWorkspaceAssetsHydrated(): boolean {
+  return assetsHydrated;
 }
 
 export function demoWorkspaceAssetsPersistAcrossSessions(): boolean {
@@ -570,20 +580,54 @@ export function answerDemoJoinedLane(
 }
 
 // The desktop renderer chooses each shortcut's modifier from the platform.
-const DEMO_PLATFORM = /Mac|iP(hone|[oa]d)/.test(navigator.platform)
-  ? "darwin"
-  : /Win/.test(navigator.platform)
-    ? "win32"
-    : "linux";
+const DEMO_PLATFORM =
+  typeof navigator === "undefined"
+    ? "linux"
+    : /Mac|iP(hone|[oa]d)/.test(navigator.platform)
+      ? "darwin"
+      : /Win/.test(navigator.platform)
+        ? "win32"
+        : "linux";
+
+const DEMO_DEFAULT_USER_SETTINGS: DesktopUserSettings = {
+  version: 2,
+  profile: {},
+  appearance: {
+    themeMode: "system",
+    zoomLevel: 0,
+    accentColor: null,
+    yourColor: null,
+  },
+  editor: {
+    fontFamily: "sans",
+    fontSize: 15,
+    lineWrap: true,
+    spellcheck: true,
+  },
+  agents: {},
+  allowDirectMessageTools: false,
+  chats: { openIn: "tab" },
+  sidebar: {
+    pinnedApps: {},
+    archivedChats: {},
+    hiddenChats: {},
+  },
+  privacy: {
+    usageReports: true,
+    errorReports: true,
+  },
+  apps: { sendToPhones: true },
+  agentRunLogs: { keepDays: 30 },
+};
 
 const viewerAuthorId = "demo-user";
 const chat = () => getDemoState().chat;
 /** The desktop settings ChatsView reads: which Groups sit in Archived. */
 export function demoUserSettings(archived: readonly string[]): DesktopUserSettings {
   return {
-    ...DEFAULT_USER_SETTINGS,
+    ...DEMO_DEFAULT_USER_SETTINGS,
     sidebar: {
-      ...DEFAULT_SIDEBAR_SETTINGS,
+      ...DEMO_DEFAULT_USER_SETTINGS.sidebar,
       archivedChats: archived.length > 0 ? { [DEMO_WORKSPACE_ID]: [...archived] } : {},
     },
   };
@@ -781,6 +825,9 @@ const demoBridge = {
       persistAsset({ path: payload.relativePath, mediaType, bytes }),
     );
     setAssetUrl(payload.relativePath, mediaType, bytes);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(DEMO_ASSETS_HYDRATED_EVENT));
+    }
   },
   async getWorkspaceSettings() {
     return {

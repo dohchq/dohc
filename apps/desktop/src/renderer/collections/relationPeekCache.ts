@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { CollectionRecord, CollectionSchema } from "@dohc/workspace-contracts";
-import { activityAffectsFiles, type WorkspaceActivityEvent } from "../../ipc/bridgeContract";
+import { activityAffectsFiles } from "../../ipc/bridgeConstants";
+import type { WorkspaceActivityEvent } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import type { RecordPlace } from "./findCollectionRecord";

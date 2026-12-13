@@ -1,3 +1,8 @@
+import {
+  activityAffectsFiles,
+  engineStoreRefusalRecovery,
+  ISLAND_APP_ROOT,
+} from "./ipc/bridgeConstants";
 import { createChatLinksReader } from "./workspaces/chatLinks";
 import { workspaceRootForOperation, workspaceRootsMatch } from "./workspaces/workspaceRootsMatch";
 import { createActorPresentationRequest } from "./workspaces/actorPresentation";
@@ -51,11 +56,9 @@ import {
 } from "./workspaces/outageTypingRecovery";
 import { actOnTypingCopy, type TypingCopyResult } from "./workspaces/typingRecoveryActions";
 import {
-  activityAffectsFiles,
   appViewOperations,
   appPreviewOperations,
   visualPreviewOperations,
-  engineStoreRefusalRecovery,
   liveDraftRecoveryOperations,
   setAsideDraftOperations,
   workLinkOperations,
@@ -457,7 +460,6 @@ import {
   type AgentThreadLinesEvent,
   DesktopUserSettingsResult,
   SyncStatusResult,
-  ISLAND_APP_ROOT,
   RebuildEngineStoreResult,
   WorkspaceSummary,
   UpdateStateEvent,

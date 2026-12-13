@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { SitePackageInfo, WorkspaceFileEntry } from "../../desktop/src/ipc/bridgeContract";
 import type { ExplorerApps } from "../../desktop/src/renderer/workbench/AppsSection";
 import { Explorer } from "../../desktop/src/renderer/workbench/Explorer";
-import { SearchView } from "../../desktop/src/renderer/workbench/SearchView";
 import { SidePanel } from "../../desktop/src/renderer/workbench/SidePanel";
 import { useWorkspaceSearch } from "../../desktop/src/renderer/workbench/useWorkspaceSearch";
 import {
@@ -11,7 +19,10 @@ import {
 } from "../../desktop/src/renderer/workbench/file-tree-optimistic";
 import { DEMO_APPS } from "./demoApps";
 import { DEMO_COLLECTIONS } from "./demoCollection";
+import { DemoChunkBoundary } from "./DemoChunkBoundary";
 import { DEMO_PANELS, type DemoPanelId } from "./demoPanels";
+
+const DemoSearchView = lazy(() => import("./DemoSearchView"));
 
 const noCollectionFolders: ReadonlySet<string> = new Set();
 const APP_FOLDERS: ReadonlySet<string> = new Set(DEMO_APPS.map((app) => app.root));
@@ -98,6 +109,7 @@ export function DemoSidebar(props: {
   onNotice: (message: string, undo?: () => void) => void;
   revealPaths: readonly string[] | null;
   onRevealed: () => void;
+  toggleFolders?: readonly string[] | null;
 }) {
   const [width, setWidth] = useState(305);
   const explorerBoxRef = useRef<HTMLDivElement>(null);
@@ -118,6 +130,18 @@ export function DemoSidebar(props: {
     }
   }, [props.activePanel, props.visible]);
   const [expandedFolders, setExpandedFolders] = useState<string[]>(["Days"]);
+  const [appliedToggles, setAppliedToggles] = useState<readonly string[] | null>(null);
+  if (props.toggleFolders && props.toggleFolders !== appliedToggles) {
+    setAppliedToggles(props.toggleFolders);
+    setExpandedFolders((current) => {
+      const next = new Set(current);
+      for (const path of props.toggleFolders!) {
+        if (next.has(path)) next.delete(path);
+        else next.add(path);
+      }
+      return [...next];
+    });
+  }
   const [revealing, setRevealing] = useState(props.revealPaths);
   if (props.revealPaths !== revealing) {
     setRevealing(props.revealPaths);
@@ -182,35 +206,6 @@ export function DemoSidebar(props: {
   }
 
   if (!props.visible) return null;
-
-  const searchView = (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {searchError ? (
-        <div
-          role="alert"
-          className="flex min-h-8 shrink-0 items-center gap-2 border-b border-line bg-danger/10 px-3 text-[12px] text-danger"
-        >
-          <span className="min-w-0 flex-1 truncate">{searchError.message}</span>
-          <button
-            type="button"
-            onClick={() => {
-              const retry = searchError.retry;
-              setSearchError(null);
-              retry();
-            }}
-            className="h-6 shrink-0 cursor-pointer rounded border border-danger/40 px-2 text-[11px] transition-colors hover:bg-danger/10"
-          >
-            Try again
-          </button>
-        </div>
-      ) : null}
-      <SearchView
-        search={search}
-        onOpenResult={props.onOpenDocument}
-        onEscape={props.onShowFiles}
-      />
-    </div>
-  );
 
   const isFiles = props.activePanel === "explorer";
   return (
@@ -305,13 +300,27 @@ export function DemoSidebar(props: {
         </div>
         {!isFiles ? (
           <div className="relative z-10 flex min-h-0 flex-1 flex-col bg-panel">
-            {props.activePanel === "search"
-              ? searchView
-              : props.activePanel === "chats"
-                ? props.chatsView
-                : props.activePanel === "history"
-                  ? props.historyView
-                  : null}
+            {props.activePanel === "search" ? (
+              <DemoChunkBoundary key="search">
+                <Suspense fallback={null}>
+                  <DemoSearchView
+                    search={search}
+                    searchError={searchError}
+                    onRetrySearchError={() => {
+                      const retry = searchError?.retry;
+                      setSearchError(null);
+                      retry?.();
+                    }}
+                    onOpenResult={props.onOpenDocument}
+                    onEscape={props.onShowFiles}
+                  />
+                </Suspense>
+              </DemoChunkBoundary>
+            ) : props.activePanel === "chats" ? (
+              props.chatsView
+            ) : props.activePanel === "history" ? (
+              props.historyView
+            ) : null}
           </div>
         ) : null}
       </div>

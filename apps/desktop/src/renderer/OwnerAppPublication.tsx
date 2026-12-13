@@ -1,3 +1,4 @@
+import { activityAffectsFiles, ISLAND_APP_ROOT } from "../ipc/bridgeConstants";
 import { useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   AppWindow,
@@ -23,7 +24,7 @@ import type { AddressedDatasetDescription } from "@dohc/cli/dataset";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { RelayShareLinkRow, SyncStatusResult } from "../ipc/bridgeContract";
-import { activityAffectsFiles, ISLAND_APP_ROOT } from "../ipc/bridgeContract";
+
 import { createActivityCoalescer } from "./workspaceActivityCoalescer";
 import {
   OwnerAppPublicationResult,

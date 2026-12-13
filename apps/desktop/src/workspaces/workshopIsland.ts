@@ -1,3 +1,4 @@
+import { ISLAND_APP_ROOT } from "../ipc/bridgeConstants";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import {
@@ -14,7 +15,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import { ISLAND_APP_ROOT } from "../ipc/bridgeContract";
+
 import type { StagedAppProposal } from "./localStagedApps";
 import { cloudSyncFolderCancelledError } from "./cloudSyncFolder";
 import {

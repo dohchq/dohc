@@ -36,7 +36,7 @@ import { RetryRow, ROW_PRESS, SecondaryButton, SectionActionButton } from "../ui
 import { isComposingKey, isContextMenuKey } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
 import { middleClick } from "../ui/middleClick";
-import { ISLAND_APP_ROOT } from "../../ipc/bridgeContract";
+import { ISLAND_APP_ROOT } from "../../ipc/bridgeConstants";
 import { AppMarks, type ExplorerApps } from "./AppsSection";
 import type { ExplorerProps } from "./Explorer";
 import { appRootFromPin, type HomeGlyph, type HomeRowModel } from "./explorerHomeModel";
@@ -1051,7 +1051,11 @@ export function AppsSection(props: {
                           data-app-root={row.root}
                           data-pinned={row.pinned ? "true" : undefined}
                           data-missing={row.missing ? "true" : undefined}
-                          aria-label={row.missing ? `${row.label}, Missing` : row.label}
+                          aria-label={
+                            row.missing && subtitle !== "Missing"
+                              ? `${row.label}, ${subtitle}, Missing`
+                              : undefined
+                          }
                           aria-current={appActive ? "page" : undefined}
                           aria-haspopup="menu"
                           title={appTitle}
