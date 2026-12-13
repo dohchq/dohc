@@ -181,6 +181,7 @@ export function useChatEditorTabs(input: {
   const selectedPath =
     selection &&
     openPaths.has(CHATS_TAB_PATH) &&
+    selection.entry.nav?.level !== "channels" &&
     !openPaths.has(selection.path) &&
     store.current.entries.get(selection.path) === selection.entry
       ? selection.path
@@ -188,7 +189,9 @@ export function useChatEditorTabs(input: {
   useEffect(() => {
     if (selection && !selectedPath) select(null);
   }, [selection, selectedPath]);
-  const showPosts = useCallback(() => select(null), []);
+  const showPosts = useCallback((path?: string) => {
+    select((current) => (!path || current?.path === path ? null : current));
+  }, []);
   const openInChats = useCallback(
     (nav: ChatsNav) => {
       const path = prepare(nav);
@@ -196,8 +199,7 @@ export function useChatEditorTabs(input: {
         select(null);
       } else if (
         callbacks.current.paths.includes(path) ||
-        callbacks.current.sidePanePath === path ||
-        nav.level === "direct-new"
+        callbacks.current.sidePanePath === path
       ) {
         callbacks.current.onOpen(path);
       } else {

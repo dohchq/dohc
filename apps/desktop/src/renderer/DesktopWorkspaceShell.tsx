@@ -2393,6 +2393,7 @@ function WorkspaceShell(props: {
       ? "explorer"
       : wb.activeView;
   const shownSidebarWidth = effectivePanelWidth(wb.sidebarWidth, workbenchWidth, SIDEBAR_MIN_WIDTH);
+  const coverStyle = { left: wb.sidebarVisible ? shownSidebarWidth : 48 };
   const shownAboutWidth = effectivePanelWidth(
     wb.aboutWidth,
     wb.sidebarVisible ? workbenchWidth : workbenchWidth - 48,
@@ -3785,13 +3786,7 @@ function WorkspaceShell(props: {
   // A file's chat waiting in About, named for the tab it belongs to. It ends
   // when focus leaves that tab, whether or not About is open to show it.
   const [searchChatTarget, setSearchChatTarget] = useState<AboutSearchHit | null>(null);
-  const focusedTabRef = useRef(focusedTabPath);
-  focusedTabRef.current = focusedTabPath;
-  useEffect(() => {
-    setSearchChatTarget((target) =>
-      target === null || target.tab === focusedTabPath ? target : null,
-    );
-  }, [focusedTabPath]);
+
   const onSearchHitRead = useCallback(() => {
     setSearchChatTarget((target) =>
       target === null || target.read ? target : { ...target, read: true },
@@ -5627,6 +5622,13 @@ function WorkspaceShell(props: {
     accountKey: cloudStatus === null ? undefined : (cloudStatus.sessionKey ?? null),
   });
   const selectedChat = chatEditors.selectedPath;
+  const aboutPath =
+    focusedTabPath === CHATS_TAB_PATH && selectedChat ? selectedChat : focusedTabPath;
+  const focusedTabRef = useRef(aboutPath);
+  focusedTabRef.current = aboutPath;
+  useEffect(() => {
+    setSearchChatTarget((target) => (target === null || target.tab === aboutPath ? target : null));
+  }, [aboutPath]);
   const fileEntries = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const dataCollections = useMemo(
     () =>
@@ -9480,7 +9482,7 @@ function WorkspaceShell(props: {
           ? {
               selectedNav: selectedChat ? chatEditors.get(selectedChat).nav : undefined,
               conversation: selectedChat
-                ? renderChat(selectedChat, chatEditors.showPosts, true)
+                ? renderChat(selectedChat, () => chatEditors.showPosts(selectedChat), true)
                 : null,
               suspendPolling: Boolean(selectedChat),
               onShowPosts: chatEditors.showPosts,
@@ -9523,7 +9525,7 @@ function WorkspaceShell(props: {
           settingsAgents,
           personalRosterHolds: (id) => personalRoster?.some((a) => a.agentId === id) ?? null,
         }}
-        activeChatPath={focusedTabPath}
+        activeChatPath={aboutPath}
         activeSidePanePath={wb.aboutVisible ? sidePaneChatPath : null}
         onOpenChat={openChatsNavFromSidebar}
         onOpenInTab={openChatsNavInTab}
@@ -9550,7 +9552,7 @@ function WorkspaceShell(props: {
       shareViewEnded,
       settingsAgents,
       personalRoster,
-      focusedTabPath,
+      aboutPath,
       wb.aboutVisible,
       sidePaneChatPath,
       openChatsNavFromSidebar,
@@ -9676,16 +9678,17 @@ function WorkspaceShell(props: {
       saveChatsSidebarSnapshot,
     ],
   );
+  const aboutTab = parseTab(aboutPath);
   const focusedIsConversation =
     !shareView &&
-    focusedTab?.kind === "chat" &&
-    (focusedTab.target.kind === "channel" || focusedTab.target.kind === "dm");
+    aboutTab?.kind === "chat" &&
+    (aboutTab.target.kind === "channel" || aboutTab.target.kind === "dm");
   const chatBesideData = wb.aboutVisible && sidePaneChat !== null && !shareView;
   const aboutHasSubject =
     sidePaneChat !== null ||
     activeDocumentPath !== null ||
     focusedIsConversation ||
-    (searchChatTarget !== null && searchChatTarget.tab === focusedTabPath);
+    (searchChatTarget !== null && searchChatTarget.tab === aboutPath);
   const rightmostTabPath = wb.editorGroups[wb.editorGroups.length - 1]?.activeTab ?? null;
   const rightmostTabKind = parseTab(rightmostTabPath)?.kind;
   const rightmostCollectionHasOpenRecord =
@@ -12140,11 +12143,7 @@ function WorkspaceShell(props: {
                                 mutateWb={mutateWb}
                                 captureAvailable={captureAvailable}
                                 captureDecided={captureDecided}
-                                focusedTabPath={
-                                  focusedTabPath === CHATS_TAB_PATH && selectedChat
-                                    ? selectedChat
-                                    : focusedTabPath
-                                }
+                                focusedTabPath={aboutPath}
                                 syncStatus={syncStatus}
                                 workspaceId={workspaceId}
                                 versionId={activeVersionId}
@@ -12189,7 +12188,8 @@ function WorkspaceShell(props: {
                           <div
                             data-testid="workspace-update-required"
                             role="alert"
-                            className="absolute left-12 right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
+                            style={coverStyle}
+                            className="absolute right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
                           >
                             {/* The middle row holds what everyone reads. It is centered by the
               two equal rows around it, so opening the technical details in
@@ -12295,7 +12295,8 @@ function WorkspaceShell(props: {
                           <div
                             data-testid="workspace-old-window"
                             role="alert"
-                            className="absolute left-12 right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
+                            style={coverStyle}
+                            className="absolute right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
                           >
                             <div className="row-start-2 flex flex-col items-center gap-5">
                               <h2 className="m-0 max-w-md select-text cursor-text text-xl font-semibold leading-tight tracking-tight text-ink">
@@ -12318,7 +12319,8 @@ function WorkspaceShell(props: {
                           <div
                             data-testid="workspace-folder-missing"
                             role="alert"
-                            className="absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
+                            style={coverStyle}
+                            className="absolute right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
                           >
                             <div className="max-w-md select-text cursor-text space-y-1.5">
                               <p className="text-sm font-medium text-ink">
@@ -12352,7 +12354,8 @@ function WorkspaceShell(props: {
                             <div
                               data-testid="workspace-open-failed"
                               role="alert"
-                              className="absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
+                              style={coverStyle}
+                              className="absolute right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
                             >
                               <div className="max-w-md select-text cursor-text space-y-1.5">
                                 <p className="text-sm font-medium text-ink">
@@ -12425,13 +12428,11 @@ function WorkspaceShell(props: {
                             data-testid="workspace-preparing"
                             role="status"
                             aria-live="polite"
-                            className={`absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 px-6 text-center ${arrival ? "" : "bg-bg"}`}
+                            style={coverStyle}
+                            className={`absolute right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 px-6 text-center ${arrival ? "" : "bg-bg"}`}
                           >
                             {arrival ? (
-                              <IslandArrival
-                                arrive
-                                inset={{ left: shownSidebarWidth, top: ISLAND_TAB_TOP }}
-                              />
+                              <IslandArrival arrive inset={{ left: 0, top: ISLAND_TAB_TOP }} />
                             ) : (
                               <PendingState />
                             )}

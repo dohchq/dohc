@@ -36,7 +36,8 @@ describe("the cover after Create and play", () => {
     const { open, stored } = renderPlayed(true);
     const cover = await screen.findByTestId("workspace-preparing");
     expect(cover.getAttribute("role")).toBe("status");
-    expect(cover.className).toContain("left-12");
+    expect(cover.style.left).toBe(screen.getByTestId("side-panel").style.width);
+    expect(cover.style.left).not.toBe("");
     expect(within(cover).getByText("Preparing this workspace")).toBeTruthy();
     expect(within(cover).getByTestId("island-arrival").getAttribute("aria-hidden")).toBe("true");
     expect(cover.querySelector("[data-pending-state]")).toBeNull();
