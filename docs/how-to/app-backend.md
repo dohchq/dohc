@@ -11,7 +11,7 @@ Try a signup form for a club. You can make and use it on your computer without a
 1. Press Ctrl+K (⌘K on a Mac), choose **New app**, then **New list and form**. Name the list `Club signups`. Keep **Name** and add a field for each extra question.
 2. Choose **Create list and continue**. This saves a Data Collection. Pick the fields to show, then choose **Create form**.
 3. Review what the app can do. **Approve and open** lets you run it on this computer. Sharing takes a separate step.
-4. Submit a name. Choose **View records** to find it in **Club signups**. This is a real record. Click a cell to correct it, or open the record's menu to delete it.
+4. Submit a name. Choose **View records** to find it in **Club signups**. This is a real record. Click a cell and start typing to replace its value. Double-click to edit the existing text. Use the record's menu to delete it.
 
 Already have a list? Open its Data Collection and choose **Create form**. You can also start here if you closed the form setup after creating your list.
 The table needs a create action that allows visitors without a sign-in. The form can submit only the fields you choose.

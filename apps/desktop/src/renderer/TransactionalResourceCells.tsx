@@ -240,6 +240,7 @@ export function ResourceCell(props: {
             <IconButton
               tabIndex={stop}
               className={`ml-auto shrink-0 opacity-0 transition-opacity duration-75 group-hover/relation:opacity-100 focus-visible:opacity-100${target}`}
+              data-edit-cell=""
               aria-label={`Edit ${field.name}`}
               title={`Edit ${field.name}`}
             >
@@ -256,6 +257,7 @@ export function ResourceCell(props: {
       <button
         type="button"
         tabIndex={stop}
+        data-cell-value=""
         aria-label={shown === "" ? `Edit ${field.name}` : undefined}
         className={`flex min-h-5 w-full min-w-0 items-center text-left text-[13px]${target}`}
       >
@@ -293,6 +295,7 @@ export function ResourceCell(props: {
         <IconButton
           tabIndex={stop}
           className={`ml-auto shrink-0${target}`}
+          data-edit-cell=""
           aria-label={fileId === null ? `Add ${field.name}` : `Change ${field.name}`}
           title={fileId === null ? "Add file" : "Change file"}
         >

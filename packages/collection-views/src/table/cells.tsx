@@ -57,8 +57,8 @@ export interface FieldCellProps {
   onChange?: (value: CollectionValue) => void;
   /**
    * Draws the value as a button, so assistive technology hears that the
-   * cell opens. The table starts the edit from a click anywhere in the cell
-   * and renders one CellEditor in an overlay above the rows, so a tall
+   * cell opens. Clicking an already selected cell opens its editor.
+   * The table renders one CellEditor in an overlay above the rows, so a tall
    * editor is never clipped by the fixed row height.
    */
   editable?: boolean;
@@ -493,6 +493,7 @@ function EditCellButton({
     <button
       type="button"
       tabIndex={tabIndex}
+      data-edit-cell=""
       aria-label={`Edit ${label}`}
       title={`Edit ${label}`}
       className={`ml-auto grid size-5 shrink-0 place-items-center rounded text-subtle opacity-0 transition-opacity duration-75 hover:bg-hover hover:text-ink focus-visible:opacity-100 ${hoverClass} group-hover:opacity-100${targetClass}`}
@@ -673,6 +674,7 @@ export function FieldCell({
     <button
       type="button"
       tabIndex={stop}
+      data-cell-value=""
       // min-h keeps an empty cell's button a target: with no text its
       // content box collapses to zero height.
       className={`flex min-h-5 w-full min-w-0 items-center text-left text-[13px]${target}`}

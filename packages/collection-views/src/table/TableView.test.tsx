@@ -53,7 +53,7 @@ describe("TableView paging", () => {
     expect(onNearEnd).not.toHaveBeenCalled();
 
     const element = scroller(container);
-    element.scrollTop = records.length * 28;
+    element.scrollTop = records.length * 36;
     fireEvent.scroll(element);
 
     expect(onNearEnd).toHaveBeenCalled();
@@ -176,8 +176,8 @@ describe("selection and keys", () => {
     expect(readOnly.selection()).toBeNull();
     fireEvent.click(readOnly.cell(1, 0));
     expect(readOnly.selection()).toEqual([1, 0]);
-    expect(readOnly.cell(1, 0).className).toContain("ring-2 ring-inset ring-accent");
-    expect(readOnly.cell(0, 0).className).not.toContain("ring-2");
+    expect(readOnly.cell(1, 0).hasAttribute("data-active")).toBe(true);
+    expect(readOnly.cell(0, 0).hasAttribute("data-active")).toBe(false);
     expect(readOnly.editorInput()).toBeNull();
     cleanup();
 
@@ -205,13 +205,14 @@ describe("selection and keys", () => {
     expect(selection()).toEqual([2, 0]);
     for (let step = 0; step < 4; step += 1) press("ArrowUp");
     expect(selection()).toEqual([0, 0]);
-    expect(press("ArrowDown", { ctrlKey: true })).toBe(true);
-    expect(selection()).toEqual([0, 0]);
+    expect(press("ArrowDown", { ctrlKey: true })).toBe(false);
+    expect(selection()).toEqual([2, 0]);
   });
 
   it("starts an edit with Enter, cancels it with Escape, and keeps the cell selected", () => {
     const { grid, cell, press, selection, editorInput, onCellChange } = setup();
     fireEvent.click(cell(0, 0));
+    press("F2");
     fireEvent.change(editorInput()!, { target: { value: "Abandoned" } });
     fireEvent.keyDown(editorInput()!, { key: "Escape" });
     expect(editorInput()).toBeNull();
@@ -230,6 +231,7 @@ describe("selection and keys", () => {
   it("saves once on Enter and moves down a row, staying on the last row", () => {
     const { cell, selection, editorInput, onCellChange, grid, press } = setup();
     fireEvent.click(cell(1, 0));
+    press("F2");
     fireEvent.change(editorInput()!, { target: { value: "Renamed" } });
     fireEvent.keyDown(editorInput()!, { key: "Enter" });
     expect(onCellChange).toHaveBeenCalledExactlyOnceWith({
@@ -253,6 +255,7 @@ describe("selection and keys", () => {
   it("saves on Tab and Shift+Tab and moves sideways", () => {
     const { cell, selection, editorInput, onCellChange, press } = setup();
     fireEvent.click(cell(0, 0));
+    press("F2");
     fireEvent.change(editorInput()!, { target: { value: "Renamed" } });
     expect(fireEvent.keyDown(editorInput()!, { key: "Tab" })).toBe(false);
     expect(onCellChange).toHaveBeenCalledExactlyOnceWith(
@@ -318,6 +321,7 @@ describe("selection and keys", () => {
   it("keeps a number editor that cannot save open, even when another cell is clicked", () => {
     const { cell, selection, editorInput, onCellChange, grid, press } = setup();
     fireEvent.click(cell(0, 1));
+    press("F2");
     const input = editorInput()!;
     fireEvent.change(input, { target: { value: "twelve" } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -402,7 +406,10 @@ describe("pickers", () => {
       if (!found) throw new Error(`no cell at row ${row}, column ${column}`);
       return found;
     };
-    const open = (row: number, column: number) => fireEvent.click(cell(row, column));
+    const open = (row: number, column: number) => {
+      fireEvent.click(cell(row, column));
+      press("F2");
+    };
     const selection = () => {
       const active = grid.querySelector<HTMLElement>('[aria-selected="true"][role="gridcell"]');
       if (!active?.parentElement?.hasAttribute("data-index")) return null;

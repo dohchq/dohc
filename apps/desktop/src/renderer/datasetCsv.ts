@@ -43,27 +43,49 @@ export type CsvInvoke = (
   signal: AbortSignal,
 ) => Promise<{ result: AppBackendJson; revision: number }>;
 
-/** Strict bounded CSV parsing; malformed quoting must not silently change imported values. */
-export function parseDatasetCsv(text: string): CsvTable {
-  if (encoder.encode(text).byteLength > CSV_IMPORT_MAX_BYTES)
-    throw Error("Choose a CSV file smaller than 4 MB.");
+/** Clipboard and CSV imports use the same bounds and quoted cells. */
+function delimitedRows(text: string, delimiter: "," | "\t") {
+  const csv = delimiter === ",";
+  function checkLimit(used: number, limit: number, unit: string) {
+    if (used <= limit) return;
+    throw Error(
+      `This ${csv ? "CSV" : "paste"} has ${used.toLocaleString("en-US")} ${unit}. ` +
+        `${csv ? "Import" : "Paste"} up to ${limit.toLocaleString("en-US")} ${unit} at a time.`,
+    );
+  }
+  checkLimit(encoder.encode(text).byteLength, CSV_IMPORT_MAX_BYTES, "bytes");
   const source = text.replace(/^\uFEFF/, "");
+  // The grid copies one plain cell literally, including any quotes.
+  if (delimiter === "\t") {
+    const single = source.replace(/(?:\r\n?|\n)$/u, "");
+    if (!/[\t\r\n]/.test(single)) return [[single]];
+  }
   const rows: string[][] = [];
+  const maxColumns = 128;
+  const headers = csv ? 1 : 0;
+  let lines = 0,
+    columns = 0,
+    widest = 0;
   let row: string[] = [],
     value = "",
     quoted = false,
     closed = false;
   function cell() {
-    row.push(value);
+    // Keep counting quoted rows and cells without retaining excess data.
+    columns++;
+    if (columns <= maxColumns && lines < CSV_IMPORT_MAX_ROWS + headers) row.push(value);
     value = "";
     closed = false;
-    if (row.length > 128) throw Error("Choose a CSV file with at most 128 columns.");
   }
   function line() {
     cell();
-    rows.push(row);
-    row = [];
-    if (rows.length > CSV_IMPORT_MAX_ROWS + 1) throw Error("Import at most 10,000 rows at a time.");
+    widest = Math.max(widest, columns);
+    columns = 0;
+    lines++;
+    if (lines <= CSV_IMPORT_MAX_ROWS + headers) {
+      rows.push(row);
+      row = [];
+    }
   }
   for (let index = 0; index < source.length; index++) {
     const char = source[index]!;
@@ -77,17 +99,41 @@ export function parseDatasetCsv(text: string): CsvTable {
           closed = true;
         }
       } else value += char;
-    } else if (char === ",") cell();
+    } else if (char === delimiter) cell();
     else if (char === "\r" || char === "\n") {
       line();
       if (char === "\r" && source[index + 1] === "\n") index++;
     } else if (char === '"' && value === "" && !closed) quoted = true;
     else if (closed || char === '"')
-      throw Error("The CSV has a misplaced quote. Fix the file and try again.");
+      throw Error(
+        delimiter === ","
+          ? "The CSV has a misplaced quote. Fix the file and try again."
+          : "Check the quotes in the pasted cells.",
+      );
     else value += char;
   }
-  if (quoted) throw Error("The CSV has an unclosed quote. Fix the file and try again.");
-  if (value || row.length || closed) line();
+  if (quoted)
+    throw Error(
+      delimiter === ","
+        ? "The CSV has an unclosed quote. Fix the file and try again."
+        : "Check the quotes in the pasted cells.",
+    );
+  if (value || columns || closed) line();
+  checkLimit(widest, maxColumns, "columns");
+  checkLimit(lines - headers, CSV_IMPORT_MAX_ROWS, "rows");
+  return rows;
+}
+
+export function pastedRecords(text: string, labels: readonly string[]): CsvTable {
+  const rows = delimitedRows(text, "\t");
+  if (!rows.some((row) => row.some((cell) => cell.trim())))
+    throw Error("The pasted cells are empty.");
+  const width = rows.reduce((n, row) => Math.max(n, row.length), 0);
+  return { headers: Array.from({ length: width }, (_, column) => labels[column] ?? ""), rows };
+}
+
+export function parseDatasetCsv(text: string): CsvTable {
+  const rows = delimitedRows(text, ",");
   if (!rows.length || rows[0]!.every((header) => !header.trim()))
     throw Error("Add a header row to this CSV file.");
   return { headers: rows[0]!, rows: rows.slice(1) };

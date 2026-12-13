@@ -62,6 +62,7 @@ import {
 } from "./collections/collectionChangeFlow";
 import type { MigrationDataPreviewProps } from "./CollectionMigrationDataPreview";
 import { DatasetTransferDialog } from "./DatasetTransferDialog";
+import { pastedRecords, type CsvTable } from "./datasetCsv";
 import { CollectionHistoryPanel } from "./CollectionHistoryPanel";
 import { useCollectionHistoryUndo } from "./useCollectionHistoryUndo";
 import { CollectionFieldsDialog } from "./CollectionFieldsDialog";
@@ -206,7 +207,20 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const [creatingForm, setCreatingForm] = useState(false);
   const [reviewingSchema, setReviewingSchema] = useState(false);
   const [historyRestore, setHistoryRestore] = useState<DatasetMigrationPreparation | undefined>();
-  const [transferringCsv, setTransferringCsv] = useState(false);
+  const columns = useMemo(() => dataset && transactionalDescription(dataset), [dataset]);
+  const [transferringCsv, setTransferringCsv] = useState<
+    boolean | { source: CsvTable; rules: string }
+  >(false);
+  const pasteRows = useCallback(
+    (text: string, labels: string[]) => {
+      try {
+        setTransferringCsv({ source: pastedRecords(text, labels), rules: JSON.stringify(columns) });
+      } catch (error) {
+        return error instanceof Error ? error.message : "Check the pasted cells.";
+      }
+    },
+    [columns],
+  );
   // History in the side panel, while open: whether its last open took focus, and a count of opens, each of which shows its newest page.
   const [history, setHistory] = useState<{ focus: boolean; opened: number } | null>(null);
   const historyOpens = useRef(0);
@@ -380,7 +394,6 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       onNotice?.("Reversed the edit");
     },
   });
-  const columns = useMemo(() => dataset && transactionalDescription(dataset), [dataset]);
   // Button fields: what each shows, and presses in flight from this window.
   // A table with none asks main nothing.
   const table = dataset?.tables.find((candidate) => candidate.tableId === tableId);
@@ -558,6 +571,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     const stop = bridge().onCloudSessionChanged(({ phase }) => {
       request.current++;
       sessionChanging.current = phase === "changing";
+      if (sessionChanging.current) setTransferringCsv(false);
       if (signedOutCopy.current) setDataset(null);
       if (phase === "ready") void refresh();
     });
@@ -569,6 +583,16 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   // Each read brings this computer's copy up to date from the server
   // afterwards, so an open page that shows a copy reads again now and then.
   const showsCopy = owner && copy !== undefined;
+  const mayTransfer = owner && !!dataset && !copy?.offline && !dataset.archived;
+  // The dialog gives each row a retry key. If its rules change, never
+  // remount the clipboard as a new import with fresh keys.
+  const pasteChanged =
+    typeof transferringCsv === "object" && transferringCsv.rules !== JSON.stringify(columns);
+  useEffect(() => {
+    if (!mayTransfer || pasteChanged) setTransferringCsv(false);
+    if (mayTransfer && pasteChanged)
+      onNotice?.("The Collection changed. Check which records were added before pasting again.");
+  }, [mayTransfer, pasteChanged, onNotice]);
   useEffect(() => {
     if (!showsCopy) return;
     const timer = setInterval(() => {
@@ -1029,7 +1053,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           }}
           onArchive={owner && !copy?.offline ? () => setArchiving(true) : undefined}
           onCreateForm={owner && !copy?.offline ? () => setCreatingForm(true) : undefined}
-          onTransferCsv={owner && !copy?.offline ? () => setTransferringCsv(true) : undefined}
+          onTransferCsv={mayTransfer ? () => setTransferringCsv(true) : undefined}
+          onPasteRows={mayTransfer ? pasteRows : undefined}
           onPendingResponses={owner && !copy?.offline ? () => setViewingPending(true) : undefined}
           onReviewSchema={governs && !copy?.offline ? () => setEditingFields(true) : undefined}
           onAddDateField={governs && !copy?.offline ? () => setEditingFields("date") : undefined}
@@ -1187,8 +1212,19 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           }}
         />
       )}
-      {transferringCsv && (
+      {mayTransfer && transferringCsv && !pasteChanged && (
         <DatasetTransferDialog
+          initialSource={
+            transferringCsv === true
+              ? undefined
+              : {
+                  clipboard: true,
+                  name: "Clipboard",
+                  table: transferringCsv.source,
+                  notice:
+                    "Each row adds a new record. Existing records stay as they are. The retry report saves the mapped values in this workspace until all rows succeed.",
+                }
+          }
           workspaceId={workspaceId}
           dataset={columns}
           tableId={tableId}

@@ -88,7 +88,9 @@ export function OptionPill({
     <span
       data-option-color={color}
       className={`inline-flex h-5 min-w-0 shrink-0 items-center text-[12px] leading-none ${
-        dot ? "gap-2 text-muted" : `gap-1 rounded px-1.5 ${tone.pill}`
+        dot
+          ? `gap-1.5 rounded-md px-2 font-medium ${tone.pill}`
+          : `gap-1 rounded px-1.5 ${tone.pill}`
       }`}
     >
       {dot ? <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${tone.dot}`} /> : null}

@@ -1360,7 +1360,7 @@ export function CollectionPage({
   // user-facing sentence on failure, null on success, so both dialogs
   // share one contract.
   // True, or the type of the new field the dialog opens on.
-  const [fieldsOpen, setFieldsOpen] = useState<boolean | "date">(false);
+  const [fieldsOpen, setFieldsOpen] = useState<boolean | "date" | "text">(false);
   // The Fields dialog shows what each button does; the page follows the
   // store only while it is open, so a press re-renders just its button.
   const buttonStates = useButtonStates(fieldsOpen ? buttons : null);
@@ -1636,7 +1636,7 @@ export function CollectionPage({
         schema={schema}
         relationTargets={relationTargets}
         apply={applySchemaChange}
-        addType={fieldsOpen === "date" ? "date" : undefined}
+        addType={typeof fieldsOpen === "string" ? fieldsOpen : undefined}
         buttonStates={buttonStates}
         onChooseButtonAutomation={(field) => {
           setFieldsOpen(false);
@@ -1702,8 +1702,6 @@ export function CollectionPage({
 
   const orderedRecords =
     boardReady && state.groups ? state.groups.flatMap((group) => group.records) : state.records;
-  const openRecordIndex =
-    openRecordId === null ? -1 : orderedRecords.findIndex((entry) => entry.id === openRecordId);
   const activeSorts = state.query.sort ?? [];
   const activeQuery =
     activeSorts.length > 0
@@ -1920,24 +1918,7 @@ export function CollectionPage({
         onOpenAsPage={
           record === null ? undefined : () => afterBodySaved(() => onOpenRecord(record.path))
         }
-        onPrevious={
-          openRecordIndex >= 0
-            ? () => {
-                const prev = orderedRecords[openRecordIndex - 1];
-                if (prev) openRecord(prev);
-              }
-            : undefined
-        }
-        onNext={
-          openRecordIndex >= 0
-            ? () => {
-                const next = orderedRecords[openRecordIndex + 1];
-                if (next) openRecord(next);
-              }
-            : undefined
-        }
-        canPrevious={openRecordIndex > 0}
-        canNext={openRecordIndex >= 0 && openRecordIndex < orderedRecords.length - 1}
+        {...recordPanel.navigation(orderedRecords, openRecord)}
         onAddField={readOnly ? undefined : () => setFieldsOpen(true)}
         commands={commands}
         loading={record === null && recordProblem === undefined}
@@ -2265,12 +2246,14 @@ export function CollectionPage({
             wrapRelationChip={wrapTableRelationChip}
             onOpenRecord={openRecord}
             openRecordId={openRecordId}
+            onPinnedOrder={recordPanel.setPinnedOrder}
             relationExecutor={executor}
             fieldMarks={tableFieldMarks}
             renderButton={readOnly ? undefined : renderButton}
             onNearEnd={loadNextPage}
             newRecord={readOnly || unread ? undefined : tableNewRecord}
-            onAddField={readOnly ? undefined : () => setFieldsOpen(true)}
+            onAddField={readOnly ? undefined : () => setFieldsOpen("text")}
+            onAddRecord={readOnly || unread ? undefined : newRecord}
           />
         )}
       </div>

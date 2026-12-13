@@ -214,6 +214,7 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   onCustomAction?(operationId: string): void;
   onCreateForm?(): void;
   onTransferCsv?(): void;
+  onPasteRows?(text: string, labels: string[]): string | void;
   onPendingResponses?(): void;
   onReviewSchema?(): void;
   /** Opens the fields dialog on a new Date field, for a calendar that has none. */
@@ -254,6 +255,7 @@ const NEW_RECORD_OPEN = "Create or cancel the new record first.";
 const RECORDS_LOADING = "Wait for the records to load.";
 const FILE_UPLOADING = "Wait for the file to upload.";
 const RECORDS_FAILED = "dohc could not load the records. Refresh to try again.";
+type PreviousPages = Array<{ after: TransactionalCursor | null; end: number }>;
 type Query = {
   after: TransactionalCursor | null;
   search: string;
@@ -568,7 +570,7 @@ interface Live {
   /** A load or a new record open in the panel holds the page's own controls. */
   held: boolean;
   query: Query;
-  load(next: Query, history?: Array<TransactionalCursor | null>): Promise<void>;
+  load(next: Query, history?: PreviousPages): Promise<void>;
   openCreate(opener: HTMLElement | null): void;
   changeDraft(fieldId: string, value: AppBackendJson): void;
   tableName: string;
@@ -679,7 +681,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       : selectedView;
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState<Query>({ after: null, search: "" });
-  const [previous, setPrevious] = useState<Array<TransactionalCursor | null>>([]);
+  const [previous, setPrevious] = useState<PreviousPages>([]);
+  const rowOffset = previous.at(-1)?.end ?? 0;
   const [editor, setEditor] = useState<Editor | null>(null);
   // The open record as last read: from the page, a board or calendar, or by its key. Null until a read shows it.
   const [details, setDetails] = useState<TransactionalRow | null>(null);
@@ -1907,6 +1910,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       [],
     );
   }, []);
+  const startRow = useCallback(() => tableSide.current?.start(), []);
+  const startPanel = useCallback((opener: HTMLElement) => live.current?.openCreate(opener), []);
   const openRecord = useCallback((record: CollectionRecord) => {
     const now = live.current,
       row = now?.rows.get(record.id);
@@ -2187,6 +2192,21 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         .map((field): [string, TableHostCell] => [
           field.fieldId,
           {
+            copyText(record) {
+              const now = live.current;
+              const labels = now?.relationLabels?.get(field.fieldId);
+              if (field.type !== "relation" || !now || !labels) return "";
+              const value = cellValue(
+                view.statuses.get(record.id, field.fieldId),
+                now.rows.get(record.id)?.values[field.fieldId],
+              );
+              return (Array.isArray(value) ? value : [value])
+                .flatMap((id) => {
+                  const label = id == null ? undefined : labels.get(JSON.stringify(id));
+                  return label && label !== String(id) ? [label] : [];
+                })
+                .join(", ");
+            },
             cell: (record, tabStop) => {
               const now = live.current;
               if (!now) return null;
@@ -2543,6 +2563,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     onError,
   };
   const rowHosted = !visual && page !== null && canCreate === true && !needsPanel;
+  const startRecord = rowHosted ? startRow : startPanel;
   // What needs the person and has no cell to say so: on a board or calendar, on another page of records, or in a
   // field the table no longer shows or changes.
   const inCell = (recordKey: string, fieldId: string) =>
@@ -2740,6 +2761,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         }
         loading={details === null && unavailable === undefined}
         unavailable={unavailable}
+        {...(!visual && recordPanel.navigation(records, openRecord, disabled || editor !== null))}
         commands={commands}
         width={recordPanel.width}
         onWidthChange={recordPanel.setWidth}
@@ -2965,6 +2987,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           ? [
               {
                 id: "form",
+                atTitle: true,
                 label: "Create form",
                 icon: icon(FileInput),
                 disabled: writeDisabled || editor !== null,
@@ -3006,8 +3029,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 if (editor !== null) {
                   focusDraftWhenShown.current = true;
                   recordPanel.showRightPanel();
-                } else if (rowHosted) tableSide.current?.start();
-                else openCreate(opener);
+                } else startRecord(opener);
               },
             }
           : undefined
@@ -3238,6 +3260,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               records={records}
               sort={sort}
               onSortChange={sortTable}
+              onAddField={props.onReviewSchema}
+              onAddRecord={canCreate ? startRecord : undefined}
+              onPasteRows={create ? props.onPasteRows : undefined}
+              actionsDisabled={writeDisabled || editor !== null}
+              rowOffset={rowOffset}
               canSortField={names.canSortField}
               fieldLabel={names.fieldLabel}
               recordName={nameRecord}
@@ -3255,6 +3282,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               onOpenRecord={openRecord}
               onRecordMenu={openRowMenu}
               openRecordId={openKey}
+              onPinnedOrder={recordPanel.setPinnedOrder}
               newRecord={canCreate && !needsPanel ? tableNewRecord : undefined}
               emptyText={
                 page.rows.length > 0 || (!query.search && canCreate)
@@ -3267,15 +3295,24 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             {shownRowMenu}
           </div>
         ) : null}
-        {!visual && page && (page.rows.length > 0 || previous.length > 0) ? (
-          <footer className="flex shrink-0 items-center justify-end gap-2 px-5 pb-2 text-[12px] text-muted">
-            <div className="flex gap-2">
+        {!visual && page && (page.nextCursor !== null || previous.length > 0) ? (
+          <footer className="-mt-3 flex shrink-0 items-center justify-between gap-2 border-t border-line bg-panel px-4 py-1 text-[12px] text-muted tabular-nums">
+            <span>
+              {page.rows.length
+                ? `Rows ${rowOffset + 1}–${rowOffset + page.rows.length}`
+                : "No rows on this page"}
+            </span>
+            <div className="flex items-center gap-2">
+              <span>Page {previous.length + 1}</span>
               <IconButton
                 aria-label="Previous"
                 title="Previous page"
                 disabled={disabled || editor !== null || previous.length === 0}
                 onClick={() =>
-                  void load({ ...query, after: previous.at(-1) ?? null }, previous.slice(0, -1))
+                  void load(
+                    { ...query, after: previous.at(-1)?.after ?? null },
+                    previous.slice(0, -1),
+                  )
                 }
               >
                 <ChevronLeft size={16} strokeWidth={1.9} aria-hidden />
@@ -3285,7 +3322,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 title="Next page"
                 disabled={disabled || editor !== null || page.nextCursor === null}
                 onClick={() =>
-                  void load({ ...query, after: page.nextCursor }, [...previous, query.after])
+                  void load({ ...query, after: page.nextCursor }, [
+                    ...previous,
+                    { after: query.after, end: rowOffset + page.rows.length },
+                  ])
                 }
               >
                 <ChevronRight size={16} strokeWidth={1.9} aria-hidden />

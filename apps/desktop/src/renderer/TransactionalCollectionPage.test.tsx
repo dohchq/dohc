@@ -233,6 +233,7 @@ const editor = () => grid().querySelector<HTMLElement>("[data-cell-editor]");
 const editorInput = () => editor()!.querySelector<HTMLInputElement>("input")!;
 function type(field: string, value: string, row = 0): void {
   fireEvent.click(cell(field, row));
+  press("F2");
   const input = editorInput();
   fireEvent.change(input, { target: { value } });
   fireEvent.keyDown(input, { key: "Enter" });
@@ -324,6 +325,7 @@ describe("a Data Collection's table", () => {
     expect(editor()).toBeNull();
     expect(sent(invoke, edit)).toHaveLength(0);
     fireEvent.click(cell("Name"));
+    press("F2");
     expect(editorInput().value).toBe("Alice");
     fireEvent.keyDown(editorInput(), { key: "Escape" });
     // Without the shell's confirmation there is no delete.
@@ -353,6 +355,7 @@ describe("a Data Collection's table", () => {
     const { invoke } = setup();
     await screen.findByText("Alice");
     fireEvent.click(cell("Name"));
+    press("F2");
     const input = editorInput();
     expect(document.activeElement).toBe(input);
     fireEvent.change(input, { target: { value: "Alicia" } });
@@ -485,6 +488,7 @@ describe("a Data Collection's table", () => {
     expect(within(cell("Name")).queryByRole("button", { name: "Try again" })).toBeNull();
     await waitFor(() => expect(sent(invoke, read)).toHaveLength(2));
     fireEvent.click(cell("Name"));
+    press("F2");
     expect(editorInput().value).toBe("Alicia");
     fireEvent.keyDown(editorInput(), { key: "Escape" });
     expect(screen.getByRole("note").textContent).toBe(
@@ -645,6 +649,24 @@ describe("a Data Collection's table", () => {
 });
 
 describe("a Data Collection's record panel and forms", () => {
+  it("follows the open record and returns the keyboard to its row after stepping through the panel", async () => {
+    setup({
+      invoke: async () => ({ result: twoRecords() }),
+    });
+    await screen.findByText("Alice");
+    openPanel();
+    expect(cell("Name").hasAttribute("data-active")).toBe(true);
+    expect(
+      (within(panel()).getByRole("button", { name: "Previous record" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    fireEvent.click(within(panel()).getByRole("button", { name: "Next record" }));
+    expect(within(panel()).getByRole("heading").textContent).toBe("Bea");
+    expect(cell("Name", 1).hasAttribute("data-active")).toBe(true);
+    fireEvent.keyDown(panel(), { key: "Escape" });
+    expect(document.activeElement).toBe(grid());
+    expect(grid().querySelector("[data-active]")?.textContent).toContain("Bea");
+  });
   it("saves a name being typed on its own record when a press on another record takes the panel, and keeps one unsent when the panel goes with no press", async () => {
     const invoke = vi.fn(
       async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => ({
@@ -1211,6 +1233,7 @@ describe("when the Collection's fields change", () => {
     const result = setup();
     await screen.findByText("Alice");
     fireEvent.click(cell("Name"));
+    press("F2");
     const input = editorInput();
     fireEvent.change(input, { target: { value: "Alicia" } });
     result.rerender(
@@ -1255,6 +1278,7 @@ function tableIn(root: HTMLElement) {
       at(field, row).querySelector("[data-cell-status]")?.getAttribute("data-cell-status") ?? null,
     type(field: string, value: string, row = 0): void {
       fireEvent.click(at(field, row));
+      fireEvent.keyDown(table(), { key: "F2" });
       const input = table().querySelector<HTMLInputElement>("[data-cell-editor] input")!;
       fireEvent.change(input, { target: { value } });
       fireEvent.keyDown(input, { key: "Enter" });
@@ -1360,6 +1384,7 @@ describe("what a change that did not save leaves for the person", () => {
     const view = setup();
     await screen.findByText("Alice");
     fireEvent.click(cell("Name"));
+    press("F2");
     fireEvent.change(editorInput(), { target: { value: "Bob" } });
     view.unmount();
     render(<TransactionalCollectionPage {...view.props} />);
@@ -1368,6 +1393,7 @@ describe("what a change that did not save leaves for the person", () => {
     expect(why("Name")).toBe(NOT_FINISHED);
     expect(sent(view.invoke, edit)).toHaveLength(0);
     fireEvent.click(cell("Name"));
+    press("F2");
     expect(editorInput().value).toBe("Bob");
     fireEvent.keyDown(editorInput(), { key: "Enter" });
     await waitFor(() => expect(sent(view.invoke, edit)).toHaveLength(1));

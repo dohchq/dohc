@@ -166,7 +166,7 @@ describe("a new record's row", () => {
     expect(selected()).toBe(cells()[0]);
     expect(document.activeElement).toBe(editorInput());
     // Below the two records, under the header: the grid scrolled to the row's end.
-    expect(grid().scrollTop).toBe(2 * 32 + 32 + 32);
+    expect(grid().scrollTop).toBe(2 * 36 + 36 + 36);
     expect(grid().getAttribute("aria-rowcount")).toBe("4");
     expect(saves).toHaveLength(0);
     expect(screen.queryByRole("form")).toBeNull();

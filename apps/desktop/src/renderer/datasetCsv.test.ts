@@ -5,6 +5,8 @@ import {
   createCsvImportPlan,
   exportDatasetCsv,
   parseDatasetCsv,
+  pastedRecords,
+  suggestCsvMapping,
   previewDatasetCsv,
   runCsvImport,
   type CsvInvoke,
@@ -57,6 +59,30 @@ function plan() {
 }
 
 describe("dataset CSV transfers", () => {
+  it("keeps every pasted row and maps only the visible columns allowed by the create action", () => {
+    const cells = pastedRecords(
+      '"Renée\tLiu"\t0\tPrivate\r\n"Two\nlines"\t3\t"Three ""quotes"""\n',
+      ["Name", "Amount", "Private"],
+    );
+    expect(cells.rows).toEqual([
+      ["Renée\tLiu", "0", "Private"],
+      ["Two\nlines", "3", 'Three "quotes"'],
+    ]);
+    expect(suggestCsvMapping(cells, fields, create)).toEqual([id(1), id(2), null]);
+    expect(pastedRecords('Artist\r\n""', ["Role"]).rows).toEqual([["Artist"], [""]]);
+    expect(pastedRecords('Sam "Ice" Lee', ["Name"]).rows).toEqual([['Sam "Ice" Lee']]);
+    expect(pastedRecords('"Ice"\r\n', ["Name"]).rows).toEqual([['"Ice"']]);
+    expect(pastedRecords("a\tb", ["Name"]).headers).toEqual(["Name", ""]);
+    expect(() => pastedRecords(" \t\r\n", [])).toThrow(/empty/);
+    expect(() => pastedRecords('ok\t"open', [])).toThrow(/quotes/);
+  });
+  it.each([
+    ["é".repeat(2 * 1024 * 1024 + 1), /4,194,306 bytes.*4,194,304 bytes/],
+    ['"two\tparts"\t'.repeat(131), /132 columns.*128 columns/],
+    ['"two\nlines"\r\n'.repeat(10_023), /10,023 rows.*10,000 rows/],
+  ])("reports the measured usage and limit for a rejected paste %#", (text, error) => {
+    expect(() => pastedRecords(text, [])).toThrow(error);
+  });
   it("preserves quoted multiline cells and escaped quotes, and rejects malformed records", () => {
     expect(parseDatasetCsv('\uFEFFName,Note\r\n"Alice, Jr.","Line 1\nLine ""2"""\r\n')).toEqual({
       headers: ["Name", "Note"],
@@ -64,7 +90,9 @@ describe("dataset CSV transfers", () => {
     });
     for (const text of ['Name\n"unclosed', 'Name\n"closed"extra', 'Name\nun"quoted', ""])
       expect(() => parseDatasetCsv(text)).toThrow();
-    expect(() => parseDatasetCsv("Name\n" + "x\n".repeat(10_001))).toThrow("10,000");
+    expect(() => parseDatasetCsv("Name\n" + "x\n".repeat(10_001))).toThrow(
+      /10,001 rows.*10,000 rows/,
+    );
   });
   it("requires explicit typed relations and refuses fake file imports", () => {
     const typed: TransactionalField[] = [

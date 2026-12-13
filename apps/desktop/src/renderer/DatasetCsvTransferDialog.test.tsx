@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { deferred } from "../testing/deferred";
-import type { CsvInvoke } from "./datasetCsv";
+import { pastedRecords, type CsvInvoke } from "./datasetCsv";
 import type { TransactionalDatasetDescription } from "./transactionalCollectionModel";
 import { DatasetCsvTransferDialog } from "./DatasetCsvTransferDialog";
 
@@ -46,7 +46,7 @@ const dataset: TransactionalDatasetDescription = {
     },
   ],
 };
-function setup() {
+function setup(clipboard?: string) {
   const onSave = vi.fn<
       (
         file: { name: string; content: string; contentType: string },
@@ -63,6 +63,16 @@ function setup() {
       dataset={dataset}
       tableId={id(2)}
       invoke={invoke}
+      initialSource={
+        clipboard
+          ? {
+              clipboard: true,
+              name: "Clipboard",
+              table: pastedRecords(clipboard, ["Name", "Amount"]),
+              notice: "New records",
+            }
+          : undefined
+      }
       onSave={onSave}
       onDiscard={onDiscard}
       onClose={vi.fn()}
@@ -73,6 +83,26 @@ function setup() {
 }
 describe("DatasetCsvTransferDialog", () => {
   afterEach(cleanup);
+  it("lets the owner decide whether the first row is a heading before importing", async () => {
+    const { invoke, onSave } = setup("Amount\tName\n0\tZoë");
+    const headers = screen.getByRole("checkbox", { name: /first row contains/ });
+    expect(screen.getByText(/^2 rows/)).toBeTruthy();
+    fireEvent.click(headers);
+    expect(screen.getByText("1 row")).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Amount" })).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "0" })).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "Zoë" })).toBeTruthy();
+    fireEvent.click(headers);
+    expect(screen.getByText(/^2 rows/)).toBeTruthy();
+    fireEvent.click(headers);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 record" }));
+    await screen.findByText("1 saved");
+    expect(invoke.mock.calls.map(([request]) => request.input)).toEqual([
+      { values: { [id(3)]: "Zoë", [id(4)]: 0 } },
+    ]);
+  });
   it("stops before saving mixed revisions and starts the next export from scratch", async () => {
     const { onSave, invoke } = setup();
     const page = (revision: number, last: boolean) => ({
@@ -131,7 +161,8 @@ describe("DatasetCsvTransferDialog", () => {
       target: { value: "Name,Amount\nÉmile 😀," },
     });
     fireEvent.click(screen.getByRole("button", { name: "Preview CSV" }));
-    expect(screen.getByText("Émile 😀 · Empty")).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "Émile 😀" })).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "Empty" })).toBeTruthy();
   });
   it("stops an import after the row in flight, keeps its real result, and can resume", async () => {
     const first = deferred<{ result: AppBackendJson; revision: number }>();

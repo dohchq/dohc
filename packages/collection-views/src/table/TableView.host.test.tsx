@@ -86,6 +86,188 @@ describe("what the host allows and has not confirmed", () => {
     return { view, grid, cell, press, editor, onCellChange };
   }
 
+  it("selects first, extends by key or over a checkbox, and copies the same records after a refresh", () => {
+    const { cell, grid, editor, press, onCellChange, view } = setup();
+    fireEvent.click(cell(0, 0), { detail: 1 });
+    expect(editor()).toBeNull();
+    expect(document.activeElement).toBe(grid);
+    expect(press("ArrowDown", { shiftKey: true })).toBe(false);
+    expect(press("ArrowRight", { shiftKey: true })).toBe(false);
+    expect(grid.querySelectorAll("[aria-selected=true]")).toHaveLength(4);
+    expect(grid.getAttribute("aria-activedescendant")).toBe(cell(1, 1).id);
+    const copy = () => {
+      let text = "";
+      fireEvent.copy(grid, {
+        clipboardData: {
+          setData: (format: string, value: string) => {
+            if (format === "text/plain") text = value;
+          },
+        },
+      });
+      return text.replaceAll("\r\n", "\n");
+    };
+    expect(copy()).toBe("Task a\t3\nTask b\t3");
+    fireEvent.click(within(cell(1, 2)).getByRole("checkbox"), { shiftKey: true });
+    expect(onCellChange).not.toHaveBeenCalled();
+    expect(grid.querySelectorAll("[aria-selected=true]")).toHaveLength(6);
+    const [a, b] = records();
+    view.rerender(
+      <TableView
+        schema={schema}
+        records={[b!, makeRecord("third", [indexedValue("title", "EXCLUDED")]), a!]}
+        onCellChange={onCellChange}
+      />,
+    );
+    expect(grid.querySelectorAll("[aria-selected=true]")).toHaveLength(6);
+    expect(copy()).toBe("Task b\t3\tfalse\nTask a\t3\tfalse");
+    expect(onCellChange).not.toHaveBeenCalled();
+  });
+
+  it("never exports hidden, host-only or unresolved values, and protects spreadsheet text", () => {
+    const host = new Map([["estimate", { cell: () => <span>Unavailable</span> }]]);
+    const fields = makeSchema([
+      { name: "title", type: "text" },
+      { name: "hidden", type: "text" },
+      { name: "person", type: "person" },
+      { name: "links", type: "relation", collection: "tasks", many: true },
+      { name: "estimate", type: "number" },
+    ]);
+    const row = makeRecord("a", [
+      indexedValue("title", "=1+1"),
+      indexedValue("hidden", "private answer"),
+      indexedValue("person", "opaque"),
+      indexedValue("links", ["private-id"]),
+      indexedValue("estimate", 2339),
+    ]);
+    const { cell, grid, press } = setup({
+      schema: fields,
+      records: [row],
+      visibleFields: ["title", "person", "links", "estimate"],
+      hostCells: host,
+    });
+    fireEvent.click(cell(0, 0), { detail: 1 });
+    press("End", { shiftKey: true });
+    const setData = vi.fn();
+    fireEvent.copy(grid, { clipboardData: { setData } });
+    expect(setData.mock.calls).toEqual([["text/plain", "'=1+1\t\t\t"]]);
+  });
+
+  it("shows the loaded range total, keeps an empty cell out of the average and cancels without writing", () => {
+    const { cell, grid, press, onCellChange } = setup({
+      records: [...records(), makeRecord("empty", [])],
+    });
+    fireEvent.click(cell(0, 1), { detail: 1 });
+    press("PageDown", { shiftKey: true });
+    press("ArrowDown", { shiftKey: true });
+    const summary = screen.getByRole("status");
+    expect(summary.textContent).toContain("3 loaded rows");
+    expect(summary.textContent).toContain("Sum 6 · Average 3");
+    press("Delete");
+    expect(onCellChange).not.toHaveBeenCalled();
+    press("Escape");
+    press("Escape");
+    expect(grid.querySelectorAll("[aria-selected=true]")).toHaveLength(1);
+    expect(grid.querySelector("[data-active]")).toBe(cell(2, 1));
+    expect(screen.queryByText(/Average/)).toBeNull();
+  });
+
+  it("leaves tab switching to the desktop when a cell is selected", () => {
+    const { cell, grid } = setup();
+    fireEvent.click(cell(0, 0), { detail: 1 });
+    for (const key of ["PageDown", "PageUp"]) {
+      expect(fireEvent.keyDown(grid, { key, ctrlKey: true })).toBe(true);
+      expect(grid.querySelector("[data-active]")).toBe(cell(0, 0));
+    }
+  });
+  it("pastes quotation marks in one cell literally", () => {
+    const { cell, grid, editor, press, onCellChange } = setup({
+      records: [makeRecord("a", [indexedValue("title", 'Sam "Ice" Lee')]), makeRecord("b", [])],
+    });
+    const copy = () => {
+      let text = "";
+      fireEvent.copy(grid, {
+        clipboardData: {
+          setData: (_format: string, value: string) => {
+            text = value;
+          },
+        },
+      });
+      return text;
+    };
+    const paste = (text: string) =>
+      fireEvent.paste(grid, { clipboardData: { getData: () => text } });
+    fireEvent.click(cell(0, 0), { detail: 1 });
+    const single = copy();
+    press("ArrowDown");
+    paste(single);
+    const input = editor()!.querySelector("input")!;
+    expect(input.value).toBe('Sam "Ice" Lee');
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onCellChange).not.toHaveBeenCalled();
+  });
+  it("keeps an empty final cell and maps a block starting in the leftmost selected field", () => {
+    const preview = vi.fn();
+    const { cell, grid, press, editor } = setup({
+      records: [makeRecord("a", [indexedValue("title", "Artist")]), makeRecord("b", [])],
+      onPasteRows: preview,
+    });
+    fireEvent.click(cell(0, 0), { detail: 1 });
+    press("ArrowDown", { shiftKey: true });
+    let text = "";
+    fireEvent.copy(grid, {
+      clipboardData: {
+        setData: (_format: string, value: string) => {
+          text = value;
+        },
+      },
+    });
+    press("Escape");
+    const paste = (value: string) =>
+      fireEvent.paste(grid, { clipboardData: { getData: () => value } });
+    paste(text);
+    expect(editor()).toBeNull();
+    expect(preview.mock.calls[0]?.[0]).toBe('Artist\r\n""');
+    fireEvent.keyDown(grid, { key: "a", ctrlKey: true });
+    paste("Renée\t4\nAda\t6");
+    expect(preview.mock.calls[1]?.[1]).toEqual(["title", "estimate", "done", "tags"]);
+  });
+
+  it("pastes one value into the editor, leaves native paste alone there and previews multiple rows", () => {
+    const onPasteRows = vi.fn();
+    const { cell, grid, editor, onCellChange } = setup({ onPasteRows });
+    const paste = (element: HTMLElement, text: string) =>
+      fireEvent.paste(element, { clipboardData: { getData: () => text } });
+    fireEvent.click(cell(0, 0), { detail: 1 });
+    expect(paste(grid, "Linh")).toBe(false);
+    const input = editor()!.querySelector("input")!;
+    expect(input.value).toBe("Linh");
+    expect(paste(input, "Native")).toBe(true);
+    expect(onCellChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onCellChange).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ recordId: "rec-a", field: "title", value: "Linh" }),
+    );
+    fireEvent.click(cell(0, 1), { detail: 1 });
+    paste(grid, "1\ttrue\n2\tfalse");
+    expect(onPasteRows).toHaveBeenCalledExactlyOnceWith("1\ttrue\n2\tfalse", [
+      "estimate",
+      "done",
+      "tags",
+    ]);
+    expect(onCellChange).toHaveBeenCalledTimes(1);
+    expect(editor()).toBeNull();
+  });
+
+  it("never replaces a read-only value from the clipboard", () => {
+    const { cell, grid, editor } = setup({ onCellChange: undefined });
+    fireEvent.click(cell(0, 0));
+    for (const text of ["Linh", "a\tb"]) {
+      fireEvent.paste(grid, { clipboardData: { getData: () => text } });
+      expect(editor()).toBeNull();
+      expect(cell(0, 0).textContent).toBe("Task a");
+    }
+  });
+
   it("gives a cell the host refuses no edit path, by click or by key", () => {
     const canEditCell = (record: CollectionRecord, field: { name: string }) =>
       record.id === "rec-b" && field.name !== "estimate";
@@ -112,6 +294,7 @@ describe("what the host allows and has not confirmed", () => {
       expect.objectContaining({ recordId: "rec-b", field: "done", value: true }),
     );
     fireEvent.click(cell(1, 0));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
     expect(editor()).not.toBeNull();
   });
 
@@ -213,6 +396,7 @@ describe("what the host allows and has not confirmed", () => {
     });
     const { cell } = setup({ cellStatuses: store });
     fireEvent.click(cell(0, 3));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
     expect(
       screen.queryAllByRole("button", { name: /^Remove / }).map((chip) => chip.ariaLabel),
     ).toEqual(["Remove alpha", "Remove beta"]);
@@ -290,6 +474,7 @@ describe("what the host allows and has not confirmed", () => {
       );
     const typeInto = (row: number, column: number, text: string) => {
       fireEvent.click(cell(row, column));
+      fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
       fireEvent.change(editor()!.querySelector("input")!, { target: { value: text } });
     };
 
@@ -298,6 +483,7 @@ describe("what the host allows and has not confirmed", () => {
     typeInto(0, 0, "Cancelled");
     fireEvent.keyDown(editor()!.querySelector("input")!, { key: "Escape" });
     fireEvent.click(cell(0, 0));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
     rerender({ records: records().slice(1) });
     expect(onDraftAbandoned).not.toHaveBeenCalled();
 
@@ -322,6 +508,7 @@ describe("what the host allows and has not confirmed", () => {
       value: 12,
     });
     fireEvent.click(cell(0, 0));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
     fireEvent.keyDown(editor()!.querySelector("input")!, { key: "Escape" });
     fireEvent.keyDown(screen.getByRole("grid"), { key: "x" });
     view.unmount();
@@ -348,6 +535,7 @@ describe("what the host allows and has not confirmed", () => {
     );
     const leave = (column: number, text: string) => {
       fireEvent.click(cell(0, column));
+      fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
       fireEvent.change(editor()!.querySelector("input")!, { target: { value: text } });
       view.rerender(table(records().slice(1)));
       view.rerender(table(records()));
@@ -371,6 +559,7 @@ describe("what the host allows and has not confirmed", () => {
     const onDraftAbandoned = vi.fn();
     const { view, cell, editor, onCellChange } = setup({ onDraftAbandoned });
     fireEvent.click(cell(0, 0));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
     const input = editor()!.querySelector("input")!;
     fireEvent.change(input, { target: { value: "Typed" } });
     expect(document.activeElement).toBe(input);
@@ -404,6 +593,7 @@ describe("what the host allows and has not confirmed", () => {
     fireEvent.click(
       grid.querySelectorAll<HTMLElement>('[role="row"][data-index="0"] [role="gridcell"]')[0]!,
     );
+    fireEvent.keyDown(grid, { key: "F2" });
     expect(grid.querySelector('[role="row"]')!.classList.contains("z-20")).toBe(true);
     expect(grid.querySelector("[data-cell-editor]")!.classList.contains("z-10")).toBe(true);
   });
@@ -419,6 +609,7 @@ describe("what the host allows and has not confirmed", () => {
     );
 
     fireEvent.click(cell(0, 0));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
     expect(editor()!.querySelector("input")!.value).toBe("Typed");
     fireEvent.keyDown(editor()!.querySelector("input")!, { key: "Escape" });
     expect(screen.getByRole("note").textContent).toBe("Enter a shorter name.Dismiss");
@@ -455,6 +646,7 @@ describe("what the host allows and has not confirmed", () => {
     );
     expect(cell(0, 0).textContent).not.toContain("Typed");
     fireEvent.click(cell(0, 0));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
     expect(editor()!.querySelector("input")!.value).toBe("Typed");
   });
 
@@ -536,6 +728,7 @@ describe("what the host allows and has not confirmed", () => {
       grid.querySelectorAll<HTMLElement>('[role="row"][data-index="0"] [role="gridcell"]')[0]!;
     const editor = () => grid.querySelector<HTMLElement>("[data-cell-editor]");
     fireEvent.click(title());
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
     fireEvent.keyDown(editor()!.querySelector("input")!, { key: "Escape" });
     expect(editor()).toBeNull();
     expect(escapes).not.toHaveBeenCalled();

@@ -573,6 +573,7 @@ describe("text left in an editor that goes away with no press", () => {
     );
     await screen.findByRole("button", { name: "Open Plan" });
     fireEvent.click(cell("estimate"));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
     fireEvent.change(cellInput(), { target: { value: "12 apples" } });
     closeCollectionChangeShellsForTests();
     closePage(view);
@@ -607,6 +608,7 @@ describe("text left in an editor that goes away with no press", () => {
   const editors = {
     "the table's cell": () => {
       fireEvent.click(cell("notes"));
+      fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
       return cellInput();
     },
     "a field's row in the panel": () => {

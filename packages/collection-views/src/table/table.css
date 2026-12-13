@@ -1,0 +1,121 @@
+/* These fills must stay opaque when columns move behind the frozen field. */
+.dohc-collection-grid {
+  --grid-key: var(--dohc-hue-teal);
+  --grid-hover: color-mix(in srgb, var(--dohc-ink) 4%, var(--dohc-bg));
+  --grid-tint: color-mix(in srgb, var(--grid-key) 6%, var(--dohc-bg));
+  --grid-range: color-mix(in srgb, var(--grid-key) 13%, var(--dohc-bg));
+  --grid-heading: color-mix(in srgb, var(--dohc-panel-2) 70%, var(--dohc-bg));
+  --grid-rule: color-mix(in srgb, var(--dohc-line) 78%, var(--dohc-bg));
+  scroll-padding-top: 36px;
+}
+
+.dohc-grid-head,
+.dohc-grid-head > [role="columnheader"] {
+  background-color: var(--grid-heading);
+  font-weight: 500;
+}
+
+.dohc-grid-head > [role="columnheader"] > button {
+  font-weight: 500;
+  padding-inline: 10px;
+}
+
+.dohc-grid-head [aria-sort],
+.dohc-grid-head > [data-highlighted] {
+  background-color: var(--grid-range);
+  box-shadow: inset 0 -2px var(--grid-key);
+}
+
+.dohc-grid-head :is([aria-sort], [data-highlighted]) :is(svg, button) {
+  color: var(--grid-key);
+}
+
+.dohc-grid-head [role="separator"]:hover {
+  background-color: color-mix(in srgb, var(--grid-key) 45%, transparent);
+}
+
+.dohc-collection-grid [data-index] {
+  --row-fill: var(--dohc-bg);
+  background: var(--row-fill);
+  user-select: none;
+}
+
+.dohc-collection-grid [data-index]:hover {
+  --row-fill: var(--grid-hover);
+}
+
+.dohc-collection-grid [data-index][data-highlighted],
+.dohc-collection-grid [data-index][aria-current] {
+  --row-fill: var(--grid-tint);
+}
+
+.dohc-grid-gutter,
+.dohc-grid-cell {
+  background: var(--row-fill, var(--dohc-bg));
+  border-color: var(--grid-rule);
+}
+
+.dohc-grid-gutter {
+  color: var(--dohc-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-in-range] > .dohc-grid-gutter,
+[data-highlighted] > .dohc-grid-gutter,
+[aria-current] > .dohc-grid-gutter {
+  background: var(--grid-range);
+  color: var(--grid-key);
+  font-weight: 600;
+  box-shadow: inset 2px 0 var(--grid-key);
+}
+
+.dohc-grid-gutter > button > svg,
+:is([data-index]:hover > .dohc-grid-gutter > button, .dohc-grid-gutter > button:focus-visible) > span {
+  display: none;
+}
+
+:is([data-index]:hover > .dohc-grid-gutter > button, .dohc-grid-gutter > button:focus-visible) > svg {
+  display: block;
+}
+
+.dohc-grid-cell > input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--grid-key);
+}
+
+.dohc-grid-cell[aria-selected="true"] {
+  background-color: var(--grid-range);
+  border-color: color-mix(in srgb, var(--grid-key) 23%, var(--dohc-bg));
+}
+
+.dohc-grid-cell[data-edges]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: solid var(--grid-key);
+  border-width: 0;
+}
+
+.dohc-grid-cell[data-edges*="t"]::after { border-top-width: 1px; }
+.dohc-grid-cell[data-edges*="b"]::after { border-bottom-width: 1px; }
+.dohc-grid-cell[data-edges*="l"]::after { border-left-width: 1px; }
+.dohc-grid-cell[data-edges*="r"]::after { border-right-width: 1px; }
+
+.dohc-grid-cell[data-active],
+.dohc-collection-grid [data-grid-cell] {
+  outline: 2px solid var(--grid-key);
+  outline-offset: -2px;
+  border-radius: 3px;
+  background-color: var(--dohc-bg);
+}
+
+.dohc-collection-grid:not(:focus-within) .dohc-grid-cell[data-active] {
+  outline-color: color-mix(in srgb, var(--grid-key) 55%, var(--dohc-bg));
+}
+
+.dohc-collection-grid[data-scrolled] .dohc-grid-cell.sticky {
+  box-shadow: 5px 0 8px -6px color-mix(in srgb, var(--dohc-ink) 40%, transparent);
+  border-right-color: var(--dohc-line);
+}

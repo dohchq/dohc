@@ -109,3 +109,17 @@ describe("tabs the page holds, or takes away, while something is open", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
+
+it("explains how to select and copy cells, returns focus on Escape and stays out of other views", async () => {
+  const user = userEvent.setup();
+  render(<Frame />);
+  const help = screen.getByRole("button", { name: "Table shortcuts" });
+  await user.click(help);
+  const dialog = screen.getByRole("dialog", { name: "Table shortcuts" });
+  expect(dialog.textContent).toContain("Select loaded cells");
+  expect(dialog.textContent).toContain("Copy selection");
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(help);
+  await user.click(tab("By status"));
+  expect(screen.queryByRole("button", { name: "Table shortcuts" })).toBeNull();
+});

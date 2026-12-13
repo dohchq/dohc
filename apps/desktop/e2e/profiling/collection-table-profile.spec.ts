@@ -354,6 +354,7 @@ globalThis.operations.count=(ctx)=>{if(ctx.caller.kind!=='owner')ctx.refuse('for
     for (let index = 0; index < samples; index++) warm.push(await tableSample(page, false));
     const collection = page.getByRole("region", { name: title, exact: true });
     await (await fieldCells(collection, "Name")).first().click();
+    await page.keyboard.press("F2");
     await collection.locator("[data-cell-editor] input").focus();
     for (let index = 0; index < samples; index++) input.push(await inputSample(page));
     // Escape cancels the edit, so the samples change no record.

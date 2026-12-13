@@ -421,6 +421,7 @@ function fieldCell(fieldIndex: number): HTMLElement {
 
 function editTags(...tags: string[]) {
   fireEvent.click(fieldCell(1));
+  fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
   for (const tag of tags) fireEvent.click(screen.getByRole("option", { name: tag }));
   fireEvent.pointerDown(document.body);
 }
