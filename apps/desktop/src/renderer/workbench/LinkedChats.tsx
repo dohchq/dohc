@@ -32,12 +32,12 @@ import {
 } from "./chatMessages";
 import { useReactions, type ReactionView } from "./reactionStore";
 import {
-  PendingSendRows,
   sessionAtPress,
   sessionMovedSince,
   usePendingSaved,
   usePendingSends,
 } from "./pendingSends";
+import { PendingSendRows } from "./PendingSendRows";
 import { CopyMessageLink } from "./messageLinks";
 import { useMessageDelete } from "./messageDelete";
 import { AgentThreadLines } from "./AgentThreadLines";

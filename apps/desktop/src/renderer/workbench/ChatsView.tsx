@@ -47,7 +47,8 @@ import { ChatLane } from "./ChatLane";
 import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { usePersonalChatFeed } from "./usePersonalChatFeed";
 import { useReactions, type ReactionView } from "./reactionStore";
-import { groupRows, PendingSendRows, usePendingSaved, usePendingSends } from "./pendingSends";
+import { groupRows, usePendingSaved, usePendingSends } from "./pendingSends";
+import { PendingSendRows } from "./PendingSendRows";
 import {
   AgentPresenceHint,
   UnreadPill,

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { groupRows, PendingSendRows, usePendingSaved, usePendingSends } from "./pendingSends";
+import { groupRows, usePendingSaved, usePendingSends } from "./pendingSends";
+import { PendingSendRows } from "./PendingSendRows";
 import type {
   ActorPresentation,
   ChatChannelRecord,
