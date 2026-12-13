@@ -41,7 +41,9 @@ function RailButton(props: {
         {...middleClick(props.onMiddleClick)}
         className={`relative grid size-9 place-items-center rounded-lg transition-colors ${ROW_PRESS} ${
           props.active
-            ? "bg-selected font-medium text-ink"
+            ? props.kind === "canvas"
+              ? "text-accent hover:bg-hover after:absolute after:inset-x-3 after:bottom-0.5 after:rounded-full after:border-b-2 after:border-current forced-colors:after:border-[Highlight]"
+              : "bg-selected text-ink"
             : "text-subtle hover:bg-hover hover:text-ink"
         }`}
       >

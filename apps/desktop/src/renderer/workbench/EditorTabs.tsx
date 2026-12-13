@@ -236,6 +236,10 @@ const Tab = memo(function Tab(props: {
     >
       {props.active ? (
         <>
+          <span
+            aria-hidden
+            className="pointer-events-none absolute inset-x-2 -top-px rounded-full border-t-2 border-accent forced-colors:border-[Highlight] [[data-split]_&]:hidden"
+          />
           <span aria-hidden data-tab-join="left" data-arc="br" className={`${TAB_JOIN} right-full`}>
             <span className={`${TAB_JOIN_ARC} border-r`} />
           </span>
@@ -986,14 +990,12 @@ export const EditorTabs = memo(function EditorTabs(props: {
       resize?.disconnect();
     };
   }, [drag, props.tabs, props.activeTab]);
-  // The tab list ends with the group's own actions. Split right and
-  // Share… are always here, because a narrow group hides their buttons
-  // (NARROW_GROUP_HIDDEN). Share sits next to Close editor group. Their ids start
-  // with "/", which no tab's path does.
+  // Keep the actions a narrow group hides above even a long tab list.
+  // Their ids start with "/", which no tab's path does.
   const { onShare, onCloseGroup: closeGroup, activeTab, groupId } = props;
   const platform = window.dohcDesktop?.platform;
+  const shareFile = onShare && activeTab ? () => onShare(activeTab) : undefined;
   const groupActions: MenuEntry[] = [
-    MENU_SEPARATOR,
     {
       id: "/new-group-right",
       label: SPLIT_RIGHT,
@@ -1004,26 +1006,17 @@ export const EditorTabs = memo(function EditorTabs(props: {
       },
       onSelect: () => props.onCreateGroupRight(groupId),
     },
-    ...(onShare && activeTab
+    ...(shareFile
       ? [
           {
             id: "/share",
-            label: "Share…",
+            label: "Share file…",
             icon: <Share2 size={14} aria-hidden />,
-            onSelect: () => onShare(activeTab),
+            onSelect: shareFile,
           },
         ]
       : []),
-    ...(closeGroup
-      ? [
-          {
-            id: "/close-group",
-            label: "Close editor group",
-            icon: <X size={14} aria-hidden />,
-            onSelect: () => closeGroup(groupId),
-          },
-        ]
-      : []),
+    MENU_SEPARATOR,
   ];
   return (
     <div
@@ -1240,9 +1233,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
           }`}
         />
       </div>
-      {/* Overflow affordance: every open tab, reachable even when the strip
-          scrolls, then Close editor group. The list is placed against the window,
-          so the strip's scroller cannot clip it. */}
+      {/* The menu sits outside the scroller so the strip cannot clip it. */}
       {!empty ? (
         <Menu
           label={`Tabs in editor group ${props.groupNumber}`}
@@ -1256,13 +1247,16 @@ export const EditorTabs = memo(function EditorTabs(props: {
               type="button"
               data-testid="tabs-overflow"
               aria-label={`All tabs in editor group ${props.groupNumber}`}
-              title={`All tabs in editor group ${props.groupNumber}`}
+              title={
+                shareFile ? "All tabs, Split right and Share file" : "All tabs and Split right"
+              }
               className={STRIP_BUTTON}
             >
               <ChevronDown size={14} aria-hidden />
             </button>
           )}
           items={[
+            ...groupActions,
             ...props.tabs.map((tab) => ({
               id: tab.path,
               label: (
@@ -1297,7 +1291,17 @@ export const EditorTabs = memo(function EditorTabs(props: {
                 props.onPress?.(props.groupId, tab.path);
               },
             })),
-            ...groupActions,
+            ...(closeGroup
+              ? ([
+                  MENU_SEPARATOR,
+                  {
+                    id: "/close-group",
+                    label: "Close editor group",
+                    icon: <X size={14} aria-hidden />,
+                    onSelect: () => closeGroup(groupId),
+                  },
+                ] satisfies MenuEntry[])
+              : []),
           ]}
         />
       ) : null}

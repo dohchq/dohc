@@ -160,7 +160,7 @@ export function NewWorkspaceCard(props: {
   return (
     <form
       noValidate
-      className="mt-5 flex w-full flex-col"
+      className="mt-1 flex w-full flex-col"
       onSubmit={(event) => {
         event.preventDefault();
         void createWorkspace();
@@ -208,29 +208,33 @@ export function NewWorkspaceCard(props: {
           />
           <Pencil size={13} strokeWidth={1.9} aria-hidden className="shrink-0 text-subtle" />
         </label>
-        {/* The open path sits over the tab, so the card rises above it. */}
-        <div
-          className={`dohc-elevated relative ${pathShown ? "z-4" : "z-2"} flex flex-col gap-4 rounded-xl rounded-tl-none border border-line bg-panel p-5`}
-        >
+        <div className="dohc-elevated relative z-2 flex flex-col gap-4 rounded-xl rounded-tl-none border border-line bg-panel p-5">
           {nameError ? (
             <FieldError id="new-workspace-name-error" className="-mb-2">
               {nameError}
             </FieldError>
           ) : null}
-          <div
-            {...locationTooltip.hoverProps}
-            className="relative flex min-w-0 items-center gap-2 text-subtle"
-          >
+          <div className="flex min-w-0 items-center gap-2 text-subtle">
             <Folder size={13} strokeWidth={1.9} aria-hidden className="shrink-0" />
             <span
-              data-testid="new-workspace-location"
-              className="flex min-w-0 flex-1 text-[12px] leading-5 text-muted"
+              {...locationTooltip.hoverProps}
+              className="relative flex min-w-0 flex-1 text-[12px] leading-5 text-muted"
             >
-              {path ? (
-                <PathLine path={path} />
-              ) : (
-                <span className="truncate">{error ? "Choose a folder" : "…"}</span>
-              )}
+              <span data-testid="new-workspace-location" className="flex min-w-0 flex-1">
+                {path ? (
+                  <PathLine path={path} />
+                ) : (
+                  <span className="truncate">{error ? "Choose a folder" : "…"}</span>
+                )}
+              </span>
+              <span
+                id={locationTooltip.tooltipProps.id}
+                role="tooltip"
+                hidden={!pathShown}
+                className="dohc-popover pointer-events-none absolute -inset-x-2 -top-1 z-1 rounded-lg border border-line bg-panel px-2 py-1 text-left text-ink wrap-anywhere"
+              >
+                {path}
+              </span>
             </span>
             {/* It stays live when no default arrived, so the person can still
                 choose a folder by hand. */}
@@ -242,16 +246,6 @@ export function NewWorkspaceCard(props: {
             >
               Change
             </GhostButton>
-            <span
-              id={locationTooltip.tooltipProps.id}
-              role="tooltip"
-              hidden={!pathShown}
-              className="pointer-events-none absolute -inset-x-5 bottom-full pb-1"
-            >
-              <span className="dohc-popover block rounded-lg border border-line bg-panel px-2 py-1 text-left text-[12px] text-ink wrap-anywhere">
-                {path}
-              </span>
-            </span>
           </div>
 
           {error ? (
@@ -281,7 +275,7 @@ export function NewWorkspaceCard(props: {
                     Workshop Island
                   </span>
                   <p id="workshop-island-detail" className="m-0 text-[12px] leading-5 text-muted">
-                    Learn dohc by playing a game in your new workspace.
+                    Light a lamp, then change the game by editing a list.
                   </p>
                 </div>
                 <SwitchControl

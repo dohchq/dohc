@@ -549,7 +549,10 @@ export const TreeRow = memo(function TreeRow(props: {
   const notVersioned = useNotVersionedMark(row.fullPath, !row.isFolder, rollup);
   const dimmed = notVersioned && !row.isFolder;
   const glyphClass = props.dropPreview ? "" : glyphTone(props.picked || props.active);
-  const openEdge = !props.dropPreview && props.pickedElsewhere === true && props.active;
+  // The app card is already highlighted above Files. Point to its source
+  // folder without making it look like a second selection.
+  const openEdge =
+    props.active && !props.dropPreview && !props.picked && (props.pickedElsewhere || props.app);
   const canOpen = props.onMiddleOpen && (!row.isFolder || props.collection || props.app);
   // The view's code loads while the pointer travels to the click.
   const preloadView = () => {
@@ -616,7 +619,7 @@ export const TreeRow = memo(function TreeRow(props: {
             : props.picked
               ? `bg-selected text-ink${props.active ? " font-medium" : ""}`
               : props.active
-                ? props.pickedElsewhere
+                ? openEdge
                   ? "font-medium text-ink hover:bg-hover"
                   : "bg-selected font-medium text-ink"
                 : dimmed
@@ -628,7 +631,7 @@ export const TreeRow = memo(function TreeRow(props: {
           <span
             aria-hidden
             data-testid="tree-row-open-edge"
-            className="absolute bottom-1.5 left-0.5 top-1.5 w-0.5 rounded-full bg-ink"
+            className="absolute bottom-1.5 left-0.5 top-1.5 rounded-full border-l-2 border-accent forced-colors:border-[Highlight]"
           />
         ) : null}
         <IndentGuides depth={row.depth} />

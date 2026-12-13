@@ -33,7 +33,6 @@ import {
 } from "lucide-react";
 import {
   MENU_ACTIVE_OPTION,
-  MENU_ACTIVE_OPTION_BESIDE_CURRENT,
   MENU_ENTER,
   MENU_FRAME,
   MENU_ICON,
@@ -858,7 +857,7 @@ export function BlockMenu({
           if (movedPointer(event) && index !== active) setActive(index);
         }}
         onClick={() => pick(entry)}
-        className={`${MENU_ROW} ${current ? MENU_ACTIVE_OPTION_BESIDE_CURRENT : MENU_ACTIVE_OPTION} ${danger ? MENU_ROW_TONE.danger : checked ? MENU_ROW_TONE.current : `${MENU_ROW_TONE.rest} data-active:text-ink`}`}
+        className={`${MENU_ROW} ${MENU_ACTIVE_OPTION} ${danger ? MENU_ROW_TONE.danger : checked ? MENU_ROW_TONE.current : `${MENU_ROW_TONE.rest} data-active:text-ink`}`}
       >
         <span className={`${MENU_ICON} ${danger ? "" : "text-subtle"}`}>
           <Icon size={14} aria-hidden />
@@ -1106,7 +1105,7 @@ export function TurnIntoMenu({
                 tabIndex={-1}
                 aria-selected={index === selected}
                 data-active={index === selected || undefined}
-                className={`${MENU_ROW} ${MENU_ACTIVE_OPTION_BESIDE_CURRENT} ${
+                className={`${MENU_ROW} ${MENU_ACTIVE_OPTION} ${
                   current ? MENU_ROW_TONE.current : `${MENU_ROW_TONE.rest} data-active:text-ink`
                 }`}
                 // Only a pointer that moves picks the active option, so a
