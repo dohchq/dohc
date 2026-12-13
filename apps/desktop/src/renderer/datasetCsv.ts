@@ -50,6 +50,11 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
       delimiter === "," ? "Choose a CSV file smaller than 4 MB." : "Paste up to 4 MB at a time.",
     );
   const source = text.replace(/^\uFEFF/, "");
+  // The grid copies one plain cell literally, including any quotes.
+  if (delimiter === "\t") {
+    const single = source.replace(/(?:\r\n?|\n)$/u, "");
+    if (!/[\t\r\n]/.test(single)) return [[single]];
+  }
   const rows: string[][] = [];
   let row: string[] = [],
     value = "",

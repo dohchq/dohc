@@ -70,6 +70,9 @@ describe("dataset CSV transfers", () => {
     ]);
     expect(suggestCsvMapping(cells, fields, create)).toEqual([id(1), id(2), null]);
     expect(pastedRecords('Artist\r\n""', ["Role"]).rows).toEqual([["Artist"], [""]]);
+    expect(pastedRecords('Sam "Ice" Lee', ["Name"]).rows).toEqual([['Sam "Ice" Lee']]);
+    expect(pastedRecords('"Ice"\r\n', ["Name"]).rows).toEqual([['"Ice"']]);
+    expect(() => pastedRecords("x".repeat(4 * 1024 * 1024 + 1), [])).toThrow(/4 MB/);
     expect(pastedRecords("a\tb", ["Name"]).headers).toEqual(["Name", ""]);
     expect(() => pastedRecords("x\t".repeat(128), [])).toThrow(/128 columns/);
     expect(() => pastedRecords("x\n".repeat(10_001), [])).toThrow(/10,000 rows/);
