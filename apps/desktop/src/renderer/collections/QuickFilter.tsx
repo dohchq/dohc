@@ -42,10 +42,12 @@ export function FilterValue({
   onChange,
   allowEmpty = true,
   focus = false,
+  errorId,
 }: {
   field?: Pick<TransactionalField, "type" | "options">;
   allowEmpty?: boolean;
   focus?: boolean;
+  errorId?: string;
   value: CollectionTableView["filters"][number]["value"];
   disabled: boolean;
   onChange(value: CollectionTableView["filters"][number]["value"]): void;
@@ -54,6 +56,8 @@ export function FilterValue({
     return (
       <select
         aria-label="Filter value"
+        aria-invalid={errorId ? true : undefined}
+        aria-describedby={errorId}
         autoFocus={focus}
         className={selectClass}
         disabled={disabled}
@@ -88,6 +92,8 @@ export function FilterValue({
   return (
     <input
       aria-label="Filter value"
+      aria-invalid={errorId ? true : undefined}
+      aria-describedby={errorId}
       autoFocus={focus}
       maxLength={4096}
       step={field?.type === "number" ? "any" : undefined}
@@ -111,16 +117,16 @@ export function FilterValue({
   );
 }
 
-type Target = { key: string; id: string; anchor: { current: HTMLElement } };
+type Target = { key: string; id: string; index?: number; anchor: { current: HTMLElement } };
 export function useColumnTools(key: string, fields: Field[], disabled: boolean) {
   const [target, setTarget] = useState<Target | null>(null);
   if (target && (target.key !== key || !fields.some((f) => f.fieldId === target.id)))
     setTarget(null);
   const open = useCallback(
-    (id: string, current: Element | null = document.activeElement) => {
+    (id: string, current: Element | null = document.activeElement, index?: number) => {
       if (current instanceof HTMLElement)
         setTarget((previous) =>
-          previous?.anchor.current === current ? null : { key, id, anchor: { current } },
+          previous?.anchor.current === current ? null : { key, id, index, anchor: { current } },
         );
     },
     [key],
@@ -170,11 +176,16 @@ export function QuickFilter({
   filters: readonly (Filter & { operator?: "equals" | "contains" })[];
   documents?: boolean;
   close: () => void;
-  apply: (filter: Filter, operator: "equals" | "contains") => void;
+  apply: (filter: Filter, operator: "equals" | "contains", index: number) => void;
 }) {
   function initial(id: string) {
     const field = fields.find((f) => f.fieldId === id)!;
-    const existing = filters.find((f) => f.fieldId === id);
+    const existing =
+      target.index === undefined
+        ? filters.find((f) => f.fieldId === id)
+        : id === target.id
+          ? filters[target.index]
+          : undefined;
     return {
       id,
       value: existing?.value ?? null,
@@ -187,10 +198,11 @@ export function QuickFilter({
   if (!field) return null;
   const text = documents && (field.type === "text" || field.type === "url");
   const { value } = draft;
-  const editing = filters.some((f) => f.fieldId === draft.id);
+  const index = target.index ?? filters.findIndex((f) => f.fieldId === draft.id);
+  const editing = index >= 0;
   const issue =
     !documents && !editing && filters.length >= 20
-      ? "Remove a filter to add another."
+      ? "All 20 filters are in use. Remove one to add another."
       : value !== null && !documents
         ? inputProblem({ ...field, required: false, unique: false }, value)
         : null;
@@ -202,7 +214,11 @@ export function QuickFilter({
         onSubmit={(event) => {
           event.preventDefault();
           if (blocked) return;
-          apply({ fieldId: draft.id, value }, text && draft.contains ? "contains" : "equals");
+          apply(
+            { fieldId: draft.id, value },
+            text && draft.contains ? "contains" : "equals",
+            index,
+          );
           close();
         }}
       >
@@ -212,42 +228,48 @@ export function QuickFilter({
             <X size={14} aria-hidden />
           </IconButton>
         </header>
-        <select
-          aria-label="Filter field"
-          className={selectClass}
-          value={draft.id}
-          onChange={(event) => setDraft(initial(event.target.value))}
-        >
-          {fields.map((f) => (
-            <option value={f.fieldId} key={f.fieldId}>
-              {f.name}
-            </option>
-          ))}
-        </select>
-        {text ? (
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2 text-[12px] text-muted">
+          <span>Field</span>
           <select
-            aria-label="Match"
+            aria-label="Filter field"
             className={selectClass}
-            value={draft.contains ? "contains" : "equals"}
-            onChange={(event) =>
-              setDraft({ ...draft, contains: event.target.value === "contains" })
-            }
+            value={draft.id}
+            onChange={(event) => setDraft(initial(event.target.value))}
           >
-            <option value="contains">contains</option>
-            <option value="equals">is exactly</option>
+            {fields.map((f) => (
+              <option value={f.fieldId} key={f.fieldId}>
+                {f.name}
+              </option>
+            ))}
           </select>
-        ) : (
-          <span className="text-[12px] text-muted">is</span>
-        )}
-        <FilterValue
-          key={draft.id}
-          field={field}
-          disabled={disabled}
-          allowEmpty={!documents}
-          focus
-          value={value}
-          onChange={(value) => setDraft({ ...draft, value })}
-        />
+          {text && (
+            <>
+              <span>Match</span>
+              <select
+                aria-label="Match"
+                className={selectClass}
+                value={draft.contains ? "contains" : "equals"}
+                onChange={(event) =>
+                  setDraft({ ...draft, contains: event.target.value === "contains" })
+                }
+              >
+                <option value="contains">contains</option>
+                <option value="equals">is exactly</option>
+              </select>
+            </>
+          )}
+          <span>{text ? "Value" : "Equals"}</span>
+          <FilterValue
+            errorId={issue ? issueId : undefined}
+            key={draft.id}
+            field={field}
+            disabled={disabled}
+            allowEmpty={!documents}
+            focus
+            value={value}
+            onChange={(value) => setDraft({ ...draft, value })}
+          />
+        </div>
         {text && (
           <span className="text-[12px] text-muted">
             Uppercase and lowercase letters must match.

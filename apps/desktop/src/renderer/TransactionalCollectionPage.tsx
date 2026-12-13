@@ -2728,7 +2728,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         return {
           id: "filter-" + index,
           label: field ? `${field.name} is ${shown}` : "Saved filter",
-          onEdit: field ? (opener: HTMLElement) => tools.open(fieldId, opener) : undefined,
+          onEdit: field ? (opener: HTMLElement) => tools.open(fieldId, opener, index) : undefined,
           onRemove: () => filter(filters.filter((_, i) => i !== index)),
         };
       }),
@@ -3408,11 +3408,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       </div>
       {tools.editor && (
         <QuickFilter
-          key={tools.editor.target.id}
+          key={JSON.stringify([tools.editor.target.id, tools.editor.target.index])}
           {...tools.editor}
           filters={filters}
-          apply={(next) => {
-            const at = filters.findIndex((entry) => entry.fieldId === next.fieldId);
+          apply={(next, _, at) => {
             filter(at < 0 ? [...filters, next] : filters.map((f, i) => (i === at ? next : f)));
           }}
         />

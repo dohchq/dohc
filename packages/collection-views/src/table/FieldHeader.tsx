@@ -109,7 +109,7 @@ export function FieldHeader(props: {
       {sorted ? (
         <span
           aria-hidden="true"
-          className={`inline-flex shrink-0 text-accent ${end ? "order-first mr-auto" : "ml-auto"}`}
+          className={`inline-flex shrink-0 text-accent ${end ? "order-first" : ""}`}
         >
           {sorted === "asc" ? (
             <ArrowUp size={13} strokeWidth={2} />

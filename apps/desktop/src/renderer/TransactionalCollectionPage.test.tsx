@@ -324,6 +324,30 @@ describe("a Data Collection's table", () => {
     await screen.findByText("Bea");
   });
 
+  it("edits the chosen filter when a saved view uses a field twice", async () => {
+    setup({
+      activeView: {
+        viewId: id(85),
+        name: "Review amounts",
+        kind: "table",
+        search: "",
+        filters: [
+          { fieldId: amount, value: 5 },
+          { fieldId: amount, value: 7 },
+        ],
+        sort: null,
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Edit filter Amount is 7" }));
+    const value = screen.getByLabelText("Filter value") as HTMLInputElement;
+    expect(value.value).toBe("7");
+    fireEvent.change(value, { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply filter" }));
+    await screen.findByRole("button", { name: "Edit filter Amount is 9" });
+    expect(screen.getByRole("button", { name: "Edit filter Amount is 5" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit filter Amount is 7" })).toBeNull();
+  });
+
   it("remembers a personal column order across a reopen and can restore the original layout", async () => {
     const columnNames = () =>
       within(grid())

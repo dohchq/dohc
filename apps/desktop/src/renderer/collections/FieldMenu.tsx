@@ -26,14 +26,14 @@ export function FieldMenu({ column, filter }: { column: TableColumnMenu; filter?
         {
           id: "ascending",
           label: "Sort ascending",
-          checked: sorted === "asc",
+          current: sorted === "asc",
           onSelect: () => sort("asc"),
           icon: <ArrowUpNarrowWide size={15} aria-hidden />,
         },
         {
           id: "descending",
           label: "Sort descending",
-          checked: sorted === "desc",
+          current: sorted === "desc",
           onSelect: () => sort("desc"),
           icon: <ArrowDownWideNarrow size={15} aria-hidden />,
         },

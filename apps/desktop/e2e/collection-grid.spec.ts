@@ -119,6 +119,14 @@ test("a new list gets a second field, reviews a paste, then opens a record and c
     await expect(roles.filter({ hasText: "Designer" })).toHaveCount(1);
     await list.getByRole("button", { name: "Undo last edit" }).click();
     await expect(roles.filter({ hasText: "Artist" })).toHaveCount(1);
+    await grid.getByRole("columnheader", { name: "Role" }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: /Filter by this field/ }).click();
+    await page.getByLabel("Filter value").fill("Artist");
+    await page.getByLabel("Filter value").press("Enter");
+    await expect(names).toHaveText(["Linh"]);
+    await expect(roles).toHaveText(["Artist"]);
+    await list.getByRole("button", { name: "Remove Role is Artist" }).click();
+    await expect(names).toHaveCount(3);
     await action("Open Initial").click();
     await expect(grid.locator("[aria-current]")).toContainText("Initial");
     await page.keyboard.press("Escape");

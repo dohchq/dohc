@@ -577,7 +577,7 @@ function SearchBox({
             submitRef.current(nextValue);
           }, 200);
         }}
-        className={`${inputClass.replace("w-full", "h-7 w-40 @max-[480px]/collection:w-36").replace("px-2.5", hasValue ? "pl-8 pr-7" : "pl-8 pr-2")}`}
+        className={`${inputClass.replace("w-full", "h-7 w-40 @max-[480px]/collection:w-36 [&::-webkit-search-cancel-button]:appearance-none").replace("px-2.5", hasValue ? "pl-8 pr-7" : "pl-8 pr-2")}`}
       />
       <IconButton
         type="submit"
