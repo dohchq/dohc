@@ -43,7 +43,7 @@ import {
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
-import { CopyButton } from "../ui/CopyButton";
+import { AgentMcpConfig, MCP_SETUP } from "./AgentMcpConfig";
 import { RetryRow, SecondaryButton } from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
 import { Menu } from "../ui/Menu";
@@ -1036,35 +1036,16 @@ export function AgentPage(props: {
         <>
           <h4 className={SECTION}>Connect</h4>
           <div data-testid="agent-connect" className={BOX}>
-            <PageRow label="Paste this into your agent's MCP settings">
-              <span className={VALUE}>
-                <CopyButton
-                  key={props.workspaceId}
-                  label="Copy MCP config"
-                  size="button"
-                  testId="mcp-config-copy"
-                  disabled={props.mcpConfig === null}
-                  getText={() => props.mcpConfig}
-                />
-              </span>
-            </PageRow>
-            {props.mcpConfig !== null ? (
-              <pre
-                data-testid="mcp-config"
-                className="m-0 overflow-x-auto px-3 py-2.5 font-mono text-[11px] leading-relaxed text-ink"
-              >
-                {props.mcpConfig}
-              </pre>
-            ) : props.mcpUnavailable ? (
-              <p data-testid="mcp-unavailable" className="m-0 px-3 py-2.5 text-[12px] text-danger">
-                {props.mcpUnavailable}
-              </p>
-            ) : null}
+            <AgentMcpConfig
+              key={props.workspaceId}
+              config={props.mcpConfig}
+              unavailable={props.mcpUnavailable}
+              copyTestId="mcp-config-copy"
+            />
           </div>
           {props.mcpConfig !== null ? (
             <p data-testid="agent-mcp-note" className="m-0 mt-2 text-[12px] text-muted">
-              For local apps on this computer such as Claude Desktop or Cursor. Save the app's MCP
-              config file, then restart the app.
+              {MCP_SETUP}
             </p>
           ) : null}
           {props.run ? (
