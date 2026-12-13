@@ -286,12 +286,29 @@ test("rich doc edits through the engine Y.Doc: settle lands on .md + engine.db, 
     await expect(page.getByTestId("markdown-editor")).toContainText(sentinel);
 
     await openHistoryView(page);
-    await expect(
-      page
-        .locator('[data-testid="engine-moment-open"][data-moment-path="notes/rich.md"]')
-        .first()
-        .getByTestId("engine-moment-source"),
-    ).toHaveText("You");
+    const edit = page
+      .locator('[data-testid="engine-moment-open"][data-moment-path="notes/rich.md"]')
+      .first();
+    await expect(edit.getByTestId("engine-moment-source")).toHaveText("You");
+
+    // Keep the same note visible beside History through Restore and Undo.
+    await page.getByTestId("create-editor-group-right").click();
+    const groups = page.locator("[data-editor-group-id]");
+    await expect(groups).toHaveCount(2);
+    await expect(groups.last().getByTestId("markdown-editor")).toContainText(sentinel);
+    await edit.click();
+    const history = groups.last().getByTestId("engine-moment-diff-page");
+    await expect(history.getByTestId("engine-diff-lines")).toContainText(sentinel);
+    const note = groups.first().getByTestId("markdown-editor");
+    const saved = () => readFile(join(temp.rootPath, "notes/rich.md"), "utf8");
+    const edited = await saved();
+    await history.getByTestId("engine-diff-restore-file").click();
+    await expect.poll(saved).toBe("# Rich\n\nBase paragraph.\n");
+    await expect(note).toContainText("Base paragraph.");
+    await expect(note).not.toContainText(sentinel);
+    await history.getByTestId("engine-diff-undo-restore").click();
+    await expect.poll(saved).toBe(edited);
+    await expect(note).toContainText(sentinel);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

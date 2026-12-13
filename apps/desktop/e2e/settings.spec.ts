@@ -2,7 +2,7 @@ import { holdSystemClipboard } from "./helpers/systemClipboard";
 import { desktopPins, editorTabTestId, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { test, expect, type Page } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { installFakeAgentTools } from "./helpers/agentTools";
@@ -162,20 +162,30 @@ test("MCP config copies the canonical workspace path", async () => {
     await expect(added).toHaveCount(1);
     const agentId = await added.getAttribute("data-agent-id");
     await added.click();
-    const copy = page.getByTestId("agent-page").getByTestId("mcp-config-copy");
+    const agent = page.getByTestId("agent-page");
+    const copy = agent.getByTestId("mcp-config-copy");
     await expect(copy).toBeEnabled();
+    const snippet = await agent.getByTestId("mcp-config").innerText();
     await holdSystemClipboard(test.info(), async (remainingMs) => {
       await copy.click({ timeout: remainingMs() });
       await expect
-        .poll(() => desktop!.app.evaluate(({ clipboard }) => clipboard.readText()), {
-          timeout: remainingMs(),
-        })
-        .toContain(canonicalRootPath);
-      const config = JSON.parse(
-        await desktop!.app.evaluate(({ clipboard }) => clipboard.readText()),
-      ) as { mcpServers: { dohc: { args: string[] } } };
-      expect(config.mcpServers.dohc.args.slice(-2)).toEqual(["--agent-id", agentId]);
+        .poll(
+          async () => {
+            const copied = await desktop!.app.evaluate(({ clipboard }) => clipboard.readText());
+            return copied.replaceAll("\r\n", "\n") === snippet;
+          },
+          { timeout: remainingMs() },
+        )
+        .toBe(true);
     });
+    const config = JSON.parse(snippet) as { mcpServers: { dohc: { args: string[] } } };
+    const args = config.mcpServers.dohc.args;
+    const workspace = args.indexOf("--workspace");
+    expect(args.slice(workspace, workspace + 2)).toEqual([
+      "--workspace",
+      resolve(canonicalRootPath),
+    ]);
+    expect(args.slice(-2)).toEqual(["--agent-id", agentId]);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
