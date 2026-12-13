@@ -263,11 +263,13 @@ export function installDemoEarlyCapture(): DemoEarlyHandle {
       return;
     }
 
-    const activity = target.closest<HTMLElement>('[data-testid^="activity-"]');
+    const activity = target.closest<HTMLElement>('button[data-testid^="activity-"]');
     if (activity?.dataset.testid) {
       const id = activity.dataset.testid.slice("activity-".length);
       if (id === "graph") push({ kind: "open-tab", path: "tab://graph" });
-      else if (id === "explorer" || id === "search" || id === "chats" || id === "history") {
+      else if (id === "chats") push({ kind: "open-tab", path: "tab://chats" });
+      else if (id === "chat-list") push({ kind: "select-panel", panel: "chats" });
+      else if (id === "explorer" || id === "search" || id === "history") {
         push({ kind: "select-panel", panel: id });
       } else {
         warm();

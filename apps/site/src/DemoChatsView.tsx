@@ -1,4 +1,6 @@
 import type { DesktopUserSettings } from "../../desktop/src/settings/userSettings";
+import { chatEditorPath } from "../../desktop/src/renderer/shell/chatsNav";
+import { CHATS_TAB_PATH } from "../../desktop/src/renderer/workbench/workbenchState";
 import { ChatsView, type ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
 import { ExplorerChatsSection } from "../../desktop/src/renderer/workbench/ExplorerChatsSection";
 import { ReactionStoreProvider } from "../../desktop/src/renderer/workbench/reactionStore";
@@ -6,6 +8,7 @@ import { ReactionStoreProvider } from "../../desktop/src/renderer/workbench/reac
 export type DemoChatsViewProps = {
   workspaceId: string;
   navKey: number;
+  onOpenInTab: ((nav: ChatsNav | null) => void) | undefined;
   initialNav: ChatsNav | null;
   onOpenFileChat: (thread: { path: string | null }) => void;
   onOpenPath: (path: string) => void;
@@ -52,20 +55,38 @@ export function DemoExplorerChatsSection(props: {
   );
 }
 
-export default function DemoChatsView(props: DemoChatsViewProps) {
+export default function DemoChatsView({
+  navKey,
+  initialNav,
+  onOpenInTab,
+  ...props
+}: DemoChatsViewProps) {
+  const path = initialNav && chatEditorPath(initialNav);
+  const conversation = (
+    <ChatsView
+      {...props}
+      key={navKey}
+      {...(initialNav ? { initialNav } : {})}
+      {...(onOpenInTab && path ? { variant: "page", editorTabPath: path, onOpenInTab } : {})}
+    />
+  );
+  const selected = path !== null && path !== CHATS_TAB_PATH;
   return (
     <ReactionStoreProvider workspaceId={props.workspaceId}>
-      <ChatsView
-        key={props.navKey}
-        workspaceId={props.workspaceId}
-        {...(props.initialNav ? { initialNav: props.initialNav } : {})}
-        onOpenFileChat={props.onOpenFileChat}
-        onOpenPath={props.onOpenPath}
-        onError={props.onError}
-        onNotice={props.onNotice}
-        userSettings={props.userSettings}
-        mentionCandidates={props.mentionCandidates}
-      />
+      {onOpenInTab ? (
+        <ChatsView
+          {...props}
+          variant="page"
+          editorTabPath={CHATS_TAB_PATH}
+          onOpenInTab={onOpenInTab}
+          onShowPosts={() => onOpenInTab(null)}
+          selectedNav={initialNav ?? undefined}
+          conversation={selected ? conversation : null}
+          suspendPolling={selected}
+        />
+      ) : (
+        conversation
+      )}
     </ReactionStoreProvider>
   );
 }

@@ -1738,7 +1738,7 @@ try {
     };
   }
   async function chatChannel(page, slug) {
-    const chatsButton = page.getByTestId("activity-chats");
+    const chatsButton = page.getByTestId("activity-chat-list");
     if ((await chatsButton.getAttribute("aria-pressed", { timeout: 30000 })) !== "true") {
       await chatsButton.click();
     }

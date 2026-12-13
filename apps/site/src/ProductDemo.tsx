@@ -22,7 +22,6 @@ import { DocumentControls, ViewActions } from "../../desktop/src/renderer/fileIn
 import { PageIdentity } from "../../desktop/src/renderer/PageIdentity";
 import { PropertiesPanel } from "../../desktop/src/renderer/PropertiesPanel";
 import { Titlebar } from "../../desktop/src/renderer/Titlebar";
-import { ActivityBar } from "../../desktop/src/renderer/workbench/ActivityBar";
 import { Menu, MENU_SEPARATOR, type MenuEntry } from "../../desktop/src/renderer/ui/Menu";
 import {
   applyFrontmatter,
@@ -255,6 +254,7 @@ function preloadTabView(path: string): void {
 function preloadPanelView(panel: string): void {
   if (panel === "search") void loadSearchView();
   else if (panel === "chats") void loadChatsView();
+  else if (panel === "graph") void loadGraphView();
   else if (panel === "history") void loadHistoryView();
 }
 
@@ -1194,6 +1194,7 @@ function ProductDemoWindow(props: {
         <LazyChatsView
           workspaceId={WORKSPACE_ID}
           navKey={chatsNav.key}
+          onOpenInTab={phone ? undefined : showChats}
           initialNav={chatsNav.nav}
           onOpenFileChat={(thread) => thread.path && openDocument(thread.path)}
           onOpenPath={openDocument}
@@ -1683,23 +1684,12 @@ function ProductDemoWindow(props: {
           <PendingSendsProvider workspaceId={WORKSPACE_ID}>
             <PendingSendNotices />
             <div className="demo-workbench">
-              {!phone ? (
-                <ActivityBar
-                  activeView={activePanel}
-                  sidebarVisible={sidebarVisible}
-                  graphActive={activeTab === GRAPH_TAB_PATH}
-                  showSharing={false}
-                  onSelectView={(view) => {
-                    if (view !== "sharing") selectPanel(view);
-                  }}
-                  onViewPointed={preloadPanelView}
-                  onOpenGraph={() => openDocument(GRAPH_TAB_PATH)}
-                  onGraphPointed={() => void loadGraphView()}
-                  onOpenSettings={openSettings}
-                  notices={notices}
-                />
-              ) : null}
               <DemoSidebar
+                phone={phone}
+                notices={notices}
+                onSelectPanel={selectPanel}
+                onPointPanel={preloadPanelView}
+                onOpenSettings={openSettings}
                 activePanel={activePanel}
                 visible={sidebarVisible}
                 documents={documents}

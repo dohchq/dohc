@@ -4,7 +4,6 @@ import { PageIdentity } from "../../desktop/src/renderer/PageIdentity";
 import { PropertiesPanel } from "../../desktop/src/renderer/PropertiesPanel";
 import { Titlebar } from "../../desktop/src/renderer/Titlebar";
 import { parseFrontmatter } from "../../desktop/src/renderer/markdown/frontmatter";
-import { ActivityBar } from "../../desktop/src/renderer/workbench/ActivityBar";
 import { EditorTabs } from "../../desktop/src/renderer/workbench/EditorTabs";
 import { NoticeCenter } from "../../desktop/src/renderer/workbench/NoticeCenter";
 import { EditorGroupFrame } from "../../desktop/src/renderer/workbench/tabRowActions";
@@ -182,17 +181,12 @@ export function renderDemoSsr(): DemoSsrPayload {
           </span>
 
           <div className="demo-workbench">
-            <ActivityBar
-              activeView="explorer"
-              sidebarVisible
-              graphActive={false}
-              showSharing={false}
-              onSelectView={noop}
-              onOpenGraph={noop}
-              onOpenSettings={noop}
-              notices={notices}
-            />
             <DemoSidebar
+              phone={false}
+              notices={notices}
+              onSelectPanel={noop}
+              onPointPanel={noop}
+              onOpenSettings={noop}
               activePanel="explorer"
               visible
               documents={documents}

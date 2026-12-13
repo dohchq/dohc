@@ -206,7 +206,7 @@
 }
 
 @media (max-width: 1050px) {
-  .demo-workbench > [data-testid="side-panel"] {
+  .demo-workbench [data-testid="side-panel"] {
     width: 270px !important;
   }
 }
@@ -315,8 +315,7 @@
   }
 
   /* Match the phone layout during build-time SSR before React hydrates. */
-  .demo-window[data-ssr] .demo-workbench > [data-testid="activity-bar"],
-  .demo-window[data-ssr] .demo-workbench > [data-testid="side-panel"] {
+  .demo-window[data-ssr] .demo-workbench > [data-testid="activity-bar"] {
     display: none;
   }
 }
