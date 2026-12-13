@@ -14,6 +14,7 @@ import { archivedChatsFor, hiddenChatsFor } from "../../settings/archivedChats";
 import type { DesktopUserSettings } from "../../settings/userSettings";
 import type { ChatUnreadSnapshot } from "../shell/chatUnread";
 import { chatEditorPath } from "../shell/chatsNav";
+import { CHATS_TAB_PATH } from "./workbenchState";
 import {
   EmptyState,
   PrimaryButton,
@@ -106,6 +107,7 @@ export function ExplorerChatsSection(props: ExplorerChatsSectionProps) {
 
 function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
   const { workspaceId, agentFilter, activeChatPath, activeSidePanePath, onOpenAllChats } = props;
+  const allOpen = activeChatPath === CHATS_TAB_PATH;
   const openInTab = props.onOpenInTab ?? props.onOpenChat;
   const { state, store } = useDirectConversations();
   const workspaceRef = useRef(workspaceId);
@@ -290,7 +292,7 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
         if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
       }}
     >
-      {visible.size > 0 || query ? (
+      {visible.size > 0 || query || allOpen ? (
         <div className="flex shrink-0 items-center gap-1.5 px-2.5 py-3">
           <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-line bg-bg px-2.5 text-subtle focus-within:border-focus">
             <Search size={14} aria-hidden className="shrink-0 @max-[12rem]/chats:hidden" />
@@ -349,44 +351,48 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
       ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {visible.size === 0 && !query ? (
-          <div className="mx-auto flex max-w-64 flex-col items-center gap-5 px-2 pt-[clamp(1.5rem,12vh,7rem)]">
-            <div aria-hidden className="relative h-20 w-28">
-              <span className="absolute left-1 top-2 flex h-12 w-[4.5rem] -rotate-[8deg] flex-col justify-center gap-1.5 rounded-2xl rounded-bl-sm border border-line bg-bg px-3">
-                <span className="h-1 w-10 rounded-full bg-hue-teal/60" />
-                <span className="h-1 w-7 rounded-full bg-hue-teal/25" />
-              </span>
-              <span className="absolute right-1 bottom-1 flex h-11 w-16 rotate-[8deg] items-center justify-center gap-1.5 rounded-2xl rounded-br-sm bg-hue-teal text-bg ring-[3px] ring-panel">
-                {[0, 1, 2].map((i) => (
-                  <span key={i} className="size-1.5 rounded-full bg-current" />
-                ))}
-              </span>
+          allOpen ? (
+            <p className="px-3 py-2 text-[13px] text-muted">No active chats.</p>
+          ) : (
+            <div className="mx-auto flex max-w-64 flex-col items-center gap-5 px-2 pt-[clamp(1.5rem,12vh,7rem)]">
+              <div aria-hidden className="relative h-20 w-28">
+                <span className="absolute left-1 top-2 flex h-12 w-[4.5rem] -rotate-[8deg] flex-col justify-center gap-1.5 rounded-2xl rounded-bl-sm border border-line bg-bg px-3">
+                  <span className="h-1 w-10 rounded-full bg-hue-teal/60" />
+                  <span className="h-1 w-7 rounded-full bg-hue-teal/25" />
+                </span>
+                <span className="absolute right-1 bottom-1 flex h-11 w-16 rotate-[8deg] items-center justify-center gap-1.5 rounded-2xl rounded-br-sm bg-hue-teal text-bg ring-[3px] ring-panel">
+                  {[0, 1, 2].map((i) => (
+                    <span key={i} className="size-1.5 rounded-full bg-current" />
+                  ))}
+                </span>
+              </div>
+              {createItems.length ? (
+                <>
+                  <h3 className="m-0 text-center font-serif text-xl tracking-tight text-ink">
+                    Start a chat
+                  </h3>
+                  <div className="flex w-full max-w-48 flex-col gap-2">
+                    {createItems.map((item, index) => {
+                      const Button = index === 0 ? PrimaryButton : SecondaryButton;
+                      return (
+                        <Button
+                          key={item.id}
+                          data-testid={item.testId}
+                          onClick={item.onSelect}
+                          className="flex items-center justify-center gap-2 @max-[12rem]/chats:px-1"
+                        >
+                          {item.icon}
+                          {item.label}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : (
+                <span className="text-[13px] text-muted">No chats to show.</span>
+              )}
             </div>
-            {createItems.length ? (
-              <>
-                <h3 className="m-0 text-center font-serif text-xl tracking-tight text-ink">
-                  Start a chat
-                </h3>
-                <div className="flex w-full max-w-48 flex-col gap-2">
-                  {createItems.map((item, index) => {
-                    const Button = index === 0 ? PrimaryButton : SecondaryButton;
-                    return (
-                      <Button
-                        key={item.id}
-                        data-testid={item.testId}
-                        onClick={item.onSelect}
-                        className="flex items-center justify-center gap-2 @max-[12rem]/chats:px-1"
-                      >
-                        {item.icon}
-                        {item.label}
-                      </Button>
-                    );
-                  })}
-                </div>
-              </>
-            ) : (
-              <span className="text-[13px] text-muted">No chats to show.</span>
-            )}
-          </div>
+          )
         ) : matches.length === 0 ? (
           <div className="flex py-6">
             <EmptyState icon={Search} title="No matching chats" />
@@ -453,12 +459,13 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
           type="button"
           data-testid="chats-open-tab"
           title="Open Chats in tab"
-          className={`dohc-focus-row flex h-9 w-full items-center gap-2 rounded-lg px-2 text-[13px] font-medium text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
+          aria-current={allOpen ? "page" : undefined}
+          className={`dohc-focus-row flex h-9 w-full items-center gap-2 rounded-lg px-2 text-[13px] font-medium transition-colors ${allOpen ? "bg-selected text-ink" : "text-muted hover:bg-hover hover:text-ink"} ${ROW_PRESS}`}
           {...allActions}
         >
           <MessagesSquare size={16} aria-hidden />
           All chats
-          <ArrowUpRight size={14} className="ml-auto" aria-hidden />
+          {!allOpen && <ArrowUpRight size={14} className="ml-auto" aria-hidden />}
         </button>
       </div>
       {menu && menuRow ? (

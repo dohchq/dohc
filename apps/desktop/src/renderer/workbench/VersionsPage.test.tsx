@@ -174,9 +174,7 @@ function row(versionId: string): HTMLElement {
 
 const details = (versionId: string) =>
   Array.from(
-    within(row(versionId))
-      .getByTestId("versions-page-details")
-      .querySelectorAll("[data-testid=versions-page-conflicts], .truncate > span"),
+    within(row(versionId)).getByTestId("versions-page-details").children,
     (part) => part.textContent,
   ).join(" | ");
 

@@ -4120,7 +4120,7 @@ export function ChatsView(props: {
         dohc could not load Posts.
       </RetryRow>
     ) : null;
-    // In a tab, Posts starts what the Chats list starts, so the list need not be open.
+    // Standalone Posts has no directory to start a conversation from.
     const feedActions = (
       <>
         {createsGroups ? (
@@ -4165,7 +4165,7 @@ export function ChatsView(props: {
       <div
         data-testid="chats-personal-feed"
         data-variant={variant}
-        className="flex min-h-0 min-w-0 flex-1 flex-col"
+        className="@container/posts flex min-h-0 min-w-0 flex-1 flex-col"
         onKeyDownCapture={showDirectory ? undefined : onKeyDownCapture}
       >
         <ChatHeader
@@ -4173,7 +4173,7 @@ export function ChatsView(props: {
           testId="chats-feed"
           onBack={conversationSurface ? undefined : goBack}
           icon={<Newspaper size={14} aria-hidden className="shrink-0 text-subtle" />}
-          trailing={variant === "page" ? feedActions : undefined}
+          trailing={variant === "page" && !showDirectory ? feedActions : undefined}
         />
         {variant === "page" && !showDirectory && archiveOpen && archivedCount > 0 ? (
           <div className="shrink-0 border-b border-line">
@@ -4351,8 +4351,8 @@ export function ChatsView(props: {
                     size="row"
                   />
                   <span className="min-w-0 flex-1">
-                    <span className="flex items-baseline gap-1.5 leading-[18px]">
-                      <span className="truncate text-[13px] font-semibold text-ink">
+                    <span className="flex flex-wrap items-baseline gap-x-1.5 leading-[18px]">
+                      <span className="max-w-full truncate text-[13px] font-semibold text-ink">
                         {/* The row is one button, so the agent's badge cannot sit in it; its name says agent. */}
                         {item.message.authorKind === "link" && item.message.linkAgent === true ? (
                           <span data-testid="chats-feed-link-agent" className="sr-only">
@@ -4371,7 +4371,9 @@ export function ChatsView(props: {
                       {item.message.authorKind === "link" ? (
                         <LinkHolderMark testId="chats-feed-link-holder" />
                       ) : null}
-                      <span className="truncate text-[12px] tabular-nums text-subtle">{where}</span>
+                      <span className="truncate text-[12px] text-muted @max-[23rem]/posts:order-last @max-[23rem]/posts:basis-full">
+                        {where}
+                      </span>
                       <time
                         dateTime={time.iso}
                         title={time.label}
@@ -4491,16 +4493,21 @@ export function ChatsView(props: {
     );
     if (!showDirectory) return feedPane;
     return (
-      <div className="flex min-h-0 flex-1" onKeyDownCapture={onKeyDownCapture}>
-        <div
-          ref={viewRef}
-          data-testid="chats-view"
-          data-variant={variant}
-          className="flex w-56 max-w-[42%] shrink-0 flex-col overflow-y-auto border-r border-line bg-panel px-1 py-1"
-        >
-          {renderDirectoryNav()}
+      <div
+        className="@container/directory flex min-h-0 min-w-0 flex-1"
+        onKeyDownCapture={onKeyDownCapture}
+      >
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col @min-[34rem]/directory:flex-row">
+          <div
+            ref={viewRef}
+            data-testid="chats-view"
+            data-variant={variant}
+            className="flex max-h-[40%] shrink-0 flex-col overflow-y-auto border-b border-line bg-panel p-1 @min-[34rem]/directory:max-h-none @min-[34rem]/directory:w-52 @min-[34rem]/directory:border-r @min-[34rem]/directory:border-b-0"
+          >
+            {renderDirectoryNav()}
+          </div>
+          {feedPane}
         </div>
-        {feedPane}
         {chatOverlays}
       </div>
     );
@@ -4842,36 +4849,27 @@ export function ChatsView(props: {
       channelJoined === null &&
       !!nav.channel.wireId;
     const groupWireId = groupSettingsWireId(nav.channel);
-    // The wide page carries the lane switch in the header. The panel can be
-    // 240px, where the header's fixed controls already fill the row, so the
-    // switch keeps its own row there.
     const laneTabs =
       groupType === "both" ? (
-        <div
-          className={
-            variant === "page" ? "shrink-0" : "flex shrink-0 border-b border-line px-3 py-1.5"
-          }
-        >
-          <div role="tablist" aria-label="Group lanes" className={`flex ${SEGMENT_TRACK}`}>
-            {(
-              [
-                ["posts", "Posts"],
-                ["chat", "Chat"],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                role="tab"
-                aria-selected={lane === value}
-                data-testid={`chats-group-lane-${value}`}
-                onClick={() => setLane(value)}
-                className={`px-2.5 py-1 text-xs ${segmentOption(lane === value)}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        <div role="tablist" aria-label="Group lanes" className={`flex shrink-0 ${SEGMENT_TRACK}`}>
+          {(
+            [
+              ["posts", "Posts"],
+              ["chat", "Chat"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={lane === value}
+              data-testid={`chats-group-lane-${value}`}
+              onClick={() => setLane(value)}
+              className={`px-2.5 py-1 text-xs ${segmentOption(lane === value)}`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       ) : null;
     const top = (
@@ -4888,7 +4886,7 @@ export function ChatsView(props: {
               <Hash size={14} aria-hidden className="shrink-0 text-subtle" />
             )
           }
-          afterTitle={variant === "page" ? laneTabs : undefined}
+          afterTitle={laneTabs}
           description={
             nav.channel.purpose?.trim() ? (
               <span data-testid="chats-channel-purpose">{nav.channel.purpose}</span>
@@ -4967,13 +4965,16 @@ export function ChatsView(props: {
                   ) : (
                     <UserPlus size={13} aria-hidden />
                   )}
-                  {channelGrants.length > 0 ? channelGrants.length : "Add people"}
+                  {channelGrants.length > 0 ? (
+                    channelGrants.length
+                  ) : (
+                    <span className="@max-[23rem]/channel:hidden">Add people</span>
+                  )}
                 </button>
               ) : null}
             </>
           }
         />
-        {variant === "panel" ? laneTabs : null}
         {channelJoined !== null ? (
           <div
             data-testid="chats-joined-banner"
@@ -5036,7 +5037,7 @@ export function ChatsView(props: {
         data-testid="chats-channel-view"
         data-variant={variant}
         data-group-type={groupType}
-        className="flex min-h-0 flex-1 flex-col"
+        className="@container/channel flex min-h-0 min-w-0 flex-1 flex-col"
         onKeyDownCapture={onKeyDownCapture}
       >
         {showLane ? null : top}
