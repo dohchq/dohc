@@ -1,6 +1,8 @@
 # How dohc isolates workspace apps and bounds their data access
 
-dohc runs personal and shared web apps inside five narrow boundaries instead of giving app code workspace or OS privileges. A closed compiler bundles declared files without running app code, and published frontends run in opaque-origin sandboxed `srcdoc` iframes over a `MessageChannel` broker. Custom SQLite operations run inside per-call QuickJS Wasm instances behind a SQL authorizer, immutable approvals and dual-reach caps gate data access, and workspace secrets stay write-only outside the workspace folder.
+When you approve an app, you approve a specific version of its code and the actions it can take on your data. A trip planner might read bookings and edit guests without ever seeing your expenses.
+
+> An app can send data it reads over the internet. Check what it requests and what its code does before you approve it.
 
 This page describes what ships today and where each boundary stops. For full implementation references, see [App compiler containment](../../../../docs/engineering/app-compiler.md), [Security boundaries](../../../../docs/engineering/security-boundaries.md), and the [app backend runtime README](../../../../packages/app-backend-runtime/README.md).
 

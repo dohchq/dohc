@@ -63,8 +63,7 @@ function loadAnalytics(): Promise<PostHog> {
       // list leaves out demo menus that open directly on <body>.
       autocapture: {
         css_selector_allowlist: ["body > header *", "body > main *", "body > footer *"],
-        // .sync-stage holds the sync demo and its online switch.
-        css_selector_ignorelist: ["#desktop-demo", ".sync-stage"],
+        css_selector_ignorelist: ["#desktop-demo", "#trip-actions"],
       },
       capture_pageview: true,
       capture_pageleave: true,

@@ -1,8 +1,8 @@
 # Back up and recover a self-hosted server
 
-Use this procedure to preserve a deployment or recover files after a storage failure.
-Run commands from the extracted self-host release directory or repository root.
-Use the same environment file and Compose overrides as your running deployment.
+Start with the table below to choose between saving a backup, recovering files, and moving your server.
+
+Run commands from your self-host release folder or the repository root. Use the same environment file and Compose overrides as the running server.
 
 ## Choose the recovery operation
 

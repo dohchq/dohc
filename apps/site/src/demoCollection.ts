@@ -18,6 +18,7 @@ const PEOPLE = ["You", "Sam", "Priya", "Jonas", "Mei"];
 
 type FieldSpec = Omit<TransactionalField, "fieldId" | "unique" | "required"> & {
   required?: boolean;
+  fieldId?: string;
 };
 
 export type DemoCollection = {
@@ -40,8 +41,8 @@ function demoCollection(
   const fieldList: TransactionalField[] = specs.map((spec, index) => ({
     unique: false,
     required: false,
-    ...spec,
     fieldId: id(base + 11 + index),
+    ...spec,
   }));
   const writable = fieldList.map((field) => field.fieldId);
   const operation = (
@@ -108,17 +109,19 @@ export const GUESTS = demoCollection(
   "Guests",
   "guests/dataset.json",
   [
-    { name: "Name", type: "text", required: true },
-    { name: "Arrives", type: "date" },
+    // Keep the IDs used by Trip planner and saved records when moving Paid beside Name.
+    { fieldId: id(11), name: "Name", type: "text", required: true },
+    { fieldId: id(14), name: "Paid", type: "checkbox", default: false },
+    { fieldId: id(12), name: "Arrives", type: "date" },
     {
+      fieldId: id(13),
       name: "Room",
       type: "select",
       options: ["Alfama flat", "Sintra cottage", "Not booked"],
       required: true,
       default: "Not booked",
     },
-    { name: "Paid", type: "checkbox", default: false },
-    { name: "Note", type: "text" },
+    { fieldId: id(15), name: "Note", type: "text" },
   ],
   [
     {

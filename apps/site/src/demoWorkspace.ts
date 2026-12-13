@@ -9,7 +9,7 @@ export const DEMO_PAGES: readonly DemoPage[] = [
 title: Trip plan
 icon: 🧳
 ---
-Five of us, four days in Portugal, May 14 to 17. Who is coming is in Guests, what we've booked is in Bookings, and shared costs are in Expenses. Sam's agent made the Trip planner and Settle up apps from them.
+Five of us in Lisbon, May 14 to 17. Check Trip planner for arrivals.
 
 ## Days
 
@@ -19,7 +19,7 @@ Old town on [[Day 1 - Lisbon]], palaces on [[Day 2 - Sintra]], and the river on 
 
 - [x] Book the Alfama flat
 - [ ] Book the Sintra cottage for the 15th
-- [ ] Ask Mei which day she lands
+- [ ] Ask Mei for her flight number
 - [ ] Settle the deposits in [[Budget]]
 `,
   },

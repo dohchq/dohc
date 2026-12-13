@@ -1,5 +1,4 @@
 import type { Root } from "react-dom/client";
-import { engineLoadFinished } from "./hero-engine";
 
 const host = document.getElementById("desktop-demo");
 
@@ -98,27 +97,13 @@ if (host) {
   });
 
   if ("IntersectionObserver" in window) {
-    let latest: IntersectionObserverEntry;
     const observer = new IntersectionObserver(
-      async (entries) => {
-        const entry = entries[entries.length - 1];
-        latest = entry;
-        if (!entry.isIntersecting) return;
-        if (
-          entry.intersectionRatio < 1 / 3 &&
-          entry.boundingClientRect.top > 0 &&
-          window.scrollY === 0
-        ) {
-          await Promise.race([
-            engineLoadFinished,
-            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
-          ]);
-          if (latest !== entry) return;
-        }
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
         observer.disconnect();
         void mount();
       },
-      { threshold: [0, 1 / 3] },
+      { rootMargin: "180px" },
     );
     observer.observe(host);
   } else {

@@ -12,10 +12,12 @@
 <meta property="og:url" content="https://dohc.computer/privacy" />
 <meta property="og:site_name" content="dohc" />
 <meta property="og:image" content="https://dohc.computer/og-image.png" />
+<meta property="og:image:alt" content="dohc. A home for your personal apps. A red coupe sits outside a mountain garage." />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="Privacy | dohc" />
 <meta name="twitter:description" content="What the dohc website and desktop app send, and where it goes." />
 <meta name="twitter:image" content="https://dohc.computer/og-image.png" />
+<meta name="twitter:image:alt" content="dohc. A home for your personal apps. A red coupe sits outside a mountain garage." />
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <link rel="stylesheet" href="styles.css" />
 <script>
@@ -34,41 +36,20 @@
 </head>
 <body>
 
-<header class="nav">
-  <a class="nav-brand" href="/" aria-label="dohc home">
-    <svg class="mark" viewBox="0 0 96 104" aria-hidden="true">
-      <path d="M48 10c14 0 25 9 25 23 0 5-2 9-4 13 10 5 17 15 17 27 0 16-12 27-29 27-12 0-22-5-31-12L12 78C8 68 7 56 10 44 15 23 29 10 48 10Z"
-            fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>
-      <circle cx="38" cy="58" r="9" fill="currentColor"/>
-    </svg>
-    <span class="wordmark">dohc</span>
-  </a>
-  <nav class="nav-links" aria-label="Site">
-    <a href="/#demo">demo</a>
-    <a href="/docs">docs</a>
-    <a href="/examples">examples</a>
-    <a href="/#drive">drive</a>
-    <a href="/#downloads">downloads</a>
-  </nav>
-  <div class="nav-end">
-    <a class="nav-github" href="https://github.com/dohchq/dohc" aria-label="Star on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg><span class="nav-github-label">Star on GitHub</span></a>
-    <a class="btn btn-primary btn-small nav-download" href="/#downloads">Download</a>
-  </div>
-</header>
-
+<!-- site-header -->
 <main class="privacy">
   <h1>Privacy</h1>
   <p class="privacy-lede">What this website and the dohc desktop app send, and where it goes.</p>
 
   <h2>This website</h2>
-  <p>This website sets no cookies of its own and shows no ads. It keeps two things in your browser's storage: your light or dark theme, and the files you edit in the demo. Neither leaves your browser. If you add an image from another website to a demo file, your browser loads that image from that website.</p>
+  <p>Search runs in your browser. Your search terms stay there. This website sets no cookies of its own and shows no ads. It keeps two things in your browser's storage: your light or dark theme, and the files you edit in the demo. Neither leaves your browser. If you add an image from another website to a demo file, your browser loads that image from that website.</p>
 
   <h2>Hosting</h2>
   <p>Cloudflare hosts this website. Each page you open passes through Cloudflare, which sees your IP address and the request your browser sends, so it can deliver the page and block attacks. If Cloudflare asks your browser to pass a security check, it sets a cookie that records the check. If a page fails to load, your browser may report the error to Cloudflare. We have not turned on request logs. Cloudflare's dashboard shows us traffic totals for the site. <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a> covers what Cloudflare does with this data.</p>
 
   <h2>Analytics</h2>
   <p>We use two services to count visits: PostHog and Cloudflare Web Analytics.</p>
-  <p>PostHog shows us which pages people read and what they click. After a page loads, it loads PostHog's script from this website. The script reports each page you open, when you leave it, how long you stayed, the links and buttons you click, which download you choose, and whether a Drive invite request succeeded, failed, or was rate-limited. When you change or submit a form, it reports the action, not what you typed. Click and form reports describe the element you interacted with and the elements that contain it: their type, text, and attributes such as link addresses and class names. The script reports nothing you do inside the desktop and sync demos.</p>
+  <p>PostHog shows us which pages people read and what they click. After a page loads, it loads PostHog's script from this website. The script reports each page you open, when you leave it, how long you stayed, the links and buttons you click, which download you choose, and whether a Drive invite request succeeded, failed, or was rate-limited. When you change or submit a form, it reports the action, not what you typed. Click and form reports describe the element you interacted with and the elements that contain it: their type, text, and attributes such as link addresses and class names. The script reports nothing you do in the interactive workspace or which shortcuts you use to open its apps and guest list.</p>
   <p>Each PostHog report includes the page address and, if your browser shares it, the referring page, both stripped of anything after ? or #. If you arrived from a link carrying a recognized value for <code>utm_source</code>, <code>utm_medium</code>, or <code>utm_campaign</code>, the report includes that tag and drops all other query values. It also includes your browser language, device type, screen and window sizes, time zone, and user agent, which names your browser, operating system, and on some phones your device model. Page-open reports also include the page title.</p>
   <p>The PostHog script sets no cookies and stores nothing in your browser, so it keeps no browser identifier. It sends reports to dohc.computer, which forwards them with your IP address to PostHog in the United States. Each report asks PostHog not to look up your location from your IP address. To count visitors without an identifier, PostHog combines your IP address, user agent, and this website's name with a daily random value, and keeps the result. PostHog removes your IP address before storing a report. We do not record sessions or make heatmaps. Blocking dohc.computer/ingest stops these reports and leaves this website working. <a href="https://posthog.com/privacy">PostHog's privacy policy</a> covers what PostHog does with this data.</p>
   <p>Cloudflare Web Analytics counts visits and page timings. Each page loads a small script from Cloudflare. On load, the script sends Cloudflare the page address stripped of anything after ? or #, load timings, and your browser and operating system versions. When you leave the page or switch tabs, it sends a second report with more timings, including which part of the page you clicked or typed in. Jumping to another section on the page can send both reports again. If your browser shares the referring page, the script reports it.</p>
@@ -76,7 +57,7 @@
   <p>Cloudflare's script sets no cookies and stores nothing in your browser. Cloudflare states that Web Analytics does not identify you by your IP address or browser details, and does not track individuals across its customers' websites. Cloudflare keeps every report for 7 days, then keeps a sample of about one in ten, or more for low-traffic sites. We can see the last 6 months. Blocking static.cloudflareinsights.com stops the script and leaves this website working. <a href="https://www.cloudflare.com/web-analytics/">Cloudflare Web Analytics</a> describes the service.</p>
 
   <h2>Downloads</h2>
-  <p>When you click a download button, your browser asks GitHub which build is the newest. The file then downloads from GitHub. GitHub sees your IP address for both requests, under <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</p>
+  <p>Example ZIP files come from this website. When you download the desktop app, your browser asks GitHub which build is the newest. The file then downloads from GitHub. GitHub sees your IP address for both requests, under <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</p>
 
   <h2>Drive invite requests</h2>
   <p>When you request a Drive invite, your email address goes to Loops, the service that sends our updates about Drive. Each email has an unsubscribe link. Once Loops accepts your request, your browser also sends your email address and the label "Drive waitlist" to dohc Drive at drive.dohc.computer, our own server. Drive saves them in a private list in our dohc workspace and posts your email address in our team's alerts chat. Only the dohc team can see the list and the chat. Write to <a href="mailto:sup@dohc.computer">sup@dohc.computer</a>, and we will remove your address from Loops, the list, and the chat. <a href="https://loops.so/privacy">Loops' privacy policy</a> covers how Loops handles your address.</p>
@@ -87,33 +68,11 @@
   <h2>Questions</h2>
   <p>Write to <a href="mailto:sup@dohc.computer">sup@dohc.computer</a>.</p>
 
-  <p class="privacy-updated">Last changed November 26, 2026.</p>
+  <p class="privacy-updated">Last changed December 13, 2026.</p>
 </main>
 
-<footer class="footer">
-  <div class="footer-brand">
-    <svg class="mark" viewBox="0 0 96 104" aria-hidden="true">
-      <path d="M48 10c14 0 25 9 25 23 0 5-2 9-4 13 10 5 17 15 17 27 0 16-12 27-29 27-12 0-22-5-31-12L12 78C8 68 7 56 10 44 15 23 29 10 48 10Z"
-            fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>
-      <circle cx="38" cy="58" r="9" fill="currentColor"/>
-    </svg>
-    <span class="wordmark">dohc</span>
-  </div>
-  <p class="footer-tagline">Build and share small apps with your agents.</p>
-  <nav class="footer-links" aria-label="Footer">
-    <a href="/#demo">Demo</a>
-    <a href="/docs">Docs</a>
-    <a href="/examples">Examples</a>
-    <a href="/#drive">Drive</a>
-    <a href="/#downloads">Downloads</a>
-    <a href="https://github.com/dohchq/dohc">GitHub</a>
-    <a href="/discord">Discord</a>
-    <a href="https://github.com/dohchq/dohc/discussions">Discussions</a>
-    <a href="/privacy" aria-current="page">Privacy</a>
-  </nav>
-  <p class="footer-line">© 2026</p>
-</footer>
-
+<!-- site-footer -->
+<script type="module" src="/src/navigation.ts"></script>
 <script type="module" src="/src/analytics.ts"></script>
 </body>
 </html>

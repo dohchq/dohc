@@ -249,6 +249,17 @@
   }
 }
 
+/* Keep Paid in view beside the names on small phones. */
+@media (max-width: 420px) {
+  [data-demo-collection="guests/dataset.json"] [role="grid"] [role="row"] > :nth-child(3) {
+    position: sticky;
+    right: 0;
+    z-index: 31;
+    background: var(--dohc-bg);
+    border-left: 1px solid var(--dohc-line);
+  }
+}
+
 @media (max-width: 720px) {
   .demo-window-controls {
     display: none;

@@ -1,11 +1,8 @@
 # Set up a dohc server
 
-Use this guide to run sync and sharing for your own devices and collaborators.
-Local work in dohc does not need a server or account.
-dohc Drive, the managed service at `https://drive.dohc.computer`, is in invite-only alpha.
+Run a server to sync your devices or share work with others. You can skip this setup if you work locally or have an invite to [dohc Drive](https://drive.dohc.computer).
 
-The sections through [Check before inviting other people](#check-before-inviting-other-people) set up a working server.
-The sections after it cover optional configuration and maintenance.
+For a working server, follow the steps through [Check before inviting other people](#check-before-inviting-other-people). To share an app, also [turn on publishing](#publish-apps).
 
 ## Choose who can reach the server
 

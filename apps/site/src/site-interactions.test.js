@@ -3,26 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import html from "../index.html?raw";
 
 const fixture = new DOMParser().parseFromString(html, "text/html");
-let intersections;
 beforeEach(() => {
   vi.resetModules();
   vi.useFakeTimers();
-  intersections = [];
-  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {} }));
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      constructor(callback) {
-        this.callback = callback;
-        intersections.push(this);
-      }
-      observe(target) {
-        this.target = target;
-      }
-      disconnect() {}
-      unobserve() {}
-    },
-  );
   vi.stubGlobal(
     "fetch",
     vi.fn(async () =>
@@ -52,28 +35,50 @@ const mount = async (selector) => {
   await Promise.resolve();
 };
 
-describe("receipt split", () => {
-  it("keeps the final participant assigned and allows reassignment through another person", async () => {
-    await mount("[data-agent-demo]");
-    const choose = (who) => document.querySelector(`[data-person="${who}"]`).click();
-    const iceCream = () =>
-      Array.from(document.querySelectorAll(".app-item"))
-        .find((row) => row.textContent.includes("ice cream"))
-        .querySelector("input");
-    choose("sam");
-    expect(iceCream().checked).toBe(true);
-    expect(iceCream().disabled).toBe(true);
-    iceCream().click();
-    expect(iceCream().checked).toBe(true);
-    choose("you");
-    iceCream().click();
-    choose("sam");
-    expect(iceCream().disabled).toBe(false);
-    iceCream().click();
-    choose("you");
-    expect(iceCream().checked).toBe(true);
-    expect(iceCream().disabled).toBe(true);
-  });
+it("reveals the planner's Collection permissions at the workbench", async () => {
+  await mount(fixture.querySelector(".garage").hash);
+  const bench = document.querySelector(".bench");
+  const access = document.getElementById(bench.getAttribute("aria-controls"));
+  expect(access.hidden).toBe(true);
+  bench.click();
+  expect(bench.getAttribute("aria-expanded")).toBe("true");
+  expect(access.hidden).toBe(false);
+  const manifest = await import("./demo-apps/trip-planner/app.publish.json");
+  const grants = Object.fromEntries(
+    Object.values(manifest.default.datasets).map(({ datasetPath, operations }) => [
+      datasetPath,
+      operations,
+    ]),
+  );
+  const labels = { "Read and edit": ["list", "edit"], "Read only": ["list"], "No access": [] };
+  for (const row of access.querySelectorAll("dl div")) {
+    const path = row.querySelector("dt").textContent.toLowerCase() + "/dataset.json";
+    expect(labels[row.querySelector("dd").textContent]).toEqual(grants[path] ?? []);
+  }
+  bench.click();
+  expect(access.hidden).toBe(true);
+  expect(bench.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("shows only the selected example and its corresponding guide", async () => {
+  await mount("#ideas");
+  const choices = document.querySelectorAll(".idea-picker button");
+  const visibleGuides = () =>
+    Array.from(document.querySelectorAll(".idea:not([hidden]) a"), (link) =>
+      link.getAttribute("href"),
+    );
+  expect(visibleGuides()).toEqual(["/examples/lightbox"]);
+  for (const [index, name] of [
+    [1, "fundraiser"],
+    [2, "accounting"],
+    [0, "lightbox"],
+  ]) {
+    choices[index].click();
+    expect(visibleGuides()).toEqual([`/examples/${name}`]);
+    expect([...choices].filter((button) => button.getAttribute("aria-pressed") === "true")).toEqual(
+      [choices[index]],
+    );
+  }
 });
 
 describe("download architecture", () => {
@@ -199,49 +204,6 @@ it("shows progress for a slow download lookup and navigates only once after repe
   expect(card.hasAttribute("aria-disabled")).toBe(false);
   expect(action.textContent).toBe(original);
   expect(document.querySelector('[role="status"]')).toBeNull();
-});
-
-it("turns sync to the state whose word is clicked, and leaves it there", async () => {
-  await mount("#sync");
-  const toggle = document.querySelector("[data-sync-toggle]");
-  const editor = document.querySelector('[data-sync-editor="a"]');
-  const click = (side) => document.querySelector(`[data-sync-side="${side}"]`).click();
-  intersections
-    .find((io) => io.target.matches("[data-sync-demo]"))
-    .callback([{ isIntersecting: true }]);
-  await vi.advanceTimersByTimeAsync(100);
-  const shown = editor.value;
-  click("online");
-  await vi.advanceTimersByTimeAsync(5000);
-  expect(toggle.checked).toBe(true);
-  expect(editor.value).toBe(shown);
-  click("offline");
-  expect(toggle.checked).toBe(false);
-  await vi.advanceTimersByTimeAsync(200);
-  expect(document.querySelector("[data-sync-link-label]").textContent).toBe("no connection");
-  click("offline");
-  expect(toggle.checked).toBe(false);
-  click("online");
-  expect(toggle.checked).toBe(true);
-});
-
-it("preserves both completed offline edits when reconnecting", async () => {
-  await mount("#sync");
-  const editor = document.querySelector('[data-sync-editor="a"]');
-  const other = document.querySelector('[data-sync-editor="b"]');
-  const toggle = document.querySelector("[data-sync-toggle]");
-  toggle.checked = false;
-  toggle.dispatchEvent(new Event("change"));
-  const initial = editor.value;
-  editor.value += " Local edit.";
-  editor.dispatchEvent(new Event("input"));
-  other.value += " Phone edit.";
-  other.dispatchEvent(new Event("input"));
-  toggle.checked = true;
-  toggle.dispatchEvent(new Event("change"));
-  await vi.advanceTimersByTimeAsync(2000);
-  expect(editor.value).toBe(`${initial} Local edit. Phone edit.`);
-  expect(other.value).toBe(editor.value);
 });
 
 describe("Drive invite requests", () => {

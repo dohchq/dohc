@@ -3,27 +3,23 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>dohc | build and share small apps with your agents</title>
-<meta name="description" content="A free, open-source desktop app for building and sharing small apps with your agents. Files, documents, Collections, chat, and apps in one local-first workspace." />
+<title>dohc | A home for your personal apps</title>
+<meta name="description" content="Build and share apps with your AI agent and keep them locally on your computer." />
 <link rel="canonical" href="https://dohc.computer/" />
-<meta property="og:title" content="dohc | build and share small apps with your agents" />
-<meta property="og:description" content="A free, open-source desktop app for building and sharing small apps with your agents. Files, documents, Collections, chat, and apps in one local-first workspace." />
+<meta property="og:title" content="dohc | A home for your personal apps" />
+<meta property="og:description" content="Build and share apps with your AI agent and keep them locally on your computer." />
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://dohc.computer/" />
 <meta property="og:site_name" content="dohc" />
 <meta property="og:image" content="https://dohc.computer/og-image.png" />
 <meta property="og:image:width" content="2400" />
 <meta property="og:image:height" content="1260" />
-<meta property="og:image:alt" content="dohc. Build and share small apps with your agents. Open source, early alpha. Beside the words, a 3D model of an inline-six engine." />
-<meta property="og:video" content="https://dohc.computer/og-video.mp4" />
-<meta property="og:video:secure_url" content="https://dohc.computer/og-video.mp4" />
-<meta property="og:video:type" content="video/mp4" />
-<meta property="og:video:width" content="1920" />
-<meta property="og:video:height" content="1008" />
+<meta property="og:image:alt" content="dohc. A home for your personal apps. A red coupe sits outside a mountain garage." />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="dohc | build and share small apps with your agents" />
-<meta name="twitter:description" content="A free, open-source desktop app for building and sharing small apps with your agents. Files, documents, Collections, chat, and apps in one local-first workspace." />
+<meta name="twitter:title" content="dohc | A home for your personal apps" />
+<meta name="twitter:description" content="Build and share apps with your AI agent and keep them locally on your computer." />
 <meta name="twitter:image" content="https://dohc.computer/og-image.png" />
+<meta name="twitter:image:alt" content="dohc. A home for your personal apps. A red coupe sits outside a mountain garage." />
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -40,7 +36,7 @@
       "@id": "https://dohc.computer/#app",
       "name": "dohc",
       "url": "https://dohc.computer/",
-      "description": "A free, open-source, local-first desktop app and runtime for small personal apps built with your own coding agents.",
+      "description": "Build and share apps with your AI agent and keep them locally on your computer.",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Windows x64, macOS (Apple silicon), Linux x64",
       "isAccessibleForFree": true,
@@ -61,9 +57,6 @@
 </script>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <link rel="preload" href="/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
-<link rel="preload" href="/node_modules/@fontsource-variable/source-serif-4/files/source-serif-4-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
-<link rel="preload" href="/node_modules/@fontsource-variable/source-serif-4/files/source-serif-4-latin-wght-italic.woff2" as="font" type="font/woff2" crossorigin />
-<link rel="preload" as="image" href="/inline-six-engine.webp" imagesrcset="/inline-six-engine-480.webp 480w, /inline-six-engine.webp 852w" imagesizes="(max-width: 780px) 90vw, (min-width: 1240px) 550px, 42vw" fetchpriority="high" />
 <link rel="stylesheet" href="styles.css" />
 <script>
   // Set theme before first paint to avoid a flash.
@@ -79,87 +72,36 @@
   })();
 </script>
 </head>
-<body>
+<body class="home">
 
 <svg class="os-symbols" aria-hidden="true">
   <symbol id="os-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></symbol>
   <symbol id="os-windows" viewBox="0 0 24 24"><path d="M2 3.35 10.1 2.24v8.52H2V3.35Zm9.1-1.25L22 .6v10.16H11.1V2.1ZM2 12h8.1v8.52L2 19.4V12Zm9.1 0H22v10.16l-10.9-1.5V12Z"/></symbol>
   <symbol id="os-apple" viewBox="0 0 24 24"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></symbol>
   <symbol id="os-linux" viewBox="0 0 24 24"><path d="M12.504 0c-.155 0-.315.008-.48.021-4.226.333-3.105 4.807-3.17 6.298-.076 1.092-.3 1.953-1.05 3.02-.885 1.051-2.127 2.75-2.716 4.521-.278.832-.41 1.684-.287 2.489a.424.424 0 0 0-.11.135c-.26.268-.45.6-.663.839-.199.199-.485.267-.797.4-.313.136-.658.269-.864.68-.09.189-.136.394-.132.602 0 .199.027.4.055.536.058.399.116.728.04.97-.249.68-.28 1.145-.106 1.484.174.334.535.47.94.601.81.2 1.91.135 2.774.6.926.466 1.866.67 2.616.47.526-.116.97-.464 1.208-.946.587-.003 1.23-.269 2.26-.334.699-.058 1.574.267 2.577.2.025.134.063.198.114.333l.003.003c.391.778 1.113 1.132 1.884 1.071.771-.06 1.592-.536 2.257-1.306.631-.765 1.683-1.084 2.378-1.503.348-.199.629-.469.649-.853.023-.4-.2-.811-.714-1.376v-.097l-.003-.003c-.17-.2-.25-.535-.338-.926-.085-.401-.182-.786-.492-1.046h-.003c-.059-.054-.123-.067-.188-.135a.357.357 0 0 0-.19-.064c.431-1.278.264-2.55-.173-3.694-.533-1.41-1.465-2.638-2.175-3.483-.796-1.005-1.576-1.957-1.56-3.368.026-2.152.236-6.133-3.544-6.139zm.529 3.405h.013c.213 0 .396.062.584.198.19.135.33.332.438.533.105.259.158.459.166.724v.045a1.807 1.807 0 0 1-.152.661.953.953 0 0 1-.213.335c-.104-.045-.198-.064-.284-.133a1.312 1.312 0 0 0-.22-.066c.05-.06.146-.133.183-.198.053-.128.082-.264.088-.402a1.21 1.21 0 0 0-.061-.42c-.045-.134-.101-.2-.183-.333-.084-.066-.167-.132-.267-.132-.093 0-.176.03-.262.132a.8.8 0 0 0-.205.334 1.18 1.18 0 0 0-.09.419c.002.089.008.179.02.267-.193-.067-.438-.135-.607-.202a1.635 1.635 0 0 1-.018-.22 1.772 1.772 0 0 1 .15-.788c.082-.22.232-.406.43-.533a.985.985 0 0 1 .594-.2zm-2.962.059h.036c.142 0 .27.048.399.135.146.129.264.288.344.465.09.199.14.4.153.667.007.134.006.2-.002.266v.08c-.03.007-.056.018-.083.024-.152.055-.274.135-.393.2.012-.09.013-.18.003-.267-.012-.133-.04-.2-.082-.333a.613.613 0 0 0-.166-.267.248.248 0 0 0-.204-.064c-.071.006-.13.04-.186.132a.552.552 0 0 0-.12.27.944.944 0 0 0-.023.345c.012.135.037.2.08.334.046.134.098.2.166.268.01.009.02.018.034.024-.07.057-.117.07-.176.136a.304.304 0 0 1-.131.068 2.62 2.62 0 0 1-.275-.402 1.772 1.772 0 0 1-.155-.687 1.759 1.759 0 0 1 .08-.668 1.43 1.43 0 0 1 .283-.535c.128-.133.26-.2.418-.2zm1.37 1.706c.332 0 .733.065 1.216.399.293.2.523.269 1.055.468.255.136.405.266.478.399a.571.571 0 0 1 .016.339c-.123.31-.516.643-1.063.842-.268.135-.501.333-.775.465-.276.135-.588.292-1.012.267a1.139 1.139 0 0 1-.448-.067 3.566 3.566 0 0 1-.322-.198c-.195-.135-.363-.332-.612-.465-.4-.246-.616-.512-.686-.71-.07-.268-.005-.47.193-.6.224-.135.38-.271.483-.336.104-.074.143-.102.178-.134.169-.202.436-.47.839-.601.139-.036.294-.065.466-.065zm2.8 2.142c.358 1.417 1.196 3.475 1.735 4.473.286.534.855 1.659 1.102 3.024.156-.005.33.018.513.064.646-1.671-.546-3.467-1.089-3.966-.22-.2-.232-.335-.123-.335.59.534 1.365 1.572 1.646 2.757.13.535.16 1.104.021 1.67.067.028.135.06.205.067 1.032.534 1.413.938 1.23 1.537-.06-.003-.12 0-.196-.043.151-.467-.182-.825-1.065-1.224-.915-.4-1.646-.336-1.77.465-.008.043-.013.066-.018.135-.068.023-.139.053-.209.064-.43.268-.662.669-.793 1.187-.13.533-.17 1.156-.205 1.872-.02.334-.17.838-.319 1.35-1.5 1.072-3.58 1.538-5.348.334a2.645 2.645 0 0 0-.402-.533 1.45 1.45 0 0 0-.275-.333c.182 0 .338-.03.465-.067a.615.615 0 0 0 .314-.334c.108-.267 0-.697-.345-1.163-.345-.467-.931-.995-1.788-1.521-.63-.4-.986-.87-1.15-1.396-.165-.534-.143-1.085-.015-1.645.245-1.07.873-2.11 1.274-2.763.107-.065.037.135-.408.974-.396.751-1.14 2.497-.122 3.854a8.123 8.123 0 0 1 .647-2.876c.564-1.278 1.743-3.504 1.836-5.268.048.036.217.135.289.202.218.133.38.333.59.465.21.201.477.335.876.335.449.003.767-.131 1.034-.265.29-.134.52-.334.745-.4.467-.135.835-.402 1.044-.7zm2.185 8.958c.037.6.343 1.245.882 1.377.588.134 1.434-.333 1.791-.765l.211-.01c.315-.007.577.01.85.271.208.199.305.53.391.876.085.4.154.78.409 1.066.486.527.645.906.639 1.151-.015.262-.185.396-.498.595-.63.401-1.746.712-2.457 1.57-.618.737-1.37 1.14-2.036 1.191-.664.053-1.237-.2-1.574-.898-.21-.4-.12-1.025.056-1.69.176-.668.428-1.344.463-1.897.037-.714.076-1.335.195-1.814.12-.465.308-.797.686-1.006zm-10.814.049h.01c.053 0 .105.005.157.014.376.055.706.333 1.023.752l.91 1.664c.243.533.754 1.064 1.192 1.64.434.598.77 1.131.729 1.576-.057.744-.48 1.148-1.125 1.294-.645.135-1.52.002-2.395-.464-.968-.536-2.118-.469-2.857-.602-.369-.066-.61-.2-.723-.4-.11-.2-.113-.602.125-1.237.117-.334.03-.752-.027-1.118-.055-.401-.083-.71.043-.94.16-.334.396-.4.69-.533.294-.135.64-.202.917-.472.256-.268.445-.601.668-.838.19-.201.38-.336.663-.336z"/></symbol>
-  <symbol id="logo-claude" viewBox="0 0 24 24"><g stroke="#D97757" stroke-width="2.4" stroke-linecap="round" fill="none"><line x1="16" y1="12" x2="21.5" y2="12"/><line x1="15.24" y1="14.35" x2="18.07" y2="16.41"/><line x1="13.24" y1="15.8" x2="14.94" y2="21.03"/><line x1="10.76" y1="15.8" x2="9.68" y2="19.13"/><line x1="8.76" y1="14.35" x2="4.31" y2="17.59"/><line x1="8" y1="12" x2="4.5" y2="12"/><line x1="8.76" y1="9.65" x2="4.31" y2="6.41"/><line x1="10.76" y1="8.2" x2="9.68" y2="4.87"/><line x1="13.24" y1="8.2" x2="14.94" y2="2.97"/><line x1="15.24" y1="9.65" x2="18.07" y2="7.59"/></g></symbol>
-  <symbol id="logo-codex" viewBox="0 0 24 24"><g transform="translate(12 12)" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M 0 -10 L 8.66 -5 L 8.66 5"/><path d="M 0 -10 L 8.66 -5 L 8.66 5" transform="rotate(60)"/><path d="M 0 -10 L 8.66 -5 L 8.66 5" transform="rotate(120)"/><path d="M 0 -10 L 8.66 -5 L 8.66 5" transform="rotate(180)"/><path d="M 0 -10 L 8.66 -5 L 8.66 5" transform="rotate(240)"/><path d="M 0 -10 L 8.66 -5 L 8.66 5" transform="rotate(300)"/></g></symbol>
-  <symbol id="logo-opencode" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="1.5"/><rect x="8.5" y="11" width="7" height="6" fill="currentColor" stroke="none"/></g></symbol>
-  <symbol id="glyph-person" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/></g></symbol>
-  <symbol id="glyph-agent" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="7.5" width="15" height="11" rx="3"/><path d="M12 7.5V4.5"/><circle cx="12" cy="3.8" r=".9" fill="currentColor"/><path d="M9.3 12.4v1.4M14.7 12.4v1.4"/></g></symbol>
 </svg>
 
-<header class="nav">
-  <div class="nav-start">
-    <a class="nav-brand" href="/" aria-label="dohc home">
-      <svg class="mark" viewBox="0 0 96 104" aria-hidden="true">
-        <path d="M48 10c14 0 25 9 25 23 0 5-2 9-4 13 10 5 17 15 17 27 0 16-12 27-29 27-12 0-22-5-31-12L12 78C8 68 7 56 10 44 15 23 29 10 48 10Z"
-              fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>
-        <circle cx="38" cy="58" r="9" fill="currentColor"/>
-      </svg>
-      <span class="wordmark">dohc</span>
-    </a>
-    <span class="alpha-tag">Alpha</span>
-  </div>
-  <nav class="nav-links" aria-label="Site">
-    <a href="#demo">demo</a>
-    <a href="/docs">docs</a>
-    <a href="/examples">examples</a>
-    <a href="#drive">drive</a>
-    <a href="#downloads">downloads</a>
-  </nav>
-  <div class="nav-end">
-    <button class="theme-toggle" type="button" aria-label="Toggle color theme" aria-pressed="false">
-      <span class="theme-track" aria-hidden="true">
-        <span class="theme-dial">
-          <svg class="theme-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
-          <svg class="theme-moon" viewBox="0 0 24 24"><path d="M20.2 14.2A8.5 8.5 0 0 1 9.8 3.8a8.5 8.5 0 1 0 10.4 10.4Z"/></svg>
-        </span>
-      </span>
-    </button>
-    <a class="nav-github" href="https://github.com/dohchq/dohc" aria-label="Star on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg><span class="nav-github-label">Star on GitHub</span></a>
-    <a class="btn btn-primary btn-small nav-download" href="#downloads">Download</a>
-  </div>
-</header>
-
+<!-- site-header -->
 <main id="top">
 
-  <!-- ============ hero ============ -->
-  <section class="hero hero-with-engine">
-    <div class="hero-copy">
-      <h1 class="reveal d1">Put work in <em class="underlined">plain sight.<svg class="hand-underline" viewBox="0 0 220 22" preserveAspectRatio="none" aria-hidden="true"><path d="M6 14 C 60 4, 140 20, 214 9" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg></em></h1>
-      <p class="hero-sub reveal d2">
-        A free desktop app for the small apps your agents build. Keep them beside your files, documents, and chat. Share what you choose.
-      </p>
-      <div class="hero-cta reveal d3">
-        <div class="download-control" data-download-control>
-          <a class="btn btn-primary download-primary" data-download-primary href="https://github.com/dohchq/dohc/releases">
-            <svg class="download-os-icon" aria-hidden="true"><use data-download-primary-icon href="#os-download"/></svg>
-            <span data-download-primary-label>Download dohc</span>
-          </a>
-          <a class="download-other" href="#downloads">Other platforms</a>
-        </div>
-      </div>
-      <ul class="hero-facts reveal d4" aria-label="At a glance">
-        <li>Open source</li>
-        <li>Self-hostable</li>
-        <li>No account</li>
-        <li>Works offline</li>
-      </ul>
+  <section class="hero" aria-labelledby="headline">
+    <h1 id="headline">A home for your<br>personal apps.</h1>
+    <p>Build and share apps with your AI agent and keep them locally on your computer.</p>
+    <div class="hero-cta" data-download-control>
+      <a class="btn btn-primary download-primary" data-download-primary href="#downloads">
+        <svg class="download-os-icon" aria-hidden="true"><use data-download-primary-icon href="#os-download"/></svg>
+        <span data-download-primary-label>Download dohc</span>
+      </a>
+      <a class="btn try" href="#demo">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3 20 13l-7 1-3 7Z"/></svg>
+        Try the demo
+      </a>
     </div>
-    <figure class="hero-engine">
-      <div class="hero-engine-view" data-engine-host role="group" aria-label="Interactive DOHC inline-six engine model">
-        <img class="hero-engine-poster" src="/inline-six-engine.webp" srcset="/inline-six-engine-480.webp 480w, /inline-six-engine.webp 852w" sizes="(max-width: 780px) 90vw, (min-width: 1240px) 550px, 42vw" width="852" height="852" fetchpriority="high" alt="Jaguar XK-inspired inline-six engine with a red cam cover, an exposed camshaft, and three brass intake trumpets." />
-      </div>
-    </figure>
+    <div class="valley">
+      <a class="garage" href="#under-the-hood"><span>Look under the hood</span></a>
+    </div>
   </section>
-
-  <!-- ============ interactive desktop demo ============ -->
-  <section class="section demo-section" id="demo" aria-label="Interactive dohc workspace demo">
+  <section class="demo-section" id="demo" aria-label="Interactive dohc workspace demo">
     <div class="demo-stage">
       <div id="desktop-demo" role="group" aria-label="Interactive demo of the dohc desktop app">
         <div class="demo-loading" role="status">
@@ -169,339 +111,122 @@
         </div>
       </div>
     </div>
+    <p class="caption"><span>Live demo</span> Try editing the trip plan. Changes stay in this browser.</p>
   </section>
 
-  <!-- ============ capabilities ============ -->
-  <section class="section" id="onboard">
-    <div class="section-head reveal">
-      <h2><span>Everything an app needs,</span> <span>in one workspace.</span></h2>
-      <p class="section-lede">
-        Your agent writes the app. dohc supplies its data, sharing, chat, and history in the same workspace as your documents.
-        Select any part to see how it works.
-      </p>
+  <section class="section trip" id="onboard" aria-labelledby="trip-title">
+    <div class="section-head">
+      <h2 id="trip-title">Start with a folder</h2>
+      <p class="section-lede">Open your trip folder in dohc. Ask Claude Code or Codex to turn your guest list into a trip planner.</p>
+      <p>The app opens in a tab next to your notes.</p>
+      <a href="/docs/build-with-agents">Build your first app</a>
     </div>
-    <div class="principles-graph reveal" data-principles-graph>
-      <div class="principles-graph-canvas" role="group" aria-label="What a dohc workspace holds. Select or drag a node to explore.">
-        <svg class="principles-edges" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-          <line class="principle-edge" data-connects="documents core" x1="18" y1="16" x2="54" y2="44" pathLength="1" />
-          <line class="principle-edge" data-connects="files core" x1="48" y1="12" x2="54" y2="44" pathLength="1" />
-          <line class="principle-edge" data-connects="drawings core" x1="81" y1="20" x2="54" y2="44" pathLength="1" />
-          <line class="principle-edge" data-connects="collections core" x1="87" y1="48" x2="54" y2="44" pathLength="1" />
-          <line class="principle-edge" data-connects="history core" x1="80" y1="77" x2="54" y2="44" pathLength="1" />
-          <line class="principle-edge" data-connects="chat core" x1="51" y1="84" x2="54" y2="44" pathLength="1" />
-          <line class="principle-edge" data-connects="sharing core" x1="22" y1="78" x2="54" y2="44" pathLength="1" />
-          <line class="principle-edge" data-connects="apps core" x1="13" y1="48" x2="54" y2="44" pathLength="1" />
-          <!-- Portable work: document artifacts, drawing source, records, and app source. -->
-          <line class="principle-edge" data-connects="documents files" x1="18" y1="16" x2="48" y2="12" pathLength="1" />
-          <line class="principle-edge" data-connects="drawings files" x1="81" y1="20" x2="48" y2="12" pathLength="1" />
-          <line class="principle-edge" data-connects="collections files" x1="87" y1="48" x2="48" y2="12" pathLength="1" />
-          <line class="principle-edge" data-connects="apps files" x1="13" y1="48" x2="48" y2="12" pathLength="1" />
-          <!-- Discussions attach to files; people and agents build apps through chat. -->
-          <line class="principle-edge" data-connects="chat files" x1="51" y1="84" x2="48" y2="12" pathLength="1" />
-          <line class="principle-edge" data-connects="chat apps" x1="51" y1="84" x2="13" y2="48" pathLength="1" />
-          <!-- Access is scoped to the shared work, not inherited from graph neighbors. -->
-          <line class="principle-edge" data-connects="sharing files" data-connection-kind="sharing" x1="22" y1="78" x2="48" y2="12" pathLength="1" />
-          <line class="principle-edge" data-connects="sharing documents" data-connection-kind="sharing" x1="22" y1="78" x2="18" y2="16" pathLength="1" />
-          <line class="principle-edge" data-connects="sharing apps" data-connection-kind="sharing" x1="22" y1="78" x2="13" y2="48" pathLength="1" />
-          <!-- History belongs to the files and live documents that changed. -->
-          <line class="principle-edge" data-connects="history files" data-connection-kind="history" x1="80" y1="77" x2="48" y2="12" pathLength="1" />
-          <line class="principle-edge" data-connects="history documents" data-connection-kind="history" x1="80" y1="77" x2="18" y2="16" pathLength="1" />
-        </svg>
-
-        <div class="principle-core" style="--node-x: 54%; --node-y: 44%;" aria-hidden="true">
-          <img class="principle-core-dot" src="/graph-bolt.svg" width="72" height="78" alt="" draggable="false">
-          <span class="principle-core-label">dohc</span>
-        </div>
-
-        <button class="principle-node" type="button" data-principle="apps" data-title="Apps built for you." data-copy="Ask for an app and dohc saves its source in your folder, where you can read and edit it. The app sees only the data you grant." data-agent="Builds and updates apps from chat." aria-pressed="true" style="--node-x: 13%; --node-y: 48%; --node-delay: 40ms;">
-          <span class="principle-node-dot" aria-hidden="true"></span>
-          <span class="principle-node-label">Apps</span>
-          <span class="visually-hidden">Ask for an app and dohc saves its source in your folder, where you can read and edit it. The app sees only the data you grant.</span>
-        </button>
-
-        <button class="principle-node" type="button" data-principle="collections" data-title="Tables, boards, and calendars." data-copy="Turn a folder into a Collection, and view it as a table, a board, or a calendar." data-agent="Adds records and updates their fields." aria-pressed="false" style="--node-x: 87%; --node-y: 48%; --node-delay: 70ms;">
-          <span class="principle-node-dot" aria-hidden="true"></span>
-          <span class="principle-node-label">Collections</span>
-          <span class="visually-hidden">Turn a folder into a Collection, and view it as a table, a board, or a calendar.</span>
-        </button>
-
-        <button class="principle-node" type="button" data-principle="sharing" data-title="Share only what you choose." data-copy="Send a share link to a folder, a document, or an app, with view, comment, or edit access. Sharing uses a sync server you connect." data-agent="Uses a share link with the same access as a person, and nothing more." aria-pressed="false" style="--node-x: 22%; --node-y: 78%; --node-delay: 100ms;">
-          <span class="principle-node-dot" aria-hidden="true"></span>
-          <span class="principle-node-label">Sharing</span>
-          <span class="visually-hidden">Send a share link to a folder, a document, or an app, with view, comment, or edit access. Sharing uses a sync server you connect.</span>
-        </button>
-
-        <button class="principle-node" type="button" data-principle="chat" data-title="Chat where the work is." data-copy="Talk with people and agents beside your files." data-agent="Joins the conversation when someone mentions it." aria-pressed="false" style="--node-x: 51%; --node-y: 84%; --node-delay: 130ms;">
-          <span class="principle-node-dot" aria-hidden="true"></span>
-          <span class="principle-node-label">Chat</span>
-          <span class="visually-hidden">Talk with people and agents beside your files.</span>
-        </button>
-
-        <button class="principle-node" type="button" data-principle="history" data-title="History is built in." data-copy="See who changed what, and restore an earlier state." data-agent="Leaves its name on changes it makes through dohc in History, so you can review them and restore an earlier state." aria-pressed="false" style="--node-x: 80%; --node-y: 77%; --node-delay: 160ms;">
-          <span class="principle-node-dot" aria-hidden="true"></span>
-          <span class="principle-node-label">History</span>
-          <span class="visually-hidden">See who changed what, and restore an earlier state.</span>
-        </button>
-
-        <button class="principle-node" type="button" data-principle="documents" data-title="Write together, live." data-copy="Edit the same document together in real time. dohc saves it as a plain Markdown file." data-agent="Edits the same document beside you, with changes made through dohc recorded under its name in History." aria-pressed="false" style="--node-x: 18%; --node-y: 16%; --node-delay: 190ms;">
-          <span class="principle-node-dot" aria-hidden="true"></span>
-          <span class="principle-node-label">Documents</span>
-          <span class="visually-hidden">Edit the same document together in real time. dohc saves it as a plain Markdown file.</span>
-        </button>
-
-        <button class="principle-node" type="button" data-principle="drawings" data-title="Sketch beside your notes." data-copy="Whiteboards and diagrams live in the same folder as the documents they explain." data-agent="Reads a diagram and edits parts of it without redrawing the rest." aria-pressed="false" style="--node-x: 81%; --node-y: 20%; --node-delay: 220ms;">
-          <span class="principle-node-dot" aria-hidden="true"></span>
-          <span class="principle-node-label">Drawings</span>
-          <span class="visually-hidden">Whiteboards and diagrams live in the same folder as the documents they explain.</span>
-        </button>
-
-        <button class="principle-node" type="button" data-principle="files" data-title="An ordinary folder." data-copy="Your work lives in an ordinary folder on your computer. Open it in other apps, copy it, or back it up." data-agent="Reads and writes the same files you do." aria-pressed="false" style="--node-x: 48%; --node-y: 12%; --node-delay: 250ms;">
-          <span class="principle-node-dot" aria-hidden="true"></span>
-          <span class="principle-node-label">Your folder</span>
-          <span class="visually-hidden">Your work lives in an ordinary folder on your computer. Open it in other apps, copy it, or back it up.</span>
-        </button>
-      </div>
-
-      <div class="principle-detail">
-        <h3 data-principle-title>Apps built for you.</h3>
-        <p data-principle-copy>Ask for an app and dohc saves its source in your folder, where you can read and edit it. The app sees only the data you grant.</p>
-        <p class="principle-detail-agent"><svg aria-hidden="true"><use href="#glyph-agent"/></svg><span><strong>Your agent</strong> <span data-principle-agent>Builds and updates apps from chat.</span></span></p>
+    <div class="ticket">
+      <img src="/tram.png" alt="A yellow Lisbon tram beside the Tagus" width="544" height="240" />
+      <div class="ticket-stub">
+        <div class="ticket-title"><h3>Lisbon trip</h3><span>Live demo</span></div>
+        <div id="trip-actions"><a href="#demo">Open the workspace ↑</a></div>
       </div>
     </div>
   </section>
 
-  <!-- ============ agent chat ============ -->
-  <section class="section feature-section" id="agent-chat" aria-labelledby="agent-chat-title">
-    <div class="agent-demo" data-agent-demo>
-      <div class="section-head reveal">
-        <h2 id="agent-chat-title">Ask for an app in chat.</h2>
-        <p class="section-lede">
-          Mention your agent in any chat. It can read your files, write new
-          ones, or build an app for the group.
-        </p>
+  <section class="section under" id="under-the-hood" aria-labelledby="under-title">
+    <h2 id="under-title">What can the app see?</h2>
+    <button type="button" class="bench" aria-expanded="false" aria-controls="access">
+      <span class="engine-art">
+        <img class="block" src="/inline-six.png" width="248" height="218" alt="Twin-cam engine on a workbench" />
+        <img class="covers" src="/cam-covers.png" width="248" height="218" alt="" />
+        <img class="cat" src="/awake.png" width="26" height="11" alt="" />
+      </span>
+      <span class="btn"><span>Lift the covers</span><span>Lower the covers</span></span>
+    </button>
+    <div class="section-head">
+      <div class="ownership">
+        <p class="section-lede">You decide. The planner can edit your guest list, but it can't see your expenses.</p>
+        <p>Mark a deposit as paid in the planner and the guest list updates too.</p>
       </div>
-      <div class="agent-card reveal">
-        <div class="agent-card-tab">
-          <span>kyoto trip · chat</span>
-          <span class="agent-picker" role="group" aria-label="Bring your own AI: choose which tool your agent runs on">
-            <span>bring your own AI</span>
-            <button class="agent-chip" type="button" aria-pressed="true" data-agent="claude" aria-label="Claude Code" title="Claude Code"><svg class="agent-logo" aria-hidden="true"><use href="#logo-claude"/></svg></button>
-            <button class="agent-chip" type="button" aria-pressed="false" data-agent="codex" aria-label="Codex" title="Codex"><svg class="agent-logo" aria-hidden="true"><use href="#logo-codex"/></svg></button>
-            <button class="agent-chip" type="button" aria-pressed="false" data-agent="opencode" aria-label="OpenCode" title="OpenCode"><svg class="agent-logo" aria-hidden="true"><use href="#logo-opencode"/></svg></button>
-          </span>
-        </div>
-        <div class="agent-thread">
-          <div class="chat-msg"><span class="chat-who">Maya</span>ok how much do we each owe? i had way less than you two 😅</div>
-          <div class="chat-msg is-you"><span class="chat-who">you</span><span class="chat-mention">@My Agent</span> build something for this. receipts attached
-            <span class="chat-attachments" aria-label="Three receipt photos">
-              <span class="chat-receipt"><i></i><i></i><i></i><b>izakaya.jpg</b></span>
-              <span class="chat-receipt"><i></i><i></i><b>ramen.jpg</b></span>
-              <span class="chat-receipt"><i></i><i></i><i></i><i></i><b>konbini.jpg</b></span>
-            </span>
-          </div>
-          <div class="chat-msg is-agent">
-            <span class="agent-line"><span class="agent-avatar" aria-hidden="true">M</span><b>My Agent</b><span class="agent-line-runs">your agent · on <svg class="agent-logo" aria-hidden="true"><use data-agent-logo href="#logo-claude"/></svg><span data-agent-name>Claude Code</span></span></span>
-            <span class="agent-message">Read the receipts and made you an app. Tick what you had and it works out the rest.</span>
-            <span class="chat-appchip"><span class="app-icon" aria-hidden="true"></span>Split<span class="chat-appchip-meta">app · shared with Maya, Sam</span></span>
-          </div>
-        </div>
+      <div id="access" hidden>
+        <p class="section-lede">What Trip planner can access</p>
+        <dl>
+          <div><dt>Guests</dt><dd>Read and edit</dd></div>
+          <div><dt>Bookings</dt><dd>Read only</dd></div>
+          <div><dt>Expenses</dt><dd>No access</dd></div>
+        </dl>
       </div>
-
-      <div class="app-frame reveal d1" data-split aria-label="The Split app My Agent built">
-        <div class="app-titlebar">
-          <span class="app-icon" aria-hidden="true"></span>
-          <span class="app-title">Split</span>
-          <span class="app-by">by My Agent</span>
-        </div>
-        <div class="app-people" role="tablist" aria-label="Who are you?">
-          <button class="app-person" type="button" role="tab" aria-selected="true" data-person="you">you</button>
-          <button class="app-person" type="button" role="tab" aria-selected="false" data-person="maya">Maya</button>
-          <button class="app-person" type="button" role="tab" aria-selected="false" data-person="sam">Sam</button>
-        </div>
-        <div class="app-hero">
-          <span class="app-hero-label" data-split-label></span>
-          <span class="app-hero-amount" data-split-amount></span>
-          <span class="app-hero-meta" data-split-meta></span>
-        </div>
-        <div class="app-transfers" data-split-transfers></div>
-        <p class="app-settlement-note">Changing items resets settlements.</p>
-        <div class="app-list" data-split-receipts></div>
-      </div>
+      <a href="/docs/app-backend">How permissions work</a>
     </div>
   </section>
 
-  <!-- ============ humans and agents ============ -->
-  <section class="section feature-section" id="two-readers" aria-labelledby="two-readers-title">
-    <div class="section-head reveal">
-      <h2 id="two-readers-title"><span>You see a workspace.</span> <span>Your agent sees files.</span></h2>
-      <div class="section-lede">
-        <p>Any AI tool that reads and writes files already works with dohc.
-          No plugin is required.</p>
-        <p>For chat, Collections, and sharing, dohc includes a command-line tool and an MCP server.</p>
-      </div>
+  <section class="section" id="drive" aria-labelledby="sharing-title">
+    <div class="section-head">
+      <img src="/mailbox.png" alt="" width="76" height="76" />
+      <h2 id="sharing-title">Share it with friends</h2>
+      <p class="section-lede">Drop a link in the group chat. Everyone can check the bookings in their browser without installing dohc.</p>
+      <p>Host the app on dohc Drive or your own server.</p>
+      <a href="/docs/self-host#publish-apps">Enable publishing on your server</a>
     </div>
-    <div class="reader-showcase reveal d1" data-reader-showcase>
-    <div class="reader-stage">
-    <div class="readers" data-readers aria-label="Two sides of the same workspace">
-      <div class="reader-card reader-agent" data-reader-face="agent" inert aria-hidden="true">
-        <div class="device-bar"><svg class="reader-face-glyph" aria-hidden="true"><use href="#glyph-agent"/></svg><span class="reader-face-label">What your agent sees</span><span class="mono">plain files</span></div>
-        <div class="reader-tree" role="group" aria-label="Files in the launch folder">
-          <span class="reader-dir">launch/</span>
-          <button class="reader-file in1" type="button" aria-pressed="true" data-reader-pick="plan">plan.md</button>
-          <span class="reader-dir in1">tasks/</span>
-          <button class="reader-file in2" type="button" aria-pressed="false" data-reader-pick="tasks">collection.yaml</button>
-          <button class="reader-file in2" type="button" aria-pressed="false" data-reader-pick="tasks">pricing-page.md</button>
-          <button class="reader-file in2" type="button" aria-pressed="false" data-reader-pick="tasks">payment-sandbox.md</button>
-          <span class="reader-dir in2">… 4 more</span>
-          <button class="reader-file in1" type="button" aria-pressed="false" data-reader-pick="drawing">flow.excalidraw</button>
-          <span class="reader-dir in1">split/</span>
-          <button class="reader-file in2" type="button" aria-pressed="false" data-reader-pick="app">app.publish.json</button>
-          <button class="reader-file in2" type="button" aria-pressed="false" data-reader-pick="app">index.html</button>
-          <span class="reader-dir in1">.dohc/</span>
-          <button class="reader-file in2" type="button" aria-pressed="false" data-reader-pick="chat">chats/v1-….md · read-only</button>
-          <button class="reader-file in2" type="button" aria-pressed="false" data-reader-pick="history">history</button>
+    <div class="drive-offer" aria-labelledby="drive-title">
+      <div class="drive-offer-heading">
+        <h3 id="drive-title">dohc Drive</h3>
+        <span class="drive-status">Invite-only alpha</span>
+      </div>
+      <p>We host the apps you share and sync your files across devices.</p>
+      <form class="waitlist" data-waitlist method="post" action="https://app.loops.so/api/newsletter-form/cmuegff8m01nl0j182sc6dixh" data-waitlist-copy="https://drive.dohc.computer/sync/hooks/vdxhxCsMa0vR9YjZihdX8OhlxOiPqxist6I5akYi6ds">
+        <div class="waitlist-field">
+          <label class="visually-hidden" for="waitlist-email">Email address</label>
+          <input id="waitlist-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
+          <input type="hidden" name="source" value="Drive waitlist" />
+          <button class="btn btn-primary" type="submit">Request an invite</button>
         </div>
-      </div>
-
-      <div class="reader-card reader-window" data-reader-face="human">
-        <div class="device-bar"><svg class="reader-face-glyph" aria-hidden="true"><use href="#glyph-person"/></svg><span class="reader-face-label">What you see</span><span class="mono" data-reader-name>Plan</span></div>
-        <div class="reader-view" data-reader-view></div>
-        <div class="device-foot" data-reader-foot></div>
-      </div>
-    </div>
-    </div>
-    <div class="reader-rotation-controls" role="group" aria-label="Workspace panel view">
-      <button type="button" data-reader-side="human" aria-pressed="true">Your view</button>
-      <button type="button" data-reader-side="agent" aria-pressed="false">Your agent's view</button>
-    </div>
+        <p class="waitlist-status" data-waitlist-status role="status" tabindex="-1"></p>
+      </form>
+      <p class="drive-invited">Already invited? Connect dohc to <span class="drive-address">https://drive.dohc.computer</span>.</p>
     </div>
   </section>
 
-  <!-- ============ local first, sync ============ -->
-  <section class="section feature-section" id="sync" aria-labelledby="sync-title">
-    <div class="section-head reveal">
-      <h2 id="sync-title"><span>Files on your computer.</span> <span>Sync when you need it.</span></h2>
-      <p class="section-lede">
-        Your files stay on your computer and work offline. Connect a sync
-        server to work across devices. Changes made offline sync when you reconnect.
-      </p>
+  <section class="section ideas" id="ideas" aria-labelledby="ideas-title">
+    <h2 id="ideas-title">Apps you can change</h2>
+    <p class="section-lede">Each app comes with its code. Edit it yourself or ask your agent.</p>
+    <div class="idea-picker" role="group" aria-label="Choose an example">
+      <button type="button" aria-pressed="true" aria-controls="photos"><img src="/lightbox.png" width="32" height="32" alt="" />Photos</button>
+      <button type="button" aria-pressed="false" aria-controls="events"><img src="/fundraiser.png" width="32" height="32" alt="" />Events</button>
+      <button type="button" aria-pressed="false" aria-controls="money"><img src="/accounting.png" width="32" height="32" alt="" />Money</button>
     </div>
-    <div class="sync-stage reveal d1">
-      <div class="sync-demo" data-sync-demo role="group" aria-label="Interactive demo of syncing between two devices">
-        <div class="device laptop">
-          <div class="laptop-lid">
-            <span class="laptop-notch" aria-hidden="true"></span>
-            <div class="laptop-screen">
-              <div class="device-bar"><span class="device-bar-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>notes.md</span><span class="device-state" data-sync-state="a">in sync</span></div>
-              <div class="device-doc">
-                <div class="device-doc-title">Reading notes</div>
-                <textarea class="device-editor" data-sync-editor="a" aria-label="The notes on your laptop" spellcheck="false" rows="4">Chapter 3 is about attention, not time. Reread the Tuesday section.</textarea>
-              </div>
-              <div class="device-foot" data-sync-foot="a">saved on this laptop</div>
-            </div>
-          </div>
-          <div class="laptop-base" aria-hidden="true"><span class="laptop-trackpad"></span></div>
-        </div>
-
-        <div class="sync-link" data-sync-link>
-          <span class="sync-link-label" data-sync-link-label>connected</span>
-          <span class="sync-wire" aria-hidden="true"><i></i></span>
-        </div>
-
-        <div class="device phone">
-          <span class="phone-button phone-button-action" aria-hidden="true"></span>
-          <span class="phone-button phone-button-vol phone-button-vol-up" aria-hidden="true"></span>
-          <span class="phone-button phone-button-vol phone-button-vol-down" aria-hidden="true"></span>
-          <span class="phone-button phone-button-power" aria-hidden="true"></span>
-          <div class="phone-bezel">
-          <div class="phone-screen">
-            <div class="phone-status" aria-hidden="true">
-              <span data-sync-clock>9:41</span>
-              <span class="phone-island"></span>
-              <span class="phone-signal" data-sync-signal><i></i><i></i><i></i><i></i></span>
-            </div>
-            <div class="device-bar"><span>notes.md</span><span class="device-state" data-sync-state="b">in sync</span></div>
-            <div class="device-doc">
-              <div class="device-doc-title">Reading notes</div>
-              <textarea class="device-editor" data-sync-editor="b" aria-label="The notes on your phone" spellcheck="false" rows="7">Chapter 3 is about attention, not time. Reread the Tuesday section.</textarea>
-            </div>
-            <div class="device-foot" data-sync-foot="b">saved on this phone</div>
-            <span class="phone-home" aria-hidden="true"></span>
-          </div>
-          </div>
-        </div>
+    <article class="idea" id="photos">
+      <img src="/coast.png" loading="lazy" width="544" height="344" alt="A camera on a terrace above Positano at sunset" />
+      <div class="section-head">
+        <h3>A gallery for clients</h3>
+        <p>Clients pin comments right where they want a photo retouched.</p>
+        <a href="/examples/lightbox">Try Lightbox locally</a>
       </div>
-      <div class="sync-controls">
-        <label class="sync-switch">
-          <input type="checkbox" role="switch" checked data-sync-toggle aria-label="Online" />
-          <span class="sync-switch-side" data-sync-side="offline" aria-hidden="true">offline</span>
-          <span class="sync-switch-track theme-track" aria-hidden="true">
-            <span class="theme-dial">
-              <svg class="sync-on" viewBox="0 0 24 24"><path d="M12 6v12"/></svg>
-              <svg class="sync-off" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/></svg>
-            </span>
-          </span>
-          <span class="sync-switch-side" data-sync-side="online" aria-hidden="true">online</span>
-        </label>
-        <span class="sync-hint" data-sync-hint>watching. click or type to take over.</span>
+    </article>
+    <article class="idea" id="events" hidden>
+      <img src="/court.png" loading="lazy" width="544" height="344" alt="Pickleball paddles and a floodlit court" />
+      <div class="section-head">
+        <h3>A pickleball fundraiser</h3>
+        <p>When all 36 spots fill up, people can still sign up to watch.</p>
+        <a href="/examples/fundraiser">Try Fundraiser locally</a>
       </div>
-    </div>
+    </article>
+    <article class="idea" id="money" hidden>
+      <img src="/books.png" loading="lazy" width="544" height="344" alt="A laptop and receipts on a desk at dusk" />
+      <div class="section-head">
+        <h3>Monthly reports</h3>
+        <p>Match deposits to invoices and give your accountant a read-only link.</p>
+        <a href="/examples/accounting">Try Accounting locally</a>
+      </div>
+    </article>
+    <a class="all-examples" href="/examples">See all examples →</a>
   </section>
 
-  <!-- ============ open source and drive ============ -->
-  <section class="section feature-section" id="drive" aria-labelledby="ownership-title">
-    <div class="drive-summary">
-      <div class="ownership-summary reveal d1">
-        <h2 id="ownership-title">Free, open source, and self-hostable.</h2>
-        <div class="ownership-details">
-          <p>The desktop app and its source are free. Run your own server for sync and sharing.</p>
-          <a class="ownership-source" href="/docs/self-host">Read the self-hosting guide <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
-        </div>
-      </div>
-
-      <div class="drive-offer reveal d2" aria-labelledby="drive-title">
-        <div class="drive-offer-header">
-          <div class="drive-offer-heading">
-            <h3 id="drive-title">dohc Drive</h3>
-            <span class="drive-status">Invite-only alpha</span>
-          </div>
-          <p>Let us run the server. Sync and share without hosting your own.</p>
-          <ul class="drive-includes">
-            <li>Sync across your devices</li>
-            <li>Share links for people and agents</li>
-            <li>Host the apps you publish</li>
-            <li>Your files stay on your computer</li>
-          </ul>
-          <form class="waitlist" data-waitlist method="post" action="https://app.loops.so/api/newsletter-form/cmuegff8m01nl0j182sc6dixh" data-waitlist-copy="https://drive.dohc.computer/sync/hooks/vdxhxCsMa0vR9YjZihdX8OhlxOiPqxist6I5akYi6ds">
-            <div class="waitlist-field">
-              <label class="visually-hidden" for="waitlist-email">Email address</label>
-              <input id="waitlist-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
-              <input type="hidden" name="source" value="Drive waitlist" />
-              <button class="btn btn-primary" type="submit">Request an invite</button>
-            </div>
-            <p class="waitlist-status" data-waitlist-status role="status" tabindex="-1"></p>
-          </form>
-          <p class="drive-invited">Have an invite? Connect the desktop app to <span class="drive-address">https://drive.dohc.computer</span>.</p>
-        </div>
-
-        <div class="drive-visual">
-          <div class="drive-model-stage" data-drive-model-host>
-            <img class="drive-model-poster" src="/cutaway-differential.webp" width="640" height="640" loading="lazy" alt="Cutaway differential showing the crown wheel, pinion, and driveshaft." />
-            <p class="drive-model-status" role="status"></p>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ============ downloads ============ -->
-  <section class="section feature-section" id="downloads" aria-labelledby="downloads-title">
+  <section class="section" id="downloads" aria-labelledby="downloads-title">
     <div class="downloads-inner">
-      <div class="downloads-heading reveal">
-        <h2 id="downloads-title">Runs on your computer.</h2>
+      <div class="downloads-heading">
+        <h2 id="downloads-title">Download dohc</h2>
+        <p class="section-lede">dohc is free and works offline without an account.<br>It's still in alpha, so use a copy of your files.</p>
       </div>
 
-      <div class="download-grid reveal d1">
+      <div class="download-grid">
         <a class="download-card" data-download-card="windows-x64" href="https://github.com/dohchq/dohc/releases">
           <svg class="download-card-icon" aria-hidden="true"><use href="#os-windows"/></svg>
           <span class="download-card-heading">
@@ -514,7 +239,7 @@
           <svg class="download-card-icon" aria-hidden="true"><use href="#os-apple"/></svg>
           <span class="download-card-heading">
             <strong>macOS</strong>
-            <span class="download-card-spec">Apple silicon · .dmg</span>
+            <span class="download-card-spec">Apple silicon · macOS 13.5+</span>
           </span>
           <span class="download-card-action">Download <svg viewBox="0 0 24 24" aria-hidden="true" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></svg></span>
         </a>
@@ -528,7 +253,7 @@
         </a>
       </div>
 
-      <div class="downloads-meta reveal d2">
+      <div class="downloads-meta">
         <a data-download-asset="linux-rpm" href="https://github.com/dohchq/dohc/releases">Linux .rpm</a>
         <span aria-hidden="true">·</span>
         <a data-download-asset="linux-appimage" href="https://github.com/dohchq/dohc/releases">Linux AppImage</a>
@@ -536,43 +261,42 @@
         <a href="https://github.com/dohchq/dohc/releases">View all releases</a>
       </div>
 
-      <details class="downloads-help reveal d2">
-        <summary>Windows shows a warning?</summary>
-        <p>Nightly Windows builds are not code-signed yet. On SmartScreen, select More info, then Run anyway.</p>
-      </details>
+      <div class="downloads-help">
+        <h3>Before you install</h3>
+        <details>
+          <summary>Can I use my own notes?</summary>
+          <p>Yes. Open a folder of Markdown files in dohc. Saving a note can change its formatting.</p>
+        </details>
+        <details>
+          <summary>Can I undo an agent's changes?</summary>
+          <p>Open History to see what changed in a file and restore an earlier version.</p>
+        </details>
+        <details>
+          <summary>Do I need a paid AI plan?</summary>
+          <p>No. You can write notes and <a href="/examples#try-an-example-locally">run example apps</a> without an agent. If you connect one, its provider may charge you.</p>
+        </details>
+        <details>
+          <summary>Can an app send my data elsewhere?</summary>
+          <p>Yes. An app can send data it reads over the internet. Check <a href="/docs/app-backend">what it asks to read</a> before you approve it.</p>
+        </details>
+        <details>
+          <summary>Can I run apps on Linux?</summary>
+          <p>Yes. For apps that use Collections, you need x64 Linux 5.13 or later with Landlock enabled.</p>
+        </details>
+        <details>
+          <summary>Why does Windows show a warning?</summary>
+          <p>Nightly builds are unsigned. In SmartScreen, select More info, then Run anyway.</p>
+        </details>
+      </div>
     </div>
   </section>
 
 </main>
-
-<footer class="footer">
-  <div class="footer-brand">
-    <svg class="mark" viewBox="0 0 96 104" aria-hidden="true">
-      <path d="M48 10c14 0 25 9 25 23 0 5-2 9-4 13 10 5 17 15 17 27 0 16-12 27-29 27-12 0-22-5-31-12L12 78C8 68 7 56 10 44 15 23 29 10 48 10Z"
-            fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>
-      <circle cx="38" cy="58" r="9" fill="currentColor"/>
-    </svg>
-    <span class="wordmark">dohc</span>
-  </div>
-  <p class="footer-tagline">Build and share small apps with your agents.</p>
-  <nav class="footer-links" aria-label="Footer">
-    <a href="#demo">Demo</a>
-    <a href="/docs">Docs</a>
-    <a href="/examples">Examples</a>
-    <a href="#drive">Drive</a>
-    <a href="#downloads">Downloads</a>
-    <a href="https://github.com/dohchq/dohc">GitHub</a>
-    <a href="/discord">Discord</a>
-    <a href="https://github.com/dohchq/dohc/discussions">Discussions</a>
-    <a href="/privacy">Privacy</a>
-  </nav>
-  <p class="footer-line">© 2026</p>
-</footer>
-
+<!-- site-footer -->
 
 <script type="module" src="/src/main.tsx"></script>
 <script type="module" src="site.js"></script>
-<script type="module" src="/src/drive-preview.ts"></script>
+<script type="module" src="/src/navigation.ts"></script>
 <script type="module" src="/src/analytics.ts"></script>
 </body>
 </html>

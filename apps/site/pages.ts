@@ -7,13 +7,72 @@ export const SITE_ORIGIN = "https://dohc.computer";
 const GITHUB_REPO = "https://github.com/dohchq/dohc";
 const OG_IMAGE_URL = `${SITE_ORIGIN}/og-image.png`;
 const OG_IMAGE_ALT =
-  "dohc. Build and share small apps with your agents. Open source, early alpha. Beside the words, a 3D model of an inline-six engine.";
+  "dohc. A home for your personal apps. A red coupe sits outside a mountain garage.";
 const BRAND_MARK =
   '<svg class="mark" viewBox="0 0 96 104" aria-hidden="true"><path d="M48 10c14 0 25 9 25 23 0 5-2 9-4 13 10 5 17 15 17 27 0 16-12 27-29 27-12 0-22-5-31-12L12 78C8 68 7 56 10 44 15 23 29 10 48 10Z" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/><circle cx="38" cy="58" r="9" fill="currentColor"/></svg>';
 const GITHUB_ICON =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>';
-const DOCS_HUB_LEAD =
-  "dohc is a free, open-source, local-first desktop app and runtime for small personal apps built with your own coding agents. Open an ordinary folder on disk to keep plain Markdown pages, Excalidraw sketches, structured Collections, chat, History, and sandboxed web apps together, then share what you choose over a self-hosted Docker server or invite-only alpha dohc Drive.\n\n";
+const examples = [
+  {
+    slug: "lightbox",
+    name: "Lightbox",
+    art: "coast",
+    description:
+      "Send clients a photo gallery. They can pick favorites and pin comments right on the photos.",
+  },
+  {
+    slug: "fundraiser",
+    name: "Fundraiser",
+    art: "court",
+    description:
+      "Take signups for a pickleball fundraiser. Keep track of players, spectators, and receipts.",
+  },
+  {
+    slug: "accounting",
+    name: "Accounting",
+    art: "books",
+    description:
+      "Match bank deposits to invoices and give your accountant a read-only view of your reports.",
+  },
+  {
+    slug: "team-roadmap",
+    name: "Team roadmap",
+    art: "trail",
+    description: "Plan work, estimate tasks, and check progress in three apps that share one list.",
+  },
+  {
+    slug: "quant-workbench",
+    name: "SignalBook",
+    art: "observatory",
+    description:
+      "Compare two sets of readings over time. Start with sample sleep and heart rate data or import a CSV.",
+  },
+];
+
+export const exampleArchives = new Map(
+  examples.map(({ slug }) => [`/downloads/${slug}.zip`, slug]),
+);
+
+const groups = [
+  ["Get started", "/docs", "/docs/build-with-agents", "/docs/app-backend", "/docs/share-an-app"],
+  ["Run a server", "/docs/self-host", "/docs/self-host-recovery"],
+  [
+    "Reference",
+    "/docs/desktop-capabilities",
+    "/docs/app-kit",
+    "/docs/cli-mcp-sdk",
+    "/docs/workspace-file-versions",
+    "/docs/usage-and-error-reports",
+    "/engineering/sandboxed-personal-apps",
+  ],
+  [
+    "For agents",
+    "/docs/skill",
+    "/docs/skill/apps",
+    "/docs/skill/collections",
+    "/docs/skill/automations",
+  ],
+] as const;
 
 export type PageSection = "docs" | "examples";
 
@@ -26,8 +85,6 @@ export interface GeneratedPageDef {
   title: string;
   description: string;
   navLabel: string;
-  leadMarkdown?: string;
-  extraSourcePath?: string;
 }
 
 export interface PageAssets {
@@ -39,6 +96,7 @@ export interface RenderedPage {
   html: string;
   markdown: string;
   headingIds: Set<string>;
+  search: Array<{ url: string; page: string; title: string; text: string }>;
   internalLinks: Array<{ href: string; route: string; fragment: string | null }>;
   missingRepoTargets: string[];
 }
@@ -50,24 +108,30 @@ type PageSpec = [
   navLabel: string,
   title: string,
   description: string,
-  extra?: Pick<GeneratedPageDef, "leadMarkdown" | "extraSourcePath">,
 ];
 
 const PAGE_SPECS: readonly PageSpec[] = [
   [
     "/docs",
-    "docs/README.md",
+    "apps/site/content/docs.md",
     "docs",
     "Overview",
-    "Documentation | dohc",
-    "User guides, self-hosting procedures, app runtime references, and agent MCP documentation for dohc.",
-    { leadMarkdown: DOCS_HUB_LEAD, extraSourcePath: "apps/site/content/docs-fit.md" },
+    "Get started | dohc docs",
+    "Open a workspace, write a page, and try a personal app in dohc.",
+  ],
+  [
+    "/docs/share-an-app",
+    "apps/site/content/share-an-app.md",
+    "docs",
+    "Share an app",
+    "Share an app | dohc docs",
+    "Publish an app to a link, check what other people can see, and update it.",
   ],
   [
     "/docs/build-with-agents",
     "docs/how-to/build-with-agents.md",
     "docs",
-    "Build with agents",
+    "Build with an agent",
     "Build with agents | dohc docs",
     "Connect Claude Code, Codex, OpenCode, or OpenClaw to a local dohc workspace over MCP or the CLI.",
   ],
@@ -75,7 +139,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "/docs/app-backend",
     "docs/how-to/app-backend.md",
     "docs",
-    "Apps and Collections",
+    "Connect a Collection",
     "Build an app connected to a Collection | dohc docs",
     "Create transactional SQLite Collections, custom QuickJS operations, connected forms, migrations, and shared workspace apps.",
   ],
@@ -83,7 +147,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "/docs/self-host",
     "docs/how-to/self-host.md",
     "docs",
-    "Self-host server",
+    "Set up a server",
     "Set up a dohc server | dohc docs",
     "Self-host dohc sync, sharing, automations, website forms, and app publishing with Docker Compose over public HTTPS or Tailscale.",
   ],
@@ -107,7 +171,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "/docs/desktop-capabilities",
     "docs/reference/desktop-capabilities.md",
     "docs",
-    "Desktop capabilities",
+    "System requirements",
     "Desktop capabilities and requirements | dohc docs",
     "Platform requirements, supported architectures, app compiler bounds, and sync service limits for dohc.",
   ],
@@ -115,9 +179,9 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "/docs/workspace-file-versions",
     "docs/reference/workspace-file-versions.md",
     "docs",
-    "Workspace file versions",
+    "File formats",
     "Workspace file versions | dohc docs",
-    "Version 1 rules for app.publish.json, collection.yaml, dohc.json, .dohc/files.toml, and settings files.",
+    "How to set the version in app.publish.json, collection.yaml, dohc.json, .dohc/files.toml, and settings files.",
   ],
   [
     "/docs/usage-and-error-reports",
@@ -139,7 +203,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "/docs/skill",
     "skills/dohc/SKILL.md",
     "docs",
-    "Agent Skill",
+    "Workspace guide",
     "Public dohc Agent Skill | dohc docs",
     "Task-oriented instructions for AI coding agents working inside a local-first dohc workspace.",
   ],
@@ -147,7 +211,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "/docs/skill/collections",
     "skills/dohc/references/collections-and-datasets.md",
     "docs",
-    "Skill: Collections",
+    "Collections",
     "Collections and datasets skill reference | dohc docs",
     "Agent reference for collection.yaml, dataset.json format versions, custom QuickJS operations, and safe migrations.",
   ],
@@ -155,7 +219,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "/docs/skill/apps",
     "skills/dohc/references/apps-and-publishing.md",
     "docs",
-    "Skill: Apps",
+    "Apps and publishing",
     "Apps and publishing skill reference | dohc docs",
     "Agent reference for app.publish.json, the app channel broker, staging, local approval, and share-link publishing.",
   ],
@@ -163,7 +227,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "/docs/skill/automations",
     "skills/dohc/references/automations.md",
     "docs",
-    "Skill: Automations",
+    "Automations",
     "Automations skill reference | dohc docs",
     "Agent reference for automations.yaml triggers, conditions, formulas, actions, and incoming webhooks.",
   ],
@@ -180,53 +244,21 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "apps/site/content/examples.md",
     "examples",
     "All examples",
-    "Runnable workspace examples | dohc",
-    "Working local-first workspace apps in the dohc repository: double-entry accounting, event registration, team roadmap, photo proofing, and time-series analysis.",
+    "Example apps | dohc",
+    "Download a personal app, run it in dohc, and edit the source code.",
   ],
-  [
-    "/examples/accounting",
-    "examples/accounting/README.md",
+  ...examples.map(({ slug, name, description }): PageSpec => [
+    `/examples/${slug}`,
+    `apps/site/content/examples/${slug}.md`,
     "examples",
-    "Accounting",
-    "Accounting example | dohc",
-    "Double-entry books in a local-first dohc workspace with CSV bank reconciliation, receipts, invoices, and a read-only accountant share link.",
-  ],
-  [
-    "/examples/fundraiser",
-    "examples/fundraiser/README.md",
-    "examples",
-    "Fundraiser",
-    "Fundraiser example | dohc",
-    "Event registration app with atomic session capacity, receipt uploads, crash-safe retry tokens, and separate organizer controls.",
-  ],
-  [
-    "/examples/team-roadmap",
-    "examples/team-roadmap/README.md",
-    "examples",
-    "Team roadmap",
-    "Team roadmap example | dohc",
-    "One transactional roadmap Collection powering three role-scoped workspace apps for product, engineering, and leadership.",
-  ],
-  [
-    "/examples/lightbox",
-    "examples/lightbox/README.md",
-    "examples",
-    "Lightbox",
-    "Lightbox photo proofing example | dohc",
-    "Photo proofing studio and client gallery with EXIF parsing, concurrent pick limits, and pinned photo annotations.",
-  ],
-  [
-    "/examples/quant-workbench",
-    "examples/quant-workbench/README.md",
-    "examples",
-    "SignalBook",
-    "SignalBook time-series workbench example | dohc",
-    "Personal time-series workbench in SQLite with CSV import, lagged Pearson correlation, outlier scoring, and frozen snapshot share links.",
-  ],
+    name,
+    `${name} | dohc examples`,
+    description,
+  ]),
 ];
 
 export const GENERATED_PAGES: readonly GeneratedPageDef[] = PAGE_SPECS.map(
-  ([route, sourcePath, section, navLabel, title, description, extra]) => ({
+  ([route, sourcePath, section, navLabel, title, description]) => ({
     route,
     outputPath: `${route.slice(1)}.html`,
     markdownPath: `${route.slice(1)}.md`,
@@ -235,11 +267,13 @@ export const GENERATED_PAGES: readonly GeneratedPageDef[] = PAGE_SPECS.map(
     title,
     description,
     navLabel,
-    ...extra,
   }),
 );
 
 const SOURCE_TO_ROUTE = new Map(GENERATED_PAGES.map((page) => [page.sourcePath, page.route]));
+
+for (const { slug } of examples)
+  SOURCE_TO_ROUTE.set(`examples/${slug}/README.md`, `/examples/${slug}`);
 
 export function stripLeadingFrontmatter(markdown: string): string {
   return markdown.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)*/, "");
@@ -380,32 +414,111 @@ function buildJsonLd(page: GeneratedPageDef): string {
   }).replaceAll("<", "\\u003c");
 }
 
-function renderPageHtml(page: GeneratedPageDef, bodyHtml: string, assets: PageAssets): string {
-  const canonicalUrl = `${SITE_ORIGIN}${page.route}`;
-  const markdownUrl = `${SITE_ORIGIN}/${page.markdownPath}`;
-  const { label: sectionLabel, hubRoute } = sectionMeta(page.section);
-  const siblings = GENERATED_PAGES.filter((candidate) => candidate.section === page.section)
+export function siteHeader(section?: PageSection) {
+  const current = (name: PageSection) => (section === name ? ' aria-current="page"' : "");
+  return `<header class="nav">
+  <div class="nav-start">
+    <a class="nav-brand" href="/" aria-label="dohc home">${BRAND_MARK}<span class="wordmark">dohc</span></a>
+    <span class="alpha-tag">Alpha</span>
+  </div>
+  <button class="menu-toggle" type="button" aria-expanded="false" aria-label="Menu" aria-controls="site-links">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18M3 16h18"/></svg>
+  </button>
+  <nav class="nav-links" aria-label="Site" id="site-links">
+    <a href="/#demo">Demo</a>
+    <a href="/examples"${current("examples")}>Examples</a>
+    <a href="/docs"${current("docs")}>Docs</a>
+    <a href="/#drive">Drive</a>
+  </nav>
+  <div class="nav-end">
+    <a class="nav-github" href="${GITHUB_REPO}" aria-label="dohc on GitHub" title="dohc on GitHub">${GITHUB_ICON}<span>GitHub</span></a>
+    <button class="theme-toggle" type="button" aria-label="Toggle color theme" aria-pressed="false">
+      <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 14.2A8.5 8.5 0 0 1 9.8 3.8a8.5 8.5 0 1 0 10.4 10.4Z"/></svg>
+    </button>
+    <a class="btn btn-primary nav-download" href="/#downloads">Download</a>
+  </div>
+</header>`;
+}
+
+export const siteFooter = `<footer class="footer">
+  <div class="footer-brand">${BRAND_MARK}<span class="wordmark">dohc</span></div>
+  <p class="footer-tagline">Free and open source.</p>
+  <nav class="footer-links" aria-label="Footer">
+    <a href="/#demo">Demo</a><a href="/docs">Docs</a><a href="/examples">Examples</a><a href="/#drive">Drive</a><a href="/#downloads">Downloads</a><a href="${GITHUB_REPO}">GitHub</a><a href="/discord">Discord</a><a href="${GITHUB_REPO}/discussions">Discussions</a><a href="/privacy">Privacy</a>
+  </nav>
+  <p class="footer-line">© 2026 dohc</p>
+</footer>
+`;
+
+const searchButton = `<button class="find-guide" type="button" aria-haspopup="dialog" aria-keyshortcuts="/">
+  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+  Search <kbd>/</kbd></button>`;
+
+function guideLayout(
+  page: GeneratedPageDef,
+  body: string,
+  outline: { id: string; label: string }[],
+) {
+  const { label, hubRoute } = sectionMeta(page.section);
+  const gallery = page.route === "/examples";
+  const sections =
+    page.section === "docs"
+      ? groups
+      : [["Examples", "/examples", ...examples.map((item) => `/examples/${item.slug}`)] as const];
+  const side = sections
     .map(
-      (candidate) =>
-        `<li><a href="${candidate.route}"${candidate.route === page.route ? ' aria-current="page"' : ""}>${escapeHtml(candidate.navLabel)}</a></li>`,
+      ([title, ...routes]) =>
+        `<section><h2>${title}</h2>${routes
+          .map((route) => {
+            const item = GENERATED_PAGES.find((candidate) => candidate.route === route)!;
+            return `<a href="${route}"${page.route === item.route ? ' aria-current="page"' : ""}>${escapeHtml(item.navLabel)}</a>`;
+          })
+          .join("")}</section>`,
     )
     .join("");
-  const crumbs = [
-    `<a href="/">Home</a>`,
-    page.route === hubRoute
-      ? `<span aria-current="page">${escapeHtml(sectionLabel)}</span>`
-      : `<a href="${hubRoute}">${escapeHtml(sectionLabel)}</a>`,
-    ...(page.route !== hubRoute
-      ? [`<span aria-current="page">${escapeHtml(page.navLabel)}</span>`]
-      : []),
-  ].join('<span aria-hidden="true">/</span>');
-  const docsCurrent = page.section === "docs" ? ' aria-current="page"' : "";
-  const examplesCurrent = page.section === "examples" ? ' aria-current="page"' : "";
-  const sourceLink =
-    page.route === "/examples"
-      ? `<a href="${GITHUB_REPO}/tree/main/examples">Browse examples on GitHub</a>`
-      : `<a href="${GITHUB_REPO}/blob/main/${page.sourcePath}">View source on GitHub</a>`;
+  const toc = outline
+    .map((h) => `<a href="#${escapeHtml(h.id)}">${escapeHtml(h.label)}</a>`)
+    .join("");
+  const source = gallery
+    ? `${GITHUB_REPO}/tree/main/examples`
+    : `${GITHUB_REPO}/blob/main/${page.sourcePath}`;
+  const meta = `<div class="doc-meta"><a href="/${page.markdownPath}">View Markdown</a><a href="${source}">View source ↗</a></div>`;
+  const routes: string[] = sections.flatMap(([, ...items]): string[] => items);
+  const next = GENERATED_PAGES.find(
+    (item) => item.route === routes[routes.indexOf(page.route) + 1],
+  );
+  const nextLink = next
+    ? `<a class="doc-next" href="${next.route}"><span>Next</span>${escapeHtml(next.navLabel)} →</a>`
+    : "";
+  const article = `<article class="doc-prose">
+    <nav class="doc-breadcrumbs" aria-label="Breadcrumb"><a href="${hubRoute}">${label}</a> / <span aria-current="page">${escapeHtml(page.navLabel)}</span></nav>
+    ${body}
+    ${nextLink}
+    ${meta}
+    </article>`;
+  const dialog = `<dialog class="doc-search" aria-label="Search docs and examples">
+    <div><input type="search" aria-label="Search docs and examples" placeholder="Search docs and examples" autocomplete="off" autofocus><button type="button">Close</button></div>
+    <p role="status"></p><nav aria-label="Search results"></nav>
+  </dialog>`;
+  if (gallery) return `<main class="gallery doc-prose">${body}${meta}</main>${dialog}`;
+  return `<main class="doc-shell">
+  <aside class="doc-sidebar">
+    ${searchButton}
+    <button class="guide-toggle" type="button" aria-expanded="false" aria-controls="guides">Browse ${label.toLowerCase()}</button>
+    <nav id="guides" aria-label="${label}">${side}</nav>
+  </aside>
+  <aside class="doc-outline">
+    ${toc ? `<details open><summary>On this page</summary><nav aria-label="On this page">${toc}</nav></details>` : ""}
+    ${meta}
+  </aside>
+  ${article}
+</main>${dialog}`;
+}
 
+function renderPageHtml(page: GeneratedPageDef, content: string, assets: PageAssets): string {
+  const canonicalUrl = `${SITE_ORIGIN}${page.route}`;
+  const markdownUrl = `${SITE_ORIGIN}/${page.markdownPath}`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -428,43 +541,16 @@ function renderPageHtml(page: GeneratedPageDef, bodyHtml: string, assets: PageAs
 <meta name="twitter:title" content="${escapeHtml(page.title)}" />
 <meta name="twitter:description" content="${escapeHtml(page.description)}" />
 <meta name="twitter:image" content="${OG_IMAGE_URL}" />
+<meta name="twitter:image:alt" content="${escapeHtml(OG_IMAGE_ALT)}" />
 <script type="application/ld+json">${buildJsonLd(page)}</script>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 ${assets.headTags}
 <script>(function(){var s=null;try{s=localStorage.getItem('dohc-theme');}catch(_){}document.documentElement.dataset.theme=(s?s==='dark':matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';})();</script>
 </head>
 <body>
-<header class="nav">
-  <div class="nav-start">
-    <a class="nav-brand" href="/" aria-label="dohc home">${BRAND_MARK}<span class="wordmark">dohc</span></a>
-    <span class="alpha-tag">Alpha</span>
-  </div>
-  <nav class="nav-links" aria-label="Site">
-    <a href="/#demo">demo</a><a href="/docs"${docsCurrent}>docs</a><a href="/examples"${examplesCurrent}>examples</a><a href="/#drive">drive</a><a href="/#downloads">downloads</a>
-  </nav>
-  <div class="nav-end">
-    <button class="theme-toggle" type="button" aria-label="Toggle color theme" aria-pressed="false"><span class="theme-track" aria-hidden="true"><span class="theme-dial"><svg class="theme-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="theme-moon" viewBox="0 0 24 24"><path d="M20.2 14.2A8.5 8.5 0 0 1 9.8 3.8a8.5 8.5 0 1 0 10.4 10.4Z"/></svg></span></span></button>
-    <a class="nav-github" href="${GITHUB_REPO}" aria-label="Star on GitHub">${GITHUB_ICON}<span class="nav-github-label">Star on GitHub</span></a>
-    <a class="btn btn-primary btn-small nav-download" href="/#downloads">Download</a>
-  </div>
-</header>
-<main class="doc-shell">
-  <aside class="doc-sidebar" aria-label="${escapeHtml(sectionLabel)} navigation"><p class="doc-sidebar-label">${escapeHtml(sectionLabel)}</p><ul>${siblings}</ul></aside>
-  <article class="doc-prose">
-    <nav class="doc-breadcrumbs" aria-label="Breadcrumb">${crumbs}</nav>
-    ${bodyHtml}
-    <div class="doc-meta-links"><a href="/${page.markdownPath}">View as Markdown</a><span aria-hidden="true">·</span>${sourceLink}<span aria-hidden="true">·</span><a href="/#downloads">Download dohc</a></div>
-  </article>
-</main>
-<footer class="footer">
-  <div class="footer-brand">${BRAND_MARK}<span class="wordmark">dohc</span></div>
-  <p class="footer-tagline">Build and share small apps with your agents.</p>
-  <nav class="footer-links" aria-label="Footer">
-    <a href="/#demo">Demo</a><a href="/docs"${docsCurrent}>Docs</a><a href="/examples"${examplesCurrent}>Examples</a><a href="/#drive">Drive</a><a href="/#downloads">Downloads</a><a href="${GITHUB_REPO}">GitHub</a><a href="/discord">Discord</a><a href="${GITHUB_REPO}/discussions">Discussions</a><a href="/privacy">Privacy</a>
-  </nav>
-  <p class="footer-line">© 2026</p>
-</footer>
-<script>(function(){var r=document.documentElement,b=document.querySelector('.theme-toggle');if(!b)return;function s(){var d=r.dataset.theme==='dark';b.setAttribute('aria-pressed',String(d));b.setAttribute('aria-label',d?'Switch to light theme':'Switch to dark theme');b.title=b.getAttribute('aria-label');}b.addEventListener('click',function(){var n=r.dataset.theme==='dark'?'light':'dark';r.dataset.theme=n;try{localStorage.setItem('dohc-theme',n);}catch(_){}s();});s();})();</script>
+${siteHeader(page.section)}
+${content}
+${siteFooter}
 </body>
 </html>
 `;
@@ -477,13 +563,40 @@ export function renderGeneratedPage(
 ): RenderedPage {
   const rawSource = readFileSync(join(repoRoot, page.sourcePath), "utf8");
   let assembled = stripHtmlCommentsOutsideFences(stripLeadingFrontmatter(rawSource));
-  if (page.leadMarkdown)
-    assembled = assembled.replace(/^(# [^\r\n]+\r?\n)/, `$1\n${page.leadMarkdown}`);
-  if (page.extraSourcePath) {
-    const extra = readFileSync(join(repoRoot, page.extraSourcePath), "utf8").trim();
-    assembled = `${assembled.trimEnd()}\n\n${extra}\n`;
+  const example = examples.find((item) => page.route === `/examples/${item.slug}`);
+  if (page.route === "/examples") {
+    assembled = assembled.replace(
+      "{{examples}}",
+      examples
+        .map(({ slug, name, description }) => `- [${name}](/examples/${slug})\n\n  ${description}`)
+        .join("\n\n"),
+    );
+  }
+  if (example) {
+    const { slug, description, name } = example;
+    const folder = slug === "team-roadmap" ? "team-roadmap/roadmap-pm" : slug;
+    const prepare =
+      slug === "fundraiser"
+        ? "3. [Approve the fundraiser Collection](/docs/app-backend#write-custom-rules) first. The app checks that you approved this version of its rules.\n"
+        : "";
+    assembled = `# ${name}
+
+${description}
+
+[Download ${slug}.zip](/downloads/${slug}.zip) [Source on GitHub](${GITHUB_REPO}/tree/main/examples/${slug})
+
+## Open in dohc
+
+1. [Install dohc](/#downloads) and open an empty folder as your workspace.
+2. Unzip the download. Move the \`${slug}\` folder directly into your workspace. Keep its name so the app can find its data.
+${prepare}${prepare ? 4 : 3}. Open \`${folder}\` in dohc. Choose **Review app**, check the code and the data it can access, then select **Approve and open**.
+
+${assembled}
+[Read the full technical notes](${GITHUB_REPO}/blob/main/examples/${slug}/README.md)
+`;
   }
 
+  const outline: { id: string; label: string }[] = [];
   const headingIds = new Set<string>();
   const headingCounts = new Map<string, number>();
   const internalLinks: RenderedPage["internalLinks"] = [];
@@ -522,7 +635,15 @@ export function renderGeneratedPage(
         }
         headingCounts.set(base, suffix);
         headingIds.add(id);
-        return `<h${depth} id="${escapeHtml(id)}">${inlineHtml}</h${depth}>\n`;
+        if (depth === 2) outline.push({ id, label: stripTagsAndDecode(inlineHtml) });
+        const heading = `<h${depth} id="${escapeHtml(id)}">${inlineHtml}</h${depth}>`;
+        if (depth === 1 && page.route === "/examples")
+          return `<div class="gallery-head">${heading}${searchButton}</div>`;
+        if (depth === 1 && page.route === "/docs")
+          return `<img class="doc-art" width="720" height="180" src="/library.png" alt="">${heading}`;
+        if (depth === 1 && example)
+          return `<img class="app-art" src="/${example.art}.png" width="544" height="344" alt="">${heading}`;
+        return heading + "\n";
       },
       image({ text }) {
         return escapeHtml(text);
@@ -550,6 +671,13 @@ export function renderGeneratedPage(
           missingRepoTargets,
         );
         if (!resolved) return text;
+        if (exampleArchives.has(resolved))
+          return `<a class="btn btn-primary" download href="${resolved}">↓ ${text}</a>`;
+        if (page.route === "/examples") {
+          const item = examples.find((row) => resolved === `/examples/${row.slug}`);
+          if (item)
+            return `<a href="${resolved}"><img width="544" height="344" src="/${item.art}.png" alt=""><strong>${text}</strong></a>`;
+        }
         return `<a href="${escapeHtml(resolved)}"${title ? ` title="${escapeHtml(title)}"` : ""}>${text}</a>`;
       },
     },
@@ -560,7 +688,21 @@ export function renderGeneratedPage(
     throw new Error(`Expected sync Markdown render for ${page.route}.`);
   return {
     def: page,
-    html: renderPageHtml(page, bodyHtml, assets),
+    html: renderPageHtml(page, guideLayout(page, bodyHtml, outline), assets),
+    search: bodyHtml.split(/(?=<h[1-3] id=")/).flatMap((part) => {
+      const match = /^<h([1-3]) id="([^"]+)">(.*?)<\/h[1-3]>/s.exec(part);
+      if (!match) return [];
+      return [
+        {
+          page: page.navLabel,
+          title: stripTagsAndDecode(match[3]!),
+          url: page.route + (match[1] === "1" ? "" : "#" + match[2]),
+          text: stripTagsAndDecode(part.slice(match[0].length).replace(/<[^>]+>/g, " "))
+            .replace(/\s+/g, " ")
+            .trim(),
+        },
+      ];
+    }),
     markdown: rewriteMarkdownLinks(assembled, page, repoRoot),
     headingIds,
     internalLinks,

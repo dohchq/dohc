@@ -1,30 +1,49 @@
-# Build with agents in dohc
+# Build an app with an agent
 
-People use this guide to connect Claude Code, Codex, OpenClaw, or another agent to a dohc workspace and give it the public `dohc` Agent Skill.
+Give your agent a small job first. Here you'll build a guest list for a trip and check that it saves a change.
 
 ## Connect your agent to a workspace
 
-1. Open your workspace in the dohc desktop app and keep dohc open.
-2. Open **Settings**, then **Agents**.
-3. Select **Add agent**, choose **Another agent**, and copy the **MCP config** into your agent tool's MCP configuration.
-4. Keep the `--agent-id <id>` flag in the config so History records changes under that agent's name and chat mentions reach that agent.
+1. Open a new workspace in dohc and keep the desktop app open.
+2. Go to **Settings → Agents → Add agent** and give your agent a name.
+3. Under **Runs with**, choose a tool you have installed, such as Claude Code or Codex. If dohc asks, sign in to that tool first.
+4. Select **Next**, review the settings, then choose **Add agent**.
 
-Agents that run inside a terminal in the workspace folder can also run `dohc` CLI commands directly while dohc is open.
+### Already running your own agent?
+
+Choose **Another agent** instead. Select **Next**, then **Copy MCP config**. Paste it into your agent's MCP settings and finish adding the agent in dohc.
+
+MCP lets your agent use dohc's tools. Keep `--agent-id` in the config so History shows who made each change and mentions reach the right agent. If you use a terminal, you can also run [dohc commands](../reference/cli-mcp-sdk.md#cli) from the workspace folder.
+
+## Build a guest list
+
+Send this to your agent in the new workspace.
+
+```text
+Build a trip planner in dohc. Make a Guests Collection with a name and a Paid checkbox. Add two sample guests. Let me mark deposits as paid in the app. Keep it local and show me what to review.
+```
+
+Open **Review app** in dohc. Check the source and the actions the app requests. It needs to read and update guests. If everything looks right, choose **Approve and open**.
+
+## Check that it works
+
+Mark one guest as paid. Open **Guests** in dohc and look for the same checkmark. If the value didn't change, ask the agent to check which Collection the app writes to.
+
+Try adding an arrival date next. Review the changes before you approve them.
 
 ## Install the public dohc Agent Skill
 
-The repository ships a task-oriented public skill at [`skills/dohc/SKILL.md`](../../skills/dohc/SKILL.md) with compact references for Collections, apps, and automations:
+This optional [guide for agents](../../skills/dohc/SKILL.md) explains how to work with apps, Collections, and automations.
 
-- **Claude Code / Codex / OpenClaw**: Copy `skills/dohc/` into your agent's skills folder (such as `~/.claude/skills/dohc` or `~/.codex/skills/dohc`) or install it with your agent's skill loader.
-- **Any LLM or web agent**: Point it at `https://dohc.computer/llms.txt` or [`skills/dohc/SKILL.md`](../../skills/dohc/SKILL.md).
+Copy the whole `skills/dohc` folder into your tool's skills directory, such as `~/.claude/skills/dohc` or `~/.codex/skills/dohc`. For an agent that reads web pages, give it [the documentation index](https://dohc.computer/llms.txt).
 
 ## Start with the core building tools
 
-The desktop MCP server exposes over 75 tools, including sync recovery, live-document quarantine, and sharing administration. Most everyday work uses these core tools:
+| What you want to do | MCP tools |
+| --- | --- |
+| Find and edit a page | `dohc_search_workspace`, `dohc_read_document`, `dohc_edit_document` |
+| Work with records | `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset` |
+| Build and check an app | `dohc_create_app`, `dohc_test_app`, `dohc_publish_app` |
+| Compare changes | `dohc_create_version`, `dohc_compare_version`, `dohc_merge_version` |
 
-- **Recall, files, and notes**: `dohc_search_workspace`, `dohc_list_files`, `dohc_read_file`, `dohc_search_files`, `dohc_write_file`, `dohc_create_document`, `dohc_read_document`, `dohc_edit_document`
-- **Collections and data**: `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset`, `dohc_import_data`, `dohc_query_database`
-- **Apps**: `dohc_create_app`, `dohc_test_app`, `dohc_publish_app`
-- **Automations, chat, and versions**: `dohc_list_automations`, `dohc_switch_automation`, `dohc_list_groups`, `dohc_start_group_chat`, `dohc_start_file_chat`, `dohc_reply_to_chat`, `dohc_create_version`, `dohc_compare_version`, `dohc_merge_version`
-
-See the [CLI, MCP, and app channel reference](../reference/cli-mcp-sdk.md) for the complete grouped list of tools and commands, and [Build an app connected to a Collection](app-backend.md) for a walkthrough of Collection-backed apps and forms.
+See the [full command reference](../reference/cli-mcp-sdk.md) or [connect your app to a Collection](app-backend.md).
