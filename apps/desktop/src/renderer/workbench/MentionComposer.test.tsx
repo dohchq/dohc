@@ -2,7 +2,8 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MentionComposer } from "./MentionComposer";
+import { CurrentTabReferenceContext, MentionComposer } from "./MentionComposer";
+import { createWorkReferenceLinks, WorkReferences } from "./workReferences";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkspaceHeadingRecord } from "../../ipc/bridgeContract";
 import { useState, type ReactNode } from "react";
@@ -50,6 +51,45 @@ function Harness(props: {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+it("offers a different record, but never offers the same draft link twice", async () => {
+  const reference = "a".repeat(43);
+  const table = { datasetPath: "Trip/dataset.json", tableId: "stays" };
+  const links = createWorkReferenceLinks("ws", { open: vi.fn(), failed: vi.fn() }, async () => [
+    {
+      reference,
+      kind: "data",
+      label: "Trip",
+      open: { to: "data", ...table, datasetId: "trip", recordId: "7" },
+    },
+  ]);
+  const name = "Reference Record in Trip";
+  const draft = (recordId: string | number) => (
+    <WorkReferences.Provider value={links}>
+      <CurrentTabReferenceContext.Provider
+        value={{
+          label: "Record in Trip",
+          scope: JSON.stringify(recordId),
+          target: { kind: "data", ...table, expectedDatasetId: "trip", recordId },
+          make: async () => reference,
+          failed: vi.fn(),
+        }}
+      >
+        <Harness />
+      </CurrentTabReferenceContext.Provider>
+    </WorkReferences.Provider>
+  );
+  const view = render(draft("7"));
+  await userEvent.click(screen.getByRole("button", { name }));
+  await screen.findByRole("button", { name: "Open Record in Trip" });
+  expect(screen.queryByRole("button", { name })).toBeNull();
+  view.rerender(draft(7));
+  expect(screen.getByRole("button", { name })).toBeTruthy();
+  view.rerender(draft("7"));
+  expect(screen.queryByRole("button", { name })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Remove link" }));
+  expect(screen.getByRole("button", { name })).toBeTruthy();
 });
 
 describe("MentionComposer autocomplete", () => {

@@ -915,6 +915,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
         workspaceId={workspaceId}
         datasetId={datasetId}
         name={dataset.name}
+        rules={dataset}
         opened={history.opened}
         focus={history.focus}
         onError={onError}

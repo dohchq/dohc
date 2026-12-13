@@ -39,7 +39,12 @@ import {
   type AgentAddressedOffer,
   type AgentRosterPick,
 } from "../offers/agentAddressed";
-import { CHAT_FILE_REFERENCES_MAX, type WorkspaceHeadingRecord } from "../../ipc/bridgeContract";
+import {
+  CHAT_FILE_REFERENCES_MAX,
+  type WorkspaceHeadingRecord,
+  type CurrentWorkTarget,
+} from "../../ipc/bridgeContract";
+import { useDraftHasTarget } from "./workReferences";
 import { AgentOffer } from "./AgentOffer";
 import { ChatAvatar } from "./ChatAvatar";
 import { neutralPresentation, ownAgentPresentation } from "./actorPresentation";
@@ -199,6 +204,7 @@ export type CurrentTabReference =
   | {
       label: string;
       scope: string;
+      target: CurrentWorkTarget;
       make(): Promise<string>;
       failed(error: unknown, retry: () => void): void;
     };
@@ -248,10 +254,15 @@ export function MentionComposer(props: {
   handle?: Ref<MentionComposerHandle>;
 }) {
   const currentTab = useContext(CurrentTabReferenceContext);
-  const currentTabReference = props.fileCandidates !== undefined ? currentTab : null;
+  const available = props.fileCandidates !== undefined ? currentTab : null;
   const pollDraft = props.onPollChange ? (props.poll ?? null) : null;
   const poll = openPollChoices(pollDraft);
   const draft = useMemo(() => splitComposerDraft(props.value), [props.value]);
+  const linked = useDraftHasTarget(
+    draft.files,
+    available && "target" in available ? available.target : undefined,
+  );
+  const currentTabReference = linked ? null : available;
   const text = draft.text;
   const changeText = useCallback(
     (next: string) => props.onChange(joinComposerDraft(next, draft.files)),

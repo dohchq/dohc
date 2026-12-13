@@ -2725,6 +2725,7 @@ export function ChatsView(props: {
       const { target, label, epoch } = tabReference;
       currentTabReference = {
         label,
+        target,
         scope: JSON.stringify([
           workspaceId,
           epoch,

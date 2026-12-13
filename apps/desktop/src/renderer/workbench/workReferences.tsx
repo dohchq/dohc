@@ -11,6 +11,8 @@ import {
 import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { WorkReferenceOpen, WorkReferenceView } from "@dohc/workspace-contracts/links";
+import type { ComposerFile } from "@dohc/workspace-contracts/chat-draft";
+import type { CurrentWorkTarget } from "../../ipc/bridgeContract";
 import { isTransientPeekReadError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import {
@@ -218,6 +220,27 @@ export function useWorkReferenceLinks(
 }
 
 const noLinks = () => () => {};
+
+// Use the addresses already resolved for the draft's chips, including after a
+// move between the side pane and a tab. Two records can have the same label.
+export function useDraftHasTarget(files: readonly ComposerFile[], target?: CurrentWorkTarget) {
+  const links = useContext(WorkReferences);
+  return useSyncExternalStore(
+    target && files.length && links ? links.subscribe : noLinks,
+    () =>
+      !!target &&
+      files.some((file) => {
+        if (!("reference" in file)) return false;
+        const open = links?.view(file.reference)?.open;
+        return target.kind === "app"
+          ? open?.to === "app" && open.path === target.path
+          : open?.to === "data" &&
+              open.datasetId === target.expectedDatasetId &&
+              open.tableId === target.tableId &&
+              open.recordId === target.recordId;
+      }),
+  );
+}
 
 const OBJECT_KINDS: Partial<Record<NonNullable<WorkReferenceView["kind"]>, ObjectKind>> = {
   chat: "group",
