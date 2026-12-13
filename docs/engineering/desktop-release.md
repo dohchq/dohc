@@ -78,9 +78,9 @@ A branch restriction alone does not require an owner's approval.
 ## Choose versions
 
 Releases use SemVer in `apps/desktop/package.json` on the `latest` channel.
-During `0.x`, use the next patch version by default, including for new features and fixes.
-Use the next minor version when the release owner marks a milestone or a change breaks compatibility.
-For example, after `0.3.0`, use `0.3.1` for a new form builder and `0.4.0` for removing a supported CLI flag.
+During `0.x`, use the next patch version for fixes and small refinements.
+Use the next minor version for meaningful features or changed contracts.
+For example, after `0.3.0`, use `0.3.1` for a keyboard shortcut fix and `0.4.0` for a new form builder.
 Reserve `1.0.0` for the first supported stable release.
 
 An agent can recommend and prepare the version change from the changes since the previous release.
