@@ -28,6 +28,7 @@ function ShelfButton(props: {
   Icon: LucideIcon;
   text?: string | undefined;
 }) {
+  const selected = props.active && (props.kind === "canvas" || !props.text);
   return (
     <button
       type="button"
@@ -40,7 +41,7 @@ function ShelfButton(props: {
       onFocus={props.onPoint}
       onClick={props.onClick}
       {...middleClick(props.onMiddleClick)}
-      className={`dohc-focus-row relative flex h-8 items-center gap-2 rounded-lg text-[13px] transition-colors ${ROW_PRESS} ${props.text ? "min-w-0 flex-1 px-2.5" : "w-8 shrink-0 justify-center"} ${props.active ? "bg-selected font-medium text-ink forced-colors:outline" : "text-muted hover:bg-hover hover:text-ink"}`}
+      className={`dohc-focus-row relative flex h-8 items-center gap-2 rounded-lg text-[13px] transition-colors ${ROW_PRESS} ${props.text ? "min-w-0 flex-1 px-2.5" : "w-8 shrink-0 justify-center"} ${selected ? "bg-selected font-medium text-ink forced-colors:outline" : props.active ? "font-medium text-ink hover:bg-hover" : "text-muted hover:bg-hover hover:text-ink"}`}
     >
       <props.Icon size={16} className="shrink-0" strokeWidth={1.85} aria-hidden />
       {props.text ? <span className="truncate">{props.text}</span> : null}
