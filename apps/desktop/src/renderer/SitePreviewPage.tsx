@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ChevronRight,
   Columns2,
-  Database,
   ExternalLink,
   FolderCode,
   Globe2,
@@ -59,7 +58,7 @@ import { isLoopbackOrigin } from "../security/loopback";
 import { APP_CHECK_FALLBACK_MESSAGE } from "./appCopy";
 import { AppReviewCollectionContext } from "./appReviewCollectionContext";
 import { IslandUpdateButton, type IslandUpdate } from "./IslandUpdate";
-import { OwnerAppPublication } from "./OwnerAppPublication";
+import { OwnerAppPublication, type AppRecords } from "./OwnerAppPublication";
 import { AppInspectorDrawer } from "./AppInspectorDrawer";
 import { AppViewBody, useAppView, type AppViewNotices } from "./AppView";
 import { IslandArrival } from "./IslandArrival";
@@ -131,7 +130,7 @@ function AppProvenanceCue(props: {
       type="button"
       data-testid="app-provenance-change"
       title={`Show history for ${props.appTitle} · latest change to ${fileDisplayName(moment.path)}`}
-      aria-label={`Latest change to ${props.appTitle} by ${name}, ${relativeTime(moment.recordedAtMs)}. Show app history`}
+      aria-label={`Latest change to ${props.appTitle}, ${name}, ${relativeTime(moment.recordedAtMs)}. Show app history`}
       onClick={() => props.onOpenAppHistory?.(pathPrefix ?? null, props.appTitle)}
       className={`inline-flex h-6 min-w-0 max-w-[220px] shrink cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[12px] text-muted hover:bg-hover hover:text-ink dohc-focus-row ${ROW_PRESS}`}
     >
@@ -293,6 +292,7 @@ export function SitePreviewPage(props: {
   onRunsAppView?: (runsAppView: boolean) => void;
   // The workspace's server connection, for Review app's Share links.
   access?: ComponentProps<typeof OwnerAppPublication>["access"];
+  records?: AppRecords;
   version?: { id: string; name: string } | null;
   versionPending?: boolean;
   // Opens Review app prepared for Workspace members once the app loads, as after Promote.
@@ -1332,6 +1332,14 @@ export function SitePreviewPage(props: {
                   testId={needsPublication ? "app-view-review" : "site-preview-review"}
                   triggerLabel={declaresApp ? undefined : "Publish"}
                   hideTrigger={hidePublicationTrigger}
+                  dataButton={
+                    showDataButton
+                      ? {
+                          publicationId: props.version ? null : appView.ownerPublicationId,
+                          ...props.records,
+                        }
+                      : undefined
+                  }
                   showStatus={needsPublication && (props.visible ?? true)}
                   disabled={versionPending}
                   open={reviewOpen && !versionPending && (props.visible ?? true)}
@@ -1344,20 +1352,6 @@ export function SitePreviewPage(props: {
                   onCollectionsChange={props.onCollectionsChange}
                   onActiveShareUrl={handleActiveShareUrl}
                 />
-              ) : null}
-              {showDataButton ? (
-                <SecondaryButton
-                  size="compact"
-                  data-testid="app-view-data"
-                  disabled={versionPending}
-                  onClick={() => {
-                    if (reviewable) setReviewOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1"
-                >
-                  <Database size={12} aria-hidden className="shrink-0" />
-                  Data
-                </SecondaryButton>
               ) : null}
               {showCopyShareLink ? (
                 <CopyButton

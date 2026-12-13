@@ -68,6 +68,7 @@ title.id = "form-title";
 main.setAttribute("aria-labelledby", title.id);
 const intro = element("p", "Required fields are marked with *.");
 intro.className = "intro";
+intro.hidden = !definition.fields.some(field => field.required);
 const form = element("form"), fields = element("fieldset"), legend = element("legend", "Your response");
 legend.className = "sr-only";
 fields.append(legend);
@@ -116,7 +117,7 @@ const submit = element("button", "Submit"); submit.type = "submit";
 const status = element("p"); status.className = "status"; status.setAttribute("role", "status");
 status.setAttribute("aria-live", "polite"); status.setAttribute("aria-atomic", "true"); status.tabIndex = -1;
 const another = element("button", "Submit another response"); another.type = "button"; another.hidden = true;
-form.append(fields, submit); main.append(title, intro, form, status, another);
+form.append(intro, fields, submit); main.append(title, form, status, another);
 fields.disabled = true; submit.disabled = true;
 (document.getElementById("root") || document.body).append(main);
 
@@ -339,7 +340,7 @@ form.addEventListener("submit", async event => {
   const result = await request({ op: "backend.invoke", operation: definition.operation, idempotencyKey: attempt.key, input: attempt.input });
   busy = false; submit.disabled = false;
   if (result.saved) {
-    received = true; form.hidden = true; intro.hidden = true; another.hidden = false;
+    received = true; form.hidden = true; another.hidden = false;
     status.textContent = "Response received."; status.focus();
   } else if (result.definitive && !attempt.uncertain) {
     busy = true; submit.disabled = true;
@@ -356,7 +357,7 @@ another.addEventListener("click", async () => {
   if (busy) return;
   busy = true; another.disabled = true;
   if (!await clearAttempt()) { busy = false; another.disabled = false; status.textContent = "The pending response is still stored. Try again to clear it."; status.focus(); return; }
-  form.reset(); fields.disabled = false; form.hidden = false; intro.hidden = false; another.hidden = true; received = false; attempt = undefined;
+  form.reset(); fields.disabled = false; form.hidden = false; another.hidden = true; received = false; attempt = undefined;
   status.textContent = ""; submit.textContent = "Submit"; another.disabled = false; busy = false; (controls[0]?.control || submit).focus();
   void loadRelations();
 });

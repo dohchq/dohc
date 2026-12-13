@@ -6,10 +6,16 @@ You can start in the desktop app. For the command examples, keep dohc open and r
 
 ## Create the Collection first
 
-Use **New collection** to create a transactional Collection, then choose **Create form** from its **Manage Collection** menu.
-Choose which approved create operation and public fields the form can use.
-Submissions appear in the same Collection. Private fields remain outside the form's grant.
-If the form includes a related-record field, first [offer choices for it](#offer-choices-for-a-related-record).
+Try a signup form for a club. You can make and use it on your computer without an account, an agent or any code.
+
+1. Press Ctrl+K (⌘K on a Mac), choose **New app**, then **New list and form**. Name the list `Club signups`. Keep **Name** and add a field for each extra question.
+2. Choose **Create list and continue**. This saves a Data Collection. Pick the fields to show, then choose **Create form**.
+3. Review what the app can do. **Approve and open** lets you run it on this computer. Sharing takes a separate step.
+4. Submit a name. Choose **View records** to find it in **Club signups**. This is a real record. Click a cell to correct it, or open the record's menu to delete it.
+
+Already have a list? Open its Data Collection and choose **Create form**. You can also start here if you closed the form setup after creating your list.
+The table needs a create action that allows visitors without a sign-in. The form can submit only the fields you choose.
+For a related-record field, first [offer choices for it](#offer-choices-for-a-related-record). Those choices also give the form a read action.
 
 ### Where the records live
 

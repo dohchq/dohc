@@ -35,6 +35,44 @@ function renderDialog(onCreated: (ref: CollectionRef) => void = () => undefined,
 }
 
 describe("NewCollectionDialog", () => {
+  it("starts a form with an ordinary Data Collection and keeps its identity for the next step", async () => {
+    const onCreated = vi.fn();
+    bridgeMock.dataset.mockImplementation(async ({ definition }) => ({
+      kind: "approved",
+      revision: { datasetId: definition.datasetId, definition },
+    }));
+    render(
+      <NewCollectionDialog
+        workspaceId="ws-1"
+        forForm
+        onClose={() => undefined}
+        onCreated={onCreated}
+        onError={() => undefined}
+      />,
+    );
+    expect(screen.queryByLabelText("Documents")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Rules for Name", description: "Required" }),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Collection name"), { target: { value: "Choir" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create list and continue" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    const { definition } = bridgeMock.dataset.mock.calls[0]![0];
+    expect(definition.tables[0].fields).toContainEqual(
+      expect.objectContaining({ name: "Name", required: true }),
+    );
+    expect(definition.operations).toContainEqual(
+      expect.objectContaining({ kind: "create", access: "link" }),
+    );
+    expect(onCreated).toHaveBeenCalledWith(
+      {
+        kind: "transactional",
+        datasetPath: "Choir/dataset.json",
+        tableId: definition.tables[0].tableId,
+      },
+      definition.datasetId,
+    );
+  });
   it("sends creation failures to Notices and ignores completion in another workspace", async () => {
     const pending = deferred<unknown>();
     bridgeMock.dataset.mockReturnValue(pending.promise);

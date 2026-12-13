@@ -215,8 +215,11 @@ function PanelName(
           }}
           onKeyDown={(event) => {
             if (isComposingKey(event)) return;
-            if (event.key === "Enter") save(event.currentTarget.value, true);
-            else if (event.key === "Escape") {
+            if (event.key === "Enter") {
+              // Saving focuses the title button. Don't let the same Enter press it again.
+              event.preventDefault();
+              save(event.currentTarget.value, true);
+            } else if (event.key === "Escape") {
               // One Escape closes one surface: the open name took this one.
               event.stopPropagation();
               close(true);

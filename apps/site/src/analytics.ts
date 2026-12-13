@@ -63,7 +63,7 @@ function loadAnalytics(): Promise<PostHog> {
       // list leaves out demo menus that open directly on <body>.
       autocapture: {
         css_selector_allowlist: ["body > header *", "body > main *", "body > footer *"],
-        css_selector_ignorelist: ["#desktop-demo", "#trip-actions"],
+        css_selector_ignorelist: ["#desktop-demo", "#demo-job", "#trip-actions"],
       },
       capture_pageview: true,
       capture_pageleave: true,

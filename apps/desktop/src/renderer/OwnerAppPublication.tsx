@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CircleCheck,
   CircleDashed,
+  Database,
   EyeOff,
   History,
   Link as LinkIcon,
@@ -18,6 +19,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { sharingWords } from "@dohc/interface-words/sharing";
+import type { AddressedDatasetDescription } from "@dohc/cli/dataset";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { RelayShareLinkRow, SyncStatusResult } from "../ipc/bridgeContract";
@@ -189,6 +191,11 @@ type PublicationProps = {
   version?: { id: string; name: string } | null;
 };
 
+export interface AppRecords {
+  datasets: readonly AddressedDatasetDescription[];
+  onOpen(datasetPath: string, tableId: string): void;
+}
+
 type ControlProps = PublicationProps & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -197,6 +204,7 @@ type ControlProps = PublicationProps & {
   disabled?: boolean;
   hideTrigger?: boolean;
   showStatus?: boolean;
+  dataButton?: { publicationId: string | null } & Partial<AppRecords>;
 };
 
 /** Lists app source files that hold a likely secret token. It never blocks the review. */
@@ -235,7 +243,28 @@ export function OwnerAppPublication(props: ControlProps) {
   );
 }
 
-type ReviewStatus = "approved" | "changed" | null;
+type ReviewStatus = { status: "approved" | "changed"; approval: LocalPublication | null } | null;
+
+// A form can read choices from another table. Only the approved create action
+// identifies where its answers go. Leave other bindings to the full review.
+function formRecords(data: ControlProps["dataButton"], approval: LocalPublication | null) {
+  if (!data?.onOpen || !approval || approval.publicationId !== data.publicationId) return null;
+  const [binding, more] = approvedCapabilities(approval);
+  if (more || binding?.kind !== "dataset" || binding.createFields?.length !== 1) return null;
+  const dataset = data.datasets?.find((entry) => entry.datasetId === binding.datasetId);
+  if (
+    !dataset?.datasetPath ||
+    dataset.archived ||
+    (dataset.datasetAddressStatus && dataset.datasetAddressStatus !== "available")
+  )
+    return null;
+  const operationId = binding.createFields[0]!.operationId;
+  const create = dataset.operations.find(
+    (op) => op.operationId === operationId && op.kind === "create",
+  );
+  if (!create) return null;
+  return { datasetPath: dataset.datasetPath, tableId: create.tableId, name: dataset.name };
+}
 
 // checkLocal captures waiting edits before it reads an approved app's source, so a burst of saves in the app's folder,
 // as an agent's edit makes, runs one check once the folder settles.
@@ -258,8 +287,11 @@ function useReviewStatus(props: ControlProps): ReviewStatus {
           sourceIfApproved: true,
         });
         if (checked.kind !== "localChecked") return null;
-        if (checked.staged || checked.review === "changed") return "changed";
-        return checked.review === "approved" ? "approved" : null;
+        if (checked.staged || checked.review === "changed")
+          return { status: "changed", approval: checked.approval };
+        return checked.review === "approved"
+          ? { status: "approved", approval: checked.approval }
+          : null;
       } catch {
         return null;
       }
@@ -303,7 +335,9 @@ export function OwnerAppReviewDialog(
 }
 
 function PublicationControl(props: ControlProps) {
-  const status = useReviewStatus(props);
+  const review = useReviewStatus(props);
+  const status = review?.status;
+  const records = formRecords(props.dataButton, review?.approval ?? null);
   const reviewHost = useContext(AppReviewCollectionContext);
   const closeDialog = () => {
     props.onOpenChange(false);
@@ -339,6 +373,23 @@ function PublicationControl(props: ControlProps) {
           )}
         </SecondaryButton>
       )}
+      {props.dataButton ? (
+        <SecondaryButton
+          size="compact"
+          data-testid="app-view-data"
+          disabled={props.disabled}
+          title={records ? `Open ${records.name}` : "See which data this app can use"}
+          onClick={() =>
+            records
+              ? props.dataButton?.onOpen?.(records.datasetPath, records.tableId)
+              : props.onOpenChange(true)
+          }
+          className="inline-flex items-center gap-1"
+        >
+          <Database size={12} aria-hidden className="shrink-0" />
+          {records ? "View records" : "Data"}
+        </SecondaryButton>
+      ) : null}
       {!reviewHost && props.open && !props.disabled ? (
         <PublicationDialog
           {...props}

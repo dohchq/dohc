@@ -561,6 +561,66 @@ describe("owner app publication", () => {
         />,
       );
     }
+    it("opens the records the approved form creates, even when it reads choices from another table", async () => {
+      const form = {
+        ...localRow,
+        datasetCapability: {
+          ...approvedAccess,
+          createFields: [{ operationId: submitOperation.operationId, fieldIds: ["item"] }],
+        },
+      };
+      api.publishOwnerApp.mockImplementation(local([form]));
+      const onOpen = vi.fn();
+      const collection = {
+        datasetId: approvedAccess.datasetId,
+        name: "Orders",
+        datasetPath: "orders/dataset.json",
+        revision: approvedAccess.revision,
+        revisionSha256: approvedAccess.revisionSha256,
+        tables: [
+          { tableId: "choices", name: "Products", fields: [] },
+          { tableId: "entries", name: "Orders", fields: [] },
+        ],
+        operations: [
+          {
+            ...listOperation,
+            kind: "read" as const,
+            label: "Choices",
+            tableId: "choices",
+            fieldIds: [],
+          },
+          {
+            ...submitOperation,
+            kind: "create" as const,
+            label: "Order",
+            tableId: "entries",
+            fieldIds: ["item"],
+          },
+        ],
+      };
+      const props = {
+        workspaceId: "ws-trip",
+        appRoot: "trip",
+        showStatus: true,
+        dataButton: { publicationId: form.publicationId, datasets: [collection], onOpen },
+      };
+      const view = render(<OwnerAppPublication {...props} />);
+      await userEvent.setup().click(await screen.findByRole("button", { name: "View records" }));
+      expect(onOpen).toHaveBeenCalledWith("orders/dataset.json", "entries");
+      expect(api.dataset).not.toHaveBeenCalled();
+      for (const data of [
+        { publicationId: "previous" },
+        { datasets: [{ ...collection, archived: true }] },
+        { datasets: [{ ...collection, datasetAddressStatus: "ambiguous" as const }] },
+        { datasets: [{ ...collection, operations: [collection.operations[0]!] }] },
+      ]) {
+        view.rerender(
+          <OwnerAppPublication {...props} dataButton={{ ...props.dataButton, ...data }} />,
+        );
+        expect(screen.queryByRole("button", { name: "View records" })).toBeNull();
+        expect(screen.getByRole("button", { name: "Data" })).toBeTruthy();
+      }
+    });
     const openLocal = () =>
       userEvent.setup().click(screen.getByRole("button", { name: "Review app" }));
     const stateText = async () => (await screen.findByTestId("app-review-state")).textContent;

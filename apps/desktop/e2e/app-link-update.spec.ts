@@ -1,11 +1,12 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
-import { appendFile } from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { LINK_REFUSALS } from "@dohc/security-contract/link-refusal";
-import { settingsNavPin } from "../src/testPins";
-import { collectionCommand, createRecord, openCreatedForm } from "./helpers/dataCollection";
+import { editorTabTestId, settingsNavPin } from "../src/testPins";
+import { siteTabPath } from "../src/renderer/workbench/workbenchState";
+import { createRecord, fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { relayJson } from "./helpers/relayPeer";
@@ -181,15 +182,27 @@ test("@app-link-update a copied app link opens each new version of a Collection 
         await expect(create).toBeHidden();
         const collection = page.getByRole("region", { name: "Registrations", exact: true });
         await createRecord(collection, "Before sharing");
-        await (await collectionCommand(collection, "Create form")).click();
+        await collection.getByRole("button", { name: "Create form", exact: true }).click();
         const formDialog = page.getByTestId("create-dataset-form-dialog");
         await formDialog.getByRole("button", { name: "Create form", exact: true }).click();
         await expect(formDialog).toBeHidden();
-        await shipVersion("Version 1");
-        await openCreatedForm(collection, APP);
-        await page.getByRole("button", { name: "Review and open app", exact: true }).click();
+        const tab = page.getByTestId(editorTabTestId(siteTabPath(APP)));
+        await expect(tab).toHaveAttribute("aria-selected", "true");
+        await expect(collection).toBeHidden();
         await publication.getByTestId("app-publication-approve").click();
         await expect(publication).toBeHidden();
+        // The app can add a response, but its binding has no read of the organizer's list.
+        const { dataset } = JSON.parse(
+          await readFile(join(workspace.rootPath, APP, "app.publish.json"), "utf8"),
+        );
+        const { operations } = JSON.parse(
+          await readFile(join(workspace.rootPath, dataset.datasetPath), "utf8"),
+        );
+        const submit = operations.find((op: { name: string }) => op.name === "records.create");
+        expect(submit).toMatchObject({ access: "link", kind: "create" });
+        expect(dataset.operationIds).toEqual([submit.operationId]);
+        expect(await live(false)).toEqual([]);
+        expect(await live(true)).toEqual([]);
         await openSharing();
         await publishIn(linkRow, "Create link", "App published. Anyone with the link can open it.");
         await expect(linkRow.getByTestId("app-publish-link-state")).toHaveText("Published");
@@ -198,7 +211,12 @@ test("@app-link-update a copied app link opens each new version of a Collection 
         await publication.getByRole("button", { name: "Close", exact: true }).click();
         const [linkV1] = await live(false);
         const [memberV1] = await live(true);
-        (await guestSubmits(appUrl, "Version 1", "Guest on v1", "1-v1.png")).close();
+        await (await guestSubmits(appUrl, "Registrations", "Guest on v1", "1-v1.png")).close();
+        await page.getByRole("button", { name: "View records", exact: true }).click();
+        const names = await fieldCells(collection, "Name");
+        await expect(names.filter({ hasText: "Guest on v1" })).toHaveCount(1);
+        await expect(names.filter({ hasText: "Before sharing" })).toHaveCount(1);
+        await tab.click();
         return { appUrl, linkV1: linkV1!, memberV1: memberV1! };
       });
 

@@ -128,6 +128,18 @@ afterEach(() => {
 });
 
 describe("dataset form frontend", () => {
+  it("explains the asterisk only on forms that use it, including after a second response", async () => {
+    const app = mount([field("Question")]);
+    await app.connect();
+    const intro = document.querySelector<HTMLElement>(".intro")!;
+    expect(intro.hidden).toBe(true);
+    await app.submit();
+    await app.success();
+    document.querySelector<HTMLButtonElement>("main > button")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.querySelector("form")!.hidden).toBe(false);
+    expect(intro.hidden).toBe(true);
+  });
   it("rejects more than the operation's file limit before uploading any file", async () => {
     const app = mount(
       Array.from({ length: 33 }, (_, index) => field(`file${index}`, "attachment")),

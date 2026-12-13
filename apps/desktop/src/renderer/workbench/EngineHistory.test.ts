@@ -80,9 +80,7 @@ describe("momentDescription", () => {
         moment({ id: "person", namedAuthor: { userId: "sam", label: "Sam Rivera" } }),
       ),
     ).toMatch(/^Edited plan, Sam Rivera, /);
-    expect(momentDescription(moment({ id: "local" }))).toMatch(
-      /^Edited plan, Edited outside dohc, /,
-    );
+    expect(momentDescription(moment({ id: "local" }))).toMatch(/^Edited plan, Changed on disk, /);
   });
 });
 

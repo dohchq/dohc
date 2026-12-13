@@ -13,6 +13,7 @@ export type ShellDialogPayloads = {
   palette: true;
   quickOpen: true;
   newFile: true;
+  newApp: "choose" | "form";
   personalApps: true;
   workspaceApps: true;
   quickCapture: true;

@@ -10,6 +10,7 @@ import {
   type WorkSummary,
 } from "dohc/app";
 import worldJson from "./world.json";
+import { BridgeCard } from "./Bridge.tsx";
 import { FieldGuide, WordSprite } from "./FieldGuide.tsx";
 import { Starwake } from "./Starwake.tsx";
 import { bakeAhead } from "./game/art.ts";
@@ -29,6 +30,7 @@ import {
   type Bottles,
   type Logged,
 } from "./game/bottles.ts";
+import { LIST_SENT, anotherLight, lampRecord, welcomeBack } from "./game/bridge.ts";
 import {
   AREAS,
   CHAPTER,
@@ -261,6 +263,12 @@ const LAWS_DIGEST = digest(LAWS_TEXT);
 const WORLD: World = parseWorld(LAWS_TEXT);
 const MOVED = reaction("moved");
 
+type TockOptions = {
+  readonly force?: boolean;
+  readonly teach?: string;
+  // What the keeper says once the job is in the agent's chat.
+  readonly said?: string;
+};
 // Before Beat 5 the player hasn't approved a change yet, so the keeper says where the approval waits.
 const TEACH_SENT =
   "Tock's on it! Once your agent edits world.json, click Source changed · Review above.";
@@ -345,8 +353,12 @@ function App() {
   const [tockCard, setTockCard] = useState<{
     shows: "meet" | "setup";
     ask?: string;
-    options?: { readonly force?: boolean; readonly teach?: string };
+    options?: TockOptions;
   } | null>(null);
+  // Your list's card, and whether its button still shines from the first light this visit.
+  const [bridge, setBridge] = useState(false);
+  const [listJob, setListJob] = useState("");
+  const [shine, setShine] = useState(false);
   const [problems] = useState(() => WORLD.problems);
   const [problemsDismissed, setProblemsDismissed] = useState(false);
   // Words Tock passed to the agent this session, so their parcel says so and offers to ask again.
@@ -547,11 +559,13 @@ function App() {
       const opened = await openTable(client, input);
       if (!opened)
         say(
-          !AWAY
-            ? "You'll find Things in your sidebar under the island's folder."
-            : input.history
-              ? ON_COMPUTER.history
-              : ON_COMPUTER.things,
+          input.record !== undefined
+            ? `Things couldn't open line ${input.record}. Try again in a few seconds.`
+            : !AWAY
+              ? "You'll find Things in your sidebar under the island's folder."
+              : input.history
+                ? ON_COMPUTER.history
+                : ON_COMPUTER.things,
           true,
         );
       return opened;
@@ -652,8 +666,8 @@ function App() {
   // Tock passes a job to the owner's agent. With no job, it wakes when there's an agent to run on. Out of reach of
   // one, a job is copied for the owner to paste instead.
   const askTock = useCallback(
-    async (text?: string, options: { readonly force?: boolean; readonly teach?: string } = {}) => {
-      const { force, teach } = options;
+    async (text?: string, options: TockOptions = {}) => {
+      const { force, teach, said = TOCK_SENT } = options;
       const answer = await askAgent(client, text, { force });
       const state = ui.current;
       if (answer === "ready" || answer === "sent") {
@@ -670,7 +684,10 @@ function App() {
           setAskedWords((words) => new Set(words).add(teach));
           setParcel((open) => (open && plainWord(open.word) === teach ? null : open));
           say(state.beat < 5 ? TEACH_SENT : TOCK_SENT, true);
-        } else if (answer === "sent") say(TOCK_SENT, true);
+        } else if (answer === "sent") {
+          setBridge(false);
+          say(said, true);
+        }
       } else if (answer === "setup")
         setTockCard(
           text === undefined ? { shows: "setup" } : { shows: "setup", ask: text, options },
@@ -678,6 +695,7 @@ function App() {
       else if (answer === "busy") say(TOCK_BUSY, true);
       else {
         setTockCard(null);
+        setBridge(false);
         say(text !== undefined && (await copy(text)) ? TOCK_COPIED : TOCK_AWAY, true);
       }
       return answer;
@@ -691,10 +709,9 @@ function App() {
     // A phone has no agent to wake: the keeper's line says Tock wakes on the computer.
     if (!AWAY) setTockCard({ shows: "meet" });
   }, [say]);
-  // A button asking Tock for a job: asleep, Tock's card shows first and wakes it with the job.
-  const requestTock = (ask: string) => {
-    if (ui.current.tockAwake) void askTock(ask);
-    else setTockCard({ shows: "meet", ask });
+  // Show the exact request even when Tock is awake.
+  const requestTock = (ask: string, options?: TockOptions) => {
+    setTockCard({ shows: "meet", ask, options });
   };
   // A file from the island's folder, beside it. Where dohc can't open it, the keeper says where it is.
   const openOwn = (file: string) =>
@@ -787,7 +804,7 @@ function App() {
     } else if (taught) {
       // A word just taught, still in hand: the keeper notices it. Once it's set down, later loads say nothing.
       say(`The island knows "${taught}" now.`, true);
-    }
+    } else say(welcomeBack(made.island));
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the game is made once; later reads go through game.read
   }, [things, started]);
 
@@ -1316,6 +1333,7 @@ function App() {
       // Chapter one's title and reminders are its own: a crate that takes the torch or the key doesn't replay them.
       if (!before.lampLit && settled.lampLit && state.reached === 1 && !crating) {
         setTitle(true);
+        setShine(true);
         window.setTimeout(() => setTitle(false), 4200);
       }
       for (const index of settled.undone)
@@ -2165,6 +2183,9 @@ function App() {
     </button>
   );
   const teach = !AWAY && parcel && plainWord(parcel.word);
+  // Past first light, Your list starts from the record in the lamp.
+  const lamp = things ? lampRecord(things) : undefined;
+  const lit = !!guide && (guide.beat > 1 || guide.island.lampLit);
   // A click on a card's button hands the keys back to the island, so Space can't press it again.
   const handBack = (event: React.MouseEvent) => event.detail > 0 && canvas.current?.focus();
 
@@ -2240,10 +2261,10 @@ function App() {
                 type="button"
                 onClick={(event) => {
                   handBack(event);
-                  void askTock(teachWordRequest(teach), {
+                  requestTock(teachWordRequest(teach), {
                     force: askedWords.has(teach),
                     teach,
-                  }).then((answer) => answer === "sent" && setParcel(null));
+                  });
                 }}
               >
                 {askedWords.has(teach) ? "Ask Tock again" : `Ask Tock to teach ${teach}`}
@@ -2337,10 +2358,13 @@ function App() {
           </p>
         )}
       </div>
-      {title && (
+      {title && !bridge && (
         <div className="island-title" aria-hidden="true">
           <h1>First light!</h1>
-          <p>Your record lit the lighthouse</p>
+          <p>
+            {lamp ? `Your ${lamp.word}, line ${lamp.line} in Things,` : "Your record"} lit the
+            lighthouse
+          </p>
         </div>
       )}
       {showStart && things && !pageTurn && (
@@ -2497,15 +2521,40 @@ function App() {
             onRules={() => canvas.current?.focus()}
           />
         )}
+      {bridge &&
+        lit &&
+        burst &&
+        !held &&
+        !ending &&
+        !tockCard &&
+        !parcel &&
+        sailing !== "at sea" && (
+          <BridgeCard
+            world={WORLD}
+            record={lamp}
+            job={listJob}
+            onJob={setListJob}
+            light={lamp && anotherLight(LIGHTS, WORLD, lamp.word)}
+            copied={copied}
+            onOpen={openRecord}
+            onCopy={(text) => void copy(text)}
+            onAsk={(text) => requestTock(text, { said: LIST_SENT })}
+            onClose={() => {
+              setBridge(false);
+              canvas.current?.focus();
+            }}
+          />
+        )}
       {tockCard && (
         <TockCard
           shows={tockCard.shows}
+          request={tockCard.ask}
           onWake={(event) => {
             handBack(event);
             void askTock(tockCard.ask, tockCard.options);
           }}
-          onClose={(event) => {
-            handBack(event);
+          onClose={() => {
+            canvas.current?.focus();
             say(TOCK_NOT_NOW, true);
             setTockCard(null);
           }}
@@ -2525,6 +2574,22 @@ function App() {
               }}
             >
               <WordSprite art="boat" /> Starwake
+            </button>
+          )}
+          {lit && (
+            <button
+              type="button"
+              className={shine ? "island-list island-shine" : "island-list"}
+              title="Make a list of your own"
+              aria-expanded={bridge}
+              onClick={() => {
+                game.current?.releaseAll();
+                setTitle(false);
+                setShine(false);
+                setBridge(true);
+              }}
+            >
+              <WordSprite art={lamp ? kindOf(WORLD, lamp.word).art : "lantern"} /> Your list
             </button>
           )}
           <button
@@ -2915,31 +2980,48 @@ function GoalPanel(props: {
 // Tock's card says what waking it does before dohc opens anything: what an agent is, where its jobs show, and that
 // with no agent on, dohc opens Settings.
 const TOCK_SAYS = {
-  meet: "Wake Tock up and it'll send island jobs straight to your agent's chat. Don't have an agent yet? Waking it opens Settings so you can add one.",
-  setup: "No agent is turned on yet. Add or enable one in Settings, then wake Tock up.",
+  meet: "Wake Tock up to see if an agent is ready. If you need one, dohc opens Settings. You can review each request before you send it.",
+  setup: "No agent is turned on yet. Add or enable one in Settings, then come back here.",
 } as const;
 
 function TockCard(props: {
   shows: keyof typeof TOCK_SAYS;
+  request?: string;
   onWake: (event: React.MouseEvent) => void;
-  onClose: (event: React.MouseEvent) => void;
+  onClose: () => void;
 }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
   return (
-    <div className="island-card island-tock" role="dialog" aria-label="Tock">
+    <dialog
+      ref={dialog}
+      className="island-card island-tock"
+      aria-label="Tock"
+      onClose={props.onClose}
+    >
       <h2>Tock, Wren's robot</h2>
       <p>
-        Tock talks to an agent: an AI sidekick in dohc that can edit files for you when you ask.
+        Tock can send a job to the first AI agent ready in dohc. That agent can edit files for you.
       </p>
-      <p>{TOCK_SAYS[props.shows]}</p>
+      {props.request ? (
+        <blockquote className="island-bridge-request">{props.request}</blockquote>
+      ) : null}
+      <p>
+        {props.request && props.shows === "meet"
+          ? "This goes to your agent’s chat. If you haven’t set one up, dohc opens Settings first."
+          : TOCK_SAYS[props.shows]}
+      </p>
       <div className="island-card-actions">
         <button type="button" onClick={props.onWake}>
-          Wake Tock
+          {props.request ? "Send request" : "Wake Tock"}
         </button>
-        <button type="button" className="quiet" onClick={props.onClose}>
+        <button type="button" className="quiet" onClick={() => dialog.current?.close()}>
           Not now
         </button>
       </div>
-    </div>
+    </dialog>
   );
 }
 

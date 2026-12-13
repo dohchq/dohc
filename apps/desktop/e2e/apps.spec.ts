@@ -7,6 +7,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
+import { editCell, fieldCells } from "./helpers/dataCollection";
 import {
   sharedDatasetViewerOrigin,
   copyAppLink,
@@ -26,6 +27,71 @@ import {
   explorerAppRow,
   revealExplorerPath,
 } from "./helpers/workspace";
+
+test("@apps New app keeps the list on cancel, then saves a local form response in that list", async () => {
+  test.setTimeout(150_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page, app } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    const choose = page.getByRole("dialog", { name: "New app", exact: true });
+    const newApp = async () => {
+      await page.keyboard.press("ControlOrMeta+k");
+      await page
+        .getByTestId("command-palette")
+        .getByRole("option", { name: "New app", exact: true })
+        .click();
+    };
+    await newApp();
+    await choose.getByRole("button", { name: /^New list and form/ }).click();
+    const list = page.getByTestId("new-collection-dialog");
+    await list.getByLabel("Collection name").fill("Choir");
+    await list.getByRole("button", { name: "Create list and continue" }).click();
+    const form = page.getByTestId("create-dataset-form-dialog");
+    await form.getByRole("button", { name: "Cancel" }).click();
+    const choir = page.getByRole("region", { name: "Choir", exact: true });
+    await expect(choir).toBeVisible();
+    await newApp();
+    await choose.getByRole("button", { name: "Choir", exact: true }).click();
+    await form.getByRole("button", { name: "Create form", exact: true }).click();
+    const review = page.getByTestId("app-publication-dialog");
+    await expect(review.getByTestId("app-access")).toContainText("Adds records");
+    await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
+    await review.getByTestId("app-publication-approve").click();
+    const view = page.getByTestId("app-view-webview");
+    await expect(view).toBeVisible();
+    const inForm = (script: string) =>
+      app.evaluate(({ webContents }, code) => {
+        const guest = webContents
+          .getAllWebContents()
+          .find((entry) => entry.getType() === "webview");
+        const frame = guest?.mainFrame.framesInSubtree.find(
+          (child) => child.url === "about:srcdoc",
+        );
+        return frame?.executeJavaScript(code, true);
+      }, script);
+    await expect
+      .poll(() => inForm("document.querySelector('button[type=submit]')?.disabled"))
+      .toBe(false);
+    await inForm(
+      "document.querySelector('input').value = 'River'; document.querySelector('form').requestSubmit()",
+    );
+    await expect
+      .poll(() => inForm("document.querySelector('[role=status]')?.textContent"))
+      .toBe("Response received.");
+    await page.getByRole("button", { name: "View records", exact: true }).click();
+    const cell = await fieldCells(choir, "Name");
+    await expect(cell).toHaveText(["River"]);
+    await editCell(choir, cell, "River Park");
+    await expect(cell).toHaveText(["River Park"]);
+    await choir.getByRole("button", { name: "Undo last edit" }).click();
+    await expect(cell).toHaveText(["River"]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
 
 test("@apps opens a static workspace app in the sandboxed preview", async () => {
   const temp = await createTempWorkspace();

@@ -20,6 +20,7 @@ import {
   type CollectionMigrationReviewDialogProps,
   type DatasetMigrationPreparation,
 } from "./CollectionMigrationReviewDialog";
+import { isFormCreate } from "./transactionalCollectionModel";
 
 export interface CreateDatasetFormInput {
   datasetId: string;
@@ -62,12 +63,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
   const { dataset, tableId } = props;
   const table = dataset.tables.find((candidate) => candidate.tableId === tableId);
   const operations = dataset.operations.filter(
-    (operation) =>
-      operation.tableId === tableId &&
-      operation.kind === "create" &&
-      operation.access === "link" &&
-      operation.rowStamp?.value !== "caller.id" &&
-      !operation.readOnly,
+    (operation) => operation.tableId === tableId && isFormCreate(operation),
   );
   const [operationId, setOperationId] = useState(operations[0]?.operationId ?? "");
   const create = operations.find((operation) => operation.operationId === operationId);
@@ -340,9 +336,13 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
       >
         <div className="shrink-0 border-b border-line px-5 py-4">
           <h2 className="m-0 text-base font-semibold text-ink">Create form</h2>
-          <p className="m-0 text-[12px] text-muted">
-            {dataset.name}
-            {dataset.name !== table.name ? ` · ${table.name}` : ""}
+          <p className="m-0 mt-1 break-words text-[13px] text-muted">
+            Answers go straight into{" "}
+            <strong className="font-medium text-ink">
+              {dataset.name}
+              {dataset.name !== table.name ? ` · ${table.name}` : ""}
+            </strong>
+            .
           </p>
         </div>
         <div className="min-h-0 overflow-y-auto min-[900px]:grid min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] min-[900px]:overflow-hidden">
@@ -600,7 +600,10 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
               {invalid}
             </p>
           ) : null}
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <p className="m-0 mr-auto text-[12px] text-muted">
+              Next, review the app before it runs. Sharing is a separate step.
+            </p>
             <SecondaryButton disabled={pending} onClick={close}>
               Cancel
             </SecondaryButton>

@@ -17,6 +17,16 @@ On a phone or tablet, tap where you want to go, and tap an item to walk over and
 
 **All steps** shows the whole quest. Some puzzles have a **Show answer** button. Open **Field guide** to see what's on the island, try another word on the beach, or open a record. The guide follows your current records and the rules you've approved, including new words you add to `world.json`.
 
+## Your list
+
+Light the lamp to unlock **Your list** beside **Field guide**. Open the line for your light in **Things**. Change its Word to another light and watch the lamp change.
+
+On your computer, click **+** next to **Apps** in the Files sidebar. Choose **New list and form**. Try making a signup list for a club. Each answer adds a row.
+
+To get help, write what you keep track of under **Or ask your agent**. You can copy the request or choose **Ask Tock** and read it before sending. **Send request** uses the first agent ready in dohc. If you need to set one up, come back to the island afterward to send the request.
+
+When you come back, the keeper names the words you taught the island in `world.json`.
+
 ## Starwake
 
 Light the lamp to unlock **Starwake** beside **Field guide**. Use the arrow keys, WASD, or the arrows beside your boat. Glide to the next reef or edge, collect every star, then land on the glowing dock. Par is the fewest turns possible. **Hint** shows one turn from your current position.

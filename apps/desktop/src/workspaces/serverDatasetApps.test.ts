@@ -228,15 +228,27 @@ it("approves an app on this computer over a Collection on the workspace's server
   ).toMatchObject({ replayed: false });
   expect(await f.names()).toEqual(["Alex"]);
 
-  // The server holds the approval: an action outside it is refused there, not only here.
+  // Use the server's current approval. It lets the app submit but not read the owner's list.
+  const submission = f.submit("Blake", f.relay.appRevision(f.published.publicationId));
+  await expect(
+    f.server.request(f.published.publicationId, "invoke", submission),
+  ).resolves.toMatchObject({ replayed: false });
   await expect(
     f.server.request(f.published.publicationId, "invoke", {
-      ...f.submit("Blake"),
+      authorityRevision: submission.authorityRevision,
+      idempotencyKey: "read-one",
+      operation: "read",
+      input: {},
+    }),
+  ).rejects.toThrow(/^40[04]/);
+  await expect(
+    f.server.request(f.published.publicationId, "invoke", {
+      ...f.submit("Rename", submission.authorityRevision),
       operation: "rename",
       input: { id: 1, name: "Blake" },
     }),
   ).rejects.toThrow(/^40[04]/);
-  expect(await f.names()).toEqual(["Alex"]);
+  expect(await f.names()).toEqual(["Alex", "Blake"]);
 }, 60_000);
 
 it("opens a table the app's operations use in the server's approved rules, and nothing once those rules differ from the app's", async () => {

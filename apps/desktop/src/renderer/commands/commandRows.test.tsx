@@ -28,6 +28,7 @@ const CREATE_COMMANDS: readonly CommandId[] = [
   "new-drawing",
   "new-folder",
   "new-collection",
+  "new-app",
   "import-files",
 ];
 
@@ -64,7 +65,7 @@ describe("command availability", () => {
       "an admin at Edit",
       { access: "edit", ended: false, membership: true },
       "admin",
-      CREATE_COMMANDS,
+      CREATE_COMMANDS.filter((id) => id !== "new-app"),
     ],
     [
       "a member whose role is not known yet",

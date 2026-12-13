@@ -101,12 +101,12 @@ const COLLECTION_KINDS: ReadonlyArray<{
   {
     value: "transactional",
     label: "Data",
-    description: "Structured records for forms and apps",
+    description: "A list you can turn into a form or use in an app",
   },
   {
     value: "document",
     label: "Documents",
-    description: "Pages with typed fields",
+    description: "A page for each item, with fields you can sort and filter",
   },
 ];
 
@@ -463,8 +463,9 @@ export interface NewCollectionDialogProps {
   // A share view makes document Collections only: a data Collection lives in
   // the owner's workspace engine, which a share view cannot create in.
   documentsOnly?: boolean;
+  forForm?: boolean;
   onClose(): void;
-  onCreated(collection: CollectionRef): void;
+  onCreated(collection: CollectionRef, datasetId?: string): void;
   onError(fallback: string, error: unknown, retry: (() => void) | null): void;
 }
 
@@ -478,7 +479,9 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
   const [kind, setKind] = useState<"transactional" | "document">(
     props.documentsOnly ? "document" : "transactional",
   );
-  const [drafts, setDrafts] = useState<DataDraft[]>(() => [newDataDraft("Name")]);
+  const [drafts, setDrafts] = useState<DataDraft[]>(() => [
+    { ...newDataDraft("Name"), required: !!props.forForm },
+  ]);
   const [documentDrafts, setDocumentDrafts] = useState<DocumentDraftRow[]>(() => [
     newDocumentDraft("Name"),
   ]);
@@ -647,11 +650,14 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
         if (result.kind !== "approved" || result.revision.datasetId !== plan.definition.datasetId)
           throw new Error("dohc created a different Collection than requested.");
         const base = datasetBaseFolder(result.revision.definition);
-        props.onCreated({
-          kind: "transactional",
-          datasetPath: base === "." ? "dataset.json" : `${base}/dataset.json`,
-          tableId: plan.definition.tables[0]!.tableId,
-        });
+        props.onCreated(
+          {
+            kind: "transactional",
+            datasetPath: base === "." ? "dataset.json" : `${base}/dataset.json`,
+            tableId: plan.definition.tables[0]!.tableId,
+          },
+          result.revision.datasetId,
+        );
       } else {
         const result = await bridge().createWorkspaceFile({
           workspaceId: props.workspaceId,
@@ -697,25 +703,28 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
 
   const nameError = error?.scope === "name" ? error.message : null;
   const nameErrorId = `${id}-name-error`;
+  const heading = props.forForm ? "New list for your form" : "New Collection";
 
   return (
-    <Overlay
-      onClose={pending ? undefined : props.onClose}
-      panelProps={dialogPanel("New Collection")}
-    >
+    <Overlay onClose={pending ? undefined : props.onClose} panelProps={dialogPanel(heading)}>
       <div
         data-testid="new-collection-dialog"
         className="dohc-elevated dohc-pop-in flex max-h-[85vh] w-[960px] max-w-[92vw] flex-col overflow-hidden rounded-xl border border-line bg-panel"
       >
         <div className="flex shrink-0 items-center gap-2 border-b border-line px-6 py-4">
-          <h2 className="m-0 flex-1 text-base font-semibold text-ink">New Collection</h2>
+          <h2 className="m-0 flex-1 text-base font-semibold text-ink">{heading}</h2>
           <IconButton aria-label="Close" title="Close" disabled={pending} onClick={props.onClose}>
             <X size={14} strokeWidth={1.9} aria-hidden />
           </IconButton>
         </div>
         <div className="min-h-0 overflow-y-auto min-[900px]:grid min-[900px]:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] min-[900px]:overflow-hidden">
           <div className="flex min-w-0 flex-col gap-4 p-6 min-[900px]:overflow-y-auto">
-            {props.documentsOnly ? null : (
+            {props.forForm ? (
+              <p className="m-0 text-[13px] text-muted">
+                Each response adds a row to this list. Add a field for each question, then choose
+                which ones to show on the form.
+              </p>
+            ) : props.documentsOnly ? null : (
               <fieldset disabled={pending} className="m-0 grid grid-cols-2 gap-3 border-0 p-0">
                 <legend className="sr-only">Collection kind</legend>
                 {COLLECTION_KINDS.map((option) => {
@@ -764,7 +773,7 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
                 aria-label="Collection name"
                 aria-invalid={nameError ? true : undefined}
                 aria-describedby={nameError ? nameErrorId : undefined}
-                placeholder="Trip itinerary"
+                placeholder={props.forForm ? "Bake sale sign-ups" : "Trip itinerary"}
                 value={name}
                 disabled={pending}
                 className={inputClass}
@@ -894,7 +903,11 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
               disabled={pending}
               onClick={() => void create()}
             >
-              {pending ? "Creating…" : "Create Collection"}
+              {pending
+                ? "Creating…"
+                : props.forForm
+                  ? "Create list and continue"
+                  : "Create Collection"}
             </PrimaryButton>
           </div>
         </div>
