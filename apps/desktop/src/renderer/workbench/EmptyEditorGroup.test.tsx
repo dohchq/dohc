@@ -143,6 +143,25 @@ describe("workspace home", () => {
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
   });
 
+  it("keeps an app with its own list even when another list has the same name", () => {
+    const roster = { name: "Volunteers", tabPath: "tab://list/crew" };
+    const app = {
+      name: "Garden signup",
+      tabPath: "tab://app/signup",
+      collections: [roster],
+    };
+    const { onOpen } = renderStart({
+      apps: [app],
+      collections: [{ name: "Volunteers", tabPath: "tab://list/other" }],
+    });
+    const together = within(screen.getByRole("group", { name: app.name }));
+    fireEvent.click(together.getByRole("button", { name: roster.name }));
+    expect(onOpen).toHaveBeenLastCalledWith(roster.tabPath);
+    fireEvent.click(together.getByRole("button", { name: app.name }));
+    expect(onOpen).toHaveBeenLastCalledWith(app.tabPath);
+    expect(screen.getAllByRole("button", { name: roster.name })).toHaveLength(2);
+  });
+
   it("lists only what needs attention, each with its review action", () => {
     const onReviewProposal = vi.fn();
     const onReviewConflicts = vi.fn();
