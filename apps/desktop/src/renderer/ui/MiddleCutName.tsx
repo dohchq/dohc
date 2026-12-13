@@ -21,7 +21,7 @@ const EXTENSION = /(?<=[^/])\.[^./\s]{1,15}$/;
 const SPACE = /\s/;
 const LETTERS = new Intl.Segmenter();
 
-export function splitName(name: string): { start: string; end: string } {
+export function splitName(name: string, keepFrom?: number): { start: string; end: string } {
   const extension = EXTENSION.exec(name);
   const extensionStart = extension ? extension.index : name.length;
   const base = name.slice(0, extensionStart);
@@ -30,6 +30,14 @@ export function splitName(name: string): { start: string; end: string } {
     ? Array.from(LETTERS.segment(base), ({ segment }) => segment)
     : Array.from(base);
   let cut = Math.max(0, stem.length - KEPT_END);
+  // A short match near the version should stay visible with it in Quick Open.
+  if (keepFrom !== undefined && name.length - keepFrom <= 20) {
+    let offset = extensionStart;
+    for (let i = stem.length; i > 0 && offset > keepFrom;) {
+      offset -= stem[--i]!.length;
+      cut = Math.min(cut, i);
+    }
+  }
   // Each part drops a space at its own edge, so the cut moves left until no
   // space touches it. The end then keeps its spaces inside, where they show
   // as they do in one line.
@@ -42,9 +50,10 @@ export function splitName(name: string): { start: string; end: string } {
 
 export function MiddleCutName(props: {
   name: string;
+  keepFrom?: number | undefined;
   renderPart?: (part: string, offset: number) => ReactNode;
 }) {
-  const { start, end } = splitName(props.name);
+  const { start, end } = splitName(props.name, props.keepFrom);
   const part = props.renderPart ?? ((text: string) => text);
   if (!start) return <span className="min-w-0 flex-1 truncate">{part(end, 0)}</span>;
   return (

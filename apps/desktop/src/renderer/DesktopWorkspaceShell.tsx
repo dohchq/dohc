@@ -532,7 +532,11 @@ import {
   type WorkbenchState,
   type WorkbenchTab,
 } from "./workbench/workbenchState";
-import { appRootFromPin } from "./workbench/explorerHomeModel";
+import {
+  appRootFromPin,
+  partitionCollectionsByApp,
+  type HomeRowModel,
+} from "./workbench/explorerHomeModel";
 import type { AboutNotices } from "./workbench/About";
 import {
   AppReviewCollectionContext,
@@ -8901,41 +8905,36 @@ function WorkspaceShell(props: {
     [openAppTab, openFile, openVirtualTab],
   );
   const homeAppsLookup = useMemo(
-    () =>
-      listedAppsByRoot !== null
-        ? [...listedAppsByRoot.values()].map((app) => ({
-            root: app.root,
-            title: app.title,
-            icon: app.icon,
-          }))
-        : [],
+    () => (listedAppsByRoot ? [...listedAppsByRoot.values()] : []),
     [listedAppsByRoot],
   );
   const renderHomeCanvas = () => {
-    const homeApps: HomeApp[] =
-      listedAppsByRoot !== null
-        ? [...listedAppsByRoot.values()].map((app) => ({
-            root: app.root,
-            name: app.title,
-            icon: app.icon,
-            summary: app.summary,
-            tabPath: siteTabPath(app.root),
-          }))
-        : [];
-    const homeCollections: HomeCollection[] = [
-      ...[...collectionFolders].map((path) => ({
-        name: path.split("/").pop() || path,
-        icon: folderIcons.get(path),
-        tabPath: collectionTabPath(path),
-      })),
-      ...dataCollections
-        .filter((c) => !c.archived && c.datasetPath !== null)
-        .map((c) => ({
-          name: c.name,
-          icon: c.icon,
-          tabPath: transactionalCollectionTabPath(c.datasetPath!, c.tableId),
-        })),
-    ];
+    const { byApp, standalone } = partitionCollectionsByApp(
+      dataCollections.filter((c) => !c.archived && c.datasetPath !== null),
+      collectionFolders,
+      homeAppsLookup,
+      { includeShareApps: Boolean(shareView), collectionIcons: folderIcons },
+    );
+    const collections = (rows: readonly HomeRowModel[] = []): HomeCollection[] =>
+      rows.flatMap((row) =>
+        row.open === null
+          ? []
+          : [
+              {
+                tabPath: row.open,
+                name: row.label,
+                icon: row.glyph?.glyph === "collection" ? row.glyph.icon : undefined,
+              },
+            ],
+      );
+    const homeApps: HomeApp[] = homeAppsLookup.map((app) => ({
+      root: app.root,
+      name: app.title,
+      icon: app.icon,
+      summary: app.summary,
+      tabPath: siteTabPath(app.root),
+      collections: collections(byApp.get(app.root)),
+    }));
     const workspaceHeldFiles = heldFiles?.filter((file) => file.workspaceId === workspaceId) ?? [];
     const homeAttention: HomeAttention = {
       proposalCount: shareProposals.length,
@@ -8973,7 +8972,7 @@ function WorkspaceShell(props: {
         needsAttention={homeAttention}
         changesSinceLastSeen={changesSinceLastSeen}
         apps={homeApps}
-        collections={homeCollections}
+        collections={collections(standalone)}
         shareBanner={homeShareBanner}
         onConnectAgent={commandHandlers["settings-agents"]}
         onDropFiles={

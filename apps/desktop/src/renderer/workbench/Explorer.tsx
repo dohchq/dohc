@@ -551,8 +551,7 @@ export const TreeRow = memo(function TreeRow(props: {
   const glyphClass = props.dropPreview ? "" : glyphTone(props.picked || props.active);
   // The app card is already highlighted above Files. Point to its source
   // folder without making it look like a second selection.
-  const openEdge =
-    props.active && !props.dropPreview && !props.picked && (props.pickedElsewhere || props.app);
+  const openEdge = props.active && !props.dropPreview && (props.pickedElsewhere || props.app);
   const canOpen = props.onMiddleOpen && (!row.isFolder || props.collection || props.app);
   // The view's code loads while the pointer travels to the click.
   const preloadView = () => {

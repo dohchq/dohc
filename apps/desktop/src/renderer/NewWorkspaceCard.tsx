@@ -1,4 +1,3 @@
-import { useTooltip } from "@dohc/collection-views/tooltip";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
 import { Folder, Pencil, Play } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -10,7 +9,6 @@ import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
 import { DEFAULT_WORKSPACE_FOLDER_NAME as DEFAULT_FOLDER_NAME } from "../ipc/bridgeContract";
 import { ipcErrorMessage } from "./ipcError";
 import { FieldError, GhostButton, PrimaryButton } from "./ui/controls";
-import { PathLine } from "./ui/PathLine";
 import { SwitchControl } from "./settings/SettingRow";
 import { LazySitePreviewPage } from "./shell/lazyViews";
 import { useRequestSequence } from "./useRequestSequence";
@@ -54,7 +52,6 @@ export function NewWorkspaceCard(props: {
   const island = props.islandOffered === true && (islandChosen ?? props.islandFirst);
   const nameField = useRef<HTMLInputElement>(null);
   const nameTyped = useRef(false);
-  const locationTooltip = useTooltip();
   // The default suggestion and the picker race for the same field. The
   // newest request wins: a slow default must not overwrite a folder the
   // person already chose.
@@ -155,7 +152,6 @@ export function NewWorkspaceCard(props: {
   }
 
   const path = root ? `${displayPath(root)}${isWindows() ? "\\" : "/"}${folderName.trim()}` : null;
-  const pathShown = locationTooltip.tooltipProps.open && path !== null;
 
   return (
     <form
@@ -217,30 +213,17 @@ export function NewWorkspaceCard(props: {
           <div className="flex min-w-0 items-center gap-2 text-subtle">
             <Folder size={13} strokeWidth={1.9} aria-hidden className="shrink-0" />
             <span
-              {...locationTooltip.hoverProps}
-              className="relative flex min-w-0 flex-1 text-[12px] leading-5 text-muted"
+              id="new-workspace-location"
+              data-testid="new-workspace-location"
+              className="min-w-0 flex-1 select-text text-[12px] leading-4 text-muted wrap-anywhere"
             >
-              <span data-testid="new-workspace-location" className="flex min-w-0 flex-1">
-                {path ? (
-                  <PathLine path={path} />
-                ) : (
-                  <span className="truncate">{error ? "Choose a folder" : "…"}</span>
-                )}
-              </span>
-              <span
-                id={locationTooltip.tooltipProps.id}
-                role="tooltip"
-                hidden={!pathShown}
-                className="dohc-popover pointer-events-none absolute -inset-x-2 -top-1 z-1 rounded-lg border border-line bg-panel px-2 py-1 text-left text-ink wrap-anywhere"
-              >
-                {path}
-              </span>
+              {path ?? (error ? "Choose a folder" : "…")}
             </span>
             {/* It stays live when no default arrived, so the person can still
                 choose a folder by hand. */}
             <GhostButton
               aria-label="Change location"
-              {...locationTooltip.focusProps}
+              aria-describedby="new-workspace-location"
               onClick={() => void chooseFolder()}
               className={error ? "shrink-0 border border-line" : "-mr-2 shrink-0"}
             >

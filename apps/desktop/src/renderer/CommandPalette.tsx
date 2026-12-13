@@ -478,6 +478,7 @@ export function CommandPalette(props: {
                               <span className="flex min-w-0 leading-5">
                                 <MiddleCutName
                                   name={command.label}
+                                  keepFrom={matched?.values().next().value}
                                   renderPart={(part, offset) =>
                                     highlightedPart(part, matched, offset)
                                   }

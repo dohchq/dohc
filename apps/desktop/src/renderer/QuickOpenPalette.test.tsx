@@ -60,7 +60,9 @@ it("keeps the version and whole accented letters in long matches and opens the c
   const field = screen.getByRole("combobox", { name: "File" });
   fireEvent.change(field, { target: { value: "resume" } });
   const second = screen.getByRole("option", { name: files[1]!.path });
-  expect(second.querySelector("[data-name-end]")?.textContent).toBe("e\u0301-12B.csv");
+  expect(second.querySelector("[data-name-end]")?.textContent).toMatch(
+    /Re\u0301sume\u0301-12B[.]csv$/,
+  );
   expect(Array.from(second.querySelectorAll("mark"), (m) => m.textContent).join("")).toBe(
     "Re\u0301sume\u0301",
   );

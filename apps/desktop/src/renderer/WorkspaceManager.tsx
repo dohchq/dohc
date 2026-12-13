@@ -691,7 +691,7 @@ export function WorkspaceManager(props: {
         <div className="flex w-full max-w-105 shrink-0 flex-col gap-4 @min-[42rem]:w-[58%]">
           <div className="flex flex-col gap-1.5">
             <h1 className="font-serif text-3xl tracking-tight">Create a workspace</h1>
-            <p className="text-[13px] leading-5 text-muted text-pretty">
+            <p className="text-[13px] leading-5 text-muted text-balance">
               Keep pages, lists and apps in one folder on this computer. No account needed.
             </p>
           </div>

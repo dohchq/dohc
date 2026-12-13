@@ -17,6 +17,7 @@ import { useDismiss } from "./useDismiss";
 export type MenuItem = {
   id: string;
   label: ReactNode;
+  ariaLabel?: string;
   onSelect: () => void;
   disabled?: boolean;
   /** Set to make the row a menuitemradio; the checked row shows a check mark. */
@@ -503,6 +504,7 @@ export function Menu(props: {
                   ref={setElement}
                   type="button"
                   role={entry.checked === undefined ? "menuitem" : "menuitemradio"}
+                  aria-label={entry.ariaLabel}
                   aria-checked={entry.checked}
                   aria-current={entry.current || undefined}
                   aria-disabled={entry.disabled || undefined}
