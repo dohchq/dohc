@@ -927,7 +927,14 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const priorContract = useRef(contractKey);
   // The fields the shown records, Undo and a board or calendar were read under.
   const priorFields = useRef(table?.fields ?? []);
-  const activeViewKey = JSON.stringify(selectedView ?? null);
+  // Changing the grouping or date field leaves the current quick filters in place.
+  const activeViewKey = JSON.stringify([
+    selectedView?.viewId,
+    selectedView?.kind,
+    selectedView?.search,
+    selectedView?.filters,
+    selectedView?.sort,
+  ]);
   const [queryView, setQueryView] = useState<string | null>(null);
   // A change to the fields or rules keeps the page as it is: its records, search, page, open record, new record
   // and Undo. What the change leaves stale goes, and the same records are read again in place.
@@ -2687,7 +2694,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     if (!shownView) return;
     if (saved && localView === null && props.activeView?.viewId === shownView.viewId)
       saved.setField(shownView.viewId, field);
-    else setLocalView({ ...shownView, ...field, ...criteria });
+    else setLocalView({ ...shownView, ...field });
   };
   const viewField: CollectionFrameViewField | undefined =
     shownView?.kind === "board"
@@ -3243,14 +3250,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               <LazyTransactionalCollectionViews
                 key={JSON.stringify([
                   activeViewKey,
-                  query.search,
-                  query.filters,
-                  query.sort,
+                  shownView.groupBy,
+                  shownView.dateField,
                   visualEpoch,
                 ])}
                 view={{ ...shownView, ...criteria }}
                 fields={fields}
-                search={query.search}
                 refresh={visualRefresh}
                 changed={visualChanged}
                 rules={contractKey}

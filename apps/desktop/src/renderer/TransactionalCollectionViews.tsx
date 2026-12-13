@@ -37,7 +37,6 @@ type Column = { value: AppBackendJson; page: TransactionalPage };
 interface Props {
   view: CollectionTableView;
   fields: TransactionalField[];
-  search: string;
   refresh: number;
   /** Rises when records changed elsewhere; the view reads them again in place. */
   changed: number;
@@ -76,11 +75,23 @@ const beginning = (): Position => ({ after: null, history: [] });
 
 /** A board requests each visible group; a calendar requests its visible date range. Neither reuses a table page. */
 export function TransactionalCollectionViews(props: Props) {
+  const { search, filters, sort } = props.view;
+  const navigation = useCalendarNavigation(props.recordDay);
+  // A different result set starts at its first page, in the same week or month.
+  return (
+    <PagedView key={JSON.stringify([search, filters, sort])} {...props} navigation={navigation} />
+  );
+}
+function useCalendarNavigation(recordDay: Props["recordDay"]) {
   const [month, setMonth] = useState(
-    () => (typeof props.recordDay === "string" && parseIsoDate(props.recordDay)) || new Date(),
+    () => (typeof recordDay === "string" && parseIsoDate(recordDay)) || new Date(),
   );
   const placed = useRef(false);
   const [calendarMode, setCalendarMode] = useState<CalendarViewMode>("month");
+  return { month, setMonth, placed, calendarMode, setCalendarMode };
+}
+function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNavigation> }) {
+  const { month, setMonth, placed, calendarMode, setCalendarMode } = props.navigation;
   const [offset, setOffset] = useState(0),
     [groupAfter, setGroupAfter] = useState<GroupCursor | null>(null);
   const [groupHistory, setGroupHistory] = useState<Array<GroupCursor | null>>([]);
@@ -104,7 +115,6 @@ export function TransactionalCollectionViews(props: Props) {
   }, [fieldKey]);
   const queryKey = JSON.stringify([
     props.view,
-    props.search,
     props.refresh,
     offset,
     groupAfter,
@@ -124,7 +134,7 @@ export function TransactionalCollectionViews(props: Props) {
   async function readView(signal: AbortSignal): Promise<Loaded> {
     const { view, fields, read } = latest.current;
     const base: Record<string, AppBackendJson> = {};
-    if (props.search) base.search = props.search;
+    if (view.search) base.search = view.search;
     if (view.filters.length) base.filters = view.filters;
     const readPage = async (input: Record<string, AppBackendJson>) => {
       signal.throwIfAborted();

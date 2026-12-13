@@ -443,64 +443,131 @@ it("offers layout changes to readers without owner view-source controls", async 
     invoke.mock.calls.some(([request]) => JSON.stringify(request.input).includes('"name"')),
   ).toBe(true);
 });
-it("regroups a reader's board with the filters currently shown", async () => {
-  const rows = ["River", "Forest"].map((name, id) => ({
-    id: id + 1,
-    version: 1,
-    values: { name, status: "Todo" },
-  }));
-  setup(
-    async (request): Promise<{ result: AppBackendJson }> => {
-      const { groupBy, group, filters } = request.input as {
-        groupBy?: string;
-        group?: { fieldId: "status" | "name"; value: string };
-        filters?: Array<{ value: string }>;
-      };
-      const matches = rows.filter(
-        ({ values }) => !filters?.length || values.name === filters[0]!.value,
-      );
-      if (groupBy)
+it.each(["local", "saved"])(
+  "regroups a %s board with the filters currently shown",
+  async (kind) => {
+    const rows = ["River", "Forest"].map((name, id) => ({
+      id: id + 1,
+      version: 1,
+      values: { name, status: "Todo" },
+    }));
+    const initial = { ...board, filters: [{ fieldId: "name", value: "River" }] };
+    const { rerender, props } = setup(
+      async (request): Promise<{ result: AppBackendJson }> => {
+        const { groupBy, group, filters } = request.input as {
+          groupBy?: string;
+          group?: { fieldId: "status" | "name"; value: string };
+          filters?: Array<{ value: string }>;
+        };
+        const matches = rows.filter(
+          ({ values }) => !filters?.length || values.name === filters[0]!.value,
+        );
+        if (groupBy)
+          return {
+            result: {
+              groupBy,
+              groups: matches.map(({ values }) => values.name),
+              nextGroupCursor: null,
+            },
+          };
         return {
           result: {
-            groupBy,
-            groups: matches.map(({ values }) => values.name),
-            nextGroupCursor: null,
+            ...empty,
+            ...(group ? { group } : {}),
+            rows: matches.filter(({ values }) => !group || values[group.fieldId] === group.value),
           },
         };
-      return {
-        result: {
-          ...empty,
-          ...(group ? { group } : {}),
-          rows: matches.filter(({ values }) => !group || values[group.fieldId] === group.value),
-        },
-      };
-    },
-    { ...board, kind: "table", filters: [{ fieldId: "name", value: "River" }] },
-  );
+      },
+      kind === "saved" ? initial : { ...initial, kind: "table" },
+    );
+    const click = async (name: string) => {
+      await enabled(name);
+      fireEvent.click(screen.getByRole("button", { name }));
+    };
+    if (kind === "saved") {
+      function show(activeView: CollectionTableView) {
+        rerender(
+          <TransactionalCollectionPage
+            {...props}
+            activeView={activeView}
+            views={{
+              list: [activeView],
+              busy: false,
+              select: vi.fn(),
+              create: vi.fn(),
+              rename: vi.fn(),
+              remove: vi.fn(),
+              setField: (_id, field) => show({ ...activeView, ...field }),
+              edit: vi.fn(),
+              manage: vi.fn(),
+            }}
+          />,
+        );
+      }
+      show(initial);
+    } else await click("Board");
+    await screen.findByText("River");
+    expect(screen.queryByText("Forest")).toBeNull();
+    await click("Clear");
+    await screen.findByText("Forest");
+    await click("Group by Status");
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Name" }));
+    await screen.findByRole("region", { name: "River" });
+    expect(screen.getByRole("region", { name: "Forest" })).toBeTruthy();
+    await click("Filter");
+    fireEvent.change(screen.getByLabelText("Filter value"), { target: { value: "River" } });
+    await click("Apply filter");
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Forest" })).toBeNull());
+    await click("Group by Name");
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Status" }));
+    await screen.findByRole("region", { name: "Todo" });
+    expect(screen.getByText("River")).toBeTruthy();
+    expect(screen.queryByText("Forest")).toBeNull();
+  },
+);
+
+it("keeps the chosen week and restarts pagination when the calendar's filters change", async () => {
+  const pages: Array<Record<string, AppBackendJson>> = [];
+  setup(async (request) => {
+    const input = request.input as Record<string, AppBackendJson>;
+    const range = input.range as { fieldId: string; start: string; end: string };
+    pages.push(input);
+    const id = input.after ? 2 : 1;
+    return {
+      result: {
+        rows: [{ id, version: 1, values: { date: range.start, name: "River" } }],
+        range,
+        nextCursor: input.after ? null : { id, value: range.start },
+      },
+    };
+  }, calendar);
   const click = async (name: string) => {
     await enabled(name);
     fireEvent.click(screen.getByRole("button", { name }));
   };
-  await click("Board");
-  await screen.findByText("River");
-  expect(screen.queryByText("Forest")).toBeNull();
-  await click("Clear");
-  await screen.findByText("Forest");
-  await click("Group by Status");
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "Name" }));
-  await screen.findByRole("region", { name: "River" });
-  expect(screen.getByRole("region", { name: "Forest" })).toBeTruthy();
+  await click("January");
+  await click("Week");
+  await click("Next records in this calendar");
+  await viewIdle("calendar");
+  expect(pages.at(-1)?.after).toBeTruthy();
+  const january = pages.at(-1)?.range;
   await click("Filter");
   fireEvent.change(screen.getByLabelText("Filter value"), { target: { value: "River" } });
   await click("Apply filter");
-  await waitFor(() => expect(screen.queryByRole("region", { name: "Forest" })).toBeNull());
-  await click("Group by Name");
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "Status" }));
-  await screen.findByRole("region", { name: "Todo" });
-  expect(screen.getByText("River")).toBeTruthy();
-  expect(screen.queryByText("Forest")).toBeNull();
+  const expectWeek = async () => {
+    await viewIdle("calendar");
+    const shown = screen.getByTestId("calendar");
+    expect(shown.dataset.viewMode).toBe("week");
+    expect(shown.dataset.month).toBe("2027-1");
+    expect(pages.at(-1)?.range).toEqual(january);
+    expect(pages.at(-1)?.after).toBeUndefined();
+  };
+  await expectWeek();
+  expect(pages.at(-1)?.filters).toEqual([{ fieldId: "name", value: "River" }]);
+  await click("Clear");
+  await expectWeek();
+  expect(pages.at(-1)?.filters).toBeUndefined();
 });
-
 it("ignores reads from a previous workspace", async () => {
   const pending = deferred<{ result: AppBackendJson }>();
   const invoke = vi.fn(async (request: TransactionalInvoke) =>
