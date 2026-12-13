@@ -12,9 +12,11 @@ import { isCaptureRecoveryOrigin } from "@dohc/workspace-contracts/engine";
 import type {
   EngineMomentDetailRecord,
   HistoryPolicyUnreadableResult,
+  RestoreEngineMomentFileResult,
   WorkspacePolicyFile,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
+import { withClosedCleanEngineDocSessions } from "../collab/engineDocLease";
 import { HistoryHiddenState, HistoryUntrackedState } from "./HistoryPolicyStates";
 import { momentDiffSides } from "./momentDiffSides";
 import { momentProperties, type PropertyChange } from "./momentProperties";
@@ -139,6 +141,7 @@ export function EngineMomentDiffPage({
   onPathResolved,
   registerActiveUndo,
   onRestored,
+  onClosePath,
   onStopAndRestore,
   onError,
   onSettled,
@@ -167,6 +170,7 @@ export function EngineMomentDiffPage({
   onPathResolved: (momentId: string, path: string | null) => void;
   registerActiveUndo: (handler: ActiveUndoHandler | null) => void;
   onRestored: (momentId?: string) => void;
+  onClosePath?: (path: string) => void;
   // Opens the shell's Stop and restore for a person the owner shared with,
   // or for the Edit share link that wrote this change.
   onStopAndRestore: (target: StopTarget) => void;
@@ -407,7 +411,16 @@ export function EngineMomentDiffPage({
       let releaseOperation: (() => void) | null = null;
       try {
         releaseOperation = await onBeforeRestore();
-        const result = await bridge().restoreEngineMomentFile({ workspaceId, momentId: target });
+        let result!: RestoreEngineMomentFileResult;
+        await withClosedCleanEngineDocSessions(
+          workspaceId,
+          [path],
+          async () => {
+            result = await bridge().restoreEngineMomentFile({ workspaceId, momentId: target });
+            if (result.restored === "deleted") onClosePath?.(result.path);
+          },
+          () => result?.restored !== "deleted",
+        );
         onRestored(target);
         onSettled(identity);
         if (!live()) return;
@@ -447,7 +460,7 @@ export function EngineMomentDiffPage({
         restoreInFlight.current = false;
       }
     },
-    [onBeforeRestore, onError, onReopenRestore, onRestored, onSettled, workspaceId],
+    [onBeforeRestore, onClosePath, onError, onReopenRestore, onRestored, onSettled, workspaceId],
   );
 
   const undoRestore = useCallback(async () => {
