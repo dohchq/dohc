@@ -19,7 +19,14 @@ import { engine, openRealCapture } from "./workspaceEngineCaptureRust.fixture";
 
 it
   .skipIf(engine.missing)
-  .each(["new editor", "existing editor", "retained lease", "shutdown", "version switch"] as const)(
+  .each([
+    "new editor",
+    "existing editor",
+    "retained lease",
+    "workspace close",
+    "app quit",
+    "version switch",
+  ] as const)(
   "imports a folder without holding up a selected record or losing pending IDs (%s)",
   async (scenario) => {
     const original = "Work by hand\n============\n\n* one\n* two\n";
@@ -30,7 +37,7 @@ it
     const imported = new Set<string>();
     let retry = scenario === "retained lease";
     const errors: unknown[] = [];
-    const { capture, withEngine, workspaceId, stop, root } = await openRealCapture(
+    const { capture, withEngine, workspaceId, sessions, stop, root } = await openRealCapture(
       "folder-import",
       {
         onError: (_, error) => errors.push(error),
@@ -97,10 +104,23 @@ it
       if (scenario === "new editor" || draft) await capture.flush({ watcherOnly: true });
       else capture.start();
       await expect.poll(() => imported.has(first), { timeout: 15000 }).toBe(true);
-      if (scenario === "shutdown") {
+      if (scenario === "workspace close" || scenario === "app quit") {
+        if (scenario === "app quit") {
+          capture.beginShutdown();
+          sessions.beginShutdown();
+        }
         closing = stop();
         release.resolve();
         await closing;
+        if (scenario === "app quit") {
+          expect(await readFile(join(root, path), "utf8")).toBe(original);
+          const next = await openRealCapture(workspaceId, {}, root);
+          try {
+            await next.capture.flush();
+          } finally {
+            await next.stop();
+          }
+        }
         expect(await readFile(join(root, path), "utf8")).toContain("id: " + selected.recordId);
         expect(errors).toEqual([]);
         return;

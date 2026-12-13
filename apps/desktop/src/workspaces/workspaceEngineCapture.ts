@@ -5331,7 +5331,12 @@ export function createWorkspaceEngineCapture(
         }
       }
     }
-    for (const adoption of page.adoptions) await adoptRecord(pass, adoption);
+    for (const adoption of page.adoptions) {
+      // Pending IDs are durable. Quit can leave the rest for the next open.
+      if (background && shuttingDown) return false;
+      captureWaitAbort.signal.throwIfAborted();
+      await adoptRecord(pass, adoption);
+    }
     pass.cursor = page.nextCursor;
     if (pass.cursor !== null) return true;
     await releaseRetainedCollectionAdoptionProviders((key) => !pass.pending.has(key));
@@ -11053,10 +11058,12 @@ export function createWorkspaceEngineCapture(
       try {
         if (store) {
           try {
-            await drainPendingCollectionAdoptions(store);
-            // Normal stop captures the last disk edits. Explicit shutdown
-            // cancels convergence before session retirement and skips this wait.
-            if (!captureWaitAbort.signal.aborted) await store.flushCapture?.();
+            // Closing a workspace finishes the import. App quit has already
+            // stopped discovery and retired live editors under its deadline.
+            if (!shuttingDown) {
+              await drainPendingCollectionAdoptions(store);
+              await store.flushCapture?.();
+            }
           } catch (error) {
             // A refused store was never opened, so nothing is pending in
             // it. Failing the stop here would block the move-aside rebuild,
