@@ -78,13 +78,19 @@ A branch restriction alone does not require an owner's approval.
 ## Choose versions
 
 Releases use SemVer in `apps/desktop/package.json` on the `latest` channel.
-During `0.x` alpha development, bump the patch number for fixes and the minor number for meaningful features or changed contracts.
+During `0.x`, use the next patch version by default, including for new features and fixes.
+Use the next minor version when the release owner marks a milestone or a change breaks compatibility.
+For example, after `0.3.0`, use `0.3.1` for a new form builder and `0.4.0` for removing a supported CLI flag.
 Reserve `1.0.0` for the first supported stable release.
+
 An agent can recommend and prepare the version change from the changes since the previous release.
-Review that change through the normal pull request procedure.
+For any version, add a [What's New entry](../../apps/desktop/src/renderer/whatsNew.ts) when users need to know about a change.
+For breaking changes, explain in What's New what people or agents must do to keep their work running.
+Review the version change and What's New entry in a pull request.
+After publication, add the same instructions above GitHub's generated change list.
 
 Nightly test builds need no committed version change.
-With package version `0.1.0`, a nightly becomes `0.1.1-nightly.YYYYMMDD.RUN.ATTEMPT`.
+With package version `0.3.0`, a nightly becomes `0.3.1-nightly.YYYYMMDD.RUN.ATTEMPT`.
 The date uses UTC. GitHub supplies the run number and attempt.
 Each published release retains its tag, source commit, notes, and installers in GitHub Releases.
 
