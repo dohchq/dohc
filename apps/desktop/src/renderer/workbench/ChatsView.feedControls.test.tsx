@@ -99,8 +99,13 @@ describe("Posts in a tab", () => {
     await user.click(within(directory).getByTestId("chats-channel"));
     expect(onOpenInTab).toHaveBeenCalledWith({ level: "channel", channel: general });
 
-    // Toggling Archived from the Posts header opens one Archived list inside the directory.
-    await user.click(await within(feed).findByTestId("chats-feed-archived"));
+    expect(within(feed).queryByRole("button", { name: "New Group" })).toBeNull();
+    expect(within(feed).queryByRole("button", { name: "New message" })).toBeNull();
+    expect(within(feed).queryByTestId("chats-feed-archived")).toBeNull();
+    await user.click(within(directory).getByRole("button", { name: "New Group" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await user.click(await within(directory).findByTestId("chats-archived-toggle"));
     expect(screen.getAllByTestId("chats-archived-list")).toHaveLength(1);
     expect(within(directory).getByTestId("chats-archived-list").textContent).toContain("trip");
   });
