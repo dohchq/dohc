@@ -47,14 +47,11 @@ function TripPlanner() {
     const date = typeof guest.values[ARRIVES] === "string" ? guest.values[ARRIVES] : "";
     arrivals.set(date, [...(arrivals.get(date) ?? []), guest]);
   }
-  const owing = rows.filter((guest) => guest.values[PAID] !== true);
 
   return (
     <main>
       <h1>Lisbon, May 14 to 17</h1>
-      <p className="lede">
-        {rows.length} of us. This page reads Guests and Bookings, so a change there shows here.
-      </p>
+      <p className="lede">Tick Paid when a deposit arrives. The guest list updates too.</p>
       {[guests, bookings].map((query, index) =>
         query.error ? (
           <p key={index} role="alert" className="problem">
@@ -71,10 +68,30 @@ function TripPlanner() {
             <ul>
               {people.map((guest) => (
                 <li key={guest.id}>
-                  <span>{String(guest.values[NAME])}</span>
-                  <span className={guest.values[ROOM] === "Not booked" ? "room open" : "room"}>
-                    {String(guest.values[ROOM])}
-                  </span>
+                  <div>
+                    {String(guest.values[NAME])}
+                    <span className={guest.values[ROOM] === "Not booked" ? "room open" : "room"}>
+                      {String(guest.values[ROOM])}
+                    </span>
+                  </div>
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label={`${guest.values[NAME]} deposit paid`}
+                      checked={guest.values[PAID] === true}
+                      disabled={edit.pending}
+                      onChange={(event) =>
+                        void edit
+                          .mutate({
+                            id: guest.id,
+                            expectedVersion: guest.version,
+                            values: { [PAID]: event.currentTarget.checked },
+                          })
+                          .catch(() => guests.reload())
+                      }
+                    />
+                    Paid
+                  </label>
                 </li>
               ))}
             </ul>
@@ -82,6 +99,11 @@ function TripPlanner() {
         ))}
       </ol>
 
+      {edit.error ? (
+        <p role="alert" className="problem">
+          {edit.error.message}
+        </p>
+      ) : null}
       <h2>Day by day</h2>
       <ol className="days">
         {[...plans].map(([date, items]) => (
@@ -100,38 +122,6 @@ function TripPlanner() {
           </li>
         ))}
       </ol>
-
-      <h2>Deposits</h2>
-      {owing.length === 0 ? (
-        <p className="lede">Everyone has paid.</p>
-      ) : (
-        <ul className="owing">
-          {owing.map((guest) => (
-            <li key={guest.id}>
-              <span>{String(guest.values[NAME])} still owes a deposit</span>
-              <button
-                disabled={edit.pending}
-                onClick={() =>
-                  void edit
-                    .mutate({
-                      id: guest.id,
-                      expectedVersion: guest.version,
-                      values: { [PAID]: true },
-                    })
-                    .catch(() => guests.reload())
-                }
-              >
-                Mark paid
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {edit.error ? (
-        <p role="alert" className="problem">
-          {edit.error.message}
-        </p>
-      ) : null}
     </main>
   );
 }

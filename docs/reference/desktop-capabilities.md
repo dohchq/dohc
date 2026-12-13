@@ -1,6 +1,8 @@
 # Desktop capabilities
 
-Use this reference to check which platform and services a feature needs.
+You can write pages offline on Windows x64, Apple silicon Macs, and Linux x64. There is no Intel Mac build.
+
+To run apps, use Windows x64, macOS 13.5 or later on Apple silicon, or Linux x64 with kernel 5.13 or later and Landlock enabled.
 
 | Capability | Requirements |
 | --- | --- |

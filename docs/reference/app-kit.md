@@ -1,6 +1,8 @@
 # Built-in app kit
 
-dohc's closed app compiler provides a pinned set of browser modules so apps can use React, backend calls, themed controls, and SVG charts without vendoring `node_modules` or adding `packageMap` entries.
+Use React, form controls, charts, and Collection queries without installing packages. dohc includes fixed versions of these modules. You can import them directly in your app.
+
+Start with the [smallest working example](#minimal-example) or find an import below.
 
 ## Available imports
 

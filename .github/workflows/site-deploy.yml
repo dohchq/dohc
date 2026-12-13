@@ -18,7 +18,7 @@ on:
       - docs/how-to/**
       - docs/reference/**
       - skills/dohc/**
-      - examples/*/README.md
+      - examples/**
       - packages/**
       - package.json
       - pnpm-lock.yaml

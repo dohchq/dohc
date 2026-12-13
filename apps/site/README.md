@@ -56,19 +56,21 @@ workflow pins.
 
 ## Design
 
-The site keeps its own warm paper and graphite neutrals and shares the
-app's accent, which `apps/desktop/src/renderer/tokens.test.ts` checks. Fonts are bundled from Fontsource packages,
-with no external font requests. `styles.css` embeds `Inter`,
-`Source Serif 4`, and the handwriting face `Homemade Apple`. The demo
-loads `Inter` and `IBM Plex Mono` in `src/main.tsx` when it mounts.
+The site uses local Inter and Source Serif 4 fonts. The demo also loads IBM Plex Mono.
+The site's accent follows the desktop palette, checked in `apps/desktop/src/renderer/tokens.test.ts`.
 
-### Rebuild the studio reflections
+The valley uses one pixel illustration per theme and a separate composition for narrow screens.
+The car links to the workbench. Lifting the covers reveals Trip planner's Collection
+permissions. The Lisbon shortcuts open real tabs in the demo once it mounts.
+The site header and footer come from `pages.ts`. Vite inserts them at the markers in
+the home, privacy, and 404 pages. The generated pages use the same markup.
 
-The three figures use a reflection map baked from the CC0 Poly Haven studio in `assets/`.
-If the lighting or three.js cube layout changes, start the local Vite server and open
-`/assets/bake-reflections.html`. Download the EXR to `apps/site`. From that directory,
-run the command below. It copies the floating-point color channels without clipping the highlights.
+## Guides and examples
 
-```sh
-ffmpeg -y -i figure-reflections.exr -vf "mergeplanes=0x000102:gbrpf32le" -frames:v 1 public/figure-reflections.hdr
-```
+The docs and examples use the route list in `pages.ts`. The site builds each guide as HTML
+and Markdown. Search loads a local index of the rendered sections when someone opens it.
+The examples gallery and the setup steps share the app names, folder names and descriptions
+in `pages.ts`. Each walkthrough continues in `content/examples/`.
+
+The Vite plugin uses Git to package each app folder from the current commit with the repository
+license. Build from a Git checkout. Uncommitted example edits stay out of the downloads.

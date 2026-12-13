@@ -1,4 +1,5 @@
-import { Layers } from "lucide-react";
+import { ArrowUpRight, Layers } from "lucide-react";
+import { createPortal } from "react-dom";
 import {
   useCallback,
   useEffect,
@@ -127,6 +128,12 @@ const DEMO_SYNC_STATUS: SyncStatusResult = {
 const appTab = (app: DemoApp) => siteTabPath(app.root);
 const collectionTab = (collection: DemoCollection) =>
   transactionalCollectionTabPath(collection.path, collection.tableId);
+const tripActions = document.getElementById("trip-actions");
+const tripStops = [
+  { path: appTab(DEMO_APPS[0]!), hint: "Mark a deposit paid", icon: "folder" },
+  { path: collectionTab(DEMO_COLLECTIONS[0]!), hint: "Check the Paid column", icon: "data" },
+  { path: appTab(DEMO_APPS[1]!), hint: "Split an expense", icon: "ramen" },
+];
 const TAB_LABELS: ReadonlyMap<string, string> = new Map([
   ...DEMO_APPS.map((app) => [appTab(app), app.title] as const),
   ...DEMO_COLLECTIONS.map(
@@ -275,18 +282,13 @@ function ProductDemoWindow() {
   const drafts = demo.pages;
   const emptyFolders = demo.folders;
   const phone = useSyncExternalStore(subscribePhoneWidth, phoneWidth);
-  // A phone opens on the Graph.
-  const [activePath, setActivePath] = useState(() =>
-    phoneWidth() ? GRAPH_TAB_PATH : (Object.keys(drafts)[0] ?? DEMO_PAGES[0].path),
-  );
-  const [openTabs, setOpenTabs] = useState(() => {
-    const firstPage = Object.keys(drafts)[0] ?? DEMO_PAGES[0].path;
-    return [
-      ...(phoneWidth() ? [GRAPH_TAB_PATH, firstPage] : [firstPage, GRAPH_TAB_PATH]),
-      appTab(DEMO_APPS[0]!),
-      collectionTab(DEMO_COLLECTIONS[0]!),
-    ];
-  });
+  const [activePath, setActivePath] = useState(() => Object.keys(drafts)[0] ?? DEMO_PAGES[0].path);
+  const [openTabs, setOpenTabs] = useState(() => [
+    activePath,
+    appTab(DEMO_APPS[0]!),
+    collectionTab(DEMO_COLLECTIONS[0]!),
+    GRAPH_TAB_PATH,
+  ]);
   const [chatsNav, setChatsNav] = useState<{ key: number; nav: ChatsNav | null }>({
     key: 0,
     nav: null,
@@ -1256,7 +1258,7 @@ function ProductDemoWindow() {
   } else if (activeView?.kind === "collection") {
     const collection = activeView.collection;
     view = (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col" data-demo-collection={collection.path}>
         <TransactionalCollectionPage
           key={collection.path}
           workspaceId={WORKSPACE_ID}
@@ -1345,6 +1347,31 @@ function ProductDemoWindow() {
       tabIndex={-1}
       onKeyDown={runShortcut}
     >
+      {tripActions &&
+        createPortal(
+          tripStops.map(({ path, hint, icon }) => (
+            <button
+              key={path}
+              type="button"
+              disabled={!!deletion}
+              onClick={() => {
+                setPalette(null);
+                setShowSource(false);
+                openDocument(path);
+                windowRef.current?.focus({ preventScroll: true });
+                document.getElementById("demo")?.scrollIntoView();
+              }}
+            >
+              <img src={`/${icon}.png`} width="38" height="38" alt="" />
+              <span>
+                <strong>{TAB_LABELS.get(path)}</strong>
+                {hint}
+              </span>
+              <ArrowUpRight size={18} aria-hidden="true" />
+            </button>
+          )),
+          tripActions,
+        )}
       <Titlebar
         workspace={DEMO_WORKSPACE}
         workspaces={[DEMO_WORKSPACE]}

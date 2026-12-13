@@ -1,6 +1,6 @@
 # Workspace file versions
 
-For people and agents editing workspace files, these formats carry a version:
+Check this table when editing a workspace file by hand. The version tells dohc how to read the file. For an app, it also sets the [features the app can use](#app-level).
 
 | File | Version syntax | Purpose |
 | --- | --- | --- |

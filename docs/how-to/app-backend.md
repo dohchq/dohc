@@ -1,8 +1,8 @@
 # Build an app connected to a Collection
 
-App authors and self-host operators use this guide to create, share, and manage a Collection-backed app.
-An already connected agent can use the same commands. Run the CLI from the owning workspace while dohc is open.
-Replace uppercase values with IDs returned by dohc. JSON examples work in POSIX shells. In PowerShell on Windows, pipe the JSON to `-` instead (for example `'{"workspaceId":"WORKSPACE_ID"}' | dohc dataset list -`) so `dohc.cmd` keeps double quotes intact; in Windows PowerShell 5.1, set `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` first so non-ASCII text is sent as UTF-8.
+Use a Collection when you want a form, an app, and a table to show the same records. For example, a new signup in [Fundraiser](../../examples/fundraiser/README.md) reserves a place on the organizer's list.
+
+You can start in the desktop app. For the command examples, keep dohc open and run the commands in your workspace folder. Replace uppercase names with the IDs dohc returns. [Using PowerShell?](#using-powershell)
 
 ## Create the Collection first
 
@@ -35,7 +35,7 @@ Opening or publishing an app that uses them requires Windows x64, an Apple silic
 
 ## Approve and open the local app
 
-In the desktop app, choose **Review and open app**, then **Approve and open**.
+In the desktop app, choose **Review app**, then **Approve and open**.
 The CLI does the same:
 
 ```sh
@@ -438,3 +438,13 @@ The shared target must have neither an existing copy nor a permanent-deletion re
 Recovery never promotes a downloaded replica or replaces a running shared authority.
 
 See [server recovery](self-host-recovery.md) for whole-service restoration.
+
+## Using PowerShell
+
+The examples use POSIX shell quoting. In PowerShell, pipe JSON to `-` so `dohc.cmd` keeps the quotes intact.
+
+```powershell
+'{"workspaceId":"WORKSPACE_ID"}' | dohc dataset list -
+```
+
+In Windows PowerShell 5.1, first run `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` to preserve non-ASCII text.
