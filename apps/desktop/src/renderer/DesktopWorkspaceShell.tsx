@@ -12429,7 +12429,7 @@ function WorkspaceShell(props: {
                             role="status"
                             aria-live="polite"
                             style={coverStyle}
-                            className={`absolute right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 px-6 text-center ${arrival ? "" : "bg-bg"}`}
+                            className={`absolute right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 px-6 text-center ${arrival ? "mb-2 mr-2" : "bg-bg"}`}
                           >
                             {arrival ? (
                               <IslandArrival arrive inset={{ left: 0, top: ISLAND_TAB_TOP }} />
