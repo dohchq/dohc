@@ -789,3 +789,132 @@ body {
     animation: none !important;
   }
 }
+
+dialog.island-bridge, dialog.island-tock {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(368px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 2px solid var(--wi-sea);
+  background: rgb(from var(--wi-card) r g b / 1);
+}
+
+dialog.island-bridge::backdrop, dialog.island-tock::backdrop {
+  background: rgba(11, 22, 38, 0.55);
+}
+
+.island-bridge header {
+  position: sticky;
+  top: -14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: -14px -16px 14px;
+  padding: 8px 8px 8px 16px;
+  border-bottom: 1px solid var(--wi-card-line);
+  color: var(--wi-card-muted);
+  background: inherit;
+}
+
+.island-bridge h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.island-bridge h2 .island-sprite {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
+.island-bridge h3 {
+  margin: 14px 0 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--wi-card-line);
+  font-size: 15px;
+}
+
+.island-bridge-ask {
+  margin: 0 0 12px;
+}
+
+.island-bridge-ask summary {
+  cursor: pointer;
+  color: var(--wi-accent);
+  font-weight: 600;
+}
+
+.island-bridge-ask label {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0 8px;
+  font-size: 13px;
+  color: var(--wi-card-muted);
+}
+
+.island-bridge-ask input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--wi-card-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wi-card-ink);
+  font: 400 14px/1.3 var(--wi-font);
+  user-select: text;
+}
+
+.island-bridge-ask input:focus-visible {
+  outline: 2px solid var(--wi-focus);
+  outline-offset: 1px;
+}
+
+/* The request as it will be copied or sent, readable and selectable before either. */
+.island-card .island-bridge-request {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  border-left: 3px solid var(--wi-card-line);
+  color: var(--wi-card-muted);
+  font-size: 13px;
+  user-select: text;
+}
+
+/* Your list's button shines from first light until it's opened. */
+.island-tools .island-shine {
+  box-shadow: inset 0 0 0 1px #ffda826f, var(--wi-shadow);
+  animation: wi-shine 1.6s ease-in-out 4;
+}
+
+@keyframes wi-shine {
+  50% {
+    box-shadow: inset 0 0 0 1px #ffda82, 0 0 14px 2px #ffd36a80, var(--wi-shadow);
+  }
+}
+
+@media (max-width: 390px) {
+  .island-tools .island-sail {
+    font-size: 0;
+    gap: 0;
+    padding: 8px;
+  }
+}
+
+@media (max-width: 840px) {
+  .island[data-touch] .island-tools .island-list {
+    font-size: 13px;
+    gap: 6px;
+  }
+}
+
+@media (max-width: 325px) {
+  .island:not([data-touch]) .island-tools .island-list {
+    font-size: 0;
+    gap: 0;
+    padding: 8px;
+  }
+}

@@ -7,11 +7,12 @@ export interface DatasetPendingAttempt {
 }
 export type DatasetAttemptRequest =
   | { action: "get" }
+  | { action: "resume" }
   | { action: "save"; idempotencyKey: string; input: AppBackendJson }
   | { action: "clear"; token: string };
-export interface DatasetAttemptResult {
-  attempt: DatasetPendingAttempt | null;
-}
+export type DatasetAttemptResult =
+  | { attempt: DatasetPendingAttempt | null; committedToken?: never }
+  | { attempt: null; committedToken: string };
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 const keyPattern = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -19,7 +20,8 @@ const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 export function parseDatasetAttemptRequest(value: unknown): DatasetAttemptRequest {
   if (!isRecord(value)) throw new Error("Invalid pending submission request.");
   const keys = Object.keys(value).sort().join();
-  if (value.action === "get" && keys === "action") return { action: "get" };
+  if ((value.action === "get" || value.action === "resume") && keys === "action")
+    return { action: value.action };
   if (
     value.action === "clear" &&
     keys === "action,token" &&
@@ -42,7 +44,21 @@ export function parseDatasetAttemptRequest(value: unknown): DatasetAttemptReques
     };
   throw new Error("Invalid pending submission request.");
 }
-export function parseDatasetAttemptResult(value: unknown): DatasetAttemptResult {
+export function parseDatasetAttemptResult(
+  value: unknown,
+  action?: DatasetAttemptRequest["action"],
+): DatasetAttemptResult {
+  // Only a live resume can attest to a receipt. Stored and imported attempts never can.
+  if (
+    action === "resume" &&
+    isRecord(value) &&
+    Object.keys(value).sort().join() === "attempt,committedToken" &&
+    value.attempt === null &&
+    typeof value.committedToken === "string" &&
+    value.committedToken.length === 43 &&
+    tokenPattern.test(value.committedToken)
+  )
+    return { attempt: null, committedToken: value.committedToken };
   if (!isRecord(value) || Object.keys(value).join() !== "attempt")
     throw new Error("Invalid pending submission result.");
   if (value.attempt === null) return { attempt: null };

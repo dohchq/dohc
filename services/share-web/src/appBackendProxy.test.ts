@@ -109,6 +109,12 @@ it("forwards to fixed backend routes with launch authority and no browser creden
       { attempt: null },
     ],
     [
+      { id: "one", op: "backend.attempt", operation: "register", request: { action: "resume" } },
+      "attempt",
+      { authorityRevision: 7, operation: "register", action: "resume" },
+      { attempt: null, committedToken: "r".repeat(43) },
+    ],
+    [
       invoke,
       "invoke",
       {
@@ -144,6 +150,34 @@ it("forwards to fixed backend routes with launch authority and no browser creden
     expect(await response.json()).toEqual(reply);
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(response.headers.has("content-disposition")).toBe(false);
+  }
+});
+
+it("accepts a receipt only for resume, without any submitted answers", async () => {
+  const receipt = { attempt: null, committedToken: "r".repeat(43) };
+  for (const [action, result] of [
+    ["get", receipt],
+    ["resume", { ...receipt, input: "private" }],
+    ["resume", { ...receipt, committedToken: "not a token" }],
+    [
+      "resume",
+      {
+        ...receipt,
+        attempt: { token: "x".repeat(43), idempotencyKey: "q", input: { values: {} } },
+      },
+    ],
+  ] as const) {
+    for (const link of [false, true]) {
+      const response = await forward(
+        { id: "one", op: "backend.attempt", operation: "register", request: { action } },
+        async () => Response.json(result),
+        "application/json",
+        new AbortController().signal,
+        link,
+      );
+      expect(response.status).toBe(link ? 404 : 503);
+      expect(await response.text()).not.toContain("private");
+    }
   }
 });
 

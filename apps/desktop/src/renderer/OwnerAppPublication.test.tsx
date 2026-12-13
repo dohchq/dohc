@@ -561,6 +561,111 @@ describe("owner app publication", () => {
         />,
       );
     }
+    it("opens the records the approved form creates, even when it reads choices from another table", async () => {
+      const listeners = new Set<Parameters<typeof api.onWorkspaceActivity>[0]>();
+      api.onWorkspaceActivity.mockImplementation((listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      });
+      const form = {
+        ...localRow,
+        datasetCapability: {
+          ...approvedAccess,
+          createFields: [{ operationId: submitOperation.operationId, fieldIds: ["item"] }],
+        },
+      };
+      api.publishOwnerApp.mockImplementation(local([form]));
+      const onOpen = vi.fn();
+      const collection = {
+        datasetId: approvedAccess.datasetId,
+        name: "Orders",
+        datasetPath: "orders/dataset.json",
+        revision: approvedAccess.revision,
+        revisionSha256: approvedAccess.revisionSha256,
+        tables: [
+          { tableId: "choices", name: "Products", fields: [] },
+          { tableId: "entries", name: "Orders", fields: [] },
+        ],
+        operations: [
+          {
+            ...listOperation,
+            kind: "read" as const,
+            label: "Choices",
+            tableId: "choices",
+            fieldIds: [],
+          },
+          {
+            ...submitOperation,
+            kind: "create" as const,
+            label: "Order",
+            tableId: "entries",
+            fieldIds: ["item"],
+          },
+        ],
+      };
+      const props = {
+        workspaceId: "ws-trip",
+        appRoot: "trip",
+        showStatus: true,
+        dataButton: { publicationId: form.publicationId, datasets: [collection], onOpen },
+      };
+      const view = render(<OwnerAppPublication {...props} />);
+      await userEvent.setup().click(await screen.findByRole("button", { name: "View records" }));
+      expect(onOpen).toHaveBeenCalledWith("orders/dataset.json", "entries");
+      expect(api.dataset).not.toHaveBeenCalled();
+      // After a workspace refresh the sidebar only has page one. The approved form
+      // still needs the exact create table, even after its folder moved.
+      api.dataset
+        .mockResolvedValueOnce({
+          kind: "list",
+          datasets: [{ ...collection, datasetId: "other" }],
+          nextCursor: "next",
+        })
+        .mockResolvedValueOnce({
+          kind: "list",
+          datasets: [{ ...collection, datasetPath: "moved/dataset.json" }],
+          nextCursor: null,
+        });
+      view.rerender(
+        <OwnerAppPublication {...props} dataButton={{ ...props.dataButton, datasets: [] }} />,
+      );
+      await userEvent.setup().click(await screen.findByRole("button", { name: "View records" }));
+      expect(onOpen).toHaveBeenLastCalledWith("moved/dataset.json", "entries");
+      // A subsequent move or copy does not change page one or its cursor.
+      const change = (path: string) =>
+        act(() =>
+          listeners.forEach((listener) => listener({ workspaceId: "ws-trip", paths: [path] })),
+        );
+      const pageOne = { kind: "list", datasets: [], nextCursor: "next" };
+      api.dataset.mockResolvedValueOnce(pageOne).mockResolvedValueOnce({
+        kind: "list",
+        datasets: [{ ...collection, name: "Sales", datasetPath: "sales/dataset.json" }],
+        nextCursor: null,
+      });
+      change("sales/dataset.json");
+      await userEvent.setup().click(await screen.findByTitle("Open Sales"));
+      expect(onOpen).toHaveBeenLastCalledWith("sales/dataset.json", "entries");
+      api.dataset.mockResolvedValueOnce(pageOne).mockResolvedValueOnce({
+        kind: "list",
+        datasets: [{ ...collection, datasetAddressStatus: "ambiguous" }],
+        nextCursor: null,
+      });
+      change("copy/dataset.json");
+      await screen.findByRole("button", { name: "Data" });
+      expect(screen.queryByRole("button", { name: "View records" })).toBeNull();
+      for (const data of [
+        { publicationId: "previous" },
+        { datasets: [{ ...collection, archived: true }] },
+        { datasets: [{ ...collection, datasetAddressStatus: "ambiguous" as const }] },
+        { datasets: [{ ...collection, operations: [collection.operations[0]!] }] },
+      ]) {
+        view.rerender(
+          <OwnerAppPublication {...props} dataButton={{ ...props.dataButton, ...data }} />,
+        );
+        expect(screen.queryByRole("button", { name: "View records" })).toBeNull();
+        expect(screen.getByRole("button", { name: "Data" })).toBeTruthy();
+      }
+    });
     const openLocal = () =>
       userEvent.setup().click(screen.getByRole("button", { name: "Review app" }));
     const stateText = async () => (await screen.findByTestId("app-review-state")).textContent;

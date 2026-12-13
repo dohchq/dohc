@@ -11,7 +11,10 @@ import {
   parseAppBackendUploadMeta,
 } from "@dohc/security-contract/app-backend";
 import { isAppBackendRuntimeError, type JsonValue } from "@dohc/app-backend-runtime";
-import { parseDatasetAttemptRequest } from "@dohc/security-contract/dataset-attempts";
+import {
+  parseDatasetAttemptRequest,
+  parseDatasetAttemptResult,
+} from "@dohc/security-contract/dataset-attempts";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import {
   parseDatasetDescription,
@@ -780,7 +783,7 @@ export function createServerDatasetApps(options: {
           },
           signal,
           cap.datasetId,
-        );
+        ).then((value) => parseDatasetAttemptResult(value, parsed.action));
       }
       if (action === "upload") {
         if (

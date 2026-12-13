@@ -68,10 +68,11 @@ import { WorkspaceSessionProvider } from "../../desktop/src/renderer/workspace/w
 import { matchShellShortcut } from "../../desktop/src/shortcuts/shortcutRegistry";
 import { DEMO_EDITOR_GROUP_ID, DemoSidebar, type DemoWorkspaceDocument } from "./DemoSidebar";
 import { DemoAppFrame } from "./DemoAppFrame";
+import { DemoJob } from "./DemoJob";
 import { DemoPhoneBar } from "./DemoPhoneBar";
 import { DEMO_APPS, type DemoApp } from "./demoApps";
 import { DEMO_PEOPLE, demoChannelRecords } from "./demoChat";
-import { DEMO_COLLECTIONS, type DemoCollection } from "./demoCollection";
+import { DEMO_COLLECTIONS, GUESTS, type DemoCollection } from "./demoCollection";
 import { startDemoMoments } from "./demoScript";
 import type { DemoPanelId } from "./demoPanels";
 import {
@@ -129,9 +130,12 @@ const appTab = (app: DemoApp) => siteTabPath(app.root);
 const collectionTab = (collection: DemoCollection) =>
   transactionalCollectionTabPath(collection.path, collection.tableId);
 const tripActions = document.getElementById("trip-actions");
+const jobHost = document.getElementById("demo-job");
+const JOB_PLANNER = { tab: appTab(DEMO_APPS[0]!), name: DEMO_APPS[0]!.title };
+const JOB_GUESTS = { tab: collectionTab(GUESTS), name: GUESTS.description.name };
 const tripStops = [
-  { path: appTab(DEMO_APPS[0]!), hint: "Mark a deposit paid", icon: "folder" },
-  { path: collectionTab(DEMO_COLLECTIONS[0]!), hint: "Check the Paid column", icon: "data" },
+  { path: JOB_PLANNER.tab, hint: "Mark a deposit paid", icon: "folder" },
+  { path: JOB_GUESTS.tab, hint: "Check the Paid column", icon: "data" },
   { path: appTab(DEMO_APPS[1]!), hint: "Split an expense", icon: "ramen" },
 ];
 const TAB_LABELS: ReadonlyMap<string, string> = new Map([
@@ -665,6 +669,9 @@ function ProductDemoWindow() {
           collection.description.datasetId,
           {
             name: collection.description.name,
+            operationLabels: new Map(
+              collection.description.operations.map((op) => [op.name, op.label ?? op.name]),
+            ),
             openHistory: () => openDocument(collectionTab(collection)),
           },
         ]),
@@ -1319,6 +1326,19 @@ function ProductDemoWindow() {
     );
   }
 
+  // Keep the job in view. On short screens make room for Priya's row below the steps.
+  const openFromPage = (open: () => void, showGuest = false) => {
+    setPalette(null);
+    setShowSource(false);
+    open();
+    windowRef.current?.focus({ preventScroll: true });
+    const steps =
+      showGuest && jobHost && window.innerHeight - jobHost.clientHeight < 540
+        ? jobHost.querySelector(".job-steps")
+        : null;
+    (steps ?? document.getElementById("demo"))?.scrollIntoView();
+  };
+
   const notices = (
     <NoticeCenter
       workspaceId={WORKSPACE_ID}
@@ -1347,6 +1367,30 @@ function ProductDemoWindow() {
       tabIndex={-1}
       onKeyDown={runShortcut}
     >
+      {jobHost &&
+        createPortal(
+          <DemoJob
+            state={demo}
+            activeTab={activeTab}
+            historyOpen={sidebarVisible && activePanel === "history"}
+            planner={JOB_PLANNER}
+            guests={JOB_GUESTS}
+            savedOnlyInTab={savedOnlyInTab}
+            disabled={!!deletion}
+            onOpenTab={(path) => openFromPage(() => openDocument(path), true)}
+            onOpenHistory={() => openFromPage(showHistory)}
+            onOpenChannel={(name) =>
+              openFromPage(() => {
+                const channel = demoChannelRecords(getDemoState().chat).find(
+                  (each) => each.name === name,
+                );
+                if (channel) showChats({ level: "channel", channel });
+                else refuseOpen();
+              })
+            }
+          />,
+          jobHost,
+        )}
       {tripActions &&
         createPortal(
           tripStops.map(({ path, hint, icon }) => (
@@ -1354,13 +1398,7 @@ function ProductDemoWindow() {
               key={path}
               type="button"
               disabled={!!deletion}
-              onClick={() => {
-                setPalette(null);
-                setShowSource(false);
-                openDocument(path);
-                windowRef.current?.focus({ preventScroll: true });
-                document.getElementById("demo")?.scrollIntoView();
-              }}
+              onClick={() => openFromPage(() => openDocument(path))}
             >
               <img src={`/${icon}.png`} width="38" height="38" alt="" />
               <span>

@@ -8,6 +8,15 @@ import { bakedWaterLights, drawWater, pennant, sailboat, waterBase, wren } from 
 import { makeNoise, stepSound } from "./game/audio.ts";
 import { EMPTY, MESSAGES, bottles } from "./game/bottles.ts";
 import {
+  LIST_SENT,
+  anotherLight,
+  jobOf,
+  lampRecord,
+  listRequest,
+  taughtWords,
+  welcomeBack,
+} from "./game/bridge.ts";
+import {
   AREAS,
   CHAPTER,
   CRATES,
@@ -4147,5 +4156,72 @@ describe("the island in dohc's window", () => {
     await expect(askAgent(client, "Teach yacht")).resolves.toBe("sent");
     await expect(askAgent(client, "Teach yacht", { force: true })).resolves.toBe("sent");
     expect(asked).toEqual(["Teach yacht", "Teach yacht"]);
+  });
+});
+
+describe("Workshop Island's list", () => {
+  // Your list starts from the light the player wrote, and follows that record through whatever they change it to.
+  it("follows the record in the lamp, and suggests another light that keeps it lit", () => {
+    const play = new Play();
+    expect(lampRecord(play.things)).toBeUndefined();
+    play.write("lantern");
+    const line = play.things.at(-1)!.line;
+    play.move(line, "pack").move(line, "lamp");
+    expect(play.island.lampLit).toBe(true);
+    expect(lampRecord(play.things)).toMatchObject({ line, word: "lantern" });
+    const lights = lightChoices(play.rules);
+    const other = anotherLight(lights, play.rules, "lantern")!;
+    expect(other).not.toBe("lantern");
+    play.rewrite(line, other);
+    expect(lampRecord(play.things)).toMatchObject({ line, word: other });
+    expect(play.island.lampLit).toBe(true);
+  });
+
+  it("asks for the player's own list, reviewed in one plain line, with nothing else changed", () => {
+    expect(jobOf("  bake sale\nsign-ups\u0007 ")).toBe("bake sale sign-ups");
+    expect(jobOf("x".repeat(200))).toHaveLength(80);
+    const mine = listRequest("bake sale\nsign-ups");
+    expect(mine).toMatch(/^Help me keep a list of bake sale sign-ups in dohc\. /);
+    // With no job named, the agent asks first rather than guessing one.
+    expect(listRequest("  ")).toMatch(/^Ask me what I keep track of/);
+    for (const request of [mine, listRequest(""), listRequest("y".repeat(500))]) {
+      expect(request).toContain("wait for my OK");
+      expect(request).toContain("dohc dataset create");
+      expect(request).toContain("dohc dataset createForm");
+      expect(request).toContain("Don't publish, share or change anything else");
+      expect(request.length).toBeLessThan(2000);
+      // oxlint-disable-next-line no-control-regex -- an agent message holds no control characters
+      expect(request).not.toMatch(/[\u0000-\u001f\u007f]/);
+    }
+    // The keeper says the request is in the chat, never that the agent did anything.
+    expect(LIST_SENT.length).toBeLessThan(90);
+    expect(LIST_SENT).not.toMatch(/made|built|created|done/i);
+  });
+
+  it("welcomes a returning player back with the words they taught, and a new one with nothing", () => {
+    // A Word is up to 24 characters, so only as many as fit in one line are named.
+    const [long, longer] = ["a", "b"].map((end) => `${"w".repeat(23)}${end}`) as [string, string];
+    const taught = withFlags({
+      boat: { floats: true, carries: true, art: "boat" },
+      firefly: { glows: true, art: "lantern" },
+      [long]: { art: "stone" },
+      [longer]: { art: "stone" },
+    });
+    expect(taughtWords(world)).toEqual([]);
+    expect(taughtWords(taught)).toEqual(["boat", "firefly", long, longer]);
+    const fresh = new Play(seeds(), taught);
+    expect(welcomeBack(fresh.island)).toBeNull();
+    const back = new Play(seeds(), taught).write("lantern");
+    const line = back.things.at(-1)!.line;
+    back.move(line, "pack").move(line, "lamp");
+    expect(back.island.current).toBe(2);
+    expect(welcomeBack(new Play(back.things, world).island)).toBeNull();
+    const said = welcomeBack(back.island)!;
+    expect(said).toBe(`Welcome back! The island still knows "boat", "firefly" and "${long}".`);
+    expect(said.length).toBeLessThan(90);
+    const one = withFlags({ firefly: { glows: true, art: "lantern" } });
+    expect(welcomeBack(new Play(back.things, one).island)).toBe(
+      'Welcome back! The island still knows "firefly".',
+    );
   });
 });

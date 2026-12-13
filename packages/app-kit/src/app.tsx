@@ -67,6 +67,7 @@ export interface FileUploadInput {
 
 export type AttemptRequest =
   | { readonly action: "get" }
+  | { readonly action: "resume" }
   | { readonly action: "save"; readonly idempotencyKey: string; readonly input: unknown }
   | { readonly action: "clear"; readonly token: string };
 
@@ -76,9 +77,9 @@ export interface RetainedAttempt {
   readonly input: unknown;
 }
 
-export interface AttemptResult {
-  readonly attempt: RetainedAttempt | null;
-}
+export type AttemptResult =
+  | { readonly attempt: RetainedAttempt | null; readonly committedToken?: never }
+  | { readonly attempt: null; readonly committedToken: string };
 
 export interface PrintOptions {
   readonly height?: number;
@@ -227,12 +228,25 @@ const isFileMeta = (value: unknown): value is UploadedFileMeta =>
   typeof value.byteLength === "number" &&
   typeof value.sha256 === "string";
 
-const isAttemptResult = (value: unknown): value is AttemptResult => {
+const isAttemptResult = (
+  value: unknown,
+  action: AttemptRequest["action"],
+): value is AttemptResult => {
+  if (
+    action === "resume" &&
+    isRecord(value) &&
+    Object.keys(value).sort().join() === "attempt,committedToken" &&
+    value.attempt === null &&
+    typeof value.committedToken === "string" &&
+    /^[A-Za-z0-9_-]{43}$/.test(value.committedToken)
+  )
+    return true;
   if (!isRecord(value) || Object.keys(value).join() !== "attempt") return false;
   if (value.attempt === null) return true;
   const row = value.attempt;
   return (
     isRecord(row) &&
+    Object.keys(row).sort().join() === "idempotencyKey,input,token" &&
     typeof row.token === "string" &&
     typeof row.idempotencyKey === "string" &&
     "input" in row
@@ -717,7 +731,7 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
         return send(
           { op: "backend.attempt", ...scope, operation, request },
           invokeTimeoutMs,
-          isAttemptResult,
+          (value) => isAttemptResult(value, request.action),
         ) as Promise<AttemptResult>;
       },
       external<T = unknown>(operation: string, input: unknown = {}): Promise<ExternalReply<T>> {

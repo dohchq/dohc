@@ -253,7 +253,7 @@ async function pressIsland(
       "(() => { const r = document.querySelector('iframe').getBoundingClientRect(); return [r.left, r.top]; })()",
     )) as number[];
     const middle = (await frame.executeJavaScript(
-      `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`,
+      `(() => { const control = document.querySelector(${JSON.stringify(selector)}); control.scrollIntoView({block:"nearest",behavior:"instant"}); const r = control.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`,
     )) as number[];
     return [...corner, ...middle];
   }, selector);
@@ -584,6 +584,45 @@ test("the island's Open shows Things, a new light survives restart, and the play
         )
         .toBeGreaterThan(0.9);
     await shoot(desktop, "workshop-island-lit");
+    // The light the player chose is the one they can open and change. The
+    // island follows that record even after restarting and opening the table.
+    await pressIsland(desktop, ".island-list");
+    const listCard = () => inApp("document.querySelector('.island-bridge')?.innerText");
+    await expect.poll(listCard).toContain("Your lantern is line");
+    if (SHOT_DIR)
+      await expect
+        .poll(() => inApp("getComputedStyle(document.querySelector('.island-bridge')).opacity"))
+        .toBe("1");
+    await shoot(desktop, "workshop-island-your-list");
+    await pressIsland(desktop, ".island-bridge .island-card-actions button");
+    const lampPanel = desktop.page.getByTestId("collection-record-panel");
+    await lampPanel.getByRole("button", { name: "lantern", exact: true }).click();
+    const lampWord = lampPanel.getByRole("textbox", { name: "Word", exact: true });
+    await lampWord.fill("torch");
+    await lampWord.press("Enter");
+    await expect.poll(listCard).toContain("It's torch in Things and in the lamp now.");
+    await shoot(desktop, "workshop-island-changed-light");
+    await lampPanel.getByRole("button", { name: "torch", exact: true }).click();
+    await lampWord.fill("lantern");
+    await lampWord.press("Enter");
+    await expect.poll(listCard).toContain("Your lantern is line");
+    await pressIsland(desktop, ".island-bridge-ask summary");
+    await pressIsland(desktop, ".island-bridge-ask input");
+    await desktop.page.keyboard.type("Choir practice");
+    await pressIsland(desktop, ".island-bridge-ask button.quiet");
+    await expect
+      .poll(() => inApp("document.querySelector('.island-tock blockquote')?.textContent"))
+      .toContain("Choir practice");
+    await pressIsland(desktop, ".island-tock button.quiet");
+    await expect
+      .poll(() => inApp("document.querySelector('.island-bridge-ask input')?.value"))
+      .toBe("Choir practice");
+    await pressIsland(desktop, ".island-bridge header button");
+    await expect.poll(() => inApp("document.activeElement?.className")).toBe("island-canvas");
+    await desktop.page.getByRole("button", { name: "New app", exact: true }).click();
+    await expect(desktop.page.getByRole("button", { name: /^New list and form/ })).toBeVisible();
+    await desktop.page.keyboard.press("Escape");
+    await expect(desktop.page.getByRole("dialog", { name: "New app" })).toBeHidden();
     await pressIsland(desktop, ".island-book");
     const lantern = "dialog[open] .island-guide-records button[aria-label*='lantern']";
     await expect
@@ -611,7 +650,22 @@ test("the island's Open shows Things, a new light survives restart, and the play
     // Apply what the lamp taught to an existing record, using the panel the tree opens.
     await pressIsland(desktop, ".island-goal li.now button");
     await expect
-      .poll(() => inApp("document.querySelector('li.now')?.innerText"))
+      .poll(
+        async () => {
+          const step = String(await inApp("document.querySelector('li.now')?.innerText"));
+          // The host limits repeated opens. A fast player can try again on the same step.
+          if (
+            step.includes("Open tree") &&
+            !step.includes("record title") &&
+            String(await inApp("document.querySelector('.island-caption')?.textContent")).includes(
+              "Try again in a few seconds",
+            )
+          )
+            await pressIsland(desktop!, ".island-goal li.now button");
+          return step;
+        },
+        { timeout: 12_000 },
+      )
       .toContain("record title");
     const panel = desktop.page.getByTestId("collection-record-panel");
     await panel.getByRole("button", { name: "tree", exact: true }).click();
@@ -824,14 +878,16 @@ test("Beat 3 tracks sink/float/ledge recovery, Tock introduces itself before Set
       .poll(() => inApp(`document.querySelector(".island-goal h2")?.textContent ?? null`))
       .toBe("Make a way across the strait.");
 
-    // Beat 5: Ask Tock shows Tock's card first (never jumps straight to Settings), then keeps setup state after Wake Tock.
+    // Beat 5 shows the job before sending, then keeps it while the player visits Settings.
     await pressIsland(desktop, ".island-goal-ask button");
     await expect
       .poll(() => inApp(`document.querySelector(".island-tock h2")?.textContent ?? null`))
       .toBe("Tock, Wren's robot");
     await expect
       .poll(() => inApp(`document.querySelector(".island-tock")?.textContent ?? ""`))
-      .toContain("Wake Tock up and it'll send island jobs straight to your agent's chat.");
+      .toContain("This goes to your agent’s chat.");
+    const reviewed = await inApp("document.querySelector('.island-tock blockquote')?.textContent");
+    expect(reviewed).toBeTruthy();
     await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
 
     await pressIsland(desktop, ".island-tock .island-card-actions button:first-child");
@@ -845,7 +901,10 @@ test("Beat 3 tracks sink/float/ledge recovery, Tock introduces itself before Set
     await expect(settingsDialog).toHaveCount(0);
     await expect
       .poll(() => inApp(`document.querySelector(".island-tock")?.textContent ?? ""`))
-      .toContain("No agent is turned on yet. Add or enable one in Settings, then wake Tock up.");
+      .toContain("No agent is turned on yet. Add or enable one in Settings, then come back here.");
+    expect(await inApp("document.querySelector('.island-tock blockquote')?.textContent")).toBe(
+      reviewed,
+    );
 
     await pressIsland(desktop, ".island-tock .island-card-actions button.quiet");
     await expect

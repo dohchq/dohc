@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CircleCheck,
   CircleDashed,
+  Database,
   EyeOff,
   History,
   Link as LinkIcon,
@@ -18,10 +19,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { sharingWords } from "@dohc/interface-words/sharing";
+import type { AddressedDatasetDescription } from "@dohc/cli/dataset";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { RelayShareLinkRow, SyncStatusResult } from "../ipc/bridgeContract";
 import { activityAffectsFiles, ISLAND_APP_ROOT } from "../ipc/bridgeContract";
+import { createActivityCoalescer } from "./workspaceActivityCoalescer";
 import {
   OwnerAppPublicationResult,
   type OwnerAppPublicationRequest,
@@ -30,6 +33,7 @@ import {
   AppAccessSummary,
   CollectionPermissionCard,
   DatasetPermissionCard,
+  useAppDataset,
   ExternalCallsCard,
   ExternalNetworkCard,
   SignInRow,
@@ -189,6 +193,11 @@ type PublicationProps = {
   version?: { id: string; name: string } | null;
 };
 
+export interface AppRecords {
+  datasets: readonly AddressedDatasetDescription[];
+  onOpen(datasetPath: string, tableId: string): void;
+}
+
 type ControlProps = PublicationProps & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -197,6 +206,7 @@ type ControlProps = PublicationProps & {
   disabled?: boolean;
   hideTrigger?: boolean;
   showStatus?: boolean;
+  dataButton?: { publicationId: string | null } & Partial<AppRecords>;
 };
 
 /** Lists app source files that hold a likely secret token. It never blocks the review. */
@@ -235,7 +245,56 @@ export function OwnerAppPublication(props: ControlProps) {
   );
 }
 
-type ReviewStatus = "approved" | "changed" | null;
+type ReviewStatus = { status: "approved" | "changed"; approval: LocalPublication | null } | null;
+
+// A form can read choices from another table. Only the approved create action
+// identifies where its answers go. Leave other bindings to the full review.
+function useFormRecords(
+  { workspaceId, dataButton: data }: ControlProps,
+  approval: LocalPublication | null,
+) {
+  const [binding, more] =
+    data?.onOpen && approval && approval.publicationId === data.publicationId
+      ? approvedCapabilities(approval)
+      : [];
+  const form =
+    !more && binding?.kind === "dataset" && binding.createFields?.length === 1 ? binding : null;
+  const listed = data?.datasets?.find((entry) => entry.datasetId === form?.datasetId);
+  // A refresh returns the sidebar to page one. The form may still write to a later page.
+  const missing = listed ? undefined : form?.datasetId;
+  const { value, retry, error, pending } = useAppDataset(workspaceId, missing, {
+    key: JSON.stringify([workspaceId, missing, form?.revisionSha256]),
+    manual: true,
+  });
+  useEffect(() => {
+    if (!missing) return;
+    void retry();
+    // A move or second copy on a later page can leave page one unchanged.
+    const refresh = createActivityCoalescer(() => void retry());
+    const stop = bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
+      if (activityAffectsFiles(event)) refresh.schedule();
+    });
+    return () => {
+      stop();
+      refresh.cancel();
+    };
+  }, [missing, retry, workspaceId]);
+  const dataset = listed ?? (error ? null : value);
+  if (!form) return null;
+  if (
+    !dataset?.datasetPath ||
+    dataset.archived ||
+    (dataset.datasetAddressStatus && dataset.datasetAddressStatus !== "available")
+  )
+    return null;
+  const operationId = form.createFields![0]!.operationId;
+  const create = dataset.operations.find(
+    (op) => op.operationId === operationId && op.kind === "create",
+  );
+  if (!create) return null;
+  return { datasetPath: dataset.datasetPath, tableId: create.tableId, name: dataset.name, pending };
+}
 
 // checkLocal captures waiting edits before it reads an approved app's source, so a burst of saves in the app's folder,
 // as an agent's edit makes, runs one check once the folder settles.
@@ -258,8 +317,11 @@ function useReviewStatus(props: ControlProps): ReviewStatus {
           sourceIfApproved: true,
         });
         if (checked.kind !== "localChecked") return null;
-        if (checked.staged || checked.review === "changed") return "changed";
-        return checked.review === "approved" ? "approved" : null;
+        if (checked.staged || checked.review === "changed")
+          return { status: "changed", approval: checked.approval };
+        return checked.review === "approved"
+          ? { status: "approved", approval: checked.approval }
+          : null;
       } catch {
         return null;
       }
@@ -303,7 +365,9 @@ export function OwnerAppReviewDialog(
 }
 
 function PublicationControl(props: ControlProps) {
-  const status = useReviewStatus(props);
+  const review = useReviewStatus(props);
+  const status = review?.status;
+  const records = useFormRecords(props, review?.approval ?? null);
   const reviewHost = useContext(AppReviewCollectionContext);
   const closeDialog = () => {
     props.onOpenChange(false);
@@ -339,6 +403,23 @@ function PublicationControl(props: ControlProps) {
           )}
         </SecondaryButton>
       )}
+      {props.dataButton ? (
+        <SecondaryButton
+          size="compact"
+          data-testid="app-view-data"
+          disabled={props.disabled || records?.pending}
+          title={records ? `Open ${records.name}` : "See which data this app can use"}
+          onClick={() =>
+            records
+              ? props.dataButton?.onOpen?.(records.datasetPath, records.tableId)
+              : props.onOpenChange(true)
+          }
+          className="inline-flex items-center gap-1"
+        >
+          <Database size={12} aria-hidden className="shrink-0" />
+          {records ? "View records" : "Data"}
+        </SecondaryButton>
+      ) : null}
       {!reviewHost && props.open && !props.disabled ? (
         <PublicationDialog
           {...props}

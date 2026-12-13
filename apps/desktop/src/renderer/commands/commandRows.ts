@@ -116,7 +116,14 @@ export const COMMAND_ROWS = {
     availability: "collectionCreatable",
     group: "Create",
     icon: "collection",
-    keywords: ["database", "table", "dataset", "records"],
+    keywords: ["database", "table", "dataset", "records", "list"],
+  },
+  "new-app": {
+    label: "New app",
+    availability: "localWorkspace",
+    group: "Create",
+    icon: "app-window",
+    keywords: ["form", "signup", "list", "blank", "create"],
   },
   "quick-capture": {
     label: "Capture to Inbox",

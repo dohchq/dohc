@@ -558,6 +558,7 @@ export function useAppView(options: {
     canReload: state.status === "open" || state.status === "failed",
     canOpenInBrowser:
       publicationId !== null && (state.status === "open" || state.status === "failed"),
+    ownerPublicationId: state.status === "open" && !visitor ? publicationId : null,
     reload,
     stop: () => webview.current?.stop(),
     relaunch: () => void launch(),

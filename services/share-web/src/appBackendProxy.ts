@@ -294,7 +294,10 @@ export async function forwardAppBackend(input: {
         return error(503);
       result = { status: value.status, data: value.data };
     } else if (action === "attempt") {
-      result = parseDatasetAttemptResult(value);
+      result = parseDatasetAttemptResult(
+        value,
+        record(payload) && payload.action === "resume" ? "resume" : undefined,
+      );
     } else {
       if (!exact(value, ["file", "replayed"]) || typeof value.replayed !== "boolean")
         return error(503);

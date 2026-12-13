@@ -7,6 +7,14 @@ import {
 } from "@dohc/security-contract/dataset";
 
 export type TransactionalField = Omit<DatasetColumnField, "sqlColumn">;
+export function isFormCreate(operation: DatasetOperation): boolean {
+  return (
+    operation.kind === "create" &&
+    operation.access === "link" &&
+    !operation.readOnly &&
+    operation.rowStamp?.value !== "caller.id"
+  );
+}
 export function isGeneratedRecordIdField(field: TransactionalField): boolean {
   return field.generated === "record-id";
 }

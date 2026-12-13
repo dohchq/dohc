@@ -112,6 +112,7 @@ import {
   isEmptyValue,
   isGeneratedRecordIdField,
   object,
+  isFormCreate,
   parsePage,
   supportsInput,
   supportsSort,
@@ -2593,15 +2594,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       {fieldError(entry)}
     </div>
   );
-  const canCreateForm =
-    props.onCreateForm &&
-    operations.some(
-      (operation) =>
-        operation.kind === "create" &&
-        operation.access === "link" &&
-        !operation.readOnly &&
-        operation.rowStamp?.value !== "caller.id",
-    );
+  const canCreateForm = operations.some(isFormCreate);
   const savedPages =
     props.copy && "coverage" in props.copy && props.copy.coverage === "saved-pages";
   // The page's own controls wait for a read or a new record open in the panel. A menu row says why.
@@ -2968,6 +2961,17 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           void load({ ...query, after: null, search: nextSearch }, []),
       }}
       actions={[
+        ...(canCreateForm && props.onCreateForm
+          ? [
+              {
+                id: "form",
+                label: "Create form",
+                icon: icon(FileInput),
+                disabled: writeDisabled || editor !== null,
+                onClick: props.onCreateForm,
+              },
+            ]
+          : []),
         ...(undo && !offline
           ? [
               {

@@ -304,6 +304,7 @@ import type {
   OpenRelatedRecordRequest,
 } from "./CollectionPage";
 import { NewCollectionDialog } from "./collections/NewCollectionDialog";
+import { NewAppDialog } from "./NewAppDialog";
 import { QuickCaptureDialog, type QuickCaptureOutcome } from "./QuickCaptureDialog";
 import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import { type ShareViewRefresh, useShareDirectWrites } from "./shell/useShareDirectWrites";
@@ -493,7 +494,6 @@ import {
   moveTabToGroup,
   openTab,
   openTabBeside,
-  openTabInBackground,
   openTabOnce,
   openTabToRight,
   chatTabPath,
@@ -5459,6 +5459,16 @@ function WorkspaceShell(props: {
     [askCollectionHistory, openVirtualTab],
   );
   const clearCollectionHistory = useCallback(() => setCollectionHistoryTab(null), []);
+  const [formTab, setFormTab] = useState<{ tab: WorkbenchTab; datasetId: string } | null>(null);
+  const startForm = (datasetPath: string, tableId: string, datasetId: string) => {
+    setDialog("newApp", null);
+    const path = transactionalCollectionTabPath(datasetPath, tableId);
+    if (!openVirtualTab(path, true)) return;
+    const current = wbRef.current;
+    const group = current.editorGroups.find((entry) => entry.id === current.activeEditorGroup);
+    const tab = group?.tabs.find((entry) => entry.path === path);
+    if (tab) setFormTab({ tab, datasetId });
+  };
   const onMoreDataCollections = useCallback(() => {
     void loadMoreDatasets().catch((error) => reportCollectionsRead(error));
   }, [loadMoreDatasets, reportCollectionsRead]);
@@ -7027,8 +7037,9 @@ function WorkspaceShell(props: {
       reportShellError("dohc could not create a sketch.", error);
     }
   }, [files, folders, openFile, refreshFiles, reportShellError, workspaceId]);
+  const openNewApp = useCallback(() => setDialog("newApp", "choose"), [setDialog]);
   const creatingApp = useRef(false);
-  const createNewApp = useCallback(async () => {
+  const createBlankApp = useCallback(async () => {
     if (creatingApp.current) return;
     creatingApp.current = true;
     try {
@@ -7660,6 +7671,7 @@ function WorkspaceShell(props: {
       "new-drawing": () => void createUntitledDrawing(),
       "new-folder": requestExplorerFolder,
       "new-collection": () => setDialog("newCollection", ""),
+      "new-app": openNewApp,
       "quick-capture": () => setDialog("quickCapture", true),
       "quick-open": () => setDialog("quickOpen", true),
       "open-workspace": () => void openWorkspaceFolder(),
@@ -7731,6 +7743,7 @@ function WorkspaceShell(props: {
       onSharePath,
       toggleSidePanel,
       createUntitledDrawing,
+      openNewApp,
       openWorkspaceFolder,
       closeActiveTab,
       closeAllTabs,
@@ -7786,10 +7799,10 @@ function WorkspaceShell(props: {
   }, [commandContext, runCommand]);
   // The start surface's tiles: each kind's existing create action, where the
   // workspace allows it.
-  const createsApps = commandContext.shareView === null;
+  const createsApps = isCommandAvailable("new-app", commandContext);
   const startActions = useMemo(
     () => ({
-      ...(createsApps ? { app: createNewApp } : {}),
+      ...(createsApps ? { app: commandHandlers["new-app"] } : {}),
       ...(isCommandAvailable("new-file", commandContext)
         ? { markdown: commandHandlers["new-file"] }
         : {}),
@@ -7800,7 +7813,7 @@ function WorkspaceShell(props: {
         ? { drawing: createUntitledDrawing }
         : {}),
     }),
-    [commandContext, commandHandlers, createNewApp, createUntitledDrawing, createsApps],
+    [commandContext, commandHandlers, createUntitledDrawing, createsApps],
   );
   const { value: islandOffered } = useWorkspaceQuery(workspaceSession, {
     key: `workshop-island:${workspaceIsReady}:${isShareView}:${sharesRevision}`,
@@ -7831,14 +7844,14 @@ function WorkspaceShell(props: {
       pinnedApps: pinnedRoots,
       pinnedAppDetails: pinnedApps,
       onSetPinned: setAppPinned,
-      onNewApp: createsApps ? () => void createNewApp() : undefined,
+      onNewApp: createsApps ? openNewApp : undefined,
       onAddWorkshopIsland: islandOffered ? addIsland : undefined,
       islandUpdate: !!islandUpdate,
     }),
     [
       addIsland,
       islandUpdate,
-      createNewApp,
+      openNewApp,
       createsApps,
       islandOffered,
       pinnedApps,
@@ -11559,6 +11572,12 @@ function WorkspaceShell(props: {
                                                               : null
                                                           }
                                                           onHistoryShown={clearCollectionHistory}
+                                                          formRequest={
+                                                            formTab && formTab.tab === tab
+                                                              ? formTab.datasetId
+                                                              : undefined
+                                                          }
+                                                          onFormShown={() => setFormTab(null)}
                                                           automationFocus={
                                                             automationFocus?.dataset
                                                               ?.datasetPath ===
@@ -11602,18 +11621,28 @@ function WorkspaceShell(props: {
                                                               ? closeAboutRail
                                                               : undefined
                                                           }
-                                                          onFormCreated={(appRoot) => {
+                                                          onFormCreated={(appRoot, title) => {
                                                             void refreshFiles().catch((error) =>
                                                               reportShellError(
                                                                 "dohc could not refresh workspace files.",
                                                                 error,
                                                               ),
                                                             );
-                                                            openVirtualTab(
-                                                              siteTabPath(appRoot),
-                                                              false,
-                                                              openTabInBackground,
-                                                            );
+                                                            if (
+                                                              openVirtualTab(
+                                                                siteTabPath(appRoot),
+                                                                true,
+                                                                openTabOnce,
+                                                              )
+                                                            ) {
+                                                              appReviewCollectionHost.openReview({
+                                                                workspaceId,
+                                                                appRoot,
+                                                                title,
+                                                                versionId: currentVersionId,
+                                                                localApproval: "tab",
+                                                              });
+                                                            }
                                                           }}
                                                         />
                                                       </PreloadableFallback>
@@ -11947,6 +11976,7 @@ function WorkspaceShell(props: {
                                         onOpenCollection={(target) =>
                                           openAppCollection(groupId, path, target)
                                         }
+                                        records={{ datasets, onOpen: openDataCollection }}
                                         onAgentSetup={(agentId) =>
                                           agentId ? openAgentSettings(agentId) : openAddAgent()
                                         }
@@ -12629,16 +12659,32 @@ function WorkspaceShell(props: {
                             }}
                           />
                         ) : null}
-                        {dialog.newCollection !== undefined && (!shareView || shareViewWritable) ? (
+                        {dialog.newApp === "choose" && createsApps ? (
+                          <NewAppDialog
+                            datasets={datasets}
+                            onMore={nextDataset ? onMoreDataCollections : undefined}
+                            onClose={() => setDialog("newApp", null)}
+                            onExisting={startForm}
+                            onNewList={() => setDialog("newApp", "form")}
+                            onBlank={() => {
+                              setDialog("newApp", null);
+                              void createBlankApp();
+                            }}
+                          />
+                        ) : null}
+                        {(dialog.newCollection !== undefined &&
+                          (!shareView || shareViewWritable)) ||
+                        (dialog.newApp === "form" && createsApps) ? (
                           <NewCollectionDialog
                             workspaceId={props.workspace.workspaceId}
+                            forForm={dialog.newApp === "form"}
                             documentsOnly={!!shareView && membershipRole !== "admin"}
-                            {...(dialog.newCollection !== ""
-                              ? { initialFolder: dialog.newCollection }
-                              : {})}
-                            onClose={() => setDialog("newCollection", null)}
+                            initialFolder={dialog.newCollection}
+                            onClose={() =>
+                              setDialog(dialog.newApp === "form" ? "newApp" : "newCollection", null)
+                            }
                             onError={reportShellError}
-                            onCreated={(ref) => {
+                            onCreated={(ref, datasetId) => {
                               setDialog("newCollection", null);
                               if (ref.kind === "transactional") {
                                 void refreshDatasets().catch((error) =>
@@ -12650,9 +12696,12 @@ function WorkspaceShell(props: {
                                     error,
                                   ),
                                 );
-                                openVirtualTab(
-                                  transactionalCollectionTabPath(ref.datasetPath, ref.tableId),
-                                );
+                                if (dialog.newApp === "form" && datasetId)
+                                  startForm(ref.datasetPath, ref.tableId, datasetId);
+                                else
+                                  openVirtualTab(
+                                    transactionalCollectionTabPath(ref.datasetPath, ref.tableId),
+                                  );
                                 return;
                               }
                               const path = ref.path;

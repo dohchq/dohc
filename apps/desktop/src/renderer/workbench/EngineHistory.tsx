@@ -184,7 +184,8 @@ function engineOperationLabel(moment: EngineMomentRecord): string {
 export function engineOriginLabel(origin: EngineMomentRecord["origin"]): string {
   switch (origin) {
     case "local-file":
-      return "Edited outside dohc";
+      // A file scan also picks up sources dohc just wrote, such as a new form.
+      return "Changed on disk";
     case "restore":
       return "Restore";
     case "sync":
@@ -605,6 +606,13 @@ function approvalAgentName(change: CollectionEntry["change"]): string | undefine
     : undefined;
 }
 
+function changeAuthor(change: CollectionEntry["change"]): string | undefined {
+  const { by } = change;
+  if (!by) return undefined;
+  const author = by.person ? `${by.name} for ${by.person}` : by.name;
+  return by.app ? `${author} via ${by.app}` : author;
+}
+
 function timelineSearchText(
   item: TimelineItem,
   labelOf: (entry: CollectionEntry) => string | undefined,
@@ -616,6 +624,7 @@ function timelineSearchText(
       collectionChangeTitle(item.entry, labelOf(item.entry)),
       name,
       change.operation,
+      changeAuthor(change) ?? "",
       approvalAgentName(change) ?? "",
       change.automation ? automationName(change.automation) : "",
     ]
@@ -933,7 +942,7 @@ function ContentMark(props: { moment: EngineMomentRecord }) {
   ) : null;
 }
 
-// Origins whose label already says what happened, such as "Edited outside dohc".
+// Origins whose label already says what happened, such as "Changed on disk".
 const ACTION_ORIGINS = new Set<EngineMomentRecord["origin"]>([
   "local-file",
   "ydoc",
@@ -1461,6 +1470,7 @@ function CollectionChangeRow(props: {
 }) {
   const { name, change } = props.entry;
   const agent = approvalAgentName(change);
+  const author = changeAuthor(change);
   const title = collectionChangeTitle(props.entry, props.label);
   // Only a record change with no label names its Collection in its title,
   // and only it needs its operation's own name to say which change it was.
@@ -1470,6 +1480,7 @@ function CollectionChangeRow(props: {
   const descriptionId = useId();
   const description = [
     title,
+    author,
     agent === undefined ? undefined : authorWords("agent", agent),
     change.automation ? authorWords("automation", automationName(change.automation)) : undefined,
     unlabelled ? change.operation : name,
@@ -1487,6 +1498,15 @@ function CollectionChangeRow(props: {
       </span>
       {/* An undated row is one line, and this takes all of it beside the mark. */}
       <span data-testid="history-collection-line" className={`${LINE} overflow-hidden`}>
+        {author && (
+          <span
+            className={`min-w-0 ${GIVES_SECOND} truncate text-ink`}
+            style={PART_FLOOR}
+            title={author}
+          >
+            {author}
+          </span>
+        )}
         <span
           data-testid="history-collection-title"
           className={`min-w-0 ${GIVES_THIRD} truncate`}
@@ -1548,7 +1568,7 @@ function CollectionChangeRow(props: {
         data-testid="history-collection-open"
         aria-describedby={descriptionId}
         aria-label={`Open Collection History for ${name}`}
-        title={`Open Collection History for ${name}`}
+        title={author ? description : `Open Collection History for ${name}`}
         onClick={props.openHistory}
         className={`${frame} text-muted hover:bg-hover`}
       >

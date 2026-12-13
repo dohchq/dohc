@@ -87,7 +87,9 @@ export interface ConnectedTransactionalCollectionProps {
   onKeepCollections?(then: () => void): void;
   /** Removes the row in Notices a report with this identity left. */
   onSettled?(identity: string): void;
-  onFormCreated(appRoot: string): void;
+  onFormCreated(appRoot: string, title: string): void;
+  formRequest?: string;
+  onFormShown?(): void;
   /** Opens a workspace file in a tab, such as automations.yaml or an operation source. */
   onOpenFile(path: string): void;
   /** Opens the setting where the owner chooses which computer runs schedules. */
@@ -676,6 +678,12 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     if (historyRequest.datasetId === dataset.datasetId && owner && !copy?.offline)
       openHistory(historyRequest.focus);
   }, [historyRequest, dataset]);
+  useEffect(() => {
+    if (!props.formRequest || !dataset) return;
+    props.onFormShown?.();
+    if (owner && !copy?.offline && !dataset.archived && props.formRequest === dataset.datasetId)
+      setCreatingForm(true);
+  }, [props.formRequest, dataset, owner, copy?.offline, props.onFormShown]);
   // The view source controls are the owner's. Anyone else changes the layout on their own computer.
   const views = useCollectionTableViews({
     enabled: owner,
@@ -1413,7 +1421,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             if (result.kind !== "form-created")
               throw Error("dohc could not confirm the form files.");
             setCreatingForm(false);
-            onFormCreated(result.appRoot);
+            onFormCreated(result.appRoot, input.title);
           }}
         />
       )}

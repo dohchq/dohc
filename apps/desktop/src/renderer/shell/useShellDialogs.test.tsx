@@ -9,6 +9,7 @@ const EVERY: ShellDialogPayloads = {
   palette: true,
   quickOpen: true,
   newFile: true,
+  newApp: "choose",
   personalApps: true,
   workspaceApps: true,
   quickCapture: true,
