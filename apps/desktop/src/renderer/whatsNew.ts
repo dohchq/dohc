@@ -46,13 +46,13 @@ export const WHATS_NEW: readonly WhatsNewRelease[] = [
       },
       {
         icon: Network,
-        title: "Focus on a page in Graph",
-        body: "Explore the pages linked to one page. Choose how many links to follow in Graph settings.",
+        title: "Focus on an item in Graph",
+        body: "Focus on a page, file, or Collection to see its connections. Adjust Depth in Graph settings to follow links farther.",
       },
       {
         icon: Bot,
-        title: "Choose a T3 Code thread",
-        body: "When you add a T3 Code agent, start a new thread or connect an existing one. Review which messages dohc will forward.",
+        title: "Set up a T3 Code agent",
+        body: "See the name of a new thread before you connect. If saving the agent fails, retry without creating a second thread.",
       },
       {
         icon: ArrowDownUp,
@@ -67,7 +67,7 @@ export const WHATS_NEW: readonly WhatsNewRelease[] = [
       {
         icon: Sailboat,
         title: "Workshop Island",
-        body: 'Turn on Workshop Island when you create a workspace, then choose "Create and play". Edit records in Things to light the lighthouse and build a crossing.',
+        body: 'Turn on Workshop Island when you create a workspace, then choose "Create and play". Add and edit records in Things to light the lighthouse and build a crossing.',
       },
     ],
     fixes: [
