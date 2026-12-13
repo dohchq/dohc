@@ -1,3 +1,5 @@
+import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
+
 // The text dohc gives an agent thread (ADR 0016). Only dohc writes its lines.
 // A value another person can set is on one line as an escaped, quoted string,
 // so it cannot start a line or pass for one dohc adds. The message's own text
@@ -132,7 +134,7 @@ const ASK_THERE =
   'Your replies here stay in this thread, not in dohc. Post progress and questions in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply; their answer comes back in that thread (read it with --peek if needed).';
 
 // The reply's text goes in on stdin, so no shell reads it.
-function commandLines(message: ReplyTarget): string[] {
+function commandLines(message: ReplyTarget, body = ""): string[] {
   if (![message.thread.id, message.workspace.id, message.agentId].every(fitsCommand))
     return ["dohc can't name this chat thread in a command, so you can't reply there."];
   const { program } = message.cli;
@@ -140,11 +142,20 @@ function commandLines(message: ReplyTarget): string[] {
     return [
       "dohc can't write its program's path in a command on this computer, so you can't reply there. Do not run another program named dohc.",
     ];
-  const target = `${message.thread.id} --workspace ${message.workspace.id} --agent-id ${message.agentId}`;
+  const scope = `--workspace ${message.workspace.id} --agent-id ${message.agentId}`;
+  const target = `${message.thread.id} ${scope}`;
+  // Only the scanner's 43-character base64url references can enter the command.
+  const refs = extractChatWorkReferenceTokens(body).map((token) => token.reference);
   return [
     `Reply in that chat thread, with your text on stdin: ${program} chat reply ${target} -`,
     ASK_THERE,
     `Read it first when this message points at something you were not sent, such as a file: ${program} chat show ${target} --peek`,
+    ...(refs.length
+      ? [
+          `Look up ${refs.length > 64 ? "the first 64" : "these"} work links with ${program} links work ${scope} --json -- ${refs.slice(0, 64).join(" ")}`,
+          "For a record, read the current row by its exact recordId and type before editing. Keep the other fields and check for changes if the edit conflicts.",
+        ]
+      : []),
     ...cliNotes(message.cli),
   ];
 }
@@ -163,7 +174,7 @@ export function forwardedMessageText(message: ForwardedMessage): string {
     "",
     ...after,
     ...(after.length > 0 ? [""] : []),
-    ...commandLines(message),
+    ...commandLines(message, message.body.slice(0, MAX_BODY_CHARS)),
   ].join("\n");
 }
 

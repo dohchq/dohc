@@ -11,6 +11,7 @@ import {
   channel,
   thread,
   message,
+  shareListing,
   bridgeMock,
   renderView,
 } from "./ChatsView.testHarness";
@@ -156,7 +157,81 @@ describe("ChatsView side-pane conversation", () => {
     expect(await screen.findByRole("button", { name: "Remove link" })).toBeTruthy();
     expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
   });
-  it.each([undefined, { kind: "none" as const }])(
+  it("ignores a retry from an older workspace version", async () => {
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [openGroup], fileThreads: [] });
+    bridgeMock.makeWorkReference.mockRejectedValueOnce(new Error("Stopped")).mockResolvedValue(ref);
+    const pane = renderView(vi.fn(), vi.fn(), side);
+    const add = () => screen.findByRole("button", { name: "Reference Record in Volunteers" });
+    await userEvent.click(await add());
+    await waitFor(() => expect(pane.onError).toHaveBeenCalled());
+    const retry = pane.onError.mock.lastCall?.[2];
+    pane.rerender({ ...side, currentTabReference: { ...work, epoch: 2 } });
+    await act(async () => retry?.());
+    expect(screen.queryByRole("button", { name: "Remove link" })).toBeNull();
+    await userEvent.click(await add());
+    expect(await screen.findByRole("button", { name: "Remove link" })).toBeTruthy();
+  });
+
+  it("adds the current app to an agent chat and keeps a file when removing it", async () => {
+    const lane = { ...agent, fileLinks: { kind: "any" as const } };
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [lane], fileThreads: [] });
+    bridgeMock.makeWorkReference.mockResolvedValue(ref);
+    const onDraftsChange = vi.fn<(drafts: ChatsDrafts) => void>();
+    renderView(vi.fn(), vi.fn(), {
+      ...side,
+      initialNav: { level: "channel", channel: lane },
+      onDraftsChange,
+      currentTabReference: {
+        target: { kind: "app", path: "Apps/Signup" },
+        label: "App · Signup",
+        epoch: 1,
+      },
+    });
+    const composer = await screen.findByTestId("chats-lane-composer");
+    const file = formatChatFileReferenceToken(reference);
+    fireEvent.change(composer, { target: { value: "Use this page\n" + file } });
+    await userEvent.click(await screen.findByRole("button", { name: "Reference App · Signup" }));
+    const remove = await screen.findByRole("button", { name: "Remove link" });
+    expect(JSON.stringify(onDraftsChange.mock.lastCall?.[0])).toContain(
+      file + " @[work:" + ref + "]",
+    );
+    await userEvent.click(remove);
+    expect(JSON.stringify(onDraftsChange.mock.lastCall?.[0])).toContain(file);
+    expect(JSON.stringify(onDraftsChange.mock.lastCall?.[0])).not.toContain(ref);
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(["dm", "member", "joined"])("keeps the current record out of a %s chat", async (kind) => {
+    const lane = kind === "dm" ? { ...openGroup, kind: "dm" as const } : openGroup;
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [lane], fileThreads: [] });
+    if (kind === "joined")
+      bridgeMock.listChatChannelShares.mockResolvedValue(
+        shareListing({
+          joined: [
+            {
+              shareId: "share-1",
+              channelWireId: lane.wireId!,
+              access: "read-write",
+              granterEmail: "owner@example.com",
+              ended: false,
+            },
+          ],
+        }),
+      );
+    renderView(vi.fn(), vi.fn(), {
+      ...side,
+      initialNav: { level: "channel", channel: lane },
+      ...(kind === "member" ? { joinedWorkspace: { createsGroups: true } } : {}),
+    });
+    await screen.findByTestId("chats-lane-composer");
+    expect(screen.queryByRole("button", { name: "Reference Record in Volunteers" })).toBeNull();
+  });
+
+  it.each([
+    undefined,
+    { kind: "none" as const },
+    { kind: "shared" as const, shares: [["Volunteers"]] },
+  ])(
     "withholds a work link unless the current list grants the Group full file scope (%j)",
     async (fileLinks) => {
       bridgeMock.listChatChannels.mockResolvedValue({

@@ -14,8 +14,9 @@ import {
   makeBridge,
   shellBootstrapProps,
 } from "./DesktopWorkspaceShell.testHarness";
+import { LazyTransactionalCollection } from "./shell/lazyViews";
 import type { ChatsView } from "./workbench/ChatsView";
-import { siteTabPath } from "./workbench/workbenchState";
+import { siteTabPath, transactionalCollectionTabPath } from "./workbench/workbenchState";
 
 type ChatsViewProps = ComponentProps<typeof ChatsView>;
 
@@ -32,9 +33,10 @@ vi.mock("./workbench/ChatsView", async (importOriginal) => {
           data-variant={props.variant ?? "panel"}
           data-has-open-in-tab={props.onOpenInTab ? "yes" : "no"}
           data-current-ref={
-            props.currentTabReference && "path" in props.currentTabReference
+            props.currentTabReference &&
+            ("path" in props.currentTabReference
               ? props.currentTabReference.path
-              : ""
+              : JSON.stringify(props.currentTabReference.target))
           }
           data-open-in-setting={props.userSettings?.chats.openIn ?? ""}
         >
@@ -124,6 +126,90 @@ it("preserves unsent drafts with one live host across tab <-> side-pane handoffs
   const restoredTabInput = (await screen.findByLabelText("Tab chat draft")) as HTMLInputElement;
   expect(restoredTabInput.value).toBe("Book flights tomorrow at 9");
   expect(screen.queryByTestId("mock-side-pane-chat")).toBeNull();
+});
+
+it("keeps the open record visible and available to the conversation beside it", async ({
+  onTestFinished,
+}) => {
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const datasetPath = "Club/dataset.json",
+    tableId = id(2);
+  await LazyTransactionalCollection.preload();
+  const tab = transactionalCollectionTabPath(datasetPath, tableId);
+  const bridge = makeChatBridge({
+    ...STORED_STATE,
+    aboutVisible: false,
+    editorGroups: [{ id: "primary", tabs: [tab], activeTab: tab, size: 1 }],
+  });
+  const dataset = {
+    datasetId: id(1),
+    datasetPath,
+    name: "Club",
+    revision: 1,
+    revisionSha256: "a".repeat(64),
+    tables: [
+      {
+        tableId,
+        name: "Guests",
+        fields: [
+          { fieldId: id(3), name: "Name", type: "text" as const, required: true, unique: false },
+        ],
+      },
+    ],
+    operations: [
+      {
+        operationId: id(4),
+        tableId,
+        name: "list",
+        label: "Read",
+        kind: "read" as const,
+        access: "owner" as const,
+        readOnly: true,
+        fieldIds: [id(3)],
+      },
+    ],
+  };
+  bridge.dataset.mockImplementation(async (request) => {
+    if (request.action === "list") return { kind: "list", datasets: [dataset], nextCursor: null };
+    if (request.action === "describe") return { kind: "description", dataset };
+    if (request.action !== "invoke") throw Error("Unexpected " + request.action);
+    return {
+      kind: "invoked",
+      revision: 1,
+      replayed: false,
+      result: {
+        rows: [{ id: "007", version: 1, values: { [id(3)]: "River" } }],
+        nextCursor: null,
+      },
+    };
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(900);
+  renderWithSettings(bridge, DEFAULT_USER_SETTINGS);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Open River" }, { timeout: 4000 }));
+  const panel = () => screen.getByTestId("collection-record-panel");
+  expect(panel().textContent).toContain("River");
+  await user.click(screen.getByTestId("activity-chats"));
+  const trip = await within(screen.getByTestId("side-panel")).findByTestId("explorer-chat-row");
+  fireEvent.contextMenu(trip);
+  await user.click(await screen.findByRole("menuitem", { name: "Open beside" }));
+  const pane = await screen.findByTestId("mock-side-pane-chat");
+  const target = { kind: "data", expectedDatasetId: dataset.datasetId, datasetPath, tableId };
+  await waitFor(() =>
+    expect(JSON.parse(pane.dataset.currentRef || "null")).toEqual({ ...target, recordId: "007" }),
+  );
+  expect(panel().closest("[hidden]")).toBeNull();
+  fireEvent.keyDown(panel(), { key: "Escape" });
+  await waitFor(() => expect(JSON.parse(pane.dataset.currentRef || "null")).toEqual(target));
+  await user.click(screen.getByRole("button", { name: "Open River" }));
+  expect(screen.getByTestId("mock-side-pane-chat")).toBe(pane);
+  await waitFor(() =>
+    expect(JSON.parse(pane.dataset.currentRef || "null")).toEqual({ ...target, recordId: "007" }),
+  );
 });
 
 it("reports share-URL lookup failures with Try again without blocking another visible split app", async () => {

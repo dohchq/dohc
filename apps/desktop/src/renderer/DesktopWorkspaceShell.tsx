@@ -9634,6 +9634,7 @@ function WorkspaceShell(props: {
     !shareView &&
     focusedTab?.kind === "chat" &&
     (focusedTab.target.kind === "channel" || focusedTab.target.kind === "dm");
+  const chatBesideData = wb.aboutVisible && sidePaneChat !== null && !shareView;
   const aboutHasSubject =
     sidePaneChat !== null ||
     activeDocumentPath !== null ||
@@ -11559,7 +11560,7 @@ function WorkspaceShell(props: {
                                                           datasetPath={groupTab.datasetPath}
                                                           tableId={groupTab.tableId}
                                                           onCurrentData={
-                                                            activeSidePaneChat &&
+                                                            chatBesideData &&
                                                             tabPath === focusedTabPath &&
                                                             editorGroup.id === wb.activeEditorGroup
                                                               ? setCurrentData
@@ -11654,10 +11655,11 @@ function WorkspaceShell(props: {
                                                           suppressRightPanel={
                                                             wb.aboutVisible &&
                                                             aboutHasSubject &&
+                                                            !chatBesideData &&
                                                             isRightmostGroup
                                                           }
                                                           onOpenRightPanel={
-                                                            isRightmostGroup
+                                                            isRightmostGroup && !chatBesideData
                                                               ? closeAboutRail
                                                               : undefined
                                                           }

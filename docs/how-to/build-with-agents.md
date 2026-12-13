@@ -29,6 +29,12 @@ Open **Review app** in dohc. Check the source and the actions the app requests. 
 
 Mark one guest as paid. Open **Guests** in dohc and look for the same checkmark. If the value didn't change, ask the agent to check which Collection the app writes to.
 
+### Hand off one guest
+
+Open one guest's record in your Data Collection. In the sidebar, right-click your agent's chat and choose **Open beside**. Use the **+** beside **Record in Guests**. Check the link in your draft. You can remove it before you send.
+
+Ask your agent to fix a spelling mistake and keep your Paid choice. The link points to that record even if two guests have the same name. It gives the agent no new access. Check the result in the Collection's **History**. Expand the edit to see what changed and choose **Undo edit** to reverse it.
+
 Try adding an arrival date next. Review the changes before you approve them.
 
 ## Install the public dohc Agent Skill
@@ -42,6 +48,7 @@ Copy the whole `skills/dohc` folder into your tool's skills directory, such as `
 | What you want to do | MCP tools |
 | --- | --- |
 | Find and edit a page | `dohc_search_workspace`, `dohc_read_document`, `dohc_edit_document` |
+| Follow a record or app link from chat | `dohc_links_work` |
 | Work with records | `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset` |
 | Build and check an app | `dohc_create_app`, `dohc_test_app`, `dohc_publish_app` |
 | Compare changes | `dohc_create_version`, `dohc_compare_version`, `dohc_merge_version` |

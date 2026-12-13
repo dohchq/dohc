@@ -32,6 +32,8 @@ export function createDescribeWorkReferencesHandler<
   ): Promise<LinksWorkResult> => {
     const views = await deps.withEngineAdapter(operation.workspace, async (adapter) => {
       const activeVersionId = (await adapter.getActiveVersion({ workspaceId }))?.id ?? null;
+      if (agent && !activeVersionId)
+        return references.map((reference) => workReferenceView(reference, null));
       const found = await Promise.all(
         references.map(async (reference) => {
           const resolution = await adapter.resolveWorkReference({
@@ -63,7 +65,6 @@ export function createDescribeWorkReferencesHandler<
                 ? view.open.path
                 : null;
           return path &&
-            activeVersionId &&
             !isSharedWithMePath(path) &&
             validateUserReadPath(path, { platform: process.platform }).ok
             ? view

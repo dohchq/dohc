@@ -671,6 +671,13 @@ it("links and resolves a record without turning a text id into a number", () => 
     verb: "linksWork",
     references: [ref],
   });
+  const dashed = "--" + "x".repeat(41);
+  expect(
+    parseCliArguments(
+      ["links", "work", "--workspace", "ws-1", "--agent-id", "chief", "--json", "--", dashed],
+      {},
+    ),
+  ).toMatchObject({ verb: "linksWork", references: [dashed], workspaceId: "ws-1" });
   for (const args of [
     ["links", "work"],
     ["links", "work", "no"],
