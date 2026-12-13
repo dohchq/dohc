@@ -426,7 +426,10 @@ for (const theme of ["light", "dark"] as const) {
         )
         .toBe("Press any key");
       expect(review.seen.review).toBe(false);
-      await expect(actions).toHaveCount(0);
+      await actions.click();
+      await expect(page.getByRole("menuitem", { name: "New app", exact: true })).toBeVisible();
+      await expect(add).toHaveCount(0);
+      await page.keyboard.press("Escape");
       await shoot(desktop, `workshop-island-added-${theme}`);
       await pressIsland(desktop, ".island-launch button:nth-child(2)");
       const beside = page.getByRole("region", { name: "Editor group 2" });
