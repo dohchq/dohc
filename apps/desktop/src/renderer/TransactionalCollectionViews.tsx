@@ -6,7 +6,7 @@ import {
   type CollectionCellChange,
 } from "@dohc/collection-views";
 import type { TableCellStatuses } from "@dohc/collection-views/table";
-import { nearestRecordDay } from "@dohc/collection-views/calendar-dates";
+import { nearestRecordDay, parseIsoDate } from "@dohc/collection-views/calendar-dates";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { CollectionRecordGroup } from "@dohc/workspace-contracts";
 import type { CollectionTableView } from "./collectionTableViews";
@@ -54,6 +54,7 @@ interface Props {
   onOpen(row: TransactionalRow): void;
   /** The record the page shows open in its panel, by its key. Its card or entry is marked. */
   openRecord?: string | null;
+  recordDay?: AppBackendJson;
   onMove(row: TransactionalRow, fieldId: string, value: AppBackendJson): void;
   canMove(fieldId: string): boolean;
   cellStatuses: TableCellStatuses;
@@ -74,7 +75,9 @@ const beginning = (): Position => ({ after: null, history: [] });
 
 /** A board requests each visible group; a calendar requests its visible date range. Neither reuses a table page. */
 export function TransactionalCollectionViews(props: Props) {
-  const [month, setMonth] = useState(() => new Date());
+  const [month, setMonth] = useState(
+    () => (typeof props.recordDay === "string" && parseIsoDate(props.recordDay)) || new Date(),
+  );
   const placed = useRef(false);
   const [calendarMode, setCalendarMode] = useState<CalendarViewMode>("month");
   const [offset, setOffset] = useState(0),

@@ -294,6 +294,63 @@ it("shows offline attachments as unavailable and never asks the host for file by
 });
 
 describe("a Data Collection's table", () => {
+  it("filters a numeric field including zero and exposes only fields the reader can see", async () => {
+    const { invoke } = setup();
+    await screen.findByText("Alice");
+    invoke.mockImplementation(async (request) => {
+      const filter = (request.input as { filters?: { fieldId: string; value: unknown }[] })
+        .filters?.[0];
+      if (!filter) return { result: twoRecords() };
+      if (filter.fieldId !== amount || typeof filter.value !== "number")
+        throw new Error("Expected a numeric amount");
+      return { result: filter.value === 5 ? page() : { rows: [], nextCursor: null } };
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Options for Amount" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: /Filter by this field/, hidden: true }),
+    );
+    const form = within(screen.getByRole("dialog", { name: "Filter records" }));
+    expect(form.queryByText("Private note")).toBeNull();
+    const field = form.getByLabelText("Filter value");
+    fireEvent.change(field, { target: { value: "0" } });
+    fireEvent.click(form.getByRole("button", { name: "Apply filter" }));
+    await screen.findByText(/No matching records/);
+    fireEvent.click(screen.getByRole("button", { name: "Edit filter Amount is 0" }));
+    fireEvent.change(screen.getByLabelText("Filter value"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply filter" }));
+    await screen.findByText("Alice");
+    expect(screen.queryByText("Bea")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove Amount is 5" }));
+    await screen.findByText("Bea");
+  });
+
+  it("remembers a personal column order across a reopen and can restore the original layout", async () => {
+    const columnNames = () =>
+      within(grid())
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent)
+        .filter(Boolean);
+    async function choose(header: string, command: string) {
+      fireEvent.click(screen.getByRole("button", { name: "Options for " + header }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: command, hidden: true }));
+    }
+    const { unmount } = setup();
+    await screen.findByText("Alice");
+    await choose("Status", "Move to first column");
+    expect(columnNames().slice(0, 3)).toEqual(["Status", "Name", "Amount"]);
+    expect(cell("Name").textContent).toContain("Alice");
+    unmount();
+    const elsewhere = setup({ workspaceId: "workspace-B" });
+    await screen.findByText("Alice");
+    expect(columnNames().slice(0, 3)).toEqual(["Name", "Amount", "Status"]);
+    elsewhere.unmount();
+    setup();
+    await screen.findByText("Alice");
+    expect(columnNames().slice(0, 3)).toEqual(["Status", "Name", "Amount"]);
+    await choose("Name", "Reset column layout");
+    expect(columnNames().slice(0, 3)).toEqual(["Name", "Amount", "Status"]);
+  });
+
   it("shows only approved fields, and gives a field with no edit operation no way to change it, by click or by key", async () => {
     const invoke = vi.fn(
       async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => ({

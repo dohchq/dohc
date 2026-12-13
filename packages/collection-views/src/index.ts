@@ -30,6 +30,7 @@ export {
   type TableRowChangeMark,
   type TableViewProps,
 } from "./table/TableView";
+export type { TableColumnMenu } from "./table/FieldHeader";
 export { BoardView, type BoardViewProps } from "./board/BoardView";
 export {
   CalendarView,

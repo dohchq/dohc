@@ -26,7 +26,8 @@
   box-shadow: inset 0 -2px var(--grid-key);
 }
 
-.dohc-grid-head :is([aria-sort], [data-highlighted]) :is(svg, button) {
+.dohc-grid-head :is([aria-sort], [data-highlighted]) > button :is(svg,span),
+.dohc-grid-head :is([aria-sort], [data-highlighted]) > button {
   color: var(--grid-key);
 }
 
@@ -118,4 +119,37 @@
 .dohc-collection-grid[data-scrolled] .dohc-grid-cell.sticky {
   box-shadow: 5px 0 8px -6px color-mix(in srgb, var(--dohc-ink) 40%, transparent);
   border-right-color: var(--dohc-line);
+}
+
+.dohc-grid-head [role="columnheader"]:hover {
+  background-color: var(--grid-hover);
+}
+.dohc-grid-head [draggable="true"] {
+  cursor: grab;
+}
+.dohc-grid-head [data-insert="before"] {
+  box-shadow: inset 3px 0 var(--grid-key);
+}
+.dohc-grid-head [data-insert="after"] {
+  box-shadow: inset -3px 0 var(--grid-key);
+}
+.dohc-field-menu {
+  position: absolute;
+  right: 4px;
+  background-color: inherit;
+  border-radius: 5px;
+  opacity: 0;
+}
+.dohc-field-menu[data-start] {
+  left: 4px;
+  right: auto;
+}
+.dohc-grid-head [role="columnheader"]:is(:hover, :focus-within) .dohc-field-menu,
+.dohc-field-menu:has(button[aria-expanded="true"]) {
+  opacity: 1;
+}
+@media (hover: none) {
+  .dohc-field-menu {
+    opacity: 1;
+  }
 }

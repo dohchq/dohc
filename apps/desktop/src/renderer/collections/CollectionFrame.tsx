@@ -129,18 +129,20 @@ export interface CollectionFrameAction {
   id: string;
   label: string;
   icon?: ReactNode;
-  onClick: () => void;
+  onClick: (opener: HTMLButtonElement) => void;
   disabled?: boolean;
 }
 
 export interface CollectionFrameQueryChip {
   id: string;
   label: string;
+  onEdit?: (opener: HTMLButtonElement) => void;
   onRemove?: () => void;
 }
 
 export interface CollectionFrameActiveQuery {
   items: readonly CollectionFrameQueryChip[];
+  disabled?: boolean;
   onClearAll?: () => void;
 }
 
@@ -162,6 +164,8 @@ export interface CollectionFrameProps extends Omit<HTMLAttributes<HTMLElement>, 
   viewField?: CollectionFrameViewField;
   activeQuery?: CollectionFrameActiveQuery;
   search?: {
+    label?: string;
+    hint?: string;
     value: string;
     onChange: (value: string) => void;
     onSubmit: (value?: string) => void;
@@ -297,7 +301,7 @@ export function CollectionFrame({
                 aria-label={action.label}
                 title={action.label}
                 disabled={action.disabled}
-                onClick={action.onClick}
+                onClick={(event) => action.onClick(event.currentTarget)}
                 className="inline-flex shrink-0 items-center gap-1.5 @max-[540px]/collection:px-2"
               >
                 {action.icon}
@@ -358,7 +362,7 @@ export function CollectionFrame({
                 key={action.id}
                 size="toolbar"
                 disabled={action.disabled}
-                onClick={action.onClick}
+                onClick={(event) => action.onClick(event.currentTarget)}
                 title={action.label}
                 aria-label={action.label}
                 className="inline-flex shrink-0 items-center gap-1.5"
@@ -391,19 +395,35 @@ export function CollectionFrame({
       {activeQuery && activeQuery.items.length > 0 ? (
         <div
           data-testid="collection-active-query"
-          className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line bg-panel/40 px-5 py-1.5"
+          className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-auto border-b border-line bg-panel/40 px-4 py-1.5"
         >
           {activeQuery.items.map((item) => (
             <span
               key={item.id}
               className="inline-flex h-6 items-center gap-1 rounded-md border border-line bg-bg px-2 text-[12px] text-ink"
             >
-              <span className="max-w-48 truncate">{item.label}</span>
+              {item.onEdit ? (
+                <button
+                  type="button"
+                  className="max-w-56 truncate hover:text-hue-teal"
+                  title={item.label}
+                  aria-label={`Edit filter ${item.label}`}
+                  disabled={activeQuery.disabled}
+                  onClick={(event) => item.onEdit?.(event.currentTarget)}
+                >
+                  {item.label}
+                </button>
+              ) : (
+                <span className="max-w-56 truncate" title={item.label}>
+                  {item.label}
+                </span>
+              )}
               {item.onRemove ? (
                 <button
                   type="button"
                   aria-label={`Remove ${item.label}`}
                   title={`Remove ${item.label}`}
+                  disabled={activeQuery.disabled}
                   onClick={item.onRemove}
                   className="-mr-0.5 grid size-4 place-items-center rounded text-subtle transition-colors duration-75 hover:bg-hover hover:text-ink"
                 >
@@ -415,6 +435,7 @@ export function CollectionFrame({
           {activeQuery.onClearAll ? (
             <button
               type="button"
+              disabled={activeQuery.disabled}
               onClick={activeQuery.onClearAll}
               className="rounded px-1.5 py-0.5 text-[12px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink"
             >
@@ -538,8 +559,9 @@ function SearchBox({
       }}
     >
       <input
-        aria-label="Search records"
-        placeholder="Search records"
+        aria-label={search.label ?? "Search records"}
+        title={search.hint}
+        placeholder={search.label ?? "Search records"}
         type="search"
         maxLength={200}
         disabled={search.disabled}
@@ -1006,7 +1028,7 @@ const POPOVER_WIDTH_PX = 272;
  * closes as a menu does: Escape, a press outside, focus leaving, or the
  * anchor again, and focus then returns to the anchor. While `held`, it stays.
  */
-function Popover(props: {
+export function Popover(props: {
   anchor: RefObject<HTMLElement | null>;
   label: string;
   held: boolean;

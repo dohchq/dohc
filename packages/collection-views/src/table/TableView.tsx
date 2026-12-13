@@ -15,8 +15,6 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type { Range } from "@tanstack/react-virtual";
 import {
-  ArrowDown,
-  ArrowUp,
   Grid2X2,
   Bot,
   CircleAlert,
@@ -46,13 +44,13 @@ import { RangeSummary } from "./RangeSummary";
 import { deriveColumns } from "../columns";
 import { recordLabel } from "../recordLabel";
 import type { CollectionQueryExecutor } from "../store";
-import { Tooltip, useTooltip } from "../tooltip";
+import { FieldHeader, type TableColumnMenu } from "./FieldHeader";
 import {
   replayedSelection,
   useCarriedSelections,
   type CarriedSelection,
 } from "../useAcknowledgedSelection";
-import { FieldTypeIcon } from "../values";
+import { fitColumn, clampWidth, MIN_COLUMN_WIDTH, useTableLayout } from "./useTableLayout";
 import {
   asText,
   CellEditor,
@@ -265,6 +263,9 @@ export interface TableViewProps {
   sort?: CollectionQuerySort[];
   /** A view definition's visible field names; omit for every schema field. */
   visibleFields?: readonly string[] | null;
+  /** A personal layout scoped by the host to one workspace, collection and view. */
+  layoutKey?: string;
+  renderColumnMenu?: (actions: TableColumnMenu) => ReactNode;
   onSortChange?: (sort: CollectionQuerySort[]) => void;
   onCellChange?: (change: CollectionCellChange) => number;
   /**
@@ -389,8 +390,6 @@ export interface TableViewProps {
 const TABLE_FEATURES = tableFeatures({});
 /** The first field names the record, so it gets room to read. */
 const TITLE_COLUMN_WIDTH = 260;
-const MIN_COLUMN_WIDTH = 72;
-const MAX_COLUMN_WIDTH = 640;
 const ROW_HEIGHT = 36;
 const HEADER_HEIGHT = 36;
 /** How close to the end of the loaded rows `onNearEnd` starts firing. */
@@ -417,9 +416,6 @@ function defaultColumnWidth(field: FieldDefinition, index: number): number {
       return 112;
   }
 }
-
-const clampWidth = (width: number) =>
-  Math.round(Math.max(MIN_COLUMN_WIDTH, Math.min(MAX_COLUMN_WIDTH, width)));
 
 // Relation editing needs query access to the related collection; without an
 // executor the cell stays read-only. Checkboxes commit through onChange and
@@ -926,151 +922,13 @@ interface EditingCell extends TableCell {
   typed?: string;
 }
 
-function ResizeHandle(props: {
-  name: string;
-  width: number;
-  onResize: (width: number) => void;
-  onReset: () => void;
-}) {
-  const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
-  return (
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={`Resize ${props.name}`}
-      className="absolute -right-[3px] top-0 z-10 h-full w-1.5 cursor-col-resize bg-transparent transition-colors duration-75 hover:bg-accent/40"
-      onClick={(event) => event.stopPropagation()}
-      onDoubleClick={(event) => {
-        event.stopPropagation();
-        props.onReset();
-      }}
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        event.stopPropagation();
-        drag.current = {
-          pointerId: event.pointerId,
-          startX: event.clientX,
-          startWidth: props.width,
-        };
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-      }}
-      onPointerMove={(event) => {
-        if (!drag.current || drag.current.pointerId !== event.pointerId) return;
-        const delta = event.clientX - drag.current.startX;
-        props.onResize(clampWidth(drag.current.startWidth + delta));
-      }}
-      onPointerUp={(event) => {
-        if (drag.current?.pointerId === event.pointerId) drag.current = null;
-      }}
-      onPointerCancel={(event) => {
-        if (drag.current?.pointerId === event.pointerId) drag.current = null;
-      }}
-    />
-  );
-}
-
-function FieldHeader(props: {
-  highlighted: boolean;
-  name: string;
-  type: FieldDefinition["type"];
-  width: number;
-  stickyLeft: number | null;
-  sorted: "asc" | "desc" | null;
-  mark: TableFieldMark | undefined;
-  /** Absent, the header is a label: a button field, or one the host cannot sort by. */
-  onSort: (() => void) | undefined;
-  onResize: (width: number) => void;
-  onResetWidth: () => void;
-}) {
-  const { mark, sorted, stickyLeft } = props;
-  const tooltip = useTooltip();
-  const end = props.type === "number" ? " justify-end" : "";
-  const stickyClass = stickyLeft !== null ? "sticky z-30 bg-bg" : "relative";
-  const style =
-    stickyLeft !== null ? { width: props.width, left: stickyLeft } : { width: props.width };
-  const handle = (
-    <ResizeHandle
-      name={props.name}
-      width={props.width}
-      onResize={props.onResize}
-      onReset={props.onResetWidth}
-    />
-  );
-  if (!props.onSort) {
-    return (
-      <div
-        role="columnheader"
-        data-highlighted={props.highlighted || undefined}
-        className={`${stickyClass} flex h-full shrink-0 items-center gap-2 border-b border-r border-line px-2 text-[12px] text-muted last:border-r-0${end}`}
-        style={style}
-        {...(mark ? tooltip.hoverProps : {})}
-      >
-        <FieldTypeIcon type={props.type} className="shrink-0 text-subtle" />
-        <span className="truncate">{props.name}</span>
-        {mark ? (
-          // With no sort control to describe, the mark takes focus for its words.
-          <span
-            role="img"
-            tabIndex={0}
-            aria-label={mark.label}
-            data-testid="table-field-mark"
-            className="inline-flex shrink-0 rounded"
-            {...tooltip.focusProps}
-          >
-            {mark.icon}
-          </span>
-        ) : null}
-        {mark ? <Tooltip {...tooltip.tooltipProps}>{mark.label}</Tooltip> : null}
-        {handle}
-      </div>
-    );
-  }
-  return (
-    <div
-      role="columnheader"
-      data-highlighted={props.highlighted || undefined}
-      aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
-      className={`${stickyClass} shrink-0 border-b border-r border-line last:border-r-0`}
-      style={style}
-      {...(mark ? tooltip.hoverProps : {})}
-    >
-      <button
-        type="button"
-        className={`flex h-full w-full items-center gap-2 px-2 text-left text-[12px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink${end}`}
-        onClick={props.onSort}
-        {...(mark ? tooltip.focusProps : {})}
-      >
-        <FieldTypeIcon type={props.type} className="shrink-0 text-subtle" />
-        <span className="truncate">{props.name}</span>
-        {mark ? (
-          <span aria-hidden="true" data-testid="table-field-mark" className="inline-flex shrink-0">
-            {mark.icon}
-          </span>
-        ) : null}
-        {sorted ? (
-          <span
-            aria-hidden="true"
-            className={`inline-flex shrink-0 text-accent ${end ? "order-first mr-auto" : "ml-auto"}`}
-          >
-            {sorted === "asc" ? (
-              <ArrowUp size={13} strokeWidth={2} />
-            ) : (
-              <ArrowDown size={13} strokeWidth={2} />
-            )}
-          </span>
-        ) : null}
-      </button>
-      {mark ? <Tooltip {...tooltip.tooltipProps}>{mark.label}</Tooltip> : null}
-      {handle}
-    </div>
-  );
-}
-
 export function TableView({
   schema,
   records,
   sort,
   visibleFields,
+  layoutKey,
+  renderColumnMenu,
   onSortChange,
   onCellChange,
   onDraftAbandoned,
@@ -1107,13 +965,14 @@ export function TableView({
   rowOffset = 0,
   onPasteRows,
 }: TableViewProps) {
-  const fields = useMemo(() => deriveColumns(schema, visibleFields), [schema, visibleFields]);
+  const visible = useMemo(() => deriveColumns(schema, visibleFields), [schema, visibleFields]);
+  const layout = useTableLayout(visible, layoutKey);
+  const { fields, widths: resizedWidths } = layout;
   const [viewport, setViewport] = useState(0);
   const gutter = onOpenRecord
     ? Math.max(40, 16 + 8 * String(rowOffset + records.length).length)
     : 0;
   const addFieldWidth = !onAddField ? 0 : viewport && viewport < 600 ? 40 : 110;
-  const [resizedWidths, setResizedWidths] = useState<Record<string, number>>({});
   const widths = useMemo(() => {
     const preferred = fields.map((field, index) =>
       Object.hasOwn(resizedWidths, field.name)
@@ -1138,7 +997,9 @@ export function TableView({
       const limit =
         fields.length === 1
           ? room - addFieldWidth
-          : Math.min(Math.floor(room * 0.48), Math.max(120, room - 280));
+          : Object.hasOwn(resizedWidths, fields[i]!.name)
+            ? Math.max(120, room - 240)
+            : Math.min(Math.floor(room * 0.48), Math.max(120, room - 280));
       return Math.min(natural, Math.max(MIN_COLUMN_WIDTH, limit));
     });
   }, [fields, resizedWidths, viewport, gutter, addFieldWidth]);
@@ -2204,17 +2065,6 @@ export function TableView({
   }, [onNearEnd, lastRenderedIndex, records.length]);
 
   const primarySort = sort?.[0];
-  const toggleSort = (fieldName: string) => {
-    if (!onSortChange) return;
-    if (primarySort?.field !== fieldName) {
-      onSortChange([{ field: fieldName, direction: "asc" }]);
-    } else if (primarySort.direction === "asc") {
-      onSortChange([{ field: fieldName, direction: "desc" }]);
-    } else {
-      onSortChange([]);
-    }
-  };
-
   // The words of the selected cell's status, while no editor covers them.
   const note =
     at && editing === null && selectedStatus && selectedStatus.state !== "pending"
@@ -2436,22 +2286,24 @@ export function TableView({
                 key={field.name}
                 highlighted={at?.column === index || !!range?.columns.has(field.name)}
                 name={label}
-                type={field.type}
+                field={field}
                 width={columnWidth(index)}
                 stickyLeft={index === 0 ? gutter : null}
                 sorted={sorts && primarySort?.field === field.name ? primarySort.direction : null}
                 mark={field.type === "button" ? undefined : fieldMarks?.get(field.name)}
-                onSort={sorts ? () => toggleSort(field.name) : undefined}
-                onResize={(width) =>
-                  setResizedWidths((current) => ({ ...current, [field.name]: width }))
+                sort={
+                  sorts && onSortChange
+                    ? (direction) =>
+                        onSortChange(direction ? [{ field: field.name, direction }] : [])
+                    : undefined
                 }
-                onResetWidth={() =>
-                  setResizedWidths((current) => {
-                    if (!(field.name in current)) return current;
-                    const { [field.name]: _removed, ...rest } = current;
-                    return rest;
-                  })
-                }
+                menu={renderColumnMenu}
+                index={index}
+                layout={layout}
+                fit={() => {
+                  const width = fitColumn(scrollRef.current, index, label);
+                  if (width !== undefined) layout.resize(field.name, width);
+                }}
               />
             );
           })}
