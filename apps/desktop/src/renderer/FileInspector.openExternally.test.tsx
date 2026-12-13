@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { setupFileInspectorTests } from "./FileInspector.environment-fixture";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
@@ -13,6 +13,28 @@ afterEach(async () => {
   cleanup();
   await settleAfterUnmount();
   vi.unstubAllGlobals();
+});
+
+it("retries a failed recording and clears its error on workspace change", () => {
+  vi.stubGlobal("dohcDesktop", {
+    platform: "linux",
+    onWorkspaceActivity: vi.fn(() => () => undefined),
+  });
+  const show = (workspaceId: string) => (
+    <FileInspector workspaceId={workspaceId} path="Club/Opening.wav" />
+  );
+  const { rerender } = render(show("one"));
+  const player = screen.getByTestId("view-audio");
+  fireEvent.error(player);
+  expect(screen.getByRole("alert").textContent).toContain("audio");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  const retry = screen.getByLabelText("Opening.wav");
+  expect(retry.getAttribute("src")).not.toBe(player.getAttribute("src"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.error(retry);
+  rerender(show("two"));
+  expect(screen.getByLabelText("Opening.wav").getAttribute("src")).toContain("dohc-file://two/");
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 describe("Read-only copy beside Open externally", () => {
