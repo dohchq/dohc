@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1402,7 +1403,7 @@ function NewMessageForAccount(props: NewMessageProps) {
           if (!current) return;
           if (goStraight.current && resolved.conversationId && !draftRef.current.trim()) {
             goStraight.current = false;
-            openConversation.current(resolved.conversationId, directPersonName(resolved.person));
+            openConversation.current?.(resolved.conversationId, directPersonName(resolved.person));
             return;
           }
           setResolution({ memberId: pick, ...resolved });
@@ -1436,8 +1437,14 @@ function NewMessageForAccount(props: NewMessageProps) {
   const [draft, setDraftState] = useState(() => store.draft("new"));
   const draftRef = useRef(draft);
   draftRef.current = draft;
-  const openConversation = useRef(props.onOpenConversation);
-  openConversation.current = props.onOpenConversation;
+  // A first message can finish sending after the user has moved to another chat.
+  const openConversation = useRef<NewMessageProps["onOpenConversation"] | null>(null);
+  useLayoutEffect(() => {
+    openConversation.current = props.onOpenConversation;
+    return () => {
+      openConversation.current = null;
+    };
+  }, [props.onOpenConversation]);
   const setDraft = (value: string) => {
     goStraight.current = false;
     setDraftState(value);
@@ -1499,7 +1506,7 @@ function NewMessageForAccount(props: NewMessageProps) {
         finishSend({ committed: true, viewer: sender });
         reporting.current.onClearError?.(sendIdentity);
         void store.refresh();
-        openConversation.current(result.conversationId, to);
+        openConversation.current?.(result.conversationId, to);
       } catch (cause) {
         // The words stay in the composer. A failure that lands after the account changed only takes its notice back.
         if (session !== store.session()) {

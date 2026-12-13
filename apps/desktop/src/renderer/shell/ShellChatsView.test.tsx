@@ -16,6 +16,7 @@ vi.hoisted(() => {
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { deferred } from "../../testing/deferred";
 import type { WorkspaceUiState } from "../../ipc/bridgeContract";
 import { WORKSPACE, makeBridge, renderShell } from "../DesktopWorkspaceShell.testHarness";
 // The shell loads Chats and the open b.md tab's read view and editor lazily.
@@ -132,59 +133,85 @@ describe("Chats in the unified sidebar and Full Chats tab", () => {
     expect(screen.queryByTestId("chats-page-empty")).toBeNull();
   });
 
-  it("keeps People and the conversation in Chats when starting a direct message", async () => {
-    const bridge = bridgeWithChannels(null);
-    const person = { personId: "sam", name: "Sam", blocked: false };
-    Object.assign(bridge, {
-      directConversations: async () => ({
-        available: true,
-        scope: "a".repeat(64),
-        viewerId: "me",
-        conversations: [],
-      }),
-      workspaceMembers: async () => ({
-        status: "ready",
-        view: {
-          workspaceId: WORKSPACE.workspaceId,
-          workspaceName: "Work",
-          viewer: { memberId: "me", role: "owner" },
-          memberLevel: "edit",
-          inviteLink: null,
-          groupRules: null,
-          people: [
-            {
-              memberId: "sam",
-              name: "Sam",
-              role: "member",
-              state: "active",
-              email: "sam@example.com",
-              paletteSlot: 0,
-              invitedAtMs: null,
-              joinedAtMs: 1,
-              removedAtMs: null,
-            },
-          ],
-        },
-      }),
-      directResolve: async () => ({ conversationId: "conversation-sam", person }),
-      directHistory: async () => ({
-        conversationId: "conversation-sam",
-        messages: [],
-        more: false,
-      }),
-    });
-    const user = userEvent.setup();
-    renderShell(bridge);
-    await user.click(await screen.findByTestId("activity-chats"));
-    await user.click(await screen.findByTestId("chats-new-dm-action"));
-    await screen.findByTestId("chats-dm-new");
-    expect(screen.getAllByTestId(/^tab-dohc:\/\/chats/)).toHaveLength(1);
-    await user.click(await screen.findByTestId("chats-dm-new-member"));
-    await user.click(await screen.findByTestId("chats-dm-new-open-existing"));
-    await screen.findByTestId("chats-dm-view");
-    expect(screen.getByTestId("chats-dms-section")).toBeTruthy();
-    expect(screen.getAllByTestId(/^tab-dohc:\/\/chats/)).toHaveLength(1);
-  });
+  it.each(["open existing", "send", "switch while sending"])(
+    "keeps the chosen conversation in Chats from People: %s",
+    async (action) => {
+      const started = deferred<{ conversationId: string }>();
+      const directStart = vi.fn(() => started.promise);
+      const bridge = bridgeWithChannels(null);
+      const person = { personId: "sam", name: "Sam", blocked: false };
+      Object.assign(bridge, {
+        directConversations: async () => ({
+          available: true,
+          scope: "a".repeat(64),
+          viewerId: "me",
+          conversations: [],
+        }),
+        workspaceMembers: async () => ({
+          status: "ready",
+          view: {
+            workspaceId: WORKSPACE.workspaceId,
+            workspaceName: "Work",
+            viewer: { memberId: "me", role: "owner" },
+            memberLevel: "edit",
+            inviteLink: null,
+            groupRules: null,
+            people: [
+              {
+                memberId: "sam",
+                name: "Sam",
+                role: "member",
+                state: "active",
+                email: "sam@example.com",
+                paletteSlot: 0,
+                invitedAtMs: null,
+                joinedAtMs: 1,
+                removedAtMs: null,
+              },
+            ],
+          },
+        }),
+        directStart,
+        directResolve: async () => ({
+          conversationId: action === "open existing" ? "conversation-sam" : null,
+          person,
+        }),
+        directHistory: async () => ({
+          conversationId: "conversation-sam",
+          messages: [],
+          more: false,
+        }),
+      });
+      const user = userEvent.setup();
+      renderShell(bridge);
+      await user.click(await screen.findByTestId("activity-chats"));
+      await user.click(await screen.findByTestId("chats-new-dm-action"));
+      await screen.findByTestId("chats-dm-new");
+      expect(screen.getAllByTestId(/^tab-dohc:\/\/chats/)).toHaveLength(1);
+      await user.click(await screen.findByTestId("chats-dm-new-member"));
+      if (action === "open existing") {
+        await user.click(await screen.findByTestId("chats-dm-new-open-existing"));
+      } else {
+        await user.type(screen.getByTestId("chats-dm-new-composer"), "Hello{Enter}");
+        await waitFor(() => expect(directStart).toHaveBeenCalledOnce());
+        if (action === "switch while sending") {
+          await user.click((await screen.findAllByTestId("chats-channel"))[0]!);
+          await screen.findByTestId("chats-channel-view");
+        }
+        await act(async () => {
+          started.resolve({ conversationId: "conversation-sam" });
+          await started.promise;
+        });
+        if (action === "switch while sending") {
+          expect(screen.getByTestId("chats-channel-title").textContent).toBe("General");
+          return;
+        }
+      }
+      await screen.findByTestId("chats-dm-view");
+      expect(screen.getByTestId("chats-dms-section")).toBeTruthy();
+      expect(screen.getAllByTestId(/^tab-dohc:\/\/chats/)).toHaveLength(1);
+    },
+  );
 
   it("keeps Files, the directory and separate Group drafts in one Chats tab", async () => {
     const bridge = bridgeWithChannels(null);
