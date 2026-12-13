@@ -88,6 +88,7 @@ export const HUE_TEXT: Record<(typeof GROUP_HUES)[number], string> = {
   rose: "text-hue-rose",
 };
 export const STRUCTURAL_KIND_HUE: Partial<Record<GraphKind, number>> = {
+  page: 3,
   collection: 0,
   automation: 1,
   dataset: 2,

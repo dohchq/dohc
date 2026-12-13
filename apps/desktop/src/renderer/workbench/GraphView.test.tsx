@@ -172,6 +172,31 @@ describe("GraphView", () => {
     expect((screen.getByTestId("graph-search") as HTMLInputElement).value).toBe("alpha");
   });
 
+  it("keeps search working when a filter hides the focus after a failed refresh", async () => {
+    const files = [page("alpha.md"), page("image.png")].flatMap((p) => p.files);
+    const linksEdges = vi
+      .fn()
+      .mockResolvedValueOnce({ ...page(""), files })
+      .mockRejectedValue(new Error("offline"));
+    stubDesktop({ linksEdges });
+    render(
+      <GraphView
+        workspaceId="retained"
+        activePath={null}
+        refreshKey="0"
+        variant="page"
+        onOpenPath={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByLabelText("Focus on alpha"));
+    fireEvent.click(screen.getByLabelText("Refresh graph"));
+    await screen.findByTestId("graph-retry");
+    fireEvent.click(screen.getByLabelText("Graph settings"));
+    fireEvent.click(screen.getByLabelText("Show page nodes"));
+    fireEvent.change(screen.getByTestId("graph-search"), { target: { value: "zzz" } });
+    await waitFor(() => expect(screen.getByTestId("graph-canvas").dataset.nodeCount).toBe("0"));
+  });
+
   it("offers Try again when the first read fails", async () => {
     const linksEdges = vi
       .fn()

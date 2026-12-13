@@ -61,6 +61,7 @@ export type NewAgent = {
   launch?: AgentLaunch;
   // The agent's own thread in its tool. dohc forwards to it and never starts it.
   thread?: AgentThread;
+  t3SignIn?: string;
   startThread?: {
     projectId: string;
     requestId: string;
@@ -266,8 +267,7 @@ export function AddAgentSheet(props: {
   const [thread, setThread] = useState<T3CodeThreadChoice | null>(null);
   const [newIn, setNewIn] = useState<string | null>(null);
   const [model, setModel] = useState<T3CodeModelChoice | null>(null);
-  const [threadMissing, setThreadMissing] = useState(false);
-  const [t3CodeReady, setT3CodeReady] = useState(false);
+  const [t3SignIn, setT3SignIn] = useState<string | null>(null);
   const { onClearAddError } = props;
   const pickThread = useCallback(
     (next: T3CodeThreadChoice | null) => {
@@ -275,7 +275,6 @@ export function AddAgentSheet(props: {
       setThread(next);
       setNewIn(null);
       setModel(null);
-      setThreadMissing(false);
     },
     [onClearAddError],
   );
@@ -284,7 +283,6 @@ export function AddAgentSheet(props: {
       setThread(null);
       onClearAddError(null);
       setNewIn(projectId);
-      setThreadMissing(false);
     },
     [onClearAddError],
   );
@@ -308,7 +306,11 @@ export function AddAgentSheet(props: {
   const [hue, setHue] = useState<AgentHue>(props.hue);
   const [enabled, setEnabled] = useState(true);
   const [shownError, setShownError] = useState(false);
-  const problem = nameProblem(props.agents, name, props.takenElsewhere);
+  const problem =
+    nameProblem(props.agents, name, props.takenElsewhere) ??
+    (choice === "t3-code" && !agentHandle(name.trim())
+      ? "Use a shorter name with a letter or digit."
+      : null);
   const error = problem === "Another agent has this name." || shownError ? problem : null;
   const handle = problem ? "" : agentHandle(name.trim());
   const config = choice === "mcp" ? props.mcpConfig(props.mcpAgentId) : null;
@@ -331,17 +333,21 @@ export function AddAgentSheet(props: {
     if (choice === "link" || props.adding) return;
     if (problem) {
       setShownError(true);
-      if (onSetup) turn("name");
+      if (onSetup) {
+        setTyped(name);
+        turn("name");
+      }
       return;
     }
     const trimmed = preferredNameFromInput(name)!;
     if (choice === "t3-code") {
-      if (!t3CodeReady) return;
+      if (!t3SignIn) return;
       if (newIn !== null) {
         const key = JSON.stringify([destination, trimmed]);
         const requestId = startIds.current.get(key) ?? crypto.randomUUID();
         startIds.current.set(key, requestId);
         props.onAdd({
+          t3SignIn,
           name: trimmed,
           hue,
           enabled: true,
@@ -353,19 +359,18 @@ export function AddAgentSheet(props: {
                   requestId,
                   ...(model ? { model } : {}),
                   onStarted: (id: string) =>
-                    setCreated(new Map(created).set(destination, { id, title: trimmed })),
+                    setCreated((current) =>
+                      new Map(current).set(destination, { id, title: trimmed }),
+                    ),
                 },
               }),
           idBase: "t3-code",
         });
         return;
       }
-      if (!thread) {
-        setThreadMissing(true);
-        document.getElementById(THREAD_SEARCH_ID)?.focus();
-        return;
-      }
+      if (!thread) return;
       props.onAdd({
+        t3SignIn,
         name: trimmed,
         hue,
         enabled: true,
@@ -675,9 +680,8 @@ export function AddAgentSheet(props: {
             setModel(value);
           },
         }}
-        error={threadMissing ? "Choose a thread." : null}
         searchId={THREAD_SEARCH_ID}
-        onReady={setT3CodeReady}
+        onReady={setT3SignIn}
       />
     ) : null;
 
@@ -780,7 +784,7 @@ export function AddAgentSheet(props: {
               disabled={link.status !== "ready" || link.link === null}
               getText={() => (link.status === "ready" ? link.link : null)}
             />
-          ) : choice === "t3-code" && !t3CodeReady ? null : (
+          ) : choice === "t3-code" && !t3SignIn ? null : (
             // Until dohc is allowed in T3 Code there is no thread to add.
             <PrimaryButton
               type="submit"

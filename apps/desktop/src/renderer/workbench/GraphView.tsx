@@ -39,7 +39,7 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { bridge } from "../bridge";
 import { isChatMentionPageChanged, refusalCode } from "../../ipc/errorWords";
 import { ipcErrorMessage } from "../ipcError";
-import { EmptyState, IconButton, RetryRow } from "../ui/controls";
+import { EmptyState, IconButton, RetryRow, SecondaryButton } from "../ui/controls";
 import { middleClick, onMiddleAuxClick, type OpenIn } from "../ui/middleClick";
 import { sharedNameFolders } from "../path";
 import { GROUP_HUES, GraphCanvas, LINK_STYLE } from "./GraphCanvas";
@@ -115,6 +115,7 @@ type GraphViewModel = {
   sources: GraphNode[];
   links: GraphLink[];
   index: Map<string, number>;
+  folders: ReadonlyMap<string, string>;
   kindCounts: Record<GraphKind, number>;
   local: boolean;
 };
@@ -259,23 +260,22 @@ function buildModel(
       node.connection.kind === "automation" &&
       !node.connection.enabled,
   }));
-  return { nodes, sources, links, index, kindCounts, local };
+  const folders = sharedNameFolders(
+    sources.flatMap((node) =>
+      node.kind === "file" ? [{ path: node.path, name: node.title }] : [],
+    ),
+  );
+  return { nodes, sources, links, index, kindCounts, local, folders };
 }
 
-function groupsFor(
-  model: GraphViewModel,
-  groups: GraphSettingsValue["groups"],
-  page = false,
-): Int16Array {
+function groupsFor(model: GraphViewModel, groups: GraphSettingsValue["groups"]): Int16Array {
   const result = new Int16Array(model.nodes.length).fill(-1);
   const queries = groups
     .map((group) => ({ query: group.query.trim().toLocaleLowerCase(), hue: group.hue }))
     .filter((group) => group.query);
   if (!queries.length) {
     model.sources.forEach((node, i) => {
-      result[i] =
-        STRUCTURAL_KIND_HUE[graphKind(node)] ??
-        (page && graphKind(node) === "page" && model.nodes[i]!.degree > 0 ? 0 : -1);
+      result[i] = STRUCTURAL_KIND_HUE[graphKind(node)] ?? -1;
     });
     return result;
   }
@@ -331,18 +331,6 @@ function GraphGlyph(props: { kind: GraphKind; className: string }) {
   );
 }
 
-function useGraphFolders(model: GraphViewModel): ReadonlyMap<string, string> {
-  return useMemo(
-    () =>
-      sharedNameFolders(
-        model.sources.flatMap((node) =>
-          node.kind === "file" ? [{ path: node.path, name: node.title }] : [],
-        ),
-      ),
-    [model],
-  );
-}
-
 function GraphRows(props: {
   model: GraphViewModel;
   groups: Int16Array;
@@ -352,7 +340,7 @@ function GraphRows(props: {
   onFocusNode: (index: number) => void;
   onPointNode: (index: number) => void;
 }) {
-  const folders = useGraphFolders(props.model);
+  const { folders } = props.model;
   const directory = !!props.onExplore;
   const rowHeight = directory ? 38 : 28;
   const order = useMemo(() => {
@@ -417,6 +405,8 @@ function GraphRows(props: {
           return (
             <div
               key={node.path}
+              onMouseEnter={() => props.onPointNode(index)}
+              onMouseLeave={() => props.onPointNode(-1)}
               className="group/row absolute inset-x-0 flex items-center gap-1"
               style={{ top: row * rowHeight, height: rowHeight }}
             >
@@ -431,8 +421,6 @@ function GraphRows(props: {
                 {...middleClick(() => props.onOpen(node, "tab"))}
                 onFocus={() => props.onFocusNode(index)}
                 onBlur={() => props.onFocusNode(-1)}
-                onMouseEnter={() => props.onPointNode(index)}
-                onMouseLeave={() => props.onPointNode(-1)}
                 onKeyDown={(event) => {
                   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                     event.preventDefault();
@@ -462,7 +450,7 @@ function GraphRows(props: {
                   {props.model.nodes[index]!.degree.toLocaleString()}
                 </span>
               </button>
-              {props.onExplore ? (
+              {props.onExplore && !(active && props.model.local) ? (
                 <IconButton
                   aria-label={`Focus on ${node.title}`}
                   title={`Focus on ${nodeSubtitle(node)}`}
@@ -488,7 +476,7 @@ function GraphSearch(props: {
   onOpen: (node: GraphNode, openIn?: OpenIn) => void;
   onPointNode: (index: number) => void;
 }) {
-  const folders = useGraphFolders(props.model);
+  const { folders } = props.model;
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const selected = useRef<HTMLLIElement>(null);
@@ -1079,18 +1067,15 @@ export function GraphView(props: {
       ),
     [graph, settings.hidden, settings.orphans, settings.depth, deferredSearch, localPath, variant],
   );
-  const groups = useMemo(
-    () => groupsFor(model, settings.groups, variant === "page"),
-    [model, settings.groups, variant],
-  );
+  const groups = useMemo(() => groupsFor(model, settings.groups), [model, settings.groups]);
   const activePath = localPath ?? shownPath;
   const activeIndex = activePath === null ? -1 : (model.index.get(activePath) ?? -1);
   const focused = variant === "page" && model.local ? model.nodes[activeIndex] : undefined;
   const exitFocus = useRef<HTMLButtonElement>(null);
   const listToggle = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (center && !model.local && scopedState.status === "ready") setCenter(null);
-  }, [center, model.local, scopedState.status]);
+    if (center && !model.local && scopedState.graph) setCenter(null);
+  }, [center, model.local, scopedState.graph]);
   const [focusIndex, setFocusIndex] = useState(-1);
   // A pointed node is lit without keyboard focus: a hovered row or the search's active option.
   const [pointIndex, setPointIndex] = useState(-1);
@@ -1337,9 +1322,7 @@ export function GraphView(props: {
                       ? `No items match "${deferredSearch.trim()}".`
                       : "No items match these filters."}
                   </p>
-                  <button
-                    type="button"
-                    className="rounded-md border border-line bg-panel px-3 py-1.5 text-[13px] hover:bg-hover"
+                  <SecondaryButton
                     onClick={() =>
                       deferredSearch.trim()
                         ? setSearch("")
@@ -1347,7 +1330,7 @@ export function GraphView(props: {
                     }
                   >
                     {deferredSearch.trim() ? "Clear search" : "Show all items"}
-                  </button>
+                  </SecondaryButton>
                 </div>
               ) : null}
             </div>

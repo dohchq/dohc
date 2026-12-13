@@ -1599,7 +1599,7 @@ export function GraphCanvas(props: {
 
   useEffect(() => {
     if (props.surface === "bg") rendererRef.current?.fit();
-  }, [props.surface, props.activePath, props.local]);
+  }, [props.surface, props.local]);
 
   useEffect(() => {
     rendererRef.current?.setFocus(props.focusIndex >= 0 ? props.focusIndex : props.pointIndex);

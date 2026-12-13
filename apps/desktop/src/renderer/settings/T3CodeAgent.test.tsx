@@ -430,3 +430,34 @@ it("reuses a created thread after an introduction fails and the agent is renamed
   });
   expect(list.onSave).toHaveBeenCalledOnce();
 });
+
+it("checks the introduction again under a new T3 Code permission after a failed save", async () => {
+  bridgeMock.readT3CodeConnection.mockResolvedValue(allowedHere("auto"));
+  bridgeMock.allowDohcInT3Code.mockResolvedValueOnce(allowedHere("approval-required"));
+  const list = renderList();
+  list.onSave.mockResolvedValueOnce(null);
+  await chooseT3Code();
+  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await screen.findByTestId("agent-add-error");
+  await userEvent.click(screen.getByTestId("t3-code-allow-again-start"));
+  await userEvent.click(screen.getByTestId("t3-code-allow-mode-approval-required"));
+  await userEvent.click(screen.getByTestId("t3-code-allow-start"));
+  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
+  bridgeMock.readyAgentThread.mockRejectedValueOnce(new Error("Permission denied"));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  expect(bridgeMock.startT3CodeThread).toHaveBeenCalledOnce();
+  expect(bridgeMock.readyAgentThread).toHaveBeenCalledTimes(2);
+  expect(list.onSave).toHaveBeenCalledOnce();
+});
+
+it("fits a unique name into the limit for a second thread with the same long title", async () => {
+  const title = "A".repeat(80);
+  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
+  bridgeMock.listT3CodeThreads.mockResolvedValueOnce(onePage(thread("second", title)));
+  const list = renderList(withChief({ name: title }));
+  await chooseT3Code();
+  await userEvent.click(await screen.findByTestId("t3-code-thread"));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  expect(list.onSave.mock.calls[0]?.[0].agents["t3-code-2"]?.name).toBe("A".repeat(78) + " 2");
+});

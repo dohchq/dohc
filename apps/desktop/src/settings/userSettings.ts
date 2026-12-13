@@ -387,7 +387,12 @@ export function newAgentName(
   takenElsewhere: (name: string) => boolean = () => false,
 ): string {
   for (let count = 1; ; count += 1) {
-    const name = count === 1 ? base : `${base} ${count}`;
+    const suffix = count === 1 ? "" : ` ${count}`;
+    const stem = base
+      .slice(0, MAX_PREFERRED_NAME_LENGTH - suffix.length)
+      .toWellFormed()
+      .trimEnd();
+    const name = stem + suffix;
     if (!agentNameTaken(agents, "", name) && !takenElsewhere(name)) return name;
   }
 }

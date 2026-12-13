@@ -1037,7 +1037,7 @@ export function AgentList(props: {
       }
       if (thread) {
         const intro = { workspaceId, agentId: id, name: fields.name, threadId: thread.id };
-        const key = JSON.stringify(intro);
+        const key = JSON.stringify([fields.t3SignIn, intro]);
         if (!introduced.current.has(key)) {
           failure = `dohc could not connect ${fields.name} to its thread.`;
           await bridge().readyAgentThread(intro);

@@ -698,13 +698,17 @@ export type T3CodeNewThread = {
 
 const modelValue = (model: T3CodeModelChoice) => JSON.stringify([model.instanceId, model.model]);
 
-function NewThreadModel(props: { newThread: T3CodeNewThread }) {
+function NewThreadModel(props: { newThread: T3CodeNewThread; checkAccess: () => Promise<void> }) {
   const { model, onModel } = props.newThread;
   const id = useId();
   const read = useWorkspaceQuery(useWorkspaceSession(), {
     key: "t3-code-models",
     load: () => bridge().listT3CodeModels({}),
   });
+  const { checkAccess } = props;
+  useEffect(() => {
+    if (read.error !== null) void checkAccess();
+  }, [read.error, checkAccess]);
   if (read.error !== null)
     return (
       <RetryRow testId="t3-code-models-retry" onRetry={() => void read.retry()}>
@@ -758,8 +762,6 @@ function T3CodeThreadPicker(props: {
   picked: string | null;
   onPick: (thread: T3CodeThreadChoice | null) => void;
   newThread?: T3CodeNewThread;
-  // Shown under the list, such as when Add was pressed with no thread chosen.
-  error: string | null;
   searchId: string;
 }) {
   const projects = useWorkspaceQuery(useWorkspaceSession(), {
@@ -773,7 +775,6 @@ function T3CodeThreadPicker(props: {
   const [more, setMore] = useState<{ list: string; cursors: number[] }>({ list: "", cursors: [] });
   const projectLabel = useId();
   const threadLabel = useId();
-  const errorId = useId();
   const list = useRef<HTMLDivElement>(null);
   const { onPick, newThread, checkAccess } = props;
   const all = projects.value?.projects;
@@ -875,7 +876,7 @@ function T3CodeThreadPicker(props: {
         </div>
       ) : null}
       {newThread?.picked ? (
-        <NewThreadModel newThread={newThread} />
+        <NewThreadModel newThread={newThread} checkAccess={checkAccess} />
       ) : (
         <div className="flex flex-col gap-1.5">
           <span id={threadLabel} className={newThread ? "sr-only" : "text-[12px] text-muted"}>
@@ -892,8 +893,6 @@ function T3CodeThreadPicker(props: {
               type="search"
               data-testid="t3-code-thread-search"
               aria-label="Find a thread by title"
-              aria-invalid={props.error ? true : undefined}
-              aria-describedby={props.error ? errorId : undefined}
               value={typed}
               maxLength={200}
               autoComplete="off"
@@ -938,7 +937,6 @@ function T3CodeThreadPicker(props: {
               />
             ))}
           </div>
-          {props.error ? <FieldError id={errorId}>{props.error}</FieldError> : null}
         </div>
       )}
       {newThread ? (
@@ -946,7 +944,7 @@ function T3CodeThreadPicker(props: {
           {newThread.picked ? (
             <>
               {newThread.created
-                ? "Retry with the thread already created,"
+                ? "Retry with the existing thread"
                 : "The new thread will be named"}{" "}
               <strong className="font-medium text-ink">{newThread.title}</strong>.{" "}
             </>
@@ -967,18 +965,19 @@ export function T3CodeChoice(props: {
   picked: string | null;
   onPick: (thread: T3CodeThreadChoice | null) => void;
   newThread?: T3CodeNewThread;
-  error: string | null;
   searchId: string;
-  onReady: (ready: boolean) => void;
+  onReady: (signIn: string | null) => void;
 }) {
   const access = useT3CodeAccess();
   const { state } = access;
   const ready = state !== undefined && state.canKeep && t3CodeAllowed(state);
   const { onReady } = props;
+  // A successful introduction only proves access under the sign-in that sent it.
+  const signIn = ready ? JSON.stringify([state.signedInUntilMs, state.access]) : null;
   useEffect(() => {
-    onReady(ready && !access.asking && access.readError === null);
-    return () => onReady(false);
-  }, [onReady, ready, access.asking, access.readError]);
+    onReady(!access.asking && access.readError === null ? signIn : null);
+    return () => onReady(null);
+  }, [onReady, signIn, access.asking, access.readError]);
   if (access.readError !== null)
     return (
       <RetryRow testId="t3-code-access-retry" onRetry={() => void access.retryRead()}>
@@ -1003,12 +1002,11 @@ export function T3CodeChoice(props: {
   return (
     <>
       <T3CodeThreadPicker
-        key={state.signedInUntilMs}
+        key={signIn}
         checkAccess={access.retryRead}
         picked={props.picked}
         onPick={props.onPick}
         newThread={props.newThread}
-        error={props.error}
         searchId={props.searchId}
       />
       <T3CodeAllowAgain access={access} />
