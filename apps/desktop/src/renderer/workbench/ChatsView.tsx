@@ -2719,6 +2719,7 @@ export function ChatsView(props: {
       fresh &&
       fresh.kind !== "dm" &&
       fresh.fileLinks?.kind === "any" &&
+      !(wireId && grantedByWire.has(wireId)) &&
       !inJoinedWorkspace &&
       !joined &&
       !channelIsLocked(fresh)
@@ -2730,7 +2731,7 @@ export function ChatsView(props: {
         scope: JSON.stringify([
           workspaceId,
           epoch,
-          listing.account,
+          postSession,
           fresh.id,
           fresh.wireId,
           openThreadId,
@@ -2751,7 +2752,8 @@ export function ChatsView(props: {
     channelIsLocked,
     inJoinedWorkspace,
     workspaceId,
-    listing.account,
+    postSession,
+    grantedByWire,
     openThreadId,
     props.onError,
     fileMentionCandidates,
