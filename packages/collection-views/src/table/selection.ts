@@ -85,9 +85,9 @@ export function tableStep(
     case "End":
       return [jump ? height - 1 : row, width - 1];
     case "PageUp":
-      return [edge(row - pageRows, height), column];
+      return jump ? null : [edge(row - pageRows, height), column];
     case "PageDown":
-      return [edge(row + pageRows, height), column];
+      return jump ? null : [edge(row + pageRows, height), column];
     default:
       return null;
   }

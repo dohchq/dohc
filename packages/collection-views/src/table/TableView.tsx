@@ -2351,7 +2351,7 @@ export function TableView({
           if (actionsDisabled) return setPasteProblem("Finish the open change, then paste again.");
           if (!onPasteRows) return setPasteProblem("Paste one cell at a time in this table.");
           const labels = fields
-            .slice(at?.column ?? 0)
+            .slice(range ? fields.indexOf(range.fields[0]!) : (at?.column ?? 0))
             .map((field) => fieldLabel?.(field.name) ?? field.name);
           setPasteProblem(onPasteRows(raw, labels) ?? null);
           return;
@@ -2360,7 +2360,7 @@ export function TableView({
         const field = fields[at.column]!,
           record = rows[at.row]!.original;
         if (!editsAt(record, field) || !TYPED_INTO.has(field.type) || hostCells?.has(field.name))
-          return setPasteProblem("Choose an editable text or number cell to paste into.");
+          return setPasteProblem("Choose a cell that accepts typing.");
         startEdit(record.id, at.column, text);
       }}
       style={range || pasteProblem ? { height: "calc(100% - 32px)" } : undefined}
@@ -2801,15 +2801,7 @@ export function TableView({
                       role="note"
                       data-cell-note="invalid"
                       className={`dohc-popover ${pinned ? "pointer-events-auto sticky w-max" : "absolute"} z-20 flex max-w-80 items-start gap-1 rounded-md border border-line bg-bg px-2 py-1 text-[12px] font-normal text-danger`}
-                      style={
-                        pinned
-                          ? { left: gutter, marginLeft: gutter, minWidth: columnWidth(0) }
-                          : {
-                              top: (at.row + 1) * ROW_HEIGHT,
-                              left: gutter + columnLeft(at.column),
-                              minWidth: columnWidth(at.column),
-                            }
-                      }
+                      style={cellOverlayStyle(at.row, at.column, columnWidth(at.column))}
                     >
                       <span aria-hidden className="flex h-lh shrink-0 items-center">
                         <CircleAlert {...MARK_ICON} />
@@ -2817,16 +2809,7 @@ export function TableView({
                       {invalid.reason}
                     </div>
                   );
-                  return pinned ? (
-                    <div
-                      className="pointer-events-none absolute inset-x-0 top-0"
-                      style={{ paddingTop: (at.row + 1) * ROW_HEIGHT }}
-                    >
-                      {noteEl}
-                    </div>
-                  ) : (
-                    noteEl
-                  );
+                  return anchorCellOverlay(at.row, at.column, noteEl);
                 })()
               : null}
             {editing && editingRow && editingField && onCellChange

@@ -171,6 +171,67 @@ describe("what the host allows and has not confirmed", () => {
     expect(screen.queryByText(/Average/)).toBeNull();
   });
 
+  it("leaves tab switching to the desktop when a cell is selected", () => {
+    const { cell, grid } = setup();
+    fireEvent.click(cell(0, 0), { detail: 1 });
+    for (const key of ["PageDown", "PageUp"]) {
+      expect(fireEvent.keyDown(grid, { key, ctrlKey: true })).toBe(true);
+      expect(grid.querySelector("[data-active]")).toBe(cell(0, 0));
+    }
+  });
+  it("pastes quotation marks in one cell literally", () => {
+    const { cell, grid, editor, press, onCellChange } = setup({
+      records: [makeRecord("a", [indexedValue("title", 'Sam "Ice" Lee')]), makeRecord("b", [])],
+    });
+    const copy = () => {
+      let text = "";
+      fireEvent.copy(grid, {
+        clipboardData: {
+          setData: (_format: string, value: string) => {
+            text = value;
+          },
+        },
+      });
+      return text;
+    };
+    const paste = (text: string) =>
+      fireEvent.paste(grid, { clipboardData: { getData: () => text } });
+    fireEvent.click(cell(0, 0), { detail: 1 });
+    const single = copy();
+    press("ArrowDown");
+    paste(single);
+    const input = editor()!.querySelector("input")!;
+    expect(input.value).toBe('Sam "Ice" Lee');
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onCellChange).not.toHaveBeenCalled();
+  });
+  it("keeps an empty final cell and maps a block starting in the leftmost selected field", () => {
+    const preview = vi.fn();
+    const { cell, grid, press, editor } = setup({
+      records: [makeRecord("a", [indexedValue("title", "Artist")]), makeRecord("b", [])],
+      onPasteRows: preview,
+    });
+    fireEvent.click(cell(0, 0), { detail: 1 });
+    press("ArrowDown", { shiftKey: true });
+    let text = "";
+    fireEvent.copy(grid, {
+      clipboardData: {
+        setData: (_format: string, value: string) => {
+          text = value;
+        },
+      },
+    });
+    press("Escape");
+    const paste = (value: string) =>
+      fireEvent.paste(grid, { clipboardData: { getData: () => value } });
+    paste(text);
+    expect(editor()).toBeNull();
+    expect(preview.mock.calls[0]?.[0]).toBe('Artist\r\n""');
+    fireEvent.keyDown(grid, { key: "a", ctrlKey: true });
+    paste("Renée\t4\nAda\t6");
+    expect(preview.mock.calls[1]?.[1]).toEqual(["title", "estimate", "done", "tags"]);
+  });
+
   it("pastes one value into the editor, leaves native paste alone there and previews multiple rows", () => {
     const onPasteRows = vi.fn();
     const { cell, grid, editor, onCellChange } = setup({ onPasteRows });

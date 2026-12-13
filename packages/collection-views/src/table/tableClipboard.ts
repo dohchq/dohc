@@ -36,12 +36,21 @@ function clipboardValue(
   return typeof value === "object" ? "" : value;
 }
 
-function tsvCell(value: string | number | bigint | boolean) {
+function tsvCell(
+  value: string | number | bigint | boolean,
+  singleColumn: boolean,
+  singleRow: boolean,
+) {
   // Match spreadsheet-safe CSV export. A negative number stays numeric.
   const text =
     typeof value === "string" && /^[\s\u0000-\u001f]*[=+\-@]/u.test(value)
       ? "'" + value
       : String(value);
+  if (singleColumn) {
+    // A trailing line break alone also means the end of a single-cell paste.
+    if (!singleRow && text === "") return '""';
+    if (singleRow && !/[\t\r\n]/.test(text)) return text;
+  }
   return /["\t\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
 }
 
@@ -61,6 +70,8 @@ export function copyCells(
             host
               ? (host.copyText?.(record) ?? "")
               : clipboardValue(field, read(record, field), personLabel),
+            fields.length === 1,
+            records.length === 1,
           );
         })
         .join("\t"),

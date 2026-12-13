@@ -116,7 +116,7 @@ it("explains how to select and copy cells, returns focus on Escape and stays out
   const help = screen.getByRole("button", { name: "Table shortcuts" });
   await user.click(help);
   const dialog = screen.getByRole("dialog", { name: "Table shortcuts" });
-  expect(dialog.textContent).toContain("Select loaded rows");
+  expect(dialog.textContent).toContain("Select loaded cells");
   expect(dialog.textContent).toContain("Copy selection");
   await user.keyboard("{Escape}");
   expect(document.activeElement).toBe(help);

@@ -472,7 +472,7 @@ function TableShortcuts() {
               ["Extend selection", "Shift + arrows"],
               ["Select row", "Shift + Space"],
               ["Select column", "Ctrl + Space"],
-              ["Select loaded rows", mod + " + A"],
+              ["Select loaded cells", mod + " + A"],
               ["Copy selection", mod + " + C"],
               ["Cancel edit", "Esc"],
             ].map(([label, keys]) => (
@@ -488,7 +488,7 @@ function TableShortcuts() {
           </dl>
           <p className="mb-0 mt-3 border-t border-line pt-2 text-[12px] text-muted">
             Click once to select a cell. Drag to select a range. Click a selected cell again to edit
-            it.
+            it. Space opens a record, focuses a link or toggles a checkbox.
           </p>
         </Popover>
       )}

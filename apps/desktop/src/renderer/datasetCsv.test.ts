@@ -69,6 +69,7 @@ describe("dataset CSV transfers", () => {
       ["Two\nlines", "3", 'Three "quotes"'],
     ]);
     expect(suggestCsvMapping(cells, fields, create)).toEqual([id(1), id(2), null]);
+    expect(pastedRecords('Artist\r\n""', ["Role"]).rows).toEqual([["Artist"], [""]]);
     expect(pastedRecords("a\tb", ["Name"]).headers).toEqual(["Name", ""]);
     expect(() => pastedRecords("x\t".repeat(128), [])).toThrow(/128 columns/);
     expect(() => pastedRecords("x\n".repeat(10_001), [])).toThrow(/10,000 rows/);

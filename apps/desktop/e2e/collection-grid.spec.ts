@@ -51,6 +51,8 @@ test("a new list gets a second field, reviews a paste, then opens a record and c
     await page.keyboard.press("Escape");
     await names.first().click();
     await expect(grid).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+a");
+    await expect(grid.locator('[aria-selected="true"]')).toHaveCount(2);
     const preview = page.getByRole("dialog", { name: "Paste as new records" });
     await holdSystemClipboard(info, async (remainingMs) => {
       await app.evaluate(({ clipboard }) =>
@@ -59,6 +61,12 @@ test("a new list gets a second field, reviews a paste, then opens a record and c
       await page.keyboard.press("ControlOrMeta+v");
       await expect(preview).toBeVisible({ timeout: remainingMs() });
     });
+    await expect(preview.getByLabel("Field for column 1").locator("option:checked")).toHaveText(
+      "Name (text)",
+    );
+    await expect(preview.getByLabel("Field for column 2").locator("option:checked")).toHaveText(
+      "Role (text)",
+    );
     await expect(preview.getByText("3 rows", { exact: true })).toBeVisible();
     await preview.getByRole("checkbox", { name: /first row contains/ }).check();
     await expect(preview.getByText("2 rows", { exact: true })).toBeVisible();
@@ -145,6 +153,9 @@ test("a change to the 250th document stays in view after a refresh", async () =>
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
     await revealExplorerPath(page, "Itinerary");
+    await expect(explorerRow(page, "Itinerary")).toHaveAttribute("data-collection", "true", {
+      timeout: 45000,
+    });
     await explorerRow(page, "Itinerary").click();
     const grid = page
       .getByRole("grid")

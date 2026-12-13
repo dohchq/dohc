@@ -903,6 +903,48 @@ describe("connected CSV transfers", () => {
     expect(screen.getByText("1 saved")).toBeTruthy();
     expect(screen.queryByText(`Saved in this workspace: ${request.relativePath}`)).toBeNull();
   });
+  it("does not offer pasted rows again after the approved rules change", async () => {
+    backend.createWorkspaceFile.mockImplementation(async ({ relativePath }) => ({
+      path: relativePath,
+    }));
+    const { props } = await setup();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Paste rows" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 records" }));
+    await screen.findByText("2 saved");
+    const refreshed = {
+      ...dataset,
+      revision: 2,
+      revisionSha256: "b".repeat(64),
+      tables: [
+        {
+          ...dataset.tables[0]!,
+          fields: [
+            ...dataset.tables[0]!.fields,
+            { fieldId: id(7), name: "Role", type: "text", required: false, unique: false },
+          ],
+        },
+      ],
+    };
+    backend.dataset.mockResolvedValue({ kind: "description", dataset: refreshed });
+    act(() =>
+      backend.onCollectionRulesChanged.mock.calls.at(-1)![0]({
+        workspaceId: props.workspaceId,
+        datasetId: dataset.datasetId,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Collection view state").getAttribute("data-fields")).toBe(
+        "Name,Role",
+      ),
+    );
+    expect(screen.queryByRole("dialog", { name: "Paste as new records" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add 2 records" })).toBeNull();
+    expect(backend.dataset.mock.calls.filter(([input]) => input.action === "invoke")).toHaveLength(
+      2,
+    );
+  });
+
   it("drops a paste preview when the person loses owner access", async () => {
     const { rerender, props } = await setup();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));

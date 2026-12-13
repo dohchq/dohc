@@ -257,6 +257,7 @@ export function ResourceCell(props: {
       <button
         type="button"
         tabIndex={stop}
+        data-cell-value=""
         aria-label={shown === "" ? `Edit ${field.name}` : undefined}
         className={`flex min-h-5 w-full min-w-0 items-center text-left text-[13px]${target}`}
       >

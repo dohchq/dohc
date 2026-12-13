@@ -47,8 +47,15 @@ export function useRangeDrag(
     timer.current = window.setInterval(() => {
       const state = drag.current;
       if (!state?.moved || !grid.hasPointerCapture(state.pointer)) return stop();
-      const next = { row: state.last.row + dy, column: state.last.column + dx };
-      if (!latest.current.identity(next)) return stop();
+      const { row, column } = state.last;
+      const next = { row: row + dy, column: column + dx };
+      if (!latest.current.identity(next)) {
+        if (!dx || !dy) return stop();
+        // A diagonal drag can still scroll along the last row or column.
+        if (latest.current.identity({ row, column: next.column })) next.row = row;
+        else if (latest.current.identity({ row: next.row, column })) next.column = column;
+        else return stop();
+      }
       state.last = next;
       latest.current.select(state.origin, next);
     }, 65);
