@@ -562,6 +562,11 @@ describe("owner app publication", () => {
       );
     }
     it("opens the records the approved form creates, even when it reads choices from another table", async () => {
+      const listeners = new Set<Parameters<typeof api.onWorkspaceActivity>[0]>();
+      api.onWorkspaceActivity.mockImplementation((listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      });
       const form = {
         ...localRow,
         datasetCapability: {
@@ -626,6 +631,28 @@ describe("owner app publication", () => {
       );
       await userEvent.setup().click(await screen.findByRole("button", { name: "View records" }));
       expect(onOpen).toHaveBeenLastCalledWith("moved/dataset.json", "entries");
+      // A subsequent move or copy does not change page one or its cursor.
+      const change = (path: string) =>
+        act(() =>
+          listeners.forEach((listener) => listener({ workspaceId: "ws-trip", paths: [path] })),
+        );
+      const pageOne = { kind: "list", datasets: [], nextCursor: "next" };
+      api.dataset.mockResolvedValueOnce(pageOne).mockResolvedValueOnce({
+        kind: "list",
+        datasets: [{ ...collection, name: "Sales", datasetPath: "sales/dataset.json" }],
+        nextCursor: null,
+      });
+      change("sales/dataset.json");
+      await userEvent.setup().click(await screen.findByTitle("Open Sales"));
+      expect(onOpen).toHaveBeenLastCalledWith("sales/dataset.json", "entries");
+      api.dataset.mockResolvedValueOnce(pageOne).mockResolvedValueOnce({
+        kind: "list",
+        datasets: [{ ...collection, datasetAddressStatus: "ambiguous" }],
+        nextCursor: null,
+      });
+      change("copy/dataset.json");
+      await screen.findByRole("button", { name: "Data" });
+      expect(screen.queryByRole("button", { name: "View records" })).toBeNull();
       for (const data of [
         { publicationId: "previous" },
         { datasets: [{ ...collection, archived: true }] },

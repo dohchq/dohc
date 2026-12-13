@@ -24,6 +24,7 @@ import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { RelayShareLinkRow, SyncStatusResult } from "../ipc/bridgeContract";
 import { activityAffectsFiles, ISLAND_APP_ROOT } from "../ipc/bridgeContract";
+import { createActivityCoalescer } from "./workspaceActivityCoalescer";
 import {
   OwnerAppPublicationResult,
   type OwnerAppPublicationRequest,
@@ -266,9 +267,20 @@ function useFormRecords(
     manual: true,
   });
   useEffect(() => {
-    if (missing) void retry();
-  }, [missing, retry, data?.datasets]);
-  const dataset = listed ?? (pending || error ? null : value);
+    if (!missing) return;
+    void retry();
+    // A move or second copy on a later page can leave page one unchanged.
+    const refresh = createActivityCoalescer(() => void retry());
+    const stop = bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
+      if (activityAffectsFiles(event)) refresh.schedule();
+    });
+    return () => {
+      stop();
+      refresh.cancel();
+    };
+  }, [missing, retry, workspaceId]);
+  const dataset = listed ?? (error ? null : value);
   if (!form) return null;
   if (
     !dataset?.datasetPath ||
@@ -281,7 +293,7 @@ function useFormRecords(
     (op) => op.operationId === operationId && op.kind === "create",
   );
   if (!create) return null;
-  return { datasetPath: dataset.datasetPath, tableId: create.tableId, name: dataset.name };
+  return { datasetPath: dataset.datasetPath, tableId: create.tableId, name: dataset.name, pending };
 }
 
 // checkLocal captures waiting edits before it reads an approved app's source, so a burst of saves in the app's folder,
@@ -395,7 +407,7 @@ function PublicationControl(props: ControlProps) {
         <SecondaryButton
           size="compact"
           data-testid="app-view-data"
-          disabled={props.disabled}
+          disabled={props.disabled || records?.pending}
           title={records ? `Open ${records.name}` : "See which data this app can use"}
           onClick={() =>
             records
