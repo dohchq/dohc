@@ -42,7 +42,7 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
   }, [wb.activeView, wb.sidebarVisible]);
   return (
     <SidePanel
-      title={props.sidePanelTitle}
+      title={wb.activeView === "explorer" ? "" : props.sidePanelTitle}
       width={wb.sidebarWidth}
       hidden={!wb.sidebarVisible}
       onWidthChange={(width) => mutateWb((state) => setSidebarWidth(state, width))}

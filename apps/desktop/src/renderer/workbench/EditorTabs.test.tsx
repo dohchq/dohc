@@ -48,6 +48,7 @@ describe("EditorTabs strip scrolling", () => {
 
   it("distinguishes a file's version in the strip and menu without losing its unsaved mark", () => {
     const prefix = "Volunteers for Saturday at the garden and spring fundraiser ";
+    const history = "tab://moment-diff/one";
     const files = ["12A", "12B"].map((version) => ({
       path: prefix + "roster-" + version + ".csv",
     }));
@@ -55,7 +56,8 @@ describe("EditorTabs strip scrolling", () => {
       <EditorTabs
         groupId="left"
         groupNumber={1}
-        tabs={files}
+        tabs={[...files, { path: history }]}
+        tabLabels={new Map([[history, prefix + "Edition 12B.md"]])}
         activeTab={files[1]!.path}
         activeTabDirty
         recoveryPaths={new Set()}
@@ -69,6 +71,8 @@ describe("EditorTabs strip scrolling", () => {
     );
     const chosen = screen.getByRole("tab", { selected: true });
     expect(chosen.querySelector("[data-name-end]")?.textContent).toMatch(/12B[.]csv$/);
+    const change = screen.getByRole("tab", { name: /Edition 12B/ });
+    expect(change.querySelector("[data-name-end]")?.textContent).toMatch(/12B$/);
     expect(screen.getByRole("tab", { name: /12B[.]csv.*Unsaved changes/ })).toBe(chosen);
     fireEvent.click(screen.getByTestId("tabs-overflow"));
     const other = screen.getByRole("menuitem", { name: files[0]!.path });

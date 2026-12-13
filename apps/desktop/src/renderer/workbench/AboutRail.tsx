@@ -35,7 +35,7 @@ export function AboutRail(props: {
       data-focus-surface="panel"
       data-testid={desktopPins.aboutRail}
       aria-label={label}
-      className="relative flex shrink-0 flex-col border-l border-line bg-panel"
+      className="relative mb-2 mr-2 flex shrink-0 flex-col rounded-xl border border-line bg-bg"
       style={{ width }}
     >
       <div

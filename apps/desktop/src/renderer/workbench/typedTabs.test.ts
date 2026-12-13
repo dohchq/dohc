@@ -31,7 +31,7 @@ const rows = [
   [
     "chat",
     "tab://chats",
-    ["Posts", "Posts", "Posts"],
+    ["Chats", "Chats", "Chats"],
     ["folder/Label", "folder/Label", "folder/Label"],
   ],
   [
@@ -62,7 +62,7 @@ const rows = [
     "momentDiff",
     "tab://moment-diff/moment%20one",
     ["History change", "History change", "History change"],
-    ["Label, changes", "Changes to folder/Label", "Label, changes"],
+    ["Changes to Label", "Changes to folder/Label", "Changes to Label"],
   ],
   [
     "versionCompare",

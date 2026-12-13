@@ -9,7 +9,6 @@ import {
   CircleArrowUp,
   Pin,
   PinOff,
-  Plus,
   Search,
   TriangleAlert,
 } from "lucide-react";
@@ -942,21 +941,23 @@ export function AppsSection(props: {
             <span className="truncate">Apps</span>
           </h3>
         )}
-        {props.apps.onNewApp ? (
-          <SectionActionButton label="New app" onClick={props.apps.onNewApp}>
-            <Plus size={13} aria-hidden />
-          </SectionActionButton>
-        ) : null}
-        {props.addWorkshopIsland ? (
+        {props.addWorkshopIsland || props.apps.onNewApp ? (
           <SectionActions
             label="Apps actions"
             testId="explorer-apps-actions"
             items={[
-              {
-                id: "add-workshop-island",
-                label: "Add Workshop Island",
-                onSelect: props.addWorkshopIsland,
-              },
+              ...(props.apps.onNewApp
+                ? [{ id: "new-app", label: "New app", onSelect: props.apps.onNewApp }]
+                : []),
+              ...(props.addWorkshopIsland
+                ? [
+                    {
+                      id: "add-workshop-island",
+                      label: "Add Workshop Island",
+                      onSelect: props.addWorkshopIsland,
+                    },
+                  ]
+                : []),
             ]}
           />
         ) : null}
@@ -969,12 +970,21 @@ export function AppsSection(props: {
             </RetryRow>
           ) : null}
           {visible.length > 0 ? (
-            <div className="space-y-1.5 px-1.5 pt-1">
+            <div className="flex flex-wrap gap-1 px-1 pt-1">
               {visible.map((row) => {
                 const owned = collectionsFor(row.root);
                 const appActive = row.tabPath !== null && row.tabPath === props.activeTab;
                 const trayOpen = owned.length > 0 && openRoot === row.root;
                 const menuOpen = menu?.key === row.root;
+                const tile =
+                  row.pinned &&
+                  !expanded &&
+                  !row.missing &&
+                  row.site?.authority.kind !== "share" &&
+                  !row.site?.diagnostics.length &&
+                  !owned.length &&
+                  renamingRoot !== row.root &&
+                  !(row.root === ISLAND_APP_ROOT && props.apps.islandUpdate);
                 const icon = (
                   <AppIconTile
                     root={row.root}
@@ -1005,8 +1015,8 @@ export function AppsSection(props: {
                     key={row.root}
                     data-testid="sidebar-app-card"
                     data-app-root={row.root}
-                    className={`overflow-hidden rounded-[10px] border bg-bg transition-colors ${
-                      appActive ? "border-subtle" : "border-line"
+                    className={`min-w-0 overflow-hidden rounded-lg transition-colors ${tile ? "" : "w-full"} ${
+                      appActive ? "forced-colors:outline" : ""
                     }`}
                   >
                     {renamingRoot === row.root ? (
@@ -1036,7 +1046,7 @@ export function AppsSection(props: {
                       </div>
                     ) : (
                       <div
-                        className={`group/nav flex min-h-12 items-center gap-0.5 pr-1.5 transition-colors ${
+                        className={`group/nav flex items-center gap-0.5 transition-colors ${
                           appActive ? "bg-selected" : menuOpen ? "bg-hover" : "hover:bg-hover"
                         }`}
                       >
@@ -1058,7 +1068,7 @@ export function AppsSection(props: {
                           }
                           aria-current={appActive ? "page" : undefined}
                           aria-haspopup="menu"
-                          title={appTitle}
+                          title={tile ? row.label : appTitle}
                           onClick={() => {
                             if (row.tabPath) props.onOpen(row.tabPath);
                           }}
@@ -1084,10 +1094,10 @@ export function AppsSection(props: {
                               }
                             },
                           )}
-                          className={`dohc-focus-row flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md py-2 pl-2.5 pr-1 text-left ${ROW_PRESS}`}
+                          className={`dohc-focus-row flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left ${tile ? "p-1" : "py-1 pl-1.5 pr-1"} ${ROW_PRESS}`}
                         >
                           {icon}
-                          <span className="min-w-0 flex-1">
+                          <span className={tile ? "sr-only" : "min-w-0 flex-1"}>
                             <span className="flex min-w-0 items-center gap-1.5">
                               <span
                                 className={`min-w-0 truncate text-[13px] leading-4 ${
@@ -1119,6 +1129,7 @@ export function AppsSection(props: {
                         </button>
                         <button
                           type="button"
+                          hidden={tile}
                           aria-label={`More actions for ${row.label}`}
                           aria-haspopup="menu"
                           aria-expanded={menuOpen}

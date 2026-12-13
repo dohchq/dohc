@@ -2367,7 +2367,8 @@ function WorkspaceShell(props: {
     const element = workbenchRef.current;
     if (!element) return;
     const syncWidth = (width: number) => {
-      const rounded = Math.round(width);
+      // Leave room for the canvas and About gutters.
+      const rounded = Math.max(0, Math.round(width) - 16);
       workbenchWidthRef.current = rounded;
       setWorkbenchWidth((currentWidth) => (currentWidth === rounded ? currentWidth : rounded));
       const current = wbRef.current;
@@ -2392,7 +2393,11 @@ function WorkspaceShell(props: {
       ? "explorer"
       : wb.activeView;
   const shownSidebarWidth = effectivePanelWidth(wb.sidebarWidth, workbenchWidth, SIDEBAR_MIN_WIDTH);
-  const shownAboutWidth = effectivePanelWidth(wb.aboutWidth, workbenchWidth, ABOUT_MIN_WIDTH);
+  const shownAboutWidth = effectivePanelWidth(
+    wb.aboutWidth,
+    wb.sidebarVisible ? workbenchWidth : workbenchWidth - 48,
+    ABOUT_MIN_WIDTH,
+  );
   const shownWb = useMemo(
     () =>
       shownSidebarWidth !== wb.sidebarWidth ||
@@ -5621,10 +5626,7 @@ function WorkspaceShell(props: {
     onDirectName: saveDirectName,
     accountKey: cloudStatus === null ? undefined : (cloudStatus.sessionKey ?? null),
   });
-  const selectedChatsNav =
-    focusedTabPath && parseTab(focusedTabPath)?.kind === "chat"
-      ? chatEditors.get(focusedTabPath).nav
-      : undefined;
+  const selectedChat = chatEditors.selectedPath;
   const fileEntries = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const dataCollections = useMemo(
     () =>
@@ -9463,6 +9465,49 @@ function WorkspaceShell(props: {
     chatsAvailable &&
     !workspaceStopped &&
     !(shareView && !membershipView);
+
+  function renderChat(path: string, close: () => void, inDirectory = false): ReactNode {
+    const entry = chatEditors.get(path);
+    const directory = path === CHATS_TAB_PATH;
+    return (
+      <LazyChatsView
+        key={workspaceId + ":" + path + ":" + entry.generation + ":" + entry.revision}
+        {...chatsViewProps}
+        viewCache={chatViewCacheRef.current}
+        cachedOverview={sidebarCache.chats}
+        onOverviewSnapshot={saveChatsSidebarSnapshot}
+        {...(directory
+          ? {
+              selectedNav: selectedChat ? chatEditors.get(selectedChat).nav : undefined,
+              conversation: selectedChat
+                ? renderChat(selectedChat, chatEditors.showPosts, true)
+                : null,
+              suspendPolling: Boolean(selectedChat),
+              onShowPosts: chatEditors.showPosts,
+              readRevision: chatsReadRevision,
+              threadRevision: chatsThreadRevision,
+              onInvitationProgress: handleInvitationProgress,
+              onShareRowMounted: handleShareRowMounted,
+              ...(revealedInvitation !== null
+                ? {
+                    revealInvitation: revealedInvitation,
+                    onInvitationRevealed: clearRevealedInvitation,
+                  }
+                : {}),
+            }
+          : {})}
+        onNavChange={entry.onNavChange}
+        onNavCommand={entry.onNavCommand}
+        onDraftsChange={entry.onDraftsChange}
+        initialNav={entry.nav}
+        initialDrafts={entry.drafts}
+        editorTabPath={path}
+        onOpenInTab={directory || inDirectory ? chatEditors.openInChats : openChatsNavInTab}
+        onCloseTab={close}
+        variant="page"
+      />
+    );
+  }
   const chatsPanelView = useMemo(
     () => (
       <ExplorerChatsSection
@@ -10841,7 +10886,7 @@ function WorkspaceShell(props: {
                             ) : null}
                           </div>
                         ) : null}
-                        <div className="flex min-h-0 flex-1">
+                        <div className="flex min-h-0 flex-1 bg-panel" ref={workbenchRef}>
                           <ChatUnreadWatcher
                             workspaceId={workspaceId}
                             enabled={watchChatUnread}
@@ -10857,6 +10902,12 @@ function WorkspaceShell(props: {
                             runRevision={chatRunRevision}
                           />
                           <ActivityBar
+                            chatsActive={focusedTabPath === CHATS_TAB_PATH}
+                            onOpenChats={() => {
+                              if (wb.sidebarVisible && activeRailView === "chats")
+                                mutateWb((state) => showView(state, "explorer"));
+                              openChatsTab();
+                            }}
                             activeView={shownWb.activeView}
                             sidebarVisible={wb.sidebarVisible}
                             graphActive={graphActive}
@@ -10867,6 +10918,14 @@ function WorkspaceShell(props: {
                             chatsActivity={chatRailUnread.activity}
                             onSelectView={(view) => {
                               if (view === "history") setHistoryScope(null);
+                              if (
+                                view === "chats" &&
+                                wb.sidebarVisible &&
+                                activeRailView === "chats"
+                              ) {
+                                mutateWb((state) => showView(state, "explorer"));
+                                return;
+                              }
                               mutateWb((state) =>
                                 setView(
                                   !showWorkspaceRailViews &&
@@ -10917,12 +10976,6 @@ function WorkspaceShell(props: {
                                 onDismissAutomationStops={dismissAutomationStops}
                               />
                             }
-                          />
-                          <div
-                            ref={workbenchRef}
-                            data-testid="workspace-workbench"
-                            inert={!workbenchRestored || workspaceStopped ? true : undefined}
-                            className="flex min-w-0 flex-1"
                           >
                             {wb.sidebarVisible ? (
                               <ShellSidePanel
@@ -10948,11 +11001,16 @@ function WorkspaceShell(props: {
                                 openPathWithHeading={openPathWithHeading}
                               />
                             ) : null}
-
+                          </ActivityBar>
+                          <div
+                            data-testid="workspace-workbench"
+                            inert={!workbenchRestored || workspaceStopped ? true : undefined}
+                            className="flex min-w-0 flex-1"
+                          >
                             {/* Editor area: independently active editor groups. Each group can
             host any tab surface, and its tab row carries the open
             document's actions. */}
-                            <main className="relative flex min-w-0 flex-1 flex-col bg-bg">
+                            <main className="relative mb-2 mr-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-bg shadow-[0_0_0_1px_var(--dohc-line)]">
                               <EditorGroupLayout
                                 groups={wb.editorGroups.map((editorGroup, groupIndex) => {
                                   const isRightmostGroup =
@@ -11411,67 +11469,12 @@ function WorkspaceShell(props: {
                                                               />
                                                             }
                                                           >
-                                                            <LazyChatsView
-                                                              key={`${workspaceId}:${tabPath}:${chatEditors.get(groupTab.path).generation}:${chatEditors.get(groupTab.path).revision}`}
-                                                              {...chatsViewProps}
-                                                              cachedOverview={sidebarCache.chats}
-                                                              onOverviewSnapshot={
-                                                                saveChatsSidebarSnapshot
-                                                              }
-                                                              {...(tabPath === CHATS_TAB_PATH
-                                                                ? {
-                                                                    selectedNav:
-                                                                      selectedChatsNav ?? undefined,
-                                                                    readRevision: chatsReadRevision,
-                                                                    threadRevision:
-                                                                      chatsThreadRevision,
-                                                                    onInvitationProgress:
-                                                                      handleInvitationProgress,
-                                                                    onShareRowMounted:
-                                                                      handleShareRowMounted,
-                                                                    ...(revealedInvitation !== null
-                                                                      ? {
-                                                                          revealInvitation:
-                                                                            revealedInvitation,
-                                                                          onInvitationRevealed:
-                                                                            clearRevealedInvitation,
-                                                                        }
-                                                                      : {}),
-                                                                  }
-                                                                : {})}
-                                                              viewCache={chatViewCacheRef.current}
-                                                              onNavChange={
-                                                                chatEditors.get(groupTab.path)
-                                                                  .onNavChange
-                                                              }
-                                                              onNavCommand={
-                                                                chatEditors.get(groupTab.path)
-                                                                  .onNavCommand
-                                                              }
-                                                              onDraftsChange={
-                                                                chatEditors.get(groupTab.path)
-                                                                  .onDraftsChange
-                                                              }
-                                                              initialNav={
-                                                                chatEditors.get(groupTab.path).nav
-                                                              }
-                                                              initialDrafts={
-                                                                chatEditors.get(groupTab.path)
-                                                                  .drafts
-                                                              }
-                                                              editorTabPath={groupTab.path}
-                                                              onOpenInTab={openChatsNavInTab}
-                                                              onCloseTab={() => {
-                                                                if (tab)
-                                                                  closeTabsAfterFlush([
-                                                                    {
-                                                                      groupId: editorGroup.id,
-                                                                      tab,
-                                                                    },
-                                                                  ]);
-                                                              }}
-                                                              variant="page"
-                                                            />
+                                                            {renderChat(groupTab.path, () => {
+                                                              if (tab)
+                                                                closeTabsAfterFlush([
+                                                                  { groupId: editorGroup.id, tab },
+                                                                ]);
+                                                            })}
                                                           </PreloadableFallback>
                                                         </div>
                                                       ) : shareView ? (
@@ -12137,7 +12140,11 @@ function WorkspaceShell(props: {
                                 mutateWb={mutateWb}
                                 captureAvailable={captureAvailable}
                                 captureDecided={captureDecided}
-                                focusedTabPath={focusedTabPath}
+                                focusedTabPath={
+                                  focusedTabPath === CHATS_TAB_PATH && selectedChat
+                                    ? selectedChat
+                                    : focusedTabPath
+                                }
                                 syncStatus={syncStatus}
                                 workspaceId={workspaceId}
                                 versionId={activeVersionId}

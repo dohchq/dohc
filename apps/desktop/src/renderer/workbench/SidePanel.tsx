@@ -38,12 +38,10 @@ export function SidePanel(props: {
       hidden={props.hidden}
       data-focus-surface="panel"
       data-testid={desktopPins.sidePanel}
-      className="relative flex shrink-0 flex-col border-r border-line bg-panel"
+      className="relative flex min-h-0 flex-1 flex-col bg-panel"
       style={{ width }}
     >
-      {/* h-9: one header band height across panel, tab strip, and history
-          rail — all three bottom hairlines land on the same pixel row. */}
-      <PanelHeader title={props.title} />
+      {props.title ? <PanelHeader title={props.title} /> : null}
       <div className="flex min-h-0 flex-1 flex-col">{props.children}</div>
       <div
         data-testid="sidebar-resize"

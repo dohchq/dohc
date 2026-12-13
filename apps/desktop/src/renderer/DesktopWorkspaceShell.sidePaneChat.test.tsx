@@ -111,7 +111,7 @@ it("opens General beside the first record without first visiting All chats", asy
   const user = userEvent.setup();
   await waitFor(() => expect(bridge.listChatUnread).toHaveBeenCalled());
   expect(created).toBe(false);
-  await user.click(await screen.findByTestId("activity-chats"));
+  await user.click(await screen.findByTestId("activity-chat-list"));
   const group = await within(screen.getByTestId("side-panel")).findByText("General");
   fireEvent.contextMenu(group);
   await user.click(await screen.findByRole("menuitem", { name: "Open beside" }));
@@ -130,7 +130,7 @@ it("preserves unsent drafts with one live host across tab <-> side-pane handoffs
   });
   renderWithSettings(bridge, DEFAULT_USER_SETTINGS);
   const user = userEvent.setup();
-  await user.click(await screen.findByTestId("activity-chats"));
+  await user.click(await screen.findByTestId("activity-chat-list"));
   const sidePanel = await screen.findByTestId("side-panel");
   const tripRow = await within(sidePanel).findByTestId("explorer-chat-row");
 
@@ -220,7 +220,7 @@ it("keeps the open record visible and available to the conversation beside it", 
   await user.click(await screen.findByRole("button", { name: "Open River" }, { timeout: 4000 }));
   const panel = () => screen.getByTestId("collection-record-panel");
   expect(panel().textContent).toContain("River");
-  await user.click(screen.getByTestId("activity-chats"));
+  await user.click(screen.getByTestId("activity-chat-list"));
   const trip = await within(screen.getByTestId("side-panel")).findByTestId("explorer-chat-row");
   fireEvent.contextMenu(trip);
   await user.click(await screen.findByRole("menuitem", { name: "Open beside" }));

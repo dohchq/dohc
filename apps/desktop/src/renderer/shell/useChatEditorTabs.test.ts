@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatEditorTabs } from "./useChatEditorTabs";
 import { chatEditorPath } from "./chatsNav";
-import { chatTabPath } from "../workbench/workbenchState";
+import { CHATS_TAB_PATH, chatTabPath } from "../workbench/workbenchState";
 import type { ChatsDrafts, ChatsNav } from "../workbench/ChatsView";
 import { deferred } from "../../testing/deferred";
 import type { SettingsAgent } from "../workbench/agentChat";
@@ -82,11 +82,12 @@ describe("chat editor tabs", () => {
         workspaceId: "workspace",
         agents: NO_AGENTS,
         onOpen: vi.fn(),
-        paths: [],
+        paths: [CHATS_TAB_PATH],
         enabled: true,
       }),
     );
-    act(() => result.current.open(dm));
+    act(() => result.current.openInChats(dm));
+    expect(result.current.selectedPath).toBe(chatEditorPath(dm));
     const old = result.current.get(chatEditorPath(dm));
     act(() => old.onDraftsChange(draft));
     act(() => changeSession({ sessionKey: "new-account", phase: "changing" }));
@@ -95,6 +96,7 @@ describe("chat editor tabs", () => {
       old.onDraftsChange(draft);
     });
     const current = result.current.get(chatEditorPath(dm));
+    expect(result.current.selectedPath).toBeNull();
     expect(current).not.toBe(old);
     expect(current.nav).toBeUndefined();
     expect(current.drafts).toBeUndefined();

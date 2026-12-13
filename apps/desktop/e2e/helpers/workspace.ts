@@ -450,7 +450,7 @@ async function openRailPanel(
   page: Page,
   view: "explorer" | "search" | "chats" | "history" | "sharing",
 ): Promise<Locator> {
-  const button = page.getByTestId(activityPin(view));
+  const button = page.getByTestId(activityPin(view === "chats" ? "chat-list" : view));
   if ((await button.getAttribute("aria-pressed")) !== "true") {
     await button.click();
   }
@@ -553,13 +553,12 @@ export async function openSidebarChat(page: Page, title: string | RegExp): Promi
   await row.click();
 }
 
-// Opens the full Chats tab from the Chats sidebar panel and returns its directory:
+// Opens the full Chats tab from the workspace sidebar and returns its directory:
 // Posts, Groups, direct messages and agents. The Posts feed sits beside it.
 export async function openChatsView(page: Page): Promise<Locator> {
   const directory = page.getByTestId("chats-view");
   if (!(await directory.isVisible())) {
-    const chats = await showSidebarChats(page);
-    await chats.getByTestId("chats-open-tab").click();
+    await page.getByTestId(activityPin("chats")).click();
   }
   await expect(directory).toBeVisible();
   return directory;

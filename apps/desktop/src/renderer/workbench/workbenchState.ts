@@ -236,11 +236,11 @@ const chatGlyph: TabGlyphRule = (tab) =>
 const chatTitle: TabTitle = (tab, label) => {
   if (label !== undefined) return label;
   if (tab.kind !== "chat") return "Chat";
-  return tab.target.kind === "home" ? "Posts" : tab.target.kind === "new" ? "New message" : "Chat";
+  return tab.target.kind === "home" ? "Chats" : tab.target.kind === "new" ? "New message" : "Chat";
 };
 const diffTitle: TabTitle = (_tab, label) => {
   const name = label === undefined ? undefined : fileDisplayName(label);
-  return name ? `${name}, changes` : "History change";
+  return name ? `Changes to ${name}` : "History change";
 };
 const collectionTitle: TabTitle = (tab, label) =>
   label ?? (basenameOf(tabFilePath(tab) ?? "") || "Collection");
@@ -433,7 +433,7 @@ type EditorTransitionActivation = "target" | "preserve";
 
 export const SIDEBAR_MIN_WIDTH = 160;
 export const SIDEBAR_MAX_WIDTH = 2400;
-export const SIDEBAR_DEFAULT_WIDTH = 320;
+export const SIDEBAR_DEFAULT_WIDTH = 248;
 export const ABOUT_MIN_WIDTH = 240;
 export const ABOUT_MAX_WIDTH = 2400;
 export const ABOUT_DEFAULT_WIDTH = 320;

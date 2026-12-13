@@ -328,6 +328,10 @@ describe("collection folders", () => {
     const bridge = makeBridge(Promise.resolve(STORED_STATE));
     const user = userEvent.setup();
     const view = renderShell(bridge, SHARE_VIEW);
+    await screen.findByTestId("activity-explorer");
+    expect(screen.queryByTestId("activity-chats")).toBeNull();
+    expect(screen.queryByTestId("activity-chat-list")).toBeNull();
+    expect(screen.queryByTestId("activity-sharing")).toBeNull();
 
     await user.keyboard("{Control>}k{/Control}");
     const palette = await screen.findByTestId("command-palette");

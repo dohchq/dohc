@@ -615,6 +615,9 @@ export function ChatsView(props: {
   // Active editor destination, used by a persistent panel navigator to mark
   // the selected channel or DM without navigating the panel itself.
   selectedNav?: ChatsNav;
+  // The directory stays put when a conversation takes the place of Posts.
+  conversation?: ReactNode;
+  onShowPosts?: () => void;
   // Reveals the sidebar list without replacing the editor destination.
   onOpenNavigator?: () => void;
   // Reports every draft edit (ref-cheap in the shell) so unsent input
@@ -3911,8 +3914,11 @@ export function ChatsView(props: {
     <nav aria-label="Chat" className="flex flex-col pb-3">
       <NavRow
         testId="chats-feed-link"
-        active={showDirectory ? nav.level === "feed" : props.selectedNav?.level === "feed"}
-        onClick={() => openConversation({ level: "feed" })}
+        active={showDirectory ? !props.conversation : props.selectedNav?.level === "feed"}
+        onClick={() => {
+          if (props.conversation) props.onShowPosts?.();
+          else openConversation({ level: "feed" });
+        }}
         icon={<Newspaper size={15} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />}
         label="Posts"
         className="mt-2"
@@ -4506,7 +4512,7 @@ export function ChatsView(props: {
           >
             {renderDirectoryNav()}
           </div>
-          {feedPane}
+          {props.conversation ?? feedPane}
         </div>
         {chatOverlays}
       </div>

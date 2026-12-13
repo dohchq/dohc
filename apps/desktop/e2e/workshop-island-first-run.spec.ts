@@ -619,7 +619,8 @@ test("the island's Open shows Things, a new light survives restart, and the play
       .toBe("Choir practice");
     await pressIsland(desktop, ".island-bridge header button");
     await expect.poll(() => inApp("document.activeElement?.className")).toBe("island-canvas");
-    await desktop.page.getByRole("button", { name: "New app", exact: true }).click();
+    await desktop.page.getByTestId("explorer-apps-actions").click();
+    await desktop.page.getByRole("menuitem", { name: "New app", exact: true }).click();
     await expect(desktop.page.getByRole("button", { name: /^New list and form/ })).toBeVisible();
     await desktop.page.keyboard.press("Escape");
     await expect(desktop.page.getByRole("dialog", { name: "New app" })).toBeHidden();

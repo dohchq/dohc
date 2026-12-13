@@ -57,24 +57,33 @@ function bridgeWithChannels(state: WorkspaceUiState | null) {
 }
 
 describe("Chats in the unified sidebar and Full Chats tab", () => {
-  it("opens a clicked channel in a Chats tab and keeps per-channel drafts across switches", async () => {
+  it("keeps Files, the directory and separate Group drafts in one Chats tab", async () => {
     const bridge = bridgeWithChannels(null);
+    bridge.listChatUnread = vi.fn(async () => ({
+      chats: [
+        {
+          channelId: "channel-2",
+          kind: "channel" as const,
+          title: "random",
+          unreadCount: 1,
+          activeRun: false,
+        },
+      ],
+    }));
     const user = userEvent.setup();
     renderShell(bridge);
 
     await user.click(await screen.findByTestId("activity-chats"));
     const sidePanel = await screen.findByTestId("side-panel");
-    await user.click(await within(sidePanel).findByTestId("chats-open-tab"));
+    expect(within(sidePanel).getByTestId("file-tree")).toBeTruthy();
     const directory = await screen.findByTestId("chats-view");
     const channelButtons = await within(directory).findAllByTestId("chats-channel");
     expect(channelButtons).toHaveLength(2);
     await user.click(channelButtons[0]!);
 
-    const tab = await screen.findByTestId(
-      `tab-dohc://chats/channel/${encodeURIComponent("channel-1")}`,
-    );
+    const tab = await screen.findByTestId("tab-dohc://chats");
     expect(tab.dataset.active).toBe("true");
-    expect(tab.textContent).toContain("General");
+    expect(tab.textContent).toContain("Chats");
     const channelView = await screen.findByTestId("chats-channel-view");
     expect(channelView.dataset.variant).toBe("page");
     expect(within(channelView).queryByRole("button", { name: "Back" })).toBeNull();
@@ -86,18 +95,15 @@ describe("Chats in the unified sidebar and Full Chats tab", () => {
     });
 
     await user.type(screen.getByTestId("chats-new-thread-composer"), "General draft");
-    await user.click(screen.getByTestId("tab-dohc://chats"));
+    expect(screen.getByTestId("chats-view")).toBe(directory);
     const directoryAgain = await screen.findByTestId("chats-view");
     await user.click(within(directoryAgain).getAllByTestId("chats-channel")[1]!);
     await waitFor(() => {
       expect(screen.getByTestId("chats-channel-title").textContent).toBe("random");
     });
-    expect(tab.textContent).toContain("General");
-    expect(
-      screen.getByTestId(`tab-dohc://chats/channel/${encodeURIComponent("channel-2")}`).textContent,
-    ).toContain("random");
+    expect(screen.getByTestId("chats-view")).toBe(directory);
     await user.type(screen.getByTestId("chats-new-thread-composer"), "Random draft");
-    await user.click(screen.getByTestId("tab-dohc://chats"));
+    await user.click(screen.getByTestId("chats-feed-link"));
     await screen.findByTestId("chats-personal-feed");
     expect(screen.getByTestId("tab-dohc://chats").textContent).toContain("Chats");
     await user.click(within(screen.getByTestId("chats-view")).getAllByTestId("chats-channel")[0]!);
@@ -106,14 +112,21 @@ describe("Chats in the unified sidebar and Full Chats tab", () => {
         "General draft",
       ),
     );
-    await user.click(
-      screen.getByTestId(`tab-dohc://chats/channel/${encodeURIComponent("channel-2")}`),
-    );
+    await user.click(within(directory).getAllByTestId("chats-channel")[1]!);
     await waitFor(() =>
       expect((screen.getByTestId("chats-new-thread-composer") as HTMLTextAreaElement).value).toBe(
         "Random draft",
       ),
     );
-    expect(screen.getAllByTestId(/^tab-dohc:\/\/chats/)).toHaveLength(3);
+    expect(screen.getAllByTestId(/^tab-dohc:\/\/chats/)).toHaveLength(1);
+
+    await user.click(screen.getByTestId("activity-chat-list"));
+    const row = await within(sidePanel).findByTestId("explorer-chat-row");
+    fireEvent.contextMenu(row);
+    await user.click(await screen.findByRole("menuitem", { name: "Open beside" }));
+    await screen.findByTestId("chats-personal-feed");
+    const moved = await screen.findByTestId("chats-new-thread-composer");
+    expect((moved as HTMLTextAreaElement).value).toBe("Random draft");
+    expect(screen.getByTestId("chats-channel-view").dataset.variant).toBe("panel");
   });
 });

@@ -45,6 +45,9 @@ it("says History paused with Try again, restarts capture from the row, and keeps
   expect(within(toast).getByRole("button", { name: "Try again" })).toBeTruthy();
   expect(within(toast).getByRole("button", { name: "Details" })).toBeTruthy();
 
+  await user.click(screen.getByTestId("titlebar-primary-sidebar"));
+  expect(screen.queryByTestId("side-panel")).toBeNull();
+  expect(screen.getByTestId("activity-settings").closest("[inert]")).toBeNull();
   await user.click(await screen.findByTestId("notice-center-toggle"));
   const notices = await screen.findByTestId("notice-center");
   const row = await within(notices).findByTestId("notice-history-capture-failed");
