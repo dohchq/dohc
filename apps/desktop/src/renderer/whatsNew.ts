@@ -1,4 +1,18 @@
-import { AppWindow, Bot, ContactRound, History, Link, Paperclip, Undo2, Users } from "lucide-react";
+import {
+  AppWindow,
+  ArrowDownUp,
+  Bot,
+  ContactRound,
+  History,
+  House,
+  Link,
+  ListChecks,
+  Network,
+  Paperclip,
+  Sailboat,
+  Undo2,
+  Users,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export interface WhatsNewItem {
@@ -21,6 +35,47 @@ export interface WhatsNewRelease {
 // Newest first. Add a release here when an update brings something people
 // should know about; updates without a new entry open nothing.
 export const WHATS_NEW: readonly WhatsNewRelease[] = [
+  {
+    version: "0.3.0",
+    date: "2026-12-13",
+    items: [
+      {
+        icon: House,
+        title: "Home in a new tab",
+        body: "Choose New tab to open Home without closing your current page. Start a page, find a file, or return to recent work.",
+      },
+      {
+        icon: Network,
+        title: "Focus on an item in Graph",
+        body: "Focus on a page, file, or Collection to see its connections. Adjust Depth in Graph settings to follow links farther.",
+      },
+      {
+        icon: Bot,
+        title: "Set up a T3 Code agent",
+        body: "See the name of a new thread before you connect. If saving the agent fails, retry without creating a second thread.",
+      },
+      {
+        icon: ArrowDownUp,
+        title: "Rearrange a page",
+        body: "Move a block or list item up or down with Alt+↑ or Alt+↓. On Mac, use Control+Command+↑ or Control+Command+↓.",
+      },
+      {
+        icon: ListChecks,
+        title: "Finish a to-do",
+        body: "Press Ctrl+Shift+Enter to complete or reopen a to-do. On Mac, press Command+Shift+Enter.",
+      },
+      {
+        icon: Sailboat,
+        title: "Workshop Island",
+        body: 'Turn on Workshop Island when you create a workspace, then choose "Create and play". Add and edit records in Things to light the lighthouse and build a crossing.',
+      },
+    ],
+    fixes: [
+      "You can edit Markdown lists with blank lines between items and keep the spacing.",
+      "Undo restores Inbox attachments even when other links stay the same.",
+      "If records change during a Collection CSV export, dohc stops the export so you can try again.",
+    ],
+  },
   {
     version: "0.2.0",
     date: "2026-12-12",
