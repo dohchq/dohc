@@ -85,8 +85,9 @@ Reserve `1.0.0` for the first supported stable release.
 
 An agent can recommend and prepare the version change from the changes since the previous release.
 For any version, add a [What's New entry](../../apps/desktop/src/renderer/whatsNew.ts) when users need to know about a change.
-Explain breaking changes and what people or agents must do in the release notes.
-Review the version change and in-app notes in a pull request.
+For breaking changes, explain in What's New what people or agents must do to keep their work running.
+Review the version change and What's New entry in a pull request.
+After publication, add the same instructions above GitHub's generated change list.
 
 Nightly test builds need no committed version change.
 With package version `0.3.0`, a nightly becomes `0.3.1-nightly.YYYYMMDD.RUN.ATTEMPT`.
