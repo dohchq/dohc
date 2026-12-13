@@ -45,10 +45,15 @@ export type CsvInvoke = (
 
 /** Clipboard and CSV imports use the same bounds and quoted cells. */
 function delimitedRows(text: string, delimiter: "," | "\t") {
-  if (encoder.encode(text).byteLength > CSV_IMPORT_MAX_BYTES)
+  const csv = delimiter === ",";
+  function checkLimit(used: number, limit: number, unit: string) {
+    if (used <= limit) return;
     throw Error(
-      delimiter === "," ? "Choose a CSV file smaller than 4 MB." : "Paste up to 4 MB at a time.",
+      `This ${csv ? "CSV" : "paste"} has ${used.toLocaleString("en-US")} ${unit}. ` +
+        `${csv ? "Import" : "Paste"} up to ${limit.toLocaleString("en-US")} ${unit} at a time.`,
     );
+  }
+  checkLimit(encoder.encode(text).byteLength, CSV_IMPORT_MAX_BYTES, "bytes");
   const source = text.replace(/^\uFEFF/, "");
   // The grid copies one plain cell literally, including any quotes.
   if (delimiter === "\t") {
@@ -56,22 +61,31 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
     if (!/[\t\r\n]/.test(single)) return [[single]];
   }
   const rows: string[][] = [];
+  const maxColumns = 128;
+  const headers = csv ? 1 : 0;
+  let lines = 0,
+    columns = 0,
+    widest = 0;
   let row: string[] = [],
     value = "",
     quoted = false,
     closed = false;
   function cell() {
-    row.push(value);
+    // Keep counting quoted rows and cells without retaining excess data.
+    columns++;
+    if (columns <= maxColumns && lines < CSV_IMPORT_MAX_ROWS + headers) row.push(value);
     value = "";
     closed = false;
-    if (row.length > 128) throw Error("Import at most 128 columns at a time.");
   }
   function line() {
     cell();
-    rows.push(row);
-    row = [];
-    if (rows.length > CSV_IMPORT_MAX_ROWS + (delimiter === "," ? 1 : 0))
-      throw Error("Import at most 10,000 rows at a time.");
+    widest = Math.max(widest, columns);
+    columns = 0;
+    lines++;
+    if (lines <= CSV_IMPORT_MAX_ROWS + headers) {
+      rows.push(row);
+      row = [];
+    }
   }
   for (let index = 0; index < source.length; index++) {
     const char = source[index]!;
@@ -104,7 +118,9 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
         ? "The CSV has an unclosed quote. Fix the file and try again."
         : "Check the quotes in the pasted cells.",
     );
-  if (value || row.length || closed) line();
+  if (value || columns || closed) line();
+  checkLimit(widest, maxColumns, "columns");
+  checkLimit(lines - headers, CSV_IMPORT_MAX_ROWS, "rows");
   return rows;
 }
 
