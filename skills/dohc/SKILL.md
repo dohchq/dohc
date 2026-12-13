@@ -32,7 +32,7 @@ The desktop MCP server registers over 75 tools, most of them for sync recovery, 
 | Import CSV/JSON into a standalone SQLite file and query it (not a Collection) | `dohc_import_data`, `dohc_query_database` | (MCP only) |
 | Check and change Collection automations (`automations.yaml`) | `dohc_list_automations`, then edit `automations.yaml` with `dohc_write_file`. In a workspace shared with you at Edit, `dohc_switch_automation` turns one on or off | `dohc automation list\|switch` |
 | Let a website form or another service add records to a Collection | In a synced workspace you own: `dohc_read_automation_host`, `dohc_use_server_for_automations`, then `dohc_create_incoming_webhook`. `dohc_list_incoming_webhooks` before you retry, and `dohc_update_incoming_webhook`, `dohc_rotate_incoming_webhook`, or `dohc_delete_incoming_webhook` to manage one. See [references/automations.md](references/automations.md) | `dohc automation host\|use-server`, `dohc webhook list\|create\|update\|rotate\|delete` |
-| [Follow a record or app link from chat](references/collections-and-datasets.md#follow-a-link-from-chat) | `dohc_links_work`, `dohc_link` | `dohc links work -- <reference>`, `dohc chat link` |
+| [Follow a record or app link from chat](references/collections-and-datasets.md) | `dohc_links_work`, `dohc_link` | `dohc links work -- <reference>`, `dohc chat link` |
 | Post or reply in Groups and file comments | `dohc_list_groups`, `dohc_start_group_chat`, `dohc_start_file_chat`, `dohc_reply_to_chat` | `dohc chat groups\|post\|reply` |
 | Try multi-file workspace drafts in a Version (not for app iteration) | `dohc_create_version`, `dohc_compare_version`, `dohc_merge_version` | `dohc version create\|compare\|merge` |
 
