@@ -5314,7 +5314,7 @@ export function createWorkspaceEngineCapture(
   ): Promise<boolean> {
     const page = await engine.listPendingCollectionAdoptions?.({
       ...(pass.cursor ? { cursor: pass.cursor } : {}),
-      ...(background ? { limit: 8 } : {}),
+      ...(background ? { limit: 4 } : {}),
     });
     if (!page) return false;
     if (background && !pass.cursor && page.adoptions[0]) {
@@ -5327,7 +5327,7 @@ export function createWorkspaceEngineCapture(
           !live.orphaned &&
           !page.adoptions.some((row) => row.filePath === live.path)
         ) {
-          await adoptAhead(engine, live.versionId, live.path);
+          await adoptAhead(engine, pass, live.versionId, live.path);
         }
       }
     }
@@ -5344,11 +5344,10 @@ export function createWorkspaceEngineCapture(
 
   async function adoptAhead(
     engine: CaptureVersionedTextStore,
+    pass: AdoptionPass,
     versionId: string,
     path: string,
   ): Promise<void> {
-    const pass = backgroundAdoption;
-    if (!pass || (pass.versionId && pass.versionId !== versionId)) return;
     // Valid record ids sort after their prefix. A cursor just before this
     // path's first id also finds handwritten records whose id isn't on disk.
     const page = await engine.listPendingCollectionAdoptions?.({
@@ -5401,6 +5400,7 @@ export function createWorkspaceEngineCapture(
               onError(`collection adoption provider eviction of ${adoption.filePath}`, error);
             }
           }
+          const fresh = !retained;
           let provider = retained?.provider;
           if (provider === undefined) {
             const openProvider =
@@ -5424,6 +5424,7 @@ export function createWorkspaceEngineCapture(
           // to the ordinary reconciliation checks.
           try {
             if (
+              fresh &&
               !provider.ownerBound &&
               !provider.unsettled &&
               provider.head === "present" &&
@@ -5431,7 +5432,7 @@ export function createWorkspaceEngineCapture(
             ) {
               const disk = await digestSettledFile(rootPath, adoption.filePath);
               if (disk.kind === "sha256" && disk.sha256 === provider.headSha256)
-                await provider.adoptCollectionRecord?.();
+                await provider.adoptCollectionRecord?.({ beforeEviction: true });
             }
           } finally {
             await provider.evict();
@@ -5661,10 +5662,12 @@ export function createWorkspaceEngineCapture(
       const engine = await engineStore();
       const versionId = await activeVersionIdOf(engine);
       if (backgroundAdoption && input.contentKind === "richdoc") {
-        await adoptAhead(engine, versionId, input.path).catch((error: unknown) => {
-          if (!isTransientEngineRefusal(error))
-            onError(`collection adoption of ${input.path}`, error);
-        });
+        await adoptAhead(engine, backgroundAdoption, versionId, input.path).catch(
+          (error: unknown) => {
+            if (!isTransientEngineRefusal(error))
+              onError(`collection adoption of ${input.path}`, error);
+          },
+        );
       }
       if (pendingCollectionAdoptionProviders.size > 0) {
         await releaseRetainedCollectionAdoptionProviders(
@@ -9456,6 +9459,11 @@ export function createWorkspaceEngineCapture(
           // edits first so the new version starts as a faithful copy.
           await engine.flushCapture?.();
           await drainPendingCollectionAdoptions(engine);
+          // A fork copies the notes, not the pending IDs assigned to them.
+          const pending = await engine.listPendingCollectionAdoptions?.({ limit: 1 });
+          if (pending?.adoptions.length) {
+            throw new Error("Some Collection records are still importing. Try again in a moment.");
+          }
           const version = await engine.createNamedVersion({
             workspaceId,
             name,

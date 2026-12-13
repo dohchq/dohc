@@ -971,7 +971,9 @@ export class YdocAdapterSession {
     return generation.refusal;
   }
 
-  async adoptCollectionRecord(): Promise<"settled" | "ownerPending" | "declined"> {
+  async adoptCollectionRecord(options?: {
+    beforeEviction: true;
+  }): Promise<"settled" | "ownerPending" | "declined"> {
     this.assertRecordable();
     await this.recordChain;
     await this.resyncIfNeeded();
@@ -980,7 +982,7 @@ export class YdocAdapterSession {
     });
     const result = decodeYdocResult(YDOC_METHOD.adoptCollectionRecord, raw);
     // Engine maintenance arrives through the same remote-state route as peer edits.
-    await this.resync();
+    if (!options?.beforeEviction) await this.resync();
     return result.status;
   }
 

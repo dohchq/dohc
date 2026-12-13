@@ -184,7 +184,9 @@ export interface EngineYdocProviderSession {
     leave: (unsent: Uint8Array) => Promise<T>,
     late?: (edits: Uint8Array) => void,
   ): Promise<T>;
-  adoptCollectionRecord?(): Promise<"settled" | "ownerPending" | "declined">;
+  adoptCollectionRecord?(options?: {
+    beforeEviction: true;
+  }): Promise<"settled" | "ownerPending" | "declined">;
   settleNow(options?: {
     summary?: string;
     ifNeeded?: boolean;
@@ -567,10 +569,12 @@ export async function openEngineYdocProviderSession(
       return session.leaveLiveEditing(leave);
     },
 
-    async adoptCollectionRecord() {
+    async adoptCollectionRecord(options) {
       await journalChain;
-      const status = await session.adoptCollectionRecord();
-      if (status === "settled") await runSettle();
+      const status = await session.adoptCollectionRecord(options);
+      // The engine already settled the ID. Only a live editor needs delivery
+      // and a matching save notification.
+      if (status === "settled" && !options?.beforeEviction) await runSettle();
       return status;
     },
 

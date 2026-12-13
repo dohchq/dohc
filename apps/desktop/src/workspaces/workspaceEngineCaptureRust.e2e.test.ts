@@ -17,8 +17,10 @@ import { createTestScratch } from "./testTemp";
 import { deferred } from "../testing/deferred";
 import { engine, openRealCapture } from "./workspaceEngineCaptureRust.fixture";
 
-it.skipIf(engine.missing).each(["new editor", "existing editor", "retained lease"] as const)(
-  "can work on the selected record during a folder import (%s)",
+it
+  .skipIf(engine.missing)
+  .each(["new editor", "existing editor", "retained lease", "shutdown", "version switch"] as const)(
+  "imports a folder without holding up a selected record or losing pending IDs (%s)",
   async (scenario) => {
     const original = "Work by hand\n============\n\n* one\n* two\n";
     const paths = Array.from({ length: 20 }, (_, i) => `tasks/${String(i).padStart(2, "0")}.md`);
@@ -58,29 +60,70 @@ it.skipIf(engine.missing).each(["new editor", "existing editor", "retained lease
     const open = () =>
       capture.openYDocSession({ path, contentKind: "richdoc", onRemoteUpdate: () => {} });
     let editor: Awaited<ReturnType<typeof open>> | undefined;
-    try {
+    let closing: Promise<void> | undefined;
+    const pending = () =>
+      withEngine(async (adapter) => (await adapter.listPendingCollectionAdoptions()).adoptions);
+    async function seed(versionId: string, files: string[], body: string) {
       await withEngine(async (adapter) => {
         await adapter.ensureMainVersion({ workspaceId });
-        for (const file of ["tasks/collection.yaml", ...paths]) {
+        for (const file of ["tasks/collection.yaml", ...files]) {
           await adapter.writeTextFile({
             workspaceId,
-            versionId: "main",
+            versionId,
             path: file,
             publish: true,
-            text: file.endsWith(".yaml") ? "fields: {}\n" : original,
+            text: file.endsWith(".yaml") ? "fields: {}\n" : body,
             metadata: { origin: "api" },
           });
         }
       });
-      const pending = () =>
-        withEngine(async (adapter) => (await adapter.listPendingCollectionAdoptions()).adoptions);
       await expect
         .poll(async () => (await pending()).length, { timeout: 30000 })
-        .toBe(paths.length);
-      const selected = (await pending()).find((row) => row.filePath === path)!;
+        .toBe(files.length);
+      return (await pending()).find((row) => row.filePath === path)!;
+    }
+    try {
+      const draft =
+        scenario === "version switch"
+          ? await seed(
+              (await capture.createVersion("Draft")).activeVersionId,
+              [first, path],
+              "Draft only.\n",
+            )
+          : null;
+      if (draft) await capture.switchVersion("main");
+      const selected = await seed("main", paths, original);
       if (scenario === "existing editor") editor = await open();
-      capture.start();
+      if (scenario === "new editor" || draft) await capture.flush({ watcherOnly: true });
+      else capture.start();
       await expect.poll(() => imported.has(first), { timeout: 15000 }).toBe(true);
+      if (scenario === "shutdown") {
+        closing = stop();
+        release.resolve();
+        await closing;
+        expect(await readFile(join(root, path), "utf8")).toContain("id: " + selected.recordId);
+        expect(errors).toEqual([]);
+        return;
+      }
+      if (draft) {
+        // Both requests arrived during the first page on main. The new version
+        // has its own note here and another one before the old cursor.
+        const switching = capture.switchVersion(draft.versionId);
+        const opening = open();
+        release.resolve();
+        await switching;
+        editor = await opening;
+        expect(editor.doc.getMap("frontmatter").get("id")).toBe(draft.recordId);
+        await expect.poll(pending, { timeout: 15000 }).toEqual([]);
+        expect(await readFile(join(root, path), "utf8")).toContain("Draft only.");
+        await editor.close();
+        editor = undefined;
+        await capture.switchVersion("main");
+        await capture.flush();
+        expect(await readFile(join(root, path), "utf8")).toContain("id: " + selected.recordId);
+        expect(errors).toEqual([]);
+        return;
+      }
       const opening = editor ? Promise.resolve(editor) : open();
       // Queue a full flush before the next page can be scheduled.
       const drained = capture.flush();
@@ -98,7 +141,7 @@ it.skipIf(engine.missing).each(["new editor", "existing editor", "retained lease
     } finally {
       release.resolve();
       await editor?.close();
-      await stop();
+      await (closing ?? stop());
     }
   },
   90000,
@@ -107,8 +150,21 @@ it.skipIf(engine.missing).each(["new editor", "existing editor", "retained lease
 it.skipIf(engine.missing)(
   "keeps each imported note's record identity when forking a version",
   async () => {
-    const { capture, withEngine, workspaceId, stop, root } =
-      await openRealCapture("import-version");
+    let busy = true;
+    const { capture, withEngine, workspaceId, stop, root } = await openRealCapture(
+      "import-version",
+      {
+        openRustYDocProviderSession: async (input) => {
+          if (busy && input.path === "tasks/c.md") {
+            throw new DaemonRefusalError(
+              { code: "OVERLOADED", message: "engine-store-busy", retry: "afterBackoff" },
+              undefined,
+            );
+          }
+          return openEngineYdocProviderSession(input);
+        },
+      },
+    );
     try {
       await withEngine(async (adapter) => {
         await adapter.ensureMainVersion({ workspaceId });
@@ -136,6 +192,11 @@ it.skipIf(engine.missing)(
       await expect.poll(rows, { timeout: 30000 }).toHaveLength(3);
       const original = await rows();
       expect(new Set(original.map(([, id]) => id)).size).toBe(3);
+      const before = await capture.listVersions();
+      await expect(capture.createVersion("Plan")).rejects.toThrow(/try again/i);
+      expect(await capture.listVersions()).toEqual(before);
+      expect(await rows()).toEqual(original);
+      busy = false;
       const draft = (await capture.createVersion("Plan")).activeVersionId;
       await capture.flush();
       await expect.poll(rows, { timeout: 30000 }).toEqual(original);
