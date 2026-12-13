@@ -614,7 +614,11 @@ export function OpenExternallyButton(props: {
   onError?: ReportButtonError;
 }) {
   return (
-    <OpenExternallyControl workspaceId={props.workspaceId} path={props.path} className="text-xs">
+    <OpenExternallyControl
+      workspaceId={props.workspaceId}
+      path={props.path}
+      className="max-w-full flex-wrap justify-center text-xs"
+    >
       {(describedBy) => (
         <SecondaryButton aria-describedby={describedBy} onClick={() => openExternally(props)}>
           Open externally

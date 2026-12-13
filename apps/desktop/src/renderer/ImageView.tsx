@@ -1,6 +1,7 @@
 import { Minus, Plus, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EmptyState, IconButton, PRESS, SecondaryButton } from "./ui/controls";
+import { MiddleCutName } from "./ui/MiddleCutName";
 import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl";
 
 type Backdrop = "checker" | "paper" | "dark";
@@ -127,7 +128,7 @@ export function ImageView({ url, path }: { url: string; path: string }) {
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col bg-bg"
+      className="@container flex min-h-0 flex-1 flex-col bg-bg"
       data-testid="view-image"
       onKeyDown={(event) => {
         if (failed || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -210,13 +211,15 @@ export function ImageView({ url, path }: { url: string; path: string }) {
           </div>
         )}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-panel px-4 py-1.5 text-[12px] text-subtle">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-panel px-2 py-1.5 text-[12px] text-subtle @[400px]:px-4">
         <span className="flex min-w-0 gap-3 tabular-nums">
-          <span className="truncate">{name}</span>
+          <span className="flex min-w-0" title={name}>
+            <MiddleCutName name={name} />
+          </span>
           {dims ? <span className="shrink-0">{`${dims.w}×${dims.h}`}</span> : null}
         </span>
         {!failed ? (
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex max-w-full flex-wrap items-center gap-1 @[400px]:gap-2 @max-[400px]:[&_[role=radio]]:px-1.5">
             <div className="flex items-center gap-0.5" role="group" aria-label="Image zoom">
               <IconButton
                 ref={zoomOutRef}
