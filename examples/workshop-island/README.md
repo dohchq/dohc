@@ -4,7 +4,7 @@ A small puzzle island inside dohc where what's written comes true. Everything on
 
 ## How to play
 
-Choose a light, then click **Open Things**. In **Things**, click **New record**, type your choice in **Word**, and press Enter. Follow the gold marker to pick it up and light the lamp. You can also use the buttons on the quest. If you leave after saving the record, the light will still be there when you come back.
+Choose a light on the title screen to open **Things**. If you started with a key, pick a light and click **Open Things**. In **Things**, click **New record**, type your choice in **Word**, and press Enter. Follow the gold marker to pick it up and light the lamp. You can also use the buttons on the quest. If you leave after saving the record, the light will still be there when you come back.
 
 - Arrow keys or WASD walk, or click where you want to go.
 - E picks up or puts down an item. Drop items in water to see where the current takes them.
@@ -16,6 +16,14 @@ Choose a light, then click **Open Things**. In **Things**, click **New record**,
 On a phone or tablet, tap where you want to go, and tap an item to walk over and pick it up. The action button beside **Rewrite** matches E: **Pick up**, **Put down**, **Board**, **Read**, or **Meet Tock**. **Rewrite** shows every Line number: tap an item to open its record in **Things** over the island, or tap anywhere else for the full table. Back returns to the island. **Hint** matches H.
 
 **All steps** shows the whole quest. Some puzzles have a **Show answer** button. Open **Field guide** to see what's on the island, try another word on the beach, or open a record. The guide follows your current records and the rules you've approved, including new words you add to `world.json`.
+
+## Starwake
+
+Light the lamp to unlock **Starwake** beside **Field guide**. Use the arrow keys, WASD, or the arrows beside your boat. Glide to the next reef or edge, collect every star, then land on the glowing dock. Par is the fewest turns possible. **Hint** shows one turn from your current position.
+
+Choose cargo from **Things**. Each Word helps draw the sea. A heavy item, like a stone, stops the boat at each star you catch. Try a Word you added yourself. Each bottle you read and crate you clear changes the tide. Jump to passage 3 or 6 for a harder crossing.
+
+Go back to the island after a win to see those stars in the sky. Your passage and stars last while the island stays open. The records that shape the sea stay in your workspace.
 
 ## Crates from your work
 

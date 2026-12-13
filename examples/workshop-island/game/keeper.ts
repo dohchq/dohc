@@ -87,7 +87,7 @@ export function waypoint(island: Island): { line: number } | { spot: "lamp" | "s
 export const BEATS: Readonly<Record<number, Beat>> = {
   1: {
     at: { x: 14, y: 28 },
-    intro: ["My lamp went out! Write something bright and the sea will bring it to us."],
+    intro: ["Lost my light in the storm. Can you write me a new one?"],
     goal: "Light the lamp.",
     steps: [
       { text: "Open Things beside the island.", open: { label: "Open Things" } },
@@ -113,8 +113,8 @@ export const BEATS: Readonly<Record<number, Beat>> = {
   2: {
     at: { x: 21, y: 20 },
     intro: [
-      "Last night's storm dropped a tree on the path. Lucky for us, it's just a record.",
-      "Change its Word in Things, and boom: no more tree.",
+      "The storm left us a tree. I could use a bridge.",
+      "What if we changed that tree's Word in Things?",
     ],
     goal: "Clear the tree and cross the stream.",
     steps: [
@@ -1430,7 +1430,7 @@ const REACTIONS: Readonly<Record<string, string>> = {
   "embers-out": "Embers fizzle out on wet sand. Try something that stays lit!",
   doused: "Sizzle! Water beats fire. Light it up after it gets there.",
   "toy-sun": "A pocket-sized sun! Bright enough for the lamp, at least.",
-  "first-light": "You lit the lighthouse! Everything here starts as a record in Things.",
+  "first-light": "Your record lit the lighthouse! Starwake is ready to sail.",
   drift: "Quick stream! Anything that floats gets swept right down to the cove.",
   "light-home": "The tide washes lights back to shore. The current won't take them to Gull Rock.",
   "gull-took": "Yoink! Never leave shiny loot on open water around that gull.",

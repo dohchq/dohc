@@ -17,6 +17,7 @@ import {
   type Facing,
   type TerrainState,
 } from "./art.ts";
+import { col, row } from "./starwake.ts";
 import type { waypoint } from "./keeper.ts";
 import type { Bottles } from "./bottles.ts";
 import { STEP, type Game } from "./game.ts";
@@ -68,6 +69,8 @@ export interface Frame {
   readonly labels: boolean;
   readonly reducedMotion: boolean;
   readonly barrelBurst: boolean;
+  readonly preview?: string;
+  readonly stars?: readonly number[];
   readonly waypoint?: ReturnType<typeof waypoint>;
   // The morning's ending is playing: the island speaks for itself, without labels.
   readonly ending: boolean;
@@ -381,6 +384,29 @@ export function draw(art: CanvasRenderingContext2D, over: CanvasRenderingContext
   drawFog(art, light, now, frame.reducedMotion);
   drawLight(art, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
   drawBeam(art, island, light, now, frame.reducedMotion);
+  if (frame.preview) {
+    const kind = kindOf(game.world, frame.preview);
+    const x = SPOT_TILES.lamp.x * TILE + 16;
+    const y = 24 * TILE - 14 + Math.round(Math.sin(clock / 380) * 2);
+    const size = kind.flags.hot ? 46 : 38;
+    const color = kind.flags.hot
+      ? "255,118,47"
+      : kind.name === "moon"
+        ? "155,208,255"
+        : "255,209,91";
+    art.drawImage(glow(color), x - size, y - size, size * 2, size * 2);
+    blit(art, sprite(kind.art, "morning"), x, y);
+    for (let i = 0; i < 7; i++) {
+      const angle = (i * 2 * Math.PI) / 7 + clock / 2200;
+      art.fillStyle = i % 2 ? "#fffbd6" : `rgb(${color})`;
+      art.fillRect(
+        x + Math.round(Math.sin(angle) * 16),
+        y + Math.round(Math.cos(angle) * 14),
+        1,
+        1,
+      );
+    }
+  }
   drawTarget(art, frame, now);
   const ashore =
     !!frame.westLight &&
@@ -395,6 +421,24 @@ export function draw(art: CanvasRenderingContext2D, over: CanvasRenderingContext
     );
   art.setTransform(1, 0, 0, 1, 0, 0);
   drawSky(art, game.world, island, light, width, now, frame.reducedMotion);
+  if (frame.stars?.length) {
+    let x = width - 26;
+    let y = 22;
+    for (const cell of frame.stars) {
+      art.beginPath();
+      art.moveTo(x, y);
+      x = width - 50 - col(cell) * 10;
+      y = 10 + row(cell) * 6;
+      art.lineTo(x, y);
+      art.strokeStyle = "#ffecaf73";
+      art.stroke();
+      art.drawImage(glow("255,198,70"), x - 10, y - 10, 20, 20);
+      const radius = Math.round(2 + Math.sin(cell + clock / 420));
+      art.fillStyle = "#fff7cb";
+      art.fillRect(x - radius, y, radius * 2 + 1, 1);
+      art.fillRect(x, y - radius, 1, radius * 2 + 1);
+    }
+  }
 
   // The box round all that is drawn over the art, in world pixels.
   const box = [Infinity, Infinity, -Infinity, -Infinity];

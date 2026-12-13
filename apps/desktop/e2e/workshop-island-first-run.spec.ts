@@ -104,9 +104,10 @@ async function sampleWait(
             }
           const count = Math.max(...counts.values());
           run.samples.push({ at, layer: shown, plain: count / total });
-          const x0 = Math.round((body.x + 40) * ratio);
-          const y0 = Math.round((body.y + 40) * ratio);
+          // The right edge stays clear of both the workspace loading panel and the game's title.
           run.crop = { w: Math.round(320 * ratio), h: Math.round(200 * ratio) };
+          const x0 = width - run.crop.w;
+          const y0 = Math.round((height + body.y * ratio - run.crop.h) / 2);
           const crop = Buffer.alloc(run.crop.w * run.crop.h * 4);
           for (let row = 0; row < run.crop.h; row++) {
             const from = ((y0 + row) * width + x0) * 4;
@@ -427,6 +428,49 @@ for (const theme of ["light", "dark"] as const) {
       expect(review.seen.review).toBe(false);
       await expect(actions).toHaveCount(0);
       await shoot(desktop, `workshop-island-added-${theme}`);
+      await pressIsland(desktop, ".island-launch button:nth-child(2)");
+      const beside = page.getByRole("region", { name: "Editor group 2" });
+      await expect(beside.getByRole("columnheader", { name: "Word" })).toBeVisible();
+      await expect
+        .poll(() => inIsland(desktop!, "document.querySelector('.island-goal li.now')?.innerText"))
+        .toMatch(/lantern.*Enter/s);
+      await createRecord(beside, "lantern");
+      const read = (selector: string) =>
+        inIsland(
+          desktop!,
+          "document.querySelector(" + JSON.stringify(selector) + ")?.textContent?.trim()",
+        );
+      const action = ".island-goal li.now button";
+      for (const step of ["Pick up lantern", "Light the lamp"]) {
+        await expect.poll(() => read(action)).toBe(step);
+        await pressIsland(desktop, action);
+      }
+      await expect.poll(() => read(action)).toBe("Open tree");
+      await pressIsland(desktop, ".island-sail");
+      const turns = () => read("dialog[open] .wake-score span");
+      await expect.poll(turns).toBe("Turns 0 · Par 3");
+      await pressIsland(desktop, ".wake-lane.left");
+      await expect.poll(turns).toBe("Turns 1 · Par 3");
+
+      // A quick player can reach this button while the host still limits repeated opens.
+      const panel = page.getByTestId("collection-record-panel");
+      await pressIsland(desktop, ".wake-manifest button");
+      await expect
+        .poll(
+          async () => {
+            if (await panel.isVisible()) return true;
+            if (String(await read(".wake-log small")).includes("Try Open record")) {
+              expect(await turns()).toBe("Turns 1 · Par 3");
+              await pressIsland(desktop!, ".wake-manifest button");
+            }
+            return false;
+          },
+          { timeout: 12_000 },
+        )
+        .toBe(true);
+      await expect(panel.getByRole("button", { name: "lantern", exact: true })).toBeVisible();
+      await pressIsland(desktop, ".island-sail");
+      await expect.poll(turns).toBe("Turns 1 · Par 3");
     } finally {
       await cleanupDesktopWorkspace(desktop, workspace);
     }
@@ -455,6 +499,7 @@ test("Add Workshop Island again, after its folder is gone, opens Review app: the
       .toBe("Press any key");
     // The person deletes the folder outside dohc. Its approval and Island ledger stay.
     await rm(join(workspace.rootPath, "workshop-island"), { recursive: true, maxRetries: 5 });
+    await page.getByRole("button", { name: "Refresh files" }).click();
     await add();
     await expect(page.getByTestId("app-publication-dialog")).toBeVisible({ timeout: 120_000 });
     await shoot(desktop, "workshop-island-add-again-review");
@@ -545,6 +590,21 @@ test("the island's Open shows Things, a new light survives restart, and the play
       .poll(() => inApp(`document.querySelector("${lantern}")?.textContent`))
       .toContain("lamp");
     await shoot(desktop, "workshop-island-guide");
+    await desktop.page.keyboard.press("Escape");
+    await expect.poll(() => inApp("document.activeElement?.className")).toBe("island-canvas");
+
+    await pressIsland(desktop, ".island-sail");
+    const score = () => inApp("document.querySelector('.wake-score span')?.textContent");
+    await expect.poll(score).toBe("Turns 0 · Par 3");
+    await desktop.page.keyboard.press("ArrowLeft");
+    await expect.poll(score).toBe("Turns 1 · Par 3");
+    await pressIsland(desktop, ".wake-lane.down");
+    await expect.poll(score).toBe("Turns 2 · Par 3");
+    await desktop.page.keyboard.press("ArrowLeft");
+    await expect
+      .poll(() => inApp("document.querySelector('.wake-next')?.textContent"))
+      .toBe("Next passage");
+    await shoot(desktop, "workshop-island-starwake");
     await desktop.page.keyboard.press("Escape");
     await expect.poll(() => inApp("document.activeElement?.className")).toBe("island-canvas");
 
