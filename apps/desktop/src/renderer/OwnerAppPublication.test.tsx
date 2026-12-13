@@ -608,6 +608,24 @@ describe("owner app publication", () => {
       await userEvent.setup().click(await screen.findByRole("button", { name: "View records" }));
       expect(onOpen).toHaveBeenCalledWith("orders/dataset.json", "entries");
       expect(api.dataset).not.toHaveBeenCalled();
+      // After a workspace refresh the sidebar only has page one. The approved form
+      // still needs the exact create table, even after its folder moved.
+      api.dataset
+        .mockResolvedValueOnce({
+          kind: "list",
+          datasets: [{ ...collection, datasetId: "other" }],
+          nextCursor: "next",
+        })
+        .mockResolvedValueOnce({
+          kind: "list",
+          datasets: [{ ...collection, datasetPath: "moved/dataset.json" }],
+          nextCursor: null,
+        });
+      view.rerender(
+        <OwnerAppPublication {...props} dataButton={{ ...props.dataButton, datasets: [] }} />,
+      );
+      await userEvent.setup().click(await screen.findByRole("button", { name: "View records" }));
+      expect(onOpen).toHaveBeenLastCalledWith("moved/dataset.json", "entries");
       for (const data of [
         { publicationId: "previous" },
         { datasets: [{ ...collection, archived: true }] },

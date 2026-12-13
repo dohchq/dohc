@@ -22,6 +22,7 @@ import {
   Bot,
   LogIn,
 } from "lucide-react";
+import type { AddressedDatasetDescription } from "@dohc/cli/dataset";
 import type { AppDatasetCapability, DatasetRevision } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import type { AppExternalOperation } from "@dohc/security-contract/app-external";
@@ -876,6 +877,61 @@ function AudienceTable({
   );
 }
 
+export function useAppDataset(
+  workspaceId: string,
+  datasetId: string | undefined,
+  options: { key: string; manual?: boolean },
+) {
+  return useWorkspaceQuery(useWorkspaceSession(), {
+    ...options,
+    load: async (signal) => {
+      if (!datasetId) return null;
+      let after: string | undefined;
+      const seen = new Set<string>();
+      do {
+        const page = await bridge().dataset({
+          action: "list",
+          workspaceId,
+          after,
+          includeArchived: true,
+        });
+        signal.throwIfAborted();
+        if (page.kind === "collections-refused") throw collectionsRefusalError(page.refusal);
+        if (page.kind !== "list") throw Error("dohc could not find this Collection.");
+        const match = page.datasets.find((dataset) => dataset.datasetId === datasetId);
+        if (match) return match;
+        after = page.nextCursor ?? undefined;
+        if (after && seen.has(after)) throw Error("The Collection list changed. Try again.");
+        if (after) seen.add(after);
+      } while (after);
+      return null;
+    },
+  });
+}
+
+function permissionAddress(
+  match: AddressedDatasetDescription | null | undefined,
+  capability: AppDatasetCapability,
+): DatasetAddress | undefined {
+  if (match === undefined) return undefined;
+  if (!match) return { path: null, tableId: null, status: "missing" };
+  const approvedIds = new Set(capability.operationIds);
+  const matchedTableIds = new Set(
+    (match.operations ?? [])
+      .filter((operation) => approvedIds.has(operation.operationId))
+      .map((operation) => operation.tableId),
+  );
+  const tableId =
+    match.tables?.find((table) => matchedTableIds.has(table.tableId))?.tableId ??
+    match.tables?.[0]?.tableId ??
+    null;
+  return {
+    path: match.datasetPath,
+    tableId,
+    status: match.datasetAddressStatus ?? (match.datasetPath ? "available" : "missing"),
+  };
+}
+
 export function DatasetPermissionCard({
   capability,
   workspaceId,
@@ -898,46 +954,13 @@ export function DatasetPermissionCard({
   const { datasetId } = capability;
   const session = useWorkspaceSession();
   const addressKey = JSON.stringify([workspaceId, datasetId, capability.operationIds]);
-  const { value, pending, error, retry } = useWorkspaceQuery(session, {
-    key: addressKey,
-    load: async (signal): Promise<DatasetAddress> => {
-      let after: string | undefined;
-      const seen = new Set<string>();
-      do {
-        const page = await bridge().dataset({
-          action: "list",
-          workspaceId,
-          after,
-          includeArchived: true,
-        });
-        signal.throwIfAborted();
-        if (page.kind === "collections-refused") throw collectionsRefusalError(page.refusal);
-        if (page.kind !== "list") throw Error("dohc could not find this Collection.");
-        const match = page.datasets.find((dataset) => dataset.datasetId === datasetId);
-        if (match) {
-          const approvedIds = new Set(capability.operationIds);
-          const matchedTableIds = new Set(
-            (match.operations ?? [])
-              .filter((operation) => approvedIds.has(operation.operationId))
-              .map((operation) => operation.tableId),
-          );
-          const tableId =
-            match.tables?.find((table) => matchedTableIds.has(table.tableId))?.tableId ??
-            match.tables?.[0]?.tableId ??
-            null;
-          return {
-            path: match.datasetPath,
-            tableId,
-            status: match.datasetAddressStatus ?? (match.datasetPath ? "available" : "missing"),
-          };
-        }
-        after = page.nextCursor ?? undefined;
-        if (after && seen.has(after)) throw Error("The Collection list changed. Try again.");
-        if (after) seen.add(after);
-      } while (after);
-      return { path: null, tableId: null, status: "missing" };
-    },
-  });
+  const {
+    value: match,
+    pending,
+    error,
+    retry,
+  } = useAppDataset(workspaceId, datasetId, { key: addressKey });
+  const value = permissionAddress(match, capability);
   const [opening, setOpening] = useState(false);
   const [openRequest, setOpenRequest] = useState(0);
   const openSeq = useRef(0);

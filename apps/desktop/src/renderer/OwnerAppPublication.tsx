@@ -32,6 +32,7 @@ import {
   AppAccessSummary,
   CollectionPermissionCard,
   DatasetPermissionCard,
+  useAppDataset,
   ExternalCallsCard,
   ExternalNetworkCard,
   SignInRow,
@@ -247,18 +248,35 @@ type ReviewStatus = { status: "approved" | "changed"; approval: LocalPublication
 
 // A form can read choices from another table. Only the approved create action
 // identifies where its answers go. Leave other bindings to the full review.
-function formRecords(data: ControlProps["dataButton"], approval: LocalPublication | null) {
-  if (!data?.onOpen || !approval || approval.publicationId !== data.publicationId) return null;
-  const [binding, more] = approvedCapabilities(approval);
-  if (more || binding?.kind !== "dataset" || binding.createFields?.length !== 1) return null;
-  const dataset = data.datasets?.find((entry) => entry.datasetId === binding.datasetId);
+function useFormRecords(
+  { workspaceId, dataButton: data }: ControlProps,
+  approval: LocalPublication | null,
+) {
+  const [binding, more] =
+    data?.onOpen && approval && approval.publicationId === data.publicationId
+      ? approvedCapabilities(approval)
+      : [];
+  const form =
+    !more && binding?.kind === "dataset" && binding.createFields?.length === 1 ? binding : null;
+  const listed = data?.datasets?.find((entry) => entry.datasetId === form?.datasetId);
+  // A refresh returns the sidebar to page one. The form may still write to a later page.
+  const missing = listed ? undefined : form?.datasetId;
+  const { value, retry, error, pending } = useAppDataset(workspaceId, missing, {
+    key: JSON.stringify([workspaceId, missing, form?.revisionSha256]),
+    manual: true,
+  });
+  useEffect(() => {
+    if (missing) void retry();
+  }, [missing, retry, data?.datasets]);
+  const dataset = listed ?? (pending || error ? null : value);
+  if (!form) return null;
   if (
     !dataset?.datasetPath ||
     dataset.archived ||
     (dataset.datasetAddressStatus && dataset.datasetAddressStatus !== "available")
   )
     return null;
-  const operationId = binding.createFields[0]!.operationId;
+  const operationId = form.createFields![0]!.operationId;
   const create = dataset.operations.find(
     (op) => op.operationId === operationId && op.kind === "create",
   );
@@ -337,7 +355,7 @@ export function OwnerAppReviewDialog(
 function PublicationControl(props: ControlProps) {
   const review = useReviewStatus(props);
   const status = review?.status;
-  const records = formRecords(props.dataButton, review?.approval ?? null);
+  const records = useFormRecords(props, review?.approval ?? null);
   const reviewHost = useContext(AppReviewCollectionContext);
   const closeDialog = () => {
     props.onOpenChange(false);

@@ -3932,11 +3932,11 @@ Answers `{ file, bytes }` (`bytes` is a transferred `ArrayBuffer`).
 
 ### `backend.attempt`
 
-Saves, reads, or clears one unconfirmed submission for an operation, so the page can retry it after a reload. `request` is `{ action: "get" }`, `{ action: "save", idempotencyKey, input }`, or `{ action: "clear", token }`.
+Keeps one submission per caller, app and operation across reloads. Use `{ action: "save", idempotencyKey, input }` before sending. If the returned key differs, another submission is in progress. Keep your draft and stop. On reload, `{ action: "resume" }` checks for a receipt. Plain `{ action: "get" }` reads the saved input without checking. To start another response, use `{ action: "clear", token }` with the saved token or committedToken.
 
 Fields: `operation`, `request`.
 
-Answers `{ attempt: { token, idempotencyKey, input } | null }`.
+Answers `{ attempt: { token, idempotencyKey, input } | null }`. Only `resume` can return `{ attempt: null, committedToken }` instead. This confirms the original submission without returning its answers. It says nothing about later edits.
 
 ### `collection.list`
 

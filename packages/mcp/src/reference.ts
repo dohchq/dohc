@@ -438,9 +438,10 @@ export const APP_CHANNEL_REQUESTS: {
     returns: "`{ file, bytes }` (`bytes` is a transferred `ArrayBuffer`)",
   },
   {
-    example: { op: "backend.attempt", operation: "register", request: { action: "get" } },
-    does: 'Saves, reads, or clears one unconfirmed submission for an operation, so the page can retry it after a reload. `request` is `{ action: "get" }`, `{ action: "save", idempotencyKey, input }`, or `{ action: "clear", token }`.',
-    returns: "`{ attempt: { token, idempotencyKey, input } | null }`",
+    example: { op: "backend.attempt", operation: "register", request: { action: "resume" } },
+    does: 'Keeps one submission per caller, app and operation across reloads. Use `{ action: "save", idempotencyKey, input }` before sending. If the returned key differs, another submission is in progress. Keep your draft and stop. On reload, `{ action: "resume" }` checks for a receipt. Plain `{ action: "get" }` reads the saved input without checking. To start another response, use `{ action: "clear", token }` with the saved token or committedToken.',
+    returns:
+      "`{ attempt: { token, idempotencyKey, input } | null }`. Only `resume` can return `{ attempt: null, committedToken }` instead. This confirms the original submission without returning its answers. It says nothing about later edits",
   },
   {
     example: { op: "collection.list", limit: 50 },
