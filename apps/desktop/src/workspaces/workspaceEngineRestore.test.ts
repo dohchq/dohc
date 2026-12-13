@@ -281,42 +281,51 @@ describe("engine restore", () => {
     },
   );
 
-  it("refuses deletion when current bytes change after the History check", async () => {
-    const root = await createTestScratch("dohc-engine-restore-");
-    await write(root, "new.md", "recipient text\n");
-    const loopback = new VersionedLoopbackEngine();
-    const sessions = mockDaemonSessions({
-      rootPath: root,
-      workspaceId: "engine-restore-test",
-      loopback,
-      beforeRequest: async (request) => {
-        if (request.method === VERSIONED_METHOD.textDelete)
-          await write(root, "new.md", "Owner text KEEP\n");
-      },
-    });
-    const engine = createWorkspaceEngineCapture({
-      workspaceId: "engine-restore-test",
-      rootPath: root,
-      attachmentId: Symbol("test"),
-      rustEngineSessions: sessions,
-    });
-    engine.start();
-    try {
-      await engine.flush();
-      const created = (await engine.listMoments()).moments[0]!;
-      await expect(
-        engine.restoreFileToBeforeMoment(created.id, RESTORER, {
-          expectedHeadMomentId: created.id,
-        }),
-      ).rejects.toThrow("Changed on this device since the last saved version");
-      expect(await readText(root, "new.md")).toBe("Owner text KEEP\n");
-      expect(
-        (await engine.listMoments()).moments.some((moment) => moment.operation === "delete"),
-      ).toBe(false);
-    } finally {
-      await engine.stop();
-    }
-  });
+  it.each(["ordinary", "guarded"] as const)(
+    "refuses %s deletion when current bytes change after the History check",
+    async (kind) => {
+      const root = await createTestScratch("dohc-engine-restore-");
+      await write(root, "new.md", "recipient text\n");
+      const loopback = new VersionedLoopbackEngine();
+      const sessions = mockDaemonSessions({
+        rootPath: root,
+        workspaceId: "engine-restore-test",
+        loopback,
+        beforeRequest: async (request) => {
+          if (request.method === VERSIONED_METHOD.textDelete)
+            await write(root, "new.md", "Owner text KEEP\n");
+        },
+      });
+      const engine = createWorkspaceEngineCapture({
+        workspaceId: "engine-restore-test",
+        rootPath: root,
+        attachmentId: Symbol("test"),
+        rustEngineSessions: sessions,
+      });
+      engine.start();
+      try {
+        await engine.flush();
+        const created = (await engine.listMoments()).moments[0]!;
+        await expect(
+          engine.restoreFileToBeforeMoment(
+            created.id,
+            RESTORER,
+            kind === "guarded"
+              ? {
+                  expectedHeadMomentId: created.id,
+                }
+              : {},
+          ),
+        ).rejects.toThrow("Changed on this device since the last saved version");
+        expect(await readText(root, "new.md")).toBe("Owner text KEEP\n");
+        expect(
+          (await engine.listMoments()).moments.some((moment) => moment.operation === "delete"),
+        ).toBe(false);
+      } finally {
+        await engine.stop();
+      }
+    },
+  );
 
   it("restores a file to before a moment: forward moment, disk write, no re-capture", async () => {
     const root = await createTestScratch("dohc-engine-restore-");
