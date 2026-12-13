@@ -9,8 +9,8 @@ export function PanelHeader(props: {
   const band = (
     <header className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 border-b border-line px-3">
       {props.leading}
-      <div className="flex min-w-0 flex-1 items-center gap-2 @max-[28rem]/heading:contents">
-        <h2 className="m-0 min-w-0 truncate text-sm font-semibold text-ink @max-[28rem]/heading:flex-1 @max-[28rem]/heading:py-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2 @max-[28rem]/channel:basis-28 @max-[28rem]/heading:contents">
+        <h2 className="m-0 min-w-0 truncate text-sm font-semibold text-ink @max-[28rem]/heading:flex-[1_1_7rem] @max-[28rem]/heading:py-2">
           {props.title}
         </h2>
         {props.afterTitle && (

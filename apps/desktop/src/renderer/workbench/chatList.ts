@@ -71,7 +71,7 @@ export interface ChatListOpening {
 
 // What the view tells each read when it starts.
 export interface ChatListView {
-  // Moves with every navigation; every read but `shares` then drops its answer.
+  // Navigation drops conversation lists. Full share answers belong to the account.
   navigation: number;
   scopeKey: string | null;
   // The sidebar navigator shows a channel list before its shares settle.
@@ -347,8 +347,8 @@ export function createChatList(input: {
           channelWireIds: shownChannelWireIds(list.channels, state.shares?.received ?? []),
         })
         .catch(() => null);
-      if (!current(at)) return;
       commitShares(ticket, at, shares, !asked);
+      if (!current(at)) return;
       // Outside the navigator the list waits for its shares, so channels never
       // flash locked.
       if (!navigator && claim(["overview"], ticket))
@@ -401,8 +401,8 @@ export function createChatList(input: {
                 channelWireIds: shownChannelWireIds(list.channels, []),
               })
               .catch(() => null);
-            if (seed !== null && current(at)) commitShares(seedTicket, at, seed, true);
-            else if (current(at) && sameAccount(at)) noteShares(seedTicket, false);
+            if (seed !== null) commitShares(seedTicket, at, seed, true);
+            else if (sameAccount(at)) noteShares(seedTicket, false);
           } else {
             const sharesTicket = take();
             const refreshed = await port().listJoinedSharedChannels({

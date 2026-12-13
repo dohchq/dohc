@@ -7484,6 +7484,8 @@ export function createWorkspaceEngineCapture(
         ) {
           throw new RestoreHeadChangedError(path);
         }
+      } else if (current && current.objectId !== moment.objectId) {
+        throw new RestoreLocalChangesError(path, "A different file now uses this path.");
       }
       if (
         restoreOptions.pathCollisionGuard &&
@@ -7596,9 +7598,8 @@ export function createWorkspaceEngineCapture(
         workspaceId,
         versionId: activeVersionId,
         path,
-        ...(expectedSha256
-          ? { expectedSha256, expectedObjectId: moment.objectId, ...pathClearFields }
-          : {}),
+        expectedObjectId: moment.objectId,
+        ...(expectedSha256 ? { expectedSha256, ...pathClearFields } : {}),
         metadata,
         author,
         ...(beforeSend ? { beforeSend } : {}),

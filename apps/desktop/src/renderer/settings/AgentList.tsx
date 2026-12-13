@@ -1389,7 +1389,7 @@ export function AgentList(props: {
               <EmptyState
                 data-testid="agents-empty"
                 icon={AgentGlyph}
-                title="Ask your agent to update a list or build an app. You can review its changes in History."
+                title="Add an agent to help with a list or build an app."
               >
                 {addAgent}
               </EmptyState>

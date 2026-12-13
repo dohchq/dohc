@@ -23,7 +23,7 @@ import { AgentLinkAppMenu } from "../agentLinkApps";
 import { Overlay } from "../Overlay";
 import { CopyButton } from "../ui/CopyButton";
 import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
-import { useRadioGroup } from "../ui/SegmentedControl";
+import { useRadioGroup, type SegmentedOption } from "../ui/SegmentedControl";
 import { ChatAvatar } from "../workbench/ChatAvatar";
 import { AgentMcpConfig, MCP_SETUP } from "./AgentMcpConfig";
 import { HueControl, SwitchControl } from "./SettingRow";
@@ -396,27 +396,14 @@ export function AddAgentSheet(props: {
     }
   };
 
-  const option = (
-    value: RunsWith,
-    label: string,
-    detail: ReactNode,
-    disabled = false,
-    hint?: string,
-  ) => ({
-    value,
-    label,
-    detail,
-    disabled,
-    hint,
-  });
-  const options = [
+  const options: (SegmentedOption<RunsWith> & { detail: ReactNode; hint?: string })[] = [
     ...tools.map((tool) => {
       const toolName = baseName(tool);
       const found = props.toolState(tool);
-      return option(
-        tool,
-        toolName,
-        found ? (
+      return {
+        value: tool,
+        label: toolName,
+        detail: found ? (
           <ToolReadiness tone={TILE_STATE[found.status].tone} className="min-w-0">
             {TILE_STATE[found.status].text}
           </ToolReadiness>
@@ -431,49 +418,52 @@ export function AddAgentSheet(props: {
             />
           </span>
         ),
-        found?.status !== "ready",
-        found?.status === "update" ? `Update ${toolName} to use it here.` : undefined,
-      );
+        disabled: found?.status !== "ready",
+        hint: found?.status === "update" ? `Update ${toolName} to use it here.` : undefined,
+      };
     }),
-    option("t3-code", T3_CODE, "A new or existing thread"),
-    option(
-      "mcp",
-      "Another agent",
-      <span className="inline-flex items-center gap-1 text-muted">
-        <Plug size={12} aria-hidden />
-        Through MCP
-      </span>,
-      false,
-      "Claude Desktop, Cursor, or any local MCP app",
-    ),
-    option(
-      "link",
-      "Agent link",
-      link.status === "ready" ? (
-        <span className="flex min-w-0 items-center gap-1 text-muted">
-          <Link size={12} aria-hidden className="shrink-0" />
-          <span className="truncate">{link.host}</span>
-        </span>
-      ) : link.status === "loading" ? (
-        <span className="flex text-muted">
-          <LoaderCircle
-            size={12}
-            aria-label="Looking for your server account"
-            className="animate-spin"
-          />
-        </span>
-      ) : (
-        <span className="text-muted">
-          {link.status === "failed" ? "Could not check" : "Not signed in to a server"}
+    { value: "t3-code", label: T3_CODE, detail: "A new or existing thread" },
+    {
+      value: "mcp",
+      label: "Another agent",
+      detail: (
+        <span className="inline-flex items-center gap-1 text-muted">
+          <Plug size={12} aria-hidden />
+          Through MCP
         </span>
       ),
-      link.status !== "ready",
-      link.status === "no-server"
-        ? "Sign in to a server to connect Claude, ChatGPT, OpenClaw, or another agent with a link."
-        : link.status === "ready"
-          ? "Claude, ChatGPT, OpenClaw, and other MCP apps"
-          : undefined,
-    ),
+      hint: "Claude Desktop, Cursor, or any local MCP app",
+    },
+    {
+      value: "link",
+      label: "Agent link",
+      detail:
+        link.status === "ready" ? (
+          <span className="flex min-w-0 items-center gap-1 text-muted">
+            <Link size={12} aria-hidden className="shrink-0" />
+            <span className="truncate">{link.host}</span>
+          </span>
+        ) : link.status === "loading" ? (
+          <span className="flex text-muted">
+            <LoaderCircle
+              size={12}
+              aria-label="Looking for your server account"
+              className="animate-spin"
+            />
+          </span>
+        ) : (
+          <span className="text-muted">
+            {link.status === "failed" ? "Could not check" : "Not signed in to a server"}
+          </span>
+        ),
+      disabled: link.status !== "ready",
+      hint:
+        link.status === "no-server"
+          ? "Sign in to a server to connect Claude, ChatGPT, OpenClaw, or another agent with a link."
+          : link.status === "ready"
+            ? "Claude, ChatGPT, OpenClaw, and other MCP apps"
+            : undefined,
+    },
   ];
   const group = useRadioGroup({ value: choice, options, onChange: setPicked });
 
@@ -683,7 +673,10 @@ export function AddAgentSheet(props: {
     ) : null;
 
   return (
-    <Overlay onClose={props.adding ? undefined : props.onCancel}>
+    <Overlay
+      onClose={props.adding ? undefined : props.onCancel}
+      panelProps={{ className: "flex max-h-[calc(100%-1rem)] flex-col" }}
+    >
       <form
         ref={formRef}
         role="dialog"
@@ -695,7 +688,7 @@ export function AddAgentSheet(props: {
           event.preventDefault();
           submit();
         }}
-        className="dohc-elevated dohc-pop-in flex max-h-[calc(100vh-32px)] w-[min(520px,calc(100vw-32px))] flex-col gap-4 overflow-hidden rounded-xl border border-line bg-panel p-5"
+        className="dohc-elevated dohc-pop-in flex min-h-0 w-[min(520px,calc(100vw-32px))] flex-col gap-4 overflow-hidden rounded-xl border border-line bg-panel p-5"
       >
         <div className="flex shrink-0 items-center gap-2">
           {onSetup ? (

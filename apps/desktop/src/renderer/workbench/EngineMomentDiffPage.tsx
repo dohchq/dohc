@@ -725,7 +725,7 @@ export function EngineMomentDiffPage({
                 data-testid="engine-diff-title-open-file"
                 onClick={() => onOpenFile(moment.path)}
                 aria-label={`Open ${moment.path}`}
-                className="block max-w-full cursor-pointer rounded text-left hover:text-accent"
+                className="block w-full cursor-pointer rounded text-left hover:text-accent"
                 title={`Open ${moment.path}`}
               >
                 <MomentPath path={moment.path} />
