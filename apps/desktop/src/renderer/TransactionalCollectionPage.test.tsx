@@ -823,7 +823,7 @@ describe("a Data Collection's record panel and forms", () => {
       <TransactionalCollectionPage
         {...props}
         automations={{ open: true, count: 1, onToggle: vi.fn(), close: vi.fn() }}
-        panel={<aside aria-label="Automations" />}
+        panel={() => <aside aria-label="Automations" />}
       />,
     );
     expect(

@@ -909,13 +909,14 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       </>
     );
   // History at the right of the view, beside the records it describes.
-  const historyPanel =
+  const renderPanel: TransactionalCollectionPageProps["panel"] = (records) =>
     history && owner && !copy?.offline ? (
       <CollectionHistoryPanel
         workspaceId={workspaceId}
         datasetId={datasetId}
         name={dataset.name}
         rules={dataset}
+        records={records}
         opened={history.opened}
         focus={history.focus}
         onError={onError}
@@ -984,7 +985,9 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           return page;
         }}
       />
-    ) : null;
+    ) : (
+      automations.panel
+    );
   // The page docks the ⚡ panel at the right of its view. Open source opens the file that describes the Collection.
   return (
     <>
@@ -1019,7 +1022,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
                 }
               : undefined
           }
-          panel={historyPanel ?? automations.panel}
+          panel={renderPanel}
           initialOpenRecord={initialOpenRecord}
           onOpenRecordChange={onOpenRecordChange}
           onCurrentData={props.onCurrentData}

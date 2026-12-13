@@ -10,6 +10,12 @@ import {
 } from "lucide-react";
 import { DatasetHistoryPage } from "@dohc/cli/dataset";
 import type { DatasetOperation } from "@dohc/security-contract/dataset";
+import {
+  supportsInput,
+  type TransactionalField,
+  type TransactionalRow,
+} from "./transactionalCollectionModel";
+import { recordTitle } from "./transactionalVisualQueries";
 import { formatDayClock } from "./time";
 import {
   CollectionHistoryRevisionDetails,
@@ -30,9 +36,13 @@ export interface CollectionHistoryPanelProps extends HistoryRevisionControls {
   workspaceId: string;
   datasetId: string;
   name: string;
+  records?: HistoryRecords;
   rules?: {
     revisionSha256: string;
-    operations: readonly Pick<DatasetOperation, "name" | "kind" | "profile">[];
+    operations: readonly Pick<
+      DatasetOperation,
+      "name" | "kind" | "profile" | "tableId" | "operationId"
+    >[];
   };
   /** Rises with each open from the menu, a timeline row or an app. Each shows the newest page. */
   opened: number;
@@ -50,6 +60,77 @@ export interface CollectionHistoryPanelProps extends HistoryRevisionControls {
   refreshVersion?: number;
   onError(fallback: string, error: unknown, retry: (() => void) | null): void;
 }
+type Edit = NonNullable<DatasetHistoryPage["entries"][number]["undo"]>;
+
+export interface HistoryRecords {
+  tableId: string;
+  fields: readonly TransactionalField[];
+  rows: ReadonlyMap<string, TransactionalRow>;
+}
+
+function EditValues({
+  undo,
+  rules,
+  records,
+}: Pick<CollectionHistoryPanelProps, "records" | "rules"> & { undo: Edit }) {
+  // A newer loaded value isn't evidence of what this edit saved.
+  const row = records?.rows.get(JSON.stringify(undo.recordId));
+  const compare =
+    row?.version === undo.expectedVersion &&
+    records &&
+    rules?.revisionSha256 === undo.revisionSha256 &&
+    rules.operations.some(
+      (op) => op.operationId === undo.operationId && op.tableId === records.tableId,
+    ) &&
+    undo.fields.every(
+      ({ fieldId }) =>
+        row.values[fieldId] !== undefined &&
+        records.fields.some((field) => field.fieldId === fieldId && supportsInput(field)),
+    );
+  const title = compare && recordTitle(row, records.fields);
+  return (
+    <table className="w-full table-fixed text-left [overflow-wrap:anywhere]">
+      {title && (
+        <caption className="pb-2 text-left text-[13px] font-medium">
+          <span className="line-clamp-2" title={title}>
+            {title}
+          </span>
+        </caption>
+      )}
+      <thead className="text-muted">
+        <tr>
+          <th scope="col" className="pb-1 font-normal">
+            Field
+          </th>
+          <th scope="col" className="pb-1 font-normal">
+            {compare ? "Before" : "Previous values"}
+          </th>
+          {compare && (
+            <th scope="col" className="pb-1 font-normal">
+              After
+            </th>
+          )}
+        </tr>
+      </thead>
+      <tbody>
+        {undo.fields.map((field) => (
+          <tr key={field.fieldId} className="align-top text-[13px]">
+            <th scope="row" className="pr-2 font-normal">
+              {field.name}
+            </th>
+            <td className="whitespace-pre-wrap pr-2">{JSON.stringify(field.value)}</td>
+            {compare && (
+              <td className="whitespace-pre-wrap font-medium">
+                {JSON.stringify(row.values[field.fieldId])}
+              </td>
+            )}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 function changeName(
   entry: DatasetHistoryPage["entries"][number],
   rules: CollectionHistoryPanelProps["rules"],
@@ -295,17 +376,7 @@ function History(props: CollectionHistoryPanelProps) {
               )}
               {entry.undo && props.onUndo && (
                 <div className="my-3 flex flex-col gap-3 rounded-lg border border-line bg-bg p-3 text-[12px]">
-                  <p className="m-0 font-medium">Previous values</p>
-                  <dl className="m-0 grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-4 gap-y-2 [overflow-wrap:anywhere]">
-                    {entry.undo.fields.map((field) => (
-                      <div key={field.fieldId} className="contents">
-                        <dt className="text-muted">{field.name}</dt>
-                        <dd className="m-0 whitespace-pre-wrap text-[13px]">
-                          {JSON.stringify(field.value)}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
+                  <EditValues undo={entry.undo} rules={props.rules} records={props.records} />
                   <div className="flex flex-wrap items-center gap-3 border-t border-line pt-3">
                     <span className="min-w-32 flex-1 text-muted">
                       A newer edit to this record will block Undo.
@@ -343,8 +414,12 @@ function History(props: CollectionHistoryPanelProps) {
                   Technical details
                 </summary>
                 <dl className="mb-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[12px]">
-                  <dt className="text-muted">Operation</dt>
-                  <dd className="m-0 break-all font-mono">{entry.operation}</dd>
+                  {changeName(entry, props.rules) !== entry.operation && (
+                    <>
+                      <dt className="text-muted">Operation</dt>
+                      <dd className="m-0 break-all font-mono">{entry.operation}</dd>
+                    </>
+                  )}
                   {entry.undo && (
                     <>
                       <dt className="text-muted">Record ID</dt>

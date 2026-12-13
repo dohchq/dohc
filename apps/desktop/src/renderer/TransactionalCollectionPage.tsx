@@ -134,6 +134,7 @@ import {
   visualRecord,
   visualSchema,
 } from "./transactionalVisualQueries";
+import type { HistoryRecords } from "./CollectionHistoryPanel";
 import {
   recordOf,
   resetWriteQueuesForTests,
@@ -179,7 +180,7 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   history?: { open: boolean; onOpen(): void; close(then: () => void): void };
   onNewRecordDraftOpenChange?(open: boolean): void;
   /** The ⚡ panel or History, docked at the right of the view. An open record takes its place: one side panel shows at a time. */
-  panel?: ReactNode;
+  panel?(records: HistoryRecords): ReactNode;
   /** The fields switched-on automations set, by name, with those automations' names. */
   fieldMarks?: FieldMarks;
   activeView?: CollectionTableView | null;
@@ -3239,7 +3240,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           ],
         },
       ]}
-      panel={draftPanelNode ?? shownPanel ?? props.panel}
+      panel={draftPanelNode ?? shownPanel ?? props.panel?.({ tableId, fields, rows })}
       panelHidden={props.suppressRightPanel}
       // The table starts at the tabs' line, as a document Collection's does. What stands above or in place of it keeps 12px under the tabs.
     >

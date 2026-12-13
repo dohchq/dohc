@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DatasetHistoryPage } from "@dohc/cli/dataset";
+import type { TransactionalRow } from "./transactionalCollectionModel";
 import { deferred } from "../testing/deferred";
 import { CollectionHistoryPanel, type CollectionHistoryPanelProps } from "./CollectionHistoryPanel";
 import { useState } from "react";
@@ -129,8 +130,18 @@ describe("CollectionHistoryPanel", () => {
     const rules = {
       revisionSha256: reversal.revisionSha256,
       operations: [
-        { name: "records.edit", kind: "edit" as const },
-        { name: "records.create", kind: "create" as const },
+        {
+          name: "records.edit",
+          kind: "edit" as const,
+          tableId: "guests",
+          operationId: reversal.operationId,
+        },
+        {
+          name: "records.create",
+          kind: "create" as const,
+          tableId: "guests",
+          operationId: "create",
+        },
       ],
     };
     render(
@@ -168,6 +179,57 @@ describe("CollectionHistoryPanel", () => {
     expect(screen.getByText("records.edit").closest("details")?.textContent).toContain(
       "Technical details",
     );
+  });
+
+  it("compares the edit only to that version of the same typed record in the visible table", async () => {
+    const field = reversal.fields[0]!;
+    const undo = { ...reversal, recordId: "7" };
+    const operation = {
+      name: "records.edit",
+      kind: "edit" as const,
+      tableId: "guests",
+      operationId: undo.operationId,
+    };
+    const row: TransactionalRow = { id: "7", version: 3, values: { [field.fieldId]: "Zoë" } };
+    const records = {
+      tableId: "guests",
+      fields: [{ ...field, type: "text" as const, required: true, unique: false }],
+      rows: new Map([
+        [JSON.stringify("7"), row],
+        [JSON.stringify(7), { ...row, id: 7, values: { [field.fieldId]: "Wrong guest" } }],
+      ]),
+    };
+    const props = {
+      workspaceId: "a",
+      datasetId,
+      name: "Guests",
+      opened: 1,
+      focus: false,
+      rules: { revisionSha256: undo.revisionSha256, operations: [operation] },
+      onClose: vi.fn(),
+      onError: vi.fn(),
+      onUndo: vi.fn(),
+      onLoad: async () => ({
+        datasetId,
+        headRevision: 1,
+        nextBeforeRevision: null,
+        entries: [{ ...entry(1), operation: operation.name, undo }],
+      }),
+    };
+    const view = render(<CollectionHistoryPanel {...props} records={records} />);
+    fireEvent.click(await screen.findByText("Edited Name"));
+    expect(screen.getByText('"Alice"')).toBeTruthy();
+    expect(screen.getByText('"Zoë"')).toBeTruthy();
+    expect(screen.queryByText(/Wrong guest/)).toBeNull();
+    for (const changed of [
+      { ...records, tableId: "elsewhere" },
+      { ...records, fields: [] },
+      { ...records, rows: new Map([[JSON.stringify("7"), { ...row, version: 4 }]]) },
+    ]) {
+      view.rerender(<CollectionHistoryPanel {...props} records={changed} />);
+      expect(screen.queryByText(/Zoë/)).toBeNull();
+      expect(screen.getByText('"Alice"')).toBeTruthy();
+    }
   });
 
   it("shows prior values and reverses with the saved record version through the approved operation", async () => {
