@@ -107,7 +107,10 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
       );
   }
   const [appRoot, setAppRoot] = useState(`${nameSlug(dataset.name) || "collection"}-form`);
-  const [title, setTitle] = useState(dataset.name);
+  const [title, setTitle] = useState(() => {
+    const suggested = `${dataset.name} form`;
+    return suggested.length <= 200 && !/\bform$/iu.test(dataset.name) ? suggested : dataset.name;
+  });
   const [pending, setPending] = useState(false);
   const [invalid, setInvalid] = useState<string | null>(null);
   const [source, setSource] = useState<{ path: string; source: string; sha256: string } | null>(

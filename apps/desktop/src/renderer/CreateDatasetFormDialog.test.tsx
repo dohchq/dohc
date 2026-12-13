@@ -96,6 +96,7 @@ describe("CreateDatasetFormDialog", () => {
       tableId: id(2),
       createOperationId: id(7),
       appRoot: "apps/fundraiser-form",
+      title: "Fundraiser form",
       fieldIds: [id(4), id(6)],
     });
   });
