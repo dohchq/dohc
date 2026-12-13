@@ -85,6 +85,14 @@ const rows = [
 ] as const;
 
 describe("typed tab parity with the persisted ids and surface strings on main", () => {
+  it("names a restored Data Collection by folder until its table is listed", () => {
+    const tab = parseTab(dataset);
+    const rules = TAB_KINDS[tab.kind];
+    expect(rules.title(tab)).toBe("data");
+    expect(rules.explorerTitle(tab)).toBe("data");
+    expect(rules.title(tab, "Volunteers")).toBe("Volunteers");
+    expect(rules.tooltip(tab, "Volunteers")).toBe("Collection: Volunteers");
+  });
   it.each(rows)("round-trips %s at %s", (kind, path) => {
     const tab = parseTab(path);
     expect(tab.kind).toBe(kind);

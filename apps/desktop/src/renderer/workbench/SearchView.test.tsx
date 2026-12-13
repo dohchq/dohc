@@ -103,6 +103,43 @@ describe("SearchView", () => {
     return { ...emptySearch({ query: model.query }), model };
   }
 
+  it("keeps a filename selection on the same file across a refresh and drops it when it disappears", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    const search = searchOver(found("s1", "volunteers", []));
+    const view = (versions: string[]) => (
+      <SearchView
+        search={search}
+        onOpenResult={vi.fn()}
+        names={{
+          files: versions.map((v) => ({
+            path: `Volunteers for Saturday morning - ${v}.md`,
+            kind: "file",
+          })),
+          visibility: { status: "ready", rules: [] },
+          onOpen,
+        }}
+      />
+    );
+    const { rerender } = render(view(["12A", "12B"]));
+    const input = screen.getByTestId("search-input");
+    await user.type(input, "{ArrowDown}{ArrowDown}");
+    rerender(view(["11", "12A", "12B"]));
+    await user.keyboard("{Enter}");
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith("Volunteers for Saturday morning - 12B.md");
+    rerender(view(["11", "12A"]));
+    await user.keyboard("{Enter}");
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(search.run).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a search result's version visible and names its full path and count", () => {
+    const path = "Events/Volunteers for Saturday morning - 12B.csv";
+    render(<SearchView search={searchOver(found("s1", "kyoto", [path]))} onOpenResult={vi.fn()} />);
+    const header = screen.getByRole("button", { name: path + ", 1 result" });
+    expect(header.querySelector("[data-name-end]")?.textContent).toMatch(/12B[.]csv$/);
+  });
+
   it("keeps the last results in place until the next search's first match", async () => {
     const onOpenResult = vi.fn();
     const { rerender } = render(
