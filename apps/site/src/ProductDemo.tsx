@@ -582,18 +582,6 @@ function ProductDemoWindow(props: {
     if (!root || typeof IntersectionObserver === "undefined") return;
     let visible = false;
     let lastInput = 0;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        visible = (entry?.intersectionRatio ?? 0) >= 0.5;
-      },
-      { threshold: 0.5 },
-    );
-    observer.observe(root);
-    const noteInput = () => {
-      lastInput = Date.now();
-    };
-    root.addEventListener("keydown", noteInput, true);
-    root.addEventListener("pointerdown", noteInput, true);
     // Key events inside a sandboxed app frame never reach this window, so
     // focus entering the frame holds the moments instead.
     let appFocusAt = 0;
@@ -604,16 +592,38 @@ function ProductDemoWindow(props: {
     const inApp = () =>
       (root.getRootNode() as Document | ShadowRoot).activeElement?.tagName === "IFRAME" &&
       Date.now() - appFocusAt < 15_000;
-    const stop = startDemoMoments(
-      () =>
-        visible &&
-        !document.hidden &&
-        !editorDirty.current &&
-        !inApp() &&
-        Date.now() - lastInput > 2_500,
+    // A tall screen can show half the demo while the visitor is still reading the headline.
+    let stop: (() => void) | undefined;
+    const startIfEntered = () => {
+      if (stop || !visible || (window.scrollY === 0 && !lastInput)) return;
+      window.removeEventListener("scroll", startIfEntered);
+      stop = startDemoMoments(
+        () =>
+          visible &&
+          !document.hidden &&
+          !editorDirty.current &&
+          !inApp() &&
+          Date.now() - lastInput > 2_500,
+      );
+    };
+    window.addEventListener("scroll", startIfEntered, { passive: true });
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        visible = (entry?.intersectionRatio ?? 0) >= 0.5;
+        startIfEntered();
+      },
+      { threshold: 0.5 },
     );
+    observer.observe(root);
+    const noteInput = () => {
+      lastInput = Date.now();
+      startIfEntered();
+    };
+    root.addEventListener("keydown", noteInput, true);
+    root.addEventListener("pointerdown", noteInput, true);
     return () => {
-      stop();
+      stop?.();
+      window.removeEventListener("scroll", startIfEntered);
       observer.disconnect();
       root.removeEventListener("keydown", noteInput, true);
       root.removeEventListener("pointerdown", noteInput, true);
