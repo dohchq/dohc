@@ -141,11 +141,11 @@ export function IslandUpdateButton(props: {
           <p>
             {finish
               ? "The island's new files are in place. Review and approve them to finish."
-              : "Update puts in the island this version of dohc ships, then opens the review. Your progress and your words in world.json stay."}
+              : "Update writes the new island files, then opens them for review. You keep your progress and your words in world.json."}
           </p>
           <p>
-            You can restore the files from History. Once you approve, the Collection change can't be
-            undone.
+            You can restore the files from History. If this update changes the Collection, you can't
+            undo that change after approval.
           </p>
         </ConfirmDialog>
       ) : null}

@@ -72,7 +72,10 @@ export function BridgeCard(props: {
             </button>
           </div>
           {retry === record.line && (
-            <p role="status">Things couldn't open this line. Try again in a few seconds.</p>
+            <p role="status">
+              Things couldn't open this line. Try <strong>Open line {record.line}</strong> again in{" "}
+              {AWAY ? "a moment" : "five seconds"}.
+            </p>
           )}
         </>
       )}
@@ -81,14 +84,11 @@ export function BridgeCard(props: {
         In dohc, a list like Things is called a Collection. Try a signup form for your club. Each
         answer adds a name to your list.
       </p>
-      {AWAY ? (
-        <p>In dohc on your computer, choose New app, then New list and form.</p>
-      ) : (
-        <p>
-          In the Files sidebar, select <strong>+</strong> next to <strong>Apps</strong>. Choose{" "}
-          <strong>New list and form</strong>.
-        </p>
-      )}
+      <p>
+        {AWAY ? "In dohc on your computer" : "In the Files sidebar"}, select the three dots next to{" "}
+        <strong>Apps</strong>. Choose <strong>New app</strong>, then{" "}
+        <strong>New list and form</strong>.
+      </p>
       {!AWAY && (
         <details
           className="island-bridge-ask"

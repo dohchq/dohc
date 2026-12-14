@@ -39,7 +39,7 @@ it("shows what's new and the files Update replaces before it writes anything", a
   expect(onRefresh).toHaveBeenCalledOnce();
   expect(screen.getByText("Chapter four: a crossing.")).toBeTruthy();
   expect(screen.getByTestId("island-update-changed").textContent).toContain("game/keeper.ts");
-  expect(screen.getByText(/Collection change can't be undone/)).toBeTruthy();
+  expect(screen.getByText(/If this update changes the Collection, you can't undo/)).toBeTruthy();
   expect(publishOwnerApp).not.toHaveBeenCalled();
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Update" }));

@@ -809,6 +809,7 @@ dialog.island-bridge::backdrop, dialog.island-tock::backdrop {
 .island-bridge header {
   position: sticky;
   top: -14px;
+  z-index: 1;
   display: flex;
   justify-content: space-between;
   align-items: center;
