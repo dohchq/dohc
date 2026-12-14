@@ -617,7 +617,7 @@ import {
   createWorkspaceFolderWithFreshness,
   type CreatedWorkspace,
 } from "./workspaces/createWorkspaceFolder";
-import { createFolder, listFiles } from "./workspaces/workspaceFiles";
+import { createFolder, listFilePaths } from "./workspaces/workspaceFiles";
 import {
   completePendingEngineStoreMove,
   EngineStoreRecoveryFailedError,
@@ -9936,8 +9936,7 @@ const folderAppDetection = createFolderAppDetection<Parameters<typeof ownedWorks
       const reader = createOwnedWorkspaceFileReader({ workspace: current, files: shareViewFiles });
       return readFolderAppWorkspaceSources(current.rootPath, folder, {
         reader,
-        listOwned: async (scope) =>
-          (await listFiles(current.rootPath, scope)).files.map((file) => file.path),
+        listOwned: (scope) => listFilePaths(current.rootPath, scope),
         listShare: (target, options) => shareViewFiles.list(target, options),
       });
     }),
@@ -13809,9 +13808,9 @@ function registerIpcHandlers(): AgentDoors {
       activity,
       // Share mounts and dohc's own files are no file of the person's.
       listDiskFiles: async (workspaceId) =>
-        (await listFiles(requireWorkspace(workspaceId).rootPath)).files
-          .map((file) => file.path)
-          .filter((path) => !isReservedPath(path)),
+        (await listFilePaths(requireWorkspace(workspaceId).rootPath)).filter(
+          (path) => !isReservedPath(path),
+        ),
       // A change here can change which notes wait for the server.
       notifyRenderer: (target) => {
         notifyRenderer(target);

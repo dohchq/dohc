@@ -2,7 +2,7 @@ import { mkdir, open, readdir, stat, symlink, writeFile } from "node:fs/promises
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
-import { listFiles } from "./workspaceFiles";
+import { listFilePaths, listFiles } from "./workspaceFiles";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
@@ -48,6 +48,10 @@ describe("scoped file listings", () => {
     { path: ".dohc", recursive: true },
     { path: "notes/node_modules", recursive: true },
   ])("matches the complete listing filtered by the scope rules: %j", async (scope) => {
+    const paths = await listFilePaths(root, scope);
+    expect(stat).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+
     const complete = await listFiles(root, { includeContentIdentity: true });
     const matches = (path: string) => {
       if (scope.path !== "." && path !== scope.path && !path.startsWith(`${scope.path}/`)) {
@@ -61,6 +65,7 @@ describe("scoped file listings", () => {
       files: complete.files.filter((file) => matches(file.path)),
       folders: complete.folders.filter(matches),
     });
+    expect(paths).toEqual(scoped.files.map((file) => file.path));
   });
 
   it("reads only ancestors and direct file metadata for a shallow folder request", async () => {
