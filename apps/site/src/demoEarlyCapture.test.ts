@@ -10,7 +10,7 @@ describe("installDemoEarlyCapture", () => {
 
   beforeEach(() => {
     originalPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform");
-    document.body.innerHTML = `<div id="demo-job">${ssr.jobHtml}</div><div id="desktop-demo"></div><div id="trip-actions">${ssr.tripActionsHtml}</div>`;
+    document.body.innerHTML = `<a href="#demo">Try the demo</a><div id="desktop-demo"></div><div id="trip-actions">${ssr.tripActionsHtml}</div>`;
     const host = document.getElementById("desktop-demo")!;
     const shadow = host.attachShadow({ mode: "open" });
     shadow.innerHTML = `<style data-demo-ssr-style></style><div id="root">${ssr.shadowHtml}</div>`;
@@ -36,18 +36,22 @@ describe("installDemoEarlyCapture", () => {
     ]);
   });
 
-  it("captures pre-entry job and trip clicks, tab close, folders, title edits, checkboxes, and prose coords", () => {
+  it("captures pre-entry trip shortcuts, tab close, folders, title edits, checkboxes, and prose coords", () => {
     handle = installDemoEarlyCapture();
     const shadow = document.getElementById("desktop-demo")!.shadowRoot!;
 
     // Click before main.tsx attaches (Astra B2)
-    document.querySelector<HTMLButtonElement>("button[data-demo-job-target]")!.click();
+    document.querySelector<HTMLButtonElement>("button[data-demo-trip-path]")!.click();
 
     const live: unknown[] = [];
     const onWarm = vi.fn();
     const early = handle.attach((action) => live.push(action), onWarm);
     expect(early).toHaveLength(1);
-    expect(early[0]).toMatchObject({ kind: "open-tab", fromPage: true, showGuest: true });
+    expect(early[0]).toMatchObject({
+      kind: "open-tab",
+      fromPage: true,
+      path: "tab://app/trip-planner",
+    });
 
     // Tab close button queues close-tab instead of open-tab (Astra B3)
     const guestsTab = shadow.querySelector<HTMLElement>('[role="tab"][data-testid*="guests"]')!;
@@ -128,17 +132,16 @@ describe("installDemoEarlyCapture", () => {
     expect(handle.drainAndStop()).toEqual([]);
   });
 
-  it("adopts pre-shadow clicks from __dohcDemoPre and preserves title focus across synthetic focusout", () => {
-    const preStop = vi.fn();
-    window.__dohcDemoPre = [
-      { kind: "open-tab", path: "tab://app/trip-planner", fromPage: true, showGuest: true },
-    ];
-    window.__dohcDemoPreStop = preStop;
-
+  it("opens the planner when the visitor tries the demo before hydration", () => {
     handle = installDemoEarlyCapture();
-    expect(preStop).toHaveBeenCalledOnce();
-    expect(window.__dohcDemoPre).toBeUndefined();
+    document
+      .querySelector<HTMLAnchorElement>('a[href="#demo"]')!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(handle.drainAndStop()).toEqual([{ kind: "open-tab", path: "tab://app/trip-planner" }]);
+  });
 
+  it("preserves title focus across synthetic focusout", () => {
+    handle = installDemoEarlyCapture();
     const shadow = document.getElementById("desktop-demo")!.shadowRoot!;
     const titleField = shadow.querySelector<HTMLTextAreaElement>(
       'textarea[data-testid="page-title"]',
@@ -151,8 +154,7 @@ describe("installDemoEarlyCapture", () => {
     titleField.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
 
     const all = handle.drainAndStop();
-    expect(all[0]).toMatchObject({ kind: "open-tab", path: "tab://app/trip-planner" });
-    expect(all[1]).toMatchObject({
+    expect(all[0]).toMatchObject({
       kind: "edit-title",
       title: "Lisbon 2026",
       focused: true,

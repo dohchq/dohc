@@ -99,20 +99,21 @@ function stillReads(record: DemoRecord, collection: DemoCollection, values: Reco
 function meiBooksHerTrain(state: DemoState): DemoState | null {
   const mei = recordWhere(state, GUESTS, "Name", "Mei");
   const thread = threadOpening(state, "Landing 9:40 on Saturday. Anyone else on that flight?");
-  const seeded = { Room: "Not booked", Note: "Joins for the weekend" };
-  if (!mei || !stillReads(mei, GUESTS, seeded) || !thread) return null;
+  const original = GUESTS.seed.find((row) => row.values[demoFieldId(GUESTS, "Name")] === "Mei");
+  if (!mei || !original || mei.id !== original.id || mei.version !== original.version || !thread)
+    return null;
   const moved = edit(
     state,
     GUESTS,
     mei,
-    { Room: "Alfama flat", Note: "Train in Sunday 8:15" },
+    { Room: "Alfama flat", Note: "Train in Sunday 8:15", Paid: true },
     "mei",
   );
   return say(
     moved,
     { threadId: thread },
     "mei",
-    "Booked! Sunday train, in at 8:15. I've put myself in the flat.",
+    "Booked! Sunday train, in at 8:15. I've paid my deposit for the flat.",
   );
 }
 

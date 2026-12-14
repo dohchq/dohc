@@ -10,7 +10,6 @@ import { EditorGroupFrame } from "../../desktop/src/renderer/workbench/tabRowAct
 import { WorkspaceSyncStatus } from "../../desktop/src/renderer/workbench/WorkspaceSyncStatus";
 import { GRAPH_TAB_PATH } from "../../desktop/src/renderer/workbench/workbenchState";
 import { WorkspaceSessionProvider } from "../../desktop/src/renderer/workspace/workspaceSession";
-import { DemoJob } from "./DemoJob";
 import { DemoMarkdownPreview } from "./DemoMarkdownPreview";
 import { DemoPhoneBar } from "./DemoPhoneBar";
 import { DEMO_EDITOR_GROUP_ID, DemoSidebar, type DemoWorkspaceDocument } from "./DemoSidebar";
@@ -23,8 +22,6 @@ import {
   DEMO_WORKSPACE,
   FIXED_PATHS,
   filenameStem,
-  JOB_GUESTS,
-  JOB_PLANNER,
   NO_PATHS,
   TAB_ICONS,
   TAB_LABELS,
@@ -79,14 +76,13 @@ function withSsrGlobals<T>(run: () => T): T {
 
 export interface DemoSsrPayload {
   shadowHtml: string;
-  jobHtml: string;
   tripActionsHtml: string;
   demoCss: string;
   demoPropertiesCss: string;
 }
 
 /**
- * Renders the initial desktop demo, its top job ticket, and the Lisbon trip
+ * Renders the initial desktop demo and the Lisbon trip
  * shortcuts at build time using the real desktop components so the demo paints
  * immediately from HTML with zero loading spinner and zero layout shift.
  */
@@ -268,25 +264,6 @@ export function renderDemoSsr(): DemoSsrPayload {
     const stripHoistedPreloads = (markup: string) =>
       markup.replace(/<link\b[^>]*rel="preload"[^>]*\/?>/gi, "");
 
-    const jobHtml = stripHoistedPreloads(
-      renderToStaticMarkup(
-        <div data-demo-ssr="1">
-          <DemoJob
-            state={demo}
-            activeTab={activePath}
-            historyOpen={false}
-            planner={JOB_PLANNER}
-            guests={JOB_GUESTS}
-            savedOnlyInTab={false}
-            disabled={false}
-            onOpenTab={noop}
-            onOpenHistory={noop}
-            onOpenChannel={noop}
-          />
-        </div>,
-      ),
-    );
-
     const tripActionsHtml = stripHoistedPreloads(
       renderToStaticMarkup(
         <>
@@ -315,7 +292,6 @@ export function renderDemoSsr(): DemoSsrPayload {
 
     return {
       shadowHtml,
-      jobHtml,
       tripActionsHtml,
       demoCss,
       demoPropertiesCss,

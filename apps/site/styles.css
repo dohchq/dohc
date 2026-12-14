@@ -234,125 +234,8 @@ h1 {
   box-shadow: 0 0 0 1px #0e182747, 0 0 0 6px #ffffff50, 0 32px 66px -15px #04102747;
 }
 
-/* The visitor's first job, a ticket torn along the dashes. */
-.job {
-  --job-pad: 14px;
-  overflow: clip;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  margin-bottom: 18px;
-  padding: var(--job-pad) var(--job-pad) var(--job-pad) 18px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow-paper);
-}
-.job-head { display: flex; align-items: center; gap: 16px; padding-right: 20px; min-width: 0; }
-.job-eyebrow { color: var(--link); font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
-.job h2 { margin-top: 1px; font-size: 19px; line-height: 1.25; font-weight: 650; letter-spacing: -.03em; }
-.job-hint { margin-top: 3px; color: var(--muted); font-size: 14px; line-height: 1.45; letter-spacing: -.015em; max-width: 60ch; }
-.job-note { margin-top: 6px; color: var(--subtle); font-size: 12px; line-height: 1.45; }
-.job-stamp {
-  flex: none;
-  display: grid;
-  place-content: center;
-  width: 64px;
-  height: 64px;
-  border: 2px dashed color-mix(in srgb, var(--muted) 60%, transparent);
-  border-radius: 50%;
-  color: var(--muted);
-  text-align: center;
-  rotate: -8deg;
-}
-.job-stamp span { font-size: 11px; font-weight: 600; line-height: 1.1; }
-.job-stamp strong { font-size: 10px; font-weight: 750; letter-spacing: .06em; line-height: 1.2; text-transform: uppercase; }
-.job-stamp[data-paid] { border-style: solid; border-color: var(--link); color: var(--link); animation: job-stamp .32s var(--motion-snap); }
-@keyframes job-stamp { from { scale: 1.5; opacity: 0; } }
-.job-steps, .job-next {
-  position: relative;
-  display: flex;
-  gap: 4px;
-  align-self: stretch;
-  align-items: center;
-  padding-left: 16px;
-  border-left: 1.5px dashed var(--line);
-  list-style: none;
-}
-/* The notches where the ticket tears. */
-.job-steps::before, .job-steps::after, .job-next::before, .job-next::after {
-  content: '';
-  position: absolute;
-  left: -9px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--bg);
-  border: 1px solid var(--line);
-}
-.job-steps::before, .job-next::before { top: calc(-1 * var(--job-pad) - 9px); }
-.job-steps::after, .job-next::after { bottom: calc(-1 * var(--job-pad) - 9px); }
-.job-steps button, .job-next :is(a, button) {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  border: 1px solid transparent;
-  border-radius: 12px;
-  background: none;
-  text-align: left;
-  text-decoration: none;
-}
-.job-steps button { min-height: 48px; padding: 6px 14px 6px 6px; color: var(--muted); font-size: 14px; font-weight: 600; letter-spacing: -.02em; white-space: nowrap; }
-.job-steps button:hover { color: var(--ink); background: color-mix(in srgb, var(--panel-2) 60%, transparent); }
-.job-steps button[aria-current] { color: var(--ink); background: var(--panel-2); border-color: var(--line); }
-.job-steps button:disabled, .job-next button:disabled { cursor: default; opacity: .55; }
-.job-punch {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border: 1.5px dashed var(--line);
-  border-radius: 50%;
-  background: var(--panel);
-}
-.job-steps [aria-current] .job-punch { border-color: color-mix(in srgb, var(--ink) 40%, transparent); }
-.job-steps [data-done] .job-punch { border: 0; background: var(--link); color: var(--bg); }
-.job-pixel { image-rendering: pixelated; }
-.job-next { display: grid; grid-template-columns: repeat(2, minmax(0, 15.5rem)); }
-.job-next :is(a, button) { padding: 7px 10px 7px 8px; color: var(--muted); font-size: 13px; line-height: 1.35; letter-spacing: -.01em; }
-.job-next :is(a, button):hover { background: var(--panel-2); }
-.job-next :is(a, button) > :first-child { flex: none; color: var(--link); }
-.job-next strong { display: block; color: var(--ink); font-size: 14px; font-weight: 600; letter-spacing: -.02em; }
-.job-next a:hover strong, .job-next button:hover strong { text-decoration: underline; text-underline-offset: 3px; }
-@media (max-width: 1100px) {
-  .job { grid-template-columns: 1fr; padding-left: var(--job-pad); }
-  .job-head { padding-right: 0; }
-  .job-steps, .job-next { margin-top: 12px; padding: 12px 0 0; border-left: 0; border-top: 1.5px dashed var(--line); }
-  .job-steps::before, .job-steps::after, .job-next::before, .job-next::after { top: -9px; left: auto; bottom: auto; width: 8px; }
-  .job-steps::before, .job-next::before { left: calc(-1 * var(--job-pad)); border-left: 0; border-radius: 0 8px 8px 0; }
-  .job-steps::after, .job-next::after { right: calc(-1 * var(--job-pad)); border-right: 0; border-radius: 8px 0 0 8px; }
-  .job-steps li { flex: 1; min-width: 0; }
-  .job-next { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@media (max-width: 600px) {
-  .job { --job-pad: 12px; border-radius: 14px; }
-  .job-head { display: grid; grid-template-columns: auto 1fr; gap: 0 12px; }
-  .job-head > div { display: contents; }
-  .job-stamp { width: 52px; height: 52px; grid-row: 1 / 3; }
-  .job h2 { font-size: 17px; }
-  .job-hint, .job-note { grid-column: 1 / -1; }
-  .job-hint { margin-top: 8px; }
-  .job-steps { gap: 2px; }
-  .job-steps button { flex-direction: column; gap: 4px; padding: 6px 2px; font-size: 12px; text-align: center; white-space: normal; }
-  .job-next strong { font-size: 13px; }
-  .job-next :is(a, button) { gap: 6px; min-height: 44px; padding: 4px; }
-}
-@media (max-width: 600px) and (max-height: 700px) {
-  .job-steps .job-punch { width: 24px; height: 24px; }
-  .job-steps button { padding-block: 3px; }
-}
+.demo-note { margin: 16px auto 0; text-align: center; text-wrap: balance; color: var(--muted); font-size: 14px; line-height: 1.5; }
+
 @media (max-width: 1000px) {
   .nav-end { gap: 9px; }
   .nav-github span { display: none; }
@@ -435,7 +318,7 @@ h1 {
 @media (max-width: 720px) {
   /* Shorter than the screen, so a swipe above or below the demo still scrolls the page. */
   .demo-stage {
-    height: min(720px, calc(100svh - 96px));
+    height: min(720px, calc(100svh - 150px));
     min-height: 320px;
     border-radius: 8px;
   }

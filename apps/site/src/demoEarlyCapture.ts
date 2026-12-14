@@ -6,9 +6,8 @@ export type DemoEditorFocusTarget =
   | { x: number; y: number; scrollY?: number; paneScrollTop?: number };
 
 export type DemoPendingAction =
-  | { kind: "open-tab"; path: string; fromPage?: boolean; showGuest?: boolean }
+  | { kind: "open-tab"; path: string; fromPage?: boolean }
   | { kind: "close-tab"; path: string }
-  | { kind: "open-history"; fromPage?: boolean }
   | { kind: "select-panel"; panel: Exclude<DemoPanelId, "graph"> }
   | { kind: "toggle-sidebar" }
   | { kind: "toggle-folder"; path: string }
@@ -43,9 +42,27 @@ export type DemoEarlyHandle = {
 declare global {
   interface Window {
     __dohcDemoEarly?: DemoEarlyHandle;
-    __dohcDemoPre?: DemoPendingAction[];
-    __dohcDemoPreStop?: () => void;
   }
+}
+
+const PLANNER_TAB = "tab://app/trip-planner";
+export const DEMO_LINKS = 'a[href="#demo"], a[href="/#demo"]';
+
+export function listenForDemoLinks(open: () => void) {
+  const handle = (event: MouseEvent) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    if (event.target instanceof Element && event.target.closest(DEMO_LINKS)) open();
+  };
+  document.addEventListener("click", handle);
+  return () => document.removeEventListener("click", handle);
 }
 
 function pathFromTabTestId(testId: string): string | null {
@@ -56,7 +73,7 @@ function pathFromTabTestId(testId: string): string | null {
 
 /**
  * Syncs the build-time SSR demo window's theme and macOS chrome insets before
- * first paint, and captures early clicks/edits across the job ticket, trip
+ * first paint, and captures early clicks/edits across the demo links, trip
  * shortcuts, and shadow DOM until React commits the interactive demo.
  */
 export function installDemoEarlyCapture(): DemoEarlyHandle {
@@ -93,13 +110,8 @@ export function installDemoEarlyCapture(): DemoEarlyHandle {
   }
 
   const queue: DemoPendingAction[] = [];
-  if (typeof window !== "undefined") {
-    if (Array.isArray(window.__dohcDemoPre) && window.__dohcDemoPre.length > 0) {
-      queue.push(...window.__dohcDemoPre.splice(0, window.__dohcDemoPre.length));
-    }
-    window.__dohcDemoPreStop?.();
-    delete window.__dohcDemoPre;
-    delete window.__dohcDemoPreStop;
+  if (typeof window !== "undefined" && window.location.hash === "#demo") {
+    queue.push({ kind: "open-tab", path: PLANNER_TAB });
   }
 
   let stopped = false;
@@ -144,18 +156,12 @@ export function installDemoEarlyCapture(): DemoEarlyHandle {
     }
   };
 
+  const stopDemoLinks = listenForDemoLinks(() => push({ kind: "open-tab", path: PLANNER_TAB }));
+
   const onDocumentClick = (event: MouseEvent) => {
     if (stopped) return;
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
-    const jobBtn = target.closest<HTMLButtonElement>("button[data-demo-job-target]");
-    if (jobBtn?.dataset.demoJobTarget) {
-      const dest = jobBtn.dataset.demoJobTarget;
-      document.getElementById("demo")?.scrollIntoView();
-      if (dest === "history") push({ kind: "open-history", fromPage: true });
-      else push({ kind: "open-tab", path: dest, fromPage: true, showGuest: true });
-      return;
-    }
     const tripBtn = target.closest<HTMLButtonElement>("button[data-demo-trip-path]");
     if (tripBtn?.dataset.demoTripPath) {
       document.getElementById("demo")?.scrollIntoView();
@@ -384,6 +390,7 @@ export function installDemoEarlyCapture(): DemoEarlyHandle {
     drainAndStop() {
       if (!stopped) {
         stopped = true;
+        stopDemoLinks();
         if (typeof document !== "undefined") {
           document.removeEventListener("click", onDocumentClick);
           document.removeEventListener("pointerdown", onDocumentPointerDown, true);
