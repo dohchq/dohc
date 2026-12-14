@@ -1,5 +1,5 @@
 import type { Root } from "react-dom/client";
-import { installDemoEarlyCapture, type DemoPendingAction } from "./demoEarlyCapture";
+import { DEMO_LINKS, installDemoEarlyCapture, type DemoPendingAction } from "./demoEarlyCapture";
 
 const host = document.getElementById("desktop-demo");
 
@@ -15,7 +15,6 @@ if (host) {
   let reactRoot: Root | undefined;
   let stopKeyboardNavigation: (() => void) | undefined;
 
-  const jobHost = document.getElementById("demo-job");
   const tripActions = document.getElementById("trip-actions");
   const hasSsrShadow = Boolean(host.shadowRoot?.querySelector("style[data-demo-ssr-style]"));
   const early = installDemoEarlyCapture();
@@ -36,8 +35,6 @@ if (host) {
       } else if (action.path === "tab://chats") {
         void import("./DemoChatsView");
       }
-    } else if (action.kind === "open-history") {
-      void import("./DemoHistoryView");
     } else if (action.kind === "activate-editor") {
       void import("./DemoMarkdownEditor");
     } else if (action.kind === "select-panel") {
@@ -187,12 +184,12 @@ if (host) {
     // Storage is optional in privacy-restricted browsers.
   }
 
-  for (const el of [host, jobHost, tripActions]) {
+  for (const el of [host, tripActions]) {
     el?.addEventListener("pointerenter", warm, { once: true, passive: true });
     el?.addEventListener("focusin", warm, { once: true, passive: true });
     el?.addEventListener("touchstart", warm, { once: true, passive: true });
   }
-  for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href="#demo"]')) {
+  for (const link of document.querySelectorAll<HTMLAnchorElement>(DEMO_LINKS)) {
     link.addEventListener("click", warm, { once: true, passive: true });
     link.addEventListener("pointerenter", warm, { once: true, passive: true });
   }

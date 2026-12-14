@@ -54,7 +54,6 @@ import { WorkspaceSessionProvider } from "../../desktop/src/renderer/workspace/w
 import { matchShellShortcut } from "../../desktop/src/shortcuts/shortcutRegistry";
 import { DemoChunkBoundary } from "./DemoChunkBoundary";
 import { DEMO_EDITOR_GROUP_ID, DemoSidebar, type DemoWorkspaceDocument } from "./DemoSidebar";
-import { DemoJob } from "./DemoJob";
 import { DemoMarkdownPreview, toggleTaskItemInMarkdown } from "./DemoMarkdownPreview";
 import { DemoPhoneBar } from "./DemoPhoneBar";
 import { loadDemoAppBundle } from "./demoAppBundles";
@@ -70,15 +69,17 @@ import {
   FIXED_PATHS,
   filename,
   filenameStem,
-  JOB_GUESTS,
-  JOB_PLANNER,
   NO_PATHS,
   TAB_ICONS,
   TAB_LABELS,
   TRIP_STOPS,
   WORKSPACE_ID,
 } from "./demoConstants";
-import type { DemoEditorFocusTarget, DemoPendingAction } from "./demoEarlyCapture";
+import {
+  listenForDemoLinks,
+  type DemoEditorFocusTarget,
+  type DemoPendingAction,
+} from "./demoEarlyCapture";
 import { startDemoMoments } from "./demoScript";
 import type { DemoPanelId } from "./demoPanels";
 import {
@@ -262,7 +263,6 @@ function ProductDemoWindow(props: {
   initialActions?: readonly DemoPendingAction[];
   onHydrated?: () => readonly DemoPendingAction[];
 }) {
-  const jobHost = typeof document !== "undefined" ? document.getElementById("demo-job") : null;
   const tripActions =
     typeof document !== "undefined" ? document.getElementById("trip-actions") : null;
   const {
@@ -474,19 +474,18 @@ function ProductDemoWindow(props: {
 
   // Atomically detach early SSR listeners and drain queued actions on commit,
   // and remove build-time SSR placeholders in the same commit frame that portals
-  // mount the live DemoJob and trip action buttons so there is no layout shift.
+  // mount the live trip action buttons so there is no layout shift.
   const drainedRef = useRef(false);
+  const replayedRef = useRef(false);
   const pendingReplayRef = useRef<DemoPendingAction[]>([]);
   useLayoutEffect(() => {
-    for (const host of [jobHost, tripActions]) {
-      host?.querySelectorAll("[data-demo-ssr]").forEach((node) => node.remove());
-    }
+    tripActions?.querySelectorAll("[data-demo-ssr]").forEach((node) => node.remove());
     if (!drainedRef.current) {
       drainedRef.current = true;
       const drained = props.onHydrated?.() ?? [];
       pendingReplayRef.current = [...(props.initialActions ?? []), ...drained];
     }
-  }, [jobHost, props.initialActions, props.onHydrated, tripActions]);
+  }, [props.initialActions, props.onHydrated, tripActions]);
 
   const composeCurrentDocument = useCallback(
     (path = activePath, fallback = getDemoState().pages[path] ?? "") => {
@@ -584,15 +583,6 @@ function ProductDemoWindow(props: {
     if (!root || typeof IntersectionObserver === "undefined") return;
     let visible = false;
     let lastInput = 0;
-    const observer = new IntersectionObserver(([entry]) => {
-      visible = entry?.isIntersecting ?? false;
-    });
-    observer.observe(root);
-    const noteInput = () => {
-      lastInput = Date.now();
-    };
-    root.addEventListener("keydown", noteInput, true);
-    root.addEventListener("pointerdown", noteInput, true);
     // Key events inside a sandboxed app frame never reach this window, so
     // focus entering the frame holds the moments instead.
     let appFocusAt = 0;
@@ -603,16 +593,38 @@ function ProductDemoWindow(props: {
     const inApp = () =>
       (root.getRootNode() as Document | ShadowRoot).activeElement?.tagName === "IFRAME" &&
       Date.now() - appFocusAt < 15_000;
-    const stop = startDemoMoments(
-      () =>
-        visible &&
-        !document.hidden &&
-        !editorDirty.current &&
-        !inApp() &&
-        Date.now() - lastInput > 2_500,
+    // A tall screen can show half the demo while the visitor is still reading the headline.
+    let stop: (() => void) | undefined;
+    const startIfEntered = () => {
+      if (stop || !visible || (window.scrollY === 0 && !lastInput && !replayedRef.current)) return;
+      window.removeEventListener("scroll", startIfEntered);
+      stop = startDemoMoments(
+        () =>
+          visible &&
+          !document.hidden &&
+          !editorDirty.current &&
+          !inApp() &&
+          Date.now() - lastInput > 2_500,
+      );
+    };
+    window.addEventListener("scroll", startIfEntered, { passive: true });
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        visible = (entry?.intersectionRatio ?? 0) >= 0.5;
+        startIfEntered();
+      },
+      { threshold: 0.5 },
     );
+    observer.observe(root);
+    const noteInput = () => {
+      lastInput = Date.now();
+      startIfEntered();
+    };
+    root.addEventListener("keydown", noteInput, true);
+    root.addEventListener("pointerdown", noteInput, true);
     return () => {
-      stop();
+      stop?.();
+      window.removeEventListener("scroll", startIfEntered);
       observer.disconnect();
       root.removeEventListener("keydown", noteInput, true);
       root.removeEventListener("pointerdown", noteInput, true);
@@ -1443,20 +1455,26 @@ function ProductDemoWindow(props: {
     );
   }
 
-  // Keep the job in view. On short screens make room for Priya's row below the steps.
   const openFromPage = useCallback(
-    (open: () => void, showGuest = false) => {
+    (path: string, scroll = true) => {
       setPalette(null);
       setShowSource(false);
-      open();
-      windowRef.current?.focus({ preventScroll: true });
-      const steps =
-        showGuest && jobHost && window.innerHeight - jobHost.clientHeight < 540
-          ? jobHost.querySelector(".job-steps")
-          : null;
-      (steps ?? document.getElementById("demo"))?.scrollIntoView();
+      openDocument(path);
+      if (scroll) {
+        windowRef.current?.focus({ preventScroll: true });
+        document.getElementById("demo")?.scrollIntoView();
+      }
     },
-    [jobHost],
+    [openDocument],
+  );
+
+  useLayoutEffect(
+    () =>
+      listenForDemoLinks(() => {
+        // The link already scrolls to #demo.
+        if (!deletion) openFromPage(TRIP_STOPS[0].path, false);
+      }),
+    [deletion, openFromPage],
   );
 
   // Restore focus & caret into the live PageIdentity textarea once React
@@ -1476,7 +1494,6 @@ function ProductDemoWindow(props: {
   }, [activeFullText, activePath, pendingTitleFocus]);
 
   // Replay interactions made on the SSR shell before React committed.
-  const replayedRef = useRef(false);
   useEffect(() => {
     const actions = pendingReplayRef.current;
     if (replayedRef.current || actions.length === 0) return;
@@ -1487,15 +1504,11 @@ function ProductDemoWindow(props: {
       const action = actions[idx]!;
       switch (action.kind) {
         case "open-tab":
-          if (action.fromPage) openFromPage(() => openDocument(action.path), action.showGuest);
+          if (action.fromPage) openFromPage(action.path);
           else openDocument(action.path);
           break;
         case "close-tab":
           closeTab(action.path);
-          break;
-        case "open-history":
-          if (action.fromPage) openFromPage(showHistory);
-          else showHistory();
           break;
         case "select-panel":
           selectPanel(action.panel);
@@ -1567,7 +1580,6 @@ function ProductDemoWindow(props: {
     openWikilink,
     selectPanel,
     selectPhoneView,
-    showHistory,
     storeDraft,
     togglePreviewTask,
     toggleSidebar,
@@ -1601,32 +1613,6 @@ function ProductDemoWindow(props: {
       tabIndex={-1}
       onKeyDown={runShortcut}
     >
-      {jobHost &&
-        createPortal(
-          <DemoJob
-            state={demo}
-            activeTab={activeTab}
-            historyOpen={sidebarVisible && activePanel === "history"}
-            planner={JOB_PLANNER}
-            guests={JOB_GUESTS}
-            savedOnlyInTab={savedOnlyInTab}
-            disabled={!!deletion}
-            onOpenTab={(path) => openFromPage(() => openDocument(path), true)}
-            onOpenHistory={() => openFromPage(showHistory)}
-            onPointTab={preloadTabView}
-            onPointHistory={() => void loadHistoryView()}
-            onOpenChannel={(name) =>
-              openFromPage(() => {
-                const channel = demoChannelRecords(getDemoState().chat).find(
-                  (each) => each.name === name,
-                );
-                if (channel) showChats({ level: "channel", channel });
-                else refuseOpen();
-              })
-            }
-          />,
-          jobHost,
-        )}
       {tripActions &&
         createPortal(
           TRIP_STOPS.map(({ path, hint, icon }) => (
@@ -1637,7 +1623,7 @@ function ProductDemoWindow(props: {
               data-demo-trip-path={path}
               onPointerEnter={() => preloadTabView(path)}
               onFocus={() => preloadTabView(path)}
-              onClick={() => openFromPage(() => openDocument(path))}
+              onClick={() => openFromPage(path)}
             >
               <img
                 src={`/${icon}.png`}

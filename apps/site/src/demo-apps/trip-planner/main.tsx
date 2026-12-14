@@ -37,6 +37,7 @@ function TripPlanner() {
     dataset: "guests",
   });
   const rows = guests.data?.rows ?? [];
+  const paid = rows.filter((guest) => guest.values[PAID] === true).length;
   const plans = new Map<string, Guest[]>();
   for (const booking of bookings.data?.rows ?? []) {
     const date = typeof booking.values[DAY] === "string" ? booking.values[DAY] : "";
@@ -51,7 +52,17 @@ function TripPlanner() {
   return (
     <main>
       <h1>Lisbon, May 14 to 17</h1>
-      <p className="lede">Tick Paid when a deposit arrives. The guest list updates too.</p>
+      {guests.data && guests.data.nextCursor === null && rows.length > 0 && (
+        <div className="deposits">
+          <p aria-live="polite">
+            <strong>
+              {paid} of {rows.length} deposits paid
+            </strong>
+            <span>Updates the Guests list</span>
+          </p>
+          <progress value={paid} max={rows.length} aria-label="Deposits paid" />
+        </div>
+      )}
       {[guests, bookings].map((query, index) =>
         query.error ? (
           <p key={index} role="alert" className="problem">

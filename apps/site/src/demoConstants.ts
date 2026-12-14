@@ -32,12 +32,9 @@ export const appTab = (app: DemoApp) => siteTabPath(app.root);
 export const collectionTab = (collection: DemoCollection) =>
   transactionalCollectionTabPath(collection.path, collection.tableId);
 
-export const JOB_PLANNER = { tab: appTab(DEMO_APPS[0]!), name: DEMO_APPS[0]!.title };
-export const JOB_GUESTS = { tab: collectionTab(GUESTS), name: GUESTS.description.name };
-
 export const TRIP_STOPS = [
-  { path: JOB_PLANNER.tab, hint: "Mark a deposit paid", icon: "folder" },
-  { path: JOB_GUESTS.tab, hint: "Check the Paid column", icon: "data" },
+  { path: appTab(DEMO_APPS[0]!), hint: "Mark a deposit paid", icon: "folder" },
+  { path: collectionTab(GUESTS), hint: "Check the Paid column", icon: "data" },
   { path: appTab(DEMO_APPS[1]!), hint: "Split an expense", icon: "ramen" },
 ] as const;
 

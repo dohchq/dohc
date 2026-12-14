@@ -49,11 +49,6 @@ const shadowHostTokens = {
   },
 };
 
-// Captures clicks on #demo-job and #trip-actions even while the HTML stream is
-// still delivering the shadow DOM below #demo-job.
-const DEMO_SSR_EARLY_DOC_SCRIPT =
-  '<script>(function(){var q=window.__dohcDemoPre=[];function h(e){if(window.__dohcDemoEarly){document.removeEventListener("click",h);return;}var t=e.target&&e.target.closest&&e.target.closest("button[data-demo-job-target],button[data-demo-trip-path]");if(!t)return;var d=document.getElementById("demo");if(d)d.scrollIntoView();var j=t.dataset.demoJobTarget;if(j){q.push(j==="history"?{kind:"open-history",fromPage:true}:{kind:"open-tab",path:j,fromPage:true,showGuest:true});}else if(t.dataset.demoTripPath){q.push({kind:"open-tab",path:t.dataset.demoTripPath,fromPage:true});}}window.__dohcDemoPreStop=function(){document.removeEventListener("click",h);};document.addEventListener("click",h);})();</script>';
-
 async function buildEarlyCaptureScript(): Promise<string> {
   const result = await build({
     configFile: false,
@@ -232,7 +227,7 @@ function dohcPagesPlugin(): Plugin {
       }
 
       // Prerender the interactive demo into Declarative Shadow DOM plus its
-      // job ticket, trip shortcuts, and inline early-capture bootstrap so the
+      // trip shortcuts, and inline early-capture bootstrap so the
       // workspace paints and accepts clicks on frame 1 even before main.tsx downloads.
       const [demoSsr, earlyCaptureJs] = await Promise.all([
         renderDemoSsrAtBuild(),
@@ -243,8 +238,6 @@ function dohcPagesPlugin(): Plugin {
       const earlyScriptMarkup = `<script>${earlyCaptureJs}</script>`;
       index.source = (index.source as string)
         .replace("<!-- demo-ssr-properties -->", () => propertiesMarkup)
-        .replace("<!-- demo-ssr-early-doc -->", () => DEMO_SSR_EARLY_DOC_SCRIPT)
-        .replace("<!-- demo-ssr-job -->", () => demoSsr.jobHtml)
         .replace("<!-- demo-ssr-shadow -->", () => shadowMarkup)
         .replace("<!-- demo-ssr-sync -->", () => earlyScriptMarkup)
         .replace("<!-- demo-ssr-trip-actions -->", () => demoSsr.tripActionsHtml);
