@@ -35,6 +35,11 @@ const mount = async (selector) => {
   await Promise.resolve();
 };
 
+it("links invited visitors to the displayed dohc Drive address", () => {
+  const link = fixture.querySelector(".drive-invited a");
+  expect(link?.href).toBe("https://drive.dohc.computer/");
+});
+
 it("reveals the planner's Collection permissions at the workbench", async () => {
   await mount(fixture.querySelector(".garage").hash);
   const bench = document.querySelector(".bench");

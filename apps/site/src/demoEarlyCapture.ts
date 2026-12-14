@@ -30,6 +30,7 @@ export type DemoPendingAction =
   | { kind: "activate-editor"; target?: DemoEditorFocusTarget }
   | { kind: "open-wikilink"; target: string }
   | { kind: "open-quick-open" }
+  | { kind: "toggle-notices" }
   | { kind: "phone-view"; view: DemoPanelId };
 
 export type DemoEarlyHandle = {
@@ -266,6 +267,11 @@ export function installDemoEarlyCapture(): DemoEarlyHandle {
       } else {
         push({ kind: "open-tab", path: tabPath });
       }
+      return;
+    }
+
+    if (target.closest('[data-testid="notice-center-toggle"]')) {
+      push({ kind: "toggle-notices" });
       return;
     }
 

@@ -25,6 +25,18 @@ describe("installDemoEarlyCapture", () => {
     if (originalPlatform) Object.defineProperty(Navigator.prototype, "platform", originalPlatform);
   });
 
+  it("keeps Settings disabled and captures a press on either Notices bell before hydration", () => {
+    handle = installDemoEarlyCapture();
+    const shadow = document.getElementById("desktop-demo")!.shadowRoot!;
+    expect(shadow.querySelector('[data-testid="activity-settings"]:disabled')).not.toBeNull();
+    const bells = shadow.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="notice-center-toggle"]',
+    );
+    expect(bells).toHaveLength(2);
+    for (const bell of bells) bell.click();
+    expect(handle.drainAndStop()).toEqual([{ kind: "toggle-notices" }, { kind: "toggle-notices" }]);
+  });
+
   it("opens Chats in a tab and reserves the arrow for the compact list before hydration", () => {
     handle = installDemoEarlyCapture();
     const shadow = document.getElementById("desktop-demo")!.shadowRoot!;

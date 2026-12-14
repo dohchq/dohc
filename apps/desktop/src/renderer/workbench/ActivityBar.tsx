@@ -22,7 +22,7 @@ function ShelfButton(props: {
   active?: boolean;
   badge?: "danger" | "unread" | undefined;
   count?: number;
-  onClick: () => void;
+  onClick: (() => void) | undefined;
   onMiddleClick?: () => void;
   onPoint?: () => void;
   Icon: LucideIcon;
@@ -39,9 +39,10 @@ function ShelfButton(props: {
       aria-current={props.kind === "canvas" && props.active ? "page" : undefined}
       onPointerEnter={props.onPoint}
       onFocus={props.onPoint}
+      disabled={!props.onClick}
       onClick={props.onClick}
       {...middleClick(props.onMiddleClick)}
-      className={`dohc-focus-row relative flex h-8 items-center gap-2 rounded-lg text-[13px] transition-colors ${ROW_PRESS} ${props.text ? "min-w-0 flex-1 px-2.5" : "w-8 shrink-0 justify-center"} ${selected ? "bg-selected font-medium text-ink forced-colors:outline" : props.active ? "font-medium text-ink hover:bg-hover" : "text-muted hover:bg-hover hover:text-ink"}`}
+      className={`dohc-focus-row relative flex h-8 items-center gap-2 rounded-lg text-[13px] transition-colors ${ROW_PRESS} ${props.text ? "min-w-0 flex-1 px-2.5" : "w-8 shrink-0 justify-center"} ${selected ? "bg-selected font-medium text-ink forced-colors:outline" : props.active ? "font-medium text-ink hover:bg-hover" : "text-muted enabled:hover:bg-hover enabled:hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"}`}
     >
       <props.Icon size={16} className="shrink-0" strokeWidth={1.85} aria-hidden />
       {props.text ? <span className="truncate">{props.text}</span> : null}
@@ -80,7 +81,7 @@ export function ActivityBar(props: {
   onOpenGraph: () => void;
   onOpenGraphBeside: () => void;
   onGraphPointed: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings?: () => void;
   notices: ReactNode;
   viewsDisabled: boolean;
   children: ReactNode;
@@ -181,7 +182,11 @@ export function ActivityBar(props: {
           kind="action"
           testId={activityPin("settings")}
           label="Settings"
-          title={`Settings (${shortcutText("settings", platform)})`}
+          title={
+            props.onOpenSettings
+              ? `Settings (${shortcutText("settings", platform)})`
+              : "Settings unavailable"
+          }
           onClick={props.onOpenSettings}
           Icon={Settings}
         />
