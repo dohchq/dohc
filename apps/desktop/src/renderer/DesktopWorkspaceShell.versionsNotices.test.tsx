@@ -193,8 +193,18 @@ it("clears Not versioned only from the file a draft has finished recording", asy
 
   // The same two files stay in the Explorer. Only a.md now belongs to the draft.
   bridge.listNotVersionedFiles.mockResolvedValue({ paths: ["b.md"] });
-  act(() => bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId }));
+  act(() =>
+    bridge.emitWorkspaceActivity({
+      workspaceId: WORKSPACE.workspaceId,
+      paths: ["a.md"],
+      pathSetChanged: false,
+    }),
+  );
   await waitFor(() => expect(marked()).toEqual(["b.md"]));
+
+  bridge.listNotVersionedFiles.mockResolvedValue({ paths: [] });
+  act(() => bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId }));
+  await waitFor(() => expect(marked()).toEqual([]));
 });
 
 describe("the Versions page's read notices, as a person sees them", () => {

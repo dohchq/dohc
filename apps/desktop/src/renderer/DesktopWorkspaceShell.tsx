@@ -53,6 +53,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -7523,6 +7524,7 @@ function WorkspaceShell(props: {
       }
       burstAffectsFiles = true;
       const paths = event.workspaceId === workspaceId ? event.paths : undefined;
+      invalidateVersionMarks(paths);
       if (
         event.workspaceId === workspaceId &&
         (!paths?.length ||
@@ -10573,25 +10575,40 @@ function WorkspaceShell(props: {
       : []),
   ].sort((a, b) => a.review.instance - b.review.instance);
   const markedVersionId = captureAvailable ? activeVersionId : null;
-  const { value: unversioned, retry: refreshUnversioned } = useWorkspaceQuery(workspaceSession, {
+  const {
+    value: unversioned,
+    pending: checkingMarks,
+    error: marksError,
+    retry: refreshUnversioned,
+  } = useWorkspaceQuery(workspaceSession, {
     key: markedVersionId ?? "",
     manual: true,
-    load: async () => {
-      const { paths } = await bridge().listNotVersionedFiles({ workspaceId });
-      return { files, paths };
-    },
+    load: () => bridge().listNotVersionedFiles({ workspaceId }),
   });
   useLayoutEffect(() => {
     notVersionedMarks.set(unversioned?.paths ?? []);
   }, [notVersionedMarks, unversioned]);
-  // A file can enter History without changing its name. Once the whole
-  // listing is recorded, ordinary edits need no further disk walk.
-  const allRecorded = unversioned?.files === files && unversioned.paths?.length === 0;
+  const checkedListing = useRef<typeof files | null>(null);
   useEffect(() => {
-    if (markedVersionId === null || allRecorded) return;
-    const timer = window.setTimeout(() => void refreshUnversioned(), 250);
+    checkedListing.current = null;
+  }, [refreshUnversioned]);
+  // Recording can catch up without a rename. An update during the disk walk
+  // needs one more check, since we don't yet know which paths it will mark.
+  const invalidateVersionMarks = useEffectEvent((paths: readonly string[] | undefined) => {
+    const marked = unversioned?.paths;
+    const touchesMark = marked?.length && (!paths?.length || paths.some(notVersionedMarks.has));
+    if (checkingMarks || marksError || !marked || touchesMark) {
+      checkedListing.current = null;
+    }
+  });
+  useEffect(() => {
+    if (markedVersionId === null || checkingMarks || checkedListing.current === files) return;
+    const timer = window.setTimeout(() => {
+      checkedListing.current = files;
+      void refreshUnversioned();
+    }, 250);
     return () => window.clearTimeout(timer);
-  }, [markedVersionId, allRecorded, listingsSettled, refreshUnversioned]);
+  }, [markedVersionId, files, listingsSettled, checkingMarks, refreshUnversioned]);
   const shareVersion = shareView
     ? undefined
     : (version: { id: string; name: string }) =>
