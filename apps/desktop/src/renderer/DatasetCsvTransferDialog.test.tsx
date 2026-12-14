@@ -165,10 +165,11 @@ describe("DatasetCsvTransferDialog", () => {
     expect(screen.getByRole("cell", { name: "Empty" })).toBeTruthy();
   });
   it("stops an import after the row in flight, keeps its real result, and can resume", async () => {
-    const first = deferred<{ result: AppBackendJson; revision: number }>();
+    const second = deferred<{ result: AppBackendJson; revision: number }>();
     const invoke = vi
       .fn<CsvInvoke>()
-      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValueOnce({ revision: 1, result: {} })
+      .mockImplementationOnce(() => second.promise)
       .mockResolvedValue({ revision: 2, result: {} });
     const onImported = vi.fn();
     render(
@@ -189,14 +190,15 @@ describe("DatasetCsvTransferDialog", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Preview CSV" }));
     fireEvent.click(screen.getByRole("button", { name: "Save retry report and import" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await screen.findByText("1 saved, 2 not sent");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect((screen.getByRole("button", { name: "Stopping…" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
-    await act(async () => first.resolve({ revision: 1, result: {} }));
-    await screen.findByText("1 saved, 2 not sent");
-    expect(invoke).toHaveBeenCalledOnce();
-    expect(invoke.mock.calls[0]![1].aborted).toBe(false);
+    await act(async () => second.resolve({ revision: 2, result: {} }));
+    await screen.findByText("2 saved, 1 not sent");
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke.mock.calls[1]![1].aborted).toBe(false);
     expect(onImported).toHaveBeenCalledOnce();
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Resume import" }));

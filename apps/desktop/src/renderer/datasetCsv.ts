@@ -351,11 +351,14 @@ export async function runCsvImport(
   plan: CsvImportPlan,
   invoke: CsvInvoke,
   signal: AbortSignal,
-  checkpoint: (plan: CsvImportPlan) => void = () => {},
+  checkpoint?: (plan: CsvImportPlan) => void,
 ): Promise<CsvImportPlan> {
   const next = structuredClone(plan);
-  for (const row of next.rows) {
-    if (signal.aborted || !["pending", "uncertain"].includes(row.outcome)) continue;
+  for (const [index, current] of next.rows.entries()) {
+    if (signal.aborted) break;
+    if (current.outcome !== "pending" && current.outcome !== "uncertain") continue;
+    // Earlier progress snapshots can still be on screen. Replace only the row that changed.
+    const row = { ...current };
     try {
       await invoke(
         { ...next.scope, input: { values: row.values }, idempotencyKey: row.idempotencyKey },
@@ -376,11 +379,10 @@ export async function runCsvImport(
           : refusal
             ? "The create action refused this row."
             : "dohc could not confirm the save.";
-      checkpoint(structuredClone(next));
-      if (!refusal) break;
-      continue;
     }
-    checkpoint(structuredClone(next));
+    next.rows[index] = row;
+    checkpoint?.({ ...next, rows: next.rows.slice() });
+    if (row.outcome === "uncertain") break;
   }
   return next;
 }

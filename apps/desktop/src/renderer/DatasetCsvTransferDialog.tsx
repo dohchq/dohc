@@ -214,17 +214,22 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
     importPlan.current = captured;
     const halt = new AbortController();
     setStop({ controller: halt, asked: false });
+    let frame: number | undefined;
     const result = await runCsvImport(
       captured,
       (request) => props.invoke(request, signal),
       AbortSignal.any([signal, halt.signal]),
       (checkpoint) => {
-        if (alive.current && !signal.aborted) {
-          importPlan.current = checkpoint;
-          setPlan(checkpoint);
-        }
+        if (!alive.current || signal.aborted) return;
+        importPlan.current = checkpoint;
+        if (frame !== undefined) return;
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          if (alive.current && !signal.aborted) setPlan(importPlan.current);
+        });
       },
     ).finally(() => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
       if (alive.current) setStop(null);
     });
     if (!alive.current || signal.aborted) return;
