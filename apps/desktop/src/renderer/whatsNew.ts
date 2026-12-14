@@ -56,12 +56,12 @@ export const WHATS_NEW: readonly WhatsNewRelease[] = [
       {
         icon: ListFilter,
         title: "Find a record",
-        body: "Search a Data Collection by name, then filter by another field to narrow the results. Drag columns to rearrange them. This device remembers the layout for each view.",
+        body: "Search a Data Collection, then filter by field to narrow the results. Drag columns to rearrange them. This device remembers the layout for each view.",
       },
       {
         icon: Link,
-        title: "Share the exact record in chat",
-        body: "Open a chat beside a Data Collection record and add the record to your message. A teammate or agent with access can follow the link to the same entry.",
+        title: "Link a record in chat",
+        body: "In a workspace you own, open a chat beside a Data Collection record and add its link to your message. Members who already have access can open the record.",
       },
       {
         icon: MessagesSquare,
@@ -71,7 +71,7 @@ export const WHATS_NEW: readonly WhatsNewRelease[] = [
     ],
     fixes: [
       "You can edit a note in a Document Collection while the other notes are still importing.",
-      "The “Not versioned” warning disappears once History records the file.",
+      'The "Not versioned" warning disappears once History records the file.',
     ],
   },
   {
