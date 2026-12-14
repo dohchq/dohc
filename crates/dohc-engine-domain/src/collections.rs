@@ -5147,11 +5147,12 @@ fn active_version_id(conn: &Connection, workspace_id: &str) -> Result<String, cr
     .ok_or(crate::DomainError::WorkspaceNotFound)
 }
 
-/// Active-version collection bindings whose artifact still needs the shared
-/// rich-document importer to establish canonical Y.Doc state.
+/// Pending bindings in the active version, or in a merge source before copying it.
 pub fn list_pending_collection_adoptions(
     conn: &Connection,
     workspace_id: &str,
+    version_id: Option<String>,
+    file_path: Option<&str>,
     limit: usize,
     cursor: Option<&CollectionPendingAdoptionCursor>,
 ) -> Result<CollectionPendingAdoptionPage, crate::DomainError> {
@@ -5160,14 +5161,20 @@ pub fn list_pending_collection_adoptions(
             reason: "collection pending-adoption limit is invalid",
         });
     }
-    if cursor.is_some_and(|cursor| cursor.file_path.is_empty() || cursor.record_id.is_empty()) {
+    if cursor
+        .is_some_and(|c| file_path.is_some() || c.file_path.is_empty() || c.record_id.is_empty())
+    {
         return Err(crate::DomainError::InvalidInput {
             reason: "collection pending-adoption cursor is invalid",
         });
     }
-    let version_id = active_version_id(conn, workspace_id)?;
+    let version_id = match version_id {
+        Some(id) => id,
+        None => active_version_id(conn, workspace_id)?,
+    };
+    let exact = file_path.map_or("", |_| "AND r.file_path=?3");
     let mut statement = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT r.record_id,r.collection_path,r.file_path,r.object_id \
              FROM collection_records r \
              JOIN snapshots s ON s.workspace_id=r.workspace_id \
@@ -5176,11 +5183,11 @@ pub fn list_pending_collection_adoptions(
              WHERE r.workspace_id=?1 AND r.version_id=?2 \
                AND r.adoption_state IN ('pending', 'pending-lossless') \
                AND r.record_id IS NOT NULL \
-               AND (?3 IS NULL OR r.file_path>?3 OR (r.file_path=?3 AND r.record_id>?4)) \
+               AND (r.file_path,r.record_id)>(coalesce(?3,''),coalesce(?4,'')) {exact} \
              ORDER BY r.file_path,r.record_id LIMIT ?5",
-        )
+        ))
         .map_err(crate::DomainError::sql_corrupt)?;
-    let cursor_file_path = cursor.map(|cursor| cursor.file_path.as_str());
+    let cursor_file_path = file_path.or_else(|| cursor.map(|c| c.file_path.as_str()));
     let cursor_record_id = cursor.map(|cursor| cursor.record_id.as_str());
     let mut adoptions = statement
         .query_map(

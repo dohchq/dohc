@@ -1210,6 +1210,43 @@ const BUMP = [
 ].join("\n");
 
 describe("Collection automations", () => {
+  it("keeps the automation identity when the watcher reports a moved folder before capture", async () => {
+    const w = await world({ collections: ["Tasks", "Log"], automations: { Tasks: BUMP } });
+    let recorded = await w.engine.listCollections();
+    const released = Promise.withResolvers<void>();
+    const waiting = Promise.withResolvers<void>();
+    let moved = false;
+    const read = w.engine.listCollections.bind(w.engine);
+    vi.spyOn(w.engine, "listCollections").mockImplementation(async () => recorded);
+    const executor = w.makeExecutor({
+      recorded: async () => {
+        if (!moved) return;
+        waiting.resolve();
+        await released.promise;
+        recorded = await read();
+      },
+    });
+    try {
+      await executor.open();
+      const before = await hashOf(executor, "Tasks", "bump");
+      await w.renameCollection("Tasks", "Crew", false);
+      moved = true;
+      executor.handleWatcherEvents([
+        { operation: "delete", path: "Tasks/collection.yaml" },
+        { operation: "update", path: "Crew/collection.yaml" },
+      ]);
+      await waiting.promise;
+      released.resolve();
+      await executor.idle();
+      expect(await executor.automationIdAt("Crew", "bump")).toBe(TASKS);
+      expect(await hashOf(executor, "Crew", "bump")).toBe(before);
+      expect(await executor.automationIdAt("Tasks", "bump")).toBeNull();
+    } finally {
+      released.resolve();
+      await executor.dispose();
+    }
+  });
+
   it("lists locally completed writes with current shared settlement state", async () => {
     const w = await world({
       automations: {

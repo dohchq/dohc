@@ -338,10 +338,10 @@ describe("workspaceEngineCapture batch capture", () => {
       { workspaceId: WORKSPACE_ID, rootPath: root, attachmentId: WORKSPACE_ATTACHMENT_ID },
       sessions,
     ).store;
-    let pending = true;
+    let pending = false;
     const transient = status === "engine-store-busy" || status === "live-settlement-capacity";
     let blocked = true;
-    let healthyPending = true;
+    let healthyPending = false;
     const reconcile = vi.fn(async () => {
       healthyPending = false;
     });
@@ -455,6 +455,9 @@ describe("workspaceEngineCapture batch capture", () => {
       contentKind: "richdoc",
       onRemoteUpdate: () => undefined,
     });
+    // The folder becomes a Collection while its note is already open.
+    pending = true;
+    healthyPending = true;
     await engine.flush();
     expect(session.doc.getMap("frontmatter").toJSON()).toEqual(
       status === "ownerPending"
