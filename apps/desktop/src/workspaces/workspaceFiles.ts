@@ -349,13 +349,25 @@ export function createBoundedTaskQueue(concurrency: number) {
 const runDirectoryRead = createBoundedTaskQueue(LISTING_DIRECTORY_CONCURRENCY);
 const runMarkdownIconRead = createBoundedTaskQueue(LISTING_MARKDOWN_ICON_CONCURRENCY);
 
-export async function listFiles(
+type ListingOptions = WorkspaceFileListingScope & {
+  platform?: NodeJS.Platform;
+  paths?: readonly string[];
+  includeContentIdentity?: boolean;
+};
+
+export async function listFilePaths(rootPath: string, scope: WorkspaceFileListingScope = {}) {
+  const { files } = await readListing(rootPath, scope, "paths");
+  return files.map((file) => file.path);
+}
+
+export function listFiles(rootPath: string, options: ListingOptions = {}) {
+  return readListing(rootPath, options, "entries");
+}
+
+async function readListing(
   rootPath: string,
-  options: WorkspaceFileListingScope & {
-    platform?: NodeJS.Platform;
-    paths?: readonly string[];
-    includeContentIdentity?: boolean;
-  } = {},
+  options: ListingOptions,
+  mode: "paths" | "entries",
 ): Promise<{ files: WorkspaceFileEntry[]; folders: string[] }> {
   const platform = options.platform ?? process.platform;
   const targets = options.paths === undefined ? null : new Set(options.paths);
@@ -404,10 +416,12 @@ export async function listFiles(
         if (targets ? !targets.has(rel) : !matchesFileListingScope(rel, options)) continue;
         const kind = classifyPath(rel).kind;
         const entry: WorkspaceFileListingEntry = { path: rel, kind };
-        const iconSource = kind === "file" ? iconSourceKind(rel) : null;
+        entries.push(entry);
+        if (mode === "paths" || kind !== "file") continue;
+        const iconSource = iconSourceKind(rel);
         if (
-          kind === "file" &&
-          (iconSource !== null || (options.includeContentIdentity === true && /\.mdx$/i.test(rel)))
+          iconSource !== null ||
+          (options.includeContentIdentity === true && /\.mdx$/i.test(rel))
         ) {
           if (iconSource) iconSources += 1;
           const cacheNewIcon = iconSources <= MAX_ICON_CACHE_ENTRIES;
@@ -423,7 +437,6 @@ export async function listFiles(
             }),
           );
         }
-        entries.push(entry);
       }
     }
     await Promise.all(pending);
