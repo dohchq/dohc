@@ -250,6 +250,22 @@ function createVerificationFixtures(directory) {
     let releaseRust, releaseJavascript, runtimeBuilt = false, rustFinished = false, repositoryFinished = false, isolatedScriptsFinished = false;
     const javascriptStarted=new Promise(resolve=>{releaseRust=resolve;});
     const rustStarted=new Promise(resolve=>{releaseJavascript=resolve;});
+    let releaseNative, releaseAccounts;
+    const accountsStarted=new Promise(resolve=>{releaseNative=resolve;});
+    const nativeStarted=new Promise(resolve=>{releaseAccounts=resolve;});
+    const nativeFailed=Promise.withResolvers(), desktopUnitFailed=Promise.withResolvers();
+    // Each of the two proofs waits until the other has started. A stop interrupts the wait as run() does.
+    async function beside(started,signal,message) {
+      let waiting;
+      try {
+        await Promise.race([started,new Promise((_, reject) => {
+          signal.addEventListener('abort',() => reject(Object.assign(Error('fixture proof failed (interrupted).'),{interrupted:true})));
+          waiting=setTimeout(() => reject(Error(message)),60_000);
+        })]);
+      } finally {
+        clearTimeout(waiting);
+      }
+    }
     export const finishRuntimeReader = () => releaseRust();
     export async function run(command,args,options={}) {
       const {enginePath,stagedEnginePath,assertPrepared,hashFile}=await import('./build.mjs');
@@ -372,6 +388,7 @@ function createVerificationFixtures(directory) {
         assert.ok(${JSON.stringify(packages)}.includes(args[1]),'Unknown package executed: '+args[1]);
         assert.equal(options.env.POSTGRES_URL,'postgres://dohc:dohc@127.0.0.1:1234/dohc');
         for(const flag of ['DOHC_REQUIRE_POSTGRES','DOHC_REQUIRE_ENGINE_E2E'])assert.equal(options.env[flag],'1');
+        if(process.env.FIXTURE_FAULT==='native-first' && args[1]==='@dohc/desktop'){await nativeFailed.promise;desktopUnitFailed.resolve();throw Error('fixture desktop unit tests failed');}
         if(['shared','passed-alone'].includes(process.env.FIXTURE_FAULT) && args[1]==='@dohc/fixture') {
           const ended=process.env.FIXTURE_FAULT==='passed-alone'?JSON.stringify({run:'failed',outside:0})+'\\n':'';
           appendFileSync(options.env.DOHC_TEST_RECORD,JSON.stringify({test:'src/index.test.ts › keeps its value',flaky:false,failed:true,passed:false,seconds:0.1})+'\\n'+ended);
@@ -401,6 +418,9 @@ function createVerificationFixtures(directory) {
         assert.equal(options.env.DOHC_SERVICE_HOST_PROOF_BINARY,stagedEnginePath);
         assert.equal(options.env.DOHC_SERVICE_HOST_PROOF_SHA256,hashFile(stagedEnginePath));
         assert.equal(options.env.DOHC_REQUIRE_POSTGRES,'1');
+        releaseAccounts();
+        await beside(accountsStarted,options.signal,'The account proof never started beside the native proof');
+        if(process.env.FIXTURE_FAULT==='native-first'){nativeFailed.resolve();throw Error('fixture native proof failed');}
         const output=options.env.DOHC_SERVICE_HOST_PROOF_OUTPUT;
         mkdirSync(join(output,'self-host-live-fixture'),{recursive:true});
         const skipped=process.env.FIXTURE_FAULT==='native-skipped';
@@ -421,6 +441,10 @@ function createVerificationFixtures(directory) {
         assert.equal(existsSync(join(repoRoot,'.dohc-dev/browser-installed')),process.env.FIXTURE_MODE!=='smoke');
         if(args.includes('services/workspace-api/playwright.config.ts')) {
           assert.ok(pr,'Unselected account proof');
+          releaseNative();
+          await beside(nativeStarted,options.signal,'The native proof never started beside the account proof');
+          // The desktop unit tests fail after the native proof, while this side still runs. Their failure reaches the scheduler before the next turn of the event loop.
+          if(process.env.FIXTURE_FAULT==='native-first'){await desktopUnitFailed.promise;await new Promise(resolve=>setImmediate(resolve));}
           writeFileSync(options.env.PLAYWRIGHT_JSON_OUTPUT_NAME,JSON.stringify({stats:{expected:2,unexpected:process.env.FIXTURE_FAULT==='accounts-cancelled'?1:0,flaky:0,skipped:process.env.FIXTURE_FAULT==='accounts-skipped'?1:0}}));
           return {stdout:''};
         }
@@ -430,9 +454,11 @@ function createVerificationFixtures(directory) {
         const restartTitles=restartTags.map((tag,index)=>process.env.FIXTURE_FAULT==='restart-missing'||process.env.FIXTURE_FAULT==='restart-one-missing'&&index===3?'unrelated restart spec':tag+' restart proof');
         const titles=[process.env.FIXTURE_FAULT==='smoke-missing'?'unrelated passing spec':'@verification-smoke persistence',...(pr?restartTitles:[]),...(pr?[process.env.FIXTURE_FAULT==='onboarding-missing'?'@verification-smoke another persistence':'@self-host-onboarding account and sync','@share-link-agent-sign-in agent sign-in',process.env.FIXTURE_FAULT==='owner-open-missing'?'unrelated owner open spec':'@live-owner-open owner open',process.env.FIXTURE_FAULT==='new-page-link-missing'?'unrelated new page spec':'@new-page-edit-link new page','@new-note-format new note','@two-computer-drag drag','@two-computer-conflict conflict']:[]),...(fixture.gallery?[process.env.FIXTURE_FAULT==='gallery-missing'?'@states-page the page stays closed':'@states-page @states-baselines every shared part']:[])];
         const restartSkipped=process.env.FIXTURE_FAULT==='restart-skipped';
+        // A cancelled desktop run names its failed test and times the ones that passed.
+        const cancelled=process.env.FIXTURE_FAULT==='desktop-cancelled';
         writeFileSync(options.env.PLAYWRIGHT_JSON_OUTPUT_NAME,JSON.stringify({
-          stats:{expected:titles.length-(restartSkipped?1:0),unexpected:process.env.FIXTURE_FAULT==='desktop-cancelled'?1:0,flaky:0,skipped:process.env.FIXTURE_FAULT==='desktop-skipped'||restartSkipped?1:0},
-          suites:[{suites:[{specs:titles.map(title=>({title,ok:true,tests:[{results:[{status:restartSkipped&&title.startsWith('@restart-durability-person-agent ')?'skipped':'passed'}]}]}))}]}],
+          stats:{expected:titles.length-(restartSkipped?1:0),unexpected:cancelled?1:0,flaky:0,skipped:process.env.FIXTURE_FAULT==='desktop-skipped'||restartSkipped?1:0},
+          suites:[{suites:[{specs:titles.map((title,index)=>({title,ok:!(cancelled&&!index),...(cancelled?{file:'fixture.spec.ts'}:{}),tests:[{...(cancelled&&!index?{status:'unexpected'}:{}),results:[{status:restartSkipped&&title.startsWith('@restart-durability-person-agent ')?'skipped':cancelled&&!index?'failed':'passed',...(cancelled?{duration:9000}:{})}]}]}))}]}],
         }));
         return {stdout:''};
       }
@@ -511,6 +537,8 @@ test(
       ["pr", "js", "passed-alone"],
       // A failure stops the other job unless the run keeps going.
       ["pr", null, "js", undefined, false, true],
+      // A run that keeps going reports the native proof's failure even when a package test fails after it.
+      ["pr", "js", "native-first", undefined, false, true],
     ])
       cases.push(
         t.test(
@@ -755,8 +783,23 @@ test(
                     /did not pass every required proof: .*@new-page-edit-link/,
                   "gallery-missing": /did not pass every required proof: .*@states-baselines/,
                   shared: /fixture package test failed/,
+                  "native-first": /fixture native proof failed/,
                 };
                 assert.match(result.stderr, messages[fault]);
+                if (fault === "native-first") {
+                  const tests = JSON.parse(readFileSync(report.jsTests, "utf8"));
+                  assert.match(tests.error, /fixture native proof failed/);
+                  assert.equal(
+                    tests.steps.find((step) => step.name === "@dohc/desktop").verdict,
+                    "FAIL",
+                  );
+                  // The account proof already running finishes, and no proof starts after the first failure.
+                  assert.equal(
+                    report.steps.find((step) => step.name === "accounts").verdict,
+                    "PASS",
+                  );
+                  assert.equal(report.desktop, undefined);
+                }
                 if (fault === "shared") {
                   const row = {
                     step: "@dohc/fixture",
@@ -781,6 +824,14 @@ test(
                       `[verification] Rerun the failed tests locally before resubmitting. Set DOHC_REQUIRE_POSTGRES=1 and DOHC_REQUIRE_ENGINE_E2E=1, as the gate does, so a missing database or engine fails instead of skipping:\n  ${rerun}\n`,
                     ),
                     result.stdout,
+                  );
+                } else if (fault === "desktop-cancelled") {
+                  assert.deepEqual(report.failed, [
+                    { step: "desktop", test: "fixture.spec.ts › @verification-smoke persistence" },
+                  ]);
+                  assert.match(report.rerun[0], /^pnpm qa:e2e -- fixture\.spec\.ts --grep /u);
+                  assert.ok(
+                    report.slowest.some((row) => row.step === "desktop" && row.seconds === 9),
                   );
                 } else {
                   assert.equal(
