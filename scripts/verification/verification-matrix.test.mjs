@@ -250,6 +250,21 @@ function createVerificationFixtures(directory) {
     let releaseRust, releaseJavascript, runtimeBuilt = false, rustFinished = false, repositoryFinished = false, isolatedScriptsFinished = false;
     const javascriptStarted=new Promise(resolve=>{releaseRust=resolve;});
     const rustStarted=new Promise(resolve=>{releaseJavascript=resolve;});
+    let releaseNative, releaseAccounts;
+    const accountsStarted=new Promise(resolve=>{releaseNative=resolve;});
+    const nativeStarted=new Promise(resolve=>{releaseAccounts=resolve;});
+    // Each of the two proofs waits until the other has started. A stop interrupts the wait as run() does.
+    async function beside(started,signal,message) {
+      let waiting;
+      try {
+        await Promise.race([started,new Promise((_, reject) => {
+          signal.addEventListener('abort',() => reject(Object.assign(Error('fixture proof failed (interrupted).'),{interrupted:true})));
+          waiting=setTimeout(() => reject(Error(message)),60_000);
+        })]);
+      } finally {
+        clearTimeout(waiting);
+      }
+    }
     export const finishRuntimeReader = () => releaseRust();
     export async function run(command,args,options={}) {
       const {enginePath,stagedEnginePath,assertPrepared,hashFile}=await import('./build.mjs');
@@ -401,6 +416,8 @@ function createVerificationFixtures(directory) {
         assert.equal(options.env.DOHC_SERVICE_HOST_PROOF_BINARY,stagedEnginePath);
         assert.equal(options.env.DOHC_SERVICE_HOST_PROOF_SHA256,hashFile(stagedEnginePath));
         assert.equal(options.env.DOHC_REQUIRE_POSTGRES,'1');
+        releaseAccounts();
+        await beside(accountsStarted,options.signal,'The account proof never started beside the native proof');
         const output=options.env.DOHC_SERVICE_HOST_PROOF_OUTPUT;
         mkdirSync(join(output,'self-host-live-fixture'),{recursive:true});
         const skipped=process.env.FIXTURE_FAULT==='native-skipped';
@@ -421,6 +438,9 @@ function createVerificationFixtures(directory) {
         assert.equal(existsSync(join(repoRoot,'.dohc-dev/browser-installed')),process.env.FIXTURE_MODE!=='smoke');
         if(args.includes('services/workspace-api/playwright.config.ts')) {
           assert.ok(pr,'Unselected account proof');
+          releaseNative();
+          await beside(nativeStarted,options.signal,'The native proof never started beside the account proof');
+          writeFileSync(join(repoRoot,'.dohc-dev/proofs-overlapped'),'yes');
           writeFileSync(options.env.PLAYWRIGHT_JSON_OUTPUT_NAME,JSON.stringify({stats:{expected:2,unexpected:process.env.FIXTURE_FAULT==='accounts-cancelled'?1:0,flaky:0,skipped:process.env.FIXTURE_FAULT==='accounts-skipped'?1:0}}));
           return {stdout:''};
         }
@@ -894,6 +914,12 @@ test(
                   assert.equal(
                     readFileSync(join(root, ".dohc-dev/jobs-overlapped"), "utf8"),
                     "yes",
+                  );
+                if (js)
+                  assert.equal(
+                    readFileSync(join(root, ".dohc-dev/proofs-overlapped"), "utf8"),
+                    "yes",
+                    "the native proof runs beside the account and desktop proofs",
                   );
                 assert.equal(report.verdict, "PASS");
                 if (fault === "passed-alone") {

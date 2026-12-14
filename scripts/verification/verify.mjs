@@ -973,13 +973,7 @@ export async function verify(args) {
           }
           save();
         };
-        if (mode === "pr") {
-          // namedRecipientAuthenticatedNative drives Chromium in the native step.
-          await proofStep(
-            "browser-install",
-            ...pnpm(["exec", "playwright", "install", "chromium"]),
-            env,
-          );
+        async function nativeProofs() {
           const nativeOutput = join(output, "self-host-native");
           const nativeHash = hashFile(stagedEnginePath);
           const nativeProof = (name) => {
@@ -1034,6 +1028,8 @@ export async function verify(args) {
             nativeHash,
           );
           save();
+        }
+        async function accountProofs() {
           const accountReport = join(output, "accounts-playwright.json");
           try {
             await proofStep(
@@ -1068,69 +1064,96 @@ export async function verify(args) {
             save();
           }
         }
-        // Desktop specs that open a browser page use the same pinned browser as the PR gate's account proof.
-        if (mode === "e2e")
-          await proofStep(
-            "browser-install",
-            ...pnpm(["exec", "playwright", "install", "chromium"]),
-            env,
-          );
-        const tags =
-          mode === "pr"
-            ? desktopProofTags()
-            : { selected: ["@verification-smoke"], required: ["@verification-smoke"] };
-        const forwarded =
-          mode === "e2e"
-            ? args.slice(1).filter((arg) => arg !== "--")
-            : ["--grep", tags.selected.join("|")];
-        const jsonReport = join(output, "playwright.json");
-        try {
-          await proofStep(
-            "desktop",
-            ...desktopProofCommand(
-              [
-                "--config",
-                "apps/desktop/playwright.config.ts",
-                "--output",
-                join(output, "desktop"),
-                ...forwarded,
-                ...(mode === "pr" ? ["--retries=1"] : []),
-                "--reporter=list,json",
-              ],
-              { env },
-            ),
-            {
-              ...env,
-              PLAYWRIGHT_JSON_OUTPUT_NAME: jsonReport,
-              DOHC_QA_OUTPUT: output,
-              DOHC_REQUIRE_ENGINE_E2E: "1",
-            },
-          );
-        } finally {
-          recordPlaywright("desktop", jsonReport);
-        }
-        const desktopReport = JSON.parse(readFileSync(jsonReport, "utf8"));
-        report.desktop = desktopReport.stats;
-        report.desktopProofs = passedSpecTitles(desktopReport.suites);
-        // Only the PR gate retries proofs, so only it accepts a proof that passed on retry.
-        const retried = mode === "pr" ? (report.desktop?.flaky ?? 0) : 0;
-        if (
-          !(report.desktop?.expected + retried) ||
-          report.desktop.unexpected ||
-          report.desktop.flaky > retried
-        )
-          throw new Error("Desktop verification did not complete a passing test run.");
-        if (mode !== "e2e" && report.desktop.skipped)
-          throw new Error("A mandatory desktop smoke test was skipped.");
-        if (
-          mode === "pr" &&
-          tags.required.some(
-            (tag) => !report.desktopProofs.some((title) => title.split(/\s+/u).includes(tag)),
+        async function desktopProofs() {
+          // Desktop specs that open a browser page use the same pinned browser as the PR gate's account proof.
+          if (mode === "e2e")
+            await proofStep(
+              "browser-install",
+              ...pnpm(["exec", "playwright", "install", "chromium"]),
+              env,
+            );
+          const tags =
+            mode === "pr"
+              ? desktopProofTags()
+              : { selected: ["@verification-smoke"], required: ["@verification-smoke"] };
+          const forwarded =
+            mode === "e2e"
+              ? args.slice(1).filter((arg) => arg !== "--")
+              : ["--grep", tags.selected.join("|")];
+          const jsonReport = join(output, "playwright.json");
+          try {
+            await proofStep(
+              "desktop",
+              ...desktopProofCommand(
+                [
+                  "--config",
+                  "apps/desktop/playwright.config.ts",
+                  "--output",
+                  join(output, "desktop"),
+                  ...forwarded,
+                  ...(mode === "pr" ? ["--retries=1"] : []),
+                  "--reporter=list,json",
+                ],
+                { env },
+              ),
+              {
+                ...env,
+                PLAYWRIGHT_JSON_OUTPUT_NAME: jsonReport,
+                DOHC_QA_OUTPUT: output,
+                DOHC_REQUIRE_ENGINE_E2E: "1",
+              },
+            );
+          } finally {
+            recordPlaywright("desktop", jsonReport);
+          }
+          const desktopReport = JSON.parse(readFileSync(jsonReport, "utf8"));
+          report.desktop = desktopReport.stats;
+          report.desktopProofs = passedSpecTitles(desktopReport.suites);
+          // Only the PR gate retries proofs, so only it accepts a proof that passed on retry.
+          const retried = mode === "pr" ? (report.desktop?.flaky ?? 0) : 0;
+          if (
+            !(report.desktop?.expected + retried) ||
+            report.desktop.unexpected ||
+            report.desktop.flaky > retried
           )
-        )
-          throw new Error(
-            `The desktop gate did not pass every required proof: ${tags.required.join(", ")}.`,
-          );
+            throw new Error("Desktop verification did not complete a passing test run.");
+          if (mode !== "e2e" && report.desktop.skipped)
+            throw new Error("A mandatory desktop smoke test was skipped.");
+          if (
+            mode === "pr" &&
+            tags.required.some(
+              (tag) => !report.desktopProofs.some((title) => title.split(/\s+/u).includes(tag)),
+            )
+          )
+            throw new Error(
+              `The desktop gate did not pass every required proof: ${tags.required.join(", ")}.`,
+            );
+        }
+        if (mode !== "pr") return desktopProofs();
+        // namedRecipientAuthenticatedNative drives Chromium in the native step.
+        await proofStep(
+          "browser-install",
+          ...pnpm(["exec", "playwright", "install", "chromium"]),
+          env,
+        );
+        // The native proofs start their own engines, relays, and headless Chromium, and give each
+        // test its own database schema, so they run beside the account and desktop proofs as CI's
+        // shards run them. The first failure stops the other side unless the run keeps going.
+        let first;
+        const beside = (proofs) =>
+          proofs().catch((error) => {
+            first ??= error;
+            cancellation.stop(error?.step ?? "proofs", error);
+            throw error;
+          });
+        await Promise.allSettled([
+          beside(nativeProofs),
+          beside(async () => {
+            await accountProofs();
+            await desktopProofs();
+          }),
+        ]);
+        if (first) throw first;
       }
       if (mode === "pr" && gates.js) {
         database = await measure("postgres-start", () =>
