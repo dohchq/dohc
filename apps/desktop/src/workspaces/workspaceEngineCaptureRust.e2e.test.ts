@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
@@ -16,6 +16,7 @@ import {
 import { createTestScratch } from "./testTemp";
 import { deferred } from "../testing/deferred";
 import { engine, openRealCapture } from "./workspaceEngineCaptureRust.fixture";
+import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
 
 it
   .skipIf(engine.missing)
@@ -139,7 +140,8 @@ it
         await editor.close();
         editor = undefined;
         await capture.switchVersion("main");
-        await capture.flush();
+        editor = await open();
+        expect(editor.doc.getMap("frontmatter").get("id")).toBe(selected.recordId);
         expect(await readFile(join(root, path), "utf8")).toContain("id: " + selected.recordId);
         expect(errors).toEqual([]);
         return;
@@ -217,6 +219,18 @@ it.skipIf(engine.missing)(
       expect(await capture.listVersions()).toEqual(before);
       expect(await rows()).toEqual(original);
       busy = false;
+      const editor = await capture.openYDocSession({
+        path: "tasks/c.md",
+        contentKind: "richdoc",
+        onRemoteUpdate: () => {},
+      });
+      try {
+        expect(editor.doc.getMap("frontmatter").get("id")).toBe(
+          original.find(([path]) => path === "tasks/c.md")![1],
+        );
+      } finally {
+        await editor.close();
+      }
       const draft = (await capture.createVersion("Plan")).activeVersionId;
       await capture.flush();
       await expect.poll(rows, { timeout: 30000 }).toEqual(original);
@@ -228,6 +242,142 @@ it.skipIf(engine.missing)(
       for (const [path, id] of original) {
         expect(await readFile(join(root, path), "utf8")).toContain("id: " + id);
       }
+    } finally {
+      await stop();
+    }
+  },
+  90000,
+);
+
+it.skipIf(engine.missing).each([true, false])(
+  "protects a large note's identity when creating a version (ID in the file: %s)",
+  async (withId) => {
+    const { capture, withEngine, workspaceId, root, stop } = await openRealCapture("large-record");
+    const path = "Tasks/Long note.md";
+    const header = withId ? "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n\n" : "";
+    const text = header.padEnd(WYSIWYG_MARKDOWN_THRESHOLD_BYTES + 1, "x");
+    const rows = () =>
+      withEngine(async (adapter) =>
+        (await adapter.queryCollectionRecords({ collectionPath: "Tasks" })).records.map(
+          (row) => row.id,
+        ),
+      );
+    try {
+      await withEngine(async (adapter) => {
+        await adapter.ensureMainVersion({ workspaceId });
+        for (const [file, body] of [
+          ["Tasks/collection.yaml", "fields: {}\n"],
+          [path, text],
+        ] as const) {
+          await adapter.writeTextFile({
+            workspaceId,
+            versionId: "main",
+            path: file,
+            text: body,
+            publish: true,
+            metadata: { origin: "api" },
+          });
+        }
+      });
+      await expect.poll(rows, { timeout: 30000 }).toHaveLength(1);
+      const ids = await rows();
+      if (!withId) {
+        const versions = await capture.listVersions();
+        await expect(capture.createVersion("Draft")).rejects.toThrow(
+          `${path}” is ${text.length} bytes. Shorten it to ${WYSIWYG_MARKDOWN_THRESHOLD_BYTES} bytes or less`,
+        );
+        expect(await capture.listVersions()).toEqual(versions);
+        expect(await readFile(join(root, path), "utf8")).toBe(text);
+        await writeFile(join(root, path), "Shorter note\n");
+      }
+      await capture.createVersion("Draft");
+      await capture.flush();
+      await expect.poll(rows, { timeout: 30000 }).toEqual(ids);
+      await capture.switchVersion("main");
+      await capture.flush();
+      expect(await rows()).toEqual(ids);
+      const saved = await readFile(join(root, path), "utf8");
+      if (withId) expect(saved).toBe(text);
+      else expect(saved).toContain("id: " + ids[0]);
+    } finally {
+      await stop();
+    }
+  },
+  90000,
+);
+
+it.skipIf(engine.missing).each([
+  ["into Main", true],
+  ["from Main", true],
+  ["into Main", false],
+  ["from Main", false],
+] as const)(
+  "keeps a link to a pending note when merging %s (source active: %s)",
+  async (direction, active) => {
+    const { capture, withEngine, workspaceId, stop } = await openRealCapture("merge-record");
+    try {
+      const draft = (await capture.createVersion("Draft")).activeVersionId;
+      const intoMain = direction === "into Main";
+      const [source, target] = intoMain ? [draft, "main"] : ["main", draft];
+      const merge = () =>
+        intoMain ? capture.mergeVersionIntoMain(draft) : capture.updateVersionFromMain(draft);
+      if (source !== draft) await capture.switchVersion(source);
+      const write = (path: string, text: string) =>
+        withEngine((adapter) =>
+          adapter.writeTextFile({
+            workspaceId,
+            versionId: source,
+            path,
+            text,
+            publish: true,
+            metadata: { origin: "api" },
+          }),
+        );
+      const rows = () =>
+        withEngine(
+          async (adapter) =>
+            (
+              await adapter.queryCollectionRecords({
+                collectionPath: "tasks",
+                resolveRelations: true,
+              })
+            ).records,
+        );
+      await write(
+        "tasks/collection.yaml",
+        "fields:\n  related:\n    type: relation\n    collection: tasks\n    many: false\n",
+      );
+      await write("tasks/b.md", "Note B\n");
+      await expect.poll(rows, { timeout: 30000 }).toHaveLength(1);
+      const id = (await rows())[0]!.id;
+      await write(
+        "tasks/a.md",
+        `---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nrelated: ${id}\n---\nNote A\n`,
+      );
+      const linked = async () => {
+        const records = await rows();
+        return {
+          id: records.find((r) => r.path === "tasks/b.md")?.id,
+          target: records
+            .find((r) => r.path === "tasks/a.md")
+            ?.values.find((field) => field.field === "related")?.resolvedRelations[0]?.recordId,
+        };
+      };
+      await expect.poll(linked, { timeout: 30000 }).toEqual({ id, target: id });
+      if (!active) {
+        await capture.switchVersion(target);
+        await expect(merge()).rejects.toThrow(/switch to/i);
+        expect(await withEngine((adapter) => adapter.listCollections())).toEqual({
+          collections: [],
+        });
+        await capture.switchVersion(source);
+        await capture.flush();
+        await capture.switchVersion(target);
+      }
+      expect((await merge()).conflictCount).toBe(0);
+      if (active) await capture.switchVersion(target);
+      await capture.flush();
+      expect(await linked()).toEqual({ id, target: id });
     } finally {
       await stop();
     }

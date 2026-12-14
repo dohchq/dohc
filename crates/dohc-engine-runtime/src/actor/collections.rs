@@ -291,13 +291,20 @@ impl ActorHandle {
     pub async fn collections_list_pending_adoptions(
         &self,
         workspace_id: String,
+        version_id: Option<String>,
         limit: usize,
         cursor: Option<CollectionPendingAdoptionCursor>,
     ) -> Result<CollectionPendingAdoptionPage, RuntimeError> {
         self.run(move |store, _cache| {
             store
                 .read_with(|conn| {
-                    list_pending_collection_adoptions(conn, &workspace_id, limit, cursor.as_ref())
+                    list_pending_collection_adoptions(
+                        conn,
+                        &workspace_id,
+                        version_id,
+                        limit,
+                        cursor.as_ref(),
+                    )
                 })
                 .map_err(RuntimeError::from)
         })
@@ -606,6 +613,7 @@ mod collection_adoption_update_tests {
                     .read_with(|conn| list_pending_collection_adoptions(
                         conn,
                         "workspace",
+                        None,
                         100,
                         None
                     ))
@@ -768,7 +776,9 @@ mod collection_adoption_update_tests {
         );
         for _ in 0..3 {
             let pending = store
-                .read_with(|conn| list_pending_collection_adoptions(conn, "workspace", 100, None))
+                .read_with(|conn| {
+                    list_pending_collection_adoptions(conn, "workspace", None, 100, None)
+                })
                 .unwrap();
             assert!(
                 pending.adoptions.is_empty(),

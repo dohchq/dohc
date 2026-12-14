@@ -5147,11 +5147,11 @@ fn active_version_id(conn: &Connection, workspace_id: &str) -> Result<String, cr
     .ok_or(crate::DomainError::WorkspaceNotFound)
 }
 
-/// Active-version collection bindings whose artifact still needs the shared
-/// rich-document importer to establish canonical Y.Doc state.
+/// Pending bindings in the active version, or in a merge source before copying it.
 pub fn list_pending_collection_adoptions(
     conn: &Connection,
     workspace_id: &str,
+    version_id: Option<String>,
     limit: usize,
     cursor: Option<&CollectionPendingAdoptionCursor>,
 ) -> Result<CollectionPendingAdoptionPage, crate::DomainError> {
@@ -5165,7 +5165,10 @@ pub fn list_pending_collection_adoptions(
             reason: "collection pending-adoption cursor is invalid",
         });
     }
-    let version_id = active_version_id(conn, workspace_id)?;
+    let version_id = match version_id {
+        Some(id) => id,
+        None => active_version_id(conn, workspace_id)?,
+    };
     let mut statement = conn
         .prepare(
             "SELECT r.record_id,r.collection_path,r.file_path,r.object_id \
@@ -5176,7 +5179,7 @@ pub fn list_pending_collection_adoptions(
              WHERE r.workspace_id=?1 AND r.version_id=?2 \
                AND r.adoption_state IN ('pending', 'pending-lossless') \
                AND r.record_id IS NOT NULL \
-               AND (?3 IS NULL OR r.file_path>?3 OR (r.file_path=?3 AND r.record_id>?4)) \
+               AND (r.file_path,r.record_id)>(coalesce(?3,''),coalesce(?4,'')) \
              ORDER BY r.file_path,r.record_id LIMIT ?5",
         )
         .map_err(crate::DomainError::sql_corrupt)?;

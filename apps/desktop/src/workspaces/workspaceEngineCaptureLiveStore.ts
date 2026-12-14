@@ -31,8 +31,6 @@ import {
   WorkspaceDaemonRequester,
   type AgentAuthor,
   type WriteAuthor,
-  type CollectionPendingAdoptionCursor,
-  type CollectionPendingAdoptionsPage,
   type ConflictFileState,
   type ConflictRecord,
   type MomentRecord,
@@ -179,10 +177,7 @@ export type CaptureVersionedTextStore = VersionedTextStore & {
     author?: MomentWriteAuthor;
     change?: "movePage" | "moveFolder" | "delete";
   }): Promise<void>;
-  listPendingCollectionAdoptions?(input?: {
-    limit?: number;
-    cursor?: CollectionPendingAdoptionCursor;
-  }): Promise<CollectionPendingAdoptionsPage>;
+  listPendingCollectionAdoptions?: VersionedLiveAdapter["listPendingCollectionAdoptions"];
   listTextFileMetadata(input: {
     workspaceId: string;
     versionId: string;
