@@ -476,6 +476,7 @@ function ProductDemoWindow(props: {
   // and remove build-time SSR placeholders in the same commit frame that portals
   // mount the live trip action buttons so there is no layout shift.
   const drainedRef = useRef(false);
+  const replayedRef = useRef(false);
   const pendingReplayRef = useRef<DemoPendingAction[]>([]);
   useLayoutEffect(() => {
     tripActions?.querySelectorAll("[data-demo-ssr]").forEach((node) => node.remove());
@@ -595,7 +596,7 @@ function ProductDemoWindow(props: {
     // A tall screen can show half the demo while the visitor is still reading the headline.
     let stop: (() => void) | undefined;
     const startIfEntered = () => {
-      if (stop || !visible || (window.scrollY === 0 && !lastInput)) return;
+      if (stop || !visible || (window.scrollY === 0 && !lastInput && !replayedRef.current)) return;
       window.removeEventListener("scroll", startIfEntered);
       stop = startDemoMoments(
         () =>
@@ -1493,7 +1494,6 @@ function ProductDemoWindow(props: {
   }, [activeFullText, activePath, pendingTitleFocus]);
 
   // Replay interactions made on the SSR shell before React committed.
-  const replayedRef = useRef(false);
   useEffect(() => {
     const actions = pendingReplayRef.current;
     if (replayedRef.current || actions.length === 0) return;
