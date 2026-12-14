@@ -183,9 +183,12 @@ export async function testWorkspace({
   let failure;
   const databaseFinished = Promise.withResolvers();
   const repositoryFree = Promise.withResolvers();
-  function fail(error, name = "tests") {
+  function recordFailure(error, name) {
     failure ??= error;
     stopper.stop(error?.step ?? name, error);
+  }
+  function fail(error, name = "tests") {
+    recordFailure(error, name);
     // Wake the repository lane when failure prevents a queued database test.
     databaseFinished.resolve();
     throw error;
@@ -453,7 +456,8 @@ export async function testWorkspace({
       })
       .catch(fail);
     // Isolated scripts, proofs, and then any package test that has not started
-    // take over the repository lane without adding another concurrent command.
+    // take over the repository lane. Only the PR proofs add a concurrent command:
+    // the native proof runs beside the account and desktop proofs.
     // Only the runtime packaging fixture rewrites dist.
     const runRepository = async () => {
       await repositoryChecks;
@@ -473,7 +477,9 @@ export async function testWorkspace({
         await checkpoint();
         const row = { name: "proofs", runner: "runProofs" };
         report.steps.push(row);
-        await timed(row, () => runProofs(checkpoint), save).catch((error) => {
+        // A proof that fails while others still run reports it at once, so it stays the first failure.
+        const failed = (error) => recordFailure(error, "proofs");
+        await timed(row, () => runProofs(checkpoint, failed), save).catch((error) => {
           stopper.notRun(row, error);
           return fail(error, "proofs");
         });

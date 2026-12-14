@@ -253,6 +253,7 @@ function createVerificationFixtures(directory) {
     let releaseNative, releaseAccounts;
     const accountsStarted=new Promise(resolve=>{releaseNative=resolve;});
     const nativeStarted=new Promise(resolve=>{releaseAccounts=resolve;});
+    const nativeFailed=Promise.withResolvers(), desktopUnitFailed=Promise.withResolvers();
     // Each of the two proofs waits until the other has started. A stop interrupts the wait as run() does.
     async function beside(started,signal,message) {
       let waiting;
@@ -387,6 +388,7 @@ function createVerificationFixtures(directory) {
         assert.ok(${JSON.stringify(packages)}.includes(args[1]),'Unknown package executed: '+args[1]);
         assert.equal(options.env.POSTGRES_URL,'postgres://dohc:dohc@127.0.0.1:1234/dohc');
         for(const flag of ['DOHC_REQUIRE_POSTGRES','DOHC_REQUIRE_ENGINE_E2E'])assert.equal(options.env[flag],'1');
+        if(process.env.FIXTURE_FAULT==='native-first' && args[1]==='@dohc/desktop'){await nativeFailed.promise;desktopUnitFailed.resolve();throw Error('fixture desktop unit tests failed');}
         if(['shared','passed-alone'].includes(process.env.FIXTURE_FAULT) && args[1]==='@dohc/fixture') {
           const ended=process.env.FIXTURE_FAULT==='passed-alone'?JSON.stringify({run:'failed',outside:0})+'\\n':'';
           appendFileSync(options.env.DOHC_TEST_RECORD,JSON.stringify({test:'src/index.test.ts › keeps its value',flaky:false,failed:true,passed:false,seconds:0.1})+'\\n'+ended);
@@ -418,6 +420,7 @@ function createVerificationFixtures(directory) {
         assert.equal(options.env.DOHC_REQUIRE_POSTGRES,'1');
         releaseAccounts();
         await beside(accountsStarted,options.signal,'The account proof never started beside the native proof');
+        if(process.env.FIXTURE_FAULT==='native-first'){nativeFailed.resolve();throw Error('fixture native proof failed');}
         const output=options.env.DOHC_SERVICE_HOST_PROOF_OUTPUT;
         mkdirSync(join(output,'self-host-live-fixture'),{recursive:true});
         const skipped=process.env.FIXTURE_FAULT==='native-skipped';
@@ -440,7 +443,8 @@ function createVerificationFixtures(directory) {
           assert.ok(pr,'Unselected account proof');
           releaseNative();
           await beside(nativeStarted,options.signal,'The native proof never started beside the account proof');
-          writeFileSync(join(repoRoot,'.dohc-dev/proofs-overlapped'),'yes');
+          // The desktop unit tests fail after the native proof, while this side still runs. Their failure reaches the scheduler before the next turn of the event loop.
+          if(process.env.FIXTURE_FAULT==='native-first'){await desktopUnitFailed.promise;await new Promise(resolve=>setImmediate(resolve));}
           writeFileSync(options.env.PLAYWRIGHT_JSON_OUTPUT_NAME,JSON.stringify({stats:{expected:2,unexpected:process.env.FIXTURE_FAULT==='accounts-cancelled'?1:0,flaky:0,skipped:process.env.FIXTURE_FAULT==='accounts-skipped'?1:0}}));
           return {stdout:''};
         }
@@ -531,6 +535,8 @@ test(
       ["pr", "js", "passed-alone"],
       // A failure stops the other job unless the run keeps going.
       ["pr", null, "js", undefined, false, true],
+      // A run that keeps going reports the native proof's failure even when a package test fails after it.
+      ["pr", "js", "native-first", undefined, false, true],
     ])
       cases.push(
         t.test(
@@ -775,8 +781,23 @@ test(
                     /did not pass every required proof: .*@new-page-edit-link/,
                   "gallery-missing": /did not pass every required proof: .*@states-baselines/,
                   shared: /fixture package test failed/,
+                  "native-first": /fixture native proof failed/,
                 };
                 assert.match(result.stderr, messages[fault]);
+                if (fault === "native-first") {
+                  const tests = JSON.parse(readFileSync(report.jsTests, "utf8"));
+                  assert.match(tests.error, /fixture native proof failed/);
+                  assert.equal(
+                    tests.steps.find((step) => step.name === "@dohc/desktop").verdict,
+                    "FAIL",
+                  );
+                  // The account proof already running finishes, and no proof starts after the first failure.
+                  assert.equal(
+                    report.steps.find((step) => step.name === "accounts").verdict,
+                    "PASS",
+                  );
+                  assert.equal(report.desktop, undefined);
+                }
                 if (fault === "shared") {
                   const row = {
                     step: "@dohc/fixture",
@@ -914,12 +935,6 @@ test(
                   assert.equal(
                     readFileSync(join(root, ".dohc-dev/jobs-overlapped"), "utf8"),
                     "yes",
-                  );
-                if (js)
-                  assert.equal(
-                    readFileSync(join(root, ".dohc-dev/proofs-overlapped"), "utf8"),
-                    "yes",
-                    "the native proof runs beside the account and desktop proofs",
                   );
                 assert.equal(report.verdict, "PASS");
                 if (fault === "passed-alone") {
