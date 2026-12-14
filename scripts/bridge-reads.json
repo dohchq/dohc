@@ -34,7 +34,6 @@
     "apps/desktop/src/renderer/DesktopWorkspaceShell.tsx | getSyncStatus #3",
     "apps/desktop/src/renderer/DesktopWorkspaceShell.tsx | getWorkspaceUiState",
     "apps/desktop/src/renderer/DesktopWorkspaceShell.tsx | listMyShareChanges",
-    "apps/desktop/src/renderer/DesktopWorkspaceShell.tsx | listNotVersionedFiles",
     "apps/desktop/src/renderer/DesktopWorkspaceShell.tsx | listOwnerLiveDocuments",
     "apps/desktop/src/renderer/DesktopWorkspaceShell.tsx | listOwnerLiveRefusals",
     "apps/desktop/src/renderer/DesktopWorkspaceShell.tsx | listShareProposals",

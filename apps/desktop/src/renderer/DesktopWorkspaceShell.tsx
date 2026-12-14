@@ -53,6 +53,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -7523,6 +7524,7 @@ function WorkspaceShell(props: {
       }
       burstAffectsFiles = true;
       const paths = event.workspaceId === workspaceId ? event.paths : undefined;
+      invalidateVersionMarks(paths);
       if (
         event.workspaceId === workspaceId &&
         (!paths?.length ||
@@ -10289,8 +10291,6 @@ function WorkspaceShell(props: {
   }, [closeVersionDialogs, workspaceStopped]);
   // In a version other than Main, the files it does not track have one copy
   // for every version. The Explorer marks them and asks before changing one.
-  // A listing change asks again, a moment later, so a burst of listings asks
-  // once and a new file that is one gets its mark.
   const activeVersionId = workspaceVersions.onMain ? null : (workspaceVersions.active?.id ?? null);
   const activeVersionName = activeVersionId ? (workspaceVersions.active?.name ?? null) : null;
   const versionPending =
@@ -10574,27 +10574,41 @@ function WorkspaceShell(props: {
       ? [{ review: validPausedAppReview, visible: false }]
       : []),
   ].sort((a, b) => a.review.instance - b.review.instance);
+  const markedVersionId = captureAvailable ? activeVersionId : null;
+  const {
+    value: unversioned,
+    pending: checkingMarks,
+    error: marksError,
+    retry: refreshUnversioned,
+  } = useWorkspaceQuery(workspaceSession, {
+    key: markedVersionId ?? "",
+    manual: true,
+    load: () => bridge().listNotVersionedFiles({ workspaceId }),
+  });
+  useLayoutEffect(() => {
+    notVersionedMarks.set(unversioned?.paths ?? []);
+  }, [notVersionedMarks, unversioned]);
+  const checkedListing = useRef<typeof files | null>(null);
   useEffect(() => {
-    notVersionedMarks.set([]);
-  }, [activeVersionId, captureAvailable, notVersionedMarks, workspaceId]);
+    checkedListing.current = null;
+  }, [refreshUnversioned]);
+  // Recording can catch up without a rename. An update during the disk walk
+  // needs one more check, since we don't yet know which paths it will mark.
+  const invalidateVersionMarks = useEffectEvent((paths: readonly string[] | undefined) => {
+    const marked = unversioned?.paths;
+    const touchesMark = marked?.length && (!paths?.length || paths.some(notVersionedMarks.has));
+    if (checkingMarks || marksError || !marked || touchesMark) {
+      checkedListing.current = null;
+    }
+  });
   useEffect(() => {
-    if (!captureAvailable || activeVersionId === null) return;
-    let current = true;
+    if (markedVersionId === null || checkingMarks || checkedListing.current === files) return;
     const timer = window.setTimeout(() => {
-      void bridge()
-        .listNotVersionedFiles({ workspaceId })
-        .then(({ paths }) => {
-          if (current) notVersionedMarks.set(paths ?? []);
-        })
-        .catch(() => {
-          // The marks only show the way; main still refuses each change and asks.
-        });
+      checkedListing.current = files;
+      void refreshUnversioned();
     }, 250);
-    return () => {
-      current = false;
-      window.clearTimeout(timer);
-    };
-  }, [activeVersionId, captureAvailable, files, notVersionedMarks, workspaceId]);
+    return () => window.clearTimeout(timer);
+  }, [markedVersionId, files, listingsSettled, checkingMarks, refreshUnversioned]);
   const shareVersion = shareView
     ? undefined
     : (version: { id: string; name: string }) =>

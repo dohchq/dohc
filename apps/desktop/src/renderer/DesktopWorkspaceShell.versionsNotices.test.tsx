@@ -41,7 +41,7 @@ const BROKE: Record<Read, string> = {
   conflicts: "conflicts broke",
 };
 
-function versionsShell() {
+function versionsShell(activeVersionId = MAIN.id) {
   const bridge = makeBridge(
     Promise.resolve(storedStateWithTabs([VERSIONS_TAB_PATH], VERSIONS_TAB_PATH)),
   );
@@ -69,7 +69,7 @@ function versionsShell() {
   Object.assign(bridge, {
     listWorkspaceVersions: vi.fn(async () => ({
       versions: [MAIN, DRAFT],
-      activeVersionId: "main",
+      activeVersionId,
       ...historyPageFields,
     })),
     listVersionLastChanges: vi.fn(() =>
@@ -87,7 +87,7 @@ function versionsShell() {
       moments: [],
       nextCursor: null,
       latestMomentOrder: (moment += 1),
-      activeVersionId: "main",
+      activeVersionId,
       ...historyPageFields,
     })),
   });
@@ -179,6 +179,33 @@ function toast(): HTMLElement {
     .filter((shown) => READ_WORDS.test(shown.textContent ?? ""));
   return found!;
 }
+
+it("clears Not versioned only from the file a draft has finished recording", async () => {
+  const { bridge } = versionsShell(DRAFT.id);
+  bridge.listNotVersionedFiles.mockResolvedValue({ paths: ["a.md", "b.md"] });
+  await opened();
+  const marked = () =>
+    screen
+      .getAllByTestId("tree-row")
+      .filter((row) => row.dataset.notVersioned === "true")
+      .map((row) => row.dataset.path);
+  await waitFor(() => expect(marked()).toEqual(["a.md", "b.md"]));
+
+  // The same two files stay in the Explorer. Only a.md now belongs to the draft.
+  bridge.listNotVersionedFiles.mockResolvedValue({ paths: ["b.md"] });
+  act(() =>
+    bridge.emitWorkspaceActivity({
+      workspaceId: WORKSPACE.workspaceId,
+      paths: ["a.md"],
+      pathSetChanged: false,
+    }),
+  );
+  await waitFor(() => expect(marked()).toEqual(["b.md"]));
+
+  bridge.listNotVersionedFiles.mockResolvedValue({ paths: [] });
+  act(() => bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId }));
+  await waitFor(() => expect(marked()).toEqual([]));
+});
 
 describe("the Versions page's read notices, as a person sees them", () => {
   it("fail", async () => {
