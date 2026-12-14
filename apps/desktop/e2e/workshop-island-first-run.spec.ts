@@ -575,6 +575,9 @@ test("the island's Open shows Things, a new light survives restart, and the play
     await openWorkspaceFromFirstRun(desktop.page, workspace);
     await expect.poll(button, { timeout: 60_000 }).toBe("Pick up lantern");
     expect(await inApp(startLine)).toBeNull();
+    await expect
+      .poll(() => inApp('getComputedStyle(document.querySelector(".island-goal")).opacity'))
+      .toBe("1");
     await pressIsland(desktop, ".island-goal li.now button");
     await expect.poll(button).toBe("Light the lamp");
     await shoot(desktop, "workshop-island-carry");
@@ -592,6 +595,7 @@ test("the island's Open shows Things, a new light survives restart, and the play
     await pressIsland(desktop, ".island-list");
     const listCard = () => inApp("document.querySelector('.island-bridge')?.innerText");
     await expect.poll(listCard).toContain("Your lantern is line");
+    expect(await listCard()).toMatch(/three dots next to Apps.*New app.*New list and form/s);
     if (SHOT_DIR)
       await expect
         .poll(() => inApp("getComputedStyle(document.querySelector('.island-bridge')).opacity"))
@@ -622,7 +626,7 @@ test("the island's Open shows Things, a new light survives restart, and the play
       .toBe("Choir practice");
     await pressIsland(desktop, ".island-bridge header button");
     await expect.poll(() => inApp("document.activeElement?.className")).toBe("island-canvas");
-    await desktop.page.getByTestId("explorer-apps-actions").click();
+    await desktop.page.getByRole("button", { name: "Apps actions" }).click();
     await desktop.page.getByRole("menuitem", { name: "New app", exact: true }).click();
     await expect(desktop.page.getByRole("button", { name: /^New list and form/ })).toBeVisible();
     await desktop.page.keyboard.press("Escape");
