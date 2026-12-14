@@ -10289,8 +10289,6 @@ function WorkspaceShell(props: {
   }, [closeVersionDialogs, workspaceStopped]);
   // In a version other than Main, the files it does not track have one copy
   // for every version. The Explorer marks them and asks before changing one.
-  // A listing change asks again, a moment later, so a burst of listings asks
-  // once and a new file that is one gets its mark.
   const activeVersionId = workspaceVersions.onMain ? null : (workspaceVersions.active?.id ?? null);
   const activeVersionName = activeVersionId ? (workspaceVersions.active?.name ?? null) : null;
   const versionPending =
@@ -10574,27 +10572,26 @@ function WorkspaceShell(props: {
       ? [{ review: validPausedAppReview, visible: false }]
       : []),
   ].sort((a, b) => a.review.instance - b.review.instance);
+  const markedVersionId = captureAvailable ? activeVersionId : null;
+  const { value: unversioned, retry: refreshUnversioned } = useWorkspaceQuery(workspaceSession, {
+    key: markedVersionId ?? "",
+    manual: true,
+    load: async () => {
+      const { paths } = await bridge().listNotVersionedFiles({ workspaceId });
+      return { files, paths };
+    },
+  });
+  useLayoutEffect(() => {
+    notVersionedMarks.set(unversioned?.paths ?? []);
+  }, [notVersionedMarks, unversioned]);
+  // A file can enter History without changing its name. Once the whole
+  // listing is recorded, ordinary edits need no further disk walk.
+  const allRecorded = unversioned?.files === files && unversioned.paths?.length === 0;
   useEffect(() => {
-    notVersionedMarks.set([]);
-  }, [activeVersionId, captureAvailable, notVersionedMarks, workspaceId]);
-  useEffect(() => {
-    if (!captureAvailable || activeVersionId === null) return;
-    let current = true;
-    const timer = window.setTimeout(() => {
-      void bridge()
-        .listNotVersionedFiles({ workspaceId })
-        .then(({ paths }) => {
-          if (current) notVersionedMarks.set(paths ?? []);
-        })
-        .catch(() => {
-          // The marks only show the way; main still refuses each change and asks.
-        });
-    }, 250);
-    return () => {
-      current = false;
-      window.clearTimeout(timer);
-    };
-  }, [activeVersionId, captureAvailable, files, notVersionedMarks, workspaceId]);
+    if (markedVersionId === null || allRecorded) return;
+    const timer = window.setTimeout(() => void refreshUnversioned(), 250);
+    return () => window.clearTimeout(timer);
+  }, [markedVersionId, allRecorded, listingsSettled, refreshUnversioned]);
   const shareVersion = shareView
     ? undefined
     : (version: { id: string; name: string }) =>
