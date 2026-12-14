@@ -53,6 +53,34 @@ const denials = new WeakMap<DatabaseSync, string>();
 const notAllowed = "App operations can't run this kind of SQL statement.";
 const implicitRowid =
   "Collection actions cannot use the implicit rowid. Use the table's primary key.";
+
+// Approved Collection operations are hashed verbatim. At prepare time SQLite can seek
+// to the (sort, id) pair instead of scanning earlier pages for the generated OR.
+function collectionPageSql(sql: string, params: readonly unknown[]): string {
+  if (params.length < 4 || !sql.endsWith(" LIMIT ?")) return sql;
+  const page =
+    /^SELECT ("\w+"),"_record_version"(?:,"\w+")* FROM "\w+" WHERE ("\w+" = \? AND )?(?=\(("\w+")([<>]))/.exec(
+      sql,
+    );
+  if (!page) return sql;
+  const [prefix, id, owner, column, op] = page;
+  const offset = owner ? 1 : 0;
+  if (
+    params[offset] === null ||
+    params[offset] !== params[offset + 1] ||
+    params[offset + 2] === null
+  )
+    return sql;
+  const cursor = `(${column}${op}? OR (${column} = ? AND ${id}${op}?))`;
+  if (!sql.startsWith(cursor, prefix.length)) return sql;
+  const direction = op === ">" ? "asc" : "desc";
+  const order = ` ORDER BY ${column} ${direction} NULLS FIRST,${id} ${direction} LIMIT ?`;
+  const rest = sql.slice(prefix.length + cursor.length);
+  if (rest !== order && !(rest.startsWith(" AND ") && rest.endsWith(order))) return sql;
+  // Leave the duplicate slot unused. Search refers to later parameters by number.
+  return `${prefix}(${column},${id})${op}${owner ? "(?2,?4)" : "(?1,?3)"}${rest}`;
+}
+
 export function sqlTokens(
   sql: string,
 ): Array<{ value: string; quoted: boolean; literal: boolean }> {
@@ -649,13 +677,8 @@ function run(
         startStatement();
         if (vm.typeof(sqlValue) !== "string" || vm.typeof(paramsValue) !== "string")
           throw new Error("Invalid database arguments.");
-        const sql = boundedText(
-          vm.getString(sqlValue),
-          request.limits.sourceBytes,
-          "SQL statement",
-        );
-        const reuse = last?.sql === sql ? last : undefined;
-        if (!reuse) {
+        let sql = boundedText(vm.getString(sqlValue), request.limits.sourceBytes, "SQL statement");
+        if (last?.sql !== sql) {
           if (!hasStatement(sql)) throw new Error("SQL statement is empty.");
           if (
             options.persistentConnection &&
@@ -686,6 +709,8 @@ function run(
             code: "invalid_input",
             message: `SQL parameter ${invalid + 1} must be text, a finite number, or null.`,
           });
+        if (!write) sql = collectionPageSql(sql, params);
+        const reuse = last?.sql === sql ? last : undefined;
         authState.writable = write && request.readOnly === false;
         authState.sessionIntrospection = false;
         let output: string;

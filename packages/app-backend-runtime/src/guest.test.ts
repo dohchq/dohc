@@ -38,6 +38,26 @@ async function withDatabase(run: (db: DatabaseSync) => Promise<void>): Promise<v
 }
 
 describe("reusable guest evaluator", () => {
+  it("keeps distinct comparisons when the same page SQL is reused with unequal values", async () => {
+    await withDatabase(async (db) => {
+      db.exec(`
+        ALTER TABLE items ADD COLUMN _record_version INTEGER DEFAULT 1;
+        INSERT INTO items(id,value) VALUES (1,'a'),(2,'a'),(3,'b'),(4,'c');
+      `);
+      const operation = request(`
+        const sql = 'SELECT "id","_record_version","value" FROM "items" WHERE ' +
+          '("value">? OR ("value" = ? AND "id">?)) ORDER BY "value" asc NULLS FIRST,"id" asc LIMIT ?';
+        return ['b','a','b'].map(value => ctx.db.query(sql, ['b',value,1,5]).map(row => row.id));
+      `);
+      const result = await evaluate(db, operation);
+      expect(JSON.parse(result.resultJson)).toEqual([
+        [3, 4],
+        [2, 4],
+        [3, 4],
+      ]);
+    });
+  });
+
   it("binds repeated statements afresh and keeps query and execute permissions separate", async () => {
     await withDatabase(async (db) => {
       const operation = request(`
