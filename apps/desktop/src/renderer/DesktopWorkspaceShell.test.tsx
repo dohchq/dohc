@@ -390,7 +390,8 @@ describe("content search", () => {
     renderShell(bridge);
 
     await user.click(screen.getByTestId("activity-search"));
-    await user.type(await screen.findByTestId("search-input"), "apples");
+    // Only the first search fails. A pause while typing can start a search for just "a".
+    fireEvent.change(await screen.findByTestId("search-input"), { target: { value: "apples" } });
 
     const error = await screen.findByTestId("workspace-shell-error");
     expect(error.textContent).toContain(
@@ -401,7 +402,8 @@ describe("content search", () => {
 
     await user.click(screen.getByTestId("workspace-shell-error-retry"));
 
-    expect(bridge.searchWorkspace).toHaveBeenCalledTimes(2);
+    const queries = bridge.searchWorkspace.mock.calls.map(([request]) => request.query);
+    expect(queries).toEqual(["apples", "apples"]);
     expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
     expect(screen.getByTestId("search-spinner")).toBeTruthy();
   });
