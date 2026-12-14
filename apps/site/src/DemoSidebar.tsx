@@ -93,7 +93,6 @@ export function DemoSidebar(props: {
   notices: ReactNode;
   onSelectPanel: (panel: Exclude<DemoPanelId, "graph">) => void;
   onPointPanel: (panel: DemoPanelId) => void;
-  onOpenSettings: () => void;
   documents: DemoWorkspaceDocument[];
   // Files the visitor reads but does not edit: app source, Collection files.
   fixedFiles: readonly string[];
@@ -366,7 +365,6 @@ export function DemoSidebar(props: {
       onOpenGraph={() => props.onOpenDocument(GRAPH_TAB_PATH)}
       onOpenGraphBeside={() => props.onOpenBeside(GRAPH_TAB_PATH)}
       onGraphPointed={() => props.onPointPanel("graph")}
-      onOpenSettings={props.onOpenSettings}
       notices={props.notices}
     >
       {panel}

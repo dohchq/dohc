@@ -129,18 +129,11 @@
   max-width: calc(100cqw - 32px);
 }
 
-/* The titlebar has positioned ancestors. Anchor the notices to the demo
-   window so shared menus can still use viewport coordinates. */
-.demo-window {
-  anchor-name: --demo-window;
-}
-
 .demo-window [data-testid="notice-toasts"] {
-  position: fixed;
-  right: calc(anchor(--demo-window right) + 12px);
-  left: auto;
-  bottom: calc(anchor(--demo-window bottom) + var(--dohc-composer-room, 0px) + 12px);
-  max-width: calc(anchor-size(--demo-window width) - 24px);
+  position: absolute;
+  right: 12px;
+  bottom: calc(var(--dohc-composer-room, 0px) + 12px);
+  max-width: calc(100% - 24px);
 }
 
 .demo-window [data-testid="notice-toasts"] > * {
@@ -148,13 +141,11 @@
 }
 
 .demo-window [data-testid="notice-center"] {
-  position: fixed;
-  top: auto;
-  right: auto;
-  left: calc(anchor(--demo-window left) + 56px);
-  bottom: calc(anchor(--demo-window bottom) + 48px);
-  max-width: calc(anchor-size(--demo-window width) - 68px);
-  max-height: calc(anchor-size(--demo-window height) - 60px);
+  position: absolute;
+  left: 56px;
+  bottom: 48px;
+  max-width: calc(100% - 68px);
+  max-height: calc(100% - 60px);
 }
 
 .demo-workbench {
@@ -295,16 +286,15 @@
 
   /* Toasts and Notices sit above the bottom bar. */
   .demo-window [data-testid="notice-toasts"] {
-    bottom: calc(anchor(--demo-window bottom) + 60px);
+    bottom: 60px;
   }
 
   .demo-window [data-testid="notice-center"] {
-    top: auto;
     left: auto;
-    right: calc(anchor(--demo-window right) + 12px);
-    bottom: calc(anchor(--demo-window bottom) + 56px);
-    max-width: calc(anchor-size(--demo-window width) - 24px);
-    max-height: calc(anchor-size(--demo-window height) - 68px);
+    right: 12px;
+    bottom: 56px;
+    max-width: calc(100% - 24px);
+    max-height: calc(100% - 68px);
   }
 
   .dohc-page-identity,

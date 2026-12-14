@@ -182,7 +182,6 @@ export function renderDemoSsr(): DemoSsrPayload {
               notices={notices}
               onSelectPanel={noop}
               onPointPanel={noop}
-              onOpenSettings={noop}
               activePanel="explorer"
               visible
               documents={documents}

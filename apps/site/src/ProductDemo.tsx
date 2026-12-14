@@ -1050,16 +1050,6 @@ function ProductDemoWindow(props: {
     toggleSource,
   ]);
 
-  const openSettings = useCallback(
-    () =>
-      reportShellFailure({
-        tone: "warning",
-        identity: "demo-settings",
-        message: "The demo has no settings. Download dohc to change yours.",
-      }),
-    [reportShellFailure],
-  );
-
   const createGroupRight = useCallback(
     () =>
       reportShellFailure({
@@ -1090,11 +1080,9 @@ function ProductDemoWindow(props: {
                     ? () => showNeighbourTab(1)
                     : id === "previous-tab"
                       ? () => showNeighbourTab(-1)
-                      : id === "settings"
-                        ? openSettings
-                        : id === "new-editor-group-right" && activeTab !== null
-                          ? createGroupRight
-                          : null;
+                      : id === "new-editor-group-right" && activeTab !== null
+                        ? createGroupRight
+                        : null;
       if (!run) return;
       event.preventDefault();
       if (!deletion) run();
@@ -1105,7 +1093,6 @@ function ProductDemoWindow(props: {
       createDocument,
       createGroupRight,
       deletion,
-      openSettings,
       showNeighbourTab,
       toggleSidebar,
     ],
@@ -1544,6 +1531,7 @@ function ProductDemoWindow(props: {
                 later.kind === "open-tab" ||
                 later.kind === "activate-editor" ||
                 later.kind === "open-quick-open" ||
+                later.kind === "toggle-notices" ||
                 later.kind === "open-wikilink",
             );
           if (action.focused && !focusTakenLater) {
@@ -1565,6 +1553,11 @@ function ProductDemoWindow(props: {
         case "open-quick-open":
           void loadOverlays();
           setPalette("quick-open");
+          break;
+        case "toggle-notices":
+          windowRef.current
+            ?.querySelector<HTMLButtonElement>('[data-testid="notice-center-toggle"]')
+            ?.click();
           break;
         case "phone-view":
           selectPhoneView(action.view);
@@ -1675,7 +1668,6 @@ function ProductDemoWindow(props: {
                 notices={notices}
                 onSelectPanel={selectPanel}
                 onPointPanel={preloadPanelView}
-                onOpenSettings={openSettings}
                 activePanel={activePanel}
                 visible={sidebarVisible}
                 documents={documents}
