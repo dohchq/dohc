@@ -17,7 +17,7 @@ import {
 } from "./outageTypingRecovery";
 import type { RecordEditSession } from "@dohc/automation-executor/collection-record-edits";
 import { isCaptureRecoveryOrigin } from "@dohc/workspace-contracts/engine";
-import { parseCollectionRecordIdentity } from "@dohc/workspace-contracts/collection-values";
+import { loadMarkdownFrontmatter } from "@dohc/ydoc-projection/frontmatter";
 import { errorMessage } from "./workspaceError";
 import {
   HistoryStillPausedError,
@@ -1005,8 +1005,7 @@ export interface WorkspaceEngineCapture {
   // Journaled edits only. Owner-outbox acknowledgements use their live lane.
   onDurableLocalChange(handler: (path: string) => void): () => void;
   readonly shuttingDown: boolean;
-  // The automation index can list recorded Collections
-  // while the engine is still importing their note IDs.
+  // Automations can list recorded Collections while their notes are still importing.
   flush(options?: { watcherOnly: true }): Promise<void>;
   // Captures files the watcher has not reported yet. It scans the whole folder.
   captureUnreported(): Promise<void>;
@@ -2381,7 +2380,6 @@ export function createWorkspaceEngineCapture(
   >();
   type Adoption = CollectionPendingAdoptionsPage["adoptions"][number];
   let backgroundAdoption: (() => Promise<void>) | null = null;
-  let checkPendingOnOpen = false;
   let needsAdoptionReconcile = false;
 
   const publishCaptureOutcome = (): void => {
@@ -2477,11 +2475,11 @@ export function createWorkspaceEngineCapture(
     const disk = await digestSettledFile(rootPath, path);
     return disk.kind === "sha256" && snapshot?.sha256 !== disk.sha256;
   }
-  async function waitForOutsideWrite(path: string, diskProbed: boolean): Promise<boolean> {
+  async function waitForOutsideWrite(path: string, diskProbed: boolean): Promise<void> {
     const deadline = Date.now() + OUTSIDE_WRITE_RECORD_DEADLINE_MS;
     for (let attempt = 1; !stopped && !shuttingDown; attempt += 1) {
       try {
-        if (!(await outsideWriteWaits(path, diskProbed))) return attempt > 1;
+        if (!(await outsideWriteWaits(path, diskProbed))) return;
       } catch (error) {
         if (!isCaptureBusy(error)) throw error;
       }
@@ -2489,7 +2487,6 @@ export function createWorkspaceEngineCapture(
       if (Date.now() + backoff >= deadline) throw new YDocOutsideWriteWaitingError(path);
       await new Promise((resolve) => setTimeout(resolve, backoff));
     }
-    return false;
   }
 
   // Set-aside drafts of a deleted file's text that a newer draft or a save
@@ -4965,7 +4962,6 @@ export function createWorkspaceEngineCapture(
   }
 
   // Links can use an ID before it reaches the Markdown that versions copy.
-  // Only the active version owns the folder and can finish writing those IDs.
   async function prepareVersionCopy(
     engine: CaptureVersionedTextStore,
     versionId: string,
@@ -4977,25 +4973,30 @@ export function createWorkspaceEngineCapture(
     do {
       const page: CollectionPendingAdoptionsPage | undefined =
         await engine.listPendingCollectionAdoptions?.({ versionId, ...(cursor ? { cursor } : {}) });
-      if (!page) return;
+      if (!page?.adoptions.length) return;
+      const admitted = historyPathAdmission(await readPolicyForTask());
       for (const { filePath: path, objectId, recordId } of page.adoptions) {
-        // A retry can beat the file watcher's report of an outside correction.
-        if (inactiveName === undefined && (await waitForOutsideWrite(path, true)))
+        if (!admitted(path))
+          throw new Error("History can’t read a note. Check the workspace’s file settings.");
+        // A correction can reach the watcher during the import or just after it.
+        if (inactiveName === undefined) await waitForOutsideWrite(path, true);
+        const read = () => engine.readTextFile({ workspaceId, versionId, path });
+        let note = await read();
+        const bytes = note?.byteLength ?? Buffer.byteLength(note?.text ?? "");
+        if (inactiveName === undefined && bytes <= WYSIWYG_MARKDOWN_THRESHOLD_BYTES) {
           await adoptAhead(engine, versionId, path);
-        const note = await engine.readTextFile({ workspaceId, versionId, path });
-        if (note?.objectId === objectId && parseCollectionRecordIdentity(note.text) === recordId)
+          note = await read();
+        }
+        if (note?.objectId === objectId && loadMarkdownFrontmatter(note.text)?.meta.id === recordId)
           continue;
-        if (inactiveName !== undefined) {
+        if (inactiveName !== undefined)
           throw new Error(
             `Switch to “${inactiveName}” so dohc can save the record ID in “${path}”. Then try again.`,
           );
-        }
-        const bytes = note ? (note.byteLength ?? Buffer.byteLength(note.text)) : 0;
-        if (bytes > WYSIWYG_MARKDOWN_THRESHOLD_BYTES) {
+        if (bytes > WYSIWYG_MARKDOWN_THRESHOLD_BYTES)
           throw new Error(
             `“${path}” is ${bytes} bytes. Shorten it to ${WYSIWYG_MARKDOWN_THRESHOLD_BYTES} bytes or less so dohc can save its record ID. Then try again.`,
           );
-        }
         throw new Error(
           `“${path}” still needs a record ID. Finish saving or syncing the note, then try again.`,
         );
@@ -5045,11 +5046,9 @@ export function createWorkspaceEngineCapture(
           `Restore version "${named.name}" before ${intoMain ? "merging" : "updating"} it.`,
         );
       }
-      await prepareVersionCopy(
-        engine,
-        sourceVersionId,
-        sourceVersionId === activeVersionId ? undefined : intoMain ? named.name : "Main",
-      );
+      const sourceName = intoMain ? named.name : "Main";
+      const inactive = sourceVersionId === activeVersionId ? undefined : sourceName;
+      await prepareVersionCopy(engine, sourceVersionId, inactive);
       const metadata: ActorNeutralWriteMetadata = {
         origin: "api",
         summary: intoMain
@@ -5364,9 +5363,7 @@ export function createWorkspaceEngineCapture(
       ...(background ? { limit: 4 } : {}),
     });
     if (!page) return null;
-    // Busy notes may still need their IDs after this pass ends.
-    if (!cursor) checkPendingOnOpen = page.adoptions.length > 0;
-    if (background && !cursor && checkPendingOnOpen) {
+    if (background && !cursor && page.adoptions.length) {
       // A grid editor can borrow a note that opened before its folder
       // became a Collection. That edit won't open a new session here.
       for (const live of liveYDocSessions.values()) {
@@ -5393,12 +5390,7 @@ export function createWorkspaceEngineCapture(
     versionId: string,
     path: string,
   ): Promise<void> {
-    // Valid record ids sort after their prefix. A cursor just before this
-    // path's first id also finds handwritten records whose id isn't on disk.
-    const page = await engine.listPendingCollectionAdoptions?.({
-      cursor: { filePath: path, recordId: "rec_" },
-      limit: 1,
-    });
+    const page = await engine.listPendingCollectionAdoptions?.({ filePath: path });
     const candidate = page?.adoptions[0];
     if (candidate?.filePath !== path || candidate.versionId !== versionId) return;
     await releaseRetainedCollectionAdoptionProviders(path);
@@ -5416,9 +5408,8 @@ export function createWorkspaceEngineCapture(
           live.publicSession.contentKind !== "richdoc" ||
           live.closing ||
           live.status === "failing-close"
-        ) {
+        )
           return;
-        }
         const borrowed = borrowRecordSession(live);
         try {
           await live.session.adoptCollectionRecord?.();
@@ -5644,9 +5635,6 @@ export function createWorkspaceEngineCapture(
       // converged by its holder and by the version ops, and a second open
       // of it must keep refusing.
       const retained = liveYDocSessions.get(input.path);
-      if (recordWrite && retained && !retained.orphaned) {
-        return borrowRecordSession(retained);
-      }
       if (retained?.status === "failing-close" && retained.orphaned) {
         try {
           await retained.close({ settle: false });
@@ -5662,11 +5650,13 @@ export function createWorkspaceEngineCapture(
       // version work, and Y.Doc work therefore share one daemon workspace lease.
       const engine = await engineStore();
       const versionId = await activeVersionIdOf(engine);
-      if ((backgroundAdoption || checkPendingOnOpen) && input.contentKind === "richdoc")
+      // A new row can appear between import passes, including in an open editor.
+      if (input.contentKind === "richdoc")
         await adoptAhead(engine, versionId, input.path).catch((error: unknown) => {
           if (!isTransientEngineRefusal(error))
             onError(`collection adoption of ${input.path}`, error);
         });
+      if (recordWrite && retained && !retained.orphaned) return borrowRecordSession(retained);
       await releaseRetainedCollectionAdoptionProviders(input.path);
       // Provider tokens repeat after a daemon restart. Give save observers
       // identities that belong to this logical session; reserve 0 for open.

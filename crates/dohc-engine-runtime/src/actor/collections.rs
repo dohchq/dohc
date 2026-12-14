@@ -292,6 +292,7 @@ impl ActorHandle {
         &self,
         workspace_id: String,
         version_id: Option<String>,
+        file_path: Option<String>,
         limit: usize,
         cursor: Option<CollectionPendingAdoptionCursor>,
     ) -> Result<CollectionPendingAdoptionPage, RuntimeError> {
@@ -302,6 +303,7 @@ impl ActorHandle {
                         conn,
                         &workspace_id,
                         version_id,
+                        file_path.as_deref(),
                         limit,
                         cursor.as_ref(),
                     )
@@ -614,6 +616,7 @@ mod collection_adoption_update_tests {
                         conn,
                         "workspace",
                         None,
+                        None,
                         100,
                         None
                     ))
@@ -777,7 +780,7 @@ mod collection_adoption_update_tests {
         for _ in 0..3 {
             let pending = store
                 .read_with(|conn| {
-                    list_pending_collection_adoptions(conn, "workspace", None, 100, None)
+                    list_pending_collection_adoptions(conn, "workspace", None, None, 100, None)
                 })
                 .unwrap();
             assert!(

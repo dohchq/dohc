@@ -3,17 +3,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
-import {
-  VersionedLiveAdapter,
-  DaemonRefusalError,
-  openEngineYdocProviderSession,
-} from "@dohc/workspace-engine-client";
-import { createWorkspaceEngineCapture as createAttachedWorkspaceEngineCapture } from "./workspaceEngineCapture";
-import {
-  createRealDaemonLifecycle,
-  createRealDaemonWorkspaceSessions,
-} from "../testing/realDaemonWorkspaceSessions";
-import { createTestScratch } from "./testTemp";
+import { DaemonRefusalError, openEngineYdocProviderSession } from "@dohc/workspace-engine-client";
 import { deferred } from "../testing/deferred";
 import { engine, openRealCapture } from "./workspaceEngineCaptureRust.fixture";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
@@ -23,6 +13,7 @@ it
   .each([
     "new editor",
     "existing editor",
+    "editing through an agent",
     "retained lease",
     "workspace close",
     "app quit",
@@ -74,7 +65,7 @@ it
     async function seed(versionId: string, files: string[], body: string) {
       await withEngine(async (adapter) => {
         await adapter.ensureMainVersion({ workspaceId });
-        for (const file of ["tasks/collection.yaml", ...files]) {
+        for (const file of [...files, "tasks/collection.yaml"]) {
           await adapter.writeTextFile({
             workspaceId,
             versionId,
@@ -83,6 +74,11 @@ it
             text: file.endsWith(".yaml") ? "fields: {}\n" : body,
             metadata: { origin: "api" },
           });
+          if (
+            file === path &&
+            (scenario === "existing editor" || scenario === "editing through an agent")
+          )
+            editor = await open();
         }
       });
       await expect
@@ -101,7 +97,22 @@ it
           : null;
       if (draft) await capture.switchVersion("main");
       const selected = await seed("main", paths, original);
-      if (scenario === "existing editor") editor = await open();
+      if (scenario === "editing through an agent") {
+        const at = (filePath: string) =>
+          withEngine(
+            async (adapter) =>
+              (await adapter.listPendingCollectionAdoptions({ filePath })).adoptions,
+          );
+        expect(await at("tasks/00a.md")).toEqual([]);
+        expect(await at(path)).toEqual([selected]);
+        const borrowed = await capture.openRecordSession(path);
+        try {
+          expect(editor!.doc.getMap("frontmatter").get("id")).toBe(selected.recordId);
+        } finally {
+          await borrowed.close();
+        }
+        return;
+      }
       if (scenario === "new editor" || draft) await capture.flush({ watcherOnly: true });
       else capture.start();
       await expect.poll(() => imported.has(first), { timeout: 15000 }).toBe(true);
@@ -249,12 +260,29 @@ it.skipIf(engine.missing)(
   90000,
 );
 
-it.skipIf(engine.missing).each([true, false])(
-  "protects a large note's identity when creating a version (ID in the file: %s)",
-  async (withId) => {
-    const { capture, withEngine, workspaceId, root, stop } = await openRealCapture("large-record");
+it
+  .skipIf(engine.missing)
+  .each(["plain ID", "padded delimiter", "long header", "no ID", "corrected during import"])(
+  "protects a large note's identity when creating a version (%s)",
+  async (spelling) => {
     const path = "Tasks/Long note.md";
-    const header = withId ? "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n\n" : "";
+    const duringImport = spelling === "corrected during import";
+    const withId = spelling !== "no ID" && !duringImport;
+    let correctOversizedNote: (() => Promise<void>) | undefined;
+    const { capture, withEngine, workspaceId, root, stop } = await openRealCapture("large-record", {
+      openRustYDocProviderSession: async (input) => {
+        try {
+          return await openEngineYdocProviderSession(input);
+        } catch (error) {
+          if (input.path === path) await correctOversizedNote?.();
+          throw error;
+        }
+      },
+    });
+    const id = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const start = spelling === "padded delimiter" ? "--- \n" : "---\n";
+    const extra = spelling === "long header" ? `# ${"a".repeat(16_384)}\n` : "";
+    const header = withId ? `${start}${extra}id: ${id}\n---\n\n` : "";
     const text = header.padEnd(WYSIWYG_MARKDOWN_THRESHOLD_BYTES + 1, "x");
     const rows = () =>
       withEngine(async (adapter) =>
@@ -281,16 +309,40 @@ it.skipIf(engine.missing).each([true, false])(
       });
       await expect.poll(rows, { timeout: 30000 }).toHaveLength(1);
       const ids = await rows();
-      if (!withId) {
+      if (withId) expect(ids).toEqual([id]);
+      else {
         const versions = await capture.listVersions();
         await expect(capture.createVersion("Draft")).rejects.toThrow(
           `${path}” is ${text.length} bytes. Shorten it to ${WYSIWYG_MARKDOWN_THRESHOLD_BYTES} bytes or less`,
         );
         expect(await capture.listVersions()).toEqual(versions);
         expect(await readFile(join(root, path), "utf8")).toBe(text);
-        await writeFile(join(root, path), "Shorter note\n");
+        const fix = "Shorter note\n";
+        const shorten = () => writeFile(join(root, path), fix);
+        if (!duringImport) await shorten();
+        else {
+          // The watcher sees the correction after import tried the old file,
+          // but before the first check that the folder and History agree.
+          correctOversizedNote = async () => {
+            await shorten();
+            await expect
+              .poll(
+                () =>
+                  withEngine(async (adapter) => {
+                    await adapter.flushCapture();
+                    return (await adapter.readTextFile({ workspaceId, versionId: "main", path }))
+                      ?.text;
+                  }),
+                { timeout: 10000 },
+              )
+              .toBe(fix);
+            correctOversizedNote = undefined;
+          };
+        }
       }
-      await capture.createVersion("Draft");
+      const draft = (await capture.createVersion("Draft")).activeVersionId;
+      expect(correctOversizedNote).toBeUndefined();
+      await capture.updateVersionFromMain(draft);
       await capture.flush();
       await expect.poll(rows, { timeout: 30000 }).toEqual(ids);
       await capture.switchVersion("main");
@@ -314,7 +366,7 @@ it.skipIf(engine.missing).each([
 ] as const)(
   "keeps a link to a pending note when merging %s (source active: %s)",
   async (direction, active) => {
-    const { capture, withEngine, workspaceId, stop } = await openRealCapture("merge-record");
+    const { capture, withEngine, workspaceId, root, stop } = await openRealCapture("merge-record");
     try {
       const draft = (await capture.createVersion("Draft")).activeVersionId;
       const intoMain = direction === "into Main";
@@ -366,6 +418,14 @@ it.skipIf(engine.missing).each([
       await expect.poll(linked, { timeout: 30000 }).toEqual({ id, target: id });
       if (!active) {
         await capture.switchVersion(target);
+        const policy = join(root, ".dohc", "files.toml");
+        for (const rules of ['[[rule]]\npath = "tasks/b.md"\ntracked = false\n', ""]) {
+          await writeFile(policy, rules);
+          await expect(merge()).rejects.toMatchObject({
+            message: "History can’t read a note. Check the workspace’s file settings.",
+          });
+        }
+        await writeFile(policy, "rule = []\n");
         await expect(merge()).rejects.toThrow(/switch to/i);
         expect(await withEngine((adapter) => adapter.listCollections())).toEqual({
           collections: [],
@@ -385,58 +445,46 @@ it.skipIf(engine.missing).each([
   90000,
 );
 
-it.skipIf(engine.missing).each([true])(
-  "preserves hand-made Markdown opened before adoption (later edit=%s)",
+it.skipIf(engine.missing).each([true, false])(
+  "preserves hand-made Markdown when opening a new record or importing an open note (edited before import: %s)",
   async (laterEdit) => {
-    const root = await createTestScratch("dohc-open-lossless-adoption-");
-    const lifecycle = createRealDaemonLifecycle({ command: engine.require(), maxRestarts: 0 });
-    await lifecycle.start();
-    const sessions = createRealDaemonWorkspaceSessions(lifecycle);
-    const workspace = {
-      workspaceId: "open-lossless-adoption",
-      rootPath: root,
-      attachmentId: Symbol("lossless"),
-    };
     const errors: unknown[] = [];
-    const capture = createAttachedWorkspaceEngineCapture({
-      ...workspace,
-      rustEngineSessions: sessions,
-      settleDebounceMs: 60_000,
-      onError: (_context, error) => {
-        errors.push(error);
+    const { root, capture, stop, workspaceId, withEngine } = await openRealCapture(
+      "open-lossless-adoption",
+      {
+        settleDebounceMs: 60_000,
+        onError: (_context, error) => errors.push(error),
       },
-    });
+    );
     const original = "A setext heading\n================\n\n* first\n* second\n";
     try {
-      const adapter = await sessions.run(
-        workspace,
-        async ({ client, workspace: handle }) =>
-          new VersionedLiveAdapter(client, handle, { workspaceId: workspace.workspaceId }),
-      );
-      await adapter.ensureMainVersion({ workspaceId: workspace.workspaceId });
-      for (const [path, text] of [
-        ["tasks/collection.yaml", "fields: {}\n"],
-        ["tasks/record.md", original],
-      ]) {
-        await adapter.writeTextFile({
-          workspaceId: workspace.workspaceId,
-          versionId: "main",
-          path: path!,
-          text: text!,
-          publish: true,
-          metadata: { origin: "api" },
-        });
-      }
-      await expect
-        .poll(async () => (await adapter.listPendingCollectionAdoptions()).adoptions.length, {
-          timeout: 60_000,
-        })
-        .toBe(1);
+      await withEngine((adapter) => adapter.ensureMainVersion({ workspaceId }));
+      const write = (path: string, text: string) =>
+        withEngine((adapter) =>
+          adapter.writeTextFile({
+            workspaceId,
+            versionId: "main",
+            path,
+            text,
+            publish: true,
+            metadata: { origin: "api" },
+          }),
+        );
+      const pending = () =>
+        withEngine(async (adapter) => (await adapter.listPendingCollectionAdoptions()).adoptions);
+      const addCollection = async () => {
+        await write("tasks/collection.yaml", "fields: {}\n");
+        await expect.poll(pending, { timeout: 60_000 }).toHaveLength(1);
+        return (await pending())[0]!.recordId;
+      };
+      await write("tasks/record.md", original);
+      const expectedId = laterEdit ? undefined : await addCollection();
       const session = await capture.openYDocSession({
         path: "tasks/record.md",
         contentKind: "richdoc",
         onRemoteUpdate: () => undefined,
       });
+      expect(session.doc.getMap("frontmatter").get("id")).toBe(expectedId);
       if (laterEdit) {
         await session.applyDecidedLocalUpdate(
           (doc) => {
@@ -453,20 +501,21 @@ it.skipIf(engine.missing).each([true])(
           undefined,
           { idempotencyKey: "lossless-edit" },
         );
+        await addCollection();
       }
       await capture.flush();
-      await expect
-        .poll(async () => (await adapter.listPendingCollectionAdoptions()).adoptions.length, {
-          timeout: 60_000,
-        })
-        .toBe(0);
+      await expect.poll(pending, { timeout: 60_000 }).toEqual([]);
       const adopted = await readFile(join(root, "tasks/record.md"), "utf8");
       if (laterEdit) {
         expect(adopted).toBe(original);
         expect(session.doc.getMap("frontmatter").get("id")).toBeUndefined();
-        expect((await adapter.queryCollectionRecords({ collectionPath: "tasks" })).records).toEqual(
-          [],
-        );
+        expect(
+          (
+            await withEngine((adapter) =>
+              adapter.queryCollectionRecords({ collectionPath: "tasks" }),
+            )
+          ).records,
+        ).toEqual([]);
       } else {
         expect(adopted.replace(/^---\nid: [^\n]+\n---\n\n/, "")).toBe(original);
         expect(session.doc.getMap("frontmatter").get("id")).toBeTruthy();
@@ -476,9 +525,7 @@ it.skipIf(engine.missing).each([true])(
       expect(errors).toEqual([]);
       await session.close();
     } finally {
-      await capture.stop().catch(() => undefined);
-      await sessions.closeAll();
-      await lifecycle.stop();
+      await stop();
     }
   },
   120_000,

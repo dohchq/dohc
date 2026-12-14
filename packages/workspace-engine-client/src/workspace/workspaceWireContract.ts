@@ -199,6 +199,7 @@ export type CollectionPendingAdoptionCursor = WorkspaceJsonObject & {
 };
 export type CollectionPendingAdoptionsParams = WorkspaceJsonObject & {
   versionId?: string;
+  filePath?: string;
   limit?: number;
   cursor?: CollectionPendingAdoptionCursor;
 };

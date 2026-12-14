@@ -369,6 +369,7 @@ struct CollectionsListParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CollectionsListPendingAdoptionsParams {
     version_id: Option<String>,
+    file_path: Option<String>,
     #[serde(default = "default_collection_query_limit")]
     limit: usize,
     #[serde(default)]
@@ -510,6 +511,7 @@ impl EngineService {
             open.actor.collections_list_pending_adoptions(
                 open.workspace_id.clone(),
                 params.version_id,
+                params.file_path,
                 params.limit,
                 params.cursor,
             ),

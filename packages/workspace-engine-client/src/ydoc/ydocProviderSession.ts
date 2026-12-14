@@ -184,9 +184,7 @@ export interface EngineYdocProviderSession {
     leave: (unsent: Uint8Array) => Promise<T>,
     late?: (edits: Uint8Array) => void,
   ): Promise<T>;
-  adoptCollectionRecord?(options?: {
-    beforeEviction: true;
-  }): Promise<"settled" | "ownerPending" | "declined">;
+  adoptCollectionRecord?: YdocAdapterSession["adoptCollectionRecord"];
   settleNow(options?: {
     summary?: string;
     ifNeeded?: boolean;
