@@ -8,7 +8,10 @@ it("opens the site and guide menus independently and returns focus on Escape", a
   const { html } = renderGeneratedPage(page, resolve(import.meta.dirname, "../../.."), {
     headTags: "",
   });
-  document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+  const pageDocument = new DOMParser().parseFromString(html, "text/html");
+  document.body.innerHTML = pageDocument.body.innerHTML;
+  const icon = pageDocument.querySelector<HTMLLinkElement>('link[rel="icon"]')!;
+  document.head.append(icon);
   Object.defineProperty(window, "matchMedia", {
     value: () => ({ matches: false, addEventListener() {} }),
     configurable: true,
@@ -32,7 +35,11 @@ it("opens the site and guide menus independently and returns focus on Escape", a
   document.body.click();
   expect(menu.getAttribute("aria-expanded")).toBe("false");
   const theme = document.querySelector<HTMLButtonElement>(".theme-toggle")!;
+  expect(icon.getAttribute("href")).toBe("/favicon.png");
   theme.click();
+  expect(icon.getAttribute("href")).toBe("/favicon-dark.png");
   expect(document.documentElement.dataset.theme).toBe("dark");
   expect(localStorage.getItem("dohc-theme")).toBe("dark");
+  theme.click();
+  expect(icon.getAttribute("href")).toBe("/favicon.png");
 });

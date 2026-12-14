@@ -2,9 +2,11 @@ import { setupGuides } from "./guides";
 const root = document.documentElement;
 const themeToggle = document.querySelector<HTMLButtonElement>(".theme-toggle");
 
-function syncThemeToggle() {
-  if (!themeToggle) return;
+function syncTheme() {
   const dark = root.dataset.theme === "dark";
+  const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (icon) icon.href = dark ? "/favicon-dark.png" : "/favicon.png";
+  if (!themeToggle) return;
   themeToggle.setAttribute("aria-pressed", String(dark));
   themeToggle.title = dark ? "Switch to light theme" : "Switch to dark theme";
   themeToggle.setAttribute("aria-label", themeToggle.title);
@@ -19,11 +21,11 @@ themeToggle?.addEventListener("click", () => {
     // Privacy modes can disable storage; the visual and accessible state must
     // still follow the theme selected for this page view.
   } finally {
-    syncThemeToggle();
+    syncTheme();
   }
 });
 
-syncThemeToggle();
+syncTheme();
 
 const nav = document.querySelector<HTMLElement>(".nav");
 const menu = document.querySelector<HTMLButtonElement>(".menu-toggle");

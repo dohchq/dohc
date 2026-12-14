@@ -40,7 +40,7 @@ function brandMark() {
     "utf8",
   );
   const lobe = source.match(/DOHC_LOBE_PATH =\s*"([^"]+)"/)?.[1];
-  const dot = source.match(/DOHC_DOT = \{ cx: (\d+), cy: (\d+), r: (\d+) \}/);
+  const dot = source.match(/DOHC_DOT = \{ cx: (\d+), cy: (\d+(?:\.\d+)?), r: (\d+) \}/);
   if (!lobe || !dot) throw new Error("androidLaunchTheme: the dohc mark moved in @dohc/brand");
   const [, cx, cy, r] = dot.map(Number);
   return { lobe, dot: `M${cx - r},${cy}a${r},${r} 0 1,0 ${2 * r},0a${r},${r} 0 1,0 ${-2 * r},0` };
@@ -55,7 +55,7 @@ function splashMark(color) {
     android:width="288dp" android:height="288dp" android:viewportWidth="288" android:viewportHeight="288">
   <group android:translateX="${(288 - 96 * scale) / 2}" android:translateY="${(288 - 104 * scale) / 2}"
       android:scaleX="${scale}" android:scaleY="${scale}">
-    <path android:pathData="${lobe}" android:strokeColor="${color}" android:strokeWidth="8"
+    <path android:pathData="${lobe}" android:strokeColor="${color}" android:strokeWidth="9"
         android:strokeLineJoin="round" android:fillColor="#00000000" />
     <path android:pathData="${dot}" android:fillColor="${color}" />
   </group>

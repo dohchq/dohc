@@ -7,8 +7,14 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const buildDir = join(dirname(fileURLToPath(import.meta.url)), "..", "build");
-// Small icon sizes get a heavier mark and no paper grid, so they stay legible.
-const SMALL_ICON = ".mark{stroke-width:13}.dot{r:13}.grid{display:none}";
+// Keep the outline and clouds legible at taskbar and favicon sizes.
+const SMALL_ICON =
+  ".detail{display:none}.small{display:inline}path[stroke]{stroke-width:12}circle{r:12}";
+const MAC =
+  "svg > g{transform:translate(9.375px,9.375px) scale(.8046875);filter:drop-shadow(0 1px 1px #0004)}";
+const PHONE = "#tile rect{rx:0}";
+const mobileDir = join(buildDir, "../../mobile/assets");
+const siteDir = join(buildDir, "../../site/public");
 // iconutil's iconset names and their pixel sizes.
 const ICONSET = [16, 32, 128, 256, 512].flatMap((size) => [
   [`icon_${size}x${size}.png`, size],
@@ -50,10 +56,16 @@ try {
     return page.locator("svg").screenshot({ path, omitBackground: true });
   };
 
-  for (const variant of ["icon", "icon-light", "icon-dark"]) {
-    await render(variant, 512, join(buildDir, `${variant}.png`));
-    console.log(`Wrote build/${variant}.png`);
+  for (const theme of ["light", "dark"]) {
+    const suffix = theme === "dark" ? "-dark" : "";
+    await page.emulateMedia({ colorScheme: theme });
+    await render("icon", 1024, join(mobileDir, `icon${suffix}.png`), PHONE);
+    await render("icon", 1024, join(buildDir, `icon-mac${suffix}.png`), MAC);
+    await render("icon", 64, join(buildDir, `icon-${theme}.png`), SMALL_ICON);
+    await render("icon", 32, join(siteDir, `favicon${suffix}.png`), SMALL_ICON);
   }
+  await page.emulateMedia({ colorScheme: "light" });
+  await render("icon", 512, join(buildDir, "icon.png"));
   // The taskbar draws 48px at 200% scale, so that size is small too.
   const icoImages = [];
   for (const size of ICO_SIZES) {
@@ -64,9 +76,6 @@ try {
   }
   writeFileSync(join(buildDir, "icon.ico"), ico(icoImages));
   console.log("Wrote build/icon.ico");
-  // The unpackaged app sets this as its Dock icon; packages use icon.icns.
-  await render("icon-mac", 1024, join(buildDir, "icon-mac.png"));
-  console.log("Wrote build/icon-mac.png");
   // Electron loads the @2x file beside the 1x one, and a name ending in
   // Template marks a menu bar template image.
   await render("tray-mac", 18, join(buildDir, "trayTemplate.png"));
@@ -77,7 +86,7 @@ try {
     const iconset = join(mkdtempSync(join(tmpdir(), "dohc-icon-")), "icon.iconset");
     try {
       for (const [name, size] of ICONSET) {
-        await render("icon-mac", size, join(iconset, name), size <= 32 ? SMALL_ICON : "");
+        await render("icon", size, join(iconset, name), MAC + (size <= 32 ? SMALL_ICON : ""));
       }
       execFileSync("iconutil", [
         "--convert",

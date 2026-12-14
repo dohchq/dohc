@@ -10,13 +10,17 @@ import {
 
 vi.mock("electron", () => ({
   app: { isPackaged: false, getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }) },
-  BrowserWindow: vi.fn(),
+  BrowserWindow: Object.assign(vi.fn(), { getAllWindows: vi.fn() }),
   nativeTheme: { shouldUseDarkColors: false },
   screen: { getAllDisplays: () => [] },
 }));
 vi.mock("../workspaces/WorkspaceRegistry", () => ({ stateDir: () => "/state" }));
 
-import { createMainWindow, resetChromeThemeForTests } from "./createMainWindow";
+import {
+  createMainWindow,
+  rememberChromeTheme,
+  resetChromeThemeForTests,
+} from "./createMainWindow";
 
 class TestWindow extends EventEmitter {
   webContents = Object.assign(new EventEmitter(), {
@@ -25,6 +29,10 @@ class TestWindow extends EventEmitter {
     isDestroyed: () => false,
     reload: vi.fn(),
   });
+  icon = "";
+  setIcon(icon: string) {
+    this.icon = icon;
+  }
   show = vi.fn();
   loadFile = vi.fn();
 }
@@ -66,6 +74,21 @@ afterEach(() => {
   vi.unstubAllEnvs();
   resetChromeThemeForTests();
 });
+
+it.skipIf(process.platform === "darwin")(
+  "changes the running window icon and opens the next window in the same theme",
+  () => {
+    const first = createMainWindow() as unknown as TestWindow;
+    expect(vi.mocked(BrowserWindow).mock.calls[0]![0]!.icon).toMatch(/icon-light\.png$/);
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([first as unknown as BrowserWindow]);
+    rememberChromeTheme("dark");
+    expect(first.icon).toMatch(/icon-dark\.png$/);
+    createMainWindow();
+    expect(vi.mocked(BrowserWindow).mock.calls[1]![0]!.icon).toMatch(/icon-dark\.png$/);
+    rememberChromeTheme("light");
+    expect(first.icon).toMatch(/icon-light\.png$/);
+  },
+);
 
 it("keeps the document admitted when navigation does not replace it", () => {
   const beforeRendererReload = vi.fn();

@@ -14,7 +14,7 @@ import {
 import { isLoopbackHostname } from "../security/loopback";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { visualPreviewHost, type VisualPreviewHost } from "../security/visualPreviewHost";
-import { resolveDesktopIconDirectory } from "../systemThemeIcon";
+import { resolveDesktopIconDirectory, resolveSystemThemeIconPath } from "../systemThemeIcon";
 import { stateDir } from "../workspaces/WorkspaceRegistry";
 import { installRendererCrashRecovery } from "./rendererCrashRecovery";
 import { installTextContextMenu } from "./textContextMenu";
@@ -72,12 +72,26 @@ function writeThemeIntoStateFile(role: WindowRole, theme: ChromeTheme): void {
   }
 }
 
+function appIcon(theme: ChromeTheme): string {
+  const directory = resolveDesktopIconDirectory({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    moduleDirectory: import.meta.dirname,
+  });
+  if (process.platform === "darwin")
+    return join(directory, theme === "dark" ? "icon-mac-dark.png" : "icon-mac.png");
+  return resolveSystemThemeIconPath(directory, theme === "dark");
+}
+
 // Called by the desktop:set-titlebar-theme IPC handler so the next launch
 // paints the correct chrome before any renderer JS runs.
 export function rememberChromeTheme(theme: ChromeTheme): void {
   if (chromeTheme === theme) return;
   chromeTheme = theme;
   for (const role of WINDOW_ROLES) writeThemeIntoStateFile(role, theme);
+  const icon = appIcon(theme);
+  if (process.platform === "darwin") app.dock?.setIcon(icon);
+  else for (const window of BrowserWindow.getAllWindows()) window.setIcon(icon);
 }
 
 // Test seam: the module theme is app-run scoped, and the test replaces disk.
@@ -307,21 +321,14 @@ export function createMainWindow(options?: {
   // than its own file, which may be older.
   chromeTheme ??= placement.theme;
   const theme = chromeTheme;
-  // Windows and Linux windows show the app icon's paper tile, which reads on
-  // light and dark taskbars alike.
-  const iconDirectory = resolveDesktopIconDirectory({
-    isPackaged: app.isPackaged,
-    resourcesPath: process.resourcesPath,
-    moduleDirectory: import.meta.dirname,
-  });
-
+  const icon = appIcon(theme);
   const window = new BrowserWindow({
     show: false,
     ...(placement.bounds ?? (role === "manager" ? MANAGER_WINDOW_SIZE : DEFAULT_WINDOW_SIZE)),
     minWidth: role === "manager" ? MANAGER_WINDOW_SIZE.width : MIN_WINDOW_SIZE.width,
     minHeight: role === "manager" ? MANAGER_WINDOW_SIZE.height : MIN_WINDOW_SIZE.height,
     backgroundColor: palette[theme].bg,
-    icon: join(iconDirectory, "icon.png"),
+    icon,
     // Native chrome: the renderer draws the titlebar (Titlebar.tsx drag
     // strip); the OS draws only its window controls.
     ...(process.platform === "darwin"
@@ -361,11 +368,8 @@ export function createMainWindow(options?: {
     window.setIgnoreMouseEvents(true);
   }
 
-  // BrowserWindow's `icon` option is ignored on macOS, where a package's Dock
-  // shows its icon.icns. Unpackaged Electron shows its own icon there, so
-  // development sets dohc's Mac icon instead.
-  if (process.platform === "darwin" && !app.isPackaged)
-    app.dock?.setIcon(join(iconDirectory, "icon-mac.png"));
+  // macOS ignores BrowserWindow's icon and shows one Dock icon for the app.
+  if (process.platform === "darwin") app.dock?.setIcon(icon);
 
   if (placement.isMaximized) window.maximize();
   trackWindowState(window, role);

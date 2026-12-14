@@ -278,6 +278,8 @@ export function staticPackageSmoke() {
     "build/icon-light.png",
     "build/icon-dark.png",
     "build/icon.icns",
+    "build/icon-mac.png",
+    "build/icon-mac-dark.png",
     "build/trayTemplate.png",
     "build/trayTemplate@2x.png",
   ]) {
@@ -367,10 +369,6 @@ export function staticPackageSmoke() {
           entry?.to === "examples/workshop-island",
       ),
       "Workshop Island ships as an extraResource for Create and play",
-    );
-    check(
-      extraResources.some((entry) => entry?.from === "build/icon.png" && entry?.to === "icon.png"),
-      "window icon ships as an extraResource",
     );
     for (const theme of ["light", "dark"]) {
       check(

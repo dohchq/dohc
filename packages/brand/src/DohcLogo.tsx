@@ -5,10 +5,10 @@ const MARK_RATIO = 104 / 96;
 
 /** The drop-lobe path, shared so favicon/icon generators can reuse it. */
 export const DOHC_LOBE_PATH =
-  "M48 10c14 0 25 9 25 23 0 5-2 9-4 13 10 5 17 15 17 27 0 16-12 27-29 27-12 0-22-5-31-12L12 78C8 68 7 56 10 44 15 23 29 10 48 10Z";
+  "M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z";
 
 /** The datum dot, shared with favicon/icon generators. */
-export const DOHC_DOT = { cx: 38, cy: 58, r: 9 } as const;
+export const DOHC_DOT = { cx: 38, cy: 57.5, r: 10 } as const;
 
 /**
  * The bare drop-lobe mark. Inherits `color` for both stroke and dot.
@@ -36,7 +36,7 @@ export function DohcMark({
         fill="none"
         stroke="currentColor"
         strokeLinejoin="round"
-        strokeWidth="8"
+        strokeWidth="9"
       />
       <circle cx={DOHC_DOT.cx} cy={DOHC_DOT.cy} r={DOHC_DOT.r} fill="currentColor" />
     </svg>
