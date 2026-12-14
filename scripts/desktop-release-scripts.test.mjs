@@ -1317,8 +1317,14 @@ test("a real Mac release locks the release keychain however it ends, reports a l
   );
 });
 
-test("a real Mac release opens the release keychain only to check signing and to package, never while third-party code runs", async () => {
-  const workRoot = await mkdtemp(join(tmpdir(), "dohc-mac-release-order-"));
+test("a real Mac release opens the release keychain only to check signing and to package, never while third-party code runs", async (t) => {
+  const workRoot = await createTemporaryDirectory(join(tmpdir(), "dohc-mac-release-order-"));
+  t.after(() => rm(workRoot, { recursive: true, force: true }));
+  t.mock.property(process, "env", {
+    ...process.env,
+    DOHC_BUILD_SLOT_ROOT: join(workRoot, "slots"),
+    DOHC_GATE_DISK_FLOOR_GB: "0",
+  });
   const names = macFileNames("0.1.0", "latest");
   const checkout = join(workRoot, "v0.1.0", "checkout");
   const plan = {
