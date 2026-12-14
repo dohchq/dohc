@@ -9,6 +9,7 @@ import {
   suggestCsvMapping,
   previewDatasetCsv,
   runCsvImport,
+  type CsvImportPlan,
   type CsvInvoke,
 } from "./datasetCsv";
 
@@ -138,7 +139,12 @@ describe("dataset CSV transfers", () => {
       .fn<CsvInvoke>()
       .mockResolvedValueOnce({ revision: 1, result: { id: "alice" } })
       .mockRejectedValueOnce(new Error("Connection lost"));
-    const first = await runCsvImport(captured, invoke, new AbortController().signal);
+    const progress: CsvImportPlan[] = [];
+    const first = await runCsvImport(captured, invoke, new AbortController().signal, (snapshot) =>
+      progress.push(snapshot),
+    );
+    expect(progress.map((snapshot) => snapshot.rows[1]!.outcome)).toEqual(["pending", "uncertain"]);
+    expect(progress[1]!.rows[0]).toBe(progress[0]!.rows[0]);
     expect(first.rows.map((row) => row.outcome)).toEqual([
       "accepted",
       "uncertain",

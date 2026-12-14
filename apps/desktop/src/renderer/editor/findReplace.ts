@@ -226,22 +226,54 @@ export function buildReplaceAllTransaction(
   return { tr, count: find.matches.length };
 }
 
-function buildFindDecorations(state: EditorState): DecorationSet | undefined {
+function matchDecoration(match: FindMatch, active: boolean): Decoration {
+  return Decoration.inline(match.from, match.to, {
+    class: active ? "dohc-find-match dohc-find-match--active" : "dohc-find-match",
+  });
+}
+
+type FindHighlights = {
+  doc: ProseMirrorNode;
+  matches: FindMatch[];
+  activeIndex: number;
+  set: DecorationSet;
+};
+
+/** The match highlights for `state`. A long note can hold thousands of
+ *  matches, so this reuses `last` while the doc and matches stay the same:
+ *  a selection or field change keeps it, and Next or Previous restyles
+ *  only the two matches whose active state changed. */
+function findHighlights(state: EditorState, last?: FindHighlights): FindHighlights | undefined {
   const find = findReplaceKey.getState(state);
   if (!find || !find.open || find.matches.length === 0) return undefined;
-  const decorations = find.matches.map((match, index) =>
-    Decoration.inline(match.from, match.to, {
-      class:
-        index === find.activeIndex ? "dohc-find-match dohc-find-match--active" : "dohc-find-match",
-    }),
-  );
-  return DecorationSet.create(state.doc, decorations);
+  const { matches, activeIndex } = find;
+  if (!last || last.doc !== state.doc || last.matches !== matches) {
+    const decorations = matches.map((match, index) =>
+      matchDecoration(match, index === activeIndex),
+    );
+    return {
+      doc: state.doc,
+      matches,
+      activeIndex,
+      set: DecorationSet.create(state.doc, decorations),
+    };
+  }
+  if (last.activeIndex === activeIndex) return last;
+  const changed = [last.activeIndex, activeIndex].filter((index) => index >= 0);
+  const set = last.set
+    .remove(changed.map((index) => matchDecoration(matches[index], index === last.activeIndex)))
+    .add(
+      state.doc,
+      changed.map((index) => matchDecoration(matches[index], index === activeIndex)),
+    );
+  return { doc: state.doc, matches, activeIndex, set };
 }
 
 /** The ProseMirror plugin: owns FindReplaceState and renders match
  *  decorations. All mutation goes through `tr.setMeta(findReplaceKey,
  *  action)` — see `FindReplaceAction`. */
 export function makeFindReplacePlugin() {
+  let highlights: FindHighlights | undefined;
   return new Plugin<FindReplaceState>({
     key: findReplaceKey,
     state: {
@@ -257,7 +289,8 @@ export function makeFindReplacePlugin() {
     },
     props: {
       decorations(state) {
-        return buildFindDecorations(state);
+        highlights = findHighlights(state, highlights);
+        return highlights?.set;
       },
       handleKeyDown(view, event) {
         const step = findStepForKey(event);
