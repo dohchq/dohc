@@ -4,7 +4,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { IDENTITY_HUES } from "@dohc/workspace-contracts/agent-hues";
-import { CSS_TOKEN_NAMES, fonts, identityHues, palette, type ThemeTokens } from "./tokens";
+import {
+  CSS_TOKEN_NAMES,
+  fonts,
+  identityHues,
+  palette,
+  sharedPalette,
+  type ThemeTokens,
+} from "./tokens";
 import { contrastRatio as contrast, luminance, mixHex as mix, readableAccent } from "./accentColor";
 import { EASE, MOTION } from "./reducedMotion";
 import { MENU_FRAME } from "./ui/Menu";
@@ -613,7 +620,7 @@ describe("copies of the palette mirror tokens.ts", () => {
           expect(
             value!.trim().replaceAll(`var(${copy.prefix}`, "var(--dohc-"),
             `${name} (${mode})`,
-          ).toBe(palette[mode][key]);
+          ).toBe(sharedPalette[mode][key]);
           checked[mode].push(role);
         }
       }
@@ -637,7 +644,7 @@ describe("copies of the palette mirror tokens.ts", () => {
       ["light", source.slice(0, darkAt)],
       ["dark", source.slice(darkAt)],
     ] as const) {
-      const desktop: Record<string, string> = { ...palette[mode], ...identityHues[mode] };
+      const desktop: Record<string, string> = { ...sharedPalette[mode], ...identityHues[mode] };
       const shared = [...block.matchAll(/^\s+(\w+): "(#[0-9a-f]{6})",$/gm)].filter(
         ([, key]) => key! in desktop && key !== "subtle",
       );
@@ -668,7 +675,7 @@ describe("copies of the palette mirror tokens.ts", () => {
     );
     expect(found.length).toBeGreaterThan(0);
     for (const [name, value] of found) {
-      expect(value, name).toBe(palette.light[keyOf[name]!]);
+      expect(value, name).toBe(sharedPalette.light[keyOf[name]!]);
     }
   });
 });

@@ -42,17 +42,17 @@
   );
   --dohc-editor-measure: 720px;
 
-  --dohc-bg: #faf9f5;
-  --dohc-panel: #f3f1ea;
-  --dohc-panel-2: #ebe8e0;
-  --dohc-line: #e4e1d8;
-  --dohc-ink: #1c1b18;
+  --dohc-bg: #ffffff;
+  --dohc-panel: #f6f6f7;
+  --dohc-panel-2: #edeef0;
+  --dohc-line: #e1e2e5;
+  --dohc-ink: #212225;
   --dohc-hover: color-mix(in srgb, var(--dohc-ink) 5%, transparent);
   --dohc-selected: color-mix(in srgb, var(--dohc-ink) 14%, transparent);
   --dohc-scrim: rgba(28, 27, 24, 0.32);
-  --dohc-muted: #55524a;
-  --dohc-subtle: #6c685d;
-  --dohc-accent: #2d342e;
+  --dohc-muted: #53565c;
+  --dohc-subtle: #63676f;
+  --dohc-accent: #2b3036;
   --dohc-focus: color-mix(in srgb, var(--dohc-accent) 60%, transparent);
   --dohc-agent: #666d2e;
   --dohc-match: #326fce;
@@ -60,7 +60,7 @@
   --dohc-warning: #855f1e;
   --dohc-danger: #9d3c28;
   --dohc-danger-fill: #9d3c28;
-  --dohc-on-danger: #faf9f5;
+  --dohc-on-danger: #ffffff;
   --dohc-danger-tint: #eadcd3;
   --dohc-selection: rgba(58, 126, 233, 0.22);
   --dohc-press-mix: #000000;
@@ -87,17 +87,17 @@
 
 [data-theme='dark'] {
   color-scheme: dark;
-  --dohc-bg: #131211;
-  --dohc-panel: #181715;
-  --dohc-panel-2: #201f1c;
-  --dohc-line: #2a2925;
-  --dohc-ink: #f6f4ee;
+  --dohc-bg: #111214;
+  --dohc-panel: #16171a;
+  --dohc-panel-2: #1e1f22;
+  --dohc-line: #28292c;
+  --dohc-ink: #f4f4f5;
   --dohc-hover: color-mix(in srgb, var(--dohc-ink) 5%, transparent);
   --dohc-selected: color-mix(in srgb, var(--dohc-ink) 14%, transparent);
   --dohc-scrim: rgba(10, 9, 8, 0.56);
-  --dohc-muted: #aba79b;
-  --dohc-subtle: #89867a;
-  --dohc-accent: #d7d0c0;
+  --dohc-muted: #a6a8af;
+  --dohc-subtle: #878991;
+  --dohc-accent: #d4d5da;
   --dohc-focus: color-mix(in srgb, var(--dohc-accent) 50%, transparent);
   --dohc-agent: #c0c585;
   --dohc-match: #4382fa;
@@ -105,7 +105,7 @@
   --dohc-warning: #d9a94e;
   --dohc-danger: #e1866c;
   --dohc-danger-fill: #b04530;
-  --dohc-on-danger: #f6f4ee;
+  --dohc-on-danger: #f4f4f5;
   --dohc-danger-tint: #30241f;
   --dohc-selection: rgba(102, 148, 245, 0.30);
   --dohc-press-mix: #ffffff;
@@ -1010,12 +1010,12 @@ body {
 .dohc-notion-editor li:is([data-type="taskItem"], [data-checked]) input[type="checkbox"]:checked {
   border-color: var(--dohc-accent);
   background: var(--dohc-accent)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.5 5 9l4.5-6' fill='none' stroke='%23faf9f5' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.5 5 9l4.5-6' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
     center / 11px no-repeat;
 }
 
 [data-theme='dark'] .dohc-notion-editor li:is([data-type="taskItem"], [data-checked]) input[type="checkbox"]:checked {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.5 5 9l4.5-6' fill='none' stroke='%23131211' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.5 5 9l4.5-6' fill='none' stroke='%23111214' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 /* Done is done: checked items recede instead of shouting. */

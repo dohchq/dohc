@@ -426,7 +426,10 @@ for (const theme of ["light", "dark"] as const) {
         )
         .toBe("Press any key");
       expect(review.seen.review).toBe(false);
-      await expect(actions).toHaveCount(0);
+      await actions.click();
+      await expect(page.getByRole("menuitem", { name: "New app", exact: true })).toBeVisible();
+      await expect(add).toHaveCount(0);
+      await page.keyboard.press("Escape");
       await shoot(desktop, `workshop-island-added-${theme}`);
       await pressIsland(desktop, ".island-launch button:nth-child(2)");
       const beside = page.getByRole("region", { name: "Editor group 2" });
@@ -619,7 +622,8 @@ test("the island's Open shows Things, a new light survives restart, and the play
       .toBe("Choir practice");
     await pressIsland(desktop, ".island-bridge header button");
     await expect.poll(() => inApp("document.activeElement?.className")).toBe("island-canvas");
-    await desktop.page.getByRole("button", { name: "New app", exact: true }).click();
+    await desktop.page.getByTestId("explorer-apps-actions").click();
+    await desktop.page.getByRole("menuitem", { name: "New app", exact: true }).click();
     await expect(desktop.page.getByRole("button", { name: /^New list and form/ })).toBeVisible();
     await desktop.page.keyboard.press("Escape");
     await expect(desktop.page.getByRole("dialog", { name: "New app" })).toBeHidden();

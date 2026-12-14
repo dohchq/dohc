@@ -817,7 +817,7 @@ const TOAST_STACK_CLASS: Record<NoticeHostPlacement, string> = {
 const HEADER_ACTION_CLASS = `shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`;
 
 const PANEL_POSITION_CLASS: Record<NoticeHostPlacement, string> = {
-  rail: "bottom-12 left-14 w-[min(360px,calc(100vw-68px))]",
+  rail: "bottom-14 left-3 w-[min(360px,calc(100vw-24px))]",
   corner: "bottom-14 right-3 w-[min(360px,calc(100vw-24px))]",
 };
 

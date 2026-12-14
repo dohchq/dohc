@@ -1,5 +1,6 @@
 import { Check } from "lucide-react";
 import type { ReactNode } from "react";
+import mailbox from "../assets/mailbox.png?inline";
 
 export type EmptyArtKind =
   | "posts"
@@ -38,23 +39,13 @@ const CELLS = [
 // has items. Decorative; EmptyState hides it and its line names what is missing.
 export const EMPTY_ART: Record<EmptyArtKind, ReactNode> = {
   posts: (
-    <span className={`${CARD} flex flex-col gap-2.5 p-2`}>
-      <span className="flex items-start gap-1.5">
-        <span className={`${DOT} bg-hue-blue`} />
-        <span className="flex flex-1 flex-col gap-1 pt-0.5">
-          <span className={`${HEAD} h-1.25 w-[34%]`} />
-          <span className={`${LINE} w-[90%]`} />
-          <span className={`${LINE} w-[65%]`} />
-        </span>
-      </span>
-      <span className="flex items-start gap-1.5">
-        <span className={`${DOT} bg-agent`} />
-        <span className="flex flex-1 flex-col gap-1 pt-0.5">
-          <span className={`${HEAD} h-1.25 w-[44%]`} />
-          <span className={`${LINE} w-4/5`} />
-        </span>
-      </span>
-    </span>
+    <img
+      src={mailbox}
+      alt=""
+      width={56}
+      height={56}
+      className="mx-auto mt-1 [image-rendering:pixelated]"
+    />
   ),
   history: (
     <span className={`${CARD} flex flex-col gap-2.25 p-2 pl-5.5`}>

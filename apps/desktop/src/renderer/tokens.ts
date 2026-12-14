@@ -1,15 +1,6 @@
 import type { IdentityHue } from "@dohc/workspace-contracts/agent-hues";
 
-// Warm paper + graphite palette (brand bible / packages/brand, supersedes the
-// zinc D-E5 draft): near-monochrome warm neutrals, green-graphite accent,
-// color only where semantics demand it (success/warning/danger, selection).
-//
-// Duplication guard — single source of truth pattern: styles.css carries the
-// same values as a static stylesheet so first paint never waits on JS, and
-// surfaces CSS cannot reach (window backgroundColor, titleBarOverlay) read
-// them from here. tokens.test.ts parses styles.css and asserts every value
-// below matches byte-for-byte; that sync test IS the guard — edit both files
-// together or it fails. This is deliberate, tested duplication, not drift.
+// Keep desktop colors in sync with styles.css for first paint and native windows.
 export interface ThemeTokens {
   bg: string;
   panel: string;
@@ -36,7 +27,7 @@ export interface ThemeTokens {
   dangerPress: string;
 }
 
-export const palette: Record<"light" | "dark", ThemeTokens> = {
+export const sharedPalette: Record<"light" | "dark", ThemeTokens> = {
   light: {
     // Warm paper: document surface stays lightest, sidebar/panels step down
     // toward the line color so borders read without shouting.
@@ -120,10 +111,34 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
   },
 };
 
-/**
- * tokens.ts key → the custom property name styles.css spells it with, so the
- * sync test names each token the way the stylesheet does.
- */
+// Desktop uses neutral surfaces. The phone, published apps and exports keep
+// the shared palette, independent of the desktop window around them.
+export const palette = {
+  light: {
+    ...sharedPalette.light,
+    bg: "#ffffff",
+    panel: "#f6f6f7",
+    panel2: "#edeef0",
+    line: "#e1e2e5",
+    ink: "#212225",
+    muted: "#53565c",
+    subtle: "#63676f",
+    accent: "#2b3036",
+    onDanger: "#ffffff",
+  },
+  dark: {
+    ...sharedPalette.dark,
+    bg: "#111214",
+    panel: "#16171a",
+    panel2: "#1e1f22",
+    line: "#28292c",
+    ink: "#f4f4f5",
+    muted: "#a6a8af",
+    subtle: "#878991",
+    accent: "#d4d5da",
+    onDanger: "#f4f4f5",
+  },
+};
 export const CSS_TOKEN_NAMES: Record<keyof ThemeTokens, string> = {
   bg: "--dohc-bg",
   panel: "--dohc-panel",

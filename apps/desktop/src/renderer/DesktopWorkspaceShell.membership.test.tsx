@@ -235,7 +235,6 @@ describe("a joined workspace", () => {
   it("shows no composer at View, only the line that says who posts", async () => {
     withGroup("view", { status: "current", access: "view", role: "member" });
     fireEvent.click(await screen.findByTestId("activity-chats"));
-    fireEvent.click(await screen.findByTestId("chats-open-tab"));
     fireEvent.click(await screen.findByTestId("chats-channel"));
     const note = await screen.findByTestId("chats-readonly-note");
     expect(note.textContent).toBe("Only admins and the owner post in Launch team.");
@@ -261,7 +260,6 @@ describe("a joined workspace", () => {
       await within(screen.getByTestId("notice-center")).findByText("Members can now view only."),
     ).toBeTruthy();
     fireEvent.click(screen.getByTestId("activity-chats"));
-    fireEvent.click(await screen.findByTestId("chats-open-tab"));
     fireEvent.click(await screen.findByTestId("chats-channel"));
     expect((await screen.findByTestId("chats-readonly-note")).textContent).toBe(
       "Only admins and the owner post in Launch team.",

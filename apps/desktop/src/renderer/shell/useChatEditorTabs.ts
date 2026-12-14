@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bridge } from "../bridge";
-import { parseTab, type DirectTabName } from "../workbench/workbenchState";
+import { CHATS_TAB_PATH, parseTab, type DirectTabName } from "../workbench/workbenchState";
 import type { ChatsDrafts, ChatsNav } from "../workbench/ChatsView";
 import type { ChatUnreadRow } from "../../ipc/bridgeContract";
 import type { SettingsAgent } from "../workbench/agentChat";
@@ -174,6 +174,40 @@ export function useChatEditorTabs(input: {
   const open = useCallback((nav: ChatsNav) => callbacks.current.onOpen(prepare(nav)), [prepare]);
   const openPaths = new Set(input.paths);
   if (input.sidePanePath) openPaths.add(input.sidePanePath);
+  // Chats keeps the directory mounted while the editor to its right changes.
+  // Use the same per-conversation entries as standalone tabs and the side pane.
+  // A destination already open elsewhere keeps its single editor and draft.
+  const [selection, select] = useState<{ path: string; entry: ChatEditor } | null>(null);
+  const selectedPath =
+    selection &&
+    openPaths.has(CHATS_TAB_PATH) &&
+    selection.entry.nav?.level !== "channels" &&
+    !openPaths.has(selection.path) &&
+    store.current.entries.get(selection.path) === selection.entry
+      ? selection.path
+      : null;
+  useEffect(() => {
+    if (selection && !selectedPath) select(null);
+  }, [selection, selectedPath]);
+  const showPosts = useCallback((path?: string) => {
+    select((current) => (!path || current?.path === path ? null : current));
+  }, []);
+  const openInChats = useCallback(
+    (nav: ChatsNav) => {
+      const path = prepare(nav);
+      if (path === CHATS_TAB_PATH) {
+        select(null);
+      } else if (
+        callbacks.current.paths.includes(path) ||
+        callbacks.current.sidePanePath === path
+      ) {
+        callbacks.current.onOpen(path);
+      } else {
+        select({ path, entry: get(path) });
+      }
+    },
+    [prepare, get],
+  );
   // Mounted conversations resolve their own destinations.
   const restorePathsKey = JSON.stringify(
     [...openPaths].filter((path) => !input.activePaths?.includes(path)),
@@ -353,7 +387,19 @@ export function useChatEditorTabs(input: {
     [revision, input.workspaceId],
   );
   const hasHidden = hiddenChannels.size > 0;
-  return { get, open, prepare, titles, glyphs, unread, hasHidden, savedDirectName };
+  return {
+    get,
+    open,
+    prepare,
+    selectedPath,
+    openInChats,
+    showPosts,
+    titles,
+    glyphs,
+    unread,
+    hasHidden,
+    savedDirectName,
+  };
 }
 
 const NO_UNREAD: ReadonlyMap<string, number> = new Map();

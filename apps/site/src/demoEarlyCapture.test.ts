@@ -25,6 +25,17 @@ describe("installDemoEarlyCapture", () => {
     if (originalPlatform) Object.defineProperty(Navigator.prototype, "platform", originalPlatform);
   });
 
+  it("opens Chats in a tab and reserves the arrow for the compact list before hydration", () => {
+    handle = installDemoEarlyCapture();
+    const shadow = document.getElementById("desktop-demo")!.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('[data-testid="activity-chats"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-testid="activity-chat-list"]')!.click();
+    expect(handle.drainAndStop()).toEqual([
+      { kind: "open-tab", path: "tab://chats" },
+      { kind: "select-panel", panel: "chats" },
+    ]);
+  });
+
   it("captures pre-entry job and trip clicks, tab close, folders, title edits, checkboxes, and prose coords", () => {
     handle = installDemoEarlyCapture();
     const shadow = document.getElementById("desktop-demo")!.shadowRoot!;

@@ -83,8 +83,7 @@ test("archives a chat from its menu, keeps it archived when a message arrives, a
     await shoot(page, testInfo.outputPath("archived-chat.png"));
     await line.getByTestId("chats-unarchive").click();
     await expect(line).toHaveCount(0);
-    // The archived chat opened in its own tab; the directory is in the Chats tab.
-    await openChatsView(page);
+    await expect(panel).toBeVisible();
     await expect(group).toHaveCount(1);
     await expect(panel.getByTestId("chats-archived-toggle")).toHaveCount(0);
 

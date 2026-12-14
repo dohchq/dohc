@@ -9,6 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import type { SitePackageInfo, WorkspaceFileEntry } from "../../desktop/src/ipc/bridgeContract";
+import { ActivityBar } from "../../desktop/src/renderer/workbench/ActivityBar";
+import {
+  CHATS_TAB_PATH,
+  GRAPH_TAB_PATH,
+} from "../../desktop/src/renderer/workbench/workbenchState";
 import type { ExplorerApps } from "../../desktop/src/renderer/workbench/AppsSection";
 import { Explorer } from "../../desktop/src/renderer/workbench/Explorer";
 import { SidePanel } from "../../desktop/src/renderer/workbench/SidePanel";
@@ -84,6 +89,11 @@ function parentFolders(paths: string[]): string[] {
 export function DemoSidebar(props: {
   activePanel: Exclude<DemoPanelId, "graph">;
   visible: boolean;
+  phone: boolean;
+  notices: ReactNode;
+  onSelectPanel: (panel: Exclude<DemoPanelId, "graph">) => void;
+  onPointPanel: (panel: DemoPanelId) => void;
+  onOpenSettings: () => void;
   documents: DemoWorkspaceDocument[];
   // Files the visitor reads but does not edit: app source, Collection files.
   fixedFiles: readonly string[];
@@ -205,11 +215,13 @@ export function DemoSidebar(props: {
     setExpandedFolders(project);
   }
 
-  if (!props.visible) return null;
-
   const isFiles = props.activePanel === "explorer";
-  return (
-    <SidePanel title={DEMO_PANELS[props.activePanel].label} width={width} onWidthChange={setWidth}>
+  const panel = props.visible && (
+    <SidePanel
+      title={isFiles && !props.phone ? "" : DEMO_PANELS[props.activePanel].label}
+      width={width}
+      onWidthChange={setWidth}
+    >
       {/* Keep Explorer mounted at the panel's full height while another panel
           overlays it so Apps/Collections collapse and tree scrollTop survive
           in Chromium without tripping jsdom's ShadowRoot display:none cache. */}
@@ -325,5 +337,39 @@ export function DemoSidebar(props: {
         ) : null}
       </div>
     </SidePanel>
+  );
+  if (props.phone) return panel;
+  const listOpen = props.visible && props.activePanel === "chats";
+  return (
+    <ActivityBar
+      activeView={props.activePanel}
+      sidebarVisible={props.visible}
+      graphActive={props.activePath === GRAPH_TAB_PATH}
+      chatsActive={props.activePath === CHATS_TAB_PATH}
+      showChats
+      showSharing={false}
+      hasConflict={false}
+      chatsUnreadCount={0}
+      chatsActivity={false}
+      viewsDisabled={false}
+      onSelectView={(view) => {
+        if (view === "chats" && listOpen) props.onShowFiles();
+        else if (view !== "sharing") props.onSelectPanel(view);
+      }}
+      onViewPointed={(view) => {
+        if (view !== "sharing") props.onPointPanel(view);
+      }}
+      onOpenChats={() => {
+        if (listOpen) props.onShowFiles();
+        props.onOpenDocument(CHATS_TAB_PATH);
+      }}
+      onOpenGraph={() => props.onOpenDocument(GRAPH_TAB_PATH)}
+      onOpenGraphBeside={() => props.onOpenBeside(GRAPH_TAB_PATH)}
+      onGraphPointed={() => props.onPointPanel("graph")}
+      onOpenSettings={props.onOpenSettings}
+      notices={props.notices}
+    >
+      {panel}
+    </ActivityBar>
   );
 }

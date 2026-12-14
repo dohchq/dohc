@@ -615,6 +615,9 @@ export function ChatsView(props: {
   // Active editor destination, used by a persistent panel navigator to mark
   // the selected channel or DM without navigating the panel itself.
   selectedNav?: ChatsNav;
+  // The directory stays put when a conversation takes the place of Posts.
+  conversation?: ReactNode;
+  onShowPosts?: () => void;
   // Reveals the sidebar list without replacing the editor destination.
   onOpenNavigator?: () => void;
   // Reports every draft edit (ref-cheap in the shell) so unsent input
@@ -3911,8 +3914,11 @@ export function ChatsView(props: {
     <nav aria-label="Chat" className="flex flex-col pb-3">
       <NavRow
         testId="chats-feed-link"
-        active={showDirectory ? nav.level === "feed" : props.selectedNav?.level === "feed"}
-        onClick={() => openConversation({ level: "feed" })}
+        active={showDirectory ? !props.conversation : props.selectedNav?.level === "feed"}
+        onClick={() => {
+          if (props.conversation) props.onShowPosts?.();
+          else openConversation({ level: "feed" });
+        }}
         icon={<Newspaper size={15} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />}
         label="Posts"
         className="mt-2"
@@ -3965,21 +3971,26 @@ export function ChatsView(props: {
               <li
                 key={row.shareId}
                 aria-current={markedInvitation?.shareId === row.shareId ? "true" : undefined}
-                className={`mx-1 flex min-h-8 items-center gap-2 rounded-md px-2 py-1${markedInvitation?.shareId === row.shareId ? " bg-selected" : ""}`}
+                className={`mx-1 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-md px-2 py-1.5${markedInvitation?.shareId === row.shareId ? " bg-selected" : ""}`}
               >
                 <ShareRowMark shareId={row.shareId} report={reportRow} />
-                <Users size={15} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />
+                <Users
+                  size={15}
+                  strokeWidth={1.9}
+                  aria-hidden
+                  className="mt-0.5 self-start text-muted"
+                />
                 <div
-                  className="min-w-0 flex-1"
+                  className="col-span-2 min-w-0"
                   title={`${row.subjectName ?? "Untitled Group"} · ${shareSenderLabel(row.sharerName, row.granterEmail)}`}
                 >
-                  <div className="truncate text-[13px] text-ink">
+                  <div className="text-[13px] text-ink wrap-anywhere">
                     {row.subjectName ?? "Untitled Group"}
                     <span className="sr-only"> · </span>
                   </div>
                   <ShareSender name={row.sharerName} email={row.granterEmail} />
                 </div>
-                <span className="shrink-0 text-[12px] text-muted">
+                <span className="col-start-2 text-[12px] text-muted wrap-anywhere">
                   {shareAccessLabel(row.access)}
                 </span>
                 <button
@@ -4506,7 +4517,7 @@ export function ChatsView(props: {
           >
             {renderDirectoryNav()}
           </div>
-          {feedPane}
+          {props.conversation ?? feedPane}
         </div>
         {chatOverlays}
       </div>
