@@ -2,13 +2,17 @@ import {
   AppWindow,
   ArrowDownUp,
   Bot,
+  ClipboardPaste,
   ContactRound,
   History,
   House,
   Link,
   ListChecks,
+  ListFilter,
+  MessagesSquare,
   Network,
   Paperclip,
+  RectangleEllipsis,
   Sailboat,
   Undo2,
   Users,
@@ -35,6 +39,41 @@ export interface WhatsNewRelease {
 // Newest first. Add a release here when an update brings something people
 // should know about; updates without a new entry open nothing.
 export const WHATS_NEW: readonly WhatsNewRelease[] = [
+  {
+    version: "0.4.0",
+    date: "2026-12-14",
+    items: [
+      {
+        icon: RectangleEllipsis,
+        title: "Turn a list into a form",
+        body: "Choose New app, then New list and form, or choose Create form in an existing Data Collection. Use View records to see the answers.",
+      },
+      {
+        icon: ClipboardPaste,
+        title: "Paste rows from a spreadsheet",
+        body: "Check the columns and mark a heading row before adding records to a Data Collection. You can also select a range and copy its values.",
+      },
+      {
+        icon: ListFilter,
+        title: "Find a record",
+        body: "Search a Data Collection by name, then filter by another field to narrow the results. Drag columns to rearrange them. This device remembers the layout for each view.",
+      },
+      {
+        icon: Link,
+        title: "Share the exact record in chat",
+        body: "Open a chat beside a Data Collection record and add the record to your message. A teammate or agent with access can follow the link to the same entry.",
+      },
+      {
+        icon: MessagesSquare,
+        title: "Keep Files in sight",
+        body: "Switch between Posts, Groups, people, and agents in one Chats tab. Your files and pinned apps stay in the sidebar.",
+      },
+    ],
+    fixes: [
+      "You can edit a note in a Document Collection while the other notes are still importing.",
+      "The “Not versioned” warning disappears once History records the file.",
+    ],
+  },
   {
     version: "0.3.0",
     date: "2026-12-13",
