@@ -30,36 +30,39 @@
     <path id="bird" d="M0 0h3v1h1v1h1V1h1V0h3v1H6v1H5v1H4V2H3V1H0Z"/>
     <path id="star" d="M0 -3h1v2h1v1h1v1H2v1H1v2H0V2H-1V1H-2V0H-1V-1H0Z"/>
   </defs>
-  <g clip-path="url(#tile)">
-    <g class="day">
-      <rect width="96" height="96" fill="url(#day)"/>
-      <rect width="96" height="96" fill="url(#blue)"/>
-      <rect width="96" height="96" fill="url(#blue)" transform="translate(96) scale(-1 1)"/>
-    </g>
-    <rect class="night" width="96" height="96" fill="url(#night)"/>
-    <g class="detail" shape-rendering="crispEdges" fill="currentColor">
+  <!-- The Mac shadow belongs outside the clip. -->
+  <g>
+    <g clip-path="url(#tile)">
       <g class="day">
-        <use href="#bird" x="11" y="20"/>
-        <use href="#bird" transform="translate(21 16) scale(.76)"/>
-        <use href="#bird" transform="translate(18 26) scale(.54)"/>
+        <rect width="96" height="96" fill="url(#day)"/>
+        <rect width="96" height="96" fill="url(#blue)"/>
+        <rect width="96" height="96" fill="url(#blue)" transform="translate(96) scale(-1 1)"/>
       </g>
-      <g class="night">
-        <use href="#star" x="16" y="21"/>
-        <use href="#star" transform="translate(73 12) scale(.7)"/>
-        <use href="#star" transform="translate(83 36) scale(.6)"/>
-        <path opacity=".65" d="M12 12h1v1h-1zM24 8h1v1h-1zM29 14h1v1h-1zM36 6h1v1h-1zM59 9h1v1h-1zM68 17h1v1h-1zM80 9h1v1h-1zM8 31h1v1H8zM23 27h1v1h-1zM46 30h1v1h-1zM52 42h1v1h-1zM32 40h1v1h-1zM89 47h1v1h-1zM78 44h1v1h-1zM84 57h1v1h-1zM9 60h1v1H9zM15 71h1v1h-1zM50 67h1v1h-1zM61 60h1v1h-1zM36 78h1v1h-1zM66 84h1v1h-1z"/>
+      <rect class="night" width="96" height="96" fill="url(#night)"/>
+      <g class="detail" shape-rendering="crispEdges" fill="currentColor">
+        <g class="day">
+          <use href="#bird" x="11" y="20"/>
+          <use href="#bird" transform="translate(21 16) scale(.76)"/>
+          <use href="#bird" transform="translate(18 26) scale(.54)"/>
+        </g>
+        <g class="night">
+          <use href="#star" x="16" y="21"/>
+          <use href="#star" transform="translate(73 12) scale(.7)"/>
+          <use href="#star" transform="translate(83 36) scale(.6)"/>
+          <path opacity=".65" d="M12 12h1v1h-1zM24 8h1v1h-1zM29 14h1v1h-1zM36 6h1v1h-1zM59 9h1v1h-1zM68 17h1v1h-1zM80 9h1v1h-1zM8 31h1v1H8zM23 27h1v1h-1zM46 30h1v1h-1zM52 42h1v1h-1zM32 40h1v1h-1zM89 47h1v1h-1zM78 44h1v1h-1zM84 57h1v1h-1zM9 60h1v1H9zM15 71h1v1h-1zM50 67h1v1h-1zM61 60h1v1h-1zM36 78h1v1h-1zM66 84h1v1h-1z"/>
+        </g>
+        <use href="#cloud" transform="translate(-21 41) scale(.94)" opacity=".9"/>
+        <use href="#cloud" transform="translate(64 26) scale(1.06)"/>
+        <use href="#cloud" transform="translate(76 32) scale(.55)" opacity=".8"/>
+        <use href="#cloud" transform="translate(-16 50) scale(.62)" opacity=".68"/>
+        <use href="#cloud" transform="translate(69 75) scale(1.1)" opacity=".9"/>
+        <use href="#cloud" transform="translate(-14 86) scale(1.1)"/>
       </g>
-      <use href="#cloud" transform="translate(-21 41) scale(.94)" opacity=".9"/>
-      <use href="#cloud" transform="translate(64 26) scale(1.06)"/>
-      <use href="#cloud" transform="translate(76 32) scale(.55)" opacity=".8"/>
-      <use href="#cloud" transform="translate(-16 50) scale(.62)" opacity=".68"/>
-      <use href="#cloud" transform="translate(69 75) scale(1.1)" opacity=".9"/>
-      <use href="#cloud" transform="translate(-14 86) scale(1.1)"/>
-    </g>
-    <path class="small" fill="var(--cloud)" d="M75 24h6v-3h12v3h3v6H75ZM0 36h3v-3h9v3h3v6H0ZM3 78h15v6H3Z"/>
-    <g transform="translate(15.36 10.6) scale(.68)">
-      <path d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z" fill="none" stroke="currentColor" stroke-width="10.4" stroke-linejoin="round"/>
-      <circle cx="38" cy="57.5" r="10" fill="currentColor"/>
+      <path class="small" fill="var(--cloud)" d="M75 24h6v-3h12v3h3v6H75ZM0 36h3v-3h9v3h3v6H0ZM3 78h15v6H3Z"/>
+      <g transform="translate(15.36 10.6) scale(.68)">
+        <path d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z" fill="none" stroke="currentColor" stroke-width="10.4" stroke-linejoin="round"/>
+        <circle cx="38" cy="57.5" r="10" fill="currentColor"/>
+      </g>
     </g>
   </g>
 </svg>

@@ -10200,7 +10200,12 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         session.defaultSession.setSpellCheckerEnabled(settings.editor.spellcheck);
       },
       registerHandlers: () => {
-        nativeTheme.on("updated", refreshTrayIcon);
+        nativeTheme.on("updated", () => {
+          refreshTrayIcon();
+          // The Mac Dock remains visible after the last renderer closes.
+          if (process.platform === "darwin")
+            rememberChromeTheme(nativeTheme.shouldUseDarkColors ? "dark" : "light");
+        });
         // A backoff can outlast a sleep. On wake, try each failing sync now.
         powerMonitor.on("resume", () => activity.retryFailingCloudSyncs());
         powerMonitor.on("resume", finalizeOpenWorkSummaries);

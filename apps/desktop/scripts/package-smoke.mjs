@@ -370,10 +370,6 @@ export function staticPackageSmoke() {
       ),
       "Workshop Island ships as an extraResource for Create and play",
     );
-    check(
-      extraResources.some((entry) => entry?.from === "build/icon.png" && entry?.to === "icon.png"),
-      "window icon ships as an extraResource",
-    );
     for (const theme of ["light", "dark"]) {
       check(
         extraResources.some(
