@@ -478,8 +478,8 @@ export async function testWorkspace({
         const row = { name: "proofs", runner: "runProofs" };
         report.steps.push(row);
         // A proof that fails while others still run reports it at once, so it stays the first failure.
-        const failed = (error) => recordFailure(error, "proofs");
-        await timed(row, () => runProofs(checkpoint, failed), save).catch((error) => {
+        const onProofFailure = (error) => recordFailure(error, "proofs");
+        await timed(row, () => runProofs(checkpoint, onProofFailure), save).catch((error) => {
           stopper.notRun(row, error);
           return fail(error, "proofs");
         });

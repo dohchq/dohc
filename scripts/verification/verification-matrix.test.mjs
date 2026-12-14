@@ -454,9 +454,11 @@ function createVerificationFixtures(directory) {
         const restartTitles=restartTags.map((tag,index)=>process.env.FIXTURE_FAULT==='restart-missing'||process.env.FIXTURE_FAULT==='restart-one-missing'&&index===3?'unrelated restart spec':tag+' restart proof');
         const titles=[process.env.FIXTURE_FAULT==='smoke-missing'?'unrelated passing spec':'@verification-smoke persistence',...(pr?restartTitles:[]),...(pr?[process.env.FIXTURE_FAULT==='onboarding-missing'?'@verification-smoke another persistence':'@self-host-onboarding account and sync','@share-link-agent-sign-in agent sign-in',process.env.FIXTURE_FAULT==='owner-open-missing'?'unrelated owner open spec':'@live-owner-open owner open',process.env.FIXTURE_FAULT==='new-page-link-missing'?'unrelated new page spec':'@new-page-edit-link new page','@new-note-format new note','@two-computer-drag drag','@two-computer-conflict conflict']:[]),...(fixture.gallery?[process.env.FIXTURE_FAULT==='gallery-missing'?'@states-page the page stays closed':'@states-page @states-baselines every shared part']:[])];
         const restartSkipped=process.env.FIXTURE_FAULT==='restart-skipped';
+        // A cancelled desktop run names its failed test and times the ones that passed.
+        const cancelled=process.env.FIXTURE_FAULT==='desktop-cancelled';
         writeFileSync(options.env.PLAYWRIGHT_JSON_OUTPUT_NAME,JSON.stringify({
-          stats:{expected:titles.length-(restartSkipped?1:0),unexpected:process.env.FIXTURE_FAULT==='desktop-cancelled'?1:0,flaky:0,skipped:process.env.FIXTURE_FAULT==='desktop-skipped'||restartSkipped?1:0},
-          suites:[{suites:[{specs:titles.map(title=>({title,ok:true,tests:[{results:[{status:restartSkipped&&title.startsWith('@restart-durability-person-agent ')?'skipped':'passed'}]}]}))}]}],
+          stats:{expected:titles.length-(restartSkipped?1:0),unexpected:cancelled?1:0,flaky:0,skipped:process.env.FIXTURE_FAULT==='desktop-skipped'||restartSkipped?1:0},
+          suites:[{suites:[{specs:titles.map((title,index)=>({title,ok:!(cancelled&&!index),...(cancelled?{file:'fixture.spec.ts'}:{}),tests:[{...(cancelled&&!index?{status:'unexpected'}:{}),results:[{status:restartSkipped&&title.startsWith('@restart-durability-person-agent ')?'skipped':cancelled&&!index?'failed':'passed',...(cancelled?{duration:9000}:{})}]}]}))}]}],
         }));
         return {stdout:''};
       }
@@ -822,6 +824,14 @@ test(
                       `[verification] Rerun the failed tests locally before resubmitting. Set DOHC_REQUIRE_POSTGRES=1 and DOHC_REQUIRE_ENGINE_E2E=1, as the gate does, so a missing database or engine fails instead of skipping:\n  ${rerun}\n`,
                     ),
                     result.stdout,
+                  );
+                } else if (fault === "desktop-cancelled") {
+                  assert.deepEqual(report.failed, [
+                    { step: "desktop", test: "fixture.spec.ts › @verification-smoke persistence" },
+                  ]);
+                  assert.match(report.rerun[0], /^pnpm qa:e2e -- fixture\.spec\.ts --grep /u);
+                  assert.ok(
+                    report.slowest.some((row) => row.step === "desktop" && row.seconds === 9),
                   );
                 } else {
                   assert.equal(

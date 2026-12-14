@@ -959,8 +959,8 @@ export async function verify(args) {
       }
     }
     async function javascriptJob() {
-      // `failed` tells the workspace tests a PR proof failed as soon as it does.
-      async function integrationProofs(env, checkpoint, failed) {
+      // `onProofFailure` tells the workspace tests a PR proof failed as soon as it does.
+      async function integrationProofs(env, checkpoint, onProofFailure) {
         const proofStep = (name, command, commandArgs, env) =>
           step(name, command, commandArgs, env, checkpoint);
         const recordPlaywright = (name, path) => {
@@ -1144,7 +1144,7 @@ export async function verify(args) {
         const beside = (proofs) =>
           proofs().catch((error) => {
             first ??= error;
-            failed(error);
+            onProofFailure(error);
             throw error;
           });
         await Promise.allSettled([
@@ -1187,7 +1187,8 @@ export async function verify(args) {
                 full,
                 beforeDesktopScripts: () => measure("packaging-wait", () => rustSettled),
                 stop: cancellation,
-                runProofs: (checkpoint, failed) => integrationProofs(env, checkpoint, failed),
+                runProofs: (checkpoint, onProofFailure) =>
+                  integrationProofs(env, checkpoint, onProofFailure),
               }),
           );
         } finally {
