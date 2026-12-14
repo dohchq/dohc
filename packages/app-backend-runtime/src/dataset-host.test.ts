@@ -16,6 +16,8 @@ import {
   type DatasetHostOptions,
 } from "./dataset-host.ts";
 import { createDatasetAttempts } from "./dataset-attempts.ts";
+import { evaluate } from "./guest.ts";
+import { DEFAULT_LIMITS } from "./protocol.ts";
 import { recoveryManifestSha256 } from "./recovery.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -1464,6 +1466,59 @@ it("confines approved reads to their own table after a full-table operation", as
   });
 });
 
+it("seeks to the cursor on generated Collection pages, including ties and search", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL, value TEXT, secret TEXT, _record_version INTEGER DEFAULT 1);
+      CREATE INDEX by_value ON items(value, id);
+      INSERT INTO items(id,value) VALUES ('a','amber'),('b','blue'),('c','blue'),('d','red');
+    `);
+    const prepare = vi.spyOn(db, "prepare");
+    const read = async (input: JsonValue, range: string) => {
+      const result = await evaluate(db, {
+        tables: ["items"],
+        source: generateDatasetOperations(definition),
+        operation: "read",
+        callerJson: '{"kind":"owner"}',
+        inputJson: JSON.stringify(input),
+        nowMs: 1000,
+        requestId: "page",
+        secret: "",
+        readOnly: true,
+        files: [],
+        limits: DEFAULT_LIMITS,
+      });
+      db.setAuthorizer(null);
+      const sql = prepare.mock.calls.at(-1)![0];
+      const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all();
+      expect(plan.map((row) => row.detail)).toEqual([expect.stringContaining(range)]);
+      return JSON.parse(result.resultJson);
+    };
+    expect(await read({ after: { id: "b", value: "b" }, limit: 1 }, "id>?")).toMatchObject({
+      rows: [{ id: "c" }],
+      nextCursor: { id: "c", value: "c" },
+    });
+    expect(
+      await read(
+        {
+          after: { id: "c", value: "blue" },
+          sort: { fieldId: id(4), direction: "desc" },
+          search: "BLU",
+          limit: 1,
+        },
+        "(value,id)<(?,?)",
+      ),
+    ).toMatchObject({
+      rows: [{ id: "b" }],
+      nextCursor: null,
+    });
+  } finally {
+    db.setAuthorizer(null);
+    db.close();
+  }
+});
+
 it("gives row rules a share-link visitor's app sign-in, and refuses a visitor without one", async () => {
   let appUserId: string | undefined;
   const f = await fixture({
@@ -1542,6 +1597,14 @@ it("gives row rules a share-link visitor's app sign-in, and refuses a visitor wi
   }
   appUserId = "ada";
   expect(await values("friend", id(7), id(4))).toEqual(["ada's order"]);
+  await expect(
+    call("friend", id(7), {
+      after: { id: "0", value: "0" },
+      search: "order",
+    }),
+  ).resolves.toMatchObject({
+    result: { rows: [{ values: { [id(4)]: "ada's order" } }], nextCursor: null },
+  });
   expect(await values("owner", id(9), id(5))).toEqual(["ada", "bob"]);
 });
 
