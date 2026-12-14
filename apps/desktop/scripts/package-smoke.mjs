@@ -278,6 +278,8 @@ export function staticPackageSmoke() {
     "build/icon-light.png",
     "build/icon-dark.png",
     "build/icon.icns",
+    "build/icon-mac.png",
+    "build/icon-mac-dark.png",
     "build/trayTemplate.png",
     "build/trayTemplate@2x.png",
   ]) {

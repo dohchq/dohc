@@ -19,10 +19,7 @@ productName: dohc
 executableName: dohc
 directories:
   output: release
-  # Windows and Linux use a paper tile, icon.ico and icon.png, that reads on
-  # light and dark taskbars; only their tray switches between icon-light.png
-  # and icon-dark.png with the OS appearance. macOS uses icon.icns, drawn on
-  # Apple's icon grid, and a menu bar template.
+  # Static launchers use the day sky. Running apps also have a night icon.
   buildResources: build
 files:
   - dist/**
@@ -131,9 +128,13 @@ electronFuses:
 
 mac:
   category: public.app-category.productivity
-  # Rendered from build/icon-mac.svg by scripts/render-icon.mjs.
+  # Rendered from build/icon.svg by scripts/render-icon.mjs.
   icon: build/icon.icns
   extraResources:
+    - from: build/icon-mac.png
+      to: icon-mac.png
+    - from: build/icon-mac-dark.png
+      to: icon-mac-dark.png
     - from: build/trayTemplate.png
       to: trayTemplate.png
     - from: build/trayTemplate@2x.png

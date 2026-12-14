@@ -12,7 +12,7 @@ const PAGE_STYLE =
   "svg{color:var(--mark)}a{display:inline-flex;min-height:44px;align-items:center;padding:8px 16px;border:1px solid var(--line);border-radius:8px;color:var(--ink);font-weight:500;text-decoration:none}" +
   "a:hover{background:color-mix(in srgb,var(--ink) 6%,transparent)}a:focus-visible{outline:2px solid var(--ink);outline-offset:2px}";
 /** DohcMark from packages/brand/src/DohcLogo.tsx at 48px, inlined as apps/site's pages inline it. The sign-in pages size it with CSS. */
-export const DOHC_MARK = `<svg width="48" height="52" viewBox="0 0 96 104" role="img" aria-label="dohc"><path d="M48 10c14 0 25 9 25 23 0 5-2 9-4 13 10 5 17 15 17 27 0 16-12 27-29 27-12 0-22-5-31-12L12 78C8 68 7 56 10 44 15 23 29 10 48 10Z" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="8"/><circle cx="38" cy="58" r="9" fill="currentColor"/></svg>`;
+export const DOHC_MARK = `<svg width="48" height="52" viewBox="0 0 96 104" role="img" aria-label="dohc"><path d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="9"/><circle cx="38" cy="57.5" r="10" fill="currentColor"/></svg>`;
 const PAGE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 

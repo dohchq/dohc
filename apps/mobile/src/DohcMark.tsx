@@ -10,7 +10,7 @@ export function DohcMark({ size, color }: { size: number; color: string }) {
       viewBox="0 0 96 104"
       accessibilityElementsHidden
     >
-      <Path d={DOHC_LOBE_PATH} fill="none" stroke={color} strokeLinejoin="round" strokeWidth={8} />
+      <Path d={DOHC_LOBE_PATH} fill="none" stroke={color} strokeLinejoin="round" strokeWidth={9} />
       <Circle cx={DOHC_DOT.cx} cy={DOHC_DOT.cy} r={DOHC_DOT.r} fill={color} />
     </Svg>
   );
