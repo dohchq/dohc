@@ -332,6 +332,9 @@
   --glass-rim: light-dark(#ffffff87, #e1edff27);
   --glass-shade: light-dark(#26395830, #04061c80);
   --glass-blur: blur(19px) saturate(170%);
+  --glass-surface:
+    linear-gradient(125deg, var(--glass-rim), transparent 24% 80%, var(--glass-rim)),
+    radial-gradient(ellipse 70% 85% at 33% -20%, var(--glass-rim), transparent 85%), var(--glass-fill);
   --glass-shadow: inset 0 1.5px 1px var(--glass-shine), inset 1px 0 1px var(--glass-rim),
     inset 0 -1px 1px var(--glass-shine), inset 0 0 0 1px var(--glass-rim),
     inset 0 -3px 6px -3px var(--glass-shade), 0 1px 3px -1px var(--glass-shade),
@@ -378,9 +381,7 @@
       inset: 0;
       z-index: -1;
       border-radius: inherit;
-      background:
-        linear-gradient(125deg, var(--glass-rim), transparent 24% 80%, var(--glass-rim)),
-        radial-gradient(ellipse 70% 85% at 33% -20%, var(--glass-rim), transparent 85%), var(--glass-fill);
+      background: var(--glass-surface);
       backdrop-filter: var(--glass-blur);
       box-shadow: var(--glass-shadow);
     }
@@ -481,13 +482,19 @@
   /* Zoom can leave less room than the height of a rail. Scroll its buttons
      between the titlebar and dock so the three never share a click target. */
   @media (max-height: 400px), (max-width: 680px) {
-    --dock-room: 68px;
+    --dock-room: 78px;
     & > header { height: 56px !important; }
+    /* An absolute backing would scroll away with the first button. */
+    & :is([data-testid="activity-bar"] > :is(nav, div), .canvas-dock) {
+      background: var(--glass-surface);
+      box-shadow: var(--glass-shadow);
+      scrollbar-width: thin;
+      &::before { content: none; }
+    }
     & [data-testid="activity-bar"] > :is(nav, div) {
       inset-block: 56px var(--dock-room);
       max-height: calc(100% - 56px - var(--dock-room));
       overflow-y: auto;
-      scrollbar-width: thin;
       padding-inline: 3px;
       justify-content: flex-start;
     }
@@ -497,14 +504,15 @@
       justify-content: safe center;
       overflow-x: auto;
     }
-    & .canvas-dock > div:has([role="status"]) { min-width: 110px; }
+    & .canvas-dock > div { flex-shrink: 0; }
+    & .canvas-dock > div:has([role="status"]) { max-width: 180px; }
     & .canvas-arrange { position: fixed; bottom: var(--dock-room); }
   }
   @media (max-width: 550px) {
     & > header { --quick-open-width: 36px; }
     & .canvas-brand { font-size: 0; gap: 0; margin-left: 0; }
     & .canvas-brand::after, & [data-testid="titlebar-quick-open"] kbd { display: none; }
-    & [data-testid="titlebar-left-group"] { gap: 2px; padding-inline: 5px; min-width: 126px; }
+    & [data-testid="titlebar-left-group"] { gap: 2px; padding-inline: 5px; max-width: max(126px, 50vw - 42px) !important; }
     & [data-testid="titlebar-quick-open"] { min-width: 36px !important; width: 36px; padding-inline: 0; justify-content: center; }
   }
   @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
@@ -513,7 +521,8 @@
     --glass-blur: none;
     --paper: var(--dohc-bg);
     background: var(--desk);
-    & :is(.canvas-dock, [data-testid="activity-bar"] > *, [data-testid="titlebar-left-group"], [data-testid="titlebar-quick-open"])::before,
-    & :is(.canvas-arrange, [role="menu"], [role="listbox"][aria-label="Workspaces"]) { outline: 1px solid currentColor; }
+    & [data-testid="titlebar-quick-open"]::before,
+    & :is(.canvas-dock, [data-testid="activity-bar"] > *, [data-testid="titlebar-left-group"],
+      .canvas-arrange, [role="menu"], [role="listbox"][aria-label="Workspaces"]) { outline: 1px solid currentColor; }
   }
 }
