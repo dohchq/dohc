@@ -2187,6 +2187,7 @@ function WorkspaceShell(props: {
   const keptAppTabs = useRef<string[]>([]);
   const keptAppOrder = useRef<string[]>([]);
   const closedTabs = useRef<ClosedTabs[]>([]);
+  const restoringTabs = useRef<ClosedTabs | null>(null);
   const [, refreshClosedTabs] = useReducer((revision: number) => revision + 1, 0);
   const openTabPaths = new Set(
     wb.editorGroups.flatMap((group) => group.tabs.map((tab) => tab.path)),
@@ -6483,18 +6484,24 @@ function WorkspaceShell(props: {
   );
 
   const reopenClosedTab = useCallback(() => {
-    const closed = closedTabs.current.pop();
-    if (!closed) return;
-    refreshClosedTabs();
+    // The last entry keeps its app mounted until the file check and restore commit together.
+    const closed = closedTabs.current.at(-1);
+    if (!closed || restoringTabs.current === closed) return;
     const reopen = (present: ReadonlySet<string> | null, reread: boolean) => {
+      if (restoringTabs.current === closed) restoringTabs.current = null;
+      if (closedTabs.current.at(-1) !== closed) return;
       const tabs = closed.tabs.filter(
         ({ path }) => !present || parseTab(path).kind !== "file" || present.has(path),
       );
-      if (reread && tabs.length < closed.tabs.length)
+      if (reread && tabs.length < closed.tabs.length) {
+        restoringTabs.current = closed;
         return void refreshFiles().then(
           (fresh) => reopen(new Set(fresh.files.map((file) => file.path)), false),
           () => reopen(null, false),
         );
+      }
+      closedTabs.current.pop();
+      refreshClosedTabs();
       if (tabs.length === 0) return reopenClosedTab();
       const reopened = reopenClosedTabs(wbRef.current, { ...closed, tabs });
       if (!reopened) {
@@ -11105,9 +11112,16 @@ function WorkspaceShell(props: {
                                   onRestore={restorable ? reopenClosedTab : undefined}
                                   onReturn={() => setExpanded(null)}
                                   onFocus={focusWorkbenchEditorGroup}
-                                  onMove={(id, index) =>
-                                    mutateWb((state) => reorderEditorGroup(state, id, index))
-                                  }
+                                  onMove={(id, index) => {
+                                    const current = wbRef.current;
+                                    const next = reorderEditorGroup(current, id, index);
+                                    if (next.activeEditorGroup !== current.activeEditorGroup)
+                                      invalidateDeferredFileOpenForGroupChange(
+                                        current.activeEditorGroup,
+                                        next.activeEditorGroup,
+                                      );
+                                    mutateWb(() => next);
+                                  }}
                                 />
                               )}
                               <EditorGroupLayout
