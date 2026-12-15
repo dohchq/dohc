@@ -22,6 +22,7 @@ interface EditorGroupResizePreview {
 export function EditorGroupLayout(props: {
   groups: EditorGroupLayoutItem[];
   activeGroupId: string;
+  expandedGroupId?: string | null;
   onFocusGroup: (groupId: string) => void;
   onResizeGroups: (leftGroupId: string, rightGroupId: string, leftSize: number) => void;
 }) {
@@ -65,14 +66,15 @@ export function EditorGroupLayout(props: {
     );
   };
 
+  const canvas = groups.length > 1 && !props.expandedGroupId;
   return (
     <div
       ref={layoutRef}
       data-testid="editor-group-layout"
       // A split marks which group takes opened files along that group's tab
       // strip (EditorTabs). One group needs no mark.
-      data-split={groups.length > 1 || undefined}
-      className="flex min-h-0 min-w-0 flex-1"
+      data-split={canvas || undefined}
+      className={`flex min-h-0 min-w-0 flex-1 ${canvas ? "p-3 pt-1" : ""}`}
     >
       {groups.map((group, index) => {
         const next = groups[index + 1];
@@ -91,15 +93,20 @@ export function EditorGroupLayout(props: {
               aria-current={
                 groups.length > 1 && group.id === props.activeGroupId ? "true" : undefined
               }
-              style={{ flexGrow: group.size, flexBasis: 0 }}
+              style={{
+                flexGrow: canvas ? group.size : 1,
+                flexBasis: 0,
+                display:
+                  props.expandedGroupId && props.expandedGroupId !== group.id ? "none" : undefined,
+              }}
               onPointerDownCapture={() => props.onFocusGroup(group.id)}
               onFocusCapture={() => props.onFocusGroup(group.id)}
               onContextMenuCapture={() => props.onFocusGroup(group.id)}
-              className={`relative flex min-h-0 min-w-0 flex-col bg-bg ${GROUP_FOCUS_RING}`}
+              className={`relative flex min-h-0 min-w-0 flex-col bg-bg ${canvas ? "overflow-hidden rounded-xl shadow-sm ring-1 ring-line data-[active=true]:ring-accent/50" : ""} ${GROUP_FOCUS_RING}`}
             >
               {group.content}
             </section>
-            {next ? (
+            {next && canvas ? (
               <div
                 data-testid={`editor-group-resize-${group.id}-${next.id}`}
                 role="separator"
@@ -149,11 +156,11 @@ export function EditorGroupLayout(props: {
                 onDoubleClick={() =>
                   props.onResizeGroups(group.id, next.id, (group.size + next.size) / 2)
                 }
-                className="group/resize relative z-10 w-px shrink-0 cursor-col-resize bg-line outline-none before:absolute before:-left-1 before:inset-y-0 before:w-[9px] keyboard:focus-visible:bg-ink/50"
+                className="group/resize relative z-10 flex w-3.5 shrink-0 cursor-col-resize items-center justify-center outline-none keyboard:focus-visible:bg-accent/20"
               >
                 <span
                   aria-hidden
-                  className="absolute inset-y-0 -left-px w-[3px] bg-transparent group-hover/resize:bg-ink/25"
+                  className="h-9 w-[3px] rounded-full bg-muted/30 group-hover/resize:bg-ink/60"
                 />
               </div>
             ) : null}

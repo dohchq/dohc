@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "../../../../packages/collection-views/src/table/table.css";
+@import "./workbench/canvas.css";
 
 /* Tailwind's automatic detection scans this package only, so the shared
  * collection views rendered by CollectionPage must be named as a source —

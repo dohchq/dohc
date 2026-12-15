@@ -119,6 +119,32 @@ function shownAppPage(groupId: string): HTMLElement | null {
 }
 
 describe("shell tab surfaces", () => {
+  it("keeps an app mounted, out of the way of an expanded neighbour and in its new position", async () => {
+    const path = siteTabPath("apps/trip");
+    const state = storedStateWithTabs([path]);
+    state.editorGroups[0].size = 0.5;
+    state.editorGroups.push({
+      id: "next",
+      size: 0.5,
+      tabs: ["tab://graph"],
+      activeTab: "tab://graph",
+    });
+    renderShell(makeBridge(Promise.resolve(state)));
+    const app = await screen.findByTestId("site-preview-page");
+    const graph = await screen.findByTestId("graph-view");
+    const pane = within(screen.getByTestId("editor-group-next"));
+    fireEvent.click(pane.getByRole("button", { name: "Expand widget" }));
+    expect(shownAppPage("primary")).toBeNull();
+    expect(screen.getByTestId("site-preview-page")).toBe(app);
+    fireEvent.click(screen.getByRole("button", { name: "Back to canvas" }));
+    expect(shownAppPage("primary")).toBe(app);
+    fireEvent.click(screen.getByRole("button", { name: "Move widget left" }));
+    expect(
+      document.querySelector("[data-editor-group-id]")?.getAttribute("data-editor-group-id"),
+    ).toBe("next");
+    expect(shownAppPage("primary")).toBe(app);
+    expect(screen.getByTestId("graph-view")).toBe(graph);
+  });
   it("opens Home from New tab without closing the current file", async () => {
     renderShell(makeBridge(Promise.resolve(storedStateWithTabs([]))));
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));

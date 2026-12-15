@@ -42,6 +42,7 @@ import {
   setRecordPanelWidth,
   RECORD_PANEL_DEFAULT_WIDTH,
   recordClosedTabs,
+  reorderEditorGroup,
   remapClosedTabs,
   remapWorkbenchPaths,
   reopenClosedTabs,
@@ -693,6 +694,34 @@ describe("closed tabs (Reopen closed tab)", () => {
     expect(reopened.shown).toEqual({ groupId: DEFAULT_EDITOR_GROUP_ID, path: "b.md" });
     expect(paths(reopenClosedTabs(reopened.state, closed)!.state)).toEqual([
       ["a.md", "b.md", "c.md"],
+    ]);
+  });
+
+  it("restores the removed widget's width and selected record, keeping its neighbors' work", () => {
+    const path = transactionalCollectionTabPath(
+      "Feedback/dataset.json",
+      "00000000-0000-4000-8000-000000000002",
+    );
+    const split = openTabBeside(withTabs(siteTabPath("Form")), path, "records");
+    const state = setCollectionOpenRecord(
+      resizeEditorGroups(split, DEFAULT_EDITOR_GROUP_ID, "records", 0.38),
+      path,
+      "entry",
+    );
+    const { closed, next } = close(state, (id) => id === "records");
+    expect(next.openRecords).toEqual({});
+    const reopened = reopenClosedTabs(openTab(next, "notes.md"), closed)!;
+    expect(paths(reopened.state)).toEqual([[siteTabPath("Form"), "notes.md"], [path]]);
+    expect(reopened.state.openRecords[path]).toBe("entry");
+    expect(reopened.state.editorGroups.map(({ size }) => size)).toEqual([0.38, 0.62]);
+    expect(reopened.shown).toEqual({ groupId: "records", path });
+    const three = openTabBeside(state, "Today.md", "today");
+    const removed = close(three, (id) => id === "records");
+    const reordered = reorderEditorGroup(removed.next, "today", 0);
+    expect(paths(reopenClosedTabs(reordered, removed.closed)!.state)).toEqual([
+      ["Today.md"],
+      [path],
+      [siteTabPath("Form")],
     ]);
   });
 

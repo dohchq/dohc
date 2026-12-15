@@ -188,6 +188,7 @@ type PublicationProps = {
   forMembers?: boolean;
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
+  onLocalApproval?: () => void;
   onCollectionsChange?: () => void;
   onActiveShareUrl?: (url: string | null) => void;
   access?: { context: AccessContext; server: string | null };
@@ -408,6 +409,7 @@ function PublicationControl(props: ControlProps) {
         <SecondaryButton
           size="compact"
           data-testid="app-view-data"
+          data-app-records=""
           disabled={props.disabled || records?.pending}
           title={records ? `Open ${records.name}` : "See which data this app can use"}
           onClick={() =>
@@ -1249,6 +1251,7 @@ function PublicationDialog(
       localCandidateRef.current = null;
       setLocalCandidate(null);
       localChanged();
+      props.onLocalApproval?.();
       // An app in a tab reopens there on its own once approved.
       if (props.localApproval === "browser") await openApproved(result.publicationId);
       if (alive.current && mine === request.current) props.onClose();

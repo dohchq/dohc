@@ -254,6 +254,7 @@ function shareRefusalMessage(
 }
 
 export function SitePreviewPage(props: {
+  compact?: boolean;
   workspaceId: string;
   siteRoot: string;
   // The Workshop Island update this app can take, shown beside Review.
@@ -1163,6 +1164,15 @@ export function SitePreviewPage(props: {
     >
       <header
         data-testid="site-preview-header"
+        data-app-tools={
+          props.compact &&
+          needsPublication &&
+          showPublication &&
+          !appView.visitor &&
+          !appView.liveReload
+            ? "compact"
+            : undefined
+        }
         className="@container flex min-h-9 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-line px-2 py-0.5"
       >
         {needsPublication ? (
@@ -1309,6 +1319,7 @@ export function SitePreviewPage(props: {
             <div
               role={showDistributeGroup ? "group" : undefined}
               aria-label={showDistributeGroup ? "Publish and share" : undefined}
+              data-app-approval=""
               className={
                 showDistributeGroup
                   ? "flex max-w-full flex-wrap items-center gap-1 @max-[540px]:[&>button]:px-1.5"

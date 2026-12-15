@@ -8,7 +8,7 @@ import { FolderLabel } from "../ui/PathLine";
 import { focusSurface, useFocusSurface } from "../ui/focusReturn";
 import { isMacContextClick } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
-import { ChevronDown, Columns2, Plus, Share2, X } from "lucide-react";
+import { ChevronDown, Columns2, Maximize2, Plus, Share2, X } from "lucide-react";
 import { shortcutAria, shortcutText } from "../../shortcuts/shortcutRegistry";
 import { COMMAND_ROWS } from "../commands/commandRows";
 import { NARROW_GROUP_HIDDEN, NARROW_GROUP_NO_MIN_WIDTH } from "./tabRowActions";
@@ -792,6 +792,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
     toIndex: number,
   ) => void;
   onCreateGroupRight: (groupId: string) => void;
+  onExpand?: (groupId: string) => void;
   onCloseGroup?: (groupId: string) => void;
   onNewTab?: (groupId: string) => void;
   // Shares the active tab's file. Absent where its view draws no Share file.
@@ -1025,6 +1026,8 @@ export const EditorTabs = memo(function EditorTabs(props: {
     <div
       ref={frameRef}
       data-testid="editor-tabs"
+      data-no-tabs={empty || undefined}
+      data-widget-heading={(props.onExpand && props.tabs.length === 1) || undefined}
       className="@container/file-row group/strip relative flex h-9 shrink-0 bg-panel"
     >
       <span
@@ -1091,7 +1094,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
             aria-keyshortcuts={shortcutAria("open-home", platform)}
             title={`New tab (${shortcutText("open-home", platform)})`}
             onClick={() => props.onNewTab?.(groupId)}
-            className="grid h-8 w-7 shrink-0 self-end place-items-center border-b border-line text-subtle transition-colors hover:bg-hover hover:text-ink focus-visible:-outline-offset-2"
+            className="tab-add grid h-8 w-7 shrink-0 self-end place-items-center border-b border-line text-subtle transition-colors hover:bg-hover hover:text-ink focus-visible:-outline-offset-2"
           >
             <Plus size={14} aria-hidden />
           </button>
@@ -1139,9 +1142,22 @@ export const EditorTabs = memo(function EditorTabs(props: {
           <X size={14} aria-hidden />
         </button>
       ) : null}
+      {props.onExpand && !empty ? (
+        <button
+          type="button"
+          aria-label="Expand widget"
+          title="Expand widget"
+          className={`${STRIP_BUTTON} hover:bg-hover`}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => props.onExpand?.(groupId)}
+        >
+          <Maximize2 size={14} aria-hidden />
+        </button>
+      ) : null}
       <button
         type="button"
         data-testid="create-editor-group-right"
+        data-split-action=""
         aria-label={SPLIT_RIGHT}
         title={empty ? "Open a tab to split" : SPLIT_RIGHT}
         disabled={empty}

@@ -881,7 +881,8 @@ export function openTab(
 
 export interface ClosedTabs {
   groups: string[];
-  tabs: { groupId: string; path: string; index: number; shown: boolean }[];
+  widgetSize?: number;
+  tabs: { groupId: string; path: string; index: number; shown: boolean; record?: string }[];
 }
 
 const NOT_REOPENED: ReadonlySet<ParsedTab["kind"]> = new Set(["newPage", "removed", "momentDiff"]);
@@ -896,14 +897,42 @@ export function recordClosedTabs(
       const path = written.get(tab) ?? tab.path;
       if (requested.get(tab) !== group.id || NOT_REOPENED.has(parseTab(path).kind)) return [];
       const shown = group.id === state.activeEditorGroup && tab.path === group.activeTab;
-      return [{ groupId: group.id, path, index, shown }];
+      const record = state.openRecords[tab.path];
+      return [{ groupId: group.id, path, index, shown, ...(record ? { record } : {}) }];
     }),
   );
   if (tabs.length === 1) tabs[0].shown = true;
-  return tabs.length === 0 ? null : { groups: state.editorGroups.map((group) => group.id), tabs };
+  if (!tabs.length) return null;
+  const widget = state.editorGroups.find(
+    (group) =>
+      state.editorGroups.length > 1 &&
+      group.tabs.length === tabs.length &&
+      tabs.every((tab) => tab.groupId === group.id),
+  );
+  if (widget) {
+    for (const tab of tabs) tab.shown = tab.path === widget.activeTab;
+  }
+  return { groups: state.editorGroups.map((group) => group.id), tabs, widgetSize: widget?.size };
 }
 
 export function reopenClosedTabs(state: WorkbenchState, closed: ClosedTabs) {
+  // Restore the slot without rewinding the current order or relative widths.
+  const size = closed.widgetSize;
+  const id = closed.tabs[0]?.groupId;
+  if (
+    size &&
+    id &&
+    state.editorGroups.length < MAX_EDITOR_GROUPS &&
+    !state.editorGroups.some((group) => group.id === id) &&
+    !allTabs(state).some((open) => closed.tabs.some((tab) => tab.path === open.path))
+  ) {
+    const editorGroups = state.editorGroups.map((group) => ({
+      ...group,
+      size: group.size * (1 - size),
+    }));
+    editorGroups.splice(closed.groups.indexOf(id), 0, { id, size, activeTab: null, tabs: [] });
+    state = { ...state, editorGroups };
+  }
   const fallback = state.activeEditorGroup;
   const fallbackAt = closed.groups.indexOf(fallback);
   let next = state;
@@ -921,7 +950,10 @@ export function reopenClosedTabs(state: WorkbenchState, closed: ClosedTabs) {
     if (left && tabs.length > allTabs(next).length) front += 1;
     if (tab.shown)
       shown = { groupId: openTab(next, tab.path, target, at).activeEditorGroup, path: tab.path };
-    next = opened;
+    next =
+      tab.record && !Object.hasOwn(opened.openRecords, tab.path)
+        ? setCollectionOpenRecord(opened, tab.path, tab.record)
+        : opened;
   }
   return { state: next, shown };
 }
@@ -1207,6 +1239,16 @@ export function createEditorGroupRight(
 // the right group receives the pair's remaining size.
 export function clampEditorGroupPairLeftSize(pairSize: number, leftSize: number): number {
   return Math.min(Math.max(leftSize, pairSize * 0.05), pairSize * 0.95);
+}
+
+// A widget moves with its tabs, selected record and width. Keep the objects
+// so editor registrations and pending saves still point at the same views.
+export function reorderEditorGroup(state: WorkbenchState, id: string, to: number): WorkbenchState {
+  const from = state.editorGroups.findIndex((group) => group.id === id);
+  if (from < 0 || from === to || !state.editorGroups[to]) return state;
+  const editorGroups = state.editorGroups.toSpliced(from, 1);
+  editorGroups.splice(to, 0, state.editorGroups[from]);
+  return { ...state, editorGroups, activeEditorGroup: id };
 }
 
 export function resizeEditorGroups(
