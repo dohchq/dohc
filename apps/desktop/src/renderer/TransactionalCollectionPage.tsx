@@ -1,8 +1,10 @@
 import type { CurrentWorkTarget } from "../ipc/bridgeContract";
+import { CanvasQuestions } from "./workbench/workReferences";
 import {
   Fragment,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -27,6 +29,9 @@ import {
   FileSpreadsheet,
   History,
   Inbox,
+  LockKeyhole,
+  Pencil,
+  Asterisk,
   LayoutList,
   Maximize2,
   PanelsTopLeft,
@@ -204,7 +209,12 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   dataset: TransactionalDatasetDescription;
   tableId: string;
   datasetPath?: string;
-  onCurrentData?: (target: Extract<CurrentWorkTarget, { kind: "data" }> | null) => void;
+  onCurrentData?: (
+    target: Extract<CurrentWorkTarget, { kind: "data" }> | null,
+    version?: number,
+    preview?: string,
+    labels?: ReadonlyMap<string, string>,
+  ) => void;
   onOpenRelatedTable?(target: { datasetPath: string; tableId: string; datasetId: string }): boolean;
   invoke(request: TransactionalInvoke, signal: AbortSignal): Promise<{ result: AppBackendJson }>;
   /** `identity` names one row in Notices, which a newer report with it replaces. */
@@ -702,10 +712,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const editorRef = useRef(editor);
   editorRef.current = editor;
   const readingOpenKey = useRef<string | null>(null);
-  const pageAnchorRef = useRef<HTMLDivElement | null>(null);
+  const pageAnchorRef = useRef<HTMLElement | null>(null);
   const undoByKey = useRef((): boolean => false);
   const stopUndoKeys = useRef<(() => void) | null>(null);
-  const setPageAnchor = useCallback((node: HTMLDivElement | null) => {
+  const setPageAnchor = useCallback((node: HTMLElement | null) => {
     pageAnchorRef.current = node;
     stopUndoKeys.current?.();
     // The frame holds the record panel too, where an edit can leave focus.
@@ -2407,10 +2417,37 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }, [editShown]);
 
   const { datasetPath, onCurrentData } = props;
+  const questions = useContext(CanvasQuestions);
+  const linked = questions?.composer?.records;
+  const labels = useMemo(() => {
+    if (!linked?.size || fields.length < 2 || !fields.every((field) => field.type === "text"))
+      return;
+    const result = new Map<string, string>();
+    for (const [reference, id] of linked) {
+      const row = rows.get(JSON.stringify(id));
+      if (row) {
+        const name = recordName(row, fields);
+        result.set(reference, linked.size > 1 ? `${result.size + 1} · ${name}` : name);
+      }
+    }
+    return result;
+  }, [linked, rows, fieldKey]);
+  const linkedIds =
+    labels && linked ? [...linked.values()].filter((id) => rows.has(JSON.stringify(id))) : [];
+  const picked =
+    openKey === null && onCurrentData && linkedIds.length
+      ? rows.get(JSON.stringify(linkedIds.at(-1)))
+      : undefined;
+  const preview = picked
+    ? fields
+        .map((field) => picked.values[field.fieldId])
+        .filter((value) => typeof value === "string" && value)
+        .join(" · ")
+    : undefined;
   // Report the row this panel actually loaded, including when it is off the
   // current page. A remembered tab key alone may still be loading or be gone.
   const recordId =
-    openKey !== null && details && JSON.stringify(details.id) === openKey ? details.id : undefined;
+    openKey !== null && details && JSON.stringify(details.id) === openKey ? details.id : picked?.id;
   const canLink =
     props.owner &&
     table &&
@@ -2425,15 +2462,31 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       : recordId !== undefined && detailsUnavailable?.id !== openKey);
   useLayoutEffect(() => {
     if (!canLink || !datasetPath || !onCurrentData) return;
-    onCurrentData({
-      kind: "data",
-      datasetPath,
-      expectedDatasetId: dataset.datasetId,
-      tableId,
-      ...(recordId !== undefined ? { recordId } : {}),
-    });
+    onCurrentData(
+      {
+        kind: "data",
+        datasetPath,
+        expectedDatasetId: dataset.datasetId,
+        tableId,
+        ...(recordId !== undefined ? { recordId } : {}),
+      },
+      recordId !== undefined ? (picked ?? details)?.version : undefined,
+      preview,
+      labels,
+    );
     return () => onCurrentData(null);
-  }, [onCurrentData, canLink, datasetPath, dataset.datasetId, tableId, recordId]);
+  }, [
+    onCurrentData,
+    canLink,
+    datasetPath,
+    dataset.datasetId,
+    tableId,
+    recordId,
+    details?.version,
+    picked?.version,
+    preview,
+    labels,
+  ]);
 
   if (!table || !read)
     return (
@@ -3011,6 +3064,75 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       ]}
     />
   ) : null;
+  // A short list of text records can sit beside an agent without a grid. Keep
+  // the full editor for saved views, pending changes, and paginated results.
+  if (
+    questions?.composer &&
+    onCurrentData &&
+    canLink &&
+    page &&
+    !visual &&
+    openKey === null &&
+    !props.activeView &&
+    !query.search &&
+    !filters.length &&
+    !previous.length &&
+    !page.nextCursor &&
+    !props.rulesNotice &&
+    !props.rulesStatus &&
+    !props.copy &&
+    !queue.size &&
+    !unshown.length &&
+    page.rows.length > 0 &&
+    fields.length > 1 &&
+    fields.every((field) => field.type === "text")
+  ) {
+    return (
+      <section ref={setPageAnchor} className="canvas-letters" aria-label={table.name}>
+        {page.rows.map((row) => {
+          const name = recordName(row, fields);
+          const position = linkedIds.indexOf(row.id);
+          const included = position >= 0;
+          return (
+            <article key={JSON.stringify(row.id)} data-picked={included || undefined}>
+              <div className="flex items-center gap-2">
+                <span aria-hidden>
+                  {included && linkedIds.length > 1 ? position + 1 : Array.from(name)[0]}
+                </span>
+                <strong className="min-w-0 flex-1 truncate">{name}</strong>
+                {included ? (
+                  <small>
+                    <LockKeyhole size={13} aria-hidden />
+                    In your question
+                  </small>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={`Ask about ${name}`}
+                    disabled={questions.composer?.busy}
+                    onClick={() => questions.composer?.ask(row.id)}
+                  >
+                    <Asterisk size={16} aria-hidden /> Ask
+                  </button>
+                )}
+                <button type="button" aria-label={`Open ${name}`} onClick={() => openPanel(row)}>
+                  <Pencil size={15} aria-hidden />
+                </button>
+              </div>
+              {fields.slice(1).map((field) => {
+                const value = row.values[field.fieldId];
+                return typeof value === "string" && value ? (
+                  <p key={field.fieldId} title={field.name}>
+                    {value}
+                  </p>
+                ) : null;
+              })}
+            </article>
+          );
+        })}
+      </section>
+    );
+  }
   return (
     <CollectionFrame
       name={table.name}

@@ -375,7 +375,7 @@ import { IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { EditorTabs } from "./workbench/EditorTabs";
 import { EditorGroupFrame, OwnActionsRow } from "./workbench/tabRowActions";
 import { EditorGroupLayout } from "./workbench/EditorGroupLayout";
-import { CanvasBar } from "./workbench/CanvasBar";
+import { CanvasBar, CanvasChat } from "./workbench/CanvasBar";
 import {
   EmptyEditorGroup,
   type HomeApp,
@@ -386,7 +386,7 @@ import { useHomeChanges, type HomeHistoryFailure } from "./workbench/useHomeChan
 import { ActivityBar } from "./workbench/ActivityBar";
 import { VIEW_IDENTITY } from "./workbench/viewIdentity";
 import { Explorer, type LivePageRefused } from "./workbench/Explorer";
-import { ExplorerChatsSection } from "./workbench/ExplorerChatsSection";
+import { ExplorerChatsSection, workspaceChatRows } from "./workbench/ExplorerChatsSection";
 import { createPathMarks, PendingShareMarks } from "./workbench/pendingShareMarks";
 import { createNotVersionedMarks, NotVersionedMarks } from "./workbench/notVersionedMarks";
 import { useApps, type ExplorerApps } from "./workbench/AppsSection";
@@ -5637,6 +5637,7 @@ function WorkspaceShell(props: {
   );
   const [chatUnread, setChatUnread] = useState({ workspaceId, chats: NO_CHAT_UNREAD });
   const chatUnreadTriggerRef = useRef<() => void>(() => undefined);
+  const [canvasChatPicker, setCanvasChatPicker] = useState(false);
   const workspaceChatUnread =
     workspaceIsReady && chatUnread.workspaceId === workspaceId ? chatUnread.chats : NO_CHAT_UNREAD;
   const chatEditors = useChatEditorTabs({
@@ -5761,6 +5762,26 @@ function WorkspaceShell(props: {
     setChatsThreadRevision((current) => current + 1);
   }, []);
   const openChatsNavInTab = chatEditors.open;
+  function addChatWidget(nav: ChatsNav) {
+    const path = chatEditors.prepare(nav);
+    const id = crypto.randomUUID();
+    openVirtualTab(path, false, (state, target) => {
+      if (allTabs(state).some((tab) => tab.path === target) || !activeTabPath(state))
+        return openTabOnce(state, target);
+      const last = state.editorGroups.at(-1)!;
+      const next = openTabBeside(state, target, id, last.id);
+      if (next === state || next.editorGroups.length !== state.editorGroups.length + 1) return next;
+      // Give a new conversation an equal share while preserving existing proportions.
+      const size = 1 / next.editorGroups.length;
+      return {
+        ...next,
+        editorGroups: next.editorGroups.map((group, i) => ({
+          ...group,
+          size: group.id === id ? size : state.editorGroups[i].size * (1 - size),
+        })),
+      };
+    });
+  }
   const openChatsNavInSidePane = useCallback(
     (nav: ChatsNav) => {
       const path = chatEditors.prepare(nav);
@@ -9536,6 +9557,8 @@ function WorkspaceShell(props: {
       <LazyChatsView
         key={workspaceId + ":" + path + ":" + entry.generation + ":" + entry.revision}
         {...chatsViewProps}
+        currentTabReference={canvasReference}
+        canvas={canvas}
         viewCache={chatViewCacheRef.current}
         cachedOverview={sidebarCache.chats}
         onOverviewSnapshot={saveChatsSidebarSnapshot}
@@ -9627,10 +9650,41 @@ function WorkspaceShell(props: {
   const graphActive = parseTab(focusedTabPath)?.kind === "graph";
   const openGraphBeside = useCallback(() => openPathBeside(GRAPH_TAB_PATH), [openPathBeside]);
   const preloadGraph = useCallback(() => preloadViewForTab(GRAPH_TAB_PATH), []);
-  const [currentData, setCurrentData] = useState<Extract<
-    CurrentWorkTarget,
-    { kind: "data" }
-  > | null>(null);
+  type DataTarget = Extract<CurrentWorkTarget, { kind: "data" }>;
+  const [currentData, setCurrentData] = useState<DataTarget | null>(null);
+  const [canvasData, setCanvasData] = useState<{ target: DataTarget; version?: number } | null>(
+    null,
+  );
+  const reportCanvasData = useCallback((target: DataTarget | null, version?: number) => {
+    setCanvasData(target ? { target, version } : null);
+  }, []);
+  // A link is offered only when its source is unambiguous. A selected row still has
+  // to be loaded and verified by the Collection before its target can be used.
+  const dataWidgets =
+    canvas &&
+    !shareView &&
+    wb.editorGroups.some((group) => parseTab(group.activeTab)?.kind === "chat")
+      ? wb.editorGroups.filter(
+          (group) => parseTab(group.activeTab)?.kind === "transactionalCollection",
+        )
+      : [];
+  const source = dataWidgets.length === 1 ? dataWidgets[0] : null;
+  const canvasReference = useMemo(() => {
+    if (!source?.activeTab || !canvasData) return null;
+    const { target, version } = canvasData;
+    if (
+      isSharedWithMePath(target.datasetPath) ||
+      transactionalCollectionTabPath(target.datasetPath, target.tableId) !== source.activeTab
+    )
+      return null;
+    const name = tabLabels.get(source.activeTab) ?? "Collection";
+    return {
+      target,
+      label: target.recordId !== undefined ? `Record in ${name}` : `Collection · ${name}`,
+      epoch: versionEpoch,
+      version,
+    };
+  }, [source?.activeTab, canvasData, tabLabels, versionEpoch]);
   const currentTabReference = useMemo(() => {
     if (activeDocumentPath) {
       const label = tabLabels.get(activeDocumentPath) ?? fileDisplayName(activeDocumentPath);
@@ -10970,8 +11024,8 @@ function WorkspaceShell(props: {
                             localSidebarOpen={
                               explorerChatsEnabled &&
                               !shareView &&
-                              wb.sidebarVisible &&
-                              activeRailView === "chats"
+                              (canvasChatPicker ||
+                                (wb.sidebarVisible && activeRailView === "chats"))
                             }
                             onError={reportChatsError}
                             triggerRef={chatUnreadTriggerRef}
@@ -11103,7 +11157,9 @@ function WorkspaceShell(props: {
                                   : undefined
                               }
                             >
-                              {(canvas || restorable) && (
+                              {(canvas ||
+                                restorable ||
+                                (focusedTabPath && chatsAvailable && !shareView)) && (
                                 <CanvasBar
                                   groups={wb.editorGroups}
                                   labels={tabLabels}
@@ -11122,7 +11178,57 @@ function WorkspaceShell(props: {
                                       );
                                     mutateWb(() => next);
                                   }}
-                                />
+                                >
+                                  {chatsAvailable && !shareView && (
+                                    <CanvasChat
+                                      key={workspaceId}
+                                      workspaceId={workspaceId}
+                                      open={canvasChatPicker}
+                                      onOpenChange={(open) => {
+                                        setCanvasChatPicker(open);
+                                        if (open) chatUnreadTriggerRef.current();
+                                      }}
+                                      active={activeAgentRun}
+                                      onError={reportChatsError}
+                                      items={() => [
+                                        ...workspaceChatRows({
+                                          workspaceId,
+                                          chats: workspaceChatUnread,
+                                          userSettings: props.userSettings?.settings,
+                                          agentFilter: {
+                                            inJoinedWorkspace: membershipView,
+                                            joinedEnded: shareViewEnded,
+                                            hasSettings: props.userSettings != null,
+                                            settingsAgents,
+                                            personalRosterHolds: (id) =>
+                                              personalRoster?.some((a) => a.agentId === id) ?? null,
+                                          },
+                                        }).map(({ title, nav }) => ({
+                                          id:
+                                            nav.level === "channel"
+                                              ? nav.channel.id
+                                              : nav.conversationId,
+                                          label: title,
+                                          description:
+                                            nav.level === "channel" && nav.channel.kind === "agent"
+                                              ? "Agent chat"
+                                              : undefined,
+                                          onSelect: () => addChatWidget(nav),
+                                        })),
+                                        {
+                                          id: "all",
+                                          label: "All chats",
+                                          onSelect: () => addChatWidget({ level: "feed" }),
+                                        },
+                                        {
+                                          id: "add",
+                                          label: "Connect an agent…",
+                                          onSelect: () => openAddAgent(),
+                                        },
+                                      ]}
+                                    />
+                                  )}
+                                </CanvasBar>
                               )}
                               <EditorGroupLayout
                                 expandedGroupId={expandedId}
@@ -11693,7 +11799,9 @@ function WorkspaceShell(props: {
                                                             tabPath === focusedTabPath &&
                                                             editorGroup.id === wb.activeEditorGroup
                                                               ? setCurrentData
-                                                              : undefined
+                                                              : source?.id === editorGroup.id
+                                                                ? reportCanvasData
+                                                                : undefined
                                                           }
                                                           icon={
                                                             dataCollections.find(

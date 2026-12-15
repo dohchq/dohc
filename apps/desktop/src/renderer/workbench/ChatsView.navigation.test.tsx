@@ -104,6 +104,24 @@ describe("ChatsView side-pane conversation", () => {
     currentTabReference: work,
   };
   const ref = "R".repeat(43);
+  it("offers the neighboring record in an agent widget, without sending or watching it", async () => {
+    const conversation = { ...agent, fileLinks: { kind: "any" as const } };
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [conversation], fileThreads: [] });
+    bridgeMock.makeWorkReference.mockResolvedValue(ref);
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      canvas: true,
+      initialNav: { level: "channel", channel: conversation },
+      currentTabReference: work,
+    });
+    const add = await screen.findByRole("button", { name: "Reference Record in Volunteers" });
+    const draft = screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement;
+    fireEvent.change(draft, { target: { value: "Please check" } });
+    await userEvent.click(add);
+    expect(await screen.findByRole("button", { name: "Remove link" })).toBeTruthy();
+    expect(draft.value).toBe("Please check");
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+  });
   it("adds a removable link to the latest draft and restores that link without sending", async () => {
     bridgeMock.listChatChannels.mockResolvedValue({ channels: [openGroup], fileThreads: [] });
     const answer = deferred<string>();

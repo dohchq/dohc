@@ -1,10 +1,75 @@
 import { ArrowLeft, ArrowRight, GripVertical, LayoutGrid, Minimize2, Undo2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { MessageCirclePlus, Square } from "lucide-react";
+import { Menu, type MenuEntry } from "../ui/Menu";
+import { bridge } from "../bridge";
 import { fileName } from "./EditorTabs";
 import type { EditorGroup } from "./workbenchState";
 
 const control =
   "inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium hover:bg-hover disabled:opacity-30";
+
+export function CanvasChat(props: {
+  workspaceId: string;
+  items: () => MenuEntry[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  active: { agentRunId?: string; agentName?: string | null } | null;
+  onError: (message: string, cause: unknown, retry: () => void) => void;
+}) {
+  const [stopping, setStopping] = useState<string | null>(null);
+  const id = props.active?.agentRunId;
+  const stop = async () => {
+    if (!id || stopping === id) return;
+    setStopping(id);
+    try {
+      await bridge().stopAgentRun({ workspaceId: props.workspaceId, runId: id });
+    } catch (error) {
+      props.onError("Could not stop the agent.", error, () => void stop());
+    } finally {
+      setStopping((current) => (current === id ? null : current));
+    }
+  };
+  return (
+    <>
+      {props.active && (
+        <div className="flex min-w-0 items-center gap-1 rounded-lg bg-accent/10 pl-2 text-xs text-accent">
+          <span role="status" className="truncate">
+            {props.active.agentName ?? "Agent"} working
+          </span>
+          {id && (
+            <button
+              type="button"
+              className={control}
+              disabled={stopping === id}
+              onClick={() => void stop()}
+            >
+              <Square size={10} fill="currentColor" aria-hidden />
+              {stopping === id ? "Stopping…" : "Stop"}
+            </button>
+          )}
+        </div>
+      )}
+      <Menu
+        label="Add chat to canvas"
+        width={242}
+        open={props.open}
+        onOpenChange={props.onOpenChange}
+        items={props.open ? props.items() : []}
+        trigger={(trigger) => (
+          <button
+            type="button"
+            {...trigger}
+            className={`${control} border border-line bg-bg text-ink`}
+          >
+            <MessageCirclePlus size={15} aria-hidden />
+            Add chat
+          </button>
+        )}
+      />
+    </>
+  );
+}
 
 export function CanvasBar(props: {
   groups: readonly EditorGroup[];

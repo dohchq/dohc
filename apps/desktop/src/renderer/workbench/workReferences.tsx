@@ -10,7 +10,11 @@ import {
 } from "react";
 import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import type { WorkReferenceOpen, WorkReferenceView } from "@dohc/workspace-contracts/links";
+import type {
+  WorkRecordId,
+  WorkReferenceOpen,
+  WorkReferenceView,
+} from "@dohc/workspace-contracts/links";
 import type { ComposerFile } from "@dohc/workspace-contracts/chat-draft";
 import type { CurrentWorkTarget } from "../../ipc/bridgeContract";
 import { isTransientPeekReadError } from "../../ipc/errorWords";
@@ -218,6 +222,18 @@ export function useWorkReferenceLinks(
   useEffect(() => () => links.dispose(), [links]);
   return links;
 }
+
+// Only a single eligible composer can offer Ask to a neighboring Collection.
+export type CanvasQuestion = {
+  busy: boolean;
+  records: ReadonlyMap<string, WorkRecordId>;
+  ask(id: WorkRecordId): void;
+};
+export const CanvasQuestions = createContext<{
+  composer: CanvasQuestion | null;
+  labels?: ReadonlyMap<string, string>;
+  register: (composer: CanvasQuestion | null) => void;
+} | null>(null);
 
 const noLinks = () => () => {};
 
@@ -503,7 +519,12 @@ function WorkRefPeekBody(props: {
 // unless `interactive` is false, as inside another link or a row that is
 // already a button. A link this workspace cannot show reads as unavailable;
 // one still being read opens once it is read.
-export function WorkRef(props: { reference: string; interactive: boolean; testId?: string }) {
+export function WorkRef(props: {
+  reference: string;
+  interactive: boolean;
+  testId?: string;
+  recordLabel?: string;
+}) {
   const links = useContext(WorkReferences);
   const workspaceId = useShownWorkspaceId();
   const view = useSyncExternalStore(links?.subscribe ?? noLinks, () =>
@@ -547,7 +568,9 @@ export function WorkRef(props: { reference: string; interactive: boolean; testId
   const place =
     (opensPath ? basenameOf(view.label) : view.label.trim()) || FALLBACK_NAMES[view.kind] || "";
   const name =
-    view.open?.to === "data" && view.open.recordId !== undefined ? `Record in ${place}` : place;
+    view.open?.to === "data" && view.open.recordId !== undefined
+      ? (props.recordLabel ?? `Record in ${place}`)
+      : place;
   const canPeek =
     props.interactive &&
     links !== null &&

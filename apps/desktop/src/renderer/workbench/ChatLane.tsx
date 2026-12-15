@@ -1,9 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { WorkReferences } from "./workReferences";
 import { groupRows, usePendingSaved, usePendingSends } from "./pendingSends";
 import { PendingSendRows } from "./PendingSendRows";
 import type {
   ActorPresentation,
   ChatChannelRecord,
+  CurrentWorkTarget,
   ChatDecisionRecord,
   ChatRunRecord,
   ChatMessageRecord,
@@ -11,6 +21,7 @@ import type {
 } from "../../ipc/bridgeContract";
 import {
   extractChatFileReferences,
+  extractChatWorkReferenceTokens,
   type MentionCandidate,
 } from "@dohc/workspace-contracts/chat-mentions";
 import {
@@ -51,7 +62,7 @@ import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { WorkStatus } from "./WorkCard";
 import { neutralPresentation } from "./actorPresentation";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
-import type { ChatViewCache } from "./chatViewCache";
+import { keepChatView, type ChatViewCache } from "./chatViewCache";
 import { useChatThreadView } from "./chatThreadView";
 
 // The change to a Collection's rules a message asks a person to apply.
@@ -116,6 +127,8 @@ export function ChatLane(props: {
   // One line over the composer when something stops the agent answering,
   // with the action that fixes it.
   notice?: ReactNode;
+  access?: string;
+  record?: { target: Extract<CurrentWorkTarget, { kind: "data" }>; version: number };
   // A message to land on once it loads, such as the reply a notice named.
   // One the lane does not hold leaves it at its end, and says so.
   focusMessageId?: string;
@@ -225,6 +238,39 @@ export function ChatLane(props: {
 
   const pending = usePendingSends();
   const conversation = `group:${channelId}`;
+  const links = useContext(WorkReferences);
+  const record = props.record;
+  const linkedRecords = props.viewCache?.linkedRecords;
+  const [lastLink, setLastLink] = useState<{
+    conversation: string;
+    key: string;
+    version: number;
+  } | null>(null);
+  const linkedRecord = linkedRecords
+    ? linkedRecords.get(channelId)
+    : lastLink?.conversation === conversation
+      ? lastLink
+      : null;
+  const recordKey = record ? JSON.stringify(record.target) : null;
+  const recordChanged =
+    record &&
+    linkedRecord &&
+    recordKey === linkedRecord.key &&
+    linkedRecord.version !== record.version;
+  const linksRecord = useCallback(
+    (body: string) =>
+      !!record &&
+      extractChatWorkReferenceTokens(body).some(({ reference }) => {
+        const open = links?.view(reference)?.open;
+        return (
+          open?.to === "data" &&
+          open.datasetId === record.target.expectedDatasetId &&
+          open.tableId === record.target.tableId &&
+          open.recordId === record.target.recordId
+        );
+      }),
+    [record, links],
+  );
   const send = useCallback(() => {
     const body = text.get().trim();
     if (body.length === 0 || props.locked) return;
@@ -232,6 +278,14 @@ export function ChatLane(props: {
     const options = asked ? pollChoicesToSend(asked) : null;
     if (asked && !options) return;
     const references = extractChatFileReferences(body);
+    if (agentDm && record && recordKey && linksRecord(body)) {
+      const link = { conversation, key: recordKey, version: record.version };
+      if (linkedRecords) keepChatView(linkedRecords, channelId, link);
+      setLastLink(link);
+    } else if (agentDm) {
+      linkedRecords?.delete(channelId);
+      setLastLink(null);
+    }
     pending.send({
       conversation,
       ...(threadId ? { threadId } : { start: { channelId, lane: "chat" } }),
@@ -245,7 +299,21 @@ export function ChatLane(props: {
     text.set("");
     setPoll(null);
     listRef.current?.scrollToEnd();
-  }, [channelId, conversation, pending, poll, props.locked, setPoll, text, threadId]);
+  }, [
+    channelId,
+    conversation,
+    pending,
+    poll,
+    props.locked,
+    setPoll,
+    text,
+    threadId,
+    agentDm,
+    record,
+    recordKey,
+    linksRecord,
+    linkedRecords,
+  ]);
   usePendingSaved((saved) => {
     const rootId = saved.conversation.startsWith("reply:") ? saved.conversation.slice(6) : null;
     if (saved.conversation !== conversation && !messages.some((each) => each.id === rootId)) return;
@@ -858,6 +926,19 @@ export function ChatLane(props: {
                 {(value) => (
                   <MentionComposer
                     pinned
+                    above={
+                      props.access || recordChanged ? (
+                        <div className="space-y-1 px-2.5 pt-2 text-xs leading-4 text-muted">
+                          {props.access && <p>{props.access}.</p>}
+                          {recordChanged && (
+                            <p role="status" className="rounded-md bg-warning/10 p-2 text-ink">
+                              This record changed since you asked. Check the reply against the
+                              latest version.
+                            </p>
+                          )}
+                        </div>
+                      ) : undefined
+                    }
                     testIdPrefix="chats-lane"
                     composerId="chats-lane-composer"
                     value={value}

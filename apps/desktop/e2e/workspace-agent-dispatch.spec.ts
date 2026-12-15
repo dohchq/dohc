@@ -9,6 +9,7 @@ import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder"
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import { installFakeAgentTools, openMyAgent } from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
+import { createRecord, editCell, fieldCells } from "./helpers/dataCollection";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
@@ -290,6 +291,58 @@ test("Stop in the agent's chat ends its live run and returns to the composer", a
     await stop.click();
     await expect(stop).toHaveCount(0);
     await expect(composer).toBeFocused();
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("a chat widget notices a linked record edit and Stop stays reachable in an expanded Collection", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, temp);
+    await trustOpenWorkspace(desktop);
+    await page.keyboard.press("ControlOrMeta+k");
+    await page
+      .getByTestId("command-palette")
+      .getByRole("option", { name: "New Collection", exact: true })
+      .click();
+    const create = page.getByTestId("new-collection-dialog");
+    await create.getByLabel("Collection name").fill("Feedback");
+    await create.getByTestId("new-collection-create").click();
+    const list = page.getByRole("region", { name: "Feedback", exact: true });
+    await createRecord(list, "Lost my place");
+    await list.getByRole("button", { name: "Open Lost my place", exact: true }).click();
+    const bar = page.getByRole("group", { name: "Canvas", exact: true });
+    await bar.getByRole("button", { name: "Add chat" }).click();
+    await page.getByRole("menuitem", { name: /Nova/ }).click();
+    const box = page.getByTestId("chats-lane-composer");
+    await box.fill("Turn this into a test.");
+    await page.getByRole("button", { name: "Reference Record in Feedback" }).click();
+    await expect(page.getByRole("list", { name: "Added links and files" })).toContainText(
+      "Record in Feedback",
+    );
+    const stop = bar.getByRole("button", { name: "Stop", exact: true });
+    await expect(stop).toHaveCount(0);
+    await box.press("Enter");
+    await expect(stop).toBeVisible();
+    await box.fill("Another detail");
+    await page.getByRole("button", { name: "Close record" }).click();
+    await editCell(list, await fieldCells(list, "Name"), "Lost the price field");
+    await list.getByRole("button", { name: "Open Lost the price field", exact: true }).click();
+    await expect(page.getByText(/This record changed since you asked/)).toBeVisible();
+    await page.getByTestId("editor-tabs-new-tab").last().click();
+    await page.getByRole("tab", { name: /Nova/ }).click();
+    await expect(page.getByText(/This record changed since you asked/)).toBeVisible();
+    await page.getByRole("button", { name: "Expand widget" }).first().click();
+    await expect(box).toBeHidden();
+    await stop.click();
+    await expect(stop).toHaveCount(0);
+    await bar.getByRole("button", { name: "Back to canvas" }).click();
+    await expect(box).toHaveValue("Another detail");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

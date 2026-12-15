@@ -429,7 +429,14 @@ export function ThreadedChat(props: {
   }, [openRoot, openRootId, props.loading]);
 
   return (
-    <div ref={rootRef} data-testid={prefix} className="flex min-h-0 flex-1">
+    <div
+      ref={rootRef}
+      data-testid={prefix}
+      data-empty-chat={
+        (!stream.length && !props.loading && !props.failed && !working && !openRootId) || undefined
+      }
+      className="flex min-h-0 flex-1"
+    >
       {streamShown ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {props.header}

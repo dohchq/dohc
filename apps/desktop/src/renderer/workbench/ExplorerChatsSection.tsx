@@ -91,38 +91,10 @@ const noRowActions = {
   hideChat: NOTHING,
 };
 
-export function ExplorerChatsSection(props: ExplorerChatsSectionProps) {
-  if (!props.chatsEnabled) {
-    return props.unavailableCopy ? (
-      <div
-        data-testid="chats-off"
-        className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-sm text-muted"
-      >
-        {props.unavailableCopy}
-      </div>
-    ) : null;
-  }
-  return <ExplorerChatsSectionBody {...props} />;
-}
-
-function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
-  const { workspaceId, agentFilter, activeChatPath, activeSidePanePath, onOpenAllChats } = props;
-  const allOpen = activeChatPath === CHATS_TAB_PATH;
-  const openInTab = props.onOpenInTab ?? props.onOpenChat;
-  const { state, store } = useDirectConversations();
-  const workspaceRef = useRef(workspaceId);
-  workspaceRef.current = workspaceId;
-  const [query, setQuery] = useState("");
-  useLayoutEffect(() => setQuery(""), [workspaceId]);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [createMenuOpen, setCreateMenuOpen] = useState(false);
-  const [menu, setMenu] = useState<{
-    path: string;
-    at: { x: number; y: number };
-    fromKeyboard: boolean;
-  } | null>(null);
-  const order = useRef<{ workspaceId: string; paths: string[] }>(null);
+export function workspaceChatRows(
+  props: Pick<ExplorerChatsSectionProps, "workspaceId" | "userSettings" | "chats" | "agentFilter">,
+) {
+  const { workspaceId, agentFilter } = props;
   const excluded = new Set([
     ...archivedChatsFor(props.userSettings, workspaceId),
     ...hiddenChatsFor(props.userSettings, workspaceId),
@@ -161,6 +133,42 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
       },
     });
   }
+  return rows;
+}
+
+export function ExplorerChatsSection(props: ExplorerChatsSectionProps) {
+  if (!props.chatsEnabled) {
+    return props.unavailableCopy ? (
+      <div
+        data-testid="chats-off"
+        className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-sm text-muted"
+      >
+        {props.unavailableCopy}
+      </div>
+    ) : null;
+  }
+  return <ExplorerChatsSectionBody {...props} />;
+}
+
+function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
+  const { workspaceId, activeChatPath, activeSidePanePath, onOpenAllChats } = props;
+  const allOpen = activeChatPath === CHATS_TAB_PATH;
+  const openInTab = props.onOpenInTab ?? props.onOpenChat;
+  const { state, store } = useDirectConversations();
+  const workspaceRef = useRef(workspaceId);
+  workspaceRef.current = workspaceId;
+  const [query, setQuery] = useState("");
+  useLayoutEffect(() => setQuery(""), [workspaceId]);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [menu, setMenu] = useState<{
+    path: string;
+    at: { x: number; y: number };
+    fromKeyboard: boolean;
+  } | null>(null);
+  const order = useRef<{ workspaceId: string; paths: string[] }>(null);
+  const rows = workspaceChatRows(props);
   const conversations = state.status === "ready" ? state.conversations : [];
   for (const { conversationId, person, unread, last } of conversations) {
     const title = directPersonName(person);

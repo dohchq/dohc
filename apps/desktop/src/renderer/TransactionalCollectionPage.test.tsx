@@ -20,7 +20,11 @@ import {
   type TransactionalDatasetDescription,
   type TransactionalInvoke,
 } from "./TransactionalCollectionPage";
-import { clearTransactionalRecordFocus } from "./collections/transactionalRecordFocus";
+import {
+  clearTransactionalRecordFocus,
+  requestTransactionalRecordFocus,
+} from "./collections/transactionalRecordFocus";
+import { CanvasQuestions } from "./workbench/workReferences";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const name = id(3),
@@ -781,6 +785,40 @@ describe("a Data Collection's table", () => {
 });
 
 describe("a Data Collection's record panel and forms", () => {
+  it("opens an app's edit request in the targeted group when it shows text cards", async () => {
+    const data = dataset();
+    data.operations[0].fieldIds = [name, secret];
+    const datasetPath = "People/dataset.json";
+    const view = setup({ dataset: data, datasetPath, owner: true, onCurrentData: () => {} });
+    view.rerender(
+      <div data-editor-group-id="beside">
+        <CanvasQuestions
+          value={{
+            composer: { busy: false, records: new Map(), ask: () => {} },
+            register: () => {},
+          }}
+        >
+          <TransactionalCollectionPage {...view.props} />
+        </CanvasQuestions>
+      </div>,
+    );
+    await screen.findByRole("button", { name: "Ask about Alice" });
+    act(() =>
+      requestTransactionalRecordFocus({
+        workspaceId: view.props.workspaceId,
+        datasetPath,
+        expectedDatasetId: data.datasetId,
+        tableId: id(2),
+        targetGroupId: "beside",
+        edit: true,
+        lookup: { kind: "key", recordKey: "1" },
+      }),
+    );
+    expect(
+      (await screen.findByTestId("collection-record-panel")).getAttribute("aria-label"),
+    ).toContain("Alice");
+  });
+
   it("follows the open record and returns the keyboard to its row after stepping through the panel", async () => {
     setup({
       invoke: async () => ({ result: twoRecords() }),

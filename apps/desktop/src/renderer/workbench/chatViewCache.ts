@@ -17,6 +17,7 @@ export interface ChatViewCache {
   lanes: Map<string, ChatThreadShown>;
   // By channel id.
   groupLanes: Map<string, GroupLane>;
+  linkedRecords: Map<string, { key: string; version: number }>;
   home: PersonalFeed | null;
 }
 
@@ -29,6 +30,7 @@ export function emptyChatViewCache(workspaceId: string): ChatViewCache {
     threads: new Map(),
     lanes: new Map(),
     groupLanes: new Map(),
+    linkedRecords: new Map(),
     home: null,
   };
 }
@@ -38,6 +40,7 @@ export function clearChatViewCache(cache: ChatViewCache): void {
   cache.threads.clear();
   cache.lanes.clear();
   cache.groupLanes.clear();
+  cache.linkedRecords.clear();
   cache.home = null;
 }
 

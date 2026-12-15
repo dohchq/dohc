@@ -104,6 +104,7 @@ import {
   Archive,
   ChevronDown,
   ChevronRight,
+  EyeOff,
   Hash,
   MessageSquare,
   Newspaper,
@@ -579,9 +580,18 @@ export function ChatsView(props: {
   // thread/channel views already read as pages.
   variant?: "panel" | "page";
   sidePane?: boolean;
+  canvas?: boolean;
+  compactChat?: boolean;
+  trustRequired?: boolean;
   currentTabReference?:
     | { path: string; label: string }
-    | { target: CurrentWorkTarget; label: string; epoch: number }
+    | {
+        target: CurrentWorkTarget;
+        label: string;
+        epoch: number;
+        version?: number;
+        preview?: string;
+      }
     | null;
   // Expand-to-tab: the conversation to open once the overview is ready —
   // the shell hands the live surface's position to whichever instance mounts
@@ -2696,7 +2706,7 @@ export function ChatsView(props: {
   // joined is unknown, so it offers every file.
   const shareMounts = props.shareMounts ?? EMPTY_SHARE_MOUNTS;
   const listedChannels = overview.status === "ready" ? overview.channels : null;
-  const tabReference = props.sidePane ? (props.currentTabReference ?? null) : null;
+  const tabReference = props.sidePane || props.canvas ? (props.currentTabReference ?? null) : null;
   const { channelFiles, channelFolder, currentTabReference } = useMemo(() => {
     if (!scopeResolved) {
       return {
@@ -2730,6 +2740,7 @@ export function ChatsView(props: {
       const { target, label, epoch } = tabReference;
       currentTabReference = {
         label,
+        preview: tabReference.preview,
         target,
         scope: JSON.stringify([
           workspaceId,
@@ -2740,7 +2751,12 @@ export function ChatsView(props: {
           openThreadId,
           target,
         ]),
-        make: () => bridge().makeWorkReference({ workspaceId, target }),
+        make: (recordId) =>
+          bridge().makeWorkReference({
+            workspaceId,
+            target:
+              target.kind === "data" && recordId !== undefined ? { ...target, recordId } : target,
+          }),
         failed: (error, retry) =>
           props.onError(ipcErrorMessage(error, "dohc could not add this link."), error, retry),
       };
@@ -4886,12 +4902,20 @@ export function ChatsView(props: {
     const top = (
       <>
         <ChatHeader
-          label={channelAgent ? channelAgent.label : nav.channel.name}
+          label={
+            props.compactChat && agentDm
+              ? "Not following anything"
+              : channelAgent
+                ? channelAgent.label
+                : nav.channel.name
+          }
           testId="chats-channel"
           titleMark={groupAccessMark(nav.channel, 14)}
           onBack={conversationSurface ? undefined : goBack}
           icon={
-            channelAgent ? (
+            props.compactChat && agentDm ? (
+              <EyeOff size={15} aria-hidden className="text-muted" />
+            ) : channelAgent ? (
               <AgentMark presentation={channelAgent.presentation} name={channelAgent.label} />
             ) : (
               <Hash size={14} aria-hidden className="shrink-0 text-subtle" />
@@ -5046,6 +5070,15 @@ export function ChatsView(props: {
     return withCurrentTabReference(
       <div
         data-testid="chats-channel-view"
+        data-canvas-chat={
+          props.canvas
+            ? channelSettingsAgent?.launch && "tool" in channelSettingsAgent.launch
+              ? channelSettingsAgent.launch.tool
+              : agentDm
+                ? "agent"
+                : "group"
+            : undefined
+        }
         data-variant={variant}
         data-group-type={groupType}
         className="@container/channel flex min-h-0 min-w-0 flex-1 flex-col"
@@ -5056,6 +5089,27 @@ export function ChatsView(props: {
           <ChatLane
             workspaceId={workspaceId}
             channel={nav.channel}
+            record={
+              props.canvas &&
+              tabReference &&
+              "target" in tabReference &&
+              currentTabReference &&
+              "target" in currentTabReference &&
+              tabReference.target.kind === "data" &&
+              tabReference.target.recordId !== undefined &&
+              tabReference.version !== undefined
+                ? { target: tabReference.target, version: tabReference.version }
+                : undefined
+            }
+            access={
+              props.canvas && agentDm && channelSettingsAgent?.enabled
+                ? props.trustRequired
+                  ? "Restricted mode holds the request until you trust this workspace"
+                  : channelSettingsAgent.launch && "tool" in channelSettingsAgent.launch
+                    ? `${channelAgent?.label ?? "This agent"} can read and change workspace data${channelSettingsAgent.allowShell ? " and run commands" : ""}`
+                    : "Access depends on the connected tool"
+                : undefined
+            }
             locked={channelLocked}
             lockedLine={
               channelJoined?.ended ? endedGroupNotice(channelJoined) : lockedLineFor(nav.channel)

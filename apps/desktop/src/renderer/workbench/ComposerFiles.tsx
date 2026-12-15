@@ -1,6 +1,6 @@
-import { WorkRef } from "./workReferences";
+import { CanvasQuestions, WorkRef } from "./workReferences";
 import { FileText, X } from "lucide-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { assetUrl } from "../editor/imageSrc";
 import { basenameOf } from "../path";
@@ -16,6 +16,7 @@ export function ComposerFiles(props: {
   className: string;
 }) {
   const workspaceId = useShownWorkspaceId();
+  const labels = useContext(CanvasQuestions)?.labels;
   return (
     <ul
       className={`flex max-h-30 flex-wrap gap-2 overflow-y-auto ${props.className}`}
@@ -32,10 +33,16 @@ export function ComposerFiles(props: {
               data-testid={`${props.testIdPrefix}-added-link`}
               className="flex min-w-0 max-w-full items-center gap-1 rounded-lg border border-line bg-panel-2 px-1.5 py-1"
             >
-              <WorkRef reference={file.reference} interactive testId={props.testIdPrefix} />
+              <WorkRef
+                reference={file.reference}
+                recordLabel={labels?.get(file.reference)}
+                interactive
+                testId={props.testIdPrefix}
+              />
               <button
                 type="button"
                 aria-label="Remove link"
+                aria-description={labels?.get(file.reference)}
                 title="Remove link"
                 className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-ink"
                 disabled={props.disabled}

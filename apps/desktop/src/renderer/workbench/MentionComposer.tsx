@@ -44,7 +44,8 @@ import {
   type WorkspaceHeadingRecord,
   type CurrentWorkTarget,
 } from "../../ipc/bridgeContract";
-import { useDraftHasTarget } from "./workReferences";
+import { CanvasQuestions, WorkReferences, useDraftHasTarget } from "./workReferences";
+import type { WorkRecordId } from "@dohc/workspace-contracts/links";
 import { AgentOffer } from "./AgentOffer";
 import { ChatAvatar } from "./ChatAvatar";
 import { neutralPresentation, ownAgentPresentation } from "./actorPresentation";
@@ -205,7 +206,8 @@ export type CurrentTabReference =
       label: string;
       scope: string;
       target: CurrentWorkTarget;
-      make(): Promise<string>;
+      preview?: string;
+      make(recordId?: WorkRecordId): Promise<string>;
       failed(error: unknown, retry: () => void): void;
     };
 export const CurrentTabReferenceContext = createContext<CurrentTabReference | null>(null);
@@ -313,8 +315,7 @@ export function MentionComposer(props: {
   const [linking, setLinking] = useState(false);
   const adding = addingFiles + Number(linking);
   const workRequest = useRef(0);
-  const workScope =
-    currentTabReference && "scope" in currentTabReference ? currentTabReference.scope : null;
+  const workScope = available && "scope" in available ? available.scope : null;
   useLayoutEffect(() => {
     setLinking(false);
     return () => {
@@ -862,6 +863,53 @@ export function MentionComposer(props: {
 
   useToastsAbove(formRef, props.pinned === true);
   const locked = props.sending || props.disabled === true;
+  const canvas = useContext(CanvasQuestions);
+  const register = canvas?.register;
+  const offer =
+    props.composerId === "chats-lane-composer" &&
+    props.above &&
+    available &&
+    "target" in available &&
+    available.target.kind === "data"
+      ? available
+      : null;
+  const busy = locked || currentTabLimitReached || adding > 0;
+  const offeredScope = offer?.scope;
+  const links = useContext(WorkReferences);
+  const references = draft.files
+    .flatMap((file) => ("reference" in file ? [file.reference] : []))
+    .join(",");
+  useLayoutEffect(() => {
+    if (!register || !offer || !links || offer.target.kind !== "data") return;
+    const { expectedDatasetId, tableId } = offer.target;
+    // The chip and card must agree after a removal, a late resolution or a restored draft.
+    const refresh = () => {
+      const records = new Map<string, WorkRecordId>();
+      for (const reference of references ? references.split(",") : []) {
+        const target = links.view(reference)?.open;
+        if (
+          target?.to === "data" &&
+          target.datasetId === expectedDatasetId &&
+          target.tableId === tableId &&
+          target.recordId !== undefined
+        )
+          records.set(reference, target.recordId);
+      }
+      register({
+        busy,
+        records,
+        ask: (id) => {
+          if (!busy) void linkCurrentWork({ ...offer, make: () => offer.make(id) });
+        },
+      });
+    };
+    const unsubscribe = links.subscribe(refresh);
+    refresh();
+    return () => {
+      unsubscribe();
+      register(null);
+    };
+  }, [register, offeredScope, busy, references, links]);
   const empty = !props.allowEmptySend && props.value.trim().length === 0;
   // A poll sends once it has a question and two choices the engine accepts.
   const pollUnready =
@@ -950,6 +998,21 @@ export function MentionComposer(props: {
     >
       {props.above || currentTabReference ? (
         <div ref={aboveRef}>
+          {linked &&
+            available &&
+            "target" in available &&
+            available.target.kind === "data" &&
+            available.target.recordId !== undefined &&
+            props.above && (
+              <strong
+                data-in-question=""
+                className="block px-2.5 pt-2 text-xs font-semibold text-hue-blue"
+              >
+                {canvas?.labels && canvas.labels.size > 1
+                  ? `${canvas.labels.size} live records in this question`
+                  : "Live record in this question"}
+              </strong>
+            )}
           {props.above}
           {currentTabReference ? (
             <div className="px-2 pt-2">
@@ -1302,6 +1365,31 @@ export function MentionComposer(props: {
           disabled={sendDisabled}
         />
       </div>
+      {linked &&
+        draft.files.length === 1 &&
+        offer?.target.kind === "data" &&
+        offer.target.recordId !== undefined &&
+        register && (
+          <div className="canvas-receipt">
+            <strong>On send</strong>
+            <dl>
+              <dt>Your words</dt>
+              <dd>{text || "Type a question above"}</dd>
+              <dt>Live link</dt>
+              <dd>{offer.label}</dd>
+              {offer.preview && (
+                <>
+                  <dt>Record now</dt>
+                  <dd>{offer.preview}</dd>
+                </>
+              )}
+            </dl>
+            <p>
+              Edits don’t send messages. Linking a record doesn’t limit the agent’s workspace
+              access.
+            </p>
+          </div>
+        )}
     </form>
   );
   return (
