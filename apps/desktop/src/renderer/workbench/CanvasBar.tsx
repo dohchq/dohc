@@ -15,7 +15,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 import { Menu, MENU_SEPARATOR, type MenuEntry } from "../ui/Menu";
 import type { Agent } from "../../settings/userSettings";
 import { bridge } from "../bridge";
@@ -70,12 +70,8 @@ export function AgentPicker({
   blocked: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const { path, block } = switcher;
-  useLayoutEffect(() => {
-    if (!blocked) return;
-    block(path, blocked);
-    return () => block(path, null);
-  }, [path, block, blocked]);
+  const { path } = switcher;
+  if (blocked && open) setOpen(false);
   return (
     <Menu
       label="Switch agent"

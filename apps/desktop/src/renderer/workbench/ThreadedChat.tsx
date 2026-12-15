@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -83,6 +84,8 @@ export function ThreadedChat(props: {
   // the question the reply answers, after the reader pressed its Answer.
   onSendReply: (rootId: string, body: string, answers?: string) => boolean | Promise<boolean>;
   replyDisabled?: boolean;
+  replyCache?: { channelId: string; drafts: Map<string, ReadonlyMap<string, string>> };
+  onReplyBusy?: (busy: boolean) => void;
   mentionCandidates: readonly MentionCandidate[];
   fileCandidates?: readonly FileMentionCandidate[];
   onAddFiles?: AddMessageFiles;
@@ -112,8 +115,21 @@ export function ThreadedChat(props: {
   const { testIdPrefix: prefix, listRef, deleteAction } = props;
   const [openRootId, setOpenRootId] = useState<string | null>(null);
   const [answering, setAnswering] = useState<{ rootId: string; messageId: string } | null>(null);
-  const [replyDrafts, setReplyDrafts] = useState<ReadonlyMap<string, string>>(new Map());
+  const { channelId, drafts } = props.replyCache ?? {};
+  const [replyDrafts, setReplyDrafts] = useState<ReadonlyMap<string, string>>(
+    () => (channelId && drafts?.get(channelId)) || new Map(),
+  );
+  useLayoutEffect(() => {
+    if (!channelId || !drafts) return;
+    if (replyDrafts.size) drafts.set(channelId, replyDrafts);
+    else drafts.delete(channelId);
+  }, [channelId, drafts, replyDrafts]);
   const [replying, setReplying] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const { onReplyBusy } = props;
+  useLayoutEffect(() => {
+    onReplyBusy?.(replying || adding);
+  }, [onReplyBusy, replying, adding]);
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const [narrow, setNarrow] = useState(false);
   const [atEnd, setAtEnd] = useState(true);
@@ -254,7 +270,12 @@ export function ThreadedChat(props: {
   const setReplyDraft = useCallback(
     (value: string) => {
       if (!openRootId) return;
-      setReplyDrafts((drafts) => new Map(drafts).set(openRootId, value));
+      setReplyDrafts((previous) => {
+        const next = new Map(previous);
+        if (value) next.set(openRootId, value);
+        else next.delete(openRootId);
+        return next;
+      });
     },
     [openRootId],
   );
@@ -542,6 +563,7 @@ export function ThreadedChat(props: {
                   fileCandidates={props.fileCandidates}
                   loadFileHeadings={props.loadFileHeadings}
                   onAddFiles={props.onAddFiles}
+                  onAddingChange={onReplyBusy ? setAdding : undefined}
                   onChange={setReplyDraft}
                   onSend={() => void sendReply()}
                   inset={narrow ? "narrow" : "thread"}

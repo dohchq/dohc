@@ -229,7 +229,6 @@
   padding: 6px;
   & [role="menuitemradio"] { min-height: 36px; }
   & [role="menuitemradio"] > span:first-child { order: 1; }
-  & [role="menuitemradio"] > span:nth-child(2) { flex: 1; }
   & [role="menuitemradio"][aria-checked=true] { background: var(--dohc-hover); }
   & [role="menuitem"] { min-height: 32px; color: var(--dohc-muted); }
 }

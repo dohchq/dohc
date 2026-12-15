@@ -44,6 +44,7 @@ import { WorkingLine, type ChatWorking } from "./ChatThreadPanel";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { EndScroller } from "./JumpToLatest";
 import { ChatLane } from "./ChatLane";
+import type { AgentSwitcher } from "./CanvasBar";
 import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { usePersonalChatFeed } from "./usePersonalChatFeed";
 import { useReactions, type ReactionView } from "./reactionStore";
@@ -582,7 +583,7 @@ export function ChatsView(props: {
   sidePane?: boolean;
   canvas?: boolean;
   compactChat?: boolean;
-  agentSwitcher?: import("./CanvasBar").AgentSwitcher;
+  agentSwitcher?: AgentSwitcher;
   trustRequired?: boolean;
   currentTabReference?:
     | { path: string; label: string }

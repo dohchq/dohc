@@ -18,6 +18,8 @@ export interface ChatViewCache {
   // By channel id.
   groupLanes: Map<string, GroupLane>;
   linkedRecords: Map<string, { key: string; version: number }>;
+  // Unsent replies by channel, then by the message that started the thread.
+  replies: Map<string, ReadonlyMap<string, string>>;
   home: PersonalFeed | null;
 }
 
@@ -31,6 +33,7 @@ export function emptyChatViewCache(workspaceId: string): ChatViewCache {
     lanes: new Map(),
     groupLanes: new Map(),
     linkedRecords: new Map(),
+    replies: new Map(),
     home: null,
   };
 }
@@ -41,6 +44,7 @@ export function clearChatViewCache(cache: ChatViewCache): void {
   cache.lanes.clear();
   cache.groupLanes.clear();
   cache.linkedRecords.clear();
+  cache.replies.clear();
   cache.home = null;
 }
 

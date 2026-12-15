@@ -9593,14 +9593,16 @@ function WorkspaceShell(props: {
       userSettings: props.userSettings?.settings,
       agentFilter: chatAgentFilter,
     });
-  const agentWidget = wb.editorGroups.find(
-    (group) => group.activeTab && chatEditors.glyphs.get(group.activeTab) === "agent",
-  );
+  const agentWidgetPath = canvas
+    ? wb.editorGroups.find(
+        (group) => group.activeTab && chatEditors.glyphs.get(group.activeTab) === "agent",
+      )?.activeTab
+    : undefined;
   function showAgent(path: string, from: string | null | undefined) {
     const current = wbRef.current;
     const slot = current.editorGroups.find((group) => group.activeTab === from);
     if (!from || !slot) return addWidget(path);
-    if (switchBlocks.has(from)) return;
+    if (switchBlocks.has(from) || (from === path && current.activeEditorGroup === slot.id)) return;
     const owner = current.editorGroups.find((group) => group.tabs.some((tab) => tab.path === path));
     const destination = owner ?? slot;
     focusAgentDraft.current = path;
@@ -9648,7 +9650,7 @@ function WorkspaceShell(props: {
         currentTabReference={canvasReference}
         canvas={canvas}
         agentSwitcher={
-          !shareView && !inDirectory && !directory && explorerChatsEnabled
+          canvas && !shareView && !inDirectory && !directory && explorerChatsEnabled
             ? agentSwitcher(path)
             : undefined
         }
@@ -11337,9 +11339,10 @@ function WorkspaceShell(props: {
                                         ...canvasRows().map(({ title, nav }) => {
                                           const agent =
                                             nav.level === "channel" && nav.channel.kind === "agent";
-                                          const from = agentWidget?.activeTab;
                                           const blocked =
-                                            agent && from ? switchBlocks.get(from) : undefined;
+                                            agent && agentWidgetPath
+                                              ? switchBlocks.get(agentWidgetPath)
+                                              : undefined;
                                           return {
                                             id:
                                               nav.level === "channel"
@@ -11349,14 +11352,21 @@ function WorkspaceShell(props: {
                                             description:
                                               blocked ??
                                               (agent
-                                                ? from
-                                                  ? "Switch agent chat"
+                                                ? agentWidgetPath ===
+                                                  chatTabPath({
+                                                    kind: "channel",
+                                                    id: nav.channel.id,
+                                                  })
+                                                  ? "On canvas"
                                                   : "Agent chat"
                                                 : undefined),
                                             disabled: !!blocked,
                                             onSelect: () =>
                                               agent
-                                                ? showAgent(chatEditors.prepare(nav), from)
+                                                ? showAgent(
+                                                    chatEditors.prepare(nav),
+                                                    agentWidgetPath,
+                                                  )
                                                 : addWidget(chatEditors.prepare(nav)),
                                           };
                                         }),

@@ -240,7 +240,8 @@ export function MentionComposer(props: {
   // Bars on a stream composer's top edge, such as Replying to.
   above?: ReactNode;
   canvasQuestion?: boolean;
-  agentPicker?: (adding: boolean) => ReactNode;
+  agentPicker?: ReactNode;
+  onAddingChange?: (adding: boolean) => void;
   // Where a chat's box sits: under a stream, in a thread's panel, or in a
   // narrow pane. Each keeps its own margins.
   inset?: "stream" | "thread" | "narrow";
@@ -316,6 +317,12 @@ export function MentionComposer(props: {
   const [addingFiles, setAdding] = useState(0);
   const [linking, setLinking] = useState(false);
   const adding = addingFiles + Number(linking);
+  const { onAddingChange } = props;
+  useLayoutEffect(() => {
+    if (!adding || !onAddingChange) return;
+    onAddingChange(true);
+    return () => onAddingChange(false);
+  }, [adding, onAddingChange]);
   const workRequest = useRef(0);
   const workScope = available && "scope" in available ? available.scope : null;
   useLayoutEffect(() => {
@@ -1327,7 +1334,7 @@ export function MentionComposer(props: {
       ) : null}
       {pollBlock}
       <div className="flex items-center gap-0.5 px-2 pb-2 pt-1">
-        {props.agentPicker?.(adding > 0)}
+        {props.agentPicker}
         {addItems.length ? (
           <Menu
             label="Add"

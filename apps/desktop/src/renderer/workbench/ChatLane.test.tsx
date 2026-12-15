@@ -88,6 +88,27 @@ beforeEach(() => {
 });
 
 describe("ChatLane", () => {
+  it("keeps a thread reply with its own agent when switching away and back", async () => {
+    const viewCache = emptyChatViewCache("workspace-a");
+    const open = async (id: string) => {
+      const chat = render(lane(id, "workspace-a", "agent", id, [], false, { viewCache }));
+      fireEvent.click(await screen.findByTestId("chats-lane-reply-in-thread"));
+      const reply = (await screen.findByTestId(
+        "chats-lane-thread-composer",
+      )) as HTMLTextAreaElement;
+      return { reply, close: chat.unmount };
+    };
+    const nova = await open("nova");
+    fireEvent.change(nova.reply, { target: { value: "Only for Nova" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close thread" }));
+    nova.close();
+    const atlas = await open("atlas");
+    expect(atlas.reply.value).toBe("");
+    atlas.close();
+    expect((await open("nova")).reply.value).toBe("Only for Nova");
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+  });
+
   it("does not cache a newer revision over an older content snapshot", async () => {
     const snapshot = deferred<{ messages: ReturnType<typeof message>[] }>();
     bridgeMock.listChatMessages.mockReturnValueOnce(snapshot.promise);
@@ -1532,12 +1553,25 @@ describe("ChatLane", () => {
           return { message: freeFormMsg, resolved: [freeFormResolved] };
         });
 
-      const view = render(lane("agent-dm", "workspace-a", "agent"));
+      const view = render(
+        lane("agent-dm", "workspace-a", "agent", "nova", [], false, {
+          agentSwitcher: {
+            path: "nova",
+            focusDraft: { current: null },
+            choices: () => [],
+            refresh: vi.fn(),
+            connect: vi.fn(),
+            block: vi.fn(),
+          },
+        }),
+      );
+      const picker = screen.getByRole("button", { name: /Switch agent/ }) as HTMLButtonElement;
       expect(screen.queryByTestId("chats-lane-multi-poll")).toBeNull();
       fireEvent.click(await screen.findByTestId("chats-lane-poll-other"));
       fireEvent.change(screen.getByTestId("chats-lane-poll-other-input"), {
         target: { value: "Wednesday works better" },
       });
+      expect(picker.disabled).toBe(true);
       fireEvent.click(screen.getByTestId("chats-lane-poll-send"));
       await waitFor(() => expect(onError).toHaveBeenCalledOnce());
       expect((screen.getByTestId("chats-lane-poll-other-input") as HTMLTextAreaElement).value).toBe(
@@ -1557,6 +1591,7 @@ describe("ChatLane", () => {
         "Answered",
       );
       expect(await screen.findByText("Wednesday works better")).toBeTruthy();
+      await waitFor(() => expect(picker.disabled).toBe(false));
 
       view.unmount();
       bridgeMock.sendChatMessage.mockClear();

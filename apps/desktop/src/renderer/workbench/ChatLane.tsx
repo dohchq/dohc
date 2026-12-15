@@ -2,6 +2,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -41,7 +42,7 @@ import {
   type MentionComposerHandle,
 } from "./MentionComposer";
 import { TextDraftValue, useTextDraft, type TextDraft } from "./textDraft";
-import { agentMentionId } from "../../settings/userSettings";
+import { agentMentionId, type Agent } from "../../settings/userSettings";
 import { useAgentOffer } from "./AgentOffer";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { DecisionStatus } from "./ChatPosts";
@@ -131,7 +132,7 @@ export function ChatLane(props: {
   access?: string;
   canAsk?: boolean;
   agentSwitcher?: AgentSwitcher;
-  selectedAgent?: import("../../settings/userSettings").Agent;
+  selectedAgent?: Agent;
   record?: { target: Extract<CurrentWorkTarget, { kind: "data" }>; version: number };
   // A message to land on once it loads, such as the reply a notice named.
   // One the lane does not hold leaves it at its end, and says so.
@@ -638,6 +639,23 @@ export function ChatLane(props: {
     changeSingleOtherText,
   } = batch;
 
+  // A narrow thread hides the stream composer. Add chat still has to honor
+  // the same guard as the selector while a reply or poll is in progress.
+  const [adding, setAdding] = useState(false);
+  const [replyBusy, setReplyBusy] = useState(false);
+  const blocked =
+    adding || replyBusy
+      ? "Wait for the current action to finish"
+      : batch.drafts.size
+        ? "Finish your poll answers before switching"
+        : null;
+  const { path, block } = agentSwitcher ?? {};
+  useLayoutEffect(() => {
+    if (!path || !block || !blocked) return;
+    block(path, blocked);
+    return () => block(path, null);
+  }, [path, block, blocked]);
+
   const submitBatchPolls = useCallback(() => {
     const first = batchPolls[0];
     if (!first) return;
@@ -858,6 +876,10 @@ export function ChatLane(props: {
       <ThreadedChat
         key={`${workspaceId}:${channelId}`}
         deleteAction={messageDelete.action}
+        replyCache={
+          agentDm && props.viewCache ? { channelId, drafts: props.viewCache.replies } : undefined
+        }
+        onReplyBusy={agentSwitcher ? setReplyBusy : undefined}
         testIdPrefix="chats-lane"
         chatIds={reactionThreads}
         messages={messageDelete.shown(messages)}
@@ -942,22 +964,16 @@ export function ChatLane(props: {
                   <MentionComposer
                     pinned
                     canvasQuestion={props.canAsk}
+                    onAddingChange={agentSwitcher ? setAdding : undefined}
                     agentPicker={
-                      agentSwitcher &&
-                      ((adding) => (
+                      agentSwitcher && (
                         <AgentPicker
                           switcher={agentSwitcher}
                           agent={props.selectedAgent}
                           name={props.agentName ?? "Agent"}
-                          blocked={
-                            adding
-                              ? "Wait for the attachment to finish"
-                              : batch.active && batch.drafts.size
-                                ? "Finish your poll answers before switching"
-                                : null
-                          }
+                          blocked={blocked}
                         />
-                      ))
+                      )
                     }
                     above={
                       props.access || recordChanged ? (
