@@ -1,6 +1,11 @@
 import {
   ArrowLeft,
   ArrowRight,
+  Aperture,
+  Bot,
+  ChevronDown,
+  SquareTerminal,
+  Asterisk,
   GripVertical,
   LayoutGrid,
   Minimize2,
@@ -10,14 +15,127 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { Menu, type MenuEntry } from "../ui/Menu";
+import { useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
+import { Menu, MENU_SEPARATOR, type MenuEntry } from "../ui/Menu";
+import type { Agent } from "../../settings/userSettings";
 import { bridge } from "../bridge";
 import { fileName } from "./EditorTabs";
 import type { EditorGroup } from "./workbenchState";
 
 const control =
   "inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium hover:bg-hover disabled:opacity-30";
+
+export interface AgentSwitcher {
+  path: string;
+  focusDraft: RefObject<string | null>;
+  choices: () => {
+    path: string;
+    name: string;
+    agent?: Agent;
+    running?: boolean;
+    unread: number;
+    select: () => void;
+  }[];
+  refresh: () => void;
+  connect: () => void;
+  block: (path: string, reason: string | null) => void;
+}
+
+function AgentSymbol({ agent }: { agent?: Agent }) {
+  const tool = agent?.launch && "tool" in agent.launch ? agent.launch.tool : agent?.thread?.tool;
+  const Icon =
+    tool === "codex"
+      ? SquareTerminal
+      : tool === "claude"
+        ? Asterisk
+        : tool === "t3-code"
+          ? Aperture
+          : Bot;
+  return (
+    <span data-agent-symbol={tool ?? "custom"}>
+      <Icon size={15} strokeWidth={2.2} aria-hidden />
+    </span>
+  );
+}
+
+export function AgentPicker({
+  switcher,
+  name,
+  agent,
+  blocked,
+}: {
+  switcher: AgentSwitcher;
+  name: string;
+  agent?: Agent;
+  blocked: string | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const { path, block } = switcher;
+  useLayoutEffect(() => {
+    if (!blocked) return;
+    block(path, blocked);
+    return () => block(path, null);
+  }, [path, block, blocked]);
+  return (
+    <Menu
+      label="Switch agent"
+      menuTestId="agent-switcher"
+      open={open && !blocked}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) switcher.refresh();
+      }}
+      align="start"
+      width={240}
+      topLayer
+      items={
+        open
+          ? [
+              { section: "Switch agent" },
+              ...switcher.choices().map((choice) => ({
+                id: choice.path,
+                checked: choice.path === path,
+                ariaLabel: choice.name,
+                label: (
+                  <span className="flex min-w-0 items-center gap-2">
+                    <AgentSymbol agent={choice.agent} />
+                    <span className="truncate">{choice.name}</span>
+                    {choice.running || choice.unread || choice.agent?.enabled === false ? (
+                      <span className="ml-auto text-xs text-muted">
+                        {choice.running ? "Working" : choice.unread || "Off"}
+                      </span>
+                    ) : null}
+                  </span>
+                ),
+                onSelect: choice.select,
+              })),
+              MENU_SEPARATOR,
+              {
+                id: "connect",
+                label: "Connect an agent…",
+                icon: <Plus size={14} aria-hidden />,
+                onSelect: switcher.connect,
+              },
+            ]
+          : []
+      }
+      trigger={(trigger) => (
+        <button
+          {...trigger}
+          type="button"
+          disabled={!!blocked}
+          className="canvas-agent-picker"
+          aria-label={`Switch agent, currently ${name}`}
+          title={blocked ?? "Switch agent chats. Each agent keeps its own draft."}
+        >
+          <AgentSymbol agent={agent} />
+          <span className="truncate">{name}</span>
+          <ChevronDown size={13} aria-hidden className="shrink-0 text-muted" />
+        </button>
+      )}
+    />
+  );
+}
 
 export function CanvasChat(props: {
   workspaceId: string;

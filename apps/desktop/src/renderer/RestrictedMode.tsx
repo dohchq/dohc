@@ -57,11 +57,15 @@ export function RestrictedModeState(props: {
 }
 
 // Above Chats in a workspace whose agent Restricted Mode holds back.
-export function RestrictedAgentsBand(props: { asking: boolean; onTrust: () => void }) {
+export function RestrictedAgentsBand(props: {
+  asking: boolean;
+  onTrust: () => void;
+  compact?: boolean;
+}) {
   return (
     <RestrictedModeBand
       testId="restricted-agents-state"
-      words={AGENTS_RESTRICTED_MESSAGE}
+      words={props.compact ? "Agent runs on hold" : AGENTS_RESTRICTED_MESSAGE}
       {...props}
     />
   );

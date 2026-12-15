@@ -300,7 +300,18 @@ test("Ask about a record keeps the draft and waits for Send", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
-    await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
+    const command = await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
+    const file = join(temp.homeDir, USER_SETTINGS_FILE);
+    const settings: DesktopUserSettings = JSON.parse(await readFile(file, "utf8"));
+    settings.agents.second = {
+      name: "Atlas",
+      hue: "olive",
+      launch: { command },
+      changesFiles: true,
+      enabled: true,
+      timeoutMinutes: 1,
+    };
+    await writeFile(file, JSON.stringify(settings));
     desktop = await launchDesktopApp({ workspace: temp });
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
@@ -335,6 +346,24 @@ test("Ask about a record keeps the draft and waits for Send", async () => {
     await ask.click();
     await expect(box).toBeFocused();
     await expect(box).toHaveValue("Where do I need help?");
+    const picker = page.getByRole("button", { name: /Switch agent/ });
+    await expect(picker).toContainText("Nova");
+    await picker.click();
+    await page.getByRole("menuitemradio", { name: "Atlas" }).click();
+    await expect(picker).toContainText("Atlas");
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue("");
+    await expect(page.getByTestId("chats-lane-added-link")).toHaveCount(0);
+    await expect(ask).toBeVisible();
+    await box.fill("For Atlas only");
+    await picker.click();
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeFocused();
+    await picker.press("Enter");
+    await page.getByRole("menuitemradio", { name: "Nova" }).press("Enter");
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue("Where do I need help?");
+    await page.getByText("Live record in this question", { exact: true }).click();
     await expect(page.getByText("Mia · Registration desk", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Ask about Theo" }).click();
     const chips = page.getByTestId("chats-lane-added-link");
@@ -345,6 +374,7 @@ test("Ask about a record keeps the draft and waits for Send", async () => {
     await chips.filter({ hasText: "Theo" }).getByRole("button", { name: "Remove link" }).click();
     await expect(chips).toHaveText([/Mia/]);
     await expect(marks).toHaveCount(1);
+    await page.getByText("Live record in this question", { exact: true }).click();
     await expect(page.getByText("Mia · Registration desk", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Remove link" }).click();
     await expect(page.getByText("In your question", { exact: true })).toBeHidden();
@@ -353,6 +383,12 @@ test("Ask about a record keeps the draft and waits for Send", async () => {
     await expect(page.getByTestId("chats-lane-message")).toHaveCount(0);
     await box.press("Enter");
     const stop = bar.getByRole("button", { name: "Stop", exact: true });
+    await expect(stop).toBeVisible();
+    await bar.getByRole("button", { name: "Add chat" }).click();
+    await page.getByRole("menuitem", { name: /Atlas/ }).click();
+    await expect(box).toHaveCount(1);
+    await expect(box).toHaveValue("For Atlas only");
+    await expect(page.getByRole("button", { name: "Expand widget" })).toHaveCount(2);
     await stop.click();
     await expect(stop).toHaveCount(0);
   } finally {

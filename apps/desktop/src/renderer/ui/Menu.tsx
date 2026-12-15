@@ -460,12 +460,13 @@ export function Menu(props: {
           style={
             {
               width,
-              ...(props.topLayer ? { margin: 0, inset: "auto" } : {}),
+              ...(props.topLayer ? { margin: 0, right: "auto" } : {}),
               ...(place
                 ? {
                     left: place.left,
-                    top: place.top,
-                    bottom: place.bottom,
+                    // Popovers default to inset: 0. Reset the opposite edge after measuring.
+                    top: place.top ?? "auto",
+                    bottom: place.bottom ?? "auto",
                     maxHeight: place.maxHeight,
                     // The list enters from its trigger's side.
                     ...menuEnterFrom(place.above ? "above" : "below"),

@@ -239,6 +239,8 @@ export function MentionComposer(props: {
   agentOffer?: AgentAddressedOffer | null;
   // Bars on a stream composer's top edge, such as Replying to.
   above?: ReactNode;
+  canvasQuestion?: boolean;
+  agentPicker?: (adding: boolean) => ReactNode;
   // Where a chat's box sits: under a stream, in a thread's panel, or in a
   // narrow pane. Each keeps its own margins.
   inset?: "stream" | "thread" | "narrow";
@@ -867,7 +869,7 @@ export function MentionComposer(props: {
   const register = canvas?.register;
   const offer =
     props.composerId === "chats-lane-composer" &&
-    props.above &&
+    props.canvasQuestion &&
     available &&
     "target" in available &&
     available.target.kind === "data"
@@ -996,22 +998,30 @@ export function MentionComposer(props: {
         addFiles(files);
       }}
     >
-      {props.above || currentTabReference ? (
+      {props.above || currentTabReference || props.canvasQuestion ? (
         <div ref={aboveRef}>
           {linked &&
             available &&
             "target" in available &&
             available.target.kind === "data" &&
             available.target.recordId !== undefined &&
-            props.above && (
-              <strong
-                data-in-question=""
-                className="block px-2.5 pt-2 text-xs font-semibold text-hue-blue"
-              >
-                {canvas?.labels && canvas.labels.size > 1
-                  ? `${canvas.labels.size} live records in this question`
-                  : "Live record in this question"}
-              </strong>
+            props.canvasQuestion && (
+              <div data-in-question="" className="px-3 pt-2.5 text-xs font-semibold text-hue-blue">
+                {canvas?.labels && canvas.labels.size > 1 ? (
+                  `${canvas.labels.size} live records in this question`
+                ) : offer?.preview && draft.files.length === 1 && register ? (
+                  <details key={references} className="canvas-receipt">
+                    <summary>Live record in this question</summary>
+                    <p>{offer.preview}</p>
+                    <p>
+                      Edits don’t send messages. Linking a record doesn’t limit the agent’s
+                      workspace access.
+                    </p>
+                  </details>
+                ) : (
+                  "Live record in this question"
+                )}
+              </div>
             )}
           {props.above}
           {currentTabReference ? (
@@ -1317,6 +1327,7 @@ export function MentionComposer(props: {
       ) : null}
       {pollBlock}
       <div className="flex items-center gap-0.5 px-2 pb-2 pt-1">
+        {props.agentPicker?.(adding > 0)}
         {addItems.length ? (
           <Menu
             label="Add"
@@ -1365,31 +1376,6 @@ export function MentionComposer(props: {
           disabled={sendDisabled}
         />
       </div>
-      {linked &&
-        draft.files.length === 1 &&
-        offer?.target.kind === "data" &&
-        offer.target.recordId !== undefined &&
-        register && (
-          <div className="canvas-receipt">
-            <strong>On send</strong>
-            <dl>
-              <dt>Your words</dt>
-              <dd>{text || "Type a question above"}</dd>
-              <dt>Live link</dt>
-              <dd>{offer.label}</dd>
-              {offer.preview && (
-                <>
-                  <dt>Record now</dt>
-                  <dd>{offer.preview}</dd>
-                </>
-              )}
-            </dl>
-            <p>
-              Edits don’t send messages. Linking a record doesn’t limit the agent’s workspace
-              access.
-            </p>
-          </div>
-        )}
     </form>
   );
   return (

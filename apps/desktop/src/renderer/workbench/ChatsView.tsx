@@ -582,6 +582,7 @@ export function ChatsView(props: {
   sidePane?: boolean;
   canvas?: boolean;
   compactChat?: boolean;
+  agentSwitcher?: import("./CanvasBar").AgentSwitcher;
   trustRequired?: boolean;
   currentTabReference?:
     | { path: string; label: string }
@@ -4904,7 +4905,7 @@ export function ChatsView(props: {
         <ChatHeader
           label={
             props.compactChat && agentDm
-              ? "Not following anything"
+              ? "Not watching"
               : channelAgent
                 ? channelAgent.label
                 : nav.channel.name
@@ -5089,6 +5090,8 @@ export function ChatsView(props: {
           <ChatLane
             workspaceId={workspaceId}
             channel={nav.channel}
+            agentSwitcher={agentDm ? props.agentSwitcher : undefined}
+            selectedAgent={channelSettingsAgent}
             record={
               props.canvas &&
               tabReference &&
@@ -5101,10 +5104,11 @@ export function ChatsView(props: {
                 ? { target: tabReference.target, version: tabReference.version }
                 : undefined
             }
+            canAsk={!!(props.canvas && agentDm && channelSettingsAgent?.enabled)}
             access={
               props.canvas && agentDm && channelSettingsAgent?.enabled
-                ? props.trustRequired
-                  ? "Restricted mode holds the request until you trust this workspace"
+                ? props.trustRequired && channelSettingsAgent.launch
+                  ? undefined
                   : channelSettingsAgent.launch && "tool" in channelSettingsAgent.launch
                     ? `${channelAgent?.label ?? "This agent"} can read and change workspace data${channelSettingsAgent.allowShell ? " and run commands" : ""}`
                     : "Access depends on the connected tool"

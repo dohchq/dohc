@@ -1070,7 +1070,13 @@ export const EditorTabs = memo(function EditorTabs(props: {
             key={tab.path}
             groupId={props.groupId}
             path={tab.path}
-            label={props.tabLabels?.get(tab.path)}
+            label={
+              props.onExpand &&
+              props.tabs.length === 1 &&
+              props.tabGlyphs?.get(tab.path) === "agent"
+                ? "Agent chat"
+                : props.tabLabels?.get(tab.path)
+            }
             {...tabMark(tab.path, props.files, props.tabGlyphs?.get(tab.path), props.tabIcons)}
             folder={folders.get(tab.path) || undefined}
             active={tab.path === props.activeTab}

@@ -33,6 +33,8 @@ Mark one guest as paid. Open **Guests** in dohc and look for the same checkmark.
 
 Open one guest's record in your Data Collection. On the canvas, choose **Add chat** and select your agent. Use the **+** beside **Record in Guests**. Check the link in your draft. You can remove it before you send.
 
+To switch agents, choose the name below your message. Each chat keeps its own draft and links while the workspace is open. Switching leaves any running agent at work.
+
 Short lists with only text fields can appear as cards beside an agent. Choose **Ask** on a card to link that record and type your question in the chat. Choose **Expand widget** to work in the full grid again.
 
 The link opens the live record. If you edit it while the agent works, the agent may read the newer version. An edit alone doesn’t send a message. Use **Stop** on the canvas to interrupt a running agent, even when another widget is expanded.

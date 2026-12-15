@@ -46,6 +46,7 @@ import { useAgentOffer } from "./AgentOffer";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { DecisionStatus } from "./ChatPosts";
 import { DECLINE_POLL_BODY, MultiPollDock, useBatchPolls } from "./MultiPollDock";
+import { AgentPicker, type AgentSwitcher } from "./CanvasBar";
 import { COLLECTION_CHANGE_FILE } from "../collections/collectionChangeFlow";
 import { CollectionChangeCard } from "./CollectionChangeCard";
 import {
@@ -128,6 +129,9 @@ export function ChatLane(props: {
   // with the action that fixes it.
   notice?: ReactNode;
   access?: string;
+  canAsk?: boolean;
+  agentSwitcher?: AgentSwitcher;
+  selectedAgent?: import("../../settings/userSettings").Agent;
   record?: { target: Extract<CurrentWorkTarget, { kind: "data" }>; version: number };
   // A message to land on once it loads, such as the reply a notice named.
   // One the lane does not hold leaves it at its end, and says so.
@@ -175,6 +179,17 @@ export function ChatLane(props: {
   const token = useRef(0);
   const listRef = useRef<ChatMessageListHandle | null>(null);
   const composerHandle = useRef<MentionComposerHandle>(null);
+  const { agentSwitcher } = props;
+  useEffect(() => {
+    if (!agentSwitcher || agentSwitcher.focusDraft.current !== agentSwitcher.path) return;
+    agentSwitcher.focusDraft.current = null;
+    const focused = document.activeElement;
+    if (
+      focused === document.body ||
+      focused?.matches('[data-editor-group-id][data-active="true"],.canvas-agent-picker')
+    )
+      composerHandle.current?.focusEnd();
+  }, [agentSwitcher]);
   // Lands once per message asked for: scrolls to it, washes it and moves
   // focus to it.
   const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
@@ -926,6 +941,24 @@ export function ChatLane(props: {
                 {(value) => (
                   <MentionComposer
                     pinned
+                    canvasQuestion={props.canAsk}
+                    agentPicker={
+                      agentSwitcher &&
+                      ((adding) => (
+                        <AgentPicker
+                          switcher={agentSwitcher}
+                          agent={props.selectedAgent}
+                          name={props.agentName ?? "Agent"}
+                          blocked={
+                            adding
+                              ? "Wait for the attachment to finish"
+                              : batch.active && batch.drafts.size
+                                ? "Finish your poll answers before switching"
+                                : null
+                          }
+                        />
+                      ))
+                    }
                     above={
                       props.access || recordChanged ? (
                         <div className="space-y-1 px-2.5 pt-2 text-xs leading-4 text-muted">

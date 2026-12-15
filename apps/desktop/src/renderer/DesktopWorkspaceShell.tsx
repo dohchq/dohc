@@ -124,7 +124,7 @@ import { SyncedDeletionRevivalError } from "../workspaces/syncedDeletionRefusal"
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
 import { useDirectListRecovery, useDirectUnread } from "./workbench/directConversations";
 import { archivedChatsFor, hiddenChatsFor } from "../settings/archivedChats";
-import { countActiveChatUnreads } from "./workbench/agentChat";
+import { countActiveChatUnreads, orderAgentChats } from "./workbench/agentChat";
 import { othersInWorkspace } from "./workbench/GroupSettingsDialog";
 import { NewGroupDialog, type GroupType, type NewGroupAccess } from "./workbench/NewGroupDialog";
 import { ChatUnreadWatcher, NO_CHAT_UNREAD } from "./shell/chatUnread";
@@ -379,7 +379,7 @@ import { IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { EditorTabs } from "./workbench/EditorTabs";
 import { EditorGroupFrame, OwnActionsRow } from "./workbench/tabRowActions";
 import { EditorGroupLayout } from "./workbench/EditorGroupLayout";
-import { CanvasBar, CanvasChat } from "./workbench/CanvasBar";
+import { CanvasBar, CanvasChat, type AgentSwitcher } from "./workbench/CanvasBar";
 import {
   EmptyEditorGroup,
   type HomeApp,
@@ -5642,6 +5642,16 @@ function WorkspaceShell(props: {
   const [chatUnread, setChatUnread] = useState({ workspaceId, chats: NO_CHAT_UNREAD });
   const chatUnreadTriggerRef = useRef<() => void>(() => undefined);
   const [canvasChatPicker, setCanvasChatPicker] = useState(false);
+  const focusAgentDraft = useRef<string | null>(null);
+  const [switchBlocks, setSwitchBlocks] = useState(() => new Map<string, string>());
+  const blockAgentSwitch = useCallback((path: string, reason: string | null) => {
+    setSwitchBlocks((prev) => {
+      const next = new Map(prev);
+      if (reason) next.set(path, reason);
+      else next.delete(path);
+      return next;
+    });
+  }, []);
   const workspaceChatUnread =
     workspaceIsReady && chatUnread.workspaceId === workspaceId ? chatUnread.chats : NO_CHAT_UNREAD;
   const chatEditors = useChatEditorTabs({
@@ -9576,6 +9586,58 @@ function WorkspaceShell(props: {
     !workspaceStopped &&
     !(shareView && !membershipView);
 
+  const canvasRows = () =>
+    workspaceChatRows({
+      workspaceId,
+      chats: workspaceChatUnread,
+      userSettings: props.userSettings?.settings,
+      agentFilter: chatAgentFilter,
+    });
+  const agentWidget = wb.editorGroups.find(
+    (group) => group.activeTab && chatEditors.glyphs.get(group.activeTab) === "agent",
+  );
+  function showAgent(path: string, from: string | null | undefined) {
+    const current = wbRef.current;
+    const slot = current.editorGroups.find((group) => group.activeTab === from);
+    if (!from || !slot) return addWidget(path);
+    if (switchBlocks.has(from)) return;
+    const owner = current.editorGroups.find((group) => group.tabs.some((tab) => tab.path === path));
+    const destination = owner ?? slot;
+    focusAgentDraft.current = path;
+    invalidateDeferredFileOpenForGroupChange(current.activeEditorGroup, destination.id);
+    // A conversation can already be open in another group. Focus its owner
+    // instead of mounting a second copy that could overwrite the same draft.
+    openVirtualTab(
+      path,
+      false,
+      (state) => activateTab(owner ? state : replaceTab(state, from, path), destination.id, path),
+      destination.id,
+    );
+    if (expandedId) setExpanded({ groupId: destination.id, path });
+  }
+  function agentSwitcher(path: string): AgentSwitcher {
+    return {
+      path,
+      focusDraft: focusAgentDraft,
+      refresh: () => chatUnreadTriggerRef.current(),
+      connect: openAddAgent,
+      block: blockAgentSwitch,
+      choices: () =>
+        orderAgentChats(
+          canvasRows().flatMap(({ nav, running, unread }) =>
+            nav.level === "channel" ? [{ ...nav.channel, running, unread }] : [],
+          ),
+          settingsAgents,
+        ).map((channel) => ({
+          path: chatTabPath({ kind: "channel", id: channel.id }),
+          name: channel.name,
+          agent: settingsAgents.find((a) => a.id === channel.agentId),
+          running: channel.running,
+          unread: channel.unread,
+          select: () => showAgent(chatEditors.prepare({ level: "channel", channel }), path),
+        })),
+    };
+  }
   function renderChat(path: string, close: () => void, inDirectory = false): ReactNode {
     const entry = chatEditors.get(path);
     const directory = path === CHATS_TAB_PATH;
@@ -9585,6 +9647,11 @@ function WorkspaceShell(props: {
         {...chatsViewProps}
         currentTabReference={canvasReference}
         canvas={canvas}
+        agentSwitcher={
+          !shareView && !inDirectory && !directory && explorerChatsEnabled
+            ? agentSwitcher(path)
+            : undefined
+        }
         compactChat={
           canvas &&
           !expandedId &&
@@ -11267,23 +11334,32 @@ function WorkspaceShell(props: {
                                       active={activeAgentRun}
                                       onError={reportChatsError}
                                       items={() => [
-                                        ...workspaceChatRows({
-                                          workspaceId,
-                                          chats: workspaceChatUnread,
-                                          userSettings: props.userSettings?.settings,
-                                          agentFilter: chatAgentFilter,
-                                        }).map(({ title, nav }) => ({
-                                          id:
-                                            nav.level === "channel"
-                                              ? nav.channel.id
-                                              : nav.conversationId,
-                                          label: title,
-                                          description:
-                                            nav.level === "channel" && nav.channel.kind === "agent"
-                                              ? "Agent chat"
-                                              : undefined,
-                                          onSelect: () => addWidget(chatEditors.prepare(nav)),
-                                        })),
+                                        ...canvasRows().map(({ title, nav }) => {
+                                          const agent =
+                                            nav.level === "channel" && nav.channel.kind === "agent";
+                                          const from = agentWidget?.activeTab;
+                                          const blocked =
+                                            agent && from ? switchBlocks.get(from) : undefined;
+                                          return {
+                                            id:
+                                              nav.level === "channel"
+                                                ? nav.channel.id
+                                                : nav.conversationId,
+                                            label: title,
+                                            description:
+                                              blocked ??
+                                              (agent
+                                                ? from
+                                                  ? "Switch agent chat"
+                                                  : "Agent chat"
+                                                : undefined),
+                                            disabled: !!blocked,
+                                            onSelect: () =>
+                                              agent
+                                                ? showAgent(chatEditors.prepare(nav), from)
+                                                : addWidget(chatEditors.prepare(nav)),
+                                          };
+                                        }),
                                         {
                                           id: "all",
                                           label: "All chats",
@@ -11754,6 +11830,12 @@ function WorkspaceShell(props: {
                                                         <div className="flex min-h-0 flex-1 flex-col">
                                                           {agentsRestricted ? (
                                                             <RestrictedAgentsBand
+                                                              compact={
+                                                                canvas &&
+                                                                chatEditors.glyphs.get(
+                                                                  groupTab.path,
+                                                                ) === "agent"
+                                                              }
                                                               asking={workspaceTrust.asking}
                                                               onTrust={() => void trustWorkspace()}
                                                             />
