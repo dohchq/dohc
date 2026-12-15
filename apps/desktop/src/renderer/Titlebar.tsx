@@ -211,13 +211,14 @@ export function Titlebar(props: {
         className="flex min-w-0 items-center gap-2"
         style={{ maxWidth: `calc(50vw - ${QUICK_OPEN_WIDTH} / 2 - ${leftInset} - 12px)` }}
       >
-        {/* The product word only before a workspace is open; after that the
-            workspace's own name says where the person is. */}
         <span aria-hidden className="flex shrink-0 items-center gap-1.5 text-ink">
-          <DohcMark size={15} className="shrink-0" />
-          {props.workspace ? null : (
-            <span className="text-[13px] font-semibold tracking-tight">dohc</span>
-          )}
+          <DohcMark size={18} className="shrink-0" />
+          <span
+            className={`text-[18px] font-semibold tracking-[-.065em] ${props.workspace ? "max-[1100px]:hidden" : ""}`}
+          >
+            dohc
+          </span>
+          {props.workspace && <span className="ml-1 text-muted/60 max-[1100px]:hidden">/</span>}
         </span>
         {/* Every packaged 0.x release is an alpha, so the build says so beside the mark. */}
         {window.dohcDesktop?.isAlpha ? (

@@ -375,6 +375,7 @@ import { IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { EditorTabs } from "./workbench/EditorTabs";
 import { EditorGroupFrame, OwnActionsRow } from "./workbench/tabRowActions";
 import { EditorGroupLayout } from "./workbench/EditorGroupLayout";
+import { CanvasBar } from "./workbench/CanvasBar";
 import {
   EmptyEditorGroup,
   type HomeApp,
@@ -503,6 +504,7 @@ import {
   openTabToRight,
   chatTabPath,
   resizeEditorGroups,
+  reorderEditorGroup,
   moveTabToNewGroup,
   newPageTabPath,
   replaceTab,
@@ -2147,6 +2149,28 @@ function WorkspaceShell(props: {
   const { markdownWikilinkFiles, conflictSummaries, hasMarkdownPath, graphRefreshKey } = fileIndex;
 
   const focusedTabPath = activeTabPath(wb);
+  const [expanded, setExpanded] = useState<{ groupId: string; path: string } | null>(null);
+  const canvas = wb.editorGroups.length > 1;
+  const expandedId =
+    canvas && expanded?.groupId === wb.activeEditorGroup && expanded.path === focusedTabPath
+      ? expanded.groupId
+      : null;
+  // A navigation to a different object always leaves focus mode.
+  if (expanded && !expandedId) setExpanded(null);
+  useEffect(() => {
+    if (!expandedId) return;
+    const leave = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !event.isComposing &&
+        !document.querySelector('[role="dialog"],[role="menu"],dialog[open]')
+      )
+        setExpanded(null);
+    };
+    window.addEventListener("keydown", leave);
+    return () => window.removeEventListener("keydown", leave);
+  }, [expandedId]);
   const {
     tabLabels: knownTabLabels,
     rememberMomentDiffPath,
@@ -2162,9 +2186,20 @@ function WorkspaceShell(props: {
   // placement, because Electron reloads a <webview> whose element moves.
   const keptAppTabs = useRef<string[]>([]);
   const keptAppOrder = useRef<string[]>([]);
+  const closedTabs = useRef<ClosedTabs[]>([]);
+  const restoringTabs = useRef<ClosedTabs | null>(null);
+  const [, refreshClosedTabs] = useReducer((revision: number) => revision + 1, 0);
   const openTabPaths = new Set(
     wb.editorGroups.flatMap((group) => group.tabs.map((tab) => tab.path)),
   );
+  const lastClosed = closedTabs.current.at(-1);
+  const restorable =
+    lastClosed?.widgetSize && !lastClosed.tabs.some((tab) => openTabPaths.has(tab.path))
+      ? lastClosed
+      : null;
+  // Keep only the immediately undoable widget warm, within the normal app limit.
+  const tuckedApp = restorable?.tabs.find((tab) => tab.shown && parseTab(tab.path).kind === "site");
+  if (tuckedApp) openTabPaths.add(tuckedApp.path);
   keptAppTabs.current = keptAppTabs.current.filter((path) => openTabPaths.has(path));
   keptAppOrder.current = keptAppOrder.current.filter((path) => openTabPaths.has(path));
   const visibleAppPaths = new Set<string>();
@@ -2193,14 +2228,16 @@ function WorkspaceShell(props: {
       group.tabs.some((tab) => tab.path === path),
     );
     const group = wb.editorGroups[groupIndex];
-    if (app.kind !== "site" || app.siteRoot === null || !group) return [];
+    if (app.kind !== "site" || app.siteRoot === null) return [];
+    const groupId = group?.id ?? (tuckedApp?.path === path ? tuckedApp.groupId : undefined);
+    if (!groupId) return [];
     return [
       {
         path,
         siteRoot: app.siteRoot,
-        groupId: group.id,
+        groupId,
         groupIndex,
-        shown: group.activeTab === path,
+        shown: group?.activeTab === path && (!expandedId || expandedId === group.id),
       },
     ];
   });
@@ -2418,7 +2455,12 @@ function WorkspaceShell(props: {
     () => pinnedAppsFor(props.userSettings?.settings, workspaceId),
     [props.userSettings, workspaceId],
   );
-  const toggleSidePanel = useCallback(() => mutateWb(toggleSidebar), [mutateWb]);
+  const toggleSidePanel = useCallback(() => {
+    if (expandedId) {
+      setExpanded(null);
+      mutateWb((state) => ({ ...state, sidebarVisible: true }));
+    } else mutateWb(toggleSidebar);
+  }, [expandedId, mutateWb]);
 
   // A pin is a personal setting. Main applies each pin to the file as it is
   // now, so two quick pins both land; the root hears the save through the
@@ -4888,6 +4930,7 @@ function WorkspaceShell(props: {
                 title: request.title,
                 localApproval: request.localApproval,
                 instance: currentPaused.instance,
+                formSource: request.formSource ?? currentPaused.formSource,
                 surface: currentPaused.surface,
                 forMembers: currentPaused.forMembers,
               };
@@ -5436,7 +5479,7 @@ function WorkspaceShell(props: {
   );
   const openDataCollection = useCallback(
     (datasetPath: string, tableId: string) => {
-      openVirtualTab(transactionalCollectionTabPath(datasetPath, tableId), true);
+      openVirtualTab(transactionalCollectionTabPath(datasetPath, tableId), true, openTabOnce);
     },
     [openVirtualTab],
   );
@@ -6063,6 +6106,15 @@ function WorkspaceShell(props: {
     },
     [invalidateDeferredFileOpenForGroupChange, mutateWb],
   );
+  const expandWidget = useCallback(
+    (groupId: string) => {
+      const path = wbRef.current.editorGroups.find((group) => group.id === groupId)?.activeTab;
+      if (!path) return;
+      focusWorkbenchEditorGroup(groupId);
+      setExpanded({ groupId, path });
+    },
+    [focusWorkbenchEditorGroup],
+  );
 
   // Chats view "Files" grouping cross-link: a file-linked Chat opens where
   // it lives — the file (when it still resolves) plus the panel on the
@@ -6319,7 +6371,6 @@ function WorkspaceShell(props: {
   // re-render the whole strip on every shell render, incl. each 800ms dirty
   // flip while typing). Capture the requested tab objects and their owners
   // before the flush: a reopened tab or a tab moved later must stay.
-  const closedTabs = useRef<ClosedTabs[]>([]);
   const failedPathsRef = useRef(failedPaths);
   failedPathsRef.current = failedPaths;
   // A close the person asked for (Reopen closed tab remembers those) of a
@@ -6433,17 +6484,24 @@ function WorkspaceShell(props: {
   );
 
   const reopenClosedTab = useCallback(() => {
-    const closed = closedTabs.current.pop();
-    if (!closed) return;
+    // The last entry keeps its app mounted until the file check and restore commit together.
+    const closed = closedTabs.current.at(-1);
+    if (!closed || restoringTabs.current === closed) return;
     const reopen = (present: ReadonlySet<string> | null, reread: boolean) => {
+      if (restoringTabs.current === closed) restoringTabs.current = null;
+      if (closedTabs.current.at(-1) !== closed) return;
       const tabs = closed.tabs.filter(
         ({ path }) => !present || parseTab(path).kind !== "file" || present.has(path),
       );
-      if (reread && tabs.length < closed.tabs.length)
+      if (reread && tabs.length < closed.tabs.length) {
+        restoringTabs.current = closed;
         return void refreshFiles().then(
           (fresh) => reopen(new Set(fresh.files.map((file) => file.path)), false),
           () => reopen(null, false),
         );
+      }
+      closedTabs.current.pop();
+      refreshClosedTabs();
       if (tabs.length === 0) return reopenClosedTab();
       const reopened = reopenClosedTabs(wbRef.current, { ...closed, tabs });
       if (!reopened) {
@@ -6693,6 +6751,7 @@ function WorkspaceShell(props: {
       closedTabs.current = remapClosedTabs(closedTabs.current, (path) =>
         projectTreePath(path, changes),
       );
+      refreshClosedTabs();
     },
     [clearFailedMove, clearIdentity, mutateWb, workspaceId],
   );
@@ -10537,6 +10596,7 @@ function WorkspaceShell(props: {
         title: review.title,
         localApproval: review.localApproval,
         instance: review.instance,
+        formSource: review.formSource,
         surface: review.surface,
         forMembers: review.forMembers,
       };
@@ -10683,7 +10743,7 @@ function WorkspaceShell(props: {
                                 }
                               : undefined
                           }
-                          wb={wb}
+                          wb={expandedId ? { ...wb, sidebarVisible: false } : wb}
                           toggleSidePanel={toggleSidePanel}
                           mutateWb={mutateWb}
                           version={
@@ -10926,7 +10986,7 @@ function WorkspaceShell(props: {
                               openChatsTab();
                             }}
                             activeView={shownWb.activeView}
-                            sidebarVisible={wb.sidebarVisible}
+                            sidebarVisible={wb.sidebarVisible && !expandedId}
                             graphActive={graphActive}
                             showChats={showWorkspaceRailViews}
                             showSharing={showWorkspaceRailViews}
@@ -10935,6 +10995,11 @@ function WorkspaceShell(props: {
                             chatsActivity={chatRailUnread.activity}
                             onSelectView={(view) => {
                               if (view === "history") setHistoryScope(null);
+                              if (expandedId) {
+                                setExpanded(null);
+                                mutateWb((state) => showView(state, view));
+                                return;
+                              }
                               if (
                                 view === "chats" &&
                                 wb.sidebarVisible &&
@@ -10994,7 +11059,7 @@ function WorkspaceShell(props: {
                               />
                             }
                           >
-                            {wb.sidebarVisible ? (
+                            {wb.sidebarVisible && !expandedId ? (
                               <ShellSidePanel
                                 wb={shownWb}
                                 mutateWb={mutateWb}
@@ -11027,8 +11092,40 @@ function WorkspaceShell(props: {
                             {/* Editor area: independently active editor groups. Each group can
             host any tab surface, and its tab row carries the open
             document's actions. */}
-                            <main className="relative mb-2 mr-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-bg shadow-[0_0_0_1px_var(--dohc-line)]">
+                            <main
+                              className="relative mb-2 mr-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-bg shadow-[0_0_0_1px_var(--dohc-line)]"
+                              style={
+                                canvas && !expandedId
+                                  ? {
+                                      background:
+                                        "radial-gradient(var(--dohc-line) 0.8px, transparent 1px) 0 0 / 16px 16px, var(--dohc-bg)",
+                                    }
+                                  : undefined
+                              }
+                            >
+                              {(canvas || restorable) && (
+                                <CanvasBar
+                                  groups={wb.editorGroups}
+                                  labels={tabLabels}
+                                  active={wb.activeEditorGroup}
+                                  expanded={!!expandedId}
+                                  onRestore={restorable ? reopenClosedTab : undefined}
+                                  onReturn={() => setExpanded(null)}
+                                  onFocus={focusWorkbenchEditorGroup}
+                                  onMove={(id, index) => {
+                                    const current = wbRef.current;
+                                    const next = reorderEditorGroup(current, id, index);
+                                    if (next.activeEditorGroup !== current.activeEditorGroup)
+                                      invalidateDeferredFileOpenForGroupChange(
+                                        current.activeEditorGroup,
+                                        next.activeEditorGroup,
+                                      );
+                                    mutateWb(() => next);
+                                  }}
+                                />
+                              )}
                               <EditorGroupLayout
+                                expandedGroupId={expandedId}
                                 groups={wb.editorGroups.map((editorGroup, groupIndex) => {
                                   const isRightmostGroup =
                                     groupIndex === wb.editorGroups.length - 1;
@@ -11218,6 +11315,9 @@ function WorkspaceShell(props: {
                                             groupNumber={groupIndex + 1}
                                             onActivate={activateEditorTab}
                                             onPress={pressEditorTab}
+                                            onExpand={
+                                              canvas && !expandedId ? expandWidget : undefined
+                                            }
                                             onClose={closeFileTab}
                                             onContextMenu={showTabContextMenu}
                                             onMove={moveFileTab}
@@ -11709,6 +11809,12 @@ function WorkspaceShell(props: {
                                                               appReviewCollectionHost.openReview({
                                                                 workspaceId,
                                                                 appRoot,
+                                                                formSource: tabPath
+                                                                  ? {
+                                                                      groupId: editorGroup.id,
+                                                                      collection: tabPath,
+                                                                    }
+                                                                  : undefined,
                                                                 title,
                                                                 versionId: currentVersionId,
                                                                 localApproval: "tab",
@@ -13056,6 +13162,36 @@ function WorkspaceShell(props: {
                             visible={visible}
                             reportError={reportShellError}
                             access={appAccess}
+                            onLocalApproval={() => {
+                              const source = review.formSource;
+                              if (
+                                !source ||
+                                !visible ||
+                                review.surface !== "tab" ||
+                                review.versionId !== "main" ||
+                                shareView
+                              )
+                                return;
+                              const current = wbRef.current;
+                              const group = current.editorGroups.find(
+                                (entry) => entry.id === source.groupId,
+                              );
+                              if (
+                                group?.activeTab !== siteTabPath(review.appRoot) ||
+                                !group.tabs.some((tab) => tab.path === source.collection)
+                              )
+                                return;
+                              const id = crypto.randomUUID();
+                              mutateWb((state) =>
+                                moveTabToNewGroup(
+                                  state,
+                                  source.groupId,
+                                  source.collection,
+                                  id,
+                                  "preserve",
+                                ),
+                              );
+                            }}
                             onLocalChange={() => {
                               const approvalKey = `${review.surface}\0${review.versionId}\0${review.appRoot}`;
                               setLocalAppApprovals((current) => ({

@@ -11,6 +11,7 @@ export type AppReviewOpenRequest = {
   versionId: string;
   title: string;
   localApproval: "tab" | "browser" | null;
+  formSource?: { groupId: string; collection: string };
   forMembers?: boolean;
 };
 

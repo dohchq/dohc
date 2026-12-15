@@ -2,11 +2,16 @@
 import "./DesktopWorkspaceShell.testSupport";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { deferred } from "../testing/deferred";
 import type { ExplorerProps } from "./workbench/Explorer";
 import { siteTabPath } from "./workbench/workbenchState";
 import { makeBridge, renderShell, storedStateWithTabs } from "./DesktopWorkspaceShell.testHarness";
 
-const requested = vi.hoisted(() => ({ path: "", seedInvalidApp: false }));
+const requested = vi.hoisted(() => ({
+  path: "",
+  seedInvalidApp: false,
+  flush: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+}));
 vi.mock("./workbench/workbenchState", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./workbench/workbenchState")>();
   return {
@@ -35,8 +40,15 @@ vi.mock("./workbench/Explorer", () => ({
 // Keep the shell, its navigation callbacks and its authority gates real.
 // Leaf markers identify which component the switch actually mounts.
 vi.mock("./FileInspector", () => ({
-  FileInspector: (props: { path: string }) => (
-    <div data-testid="file-inspector" data-path={props.path} />
+  FileInspector: (props: {
+    path: string;
+    registerDraftFlush: (flush: (() => Promise<void>) | null) => void;
+  }) => (
+    <div
+      data-testid="file-inspector"
+      data-path={props.path}
+      ref={(node) => props.registerDraftFlush(node ? requested.flush : null)}
+    />
   ),
 }));
 vi.mock("./workbench/GraphView", () => ({
@@ -118,7 +130,90 @@ function shownAppPage(groupId: string): HTMLElement | null {
   return page?.querySelector<HTMLElement>('[data-testid="site-preview-page"]') ?? null;
 }
 
+function widgetPair(first: string, second: string) {
+  const state = storedStateWithTabs([first]);
+  state.editorGroups[0].size = 0.5;
+  state.editorGroups.push({ id: "next", size: 0.5, tabs: [second], activeTab: second });
+  return state;
+}
+
 describe("shell tab surfaces", () => {
+  it("keeps the same app while Restore checks for a file from its widget", async () => {
+    const state = widgetPair(siteTabPath("apps/trip"), "tab://graph");
+    const bridge = makeBridge(Promise.resolve(state));
+    renderShell(bridge);
+    const app = await screen.findByTestId("site-preview-page");
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    requested.path = "fresh.md";
+    fireEvent.click(screen.getByRole("button", { name: "Open test tab" }));
+    await screen.findByTestId("file-inspector");
+    const group = within(screen.getByTestId("editor-group-primary"));
+    fireEvent.keyDown(group.getByRole("tab", { name: "trip" }), { key: "Enter" });
+    await waitFor(() => expect(shownAppPage("primary")).toBe(app));
+    fireEvent.click(group.getByTestId("tabs-overflow"));
+    fireEvent.click(await screen.findByText("Close editor group"));
+    const restore = await screen.findByRole("button", { name: "Restore widget" });
+    expect(screen.getByTestId("site-preview-page")).toBe(app);
+    const listing = deferred<Awaited<ReturnType<typeof bridge.listWorkspaceFiles>>>();
+    bridge.listWorkspaceFiles.mockImplementationOnce(() => listing.promise);
+    fireEvent.click(restore);
+    await waitFor(() =>
+      expect(bridge.listWorkspaceFiles.mock.results.at(-1)?.value).toBe(listing.promise),
+    );
+    fireEvent.click(restore);
+    expect(screen.queryByTestId("site-preview-page")).toBe(app);
+    await act(async () =>
+      listing.resolve({
+        visibility: { status: "ready", rules: [] },
+        files: [{ path: "fresh.md", kind: "file" }],
+        folders: [],
+      }),
+    );
+    expect(shownAppPage("primary")).toBe(app);
+    const restored = within(screen.getByTestId("editor-group-primary"));
+    expect(restored.getByRole("tab", { name: "fresh" }).getAttribute("aria-selected")).toBe(
+      "false",
+    );
+    expect(screen.queryByRole("button", { name: "Restore widget" })).toBeNull();
+  });
+
+  it("keeps the dragged widget focused when a pending file open finishes saving", async () => {
+    const state = widgetPair("tab://graph", "a.md");
+    renderShell(makeBridge(Promise.resolve(state)));
+    const graph = await screen.findByTestId("graph-view");
+    await screen.findByTestId("file-inspector");
+    const saving = deferred<void>();
+    requested.flush.mockImplementationOnce(() => saving.promise);
+    requested.path = "a.md";
+    fireEvent.click(screen.getByRole("button", { name: "Open test tab" }));
+    expect(requested.flush).toHaveBeenCalled();
+    const target = screen.getByRole("button", { name: "Focus Graph" });
+    fireEvent.drop(target, { dataTransfer: { getData: () => "next" } });
+    const moved = screen.getByTestId("editor-group-next");
+    expect(moved.dataset.active).toBe("true");
+    await act(async () => saving.resolve());
+    expect(moved.dataset.active).toBe("true");
+    expect(screen.queryByTestId("graph-view")).toBe(graph);
+  });
+
+  it("keeps an app mounted, out of the way of an expanded neighbour and in its new position", async () => {
+    const state = widgetPair(siteTabPath("apps/trip"), "tab://graph");
+    renderShell(makeBridge(Promise.resolve(state)));
+    const app = await screen.findByTestId("site-preview-page");
+    const graph = await screen.findByTestId("graph-view");
+    const pane = within(screen.getByTestId("editor-group-next"));
+    fireEvent.click(pane.getByRole("button", { name: "Expand widget" }));
+    expect(shownAppPage("primary")).toBeNull();
+    expect(screen.getByTestId("site-preview-page")).toBe(app);
+    fireEvent.click(screen.getByRole("button", { name: "Back to canvas" }));
+    expect(shownAppPage("primary")).toBe(app);
+    fireEvent.click(screen.getByRole("button", { name: "Move widget left" }));
+    expect(
+      document.querySelector("[data-editor-group-id]")?.getAttribute("data-editor-group-id"),
+    ).toBe("next");
+    expect(shownAppPage("primary")).toBe(app);
+    expect(screen.getByTestId("graph-view")).toBe(graph);
+  });
   it("opens Home from New tab without closing the current file", async () => {
     renderShell(makeBridge(Promise.resolve(storedStateWithTabs([]))));
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));

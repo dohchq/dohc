@@ -225,10 +225,14 @@ export function CollectionFrame({
     <section
       {...rest}
       data-testid="collection-page"
+      data-has-panel={(!!panel && !panelHidden) || undefined}
       aria-label={name}
       className={`@container/collection flex min-h-0 min-w-0 flex-1 flex-col bg-bg${className ? ` ${className}` : ""}`}
     >
-      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 pt-3 @min-[520px]/collection:px-4 @min-[520px]/collection:pt-4">
+      <header
+        data-collection-heading=""
+        className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 pt-3 @min-[520px]/collection:px-4 @min-[520px]/collection:pt-4"
+      >
         <div className="flex min-w-0 flex-[999_1_224px] items-center gap-x-2.5 @max-[520px]/collection:grid @max-[520px]/collection:flex-[999_1_125px] @max-[520px]/collection:grid-cols-[auto_minmax(0,1fr)] @max-[520px]/collection:gap-x-2">
           {onSetIcon ? (
             <>
@@ -339,7 +343,7 @@ export function CollectionFrame({
         fewer than 192px would be left for the tabs. The tabs take the row's spare room, so they scroll last.
         Each part draws the hairline under itself, so the line is whole on one row and on two.
       */}
-      <div className="flex shrink-0 flex-wrap items-stretch pt-2">
+      <div data-view-tools="" className="flex shrink-0 flex-wrap items-stretch pt-2">
         <div className="flex min-w-48 flex-[999_1_0%] items-center gap-1 border-b border-line pl-3">
           <ViewTabs
             tabs={tabs}

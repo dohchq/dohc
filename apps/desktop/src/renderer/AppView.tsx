@@ -316,7 +316,11 @@ export function useAppView(options: {
       else if (event.key === "F6") {
         // F6 moves with the keyboard, so the toolbar shows where focus landed.
         document.documentElement.toggleAttribute(KEYBOARD_NAV_ATTRIBUTE, true);
-        toolbarStart.current?.focus();
+        const reload = toolbarStart.current;
+        const tools = reload?.closest("[data-app-tools=compact]");
+        (
+          tools?.querySelector<HTMLElement>("button[data-status]:not(:disabled)") ?? reload
+        )?.focus();
       } else {
         window.dispatchEvent(
           new KeyboardEvent("keydown", {

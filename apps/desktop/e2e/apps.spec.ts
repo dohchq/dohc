@@ -75,15 +75,55 @@ test("@apps New app keeps the list on cancel, then saves a local form response i
     await expect
       .poll(() => inForm("document.querySelector('button[type=submit]')?.disabled"))
       .toBe(false);
+    const guestId = () =>
+      view.evaluate((element) =>
+        (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
+      );
+    const id = await guestId();
+    await expect(choir).toBeVisible();
+    await view.focus();
+    await inForm("document.querySelector('input').focus()");
+    await expect.poll(() => inForm("document.activeElement?.tagName")).toBe("INPUT");
     await inForm(
-      "document.querySelector('input').value = 'River'; document.querySelector('form').requestSubmit()",
+      "document.activeElement.value = 'River'; document.activeElement.setSelectionRange(2, 2)",
     );
+    const expand = page.getByRole("button", { name: "Expand widget", exact: true });
+    const back = page.getByRole("button", { name: "Back to canvas", exact: true });
+    await expand.first().click();
+    await expect(choir).toBeHidden();
+    await expect(view).toBeVisible();
+    await expect.poll(() => inForm("document.activeElement?.tagName")).toBe("INPUT");
+    await back.click();
+    await expect.poll(() => inForm("document.activeElement?.tagName")).toBe("INPUT");
+    expect(await inForm("document.activeElement.selectionStart")).toBe(2);
+    await expand.last().click();
+    await expect(view).toBeHidden();
+    await expect(choir).toBeVisible();
+    await back.click();
+    await page.getByRole("button", { name: "Move widget left" }).click();
+    await expect(view).toBeVisible();
+    expect(await guestId()).toBe(id);
+    await page.getByRole("button", { name: "Close Choir form", exact: true }).click();
+    await expect(view).toBeHidden();
+    await page.getByRole("button", { name: "Restore widget" }).click();
+    await expect(view).toBeVisible();
+    expect(await guestId()).toBe(id);
+    await app.evaluate(({ webContents }, guestId) => {
+      const guest = webContents.fromId(guestId)!;
+      guest.focus();
+      guest.sendInputEvent({ type: "keyDown", keyCode: "F6" });
+      guest.sendInputEvent({ type: "keyUp", keyCode: "F6" });
+    }, id);
+    await expect(page.getByTestId("site-preview-header").locator("button:focus")).toHaveCount(1);
+    expect(await inForm("document.querySelector('input').value")).toBe("River");
+    await inForm("document.querySelector('form').requestSubmit()");
     await expect
       .poll(() => inForm("document.querySelector('[role=status]')?.textContent"))
       .toBe("Response received.");
-    await page.getByRole("button", { name: "View records", exact: true }).click();
     const cell = await fieldCells(choir, "Name");
     await expect(cell).toHaveText(["River"]);
+    await page.getByRole("button", { name: "View records", exact: true }).click();
+    await expect(choir).toHaveCount(1);
     await editCell(choir, cell, "River Park");
     await expect(cell).toHaveText(["River Park"]);
     await choir.getByRole("button", { name: "Undo last edit" }).click();
