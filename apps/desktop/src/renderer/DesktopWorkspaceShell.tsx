@@ -10850,7 +10850,8 @@ function WorkspaceShell(props: {
     ? undefined
     : (version: { id: string; name: string }) =>
         openShareDialog({ kind: "version", versionId: version.id, versionName: version.name });
-  const shell = (
+  // Keep this JSX in its own function to bound the React linter's memory use.
+  const renderShell = () => (
     <>
       {workspaceIsReady && !shareView ? (
         <LiveRecoveryPackageNotices
@@ -13615,7 +13616,7 @@ function WorkspaceShell(props: {
       clear={clearIdentity}
     >
       <AppReviewCollectionContext.Provider value={appReviewCollectionHost}>
-        {shell}
+        {renderShell()}
       </AppReviewCollectionContext.Provider>
     </AgentThreadLinesProvider>
   );
