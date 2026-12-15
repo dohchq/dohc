@@ -31,7 +31,11 @@ Mark one guest as paid. Open **Guests** in dohc and look for the same checkmark.
 
 ### Hand off one guest
 
-Open one guest's record in your Data Collection. In the sidebar, right-click your agent's chat and choose **Open beside**. Use the **+** beside **Record in Guests**. Check the link in your draft. You can remove it before you send.
+Open one guest's record in your Data Collection. On the canvas, choose **Add chat** and select your agent. Use the **+** beside **Record in Guests**. Check the link in your draft. You can remove it before you send.
+
+Short lists with only text fields can appear as cards beside an agent. Choose **Ask** on a card to link that record and type your question in the chat. Choose **Expand widget** to work in the full grid again.
+
+The link opens the live record. If you edit it while the agent works, the agent may read the newer version. An edit alone doesn’t send a message. Use **Stop** on the canvas to interrupt a running agent, even when another widget is expanded.
 
 Ask your agent to fix a spelling mistake and keep your Paid choice. The link points to that record even if two guests have the same name. It gives the agent no new access. Check the result in the Collection's **History**. Expand the edit to see what changed and choose **Undo edit** to reverse it.
 

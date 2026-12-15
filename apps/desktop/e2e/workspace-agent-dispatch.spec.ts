@@ -296,6 +296,70 @@ test("Stop in the agent's chat ends its live run and returns to the composer", a
   }
 });
 
+test("Ask about a record keeps the draft and waits for Send", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, temp);
+    await trustOpenWorkspace(desktop);
+    await page.keyboard.press("ControlOrMeta+k");
+    await page
+      .getByTestId("command-palette")
+      .getByRole("option", { name: "New Collection", exact: true })
+      .click();
+    const create = page.getByTestId("new-collection-dialog");
+    await create.getByLabel("Collection name").fill("Volunteers");
+    await create.getByTestId("new-collection-create").click();
+    const list = page.getByRole("region", { name: "Volunteers", exact: true });
+    await list.getByRole("grid").getByRole("button", { name: "Add field" }).click();
+    const fields = page.getByRole("dialog", { name: "Fields and names" });
+    await fields.getByRole("textbox", { name: "Name", exact: true }).fill("Role");
+    await fields.getByRole("button", { name: "Review change", exact: true }).click();
+    const review = page.getByRole("dialog", { name: "Review Collection change" });
+    await review.getByLabel("I reviewed this change and its effect on existing data").check();
+    await review.getByRole("button", { name: "Approve change", exact: true }).click();
+    await expect(review).toBeHidden();
+    await createRecord(list, "Mia");
+    await editCell(list, await fieldCells(list, "Role"), "Registration desk");
+    await createRecord(list, "Theo");
+    await expect(await fieldCells(list, "Name")).toHaveText(["Mia", "Theo"]);
+    const bar = page.getByRole("group", { name: "Canvas", exact: true });
+    await bar.getByRole("button", { name: "Add chat" }).click();
+    await page.getByRole("menuitem", { name: /Nova/ }).click();
+    const box = page.getByTestId("chats-lane-composer");
+    await box.fill("Where do I need help?");
+    const ask = page.getByRole("button", { name: "Ask about Mia" });
+    await ask.click();
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue("Where do I need help?");
+    await expect(page.getByText("Mia · Registration desk", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Ask about Theo" }).click();
+    const chips = page.getByTestId("chats-lane-added-link");
+    await expect(chips).toHaveText(["1 · Mia", "2 · Theo"]);
+    await expect(page.getByText("2 live records in this question")).toBeVisible();
+    const marks = page.getByText("In your question", { exact: true });
+    await expect(marks).toHaveCount(2);
+    await chips.filter({ hasText: "Theo" }).getByRole("button", { name: "Remove link" }).click();
+    await expect(chips).toHaveText([/Mia/]);
+    await expect(marks).toHaveCount(1);
+    await expect(page.getByText("Mia · Registration desk", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Remove link" }).click();
+    await expect(page.getByText("In your question", { exact: true })).toBeHidden();
+    await ask.click();
+    await expect(page.getByText("In your question", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("chats-lane-message")).toHaveCount(0);
+    await box.press("Enter");
+    const stop = bar.getByRole("button", { name: "Stop", exact: true });
+    await stop.click();
+    await expect(stop).toHaveCount(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
 test("a chat widget notices a linked record edit and Stop stays reachable in an expanded Collection", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -325,6 +389,7 @@ test("a chat widget notices a linked record edit and Stop stays reachable in an 
     await expect(page.getByRole("list", { name: "Added links and files" })).toContainText(
       "Record in Feedback",
     );
+    await expect(page.getByText("Live record in this question", { exact: true })).toBeVisible();
     const stop = bar.getByRole("button", { name: "Stop", exact: true });
     await expect(stop).toHaveCount(0);
     await box.press("Enter");
@@ -342,6 +407,10 @@ test("a chat widget notices a linked record edit and Stop stays reachable in an 
     await stop.click();
     await expect(stop).toHaveCount(0);
     await bar.getByRole("button", { name: "Back to canvas" }).click();
+    await expect(box).toHaveValue("Another detail");
+    await bar.getByRole("button", { name: "Canvas", exact: true }).click();
+    await bar.getByRole("button", { name: "Add widget" }).click();
+    await expect(page.getByTestId("start-surface")).toBeInViewport({ ratio: 0.9 });
     await expect(box).toHaveValue("Another detail");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

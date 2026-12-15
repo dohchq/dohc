@@ -437,7 +437,8 @@ export function explorerAppRow(page: Page, root: string) {
 export async function showSidebar(page: Page): Promise<Locator> {
   const toggle = page.getByTestId("titlebar-primary-sidebar");
   if ((await toggle.getAttribute("aria-pressed")) !== "true") {
-    await toggle.click();
+    const brand = page.getByRole("button", { name: "Show workspace tools" });
+    await ((await brand.isVisible()) ? brand : toggle).click();
   }
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   const panel = page.getByTestId(desktopPins.sidePanel);
@@ -451,6 +452,8 @@ async function openRailPanel(
   view: "explorer" | "search" | "chats" | "history" | "sharing",
 ): Promise<Locator> {
   const button = page.getByTestId(activityPin(view === "chats" ? "chat-list" : view));
+  const brand = page.getByRole("button", { name: "Show workspace tools" });
+  if (await brand.isVisible()) await brand.click();
   if ((await button.getAttribute("aria-pressed")) !== "true") {
     await button.click();
   }

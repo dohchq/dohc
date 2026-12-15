@@ -266,7 +266,11 @@ import { useRequestSequence } from "./useRequestSequence";
 import { knownPersonalAgents, usePersonalAgents } from "./usePersonalAgents";
 import { personalAgentName, setPersonalAgents } from "./workbench/chosenColors";
 import { MessageLinks, useMessageLinkMaker } from "./workbench/messageLinks";
-import { WorkReferences, useWorkReferenceLinks } from "./workbench/workReferences";
+import {
+  type CanvasQuestion,
+  WorkReferences,
+  useWorkReferenceLinks,
+} from "./workbench/workReferences";
 import { CommandPalette, renderCommandIcon, type Command } from "./CommandPalette";
 import {
   isCommandAvailable,
@@ -5762,22 +5766,36 @@ function WorkspaceShell(props: {
     setChatsThreadRevision((current) => current + 1);
   }, []);
   const openChatsNavInTab = chatEditors.open;
-  function addChatWidget(nav: ChatsNav) {
-    const path = chatEditors.prepare(nav);
+  function addWidget(path: string, besideApp?: string) {
     const id = crypto.randomUUID();
     openVirtualTab(path, false, (state, target) => {
-      if (allTabs(state).some((tab) => tab.path === target) || !activeTabPath(state))
+      const shown = state.editorGroups.find((group) => group.activeTab === target);
+      if (shown) return focusEditorGroup(state, shown.id);
+      if (!besideApp && (!activeTabPath(state) || activeTabPath(state) === HOME_TAB_PATH))
         return openTabOnce(state, target);
+      const existing =
+        target !== HOME_TAB_PATH &&
+        state.editorGroups.find((group) => group.tabs.some((tab) => tab.path === target));
       const last = state.editorGroups.at(-1)!;
-      const next = openTabBeside(state, target, id, last.id);
+      const next = existing
+        ? moveTabToNewGroup(state, existing.id, target, id)
+        : openTabBeside(state, target, id, last.id);
       if (next === state || next.editorGroups.length !== state.editorGroups.length + 1) return next;
-      // Give a new conversation an equal share while preserving existing proportions.
+      // Give the new widget an equal share while preserving existing proportions.
       const size = 1 / next.editorGroups.length;
+      const source = besideApp
+        ? state.editorGroups.findIndex((g) => g.activeTab === besideApp)
+        : -1;
+      const placed = source >= 0 ? reorderEditorGroup(next, id, source + 1) : next;
       return {
-        ...next,
-        editorGroups: next.editorGroups.map((group, i) => ({
+        ...placed,
+        sidebarVisible: state.editorGroups.length > 1 && state.sidebarVisible,
+        editorGroups: placed.editorGroups.map((group) => ({
           ...group,
-          size: group.id === id ? size : state.editorGroups[i].size * (1 - size),
+          size:
+            group.id === id
+              ? size
+              : state.editorGroups.find((g) => g.id === group.id)!.size * (1 - size),
         })),
       };
     });
@@ -9049,6 +9067,14 @@ function WorkspaceShell(props: {
       <EmptyEditorGroup
         platform={bridge().platform}
         create={startActions}
+        onForm={createsApps && !shareView ? () => setDialog("newApp", "form") : undefined}
+        onPair={
+          !shareView && !workspaceStopped
+            ? (app, records) => {
+                if (openVirtualTab(app, false, openTabOnce)) addWidget(records, app);
+              }
+            : undefined
+        }
         recent={wb.recentFiles}
         files={fileListingCommit ? files : null}
         onOpen={openHomeTarget}
@@ -9559,6 +9585,13 @@ function WorkspaceShell(props: {
         {...chatsViewProps}
         currentTabReference={canvasReference}
         canvas={canvas}
+        compactChat={
+          canvas &&
+          !expandedId &&
+          !inDirectory &&
+          wb.editorGroups.some((group) => group.activeTab === path && group.tabs.length === 1)
+        }
+        trustRequired={workspaceTrust.trusted === false}
         viewCache={chatViewCacheRef.current}
         cachedOverview={sidebarCache.chats}
         onOverviewSnapshot={saveChatsSidebarSnapshot}
@@ -9594,6 +9627,16 @@ function WorkspaceShell(props: {
       />
     );
   }
+  const chatAgentFilter = useMemo(
+    () => ({
+      inJoinedWorkspace: membershipView,
+      joinedEnded: shareViewEnded,
+      hasSettings: props.userSettings != null,
+      settingsAgents,
+      personalRosterHolds: (id: string) => personalRoster?.some((a) => a.agentId === id) ?? null,
+    }),
+    [membershipView, shareViewEnded, props.userSettings, settingsAgents, personalRoster],
+  );
   const chatsPanelView = useMemo(
     () => (
       <ExplorerChatsSection
@@ -9602,13 +9645,7 @@ function WorkspaceShell(props: {
         unavailableCopy={captureDecided && !chatsAvailable ? chatsOffCopy(syncStatus) : undefined}
         chats={workspaceChatUnread}
         userSettings={props.userSettings?.settings}
-        agentFilter={{
-          inJoinedWorkspace: membershipView,
-          joinedEnded: shareViewEnded,
-          hasSettings: props.userSettings != null,
-          settingsAgents,
-          personalRosterHolds: (id) => personalRoster?.some((a) => a.agentId === id) ?? null,
-        }}
+        agentFilter={chatAgentFilter}
         activeChatPath={aboutPath}
         activeSidePanePath={wb.aboutVisible ? sidePaneChatPath : null}
         onOpenChat={openChatsNavFromSidebar}
@@ -9633,9 +9670,7 @@ function WorkspaceShell(props: {
       workspaceChatUnread,
       props.userSettings,
       membershipView,
-      shareViewEnded,
-      settingsAgents,
-      personalRoster,
+      chatAgentFilter,
       aboutPath,
       wb.aboutVisible,
       sidePaneChatPath,
@@ -9652,12 +9687,23 @@ function WorkspaceShell(props: {
   const preloadGraph = useCallback(() => preloadViewForTab(GRAPH_TAB_PATH), []);
   type DataTarget = Extract<CurrentWorkTarget, { kind: "data" }>;
   const [currentData, setCurrentData] = useState<DataTarget | null>(null);
-  const [canvasData, setCanvasData] = useState<{ target: DataTarget; version?: number } | null>(
-    null,
+  const [canvasData, setCanvasData] = useState<{
+    target: DataTarget;
+    version?: number;
+    preview?: string;
+    labels?: ReadonlyMap<string, string>;
+  } | null>(null);
+  const reportCanvasData = useCallback(
+    (
+      target: DataTarget | null,
+      version?: number,
+      preview?: string,
+      labels?: ReadonlyMap<string, string>,
+    ) => {
+      setCanvasData(target ? { target, version, preview, labels } : null);
+    },
+    [],
   );
-  const reportCanvasData = useCallback((target: DataTarget | null, version?: number) => {
-    setCanvasData(target ? { target, version } : null);
-  }, []);
   // A link is offered only when its source is unambiguous. A selected row still has
   // to be loaded and verified by the Collection before its target can be used.
   const dataWidgets =
@@ -9669,6 +9715,13 @@ function WorkspaceShell(props: {
         )
       : [];
   const source = dataWidgets.length === 1 ? dataWidgets[0] : null;
+  const [composer, register] = useState<CanvasQuestion | null>(null);
+  const questions = useMemo(
+    () => ({ composer, register, labels: canvasData?.labels }),
+    [composer, canvasData?.labels],
+  );
+  const oneChat =
+    source && wb.editorGroups.filter((g) => parseTab(g.activeTab)?.kind === "chat").length === 1;
   const canvasReference = useMemo(() => {
     if (!source?.activeTab || !canvasData) return null;
     const { target, version } = canvasData;
@@ -9681,6 +9734,7 @@ function WorkspaceShell(props: {
     return {
       target,
       label: target.recordId !== undefined ? `Record in ${name}` : `Collection · ${name}`,
+      preview: canvasData.preview,
       epoch: versionEpoch,
       version,
     };
@@ -10751,6 +10805,13 @@ function WorkspaceShell(props: {
                     <ShellNoticeClear.Provider value={clearIdentity}>
                       <div
                         data-testid="workspace-shell"
+                        data-board={
+                          (!shareView &&
+                            !expandedId &&
+                            (canvas || !focusedTabPath || focusedTabPath === HOME_TAB_PATH)) ||
+                          undefined
+                        }
+                        data-tools={wb.sidebarVisible || undefined}
                         ref={focusRoot}
                         tabIndex={-1}
                         data-focus-surface="workspace"
@@ -11147,25 +11208,40 @@ function WorkspaceShell(props: {
             host any tab surface, and its tab row carries the open
             document's actions. */}
                             <main
-                              className="relative mb-2 mr-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-bg shadow-[0_0_0_1px_var(--dohc-line)]"
-                              style={
+                              className={`relative mb-2 mr-2 flex min-w-0 flex-1 flex-col overflow-y-hidden rounded-xl bg-bg shadow-[0_0_0_1px_var(--dohc-line)] ${canvas && !expandedId ? "overflow-x-auto" : "overflow-x-hidden"}`}
+                              data-desk={
                                 canvas && !expandedId
-                                  ? {
-                                      background:
-                                        "radial-gradient(var(--dohc-line) 0.8px, transparent 1px) 0 0 / 16px 16px, var(--dohc-bg)",
-                                    }
-                                  : undefined
+                                  ? "canvas"
+                                  : !shareView &&
+                                      !canvas &&
+                                      (!focusedTabPath || focusedTabPath === HOME_TAB_PATH)
+                                    ? "start"
+                                    : undefined
                               }
                             >
-                              {(canvas ||
-                                restorable ||
-                                (focusedTabPath && chatsAvailable && !shareView)) && (
+                              {(canvas || restorable || !shareView) && (
                                 <CanvasBar
                                   groups={wb.editorGroups}
                                   labels={tabLabels}
                                   active={wb.activeEditorGroup}
                                   expanded={!!expandedId}
+                                  onAdd={
+                                    !shareView &&
+                                    !workspaceStopped &&
+                                    focusedTabPath &&
+                                    focusedTabPath !== HOME_TAB_PATH
+                                      ? () => addWidget(HOME_TAB_PATH)
+                                      : undefined
+                                  }
                                   onRestore={restorable ? reopenClosedTab : undefined}
+                                  onDismiss={
+                                    tuckedApp && keptAppTabs.current.includes(tuckedApp.path)
+                                      ? () => {
+                                          closedTabs.current.pop();
+                                          refreshClosedTabs();
+                                        }
+                                      : undefined
+                                  }
                                   onReturn={() => setExpanded(null)}
                                   onFocus={focusWorkbenchEditorGroup}
                                   onMove={(id, index) => {
@@ -11195,14 +11271,7 @@ function WorkspaceShell(props: {
                                           workspaceId,
                                           chats: workspaceChatUnread,
                                           userSettings: props.userSettings?.settings,
-                                          agentFilter: {
-                                            inJoinedWorkspace: membershipView,
-                                            joinedEnded: shareViewEnded,
-                                            hasSettings: props.userSettings != null,
-                                            settingsAgents,
-                                            personalRosterHolds: (id) =>
-                                              personalRoster?.some((a) => a.agentId === id) ?? null,
-                                          },
+                                          agentFilter: chatAgentFilter,
                                         }).map(({ title, nav }) => ({
                                           id:
                                             nav.level === "channel"
@@ -11213,12 +11282,13 @@ function WorkspaceShell(props: {
                                             nav.level === "channel" && nav.channel.kind === "agent"
                                               ? "Agent chat"
                                               : undefined,
-                                          onSelect: () => addChatWidget(nav),
+                                          onSelect: () => addWidget(chatEditors.prepare(nav)),
                                         })),
                                         {
                                           id: "all",
                                           label: "All chats",
-                                          onSelect: () => addChatWidget({ level: "feed" }),
+                                          onSelect: () =>
+                                            addWidget(chatEditors.prepare({ level: "feed" })),
                                         },
                                         {
                                           id: "add",
@@ -11231,6 +11301,9 @@ function WorkspaceShell(props: {
                                 </CanvasBar>
                               )}
                               <EditorGroupLayout
+                                questions={
+                                  oneChat && !expandedId && !chatBesideData ? questions : null
+                                }
                                 expandedGroupId={expandedId}
                                 groups={wb.editorGroups.map((editorGroup, groupIndex) => {
                                   const isRightmostGroup =
@@ -11398,6 +11471,7 @@ function WorkspaceShell(props: {
                                   return {
                                     id: editorGroup.id,
                                     size: editorGroup.size,
+                                    kind: groupTab?.kind ?? "home",
                                     content: (
                                       <EditorGroupFrame
                                         onShareIntent={preloadShareDialog}
@@ -11695,7 +11769,10 @@ function WorkspaceShell(props: {
                                                             {renderChat(groupTab.path, () => {
                                                               if (tab)
                                                                 closeTabsAfterFlush([
-                                                                  { groupId: editorGroup.id, tab },
+                                                                  {
+                                                                    groupId: editorGroup.id,
+                                                                    tab,
+                                                                  },
                                                                 ]);
                                                             })}
                                                           </PreloadableFallback>
@@ -12238,6 +12315,7 @@ function WorkspaceShell(props: {
                                   key={`${workspaceId}:${path}`}
                                   id={shown ? appPageId(groupIndex) : undefined}
                                   data-app-group-id={groupId}
+                                  data-canvas-app={(canvas && !expandedId && shown) || undefined}
                                   style={shown ? appPlacement(groupIndex) : undefined}
                                   className={shown ? "absolute flex flex-col" : "hidden"}
                                   // The page is outside its group's element, so it focuses the group as the group's own content does.
@@ -12255,13 +12333,26 @@ function WorkspaceShell(props: {
                                       }
                                     >
                                       <LazySitePreviewPage
+                                        compact={canvas && !expandedId}
                                         workspaceId={workspaceId}
                                         reportError={reportShellError}
                                         notices={appNotices}
                                         onOpenCollection={(target) =>
                                           openAppCollection(groupId, path, target)
                                         }
-                                        records={{ datasets, onOpen: openDataCollection }}
+                                        records={{
+                                          datasets,
+                                          onOpen:
+                                            shareView ||
+                                            versionPending ||
+                                            currentVersionId !== "main"
+                                              ? openDataCollection
+                                              : (dataset, table) =>
+                                                  addWidget(
+                                                    transactionalCollectionTabPath(dataset, table),
+                                                    path,
+                                                  ),
+                                        }}
                                         onAgentSetup={(agentId) =>
                                           agentId ? openAgentSettings(agentId) : openAddAgent()
                                         }
@@ -13290,15 +13381,16 @@ function WorkspaceShell(props: {
                               )
                                 return;
                               const id = crypto.randomUUID();
-                              mutateWb((state) =>
-                                moveTabToNewGroup(
+                              mutateWb((state) => ({
+                                ...moveTabToNewGroup(
                                   state,
                                   source.groupId,
                                   source.collection,
                                   id,
                                   "preserve",
                                 ),
-                              );
+                                sidebarVisible: false,
+                              }));
                             }}
                             onLocalChange={() => {
                               const approvalKey = `${review.surface}\0${review.versionId}\0${review.appRoot}`;

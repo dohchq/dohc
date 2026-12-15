@@ -44,8 +44,7 @@ test("@apps New app keeps the list on cancel, then saves a local form response i
         .getByRole("option", { name: "New app", exact: true })
         .click();
     };
-    await newApp();
-    await choose.getByRole("button", { name: /^New list and form/ }).click();
+    await page.getByRole("button", { name: "Form and responses", exact: true }).click();
     const list = page.getByTestId("new-collection-dialog");
     await list.getByLabel("Collection name").fill("Choir");
     await list.getByRole("button", { name: "Create list and continue" }).click();
@@ -100,6 +99,7 @@ test("@apps New app keeps the list on cancel, then saves a local form response i
     await expect(view).toBeHidden();
     await expect(choir).toBeVisible();
     await back.click();
+    await page.getByRole("button", { name: "Canvas", exact: true }).click();
     await page.getByRole("button", { name: "Move widget left" }).click();
     await expect(view).toBeVisible();
     expect(await guestId()).toBe(id);
@@ -128,6 +128,19 @@ test("@apps New app keeps the list on cancel, then saves a local form response i
     await expect(cell).toHaveText(["River Park"]);
     await choir.getByRole("button", { name: "Undo last edit" }).click();
     await expect(cell).toHaveText(["River"]);
+    await page.getByRole("button", { name: "Close Choir", exact: true }).click();
+    await expect(choir).toBeHidden();
+    await page.getByRole("button", { name: "View records", exact: true }).click();
+    await expect(choir).toBeVisible();
+    await expect(view).toBeVisible();
+    expect(await guestId()).toBe(id);
+    await choir.getByRole("button", { name: "Open River", exact: true }).click();
+    await desktop.close();
+    desktop = await launchDesktopApp({ workspace });
+    await openWorkspaceFromFirstRun(desktop.page, workspace);
+    await expect(desktop.page.getByRole("button", { name: "Expand widget" })).toHaveCount(2);
+    await expect(desktop.page.getByTestId("app-view-webview")).toBeVisible();
+    await expect(desktop.page.getByRole("button", { name: "Close record" })).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

@@ -1,4 +1,11 @@
-import { useRef, type PointerEvent, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  type ContextType,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
+import { CanvasQuestions } from "./workReferences";
 import { clampEditorGroupPairLeftSize } from "./workbenchState";
 import { useCommitOnRelease } from "./useCommitOnRelease";
 
@@ -8,6 +15,7 @@ const GROUP_FOCUS_RING =
 
 interface EditorGroupLayoutItem {
   id: string;
+  kind?: string;
   size: number;
   content: ReactNode;
 }
@@ -20,6 +28,7 @@ interface EditorGroupResizePreview {
 }
 
 export function EditorGroupLayout(props: {
+  questions?: ContextType<typeof CanvasQuestions>;
   groups: EditorGroupLayoutItem[];
   activeGroupId: string;
   expandedGroupId?: string | null;
@@ -67,22 +76,43 @@ export function EditorGroupLayout(props: {
   };
 
   const canvas = groups.length > 1 && !props.expandedGroupId;
-  return (
+  const pairedRows = canvas && groups.length === 4;
+  const activeIndex = groups.findIndex((group) => group.id === props.activeGroupId);
+  useLayoutEffect(() => {
+    if (!canvas) return;
+    const layout = layoutRef.current;
+    const scroller = layout?.parentElement;
+    if (
+      !layout ||
+      !scroller ||
+      (scroller.scrollWidth <= scroller.clientWidth && layout.scrollHeight <= layout.clientHeight)
+    )
+      return;
+    layout
+      .querySelector<HTMLElement>('[data-editor-group-id][data-active="true"]')
+      ?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+  }, [canvas, activeIndex, groups.length]);
+  const layout = (
     <div
       ref={layoutRef}
       data-testid="editor-group-layout"
       // A split marks which group takes opened files along that group's tab
       // strip (EditorTabs). One group needs no mark.
       data-split={canvas || undefined}
-      className={`flex min-h-0 min-w-0 flex-1 ${canvas ? "p-3 pt-1" : ""}`}
+      data-triptych={
+        canvas && groups.length === 3 && groups.at(-1)?.kind === "chat" ? "true" : undefined
+      }
+      className={`flex min-h-0 min-w-0 flex-1 ${canvas ? "canvas-surface" : ""} ${pairedRows ? "flex-wrap gap-y-6 overflow-y-auto" : ""}`}
     >
       {groups.map((group, index) => {
         const next = groups[index + 1];
+        const pair = pairedRows ? group.size + groups[index ^ 1].size : 1;
         return (
           <div key={group.id} className="contents">
             <section
               data-testid={`editor-group-${group.id}`}
               data-editor-group-id={group.id}
+              data-widget={canvas ? group.kind : undefined}
               data-focus-surface="editor"
               tabIndex={-1}
               data-active={group.id === props.activeGroupId || undefined}
@@ -94,8 +124,12 @@ export function EditorGroupLayout(props: {
                 groups.length > 1 && group.id === props.activeGroupId ? "true" : undefined
               }
               style={{
-                flexGrow: canvas ? group.size : 1,
-                flexBasis: 0,
+                flexGrow: canvas ? group.size / pair : 1,
+                flexBasis: pairedRows
+                  ? `clamp(300px, calc((100% - 40px) * ${group.size / pair}), 100% - 340px)`
+                  : 0,
+                height: pairedRows ? "calc(50% - 12px)" : undefined,
+                minWidth: canvas ? 300 : undefined,
                 display:
                   props.expandedGroupId && props.expandedGroupId !== group.id ? "none" : undefined,
               }}
@@ -106,7 +140,7 @@ export function EditorGroupLayout(props: {
             >
               {group.content}
             </section>
-            {next && canvas ? (
+            {next && canvas && (!pairedRows || index % 2 === 0) ? (
               <div
                 data-testid={`editor-group-resize-${group.id}-${next.id}`}
                 role="separator"
@@ -146,7 +180,9 @@ export function EditorGroupLayout(props: {
                     rightGroupId: next.id,
                     leftSize: group.size,
                     pairSize,
-                    totalSize: groups.reduce((sum, candidate) => sum + candidate.size, 0),
+                    totalSize: pairedRows
+                      ? pairSize
+                      : groups.reduce((sum, candidate) => sum + candidate.size, 0),
                   };
                 }}
                 onPointerMove={resizeFromPointer}
@@ -156,7 +192,7 @@ export function EditorGroupLayout(props: {
                 onDoubleClick={() =>
                   props.onResizeGroups(group.id, next.id, (group.size + next.size) / 2)
                 }
-                className="group/resize relative z-10 flex w-3.5 shrink-0 cursor-col-resize items-center justify-center outline-none keyboard:focus-visible:bg-accent/20"
+                className="group/resize relative z-10 flex w-10 shrink-0 cursor-col-resize items-center justify-center outline-none keyboard:focus-visible:bg-accent/20"
               >
                 <span
                   aria-hidden
@@ -167,6 +203,14 @@ export function EditorGroupLayout(props: {
           </div>
         );
       })}
+      {props.questions && (
+        <div className="canvas-tie" aria-hidden>
+          <svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none">
+            <path d="M0 100 C48 100 57 0 100 0" vectorEffect="non-scaling-stroke" />
+          </svg>
+        </div>
+      )}
     </div>
   );
+  return <CanvasQuestions value={props.questions ?? null}>{layout}</CanvasQuestions>;
 }

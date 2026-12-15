@@ -211,6 +211,17 @@ export function Titlebar(props: {
         className="flex min-w-0 items-center gap-2"
         style={{ maxWidth: `calc(50vw - ${QUICK_OPEN_WIDTH} / 2 - ${leftInset} - 12px)` }}
       >
+        {props.primarySidebar && (
+          <button
+            type="button"
+            className="canvas-brand titlebar-no-drag"
+            title="Show workspace tools"
+            aria-label="Show workspace tools"
+            onClick={props.primarySidebar.onToggle}
+          >
+            <DohcMark size={21} /> dohc
+          </button>
+        )}
         <span aria-hidden className="flex shrink-0 items-center gap-1.5 text-ink">
           <DohcMark size={18} className="shrink-0" />
           <span

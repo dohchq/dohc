@@ -1,5 +1,5 @@
 import { useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { FilePlus2, Search, Share2, Upload } from "lucide-react";
+import { ArrowRight, Columns2, FilePlus2, Search, Share2, Upload } from "lucide-react";
 import { FILE_KIND_RECORDS, type FileKindRecord } from "@dohc/workspace-contracts/kinds";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { shortcutAria, shortcutText } from "../../shortcuts/shortcutRegistry";
@@ -121,6 +121,8 @@ export function EmptyEditorGroup(props: {
   // The create action of each kind the workspace offers. A kind without one
   // has no tile.
   create: Partial<Record<StartKind, CreateAction>>;
+  onForm?: (() => void) | undefined;
+  onPair?: ((app: string, collection: string) => void) | undefined;
   recent: readonly string[];
   files: readonly ListedFile[] | null;
   onOpen: (path: string) => void;
@@ -167,6 +169,7 @@ export function EmptyEditorGroup(props: {
     [a?.heldCount ?? 0, "held change", "Review", a?.onReviewHeld] as const,
   ].filter(([n]) => n > 0);
   const hasObjects = Boolean(props.apps?.length || props.collections?.length);
+  const firstForm = props.files?.length === 0 && !hasObjects && props.onForm;
   const collectionButton = (item: HomeCollection, nested = false) => (
     <button
       key={item.tabPath}
@@ -273,7 +276,7 @@ export function EmptyEditorGroup(props: {
     >
       {/* The cards sit at a share of the group's height, so what lands later
           grows below them and never moves them. */}
-      <div aria-hidden className="max-h-28 min-h-5 shrink-0 basis-[calc(25%_-_7rem)]" />
+      <div aria-hidden className="max-h-24 min-h-5 shrink-0 basis-[calc(25%_-_9rem)]" />
       <div className="mx-auto flex w-full max-w-[44rem] flex-col gap-5 px-4 pb-6 @lg:gap-7 @lg:px-8">
         {props.workspaceName ? (
           <header className="flex min-w-0 items-center gap-3">
@@ -327,6 +330,49 @@ export function EmptyEditorGroup(props: {
             </ul>
           </section>
         ) : null}
+        {firstForm && (
+          <button
+            type="button"
+            aria-label="Form and responses"
+            onClick={firstForm}
+            className="group relative flex min-h-32 items-center gap-4 overflow-hidden rounded-2xl border border-hue-teal/25 bg-bg px-5 py-4 text-left shadow-sm hover:border-hue-teal/60 @lg:px-7"
+          >
+            <span className="relative z-10 flex w-full min-w-0 flex-col items-start gap-1 @min-[31rem]:w-1/2">
+              <span className="text-lg font-semibold tracking-tight text-ink">
+                Form and responses
+              </span>
+              <span className="text-[13px] leading-5 text-muted">
+                Fill in a form and see each response in the Collection beside it.
+              </span>
+              <span className="mt-1 flex items-center gap-1 text-[13px] font-medium text-hue-teal">
+                Create both <ArrowRight size={14} aria-hidden />
+              </span>
+            </span>
+            <span
+              aria-hidden
+              className="absolute inset-y-0 right-0 hidden w-[46%] items-center justify-center @min-[31rem]:flex"
+            >
+              <span className="absolute inset-0 [background:radial-gradient(var(--dohc-line)_1px,transparent_1.3px)_0_0/14px_14px]" />
+              <span className="relative w-[44%] -rotate-6 rounded-lg border border-line bg-bg p-3 shadow-sm transition-transform group-hover:rotate-0">
+                <span className="block h-1.5 w-12 rounded bg-ink/60" />
+                <span className="my-2 block h-4 rounded border border-line bg-panel" />
+                <span className="block h-3 w-9 rounded bg-hue-teal" />
+              </span>
+              <span className="relative -ml-1.5 w-[45%] translate-y-2 rotate-3 rounded-lg border border-line bg-bg p-2 shadow-sm transition-transform group-hover:rotate-0">
+                {[1, 2, 3, 4].map((row) => (
+                  <span
+                    key={row}
+                    className="flex items-center gap-2 border-b border-line py-1.5 last:border-0"
+                  >
+                    <span className="size-1.5 rounded-full bg-hue-teal" />
+                    <span className="h-1 w-1/2 rounded bg-ink/30" />
+                    <span className="h-1 w-1/4 rounded bg-hue-amber/60" />
+                  </span>
+                ))}
+              </span>
+            </span>
+          </button>
+        )}
         {lead ? (
           <div className="flex flex-col gap-2 @min-[23rem]:gap-3">
             <button
@@ -378,7 +424,7 @@ export function EmptyEditorGroup(props: {
                     aria-busy={busyKind === tile.kind || undefined}
                     onClick={() => run(tile.kind, tile.create)}
                     aria-disabled={busyKind !== null || undefined}
-                    className={`flex min-w-0 flex-col overflow-hidden rounded-lg border border-line text-left transition-colors hover:border-ink/40 hover:bg-hover @min-[35rem]:flex-1 @min-[35rem]:rounded-xl ${ROW_PRESS} ${busyTone(tile.kind)}`}
+                    className={`flex min-w-0 flex-col overflow-hidden rounded-lg border border-line bg-bg text-left shadow-sm transition-colors hover:border-ink/40 hover:bg-hover @min-[35rem]:flex-1 @min-[35rem]:rounded-xl ${ROW_PRESS} ${busyTone(tile.kind)}`}
                   >
                     <span
                       aria-hidden
@@ -580,7 +626,23 @@ export function EmptyEditorGroup(props: {
                   </button>
                   {app.collections?.length ? (
                     <div className="mx-1 border-t border-line">
-                      {app.collections.map((c) => collectionButton(c, true))}
+                      {app.collections.map((c) => (
+                        <div key={c.tabPath} className="flex items-center">
+                          {collectionButton(c, true)}
+                          {props.onPair && (
+                            <button
+                              type="button"
+                              aria-label={`Open ${app.name} with ${c.name}`}
+                              title={`Open ${app.name} with ${c.name}`}
+                              className="flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted hover:bg-hover hover:text-ink"
+                              onClick={() => props.onPair?.(app.tabPath, c.tabPath)}
+                            >
+                              <Columns2 size={14} aria-hidden />
+                              Open together
+                            </button>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   ) : null}
                 </div>

@@ -109,6 +109,21 @@ describe("start surface drop zone", () => {
 });
 
 describe("workspace home", () => {
+  it("offers a form on the empty canvas and an existing app with its own records after that", () => {
+    const onForm = vi.fn();
+    const onPair = vi.fn();
+    renderStart({ files: [], onForm });
+    fireEvent.click(screen.getByRole("button", { name: "Form and responses" }));
+    expect(onForm).toHaveBeenCalledOnce();
+    cleanup();
+    const records = { name: "Feedback", tabPath: "feedback-table" };
+    const app = { name: "Report", tabPath: "report", collections: [records] };
+    renderStart({ apps: [app], onForm, onPair });
+    expect(screen.queryByRole("button", { name: "Form and responses" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open Report with Feedback" }));
+    expect(onPair).toHaveBeenCalledWith("report", "feedback-table");
+  });
+
   const attention = { proposalCount: 0, conflictCount: 0, heldCount: 0 };
 
   it("finds existing files from Home before and after the first file is opened", () => {

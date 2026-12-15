@@ -187,6 +187,7 @@ describe("shell tab surfaces", () => {
     requested.path = "a.md";
     fireEvent.click(screen.getByRole("button", { name: "Open test tab" }));
     expect(requested.flush).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Canvas" }));
     const target = screen.getByRole("button", { name: "Focus Graph" });
     fireEvent.drop(target, { dataTransfer: { getData: () => "next" } });
     const moved = screen.getByTestId("editor-group-next");
@@ -207,6 +208,7 @@ describe("shell tab surfaces", () => {
     expect(screen.getByTestId("site-preview-page")).toBe(app);
     fireEvent.click(screen.getByRole("button", { name: "Back to canvas" }));
     expect(shownAppPage("primary")).toBe(app);
+    fireEvent.click(screen.getByRole("button", { name: "Canvas" }));
     fireEvent.click(screen.getByRole("button", { name: "Move widget left" }));
     expect(
       document.querySelector("[data-editor-group-id]")?.getAttribute("data-editor-group-id"),
