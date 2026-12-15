@@ -9934,6 +9934,8 @@ function WorkspaceShell(props: {
     (rightmostTabKind === "collection" || rightmostTabKind === "transactionalCollection") &&
     wb.openRecords[rightmostTabPath] != null;
   const showAboutRail = wb.aboutVisible && (aboutHasSubject || !rightmostCollectionHasOpenRecord);
+  const floatingCanvas =
+    canvas && !shareView && !expandedId && !wb.sidebarVisible && !showAboutRail;
   const sharingViewProps = {
     workspaceId,
     cloudSession,
@@ -10882,6 +10884,7 @@ function WorkspaceShell(props: {
                           undefined
                         }
                         data-tools={wb.sidebarVisible || undefined}
+                        data-glass={floatingCanvas || undefined}
                         ref={focusRoot}
                         tabIndex={-1}
                         data-focus-surface="workspace"
@@ -11213,7 +11216,7 @@ function WorkspaceShell(props: {
                             viewsDisabled={!workbenchRestored || workspaceStopped}
                             notices={
                               <NoticeCenter
-                                host="rail"
+                                host={floatingCanvas ? "corner" : "rail"}
                                 agentRunning={agentRunState.active}
                                 workspaceId={workspaceId}
                                 openRequest={noticeOpenRequest}

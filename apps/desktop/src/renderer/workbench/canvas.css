@@ -313,3 +313,176 @@
   [data-board]:not([data-tools]) [data-testid="workspace-switcher"] { display: none; }
   [data-board]:not([data-tools]) .canvas-dock { max-width: calc(100% - 240px); }
 }
+
+/* The canvas reaches the edges. The titlebar keeps its native drag area, and
+   the gutters keep controls out of the app guest and the scrolling work. */
+[data-board][data-glass] {
+  --paper: light-dark(#fffefbf5, #202733f5);
+  --desk: light-dark(#edf1f6, #171d29);
+  --dot: light-dark(#45577623, #dfecff20);
+  --dohc-ink: light-dark(#1c2432, #f5f7ff);
+  --dohc-muted: light-dark(#505d6d, #c3cbd8);
+  --dohc-line: light-dark(#212d431c, #dde6ff29);
+  --desk-shadow: 0 1px 2px #1729480a, 0 9px 24px -14px #18295042, 0 0 0 1px var(--dohc-line);
+  --edge: clamp(10px, 1.25vw, 22px);
+  --dock-room: 82px;
+  --glass-fill: light-dark(#ffffff42, #15243d4d);
+  --glass-menu: light-dark(#ffffffc9, #192237de);
+  --glass-shine: light-dark(#ffffffeb, #ecfaff73);
+  --glass-rim: light-dark(#ffffff87, #e1edff27);
+  --glass-shade: light-dark(#26395830, #04061c80);
+  --glass-blur: blur(19px) saturate(170%);
+  --glass-shadow: inset 0 1.5px 1px var(--glass-shine), inset 1px 0 1px var(--glass-rim),
+    inset 0 -1px 1px var(--glass-shine), inset 0 0 0 1px var(--glass-rim),
+    inset 0 -3px 6px -3px var(--glass-shade), 0 1px 3px -1px var(--glass-shade),
+    0 8px 22px -6px var(--glass-shade);
+  --water: light-dark(#8bc2da, #1b5170);
+  --sky: light-dark(#afc8ff, #353965);
+  --haze: light-dark(#ffdbb5, #734756);
+  --glint: light-dark(#ffffff85, #9bd0ff26);
+  background:
+    radial-gradient(ellipse 440px 224px at 100% 0%, light-dark(#f6f6f7, #16171a) 40%, transparent 100%),
+    radial-gradient(var(--dot) .6px, transparent .85px) 0 0 / 21px 21px,
+    radial-gradient(ellipse 95% 71% at 84% 149%, transparent 97%, var(--glint) 99.85%, #fff0 100%),
+    radial-gradient(ellipse 105% 107% at 4% -6%, transparent 79%, var(--glint) 98%, transparent 98.2%),
+    radial-gradient(ellipse 74% 66% at 9% 114%, var(--water), transparent 90%),
+    radial-gradient(ellipse 61% 77% at 102% 85%, var(--sky), transparent 90%),
+    radial-gradient(ellipse 41% 62% at 79% 43%, var(--haze), transparent 98%),
+    radial-gradient(ellipse 60% 50% at 0% 0%, var(--sky), transparent 100%), var(--desk);
+
+  & > header { height: 76px !important; --quick-open-width: 13rem; }
+  & > header, & > div:has(> [data-testid="activity-bar"]), & [data-desk] {
+    background: transparent;
+    border-radius: 0;
+    box-shadow: none;
+    margin: 0;
+  }
+  & [data-testid="workspace-workbench"] { margin: 0 calc(49px + var(--edge)) var(--dock-room); }
+  & .canvas-surface { padding: clamp(12px, 42vh - 270px, 110px) 18px 14px; }
+  & [data-triptych]:has(.canvas-letters) [data-widget="site"] {
+    height: min(100%, clamp(366px, 30vw, 425px));
+  }
+  & .canvas-surface [role="separator"] { width: clamp(18px, 6vw - 44px, 38px); }
+
+  /* Filter only the backing layer. Menus in these groups use viewport coordinates. */
+  & :is([data-testid="titlebar-left-group"], [data-testid="titlebar-quick-open"],
+      [data-testid="activity-bar"] > :is(nav, div), .canvas-dock) {
+    isolation: isolate;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    &::before {
+      content: "";
+      position: absolute;
+      pointer-events: none;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      background:
+        linear-gradient(125deg, var(--glass-rim), transparent 24% 80%, var(--glass-rim)),
+        radial-gradient(ellipse 70% 85% at 33% -20%, var(--glass-rim), transparent 85%), var(--glass-fill);
+      backdrop-filter: var(--glass-blur);
+      box-shadow: var(--glass-shadow);
+    }
+  }
+  & [data-testid="titlebar-left-group"] {
+    position: relative;
+    z-index: 21;
+    margin-left: 4px;
+    padding: 7px 11px 7px 7px;
+    border-radius: 28px;
+  }
+  & .canvas-brand { font-size: 18px; gap: 8px; }
+  & [data-testid="workspace-switcher"] { display: flex; font-size: 14px; gap: 5px; }
+  & [data-testid="workspace-switcher"] > svg { display: block; }
+  & [data-testid="titlebar-quick-open"] {
+    display: flex;
+    padding-inline: 15px;
+    height: 40px;
+    gap: 9px;
+    border-radius: 24px;
+    color: var(--dohc-muted);
+  }
+  & [data-testid="titlebar-quick-open"] kbd { background: transparent; }
+  & [data-testid="activity-bar"] { display: contents; }
+  & [data-testid="activity-bar"] > :is(nav, div) {
+    position: fixed;
+    inset-block: 0;
+    margin: auto 0;
+    z-index: 16;
+    width: 48px;
+    height: fit-content;
+    padding: 6px;
+    border-radius: 28px;
+    display: flex;
+    flex-flow: column nowrap;
+    overflow: visible;
+  }
+  & [data-testid="activity-bar"] > nav { left: var(--edge); }
+  & [data-testid="activity-bar"] > nav > div { padding: 0; }
+  & [data-testid="activity-bar"] > div { right: var(--edge); }
+  & [data-testid="activity-bar"] :is(nav, div) { gap: 4px; }
+  & [data-testid="activity-bar"] button {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    color: var(--dohc-ink);
+    & > svg { width: 18px; height: 18px; }
+  }
+  & .canvas-dock {
+    inset: auto 0 18px;
+    width: fit-content;
+    max-width: calc(100% - 32px);
+    margin-inline: auto;
+    padding: 6px;
+    height: auto;
+    justify-content: center;
+    gap: 4px;
+    border-radius: 28px;
+  }
+  & .canvas-dock > .flex-auto { flex: none; width: 1px; height: 18px; background: var(--dohc-line); }
+  & .canvas-dock > button, & .canvas-dock > .contents > button {
+    height: 38px;
+    padding-inline: 14px;
+    border-radius: 22px;
+    background: transparent;
+    border: 0;
+    font-size: 14px;
+    letter-spacing: -.02em;
+    & svg { width: 17px; height: 17px; }
+  }
+  & :is(.canvas-dock > button, .canvas-dock > .contents > button, [data-testid="activity-bar"] button, [data-testid="titlebar-quick-open"]):is(:hover, [aria-expanded="true"], [aria-current="page"]) {
+    background: light-dark(#ffffff91, #ffffff20);
+    box-shadow: inset 0 0 0 1px var(--glass-rim), 0 2px 6px -3px var(--glass-shade);
+  }
+  & .canvas-arrange { inset: auto auto calc(100% + 10px) 50%; translate: -50% 0; }
+  & :is(.canvas-arrange, [data-testid="canvas-chat-menu"], [data-testid="agent-switcher"], [role="listbox"][aria-label="Workspaces"]) {
+    background: var(--glass-menu);
+    backdrop-filter: var(--glass-blur);
+    box-shadow: var(--glass-shadow);
+    border: 0;
+    border-radius: 18px;
+    padding: 7px;
+  }
+  & [role="listbox"][aria-label="Workspaces"] { margin-top: 14px; }
+  & [data-testid="canvas-chat-menu"] [role="menuitem"] { min-height: 34px; padding: 7px 11px; border-radius: 12px; }
+  & [data-testid="canvas-chat-menu"] [role="menuitem"]:hover { background: var(--dohc-hover); }
+  @media (max-width: 1130px) {
+    & > header { --quick-open-width: 8rem; }
+    & .canvas-surface { padding-inline: 12px; }
+  }
+  @media (max-width: 860px) {
+    & [data-triptych] { grid-template-columns: minmax(0, 1fr); }
+    & > header { --quick-open-width: 5.75rem; }
+    & [data-testid="titlebar-quick-open"] { padding-inline: 10px; }
+    &:has(.canvas-dock > div > [role="status"]):has(.canvas-dock [aria-label="Close app and discard its unsaved input"]) { --dock-room: 118px; }
+  }
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    --glass-fill: var(--dohc-bg);
+    --glass-menu: var(--dohc-bg);
+    --glass-blur: none;
+    --paper: var(--dohc-bg);
+    background: var(--desk);
+    & :is(.canvas-dock, .canvas-arrange, [role="menu"], [data-testid="activity-bar"] > *, [data-testid="titlebar-left-group"], [data-testid="titlebar-quick-open"]) { outline: 1px solid currentColor; }
+  }
+}

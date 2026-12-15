@@ -175,6 +175,8 @@ export function CanvasChat(props: {
       )}
       <Menu
         label="Add chat to canvas"
+        menuTestId="canvas-chat-menu"
+        topLayer
         width={242}
         open={props.open}
         onOpenChange={props.onOpenChange}
