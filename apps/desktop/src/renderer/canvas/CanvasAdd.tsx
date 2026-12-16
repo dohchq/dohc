@@ -553,13 +553,7 @@ export function CanvasAdd({
               </button>
             ),
           )}
-          <button
-            disabled={savingList}
-            onClick={() => {
-              close();
-              void importCanvasFiles(ctx);
-            }}
-          >
+          <button disabled={savingList} onClick={() => void importCanvasFiles(ctx)}>
             <HardDrive size={17} />
             Import files
           </button>
