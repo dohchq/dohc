@@ -10,11 +10,13 @@ export function Button({
   disabled = false,
   busy,
   quiet = false,
+  icon,
 }: {
   label: string;
   onPress(): void;
   disabled?: boolean;
   quiet?: boolean;
+  icon?: React.ReactNode;
   /** Its action is running: the word that says so, beside a spinner. It takes no tap until the action ends. */
   busy?: string;
 }) {
@@ -37,7 +39,7 @@ export function Button({
         pressOpacity(pressed, quiet ? 0.6 : 0.85),
       ]}
     >
-      {busy !== undefined ? <ActivityIndicator color={ink} /> : null}
+      {busy !== undefined ? <ActivityIndicator color={ink} /> : icon}
       <Text style={[styles.label, { color: ink }]}>{busy ?? label}</Text>
     </RipplePressable>
   );

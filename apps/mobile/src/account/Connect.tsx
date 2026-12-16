@@ -26,11 +26,10 @@ import { Button } from "./Button";
 import { ProblemLine } from "./ProblemLine";
 import { ScanSheet } from "./ScanSheet";
 import { haptics } from "../haptics";
-import { RipplePressable } from "../RipplePressable";
-import { pressOpacity, ripple, TOUCH } from "../touch";
+import { TOUCH } from "../touch";
 
 type Phase =
-  | { readonly kind: "form" }
+  | { readonly kind: "form"; readonly scannedHost?: string }
   | { readonly kind: "starting" }
   | {
       readonly kind: "code";
@@ -87,7 +86,6 @@ export function Connect() {
     last?.ended && last.origin ? accountWords.sessionEnded(serverName(last.origin)) : null,
   );
   const [focused, setFocused] = useState(false);
-  const [scannedHost, setScannedHost] = useState<string | null>(null);
   const field = useRef<TextInputInstance>(null);
   // The scanner's sheet. Each opening is a new session, so it asks for the camera again and forgets earlier scans.
   const [scan, setScan] = useState({ open: false, session: 0 });
@@ -149,9 +147,10 @@ export function Connect() {
   }
 
   // A scan only fills the address. The person confirms the destination before any request.
-  function changeAddress(text: string, fromScan = false) {
-    setScannedHost(fromScan ? serverName(text) : null);
-    setAddress(text);
+  function scanFound(origin: string) {
+    setScan((current) => ({ ...current, open: false }));
+    setPhase({ kind: "form", scannedHost: serverName(origin) });
+    setAddress(origin);
     setAddressProblem(null);
     setOutcome(null);
   }
@@ -251,14 +250,19 @@ export function Connect() {
                   </Text>
                 </View>
               ) : null}
+              <Text style={[styles.label, { color: theme.muted }]}>
+                {accountWords.serverAddress}
+              </Text>
               <View style={styles.address}>
-                <Text style={[styles.label, { color: theme.ink }]}>
-                  {accountWords.serverAddress}
-                </Text>
                 <TextInput
                   ref={field}
                   value={address}
-                  onChangeText={changeAddress}
+                  onChangeText={(text) => {
+                    setAddress(text);
+                    setAddressProblem(null);
+                    setOutcome(null);
+                    if (phase.kind === "form" && phase.scannedHost) setPhase({ kind: "form" });
+                  }}
                   onFocus={() => setFocused(true)}
                   onBlur={() => {
                     setFocused(false);
@@ -282,18 +286,18 @@ export function Connect() {
                   style={[
                     styles.input,
                     {
-                      color: busy ? theme.muted : theme.ink,
-                      backgroundColor: focused ? theme.bg : theme.panel,
+                      color: busy || blocked ? theme.muted : theme.ink,
+                      backgroundColor: theme.field,
                       borderColor,
                     },
                   ]}
                 />
+                {phase.kind === "form" && phase.scannedHost ? (
+                  <Text style={[styles.body, { color: theme.ink }]} aria-live="polite">
+                    {accountWords.checkServer(phase.scannedHost)}
+                  </Text>
+                ) : null}
               </View>
-              {scannedHost ? (
-                <Text style={[styles.body, { color: theme.ink }]} accessibilityLiveRegion="polite">
-                  {accountWords.checkServer(scannedHost)}
-                </Text>
-              ) : null}
               {addressProblem ? (
                 <Text
                   style={[styles.note, { color: theme.danger }]}
@@ -314,33 +318,23 @@ export function Connect() {
                 onPress={() => void connect()}
               />
               {!blocked ? (
-                <View style={styles.alternative}>
-                  <RipplePressable
-                    radius={12}
-                    accessibilityRole="button"
-                    accessibilityLabel={accountWords.scanCode}
-                    accessibilityState={{ disabled: busy }}
-                    disabled={busy}
-                    onPress={() => {
-                      field.current?.blur();
-                      setScan((current) => ({ open: true, session: current.session + 1 }));
-                    }}
-                    android_ripple={ripple(theme)}
-                    style={({ pressed }) => [
-                      styles.scan,
-                      { borderColor: theme.line, opacity: busy ? 0.5 : 1 },
-                      pressOpacity(pressed),
-                    ]}
-                  >
-                    <ScanQrCode size={21} color={theme.ink} strokeWidth={1.9} />
-                    <Text style={[styles.scanLabel, { color: theme.ink }]}>
-                      {accountWords.scanCode}
-                    </Text>
-                  </RipplePressable>
+                <>
+                  <View style={[styles.scan, { borderColor: theme.line, opacity: busy ? 0.5 : 1 }]}>
+                    <Button
+                      quiet
+                      label={accountWords.scanCode}
+                      icon={<ScanQrCode size={21} color={theme.ink} strokeWidth={1.9} />}
+                      disabled={busy}
+                      onPress={() => {
+                        field.current?.blur();
+                        setScan((current) => ({ open: true, session: current.session + 1 }));
+                      }}
+                    />
+                  </View>
                   <Text style={[styles.hint, { color: theme.muted }]}>
                     {accountWords.scanOnComputer}
                   </Text>
-                </View>
+                </>
               ) : null}
             </View>
           )}
@@ -350,10 +344,7 @@ export function Connect() {
         open={scan.open}
         session={scan.session}
         onClose={() => setScan((current) => ({ ...current, open: false }))}
-        onScanned={(origin) => {
-          setScan((current) => ({ ...current, open: false }));
-          changeAddress(origin, true);
-        }}
+        onScanned={scanFound}
       />
     </View>
   );
@@ -385,30 +376,17 @@ const styles = StyleSheet.create({
   intro: { gap: 8, marginBottom: 12 },
   heading: { fontSize: 30, fontWeight: "700", letterSpacing: -0.8 },
   block: { gap: 12 },
+  label: { fontSize: 15 },
   address: { gap: 8 },
-  label: { fontSize: 15, fontWeight: "600" },
   input: {
     paddingVertical: 12,
-    minHeight: TOUCH + 4,
+    minHeight: TOUCH,
     borderRadius: 10,
     borderWidth: 1,
     paddingHorizontal: 12,
     fontSize: 17,
   },
-  alternative: { marginTop: 8, gap: 12 },
-  scanLabel: { flexShrink: 1, fontSize: 17, fontWeight: "600" },
-  scan: {
-    flexDirection: "row",
-    minHeight: TOUCH + 4,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    gap: 9,
-    borderWidth: 1,
-    borderRadius: 12,
-    overflow: "hidden",
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  scan: { marginTop: 8, borderRadius: 12, borderWidth: 1 },
   title: { fontSize: 20, fontWeight: "600" },
   body: { fontSize: 17, lineHeight: 22 },
   note: { flexShrink: 1, fontSize: 15, lineHeight: 20 },
