@@ -1,3 +1,4 @@
+import * as childProcess from "node:child_process";
 import { createRequire } from "node:module";
 import { afterEach, expect, it, vi } from "vitest";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
@@ -8,6 +9,11 @@ import {
   registered,
   cleanupLiveDeliveryFixtures,
 } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
+
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+}));
+
 const { encodeStateAsUpdate } = createRequire(
   new URL("../../../packages/ydoc-projection/package.json", import.meta.url),
 )("yjs") as {
@@ -48,8 +54,8 @@ function fixture(checkTimeLimitMs?: number) {
   return { pool, input, validate: pool.validator(policy) };
 }
 
-it("bounds concurrent work, cancels active jobs, and closes without dangling requests", async () => {
-  const { pool, input, validate } = fixture(),
+it("bounds concurrent work and cancels active jobs", async () => {
+  const { input, validate } = fixture(),
     abort = new AbortController();
   const first = Promise.resolve(validate(input, abort.signal));
   const rejected = expect(first).rejects.toThrow("cancelled");
@@ -73,11 +79,29 @@ it("bounds concurrent work, cancels active jobs, and closes without dangling req
   await available;
   expect(validate.hasCapacity?.()).toBe(true);
   expect((await second).kind).toBe("accepted");
-  const active = Promise.resolve(validate(input));
-  const closing = expect(active).rejects.toThrow("exited");
-  await pool.close();
-  await closing;
-  await expect(validate(input)).rejects.toThrow("closed");
+});
+
+it("closes without leaving a pending validation request", async () => {
+  const { pool, input, validate } = fixture();
+  const fork = childProcess.fork;
+  let held = false;
+  const worker = vi.spyOn(childProcess, "fork").mockImplementationOnce((...args) => {
+    const child = fork(...args);
+    // Hold the request at the IPC boundary so a fast reply cannot beat shutdown.
+    vi.spyOn(child, "send").mockImplementationOnce(() => {
+      held = true;
+      return true;
+    });
+    return child;
+  });
+  try {
+    const active = Promise.resolve(validate(input));
+    await Promise.all([expect(active).rejects.toThrow("exited"), pool.close()]);
+    expect(held).toBe(true);
+    await expect(validate(input)).rejects.toThrow("closed");
+  } finally {
+    worker.mockRestore();
+  }
 });
 
 it("fails a job whose child exits abnormally, and replaces the child", async () => {
