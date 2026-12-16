@@ -1,11 +1,22 @@
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { bridge } from "../bridge";
 import { AgentsMcpSettings } from "../settings/AgentsMcpSettings";
 import { useWorkspaceTrust } from "../useWorkspaceTrust";
 import { TRUST_READ_FAILED_MESSAGE } from "../RestrictedMode";
 import type { CanvasContext } from "./types";
 
-export function CanvasAgents({ ctx }: { ctx: CanvasContext }) {
+export function CanvasAgents({
+  ctx,
+  name,
+  onCancelAdd,
+}: {
+  ctx: CanvasContext;
+  name: string;
+  onCancelAdd: (() => void) | undefined;
+}) {
+  const [request] = useState(
+    () => onCancelAdd && { add: true as const, onCancelFromRoom: onCancelAdd },
+  );
   const { workspaceId, settings, report, notice } = ctx;
   const trust = useWorkspaceTrust(workspaceId, true, (cause, retry) =>
     report(TRUST_READ_FAILED_MESSAGE, cause, retry),
@@ -26,7 +37,8 @@ export function CanvasAgents({ ctx }: { ctx: CanvasContext }) {
     <AgentsMcpSettings
       key={workspaceId}
       workspaceId={workspaceId}
-      workspaceName="This workspace"
+      workspaceName={name}
+      {...(request && { openAgent: request })}
       settings={settings.settings}
       agentProblems={settings.agentProblems}
       sessionRecorderOn={undefined}

@@ -88,6 +88,7 @@ import {
 import { useCanvasListChanges } from "./canvasListChanges";
 import { CanvasLive } from "./CanvasLive";
 import { CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
+import { workspaceName } from "../Titlebar";
 import { CanvasAgents } from "./CanvasAgents";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
 import { importCanvasFiles } from "./canvasImport";
@@ -138,6 +139,7 @@ type Sheet =
   | { action: "rename" | "style"; canvas: string }
   | "settings"
   | "agents"
+  | "add-agent"
   | "earlier"
   | "add"
   | "find"
@@ -1096,7 +1098,7 @@ function Desk({
       notice,
       refresh,
       open,
-      openSettings: () => show("agents"),
+      openSettings: (action) => show(action === "add" ? "add-agent" : "agents"),
       sharePath: runtime.openSharePath,
       openToEditFor: runtime.openToEditFor,
       mountContentEpoch: runtime.mountContentEpoch,
@@ -2022,9 +2024,13 @@ function Desk({
               </div>
             </Panel>
           )}
-          {sheet === "agents" && ctx && (
+          {(sheet === "agents" || sheet === "add-agent") && ctx && (
             <Panel wide title="Agents" close={close}>
-              <CanvasAgents ctx={ctx} />
+              <CanvasAgents
+                ctx={ctx}
+                name={workspaceName(workspace)}
+                onCancelAdd={sheet === "add-agent" ? close : undefined}
+              />
             </Panel>
           )}
           {sheet === "earlier" && (

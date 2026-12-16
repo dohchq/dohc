@@ -860,6 +860,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
   // A chat that fills its own panel shows this picture over the label; without
   // it the label is one muted line, for a chat inside a surface with more in it.
   emptyPicture?: ReactNode;
+  emptyAction?: ReactNode;
   failed?: ReactNode;
   listRef?: RefObject<ChatMessageListHandle | null>;
   // When provided, message bodies render @-mention chips for these handles.
@@ -1332,7 +1333,9 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
         {props.failed ? (
           <div className="flex flex-1 flex-col items-center justify-center">{props.failed}</div>
         ) : (
-          <EmptyState picture={props.emptyPicture} title={props.emptyLabel} />
+          <EmptyState picture={props.emptyPicture} title={props.emptyLabel}>
+            {props.emptyAction}
+          </EmptyState>
         )}
       </div>
     );

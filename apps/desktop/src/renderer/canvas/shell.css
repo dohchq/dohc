@@ -214,6 +214,31 @@
   &>p {color:var(--cv-muted);line-height:1.6;margin-bottom:18px;}
   &>footer {justify-content:flex-end}
 }
+.cv-panel:has(#agents-title) {
+  position:relative;
+  & > header { position:absolute; top:17px; right:20px; margin:0 }
+  & > header h2 { display:none }
+  & #agents-title { font-size:17px; letter-spacing:-.025em }
+  & div:has(> #agents-title) { margin-right:38px }
+}
+/* Give setup the whole window and keep the roster mounted for the saved agent's check. */
+.cv-panel:has(.agent-add-panel) {
+  visibility:hidden;
+  backdrop-filter:none;
+  animation:none;
+  & [data-dohc-modal]:has(> .agent-add-panel) {
+    visibility:visible;
+    justify-content:center;
+    padding-top:16px;
+    background:transparent;
+    & > [aria-hidden] {display:none}
+  }
+  & .agent-add-panel {
+    max-height:100%;
+    --dohc-bg:var(--cv-card);
+    --dohc-accent:var(--cv-ink);
+  }
+}
 .cv-wide {width:min(742px,100%);height:min(602px,100%);display:flex;flex-direction:column}
 .cv-form input,.cv-pop input {
   border:1px solid var(--cv-line);border-radius:11px;background:var(--cv-card);

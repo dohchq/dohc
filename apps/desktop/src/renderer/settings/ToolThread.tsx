@@ -80,6 +80,7 @@ export function ToolThreadPicker(props: {
           type="search"
           data-testid="tool-thread-search"
           aria-label="Find a conversation by title"
+          placeholder="Find a thread by title"
           value={typed}
           maxLength={200}
           autoComplete="off"

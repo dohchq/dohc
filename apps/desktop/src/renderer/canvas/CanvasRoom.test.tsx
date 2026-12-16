@@ -121,6 +121,14 @@ it("keeps typing through setup, including a delayed settings read, without chang
   expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
 });
 
+it("offers agent settings in both Room controls when the only agent is off", async () => {
+  const settings = { ...nova, settings: settingsWithAgent({ enabled: false }) };
+  render(room("Shop", settings));
+  expect(screen.getByRole("button", { name: "Agent settings" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^Room agent/ }));
+  expect(within(await screen.findByTestId("room-agents")).getByText("Agent settings")).toBeTruthy();
+});
+
 it("remembers first setup in hidden Rooms through reordering and a change of tool", () => {
   const memory = crypto.randomUUID();
   const first = { ...nova, settings: settingsWithAgent({ name: "Nova", memory }) };

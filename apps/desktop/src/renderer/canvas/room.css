@@ -19,6 +19,13 @@
     border-radius: 9px;
     cursor: pointer;
     &:hover {background: var(--cv-hover)}
+    &[data-setup="true"] {
+      padding: 7px 12px;
+      border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+      background: color-mix(in srgb, currentColor 6%, var(--cv-card));
+      border-radius: 12px;
+      &:hover {background: color-mix(in srgb, currentColor 12%, var(--cv-card))}
+    }
     &:focus-visible {outline: 2px solid currentColor}
   }
 }
@@ -230,17 +237,4 @@
     line-height: 1.5;
     user-select: text;
   }
-}
-
-[data-agent-symbol] {
-  display: inline-grid;
-  place-items: center;
-  border-radius: 6px;
-  flex: none;
-  width: 20px;
-  height: 20px;
-  color: light-dark(#584798,#c5b7ff);
-  background: color-mix(in srgb,currentColor 12%,transparent);
-  &[data-agent-symbol="codex"] { color: light-dark(#1669bd,#81baff); }
-  &[data-agent-symbol="claude"] { color: light-dark(#bc542c,#ff986c); }
 }

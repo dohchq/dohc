@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronLeft, CircleAlert, CloudOff, Info, Link, LoaderCircle, Plug } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  ChevronLeft,
+  CircleAlert,
+  CloudOff,
+  Info,
+  Link,
+  LoaderCircle,
+} from "lucide-react";
 import {
   MAX_PREFERRED_NAME_LENGTH,
   preferredNameFromInput,
@@ -24,6 +33,7 @@ import { Overlay } from "../Overlay";
 import { CopyButton } from "../ui/CopyButton";
 import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRadioGroup, type SegmentedOption } from "../ui/SegmentedControl";
+import { AgentToolSymbol } from "../ui/KindGlyph";
 import { ChatAvatar } from "../workbench/ChatAvatar";
 import { AgentMcpConfig, MCP_SETUP } from "./AgentMcpConfig";
 import { HueControl, SwitchControl } from "./SettingRow";
@@ -176,11 +186,6 @@ export function agentLinkCloudWarning(linkUrl: string): string | null {
 const HAS_SETUP: ReadonlySet<RunsWith> = new Set([...PROFILE_TOOLS, "t3-code", "mcp", "link"]);
 const isProfileTool = (choice: RunsWith | null): choice is ProfileTool =>
   (PROFILE_TOOLS as readonly (RunsWith | null)[]).includes(choice);
-const RUNS_WITH_LINE: Partial<Record<RunsWith, string>> = {
-  ...Object.fromEntries(PROFILE_TOOLS.map((tool) => [tool, baseName(tool)])),
-  "t3-code": T3_CODE,
-  mcp: "Another agent, through MCP",
-};
 
 const presentationFor = (hue: AgentHue): ActorPresentation => ({
   group: "",
@@ -202,6 +207,7 @@ export function AddAgentSheet(props: {
   agentLink: AgentLinkChoice;
   // A name one of your personal agents has.
   takenElsewhere: (name: string) => boolean;
+  fromRoom?: boolean;
   adding: boolean;
   // Why the last Add added nothing, such as a thread T3 Code would not let dohc message.
   addError?: string | null;
@@ -422,16 +428,11 @@ export function AddAgentSheet(props: {
         hint: found?.status === "update" ? `Update ${toolName} to use it here.` : undefined,
       };
     }),
-    { value: "t3-code", label: T3_CODE, detail: "A new or existing thread" },
+    { value: "t3-code", label: T3_CODE, detail: "New or existing thread" },
     {
       value: "mcp",
       label: "Another agent",
-      detail: (
-        <span className="inline-flex items-center gap-1 text-muted">
-          <Plug size={12} aria-hidden />
-          Through MCP
-        </span>
-      ),
+      detail: "Through MCP",
       hint: "Claude Desktop, Cursor, or any local MCP app",
     },
     {
@@ -439,9 +440,8 @@ export function AddAgentSheet(props: {
       label: "Agent link",
       detail:
         link.status === "ready" ? (
-          <span className="flex min-w-0 items-center gap-1 text-muted">
-            <Link size={12} aria-hidden className="shrink-0" />
-            <span className="truncate">{link.host}</span>
+          <span className="block truncate" title={link.host}>
+            {link.host}
           </span>
         ) : link.status === "loading" ? (
           <span className="flex text-muted">
@@ -470,7 +470,7 @@ export function AddAgentSheet(props: {
   const choosePage = (
     <>
       {choice === "link" ? (
-        <div data-testid="agent-add-link-name" className="flex items-center gap-3">
+        <div data-testid="agent-add-link-name" className="flex min-h-20 items-center gap-3">
           <span
             aria-hidden
             className="grid size-9 shrink-0 place-items-center rounded-lg border border-dashed border-line text-subtle"
@@ -480,31 +480,34 @@ export function AddAgentSheet(props: {
           <p className="m-0 min-w-0 text-[13px] text-muted">You name it when it signs in.</p>
         </div>
       ) : (
-        <>
-          <div className="flex flex-col gap-1">
-            <label htmlFor="agent-add-name" className="text-[12px] text-muted">
+        <div className="flex flex-wrap items-start gap-x-5 gap-y-3">
+          <div className="min-w-0 flex-[1_1_240px]">
+            <label htmlFor="agent-add-name" className="text-[13px] font-medium text-ink">
               Name
             </label>
-            <input
-              id="agent-add-name"
-              data-testid="agent-add-name"
-              autoFocus={picked === null}
-              value={name}
-              maxLength={MAX_PREFERRED_NAME_LENGTH}
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={error ? true : undefined}
-              aria-describedby="agent-add-name-note"
-              onChange={(event) => {
-                setTyped(event.currentTarget.value);
-                setShownError(false);
-              }}
-              className={`h-8 rounded-md border bg-bg px-2.5 text-[13px] text-ink ${error ? "border-danger" : "border-line focus:border-ink"}`}
-            />
+            <div className="mt-1.5 flex items-center gap-2">
+              <ChatAvatar name={name} kind="agent" presentation={presentationFor(hue)} />
+              <input
+                id="agent-add-name"
+                data-testid="agent-add-name"
+                autoFocus={picked === null}
+                value={name}
+                maxLength={MAX_PREFERRED_NAME_LENGTH}
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={error ? true : undefined}
+                aria-describedby="agent-add-name-note"
+                onChange={(event) => {
+                  setTyped(event.currentTarget.value);
+                  setShownError(false);
+                }}
+                className={`h-9 min-w-0 flex-1 rounded-[10px] border bg-bg px-2.5 text-[13px] text-ink ${error ? "border-danger" : "border-line focus:border-ink"}`}
+              />
+            </div>
             <p
               id="agent-add-name-note"
               role={error ? "alert" : undefined}
-              className={`m-0 flex min-h-4 items-center gap-1 text-[12px] ${error ? "text-danger" : "text-muted"}`}
+              className={`mt-1 flex min-h-4 items-center gap-1 text-[12px] wrap-anywhere ${error ? "text-danger" : "text-muted"}`}
             >
               {error ? (
                 <>
@@ -513,26 +516,29 @@ export function AddAgentSheet(props: {
                 </>
               ) : handle ? (
                 <>
-                  People mention it as <span className="text-ink">@{handle}</span>
+                  Mention as{" "}
+                  <span className="min-w-0 truncate text-ink" title={"@" + handle}>
+                    @{handle}
+                  </span>
                 </>
               ) : null}
             </p>
           </div>
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-muted">Color</span>
+          <div className="flex flex-col gap-3.5">
+            <span className="text-[13px] font-medium text-ink">Color</span>
             <HueControl label="Agent color" shape="agent" value={hue} onChange={setHue} />
           </div>
-        </>
+        </div>
       )}
-      <div className="flex flex-col gap-1.5">
-        <span id="agent-add-runs-with" className="text-[12px] text-muted">
+      <div className="flex flex-col gap-2">
+        <span id="agent-add-runs-with" className="text-[13px] font-medium text-ink">
           Runs with
         </span>
         <div
           role="radiogroup"
           aria-labelledby="agent-add-runs-with"
           onKeyDown={group.onKeyDown}
-          className="grid grid-cols-2 gap-2 max-[560px]:grid-cols-1"
+          className="grid grid-cols-2 gap-2 max-[510px]:grid-cols-1"
         >
           {options.map(({ value, label, detail, hint, disabled }, index) => (
             <button
@@ -540,35 +546,36 @@ export function AddAgentSheet(props: {
               {...group.radio(index)}
               data-testid={`agent-runs-with-${value}`}
               title={hint}
-              className={`flex min-h-[52px] min-w-0 items-center gap-2 rounded-lg border px-3 py-2 text-left transition-colors disabled:cursor-default ${
-                choice === value
-                  ? "border-accent bg-selected"
-                  : "border-line bg-bg enabled:hover:bg-hover"
-              }`}
+              className="agent-tool flex min-h-15 min-w-0 items-center gap-2.5 rounded-xl border border-line px-3 py-2 text-left transition-colors disabled:cursor-default enabled:hover:bg-hover"
             >
+              <AgentToolSymbol tool={value} />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className={`text-[13px] font-medium ${disabled ? "text-muted" : "text-ink"}`}>
                   {label}
                 </span>
                 <span className="text-[12px] text-muted">{detail}</span>
               </span>
-              {!disabled ? (
-                <span
-                  aria-hidden
-                  className={`grid size-3.5 shrink-0 place-items-center rounded-full border-[1.5px] ${choice === value ? "border-accent" : "border-subtle"}`}
-                >
-                  {choice === value ? <span className="size-1.5 rounded-full bg-accent" /> : null}
-                </span>
-              ) : null}
+              {choice === value && (
+                <Check size={16} strokeWidth={2.5} aria-hidden className="shrink-0" />
+              )}
             </button>
           ))}
         </div>
       </div>
       {tool !== null ? (
-        <div className="flex min-h-11 items-center gap-3 rounded-lg border border-line bg-bg px-3 py-2">
-          <span id="agent-add-run-label" className="text-[13px] text-ink">
-            Run on this computer
-          </span>
+        <div className="flex min-h-8 items-center gap-3">
+          <div>
+            <span id="agent-add-run-label" className="text-[13px] font-medium text-ink">
+              Run on this computer
+            </span>
+            {props.fromRoom && (
+              <p className="m-0 text-[12px] text-muted">
+                {enabled
+                  ? "When selected, this agent receives every message you send in the Room."
+                  : "Turn this on to choose this agent in the Room."}
+              </p>
+            )}
+          </div>
           <span className="ml-auto">
             <SwitchControl
               label="Run on this computer"
@@ -578,6 +585,10 @@ export function AddAgentSheet(props: {
             />
           </span>
         </div>
+      ) : choice && props.fromRoom ? (
+        <p className="m-0 flex min-h-9 items-center text-[12px] text-muted">
+          Only agents that run on this computer appear in the Room picker.
+        </p>
       ) : null}
     </>
   );
@@ -675,7 +686,7 @@ export function AddAgentSheet(props: {
   return (
     <Overlay
       onClose={props.adding ? undefined : props.onCancel}
-      panelProps={{ className: "flex max-h-[calc(100%-1rem)] flex-col" }}
+      panelProps={{ className: "agent-add-panel flex max-h-[calc(100%-1rem)] flex-col" }}
     >
       <form
         ref={formRef}
@@ -688,9 +699,9 @@ export function AddAgentSheet(props: {
           event.preventDefault();
           submit();
         }}
-        className="dohc-elevated dohc-pop-in flex min-h-0 w-[min(520px,calc(100vw-32px))] flex-col gap-4 overflow-hidden rounded-xl border border-line bg-panel p-5"
+        className="dohc-elevated dohc-pop-in flex min-h-0 w-[min(556px,calc(100vw-32px))] flex-col overflow-hidden rounded-[21px] border border-line bg-panel"
       >
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3">
           {onSetup ? (
             <IconButton
               ref={backRef}
@@ -704,18 +715,32 @@ export function AddAgentSheet(props: {
               <ChevronLeft size={16} aria-hidden />
             </IconButton>
           ) : null}
-          <h2 id="agent-add-title" className="m-0 text-base font-semibold text-ink">
-            {onSetup && choice === "t3-code" ? "Connect T3 Code" : "Add agent"}
+          <h2
+            id="agent-add-title"
+            className="m-0 text-[19px] font-semibold tracking-tight text-ink"
+          >
+            {!onSetup
+              ? "Add agent"
+              : tool
+                ? baseName(tool) + " thread"
+                : choice === "t3-code"
+                  ? "Connect T3 Code"
+                  : choice === "link"
+                    ? "Connect with a link"
+                    : "Connect through MCP"}
           </h2>
+          <span className="ml-auto shrink-0 text-[12px] text-muted">
+            Step {onSetup ? 2 : 1} of 2
+          </span>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pt-1 pb-5">
           <div hidden={onSetup} className={onSetup ? "hidden" : "flex flex-col gap-4"}>
             {choosePage}
           </div>
           {choice !== null && HAS_SETUP.has(choice) ? (
             <div hidden={!onSetup} className={onSetup ? "flex flex-col gap-4" : "hidden"}>
               {choice !== "link" ? (
-                <div data-testid="agent-add-summary" className="flex min-w-0 items-center gap-3">
+                <div data-testid="agent-add-summary" className="flex min-w-0 items-center gap-2.5">
                   <ChatAvatar
                     name={name}
                     kind="agent"
@@ -730,11 +755,7 @@ export function AddAgentSheet(props: {
                       {name}
                     </span>
                     <span className="block truncate text-[12px] text-muted">
-                      {choice === "t3-code"
-                        ? handle
-                          ? `Mention as @${handle}`
-                          : T3_CODE
-                        : RUNS_WITH_LINE[choice]}
+                      {handle ? "@" + handle : baseName(choice)}
                     </span>
                   </span>
                 </div>
@@ -750,7 +771,7 @@ export function AddAgentSheet(props: {
             </FieldError>
           ) : null}
         </div>
-        <div className="flex shrink-0 items-center justify-end gap-2">
+        <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-6 py-4">
           <SecondaryButton type="button" disabled={props.adding} onClick={props.onCancel}>
             Cancel
           </SecondaryButton>
@@ -758,12 +779,13 @@ export function AddAgentSheet(props: {
             <PrimaryButton
               type="submit"
               data-testid="agent-add-next"
+              className="inline-flex items-center gap-2"
               disabled={
                 (choice === "link" && link.status !== "ready") ||
                 (tool !== null && state?.status !== "ready")
               }
             >
-              Next
+              Next <ArrowRight size={15} aria-hidden />
             </PrimaryButton>
           ) : choice === "link" ? (
             // Nothing is added until the agent signs in, so the copy is the primary.
@@ -794,7 +816,7 @@ export function AddAgentSheet(props: {
                   : "Add agent"}
             </PrimaryButton>
           )}
-        </div>
+        </footer>
       </form>
     </Overlay>
   );
