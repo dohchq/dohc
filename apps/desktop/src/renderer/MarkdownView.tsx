@@ -52,7 +52,6 @@ import {
 } from "react";
 import { PreloadableFallback } from "./preloadableLazy";
 import { LazyPropertiesPanel } from "./shell/lazyViews";
-import { preloadSourceEditor } from "./viewPreloads";
 import * as Y from "yjs";
 import { bodySequenceReading, declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { rendererMarks } from "../performance/rendererMarks";
@@ -1744,7 +1743,7 @@ export function MarkdownView(props: {
                 testId: "markdown-source-toggle",
                 pressed: showSource,
                 title: `${COMMAND_ROWS["toggle-markdown-source"].label} (${shortcutText("toggle-markdown-source", window.dohcDesktop?.platform)})`,
-                onIntent: showSource ? undefined : preloadSourceEditor,
+                onIntent: showSource ? undefined : () => void LazySourceCodeEditor.preload(),
                 onClick: toggleSourceView,
               }}
               menu={{
@@ -1937,7 +1936,7 @@ export function MarkdownView(props: {
                     title: opening ? OPENING_TITLE : readOnly ? editReason : undefined,
                     onIntent:
                       surfaceMode === "wysiwyg" || (surfaceMode === "read" && largeForRichEditor)
-                        ? preloadSourceEditor
+                        ? () => void LazySourceCodeEditor.preload()
                         : undefined,
                     onClick: () => {
                       if (readOnly || opening) return;

@@ -178,7 +178,6 @@ import {
   SEARCH_EVENT_MAX_ID_CHARS,
   SEARCH_EVENT_MAX_NOTICE_CHARS,
   SEARCH_EVENT_MAX_PREVIEW_CHARS,
-  WORKBENCH_MENU_COMMANDS,
 } from "./channels";
 import {
   UpdateActionResult,
@@ -524,9 +523,6 @@ export const WorkspaceActivatedMessage = z
 export type WorkspaceActivatedMessage = z.infer<typeof WorkspaceActivatedMessage>;
 export const WorkspaceActivated = WorkspaceSummary.extend({
   file: PATH_STRING.optional(),
-  // An app Create and play just put in this workspace: open its tab and
-  // review it, staged with its Collection.
-  seededApp: PATH_STRING.optional(),
   message: WorkspaceActivatedMessage.optional(),
 });
 
@@ -1340,23 +1336,6 @@ export const RevealExplorerPathPayload = z.object({
   path: PATH_STRING,
 });
 export type RevealExplorerPathPayload = z.infer<typeof RevealExplorerPathPayload>;
-
-export const ShowWorkbenchMenuPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  // A tab's menu names the file or folder the tab shows, if any, and a pinned
-  // app's menu names the app's folder.
-  context: z.enum(["tab", "status", "pinned-app"]),
-  path: PATH_STRING.optional(),
-  groupId: z.string().min(1).max(MAX_EDITOR_GROUP_ID_CHARS).optional(),
-  canCloseEditorGroup: z.boolean().optional(),
-});
-export type ShowWorkbenchMenuPayload = z.infer<typeof ShowWorkbenchMenuPayload>;
-
-export const WorkbenchMenuCommand = z.enum(WORKBENCH_MENU_COMMANDS);
-export type WorkbenchMenuCommand = z.infer<typeof WorkbenchMenuCommand>;
-
-export const ShowWorkbenchMenuResult = WorkbenchMenuCommand.nullable();
-export type ShowWorkbenchMenuResult = z.infer<typeof ShowWorkbenchMenuResult>;
 
 export const ImportWorkspaceFilesPayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -9828,14 +9807,6 @@ export const DesktopMarksResult = z.object({
 });
 export type DesktopMarksResult = z.infer<typeof DesktopMarksResult>;
 
-export const DevRevealPathPayload = z.object({
-  target: z.enum(["workspace", "state-dir"]),
-  workspaceId: WORKSPACE_ID.optional(),
-});
-export type DevRevealPathPayload = z.infer<typeof DevRevealPathPayload>;
-export const DevForgetWorkspacesResult = z.object({ forgot: z.number().int().nonnegative() });
-export type DevForgetWorkspacesResult = z.infer<typeof DevForgetWorkspacesResult>;
-
 export const LaunchMarksResult = z.object({
   appReadyMs: z.number().positive(),
   // The daemon handshake and the renderer's first paint race each other, so a
@@ -9867,48 +9838,6 @@ export const workspaceFolderNameOperations = {
     payload: z.object({ rootPath: PATH_STRING, name: FOLDER_NAME }).strict(),
     result: FOLDER_NAME,
     guard: "trusted-sender",
-  },
-} as const satisfies OperationTable;
-
-export const workshopIslandOperations = {
-  workshopIslandOffered: {
-    capabilityId: "workspace.example.offer.read",
-    scope: "workspace",
-    channel: "desktop:workshop-island-offered",
-    payload: z.strictObject({ workspaceId: z.string().min(1).optional() }),
-    result: z.boolean(),
-    guard: "trusted-sender",
-    handlerCheck: {
-      check: "workshopIslandIpc.withActiveWorkspace",
-      reason:
-        "Only the workspace window may check its eligibility. The manager checks the computer.",
-    },
-  },
-  playWorkshopIsland: {
-    capabilityId: "workspace.example.create",
-    scope: "device",
-    channel: "desktop:play-workshop-island",
-    payload: z.strictObject({ rootPath: PATH_STRING }),
-    result: WorkspaceSummary,
-    guard: "trusted-sender",
-  },
-  addWorkshopIsland: {
-    capabilityId: "workspace.example.add",
-    scope: "workspace",
-    channel: "desktop:add-workshop-island",
-    payload: z.strictObject({ workspaceId: z.string().min(1) }),
-    guard: "active-workspace",
-    inactiveMessage: "This window changed workspaces. Reopen the workspace and try again.",
-  },
-  // False when the island needs Review app: its copy changed, or it was approved here before.
-  approveWorkshopIsland: {
-    capabilityId: "workspace.example.approve",
-    scope: "workspace",
-    channel: "desktop:approve-workshop-island",
-    payload: z.strictObject({ workspaceId: z.string().min(1) }),
-    result: z.boolean(),
-    guard: "active-workspace",
-    inactiveMessage: "This window changed workspaces. Reopen the workspace and try again.",
   },
 } as const satisfies OperationTable;
 
@@ -10187,7 +10116,6 @@ export interface DohcDesktopBridge
     OperationBridge<typeof agentRunHistoryOperations>,
     OperationBridge<typeof heldChangeOperations>,
     OperationBridge<typeof workspaceFolderNameOperations>,
-    OperationBridge<typeof workshopIslandOperations>,
     OperationBridge<typeof systemMotionOperations>,
     OperationBridge<typeof updateOperations>,
     OperationBridge<typeof systemPrivacySettingsOperations>,
@@ -10269,8 +10197,6 @@ export interface DohcDesktopBridge
   // this machine. The address field checks with it; main decides again.
   insecureLoopbackServersForTests: boolean;
   reloadRenderer(): Promise<void>;
-  devForgetWorkspaces(): Promise<DevForgetWorkspacesResult>;
-  devRevealPath(payload: DevRevealPathPayload): Promise<void>;
   pickWorkspaceRoot(): Promise<PickWorkspaceRootResult>;
   getWorkspaceRegistry(): Promise<WorkspaceRegistryResult>;
   getDefaultWorkspaceRoot(): Promise<string>;
@@ -10294,7 +10220,6 @@ export interface DohcDesktopBridge
       }
     | import("@dohc/cli/creation").CreationPartial
   >;
-  showWorkbenchMenu(payload: ShowWorkbenchMenuPayload): Promise<ShowWorkbenchMenuResult>;
   // OS drag-in: maps dropped File objects to absolute paths via
   // webUtils.getPathForFile in the PRELOAD (sandboxed renderers have no
   // File.path since Electron 32). The paths feed importWorkspaceFiles'
@@ -10472,7 +10397,6 @@ export interface DohcDesktopBridge
       workspace: WorkspaceSummary,
       file?: string,
       message?: WorkspaceActivatedMessage,
-      seededApp?: string,
     ) => void,
   ): () => void;
   // A folder failure is waiting: take it with takeWorkspacePathOpenFailures.

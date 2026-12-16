@@ -409,7 +409,7 @@ describe("CanvasRuntimeHost", () => {
   it("does not close the macOS window on close-tab while engine-store rebuild is moving", async () => {
     let resolveMove!: (value: { outcome: "moved" }) => void;
     const closeThisWindow = vi.fn(async () => undefined);
-    const { emitMenuCommand } = setupBridge({
+    const { api, emitMenuCommand } = setupBridge({
       platform: "darwin",
       closeThisWindow,
       getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
@@ -425,7 +425,8 @@ describe("CanvasRuntimeHost", () => {
       ),
     });
     renderHost();
-    await waitFor(() => expect(screen.getByTestId("trigger-rebuild")).toBeTruthy());
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+    await screen.findByTestId("sync-status");
     fireEvent.click(screen.getByTestId("trigger-rebuild"));
     await screen.findByTestId("engine-rebuild-dialog");
     fireEvent.click(screen.getByTestId("engine-rebuild-confirm"));

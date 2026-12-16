@@ -184,10 +184,9 @@ export const DatasetCursor = z
     digest: sha256,
   })
   .strict();
-export const DatasetRecoveryPreparation = z
+const DatasetRecoveryPreparation = z
   .object({ transferId: identity, manifestSha256: sha256, sourceCursor: DatasetCursor, revision })
   .strict();
-export type DatasetRecoveryPreparation = z.infer<typeof DatasetRecoveryPreparation>;
 const DatasetDataGrant = z
   .object({
     revision: z.number().int().positive(),

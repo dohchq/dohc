@@ -568,6 +568,7 @@ export function CanvasRuntimeHost(props: {
       onSignInAgain={openSignInAgain}
       onConfirmSyncAccount={() => openSyncSheet("sync")}
       onOpenSyncSettings={() => openSyncSheet("sync")}
+      onSyncPaused={refreshSyncStatus}
       onChangePrivacy={changePrivacy}
       onOpenTarget={openNoticeTarget}
       bellContainer={workspaceStopped ? null : bellSlot}

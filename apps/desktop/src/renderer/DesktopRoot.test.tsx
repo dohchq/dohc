@@ -57,8 +57,6 @@ vi.mock("./canvas/CanvasShell", async () => {
           <div data-testid="first-run">
             <NewWorkspaceCard
               canvasHome
-              islandOffered={false}
-              islandFirst={false}
               onWorkspaceReady={(next) => props.onWorkspaceReady?.(next)}
             />
             <button

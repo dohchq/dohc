@@ -252,8 +252,7 @@ export function buildMenuTemplate(options: {
     // macOS keeps Settings in the app menu.
     ...(isMac ? [] : [{ label: "Go", submenu: [...command("settings")] }]),
     ...(isMac ? [windowMenu] : []),
-    // macOS adds its menu search to Help, which shows only when it has an
-    // item. Help holds the command palette, which lists every command.
+    // macOS adds its menu search to Help, which shows only when it has an item.
     {
       label: "Help",
       role: "help",

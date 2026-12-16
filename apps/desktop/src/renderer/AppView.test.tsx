@@ -2,17 +2,22 @@
 import { act, cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ComponentProps } from "react";
-import type { SitePackageInfo } from "../ipc/bridgeContract";
+import { useContext } from "react";
 import type {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
 } from "../ipc/ownerAppPublicationContract";
-import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { deferred } from "../testing/deferred";
-import { APP_CRASHED, APP_OPEN_FAILED, LIVE_BUILD_FAILED, LIVE_CRASHED } from "./AppView";
+import {
+  APP_CRASHED,
+  APP_OPEN_FAILED,
+  AppViewBody,
+  LIVE_BUILD_FAILED,
+  LIVE_CRASHED,
+  useAppView,
+  type AppOpenCollection,
+} from "./AppView";
 import { AppReviewCollectionContext } from "./appReviewCollectionContext";
-import { SitePreviewPage } from "./SitePreviewPage";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 configure({ asyncUtilTimeout: 10_000 });
@@ -71,33 +76,6 @@ type AppViewEvent =
       metaKey: boolean;
     };
 
-const ownerApp: SitePackageInfo = {
-  root: "preorders",
-  title: "Preorders",
-  kind: "static",
-  confidence: "high",
-  entryPath: null,
-  configPath: null,
-  packagePath: null,
-  packageManager: null,
-  scripts: {},
-  configuredScripts: {},
-  configuredPreviewMode: null,
-  configuredBuildOutput: null,
-  buildOutputs: [],
-  sourceFiles: ["preorders/dohc.json", "preorders/app.publish.json", "preorders/frontend.js"],
-  shareManifest: { ok: false, reason: "no-runnable-artifact" },
-  diagnostics: [],
-  authority: { kind: "workspace" },
-};
-const staticApp: SitePackageInfo = {
-  ...ownerApp,
-  root: "report",
-  title: "Report",
-  entryPath: "report/index.html",
-  sourceFiles: ["report/index.html"],
-  shareManifest: { ok: true, manifest: { entryPath: "report/index.html", assets: [] } },
-};
 const publicationId = "d".repeat(64);
 const prepared: Extract<OwnerAppPublicationResult, { kind: "prepared" }> = {
   kind: "prepared",
@@ -160,29 +138,6 @@ async function publication(
 }
 const publishOwnerApp = vi.fn(publication);
 const api = {
-  getSitePackage: vi.fn(async ({ path }: { path: string }) =>
-    path === "report" ? staticApp : { ...ownerApp, root: path },
-  ),
-  getWorkspaceSettings: vi.fn(async () => ({
-    settings: DEFAULT_WORKSPACE_SETTINGS,
-    source: "default" as const,
-  })),
-  startSitePreview: vi.fn(async () => ({
-    siteRoot: "report",
-    mode: "static" as const,
-    url: "http://127.0.0.1:49152/",
-    logs: [],
-    exited: false,
-    generation: 1,
-  })),
-  getSitePreviewLogs: vi.fn(async () => ({ logs: [], exited: false })),
-  stopSitePreview: vi.fn(async () => undefined),
-  onSitePreviewReplaced: vi.fn(() => () => undefined),
-  readWorkspaceTrust: vi.fn(async ({ workspaceId }: { workspaceId: string }) => ({
-    workspaceId,
-    trusted: true,
-  })),
-  onWorkspaceTrustChanged: vi.fn(() => () => undefined),
   openExternalUrl: vi.fn(async () => undefined),
   appView,
   onAppViewEvent: vi.fn((listener: (event: AppViewEvent) => void) => {
@@ -192,14 +147,6 @@ const api = {
     };
   }),
   publishOwnerApp,
-  onLocalAppsChanged: vi.fn(() => () => undefined),
-  onWorkspaceActivity: vi.fn(() => () => undefined),
-  listRelayShareLinks: vi.fn(async () => ({
-    supportedLinkAccess: ["view"],
-    links: [],
-    independentGrants: [],
-  })),
-  cloudStatus: vi.fn(async () => ({ connected: false, workspaceSynced: false })),
 };
 
 // jsdom has no <webview>: it renders as an unknown element, so these stand in for Electron's methods.
@@ -228,21 +175,92 @@ async function openedView() {
 const viewIdOf = () =>
   (appView.mock.calls.find(([request]) => request.action === "open")![0] as OpenRequest).viewId;
 const opens = () => appView.mock.calls.filter(([request]) => request.action === "open").length;
-const toolbar = () => within(screen.getByTestId("site-preview-page").querySelector("header")!);
+const toolbar = () => within(screen.getByTestId("app-view-host").querySelector("header")!);
 
 const notices = { report: vi.fn(), clear: vi.fn(), appNotice: vi.fn() };
-function Page(props: Partial<ComponentProps<typeof SitePreviewPage>>) {
+type HarnessProps = {
+  workspaceId?: string;
+  siteRoot?: string;
+  visible?: boolean;
+  focused?: boolean;
+  onOpenCollection?: (request: AppOpenCollection) => void;
+  reportError?: (fallback: string, error: unknown, retry: (() => void) | null) => void;
+};
+function AppViewHost(props: HarnessProps) {
+  const workspaceId = props.workspaceId ?? "ws-shop";
+  const appRoot = props.siteRoot ?? "preorders";
+  const reviewHost = useContext(AppReviewCollectionContext);
+  const view = useAppView({
+    workspaceId,
+    appRoot,
+    versionId: "main",
+    enabled: true,
+    visible: props.visible ?? true,
+    focused: props.focused ?? true,
+    focusRequest: 0,
+    approvals: reviewHost?.localApprovals(appRoot, "main") ?? 0,
+    holdFocus: false,
+    notices,
+    onOpenCollection: props.onOpenCollection,
+    reportError: props.reportError,
+  });
+  return (
+    <div data-testid="app-view-host">
+      <header>
+        <span>{appRoot === "preorders" ? "Preorders" : appRoot}</span>
+        <button
+          type="button"
+          data-testid="app-view-reload"
+          aria-label={view.loading ? "Stop loading" : "Reload app"}
+          disabled={!view.canReload}
+          onClick={() => (view.loading ? view.stop() : view.reload())}
+        />
+        <button
+          type="button"
+          data-testid="app-view-open-browser"
+          disabled={!view.canOpenInBrowser}
+          onClick={() => void view.openInBrowser()}
+        />
+        {view.state.status === "open" && view.state.liveReload ? (
+          <button
+            type="button"
+            data-testid="app-view-live-reload"
+            aria-pressed={view.liveReload}
+            onClick={() => void view.toggleLiveReload()}
+          />
+        ) : null}
+        {view.state.status === "open" && view.state.visitors ? (
+          <div>
+            <button type="button" data-testid="app-view-as">
+              {view.visitor === "b"
+                ? "Visitor B"
+                : view.visitor === "a"
+                  ? "Visitor A"
+                  : view.visitor === "signedOut"
+                    ? "Signed out"
+                    : "Owner"}
+            </button>
+            <button
+              type="button"
+              data-testid="app-view-as-owner"
+              onClick={() => view.viewAs(undefined)}
+            >
+              Owner
+            </button>
+            <button type="button" data-testid="app-view-as-b" onClick={() => view.viewAs("b")}>
+              Visitor B (visitor-b@example.com)
+            </button>
+          </div>
+        ) : null}
+      </header>
+      <AppViewBody view={view} onReview={() => undefined} />
+    </div>
+  );
+}
+function Page(props: HarnessProps) {
   return (
     <WorkspaceSessionProvider workspaceId={props.workspaceId ?? "ws-shop"}>
-      <SitePreviewPage
-        workspaceId="ws-shop"
-        siteRoot="preorders"
-        notices={notices}
-        focused
-        onShowSource={() => undefined}
-        onShareSite={() => undefined}
-        {...props}
-      />
+      <AppViewHost {...props} />
     </WorkspaceSessionProvider>
   );
 }

@@ -3,8 +3,10 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { MembersResult } from "@dohc/cli/members";
 import type { OwnerAppPublicationResult, StagedAppSummary } from "@dohc/cli/app-publication";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
+import { shareViewIsPresent } from "./shareViewMarker";
 
 type World = Record<string, unknown>;
 
@@ -261,4 +263,36 @@ export function createIslandUpdate<Operation extends { workspace: { rootPath: st
     );
     return { ...status, stage: staged };
   };
+}
+
+type IslandWorkspace = { shareView?: unknown; remote?: unknown; pausedRemote?: unknown };
+
+export type IslandUpdateChecks<Operation> = {
+  appCompilerRefusal(): Promise<string | undefined>;
+  readMembers(operation: Operation): Promise<MembersResult>;
+  activeVersion(operation: Operation): Promise<string>;
+};
+
+/** Why Workshop Island can't be updated in this workspace now, or undefined when it can. */
+export async function workshopIslandUpdateRefusal<Operation extends { workspace: IslandWorkspace }>(
+  deps: IslandUpdateChecks<Operation>,
+  operation: Operation,
+): Promise<string | undefined> {
+  if ((await deps.appCompilerRefusal()) !== undefined)
+    return "Workshop Island needs local apps, which this computer can't run.";
+  const { workspace } = operation;
+  if (shareViewIsPresent(workspace.shareView))
+    return "Workshop Island can only be updated in your own workspace without other members.";
+  if (workspace.remote || workspace.pausedRemote) {
+    const members = await deps.readMembers(operation);
+    if (
+      members.status !== "ready" ||
+      members.view.people.some((person) => person.state === "active" && person.role !== "owner")
+    ) {
+      return "Workshop Island can only be updated in your own workspace without other members.";
+    }
+  }
+  if ((await deps.activeVersion(operation)) !== "main")
+    return "Switch to Main to update Workshop Island.";
+  return undefined;
 }

@@ -84,23 +84,6 @@ export const EXPLORER_MENU_COMMANDS = [
   "unmount-share",
 ] as const;
 
-// Generic workbench context menu for tabs, editor surfaces, and the status bar.
-export const WORKBENCH_MENU_COMMANDS = [
-  "move-tab-to-new-group",
-  "close-editor-group",
-  "close-tab",
-  "close-other-tabs",
-  "copy-path",
-  "show-in-explorer",
-  "open-history",
-  "connect-cloud",
-  "check-updates",
-  "install-update",
-  "settings",
-  "toggle-theme",
-  "unpin-app",
-] as const;
-
 // How much one OS drag-in imports: up to 100 dropped items, up to 1,000
 // files and folders in all once dropped folders are opened, and up to 10,000
 // entries those folders hold that dohc leaves out, such as .DS_Store. The
@@ -218,7 +201,6 @@ export const CHANNELS = {
   closeThisWindow: "desktop:close-this-window",
   revealWorkspaceFolder: "desktop:reveal-workspace-folder",
   createCollectionRecord: "desktop:create-collection-record",
-  showWorkbenchMenu: "desktop:show-workbench-menu",
   listWorkspaceHeadings: "desktop:list-workspace-headings",
   listCollections: "desktop:list-collections",
   getCollection: "desktop:get-collection",
@@ -346,10 +328,6 @@ export const CHANNELS = {
   resumeQuit: "desktop:resume-quit",
   workspaceActivity: "desktop:workspace-activity",
   firstPaint: "desktop:first-paint",
-  // Dev tools (DOHC_DEV_TOOLS=1, unpackaged only): the debug panel's
-  // actions. Each handler is double-gated in main.
-  devForgetWorkspaces: "desktop:dev:forget-workspaces",
-  devRevealPath: "desktop:dev:reveal-path",
   getLaunchMarks: "desktop:test:get-launch-marks",
   getDesktopMarks: "desktop:test:get-desktop-marks",
 } as const;

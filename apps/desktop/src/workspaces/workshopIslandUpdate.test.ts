@@ -22,6 +22,7 @@ import {
   islandFileHash,
   mergeWorld,
   planIslandUpdate,
+  workshopIslandUpdateRefusal,
   type IslandRelease,
 } from "./workshopIslandUpdate";
 
@@ -470,5 +471,54 @@ describe("applying an update", () => {
     const { update, deps, stage, operation } = await setup();
     deps.approvedCollection.mockResolvedValue(null);
     expect(await update(operation, false, stage)).toEqual({ kind: "islandUpdate", state: "none" });
+  });
+});
+
+describe("workshopIslandUpdateRefusal", () => {
+  it("refuses unavailable compilers, shared or multi-member workspaces, and non-Main versions", async () => {
+    const deps = {
+      appCompilerRefusal: vi.fn(async (): Promise<string | undefined> => undefined),
+      readMembers: vi.fn(async () => ({
+        status: "ready" as const,
+        view: {
+          people: [{ state: "active" as const, role: "owner" as const }],
+        },
+      })),
+      activeVersion: vi.fn(async () => "main"),
+    };
+    await expect(
+      workshopIslandUpdateRefusal(deps as never, { workspace: {} }),
+    ).resolves.toBeUndefined();
+
+    await expect(
+      workshopIslandUpdateRefusal(deps as never, { workspace: { remote: {} } }),
+    ).resolves.toBeUndefined();
+
+    deps.readMembers.mockResolvedValueOnce({
+      status: "ready",
+      view: {
+        people: [
+          { state: "active", role: "owner" },
+          { state: "active", role: "member" as never },
+        ],
+      },
+    });
+    await expect(
+      workshopIslandUpdateRefusal(deps as never, { workspace: { remote: {} } }),
+    ).resolves.toMatch(/without other members/);
+
+    await expect(
+      workshopIslandUpdateRefusal(deps as never, { workspace: { shareView: {} } }),
+    ).resolves.toMatch(/your own workspace/);
+
+    deps.activeVersion.mockResolvedValueOnce("draft");
+    await expect(workshopIslandUpdateRefusal(deps as never, { workspace: {} })).resolves.toMatch(
+      /Switch to Main/,
+    );
+
+    deps.appCompilerRefusal.mockResolvedValueOnce("no compiler");
+    await expect(workshopIslandUpdateRefusal(deps as never, { workspace: {} })).resolves.toMatch(
+      /local apps/,
+    );
   });
 });

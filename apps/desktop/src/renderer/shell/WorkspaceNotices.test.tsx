@@ -4,7 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CaptureRecoveryStatusResult,
+  CollectionCopiesLeft,
   KeptTyping,
+  ListOwnerLiveRecoveryPackagesResult,
   LiveDraftRecoveryChangedEvent,
   LiveDraftRecoveryRecord,
   ReadCrashReportResult,
@@ -63,9 +65,14 @@ type Answers = {
   getCaptureRecoveryStatus: (input: {
     workspaceId: string;
   }) => Promise<CaptureRecoveryStatusResult>;
+  listOwnerLiveRecoveryPackages: (input: {
+    workspaceId: string;
+  }) => Promise<ListOwnerLiveRecoveryPackagesResult>;
+  readCollectionCopiesLeft: () => Promise<CollectionCopiesLeft>;
 };
 let answers: Answers;
 let draftsChanged: ((event: LiveDraftRecoveryChangedEvent) => void) | null;
+let usageRecordStopped: (() => void) | null;
 
 function stubBridge(): void {
   const named: Record<string, unknown> = {
@@ -78,10 +85,20 @@ function stubBridge(): void {
     getCaptureRecoveryStatus: vi.fn((input: { workspaceId: string }) =>
       answers.getCaptureRecoveryStatus(input),
     ),
+    listOwnerLiveRecoveryPackages: vi.fn((input: { workspaceId: string }) =>
+      answers.listOwnerLiveRecoveryPackages(input),
+    ),
+    readCollectionCopiesLeft: vi.fn(() => answers.readCollectionCopiesLeft()),
     onLiveDraftRecoveryChanged: (listener: (event: LiveDraftRecoveryChangedEvent) => void) => {
       draftsChanged = listener;
       return () => {
         if (draftsChanged === listener) draftsChanged = null;
+      };
+    },
+    onUsageRecordStopped: (listener: () => void) => {
+      usageRecordStopped = listener;
+      return () => {
+        if (usageRecordStopped === listener) usageRecordStopped = null;
       };
     },
   };
@@ -100,11 +117,18 @@ function stubBridge(): void {
 
 beforeEach(() => {
   draftsChanged = null;
+  usageRecordStopped = null;
   answers = {
     listLiveDraftRecovery: async () => [],
     readCrashReport: async () => ({ report: null, sendTo: null }),
     listKeptTyping: async () => [],
     getCaptureRecoveryStatus: async () => ({ captureRecoveries: [], mergeRemovals: [] }),
+    listOwnerLiveRecoveryPackages: async () => ({ packages: [] }),
+    readCollectionCopiesLeft: async () => ({
+      workspaces: [],
+      recordUnreadable: false,
+      sweepPending: false,
+    }),
   };
   stubBridge();
 });
@@ -303,5 +327,40 @@ describe("WorkspaceNotices", () => {
     act(() => handle?.openNotices());
     expect(await screen.findByTestId("notice-center")).toBeTruthy();
     expect(handle?.failedSaves).toBe(0);
+  });
+
+  it("surfaces main-produced phone-app, waiting-Collection, file-watch, leftover-copy, recovery-package, and usage-record notices", async () => {
+    const user = userEvent.setup();
+    answers.listOwnerLiveRecoveryPackages = async () => ({
+      packages: [{ path: "notes/order.md", packagePath: "/tmp/recovery/order.json" }],
+    });
+    answers.readCollectionCopiesLeft = async () => ({
+      workspaces: ["/home/sam/dohc/old-shop"],
+      recordUnreadable: false,
+      sweepPending: false,
+    });
+    render(
+      <Owner
+        syncStatus={{
+          ...SYNCED,
+          collectionsWaitingForSync: "sync",
+          appsNotSent: [{ appRoot: "stock-orders", reason: "offline" }],
+          fileObservationFailure: "unavailable",
+        }}
+      />,
+    );
+
+    const center = await openNotices(user);
+    expect(await within(center).findByText("Collection updates are waiting")).toBeTruthy();
+    expect(within(center).getByText("App not sent to your phones")).toBeTruthy();
+    expect(within(center).getByText(/stock-orders/)).toBeTruthy();
+    expect(within(center).getByText(/Kept edits for notes\/order\.md/)).toBeTruthy();
+    expect(within(center).getByText(/offline Collection copies/)).toBeTruthy();
+    expect(
+      within(center).getByText("dohc could not watch file changes for this workspace."),
+    ).toBeTruthy();
+
+    act(() => usageRecordStopped?.());
+    expect(await within(center).findByText(/usage record changed outside dohc/)).toBeTruthy();
   });
 });

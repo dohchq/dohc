@@ -41,13 +41,6 @@ const bridge = {
     mode: "local-first" as const,
   })),
   getWorkspaceRegistry: vi.fn(async () => ({ workspaces: [] })),
-  workshopIslandOffered: vi.fn(async () => false),
-  playWorkshopIsland: vi.fn(async () => ({
-    workspaceId: "ws-island",
-    rootPath: "/home/sam/dohc/Workshop Island",
-    kind: "personal" as const,
-    mode: "local-first" as const,
-  })),
   listWorkspaceFiles: vi.fn(async () => ({ files: [] })),
   createWorkspaceFile: vi.fn(async () => ({ path: "notes/welcome.md" })),
   importWorkspaceFiles: vi.fn(async () => ({ imported: [], skipped: 0 })),
@@ -186,20 +179,17 @@ describe("workspace manager", () => {
       />,
     );
     await locationReads("/home/sam/dohc/Personal");
-    expect(bridge.workshopIslandOffered).not.toHaveBeenCalled();
     expect(screen.queryByTestId("workshop-island")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Create workspace" }));
     await waitFor(() =>
       expect(onOpenWorkspace).toHaveBeenCalledWith(
         expect.objectContaining({ workspaceId: "ws-1" }),
-        undefined,
       ),
     );
     expect(bridge.createLocalWorkspace).toHaveBeenCalledWith({
       rootPath: "/home/sam/dohc/Personal",
       kind: "personal",
     });
-    expect(bridge.playWorkshopIsland).not.toHaveBeenCalled();
   });
 
   it("shows a refused create beside the location and keeps the typed name", async () => {
@@ -330,7 +320,6 @@ describe("workspace manager", () => {
       await waitFor(() =>
         expect(onReady).toHaveBeenCalledWith(
           expect.objectContaining({ workspaceId: "ws-attached" }),
-          undefined,
         ),
       );
       expect(bridge.pickWorkspaceRoot).toHaveBeenCalledTimes(2);
