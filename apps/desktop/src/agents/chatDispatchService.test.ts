@@ -1123,6 +1123,20 @@ describe("chatDispatchService", () => {
       expect(fixture.spawnCalls[1]!.command).toContain("codex");
     });
 
+    it("guides a Room run to inspect and place real work, leaving activation to review", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      const prompt = fixture.spawnCalls[0]!.process.stdinText;
+      expect(prompt).toContain("dohc_read_canvas");
+      expect(prompt).toContain("dohc_place_widget");
+      expect(prompt).toContain("verifyFrontend");
+      expect(prompt).toContain("Review and open app");
+      expect(prompt).not.toContain("Don't ask the person to approve anything");
+    });
+
     it("refuses a queued room request when access is no longer private", async () => {
       const fixture = await memoryFixture();
       await activate(fixture);

@@ -548,11 +548,18 @@ function buildCliRequest(
           ...(command.level ? { level: command.level } : {}),
         },
       };
+    case "canvasRead":
     case "groups":
       return {
         verb: command.verb,
         protocolVersion: common.protocolVersion,
         args: { cwd: common.cwd, actor: common.actor },
+      };
+    case "canvasPlace":
+      return {
+        verb: command.verb,
+        protocolVersion: common.protocolVersion,
+        args: { cwd: common.cwd, actor: common.actor, reference: command.reference },
       };
     case "link":
       return {

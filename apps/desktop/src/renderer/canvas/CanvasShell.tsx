@@ -563,6 +563,48 @@ function Desk({
       window.removeEventListener("keydown", key);
     };
   }, [sheet, confirm, id, list, menu, expanded]);
+  // Background changes belong to the Room that asked. Reveal a new widget
+  // when that canvas is visible, keeping the composer and its focus intact.
+  const knownCards = useRef(
+    new Map(
+      initial.records.map(({ layout }) => [layout.id, new Set(layout.cards.map((c) => c.id))]),
+    ),
+  );
+  const placedHere = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    if (!current || expanded) return;
+    const { id, cards } = current.layout;
+    const before = knownCards.current.get(id);
+    knownCards.current.set(id, new Set(cards.map((card) => card.id)));
+    const added = cards.filter(
+      (c) =>
+        !placedHere.current.delete(c.id) && before && !before.has(c.id) && c.reference !== "room",
+    );
+    const last = added.at(-1);
+    if (!last || !stage.current) return;
+    const { bounds: b } = last;
+    const area = viewport({ width: window.innerWidth, height: window.innerHeight });
+    const center = stage.current.center();
+    const halfW = area.width / (2 * camera.zoom),
+      halfH = area.height / (2 * camera.zoom);
+    if (
+      b.x >= center.x - halfW &&
+      b.x + b.width <= center.x + halfW &&
+      b.y >= center.y - halfH &&
+      b.y + b.height <= center.y + halfH
+    )
+      return;
+    const room = cards.find((c) => c.reference === "room")?.bounds ?? b;
+    const x = Math.min(room.x, b.x),
+      y = Math.min(room.y, b.y);
+    stage.current.centerOn({
+      x,
+      y,
+      width: Math.max(room.x + room.width, b.x + b.width) - x,
+      height: Math.max(room.y + room.height, b.y + b.height) - y,
+    });
+  }, [current, expanded]);
+
   function select(canvas: string) {
     if (id && id !== canvas) previous.current = id;
     setPrefs((p) => ({ ...p, current: canvas, settled: p.settled.filter((i) => i !== canvas) }));
@@ -688,6 +730,8 @@ function Desk({
       }
       edit(canvas, (now) => {
         const placed = placeCards(now, items, center, size, at);
+        for (const added of placed.layout.cards.slice(now.cards.length))
+          placedHere.current.add(added.id);
         const focus = placed.focus;
         if (focus && selected.current === canvas) {
           setActive(focus.id);

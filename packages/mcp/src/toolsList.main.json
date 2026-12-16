@@ -4872,6 +4872,33 @@
       }
     },
     {
+      "name": "dohc_place_widget",
+      "description": "Place an existing app or list on the canvas that started this private Room run. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Grants no access. Leave approval to the owner and put the returned link in your reply.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          }
+        },
+        "required": [
+          "reference"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
       "name": "dohc_plan_agent_run_undo",
       "description": "Inspect which files saved during one agent run (or one agent-run undo batch when kind is \"restore-batch\") can be safely restored to before it, and which files would be skipped because of later edits, renames, path collisions, live editing, or protection.",
       "inputSchema": {
@@ -6135,6 +6162,25 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
+      }
+    },
+    {
+      "name": "dohc_read_canvas",
+      "description": "Inspect the canvas that started this private Room run. Returns the title, folder for attachments and work references. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "execution": {
+        "taskSupport": "forbidden"
       }
     },
     {

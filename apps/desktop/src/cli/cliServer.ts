@@ -49,6 +49,7 @@ import {
 } from "../usage/cliUsage";
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { makeFolderReference, missingAsNull } from "../workspaces/folderReference";
+import { roomCanvas } from "./canvas";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkTargetInput } from "@dohc/workspace-engine-client/daemon";
 import { SHARED_AUTOMATION_HISTORY_REASON } from "@dohc/workspace-contracts/automation-controls";
@@ -595,6 +596,8 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   // The run dohc dispatched that this request proved it is, with the run's
   // secret. The socket sets it per request; without it, the request is no run's.
   run?: CliRunCaller;
+  // Like writer.agent.depth, a restriction even if a caller omits the run secret.
+  inRoomRun?: boolean;
   stopSync?(
     author?: import("@dohc/workspace-contracts/change-author").ChangeAuthor,
   ): Promise<CliResultByVerb["stopSync"]>;
@@ -694,10 +697,12 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   collections?: CliCollectionsPort;
   documents?: CliDocumentsPort;
   drawings?: CliDrawingsPort;
+  checkRoom?(wireId: string): Promise<() => void>;
   writeFiles?(
     files: CliFileWrite[],
     origin: LiveDocumentEditOrigin,
     requestId: string,
+    check?: () => void,
   ): Promise<CliResultByVerb["fileWrite"]>;
   historyOperation?(input: {
     operationId: string;
@@ -888,7 +893,10 @@ export interface CliServerOptions {
   // when the wait ends, aborts or times out.
   agentWaiting?(agentId: string): (hold?: boolean) => void;
   // Runs once a command has made its last durable change; "chat" if only chat changed.
-  onWrite?(workspace: CliWorkspaceContext, change: "chat" | "any"): void | Promise<void>;
+  onWrite?(
+    workspace: CliWorkspaceContext,
+    change: "chat" | "any" | { path: string },
+  ): void | Promise<void>;
   // A chat read has no renderer poll behind it — with no window open, nothing
   // else ever runs a sync pass for it. Awaited (up to a bound — see
   // CHAT_READ_SYNC_BUDGET_MS) before the verb reads the store, the same
@@ -3057,6 +3065,10 @@ async function dispatchWorkspace(
   }
   const chats = chatsHost(context, options);
   switch (request.verb) {
+    case "canvasRead":
+      return roomCanvas(context, options);
+    case "canvasPlace":
+      return roomCanvas(context, options, request.args.reference);
     case "link":
       return await makeLink(request.args.target, context, chats);
     case "notices": {
@@ -3151,6 +3163,15 @@ async function dispatchWorkspace(
         throw new CliCommandError(
           "workspaceId does not match this workspace. Read workspaceId from .dohc/manifest.json or dohc_list_workspaces.",
         );
+      if (
+        ["approve", "approveStaged", "createLink", "updateIsland"].includes(
+          request.args.request.action,
+        ) &&
+        context.inRoomRun
+      )
+        throw new CliCommandError(
+          "Place the app on the canvas for its owner to review. You can verify the frontend without granting access.",
+        );
       if (context.writer.agent.depth > 0)
         throw new CliCommandError("Automations cannot use app publication.");
       const agent =
@@ -3170,6 +3191,13 @@ async function dispatchWorkspace(
       if (request.args.request.action === "export" && !request.args.request.savePath)
         throw new CliCommandError("Collection export requires an explicit savePath.");
       const action = request.args.request.action;
+      if (
+        context.inRoomRun &&
+        ["setGrant", "setDefaults", "approve", "approveMigration"].includes(action)
+      )
+        throw new CliCommandError(
+          "Keep the prepared changes for the owner to review. Use the list's current approved operations.",
+        );
       if (
         !context.dataset ||
         (context.readOnly &&
@@ -3634,6 +3662,17 @@ async function dispatchWorkspace(
           ok: false,
           written: [],
           reason: `A file write through the CLI socket is recorded as an agent's; send actor "agent".`,
+        };
+      if (
+        context.inRoomRun &&
+        request.args.files.some((file) =>
+          /^canvas-[a-f0-9-]{36}\/canvas\.dohc\.json$/i.test(file.path),
+        )
+      )
+        return {
+          ok: false,
+          written: [],
+          reason: "Use canvas place to add an app or list. Leave the layout file to dohc.",
         };
       if (!context.writeFiles)
         return {

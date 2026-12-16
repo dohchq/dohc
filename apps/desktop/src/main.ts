@@ -8752,6 +8752,7 @@ type AgentDoors = Pick<ButtonsIpc, "pressNamed" | "inspectNamed"> &
   };
 const agentDoors = Promise.withResolvers<AgentDoors>();
 const cliOptions = (doors: AgentDoors): CliOptions => ({
+  assertTrusted: (workspace) => workspaceTrust.assertTrusted(workspace),
   accountReadOwner: async (workspace, store, threadId) => {
     await warmCredentialCache();
     return await accountReadReplicationOwner({

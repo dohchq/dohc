@@ -1,4 +1,4 @@
-import { makeLink as mcpMakeLink } from "@dohc/mcp/tools";
+import { makeLink as mcpMakeLink, readCanvas, placeWidget } from "@dohc/mcp/tools";
 import { stageDeleteRecovery } from "../workspaces/workspaceDeleteRecovery";
 import { finishMoveRecovery } from "../workspaces/workspaceMoveRecovery";
 import {
@@ -265,7 +265,7 @@ describe("CLI socket server", () => {
   let server: CliServerHandle | null;
   let token: string;
   let calls: CallCounts;
-  let writeChanges: Array<"chat" | "any">;
+  let writeChanges: Array<"chat" | "any" | { path: string }>;
   let writeTargets: Array<{ channelId: string } | { threadId: string } | undefined>;
   let readTargets: Array<{ channelId: string } | { threadId: string } | undefined>;
   // Lets an individual test simulate what a real sync pass would have pulled,
@@ -891,6 +891,138 @@ describe("CLI socket server", () => {
     ]);
     registryWorkspace.readOnly = true;
     await expect(lookup(workspaceRoot)).rejects.toThrow("in a folder others share with you");
+  });
+
+  it("uses the authenticated Room for both canvas doors and preserves a concurrent layout edit", async () => {
+    const workspaceId = WORKSPACE_ID;
+    const id = "311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+    const folder = "canvas-" + id;
+    const path = folder + "/canvas.dohc.json";
+    const target = join(workspaceRoot, path);
+    const channel = await context.store.createChannel({
+      workspaceId,
+      kind: "channel",
+      type: "chat",
+      name: "Requests",
+      folderPath: folder,
+    });
+    const { thread } = await context.store.startChannelThread({
+      workspaceId,
+      channelId: channel.id,
+      lane: "chat",
+      body: "Build a form",
+      authorActorKey: null,
+      author: { kind: "human", displayName: "Sam" },
+    });
+    const wireId = (await context.store.getChannelWireId({ workspaceId, channelId: channel.id }))!;
+    const layout = {
+      version: 1,
+      id,
+      roomId: wireId,
+      title: "Requests",
+      channelName: channel.name,
+      cards: [],
+    };
+    await mkdir(join(workspaceRoot, folder));
+    await writeFile(target, JSON.stringify(layout));
+    await mkdir(join(workspaceRoot, "Form"));
+    await writeFile(join(workspaceRoot, "Form", "app.publish.json"), "{}");
+    const reference = "A".repeat(43);
+    const reader = { cwd: workspaceRoot, actor: "agent" as const };
+    const mcp: ToolContext = {
+      root: workspaceRoot,
+      home: stateDir,
+      request: (req) => invokeAny(req.verb, req.args),
+    };
+    context.checkRoom = async (wire) => {
+      expect(wire).toBe(wireId);
+      return () => {};
+    };
+    serverOptions.reads = {
+      linksWork: async () => ({
+        links: [{ reference, kind: "app", label: "Form", open: { to: "app", path: "Form" } }],
+      }),
+    };
+    const written: unknown[] = [];
+    context.writeFiles = async (files, origin, _id, check) => {
+      const file = files[0]!;
+      expect(file.path).toBe(path);
+      expect(file.expectedSha256).toBe(
+        createHash("sha256")
+          .update(await readFile(target))
+          .digest("hex"),
+      );
+      check?.();
+      written.push(origin);
+      if (written.length === 1) {
+        await writeFile(target, JSON.stringify({ ...layout, title: "Renamed" }));
+        return { ok: false, reason: "concurrent edit", currentSha256: "a".repeat(64), written: [] };
+      }
+      await writeFile(target, Buffer.from(file.contentBase64, "base64"));
+      return { ok: true, written: [path] };
+    };
+    await expect(invokeAny("canvasRead", reader)).rejects.toThrow(/private canvas Room/);
+    holdRun("run-1");
+    const slot = agentRunSlot!;
+    await expect(invokeAny("canvasRead", reader)).rejects.toThrow(/private canvas Room/);
+    slot.run.threadId = thread.id;
+    slot.run.room = { wireId, folder };
+    callerRunSecret = undefined;
+    await expect(invokeAny("canvasPlace", { ...reader, reference })).rejects.toThrow(
+      /private canvas Room/,
+    );
+    callerRunSecret = RUN_SECRET;
+    slot.run.depth = 1;
+    await expect(invokeAny("canvasRead", reader)).rejects.toThrow(/private canvas Room/);
+    slot.run.depth = 0;
+    await expect(readCanvas(mcp)).resolves.toEqual({ title: "Requests", folder, references: [] });
+    await expect(
+      invokeAny("canvasPlace", { ...reader, reference: "B".repeat(43) }),
+    ).rejects.toThrow(/available app or list/);
+    const placed = await placeWidget(mcp, { reference });
+    expect(placed).toMatchObject({
+      title: "Renamed",
+      status: "placed",
+      link: "@[work:" + reference + "]",
+    });
+    await expect(invokeAny("canvasPlace", { ...reader, reference })).resolves.toEqual({
+      ...placed,
+      status: "already-present",
+    });
+    await expect(invokeAny("canvasRead", reader)).resolves.toEqual({
+      title: "Renamed",
+      folder,
+      references: [reference],
+    });
+    expect(written).toHaveLength(2);
+    expect(written[1]).toMatchObject({
+      actorOriginId: "default",
+      attribution: { actorKind: "agent", agentRunId: "run-1", depth: 0 },
+    });
+    expect(writeChanges).toEqual([{ path }]);
+    await expect(
+      invokeAny("fileWrite", {
+        ...reader,
+        requestId: "marker-edit",
+        files: [{ path, contentBase64: "e30=" }],
+      }),
+    ).resolves.toMatchObject({ ok: false, reason: expect.stringContaining("canvas place") });
+    context.appPublication = async () => {
+      throw Error("Unexpected approval");
+    };
+    await expect(
+      invokeAny("appPublication", {
+        ...reader,
+        request: {
+          action: "approve",
+          workspaceId,
+          approvalId: id,
+          candidateDigest: "a".repeat(64),
+        },
+      }),
+    ).rejects.toThrow(/owner to review/);
+    await writeFile(target, JSON.stringify({ ...layout, roomId: "other" }));
+    await expect(invokeAny("canvasRead", reader)).rejects.toThrow(/no longer match/);
   });
 
   it("links a Group, thread, message, and path through the CLI and MCP, and refuses a read-only workspace", async () => {

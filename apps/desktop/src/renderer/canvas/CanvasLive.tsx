@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { AppViewBody, useAppView } from "../AppView";
 import { bridge } from "../bridge";
 import type { CollectionTableView } from "../collectionTableViews";
-import { OwnerAppReviewDialog } from "../OwnerAppPublication";
+import { OwnerAppReviewDialog, useReviewStatus } from "../OwnerAppPublication";
 import { basenameOf } from "../path";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -71,6 +71,11 @@ function CanvasApp({
       clear() {},
     },
   });
+  const source = useReviewStatus(
+    workspaceId,
+    appRoot,
+    visible && !review && view.state.status === "open",
+  );
   const launch = view.state.status === "open" ? view.state.launch : null;
   useLayoutEffect(() => {
     if (launch !== null)
@@ -81,6 +86,11 @@ function CanvasApp({
   }, [launch, view.viewId, title, ctx.title]);
   return (
     <div className="cv-live">
+      {view.state.status === "open" && source?.status === "changed" && (
+        <button type="button" className="cv-row justify-center" onClick={() => setReview(true)}>
+          Review changes
+        </button>
+      )}
       {view.ended && (
         <div role="status" className="cv-app-ended">
           Connection lost

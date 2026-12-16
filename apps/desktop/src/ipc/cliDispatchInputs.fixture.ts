@@ -143,6 +143,8 @@ export const CLI_DISPATCH_ARGUMENTS: Readonly<Record<string, readonly string[]>>
   "chat file-mentions": [],
   "chat links": ["general"],
   "chat groups": [],
+  "canvas show": [],
+  "canvas place": ["A".repeat(43)],
   "chat link": ["--group", "general"],
   "chat create-group": ["needs-ice"],
   "chat threads": ["group"],

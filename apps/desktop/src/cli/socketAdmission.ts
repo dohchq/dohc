@@ -323,6 +323,8 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredWriteVerb>
     agentsOnly: "Chat watch is for agents. Use chat inbox for your unread threads.",
     readOnly: { refuse: "chat", joined: "watch" },
   },
+  canvasRead: { share: "owner", readOnly: { refuse: "chat" } },
+  canvasPlace: { share: "owner", readOnly: { refuse: "file", joined: "owner" } },
   link: { share: "chat" },
   show: {
     share: (request) => (request.args.peek ? "anywhere" : "chat"),
@@ -566,7 +568,9 @@ async function openForCaller(
     slot,
     personId: options.localPersonId(),
   });
-  const context = connected ? { ...opened, writer, connected } : { ...opened, writer };
+  const context = connected
+    ? { ...opened, writer, connected }
+    : { ...opened, writer, inRoomRun: !!slot?.run.room };
   return run === undefined ? context : { ...context, run };
 }
 

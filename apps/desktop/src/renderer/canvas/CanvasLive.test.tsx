@@ -107,6 +107,8 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
   };
   const listeners = new Set<(event: { workspaceId: string }) => void>();
   let approved = false;
+  let edited = false;
+  let activity!: () => void;
   const appView = vi.fn(async ({ viewId }: { viewId: string }) =>
     approved
       ? {
@@ -121,6 +123,10 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
   let emit!: (event: AppViewEvent) => void;
   vi.stubGlobal("dohcDesktop", {
     appView,
+    onWorkspaceActivity: (listener: (event: { workspaceId: string }) => void) => {
+      activity = () => listener({ workspaceId: "home" });
+      return () => {};
+    },
     onAppViewEvent: (listener: typeof emit) => {
       emit = listener;
       return () => {};
@@ -139,7 +145,7 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
       action === "checkLocal"
         ? {
             kind: "localChecked",
-            review: "unapproved",
+            review: edited ? "changed" : "unapproved",
             approval: null,
             ended: [],
             source: { sourceRevision: "b".repeat(64), sourcePaths: ["orders/main.ts"] },
@@ -173,6 +179,13 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
   expect(guest.getAttribute("partition")).toBe("owner-orders");
   rerender(show(true));
   expect(screen.getByTestId("app-view-webview")).toBe(guest);
+  edited = true;
+  act(() => activity?.());
+  const update = await screen.findByRole("button", { name: "Review changes" }, { timeout: 4000 });
+  expect(screen.getByTestId("app-view-webview")).toBe(guest);
+  fireEvent.click(update);
+  expect(await screen.findByRole("dialog", { name: "Order form" })).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape" });
   const viewId = guest.dataset.cvView!;
   emit({ viewId: "other", kind: "app-open-file", path: "other/info.md" });
   emit({ viewId, kind: "app-open-file", path: "orders/info.md" });

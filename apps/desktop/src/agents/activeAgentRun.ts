@@ -7,6 +7,8 @@ export interface ActiveAgentRun {
   // Set when dohc dispatched the run. The runner self-test holds the slot to
   // check the runner starts; it is not agent work.
   dispatch?: AgentRunDispatch;
+  /** Bound once from the dispatch thread. Never taken from tool arguments. */
+  room?: { wireId: string; folder: string };
   threadId?: string;
 }
 

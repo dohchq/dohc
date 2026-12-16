@@ -83,7 +83,11 @@ export async function writeWorkspaceFilesAs<
   operation: WorkspaceAuthorityOperation<Workspace, State>,
   files: readonly CliFileWrite[],
   author: MomentWriteAuthor,
-  options: { capture: Pick<WorkspaceEngineCapture, "writeAuthoredFile">; requestId?: string },
+  options: {
+    capture: Pick<WorkspaceEngineCapture, "writeAuthoredFile">;
+    requestId?: string;
+    check?: () => void;
+  },
 ): Promise<CliResultByVerb["fileWrite"]> {
   const written: string[] = [];
   let failedPath: string | undefined;
@@ -132,6 +136,7 @@ export async function writeWorkspaceFilesAs<
                 file.path,
                 await readWorkspaceEnginePolicy(rootPath),
               );
+              options.check?.();
               if (queued.resolvedAbsolute !== file.resolvedAbsolute)
                 throw new Error("The file path changed. Check where the path now points.");
             },

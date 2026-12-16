@@ -24,6 +24,8 @@ import { Menu, MENU_SEPARATOR } from "../ui/Menu";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 
+import { widgetSource } from "../../canvasLayout";
+import { WorkReferences, useWorkReferenceLinks } from "../workbench/workReferences";
 import { ChatLane } from "../workbench/ChatLane";
 import { createChatFileAdder } from "../workbench/chatAttachments";
 import {
@@ -232,6 +234,17 @@ export function CanvasRoom(props: RoomProps) {
 
 function Room({ ctx, scope, focusComposer }: RoomProps & { scope: string }) {
   const { channel, workspaceId, folder, report, settings } = ctx;
+  const links = useWorkReferenceLinks(workspaceId, {
+    open(target) {
+      const source = widgetSource(target);
+      if (source) ctx.open(source);
+      else {
+        report("This link can't open as a widget. Choose an app, file or list.");
+        return false;
+      }
+    },
+    failed: (error, retry) => report("Could not open this link.", error, retry),
+  });
   const [text] = useState(() => roomDraft(scope, report));
   const replyDraft = useCallback(
     (id: string) => roomDraft(scope + ":reply:" + id, report),
@@ -291,73 +304,75 @@ function Room({ ctx, scope, focusComposer }: RoomProps & { scope: string }) {
 
   return (
     <div className="cv-room" data-canvas-room>
-      <ChatLane
-        room={{
-          focusComposer,
-          resolving,
-          onLocalPost: awaiting ? () => choose("") : undefined,
-          title: ctx.title,
-          canvasTitles: ctx.canvasTitles,
-          picker,
-          replyDraft,
-          picture: (
-            <svg
-              className="cv-room-mark"
-              viewBox="0 0 36 28"
-              aria-hidden
-              shapeRendering="crispEdges"
-            >
-              <path fill="currentColor" d="M3 2h20v2h2v13h-2v2H11v2H9v2H7v2H5v-6H3v-2H1V4h2z" />
-              <path fill="var(--cv-card)" d="M6 9h3v3H6zM12 9h3v3h-3zM18 9h3v3h-3z" />
-              <path fill="var(--cv-card)" d="M15 13h19v12H15z" />
-              <path
-                fill="var(--cv-reply)"
-                d="M19 14h14v2h2v7h-2v1h-1v4h-2v-2h-2v-2h-9v-1h-2v-7h2z"
-              />
-            </svg>
-          ),
-        }}
-        notice={
-          !shared && !local.length ? (
-            <div className="cv-room-setup">
-              {resolving ? (
-                <button type="button" onClick={() => choose("")}>
-                  Continue without an agent
-                </button>
-              ) : (
-                settings && (
-                  <button type="button" onClick={ctx.openSettings}>
-                    <Bot size={15} aria-hidden />
-                    {agents.length || settings.agentProblems?.length
-                      ? "Agent settings"
-                      : "Set up an agent"}
+      <WorkReferences.Provider value={links}>
+        <ChatLane
+          room={{
+            focusComposer,
+            resolving,
+            onLocalPost: awaiting ? () => choose("") : undefined,
+            title: ctx.title,
+            canvasTitles: ctx.canvasTitles,
+            picker,
+            replyDraft,
+            picture: (
+              <svg
+                className="cv-room-mark"
+                viewBox="0 0 36 28"
+                aria-hidden
+                shapeRendering="crispEdges"
+              >
+                <path fill="currentColor" d="M3 2h20v2h2v13h-2v2H11v2H9v2H7v2H5v-6H3v-2H1V4h2z" />
+                <path fill="var(--cv-card)" d="M6 9h3v3H6zM12 9h3v3h-3zM18 9h3v3h-3z" />
+                <path fill="var(--cv-card)" d="M15 13h19v12H15z" />
+                <path
+                  fill="var(--cv-reply)"
+                  d="M19 14h14v2h2v7h-2v1h-1v4h-2v-2h-2v-2h-9v-1h-2v-7h2z"
+                />
+              </svg>
+            ),
+          }}
+          notice={
+            !shared && !local.length ? (
+              <div className="cv-room-setup">
+                {resolving ? (
+                  <button type="button" onClick={() => choose("")}>
+                    Continue without an agent
                   </button>
-                )
-              )}
-            </div>
-          ) : undefined
-        }
-        workspaceId={workspaceId}
-        channel={channel}
-        revision={ctx.revision}
-        locked={false}
-        draft={{ text, poll, onPollChange }}
-        agents={agents}
-        selectedAgent={selected}
-        dispatchPaused={paused}
-        mentionCandidates={mentions}
-        fileCandidates={shared ? [] : files}
-        onAddFiles={shared ? undefined : add}
-        onOpenPath={(path) => ctx.open({ kind: "file", path })}
-        onError={report}
-        onNotice={ctx.notice}
-        onOpenAgentSettings={ctx.openSettings}
-        onAgentWaitsForTrust={(workspaceId) =>
-          void bridge()
-            .requestWorkspaceTrust({ workspaceId, automatic: true })
-            .catch((error) => report("Could not open workspace trust settings.", error))
-        }
-      />
+                ) : (
+                  settings && (
+                    <button type="button" onClick={ctx.openSettings}>
+                      <Bot size={15} aria-hidden />
+                      {agents.length || settings.agentProblems?.length
+                        ? "Agent settings"
+                        : "Set up an agent"}
+                    </button>
+                  )
+                )}
+              </div>
+            ) : undefined
+          }
+          workspaceId={workspaceId}
+          channel={channel}
+          revision={ctx.revision}
+          locked={false}
+          draft={{ text, poll, onPollChange }}
+          agents={agents}
+          selectedAgent={selected}
+          dispatchPaused={paused}
+          mentionCandidates={mentions}
+          fileCandidates={shared ? [] : files}
+          onAddFiles={shared ? undefined : add}
+          onOpenPath={(path) => ctx.open({ kind: "file", path })}
+          onError={report}
+          onNotice={ctx.notice}
+          onOpenAgentSettings={ctx.openSettings}
+          onAgentWaitsForTrust={(workspaceId) =>
+            void bridge()
+              .requestWorkspaceTrust({ workspaceId, automatic: true })
+              .catch((error) => report("Could not open workspace trust settings.", error))
+          }
+        />
+      </WorkReferences.Provider>
     </div>
   );
 }
