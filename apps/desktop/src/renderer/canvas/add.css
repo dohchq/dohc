@@ -288,6 +288,12 @@
       & > span:nth-child(2) {margin:9px 6px 0;flex:none;font-weight:610;font-size:14px;letter-spacing:-.025em}
       & > small {margin:3px 6px 0;max-width:100%;font-size:12px;line-height:17px}
       & > small svg {display:inline;vertical-align:-2px;margin-right:5px}
+      &:has(> [data-art=folder]) {
+        display:grid;grid-template-columns:minmax(0,max-content) 1fr;
+        align-content:start;align-items:center;
+        & > .cv-art {grid-column:1/-1}
+        & > svg {margin:9px 6px 0 0}
+      }
       &:focus-visible {outline-offset:1px}
     }
   }
