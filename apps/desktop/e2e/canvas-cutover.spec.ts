@@ -113,9 +113,13 @@ test("@canvas-cutover-home Settings returns to the selected row when a section c
       await expect(dialog).toHaveAccessibleName("Settings", { timeout: 3000 });
       await expect(row).toBeFocused();
     }
-    const manager = app.waitForEvent("window");
+    const opening = app.waitForEvent("window");
     await button("Manage workspaces").click();
-    await (await manager).close();
+    const manager = await opening;
+    await expect(manager.getByTestId("workspace-manager")).toBeVisible();
+    const closed = manager.waitForEvent("close");
+    await (await app.browserWindow(manager)).evaluate((window) => window.close());
+    await closed;
     await expect(dialog).toHaveAccessibleName("Settings");
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);

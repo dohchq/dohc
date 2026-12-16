@@ -245,7 +245,6 @@
   & .cv-icon {justify-self:end}
 }
 .cv-prefs .cv-row>svg+svg {margin-left:auto}
-.cv-prefs .cv-row>small+svg:last-child {margin-left:0}
 .cv-form input,.cv-pop input {
   border:1px solid var(--cv-line);border-radius:11px;background:var(--cv-card);
   width:100%;min-width:0;padding:9px 12px;outline-offset:1px;
