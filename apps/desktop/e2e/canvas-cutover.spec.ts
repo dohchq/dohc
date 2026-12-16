@@ -89,6 +89,46 @@ type Bridge = Pick<
   | "workspaceMembers"
 >;
 
+test("@canvas-cutover-home Settings returns to the selected row when a section closes", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page, app } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const dialog = page.getByRole("dialog");
+    await openWorkspaceFromFirstRun(page, workspace);
+    await button("New canvas").click();
+    await button("Canvas menu").click();
+    await button("Settings").click();
+    for (const name of ["Agents", "Published apps", "Earlier chats", "Sync and sharing"]) {
+      const row = button(name);
+      await row.click();
+      await expect(dialog).toHaveAccessibleName(name);
+      if (name === "Agents")
+        await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      else if (name === "Published apps") await page.keyboard.press("Escape");
+      else if (name === "Earlier chats") await page.mouse.click(8, 80);
+      else await button("Back to Settings").click();
+      await expect(dialog).toHaveAccessibleName("Settings", { timeout: 3000 });
+      await expect(row).toBeFocused();
+    }
+    const manager = app.waitForEvent("window");
+    await button("Manage workspaces").click();
+    await (await manager).close();
+    await expect(dialog).toHaveAccessibleName("Settings");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+
+    await button("Set up an agent").click();
+    await expect(dialog).toHaveAccessibleName("Agents");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("@canvas-cutover-home @canvas-tab-actions handle a canvas changed or deleted elsewhere", async () => {
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
