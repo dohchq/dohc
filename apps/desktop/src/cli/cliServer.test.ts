@@ -3217,6 +3217,7 @@ describe("CLI socket server", () => {
         },
         retryStoppedRun: async () => false,
         endRunQuietly: () => "not-running",
+        takeCanvasTitle: () => false,
         selfTestReply(workspaceId, { threadId, body, runAgentId }) {
           if (threadId !== SELF_TEST_THREAD || body !== "dohc-runner-self-test:run_check")
             return null;

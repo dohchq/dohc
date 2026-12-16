@@ -6,7 +6,8 @@ import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { Layout, marker, print, widgetSource } from "../canvasLayout";
 import { isCanvasFolder } from "../canvasFolder";
 import { placeCards, widgetSize } from "../canvasPlacement";
-import { readWorkspaceText } from "../workspaces/workspaceAssets";
+import { awaitingTitle, readRoomLayout } from "../workspaces/roomLayout";
+import { HIDDEN_IN_NAMES } from "@dohc/workspace-contracts/names";
 import type { CliServerOptions, CliWorkspaceContext } from "./cliServer";
 import { CliCommandError } from "./socketAdmission";
 import { editOrigin } from "./socketWriter";
@@ -25,11 +26,15 @@ export function keepCanvasLayout(path: string) {
     );
 }
 
-export async function roomCanvas(
+async function withRoomLayout<T>(
   context: CliWorkspaceContext,
   options: CliServerOptions,
-  reference?: string,
-): Promise<CliResultByVerb["canvasRead" | "canvasPlace"]> {
+  visit: (
+    layout: Layout,
+    folder: string,
+    check: () => void,
+  ) => Promise<{ result: T; layout?: Layout }>,
+): Promise<T> {
   const { workspaceId, rootPath, run, store } = context;
   const current = () => options.agentRunSlot(workspaceId);
   const active = current()?.run;
@@ -43,6 +48,7 @@ export async function roomCanvas(
     active.agentId !== run.agentId ||
     active.depth !== 0 ||
     active.dispatch !== "run" ||
+    context.connected ||
     context.joined ||
     context.readOnly ||
     !context.checkRoom
@@ -57,8 +63,6 @@ export async function roomCanvas(
     (await store.getChannelWireId({ workspaceId, channelId: channel.id })) !== room.wireId
   )
     throw new CliCommandError("This Room changed. Open the canvas and ask again.");
-  const id = room.folder.slice("canvas-".length);
-  const path = marker(id);
   for (let attempt = 0; attempt < 3; attempt++) {
     const verify = await context.checkRoom(room.wireId);
     const check = () => {
@@ -72,32 +76,102 @@ export async function roomCanvas(
       verify();
     };
     check();
-    let hash: string;
-    let layout: Layout;
-    try {
-      if (
-        !(await lstat(join(rootPath, room.folder))).isDirectory() ||
-        !(await lstat(join(rootPath, path))).isFile()
-      )
-        throw Error("Expected a canvas folder and layout file.");
-      const file = await readWorkspaceText(rootPath, path);
-      if (file.truncated) throw Error("Incomplete layout");
-      layout = Layout.parse(JSON.parse(file.text));
-      hash = file.contentHash;
-    } catch {
+    const record = await readRoomLayout(rootPath, room.folder, room.wireId).catch(() => {
       throw new CliCommandError("Could not read this canvas. Check its layout file and reopen it.");
-    }
-    if (layout.id !== id || layout.roomId !== room.wireId)
+    });
+    if (!record)
       throw new CliCommandError("The canvas and Room no longer match. Reopen the intended canvas.");
-    if (layout.deleted)
+    if (record.layout.deleted)
       throw new CliCommandError("This canvas was deleted. Restore it in Canvases before using it.");
     check();
+    const { layout, path, hash } = record;
+    const next = await visit(layout, room.folder, check);
+    if (!next.layout) return next.result;
+    if (!context.writeFiles)
+      throw new CliCommandError("Open the owning home and try placing the widget again.");
+    const saved = await context.writeFiles(
+      [
+        {
+          path,
+          expectedSha256: hash,
+          contentBase64: Buffer.from(print(next.layout)).toString("base64"),
+        },
+      ],
+      editOrigin(context.writer),
+      randomUUID(),
+      {
+        expectedVersionId: "main",
+        check(target) {
+          check();
+          if (target !== path) throw new Error("The layout path changed. Reopen the canvas.");
+        },
+      },
+    );
+    if (saved.ok) {
+      try {
+        await options.onWrite?.(context, { path });
+      } catch (error) {
+        options.onError?.(error);
+      }
+      return next.result;
+    }
+    if (saved.currentSha256 === undefined) throw new CliCommandError(saved.reason);
+  }
+  throw new CliCommandError(
+    "The canvas is still changing. Retry placement when the other edit finishes.",
+  );
+}
+
+export function shortCanvasTitle(input: string) {
+  if (input.length > 64 || input.search(HIDDEN_IN_NAMES) !== -1) return;
+  const title = input
+    .trim()
+    .replace(/\s+/gu, " ")
+    .replace(/^["“]|["”]$/gu, "")
+    .trim();
+  if (
+    !/[\p{L}\p{N}]/u.test(title) ||
+    /^(?:new )?canvas(?: \d+)?$|^untitled$/iu.test(title) ||
+    title.split(" ").length > 3
+  )
+    return;
+  // Reserve two spaces for wide glyphs in the 155px tab.
+  const width = title.replace(
+    /[MW@%]|[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Extended_Pictographic}\uFF01-\uFF60]/gu,
+    "xx",
+  );
+  if (width.length <= 18) return title;
+}
+
+export async function nameRoomCanvas(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+  suggestion: string,
+) {
+  const title = shortCanvasTitle(suggestion);
+  if (!title) return;
+  await withRoomLayout(context, options, async (layout) => ({
+    result: undefined,
+    layout: awaitingTitle(layout) ? { ...layout, title, autoTitle: "generated" } : undefined,
+  }));
+}
+
+type CanvasResult = CliResultByVerb["canvasRead" | "canvasPlace"];
+export async function roomCanvas(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+  reference?: string,
+): Promise<CanvasResult> {
+  const { workspaceId } = context;
+  return withRoomLayout<CanvasResult>(context, options, async (layout, folder, check) => {
     const { title, cards } = layout;
     if (!reference)
       return {
-        title,
-        folder: room.folder,
-        references: cards.flatMap((c) => (c.reference === "room" ? [] : [c.reference])),
+        result: {
+          title,
+          folder,
+          references: cards.flatMap((c) => (c.reference === "room" ? [] : [c.reference])),
+        },
       };
 
     const result = await options.reads?.linksWork?.(context, { references: [reference] });
@@ -128,7 +202,9 @@ export async function roomCanvas(
           "This list is unavailable. Choose a current table with a read operation.",
         );
     } else if (
-      !(await lstat(join(rootPath, source.path, "app.publish.json")).catch(() => null))?.isFile()
+      !(
+        await lstat(join(context.rootPath, source.path, "app.publish.json")).catch(() => null)
+      )?.isFile()
     ) {
       throw new CliCommandError("Finish the app's app.publish.json before placing it.");
     }
@@ -151,38 +227,7 @@ export async function roomCanvas(
       widgetId: placed.focus!.id,
       link: formatChatWorkReferenceToken(reference),
     };
-    if (placed.layout === layout) return { ...receipt, status: "already-present" };
-    if (!context.writeFiles)
-      throw new CliCommandError("Open the owning home and try placing the widget again.");
-    const saved = await context.writeFiles(
-      [
-        {
-          path,
-          expectedSha256: hash,
-          contentBase64: Buffer.from(print(placed.layout)).toString("base64"),
-        },
-      ],
-      editOrigin(context.writer),
-      randomUUID(),
-      {
-        expectedVersionId: "main",
-        check(target) {
-          check();
-          if (target !== path) throw new Error("The layout path changed. Reopen the canvas.");
-        },
-      },
-    );
-    if (saved.ok) {
-      try {
-        await options.onWrite?.(context, { path });
-      } catch (error) {
-        options.onError?.(error);
-      }
-      return { ...receipt, status: "placed" };
-    }
-    if (saved.currentSha256 === undefined) throw new CliCommandError(saved.reason);
-  }
-  throw new CliCommandError(
-    "The canvas is still changing. Retry placement when the other edit finishes.",
-  );
+    if (placed.layout === layout) return { result: { ...receipt, status: "already-present" } };
+    return { layout: placed.layout, result: { ...receipt, status: "placed" } };
+  });
 }

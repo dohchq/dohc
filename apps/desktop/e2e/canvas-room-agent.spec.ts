@@ -14,7 +14,6 @@ const currentRoom = (page: Page) => page.locator("[data-current-canvas] [data-ca
 const composer = (page: Page) => currentRoom(page).getByTestId("chats-lane-composer");
 
 async function ask(page: Page, name: string, prompt: string) {
-  const active = page.locator(".cv-tabs [aria-current=page]");
   const current = page.locator("[data-current-canvas]");
   const previous = (await current.count())
     ? await current.getAttribute("data-current-canvas")
@@ -34,7 +33,6 @@ async function ask(page: Page, name: string, prompt: string) {
   await box.fill(prompt);
   await box.press("Enter");
   await expect(box).toHaveValue("");
-  return active.innerText();
 }
 async function closeDesktop(desktop: Awaited<ReturnType<typeof launchDesktopApp>>) {
   // Also handle builds that warn before closing a live app.
@@ -88,7 +86,8 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     expect(relative(await realpath(workspace.baseDir), await realpath(root))).not.toMatch(
       /^(?:\.\.|[a-z]:)/i,
     );
-    const a = await ask(page, "Nova", first);
+    const active = (p: Page) => p.locator(".cv-tabs [aria-current=page] span");
+    await ask(page, "Nova", first);
     const box = composer(page);
     await box.fill("Hold this thought");
     await page.locator(".cv-stage").dispatchEvent("wheel", { deltaX: -1500 });
@@ -102,6 +101,8 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
       await expect(transcript.getByTestId("chats-lane-agent-badge").first()).toBeVisible();
     };
     await waitForReply();
+    await expect(active(page)).toHaveText("Garden Requests");
+    expect(await active(page).evaluate((tab) => tab.scrollWidth <= tab.clientWidth)).toBe(true);
     const review = page.getByTestId("app-view-review");
     await expect(review).toBeInViewport();
     await expect
@@ -206,15 +207,18 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await expect(list(page)).toContainText("Mint seeds");
     await page.getByRole("button", { name: "Fit to canvas" }).click();
     await writeFile(join(root, "headline.txt"), "Garden requests");
-    const b = await ask(page, "River", second);
-    expect(a).not.toBe(b);
+    await ask(page, "River", second);
     await waitForReply();
+    await expect(active(page)).toHaveText("Form Revision");
     await expect(list(page)).toContainText("Two pear trees");
     await expect.poll(heading).toBe("Ask the garden team");
     await page.getByRole("button", { name: "Review changes" }).click();
     await approve(page);
     await expect.poll(heading).toBe("Garden requests");
-    await page.locator(".cv-tabs").getByRole("button", { name: a, exact: true }).click();
+    await page
+      .locator(".cv-tabs")
+      .getByRole("button", { name: "Garden Requests", exact: true })
+      .click();
     await expect.poll(heading).toBe("Garden requests");
     await expect(list(page)).toContainText("Two pear trees");
     const files = (await readdir(root)).filter((f) => f.startsWith("canvas-"));
@@ -231,6 +235,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await closeDesktop(desktop);
     desktop = null;
     desktop = await launch();
+    await expect(active(desktop.page)).toHaveText("Garden Requests");
     await expect(list(desktop.page)).toContainText("Two pear trees");
     await expect.poll(heading).toBe("Garden requests");
     expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);

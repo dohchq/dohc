@@ -2854,6 +2854,7 @@ export async function replyToChat(
     to?: string;
     resolve?: string;
     choose?: string;
+    canvasTitle?: string;
   },
   agent?: string,
   reported?: CliReportedAgent,
@@ -2863,6 +2864,7 @@ export async function replyToChat(
     ...(args.to !== undefined ? { to: args.to } : {}),
     ...(args.resolve !== undefined ? { resolve: args.resolve } : {}),
     ...(args.choose !== undefined ? { choose: args.choose } : {}),
+    ...(args.canvasTitle ? { canvasTitle: args.canvasTitle } : {}),
     ...chatWriteArgs(ctx, args, reported),
     ...(agent === undefined ? {} : { agent }),
   });

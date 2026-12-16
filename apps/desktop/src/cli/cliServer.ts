@@ -49,7 +49,7 @@ import {
 } from "../usage/cliUsage";
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { makeFolderReference, missingAsNull } from "../workspaces/folderReference";
-import { keepCanvasLayout, roomCanvas } from "./canvas";
+import { keepCanvasLayout, nameRoomCanvas, roomCanvas } from "./canvas";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkTargetInput } from "@dohc/workspace-engine-client/daemon";
@@ -875,7 +875,11 @@ export interface CliServerOptions {
   // Try again for a conversation's stopped agent request, as the chat runs it.
   chatRuns?: Pick<
     ChatDispatchService,
-    "dispatchStateForThread" | "retryStoppedRun" | "endRunQuietly" | "selfTestReply"
+    | "dispatchStateForThread"
+    | "retryStoppedRun"
+    | "endRunQuietly"
+    | "selfTestReply"
+    | "takeCanvasTitle"
   >;
   localUserDisplayName(): string;
   // The person this computer's agents work for: the account, or this
@@ -4714,6 +4718,16 @@ async function dispatchWorkspace(
       }
       // chatWrites reports a decision's answer as broad activity already.
       await notifyWrite(options, context, decisionMessage ? "any" : "chat");
+      if (
+        context.run?.runId &&
+        options.chatRuns?.takeCanvasTitle(context.workspaceId, context.run.runId, threadId) &&
+        request.args.canvasTitle
+      ) {
+        // The reply has already posted. A title is optional, even if the layout changed.
+        await nameRoomCanvas(context, options, request.args.canvasTitle).catch((error: unknown) =>
+          options.onError?.(error),
+        );
+      }
       const resolutionWarning =
         decisionMessage && !resolvedByReply
           ? `reply ${cliMessageId(message.id)} was posted, but decision ${cliMessageId(decisionMessage.id)} ` +

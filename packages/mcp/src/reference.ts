@@ -239,6 +239,7 @@ export const CHAT_EXAMPLES: Record<string, string[][]> = {
     ],
   ],
   reply: [
+    ["chat", "reply", "th_1", "--canvas-title", "Japan Trip", "I’ll check the train routes."],
     [
       "chat",
       "reply",

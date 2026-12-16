@@ -49,6 +49,8 @@ export const Layout = z.strictObject({
   deleted: z.literal(true).optional(),
   id: z.uuid(),
   title: z.string().trim().min(1).max(64),
+  // Absent for explicit names, including when someone saves the suggested default.
+  autoTitle: z.enum(["available", "generated"]).optional(),
   channelName: z.string().min(1).max(80),
   roomId: z.string().min(1).max(256).nullable(),
   cards: z.array(placement).refine((cards) => {

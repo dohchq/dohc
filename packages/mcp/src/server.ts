@@ -1398,6 +1398,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
         to: z.string().min(1).max(200).optional(),
         resolve: z.string().min(1).max(200).optional(),
         choose: z.string().min(1).max(200).optional(),
+        ...(ctx.shareAccess === undefined ? { canvasTitle: z.string().optional() } : {}),
         ...chatWriteInput,
         body: chatWriteInput.body.optional(),
         nothingToReport: z.literal(true).optional(),

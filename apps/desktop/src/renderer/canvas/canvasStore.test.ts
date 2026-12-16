@@ -180,6 +180,17 @@ it("rejects a foreign Room as an occupied folder on retry", async () => {
   desk.files.set(key, JSON.stringify({ ...first.layout, roomId: "different" }));
   await expect(createCanvas(home, plan)).rejects.toBeInstanceOf(OccupiedFolder);
 });
+it("keeps deliberate names when an automatic title lands during a layout edit", () => {
+  const base = { ...newCanvas("Canvas"), autoTitle: "available" as const };
+  const named = { ...base, title: "Japan Trip", autoTitle: "generated" as const };
+  for (const title of ["Kyoto", "Canvas"]) {
+    const manual = { ...base, title, autoTitle: undefined };
+    expect(mergeLayout(base, manual, named)).toEqual(manual);
+    expect(mergeLayout(base, manual, base)).toEqual(manual);
+  }
+  expect(mergeLayout(base, { ...base }, named)).toEqual(named);
+});
+
 it("merges simultaneous default placements only once and retains distinct views", async () => {
   const base = (await createCanvas(home, newCanvas("Orders"))).layout;
   const card = {
