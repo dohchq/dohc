@@ -407,7 +407,7 @@ it("keeps layout, search and grouping independent for two placements of the same
   const show = () => (
     <>
       {views.map((value, i) => (
-        <WidgetFrame key={value.viewId} title={value.name} expand={null} actions={[]}>
+        <WidgetFrame key={value.viewId} title={value.name} actions={[]}>
           <TransactionalCollectionPage
             workspaceId="w"
             dataset={dataset}
@@ -492,7 +492,7 @@ it("keeps field management on compact placements and offers an unset Calendar on
     };
   };
   const show = (kind: "table" | "calendar", editor: boolean, dated = false, panel = false) => (
-    <WidgetFrame title="Stock" expand={null} actions={[]}>
+    <WidgetFrame title="Stock" actions={[]}>
       <TransactionalCollectionPage
         workspaceId="w"
         dataset={dated ? dataset : withoutDate}

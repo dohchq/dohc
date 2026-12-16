@@ -110,10 +110,12 @@ it("can share the initial view with another widget without shifting the original
 
 it("expands and restores from the title with Enter without stealing it from chat", () => {
   const { grip, app, input } = setup();
+  expect(screen.queryAllByRole("button", { name: "Expand" })).toHaveLength(0);
   fireEvent.keyDown(input, { key: "Enter" });
   expect(app.hasAttribute("data-cv-expanded")).toBe(false);
   fireEvent.keyDown(grip, { key: "Enter" });
   expect(app.hasAttribute("data-cv-expanded")).toBe(true);
+  expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
   fireEvent.keyDown(grip, { key: "Enter" });
   expect(app.hasAttribute("data-cv-expanded")).toBe(false);
 });

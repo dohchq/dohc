@@ -1,4 +1,4 @@
-import { Ellipsis } from "lucide-react";
+import { Ellipsis, Minimize2 } from "lucide-react";
 import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
 import { Menu, type MenuEntry, type MenuItem } from "../ui/Menu";
 import type { CollectionTableView } from "../collectionTableViews";
@@ -28,12 +28,12 @@ export function WidgetViews(props: Views) {
 
 export function WidgetFrame({
   title,
-  expand,
+  onRestore,
   actions,
   children,
 }: {
   title: ReactNode;
-  expand: ReactNode;
+  onRestore?: () => void;
   actions: MenuEntry[];
   children: ReactNode;
 }) {
@@ -58,7 +58,11 @@ export function WidgetFrame({
     <>
       <div className="cv-head">
         {title}
-        {expand}
+        {onRestore && (
+          <button type="button" title="Restore" aria-label="Restore" onClick={onRestore}>
+            <Minimize2 size={16} />
+          </button>
+        )}
         <Menu
           label="Widget settings"
           topLayer
