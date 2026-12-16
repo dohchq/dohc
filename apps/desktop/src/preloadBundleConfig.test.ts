@@ -1,10 +1,11 @@
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { Plugin } from "vite";
-import desktopConfigFn, {
-  mainBundledWorkspaceDeps,
-  preloadBundledRuntimeDeps,
-} from "../electron.vite.config";
+import desktopConfigFn, { preloadBundledRuntimeDeps } from "../electron.vite.config";
 
+const desktopRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const desktopConfig = desktopConfigFn({ command: "build", mode: "production" });
 
 function configuredEffectGuard(surface: "preload" | "renderer"): Plugin {
@@ -22,16 +23,24 @@ function configuredEffectGuard(surface: "preload" | "renderer"): Plugin {
 }
 
 describe("main bundle config", () => {
-  it("bundles the raw TypeScript engine client used by desktop dispatch", () => {
-    expect(mainBundledWorkspaceDeps).toContain("@dohc/workspace-engine-client");
+  it("bundles the raw TypeScript engine client via devDependencies", () => {
+    const pkg = JSON.parse(readFileSync(join(desktopRoot, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(pkg.devDependencies).toHaveProperty("@dohc/workspace-engine-client");
+    expect(pkg.dependencies).not.toHaveProperty("@dohc/workspace-engine-client");
   });
 });
 
 describe("preload bundle config", () => {
   it("bundles runtime validators used by the sandboxed preload", () => {
-    expect(preloadBundledRuntimeDeps).toEqual(
-      expect.arrayContaining(["@dohc/workspace-contracts", "@dohc/workspace-core", "zod"]),
-    );
+    const pkg = JSON.parse(readFileSync(join(desktopRoot, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+    };
+    expect(preloadBundledRuntimeDeps).toContain("zod");
+    expect(pkg.dependencies).not.toHaveProperty("@dohc/workspace-contracts");
+    expect(pkg.dependencies).not.toHaveProperty("@dohc/workspace-core");
   });
 
   it("rejects Effect from sandboxed and browser bundles", () => {

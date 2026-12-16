@@ -86,11 +86,11 @@ The isolated child compares its schema to a fresh database from the approved sch
 
 ## Dependency evidence
 
-The runtime pins `quickjs-emscripten` to `0.32.0`.
-The inspected upstream source is [commit df4efb9ef2cb25c417ecb57986da462d11b244ed](https://github.com/justjake/quickjs-emscripten/tree/df4efb9ef2cb25c417ecb57986da462d11b244ed), the published package's `gitHead`.
+The runtime pins `quickjs-emscripten-core` and `@jitl/quickjs-wasmfile-release-sync` to `0.32.0`.
+The inspected upstream source is [commit df4efb9ef2cb25c417ecb57986da462d11b244ed](https://github.com/justjake/quickjs-emscripten/tree/df4efb9ef2cb25c417ecb57986da462d11b244ed), the published packages' `gitHead`.
 Its `runtime.ts` and `c/interface.c` implement explicit stack, interrupt, and module-loader controls.
 Its `context.ts` implements host callbacks through QuickJS handles.
-This package uses an explicit runtime and context for those controls. One-shot snapshot evaluations instantiate the release build's Wasm with its own memory for each operation; persistent workers keep one Wasm instance for the current memory limit and restore its linear memory from a clean pre-operation snapshot before each operation. Snapshot reseeding locates QuickJS's RNG state via `vm.ctx.value` at boot; recheck that probe when upgrading `quickjs-emscripten`.
+This package uses an explicit runtime and context for those controls. One-shot snapshot evaluations instantiate the release build's Wasm with its own memory for each operation; persistent workers keep one Wasm instance for the current memory limit and restore its linear memory from a clean pre-operation snapshot before each operation. Snapshot reseeding locates QuickJS's RNG state via `vm.ctx.value` at boot; recheck that probe when upgrading `quickjs-emscripten-core` or `@jitl/quickjs-wasmfile-release-sync`.
 
 Focused tests cover candidate isolation, changesets, SQL access, read-only calls, loops, allocation pressure, serialization getters, native SQL timeouts, refusal, attachment scope, and cancellation.
 These tests do not establish shared commit, publication, or packaged desktop behavior.
@@ -271,7 +271,7 @@ The worker compiles QuickJS once and gives each request a fresh instance with it
 That memory is capped at 24 MiB. QuickJS uses about 7 MiB of it, so one formula or code step can use about 17 MiB, less its scope.
 QuickJS's own memory limit cannot measure allocations in this build, so the cap is the bound.
 The worker exits after 30 seconds without work, which returns its memory. The next request starts a new one.
-Electron hosts stage `dist/automation-worker.mjs` beside its `quickjs-emscripten` dependency and pass that file as `entryPath`.
+Electron hosts stage `dist/automation-worker.mjs` beside its `quickjs-emscripten-core` and `@jitl/quickjs-wasmfile-release-sync` dependencies and pass that file as `entryPath`.
 
 `AUTOMATION_LIMITS` in [`src/automation-protocol.ts`](src/automation-protocol.ts) sets the evaluator's time, memory, size, nesting, and count limits.
 Each is no looser than its dataset guest counterpart in `DEFAULT_LIMITS` in [`src/protocol.ts`](src/protocol.ts).

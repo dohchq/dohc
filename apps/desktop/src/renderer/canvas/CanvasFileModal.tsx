@@ -1,6 +1,6 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { Plus, X } from "lucide-react";
-import { Suspense, useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { useCollectionWriteLineage } from "../collections/recordFieldWrites";
 import {
@@ -129,25 +129,23 @@ export function CanvasFileModal(props: {
           <>
             {props.onOpenToEdit ? <EditCopyNotice onOpenToEdit={props.onOpenToEdit} /> : null}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <Suspense fallback={null}>
-                <LazyCollectionPage
-                  key={`${workspaceId}:${collectionFolder}:${collectionLineage}:${versionEpoch}`}
-                  workspaceId={workspaceId}
-                  collectionPath={collectionFolder}
-                  readOnly={!allows.editable}
-                  receivedShare={allows.received}
-                  activeViewName={activeViewName}
-                  onActiveViewChange={setActiveViewName}
-                  onNewRecord={handleNewRecord}
-                  onOpenRecord={props.onOpenPath}
-                  onOpenFile={props.onOpenPath}
-                  onOpenScheduleSettings={props.onOpenSettings ?? NOOP}
-                  onError={(fallback, error, retry) => props.report(fallback, error, retry)}
-                  onNotice={props.notice}
-                  automationFocus={null}
-                  onAutomationFocused={NOOP}
-                />
-              </Suspense>
+              <LazyCollectionPage
+                key={`${workspaceId}:${collectionFolder}:${collectionLineage}:${versionEpoch}`}
+                workspaceId={workspaceId}
+                collectionPath={collectionFolder}
+                readOnly={!allows.editable}
+                receivedShare={allows.received}
+                activeViewName={activeViewName}
+                onActiveViewChange={setActiveViewName}
+                onNewRecord={handleNewRecord}
+                onOpenRecord={props.onOpenPath}
+                onOpenFile={props.onOpenPath}
+                onOpenScheduleSettings={props.onOpenSettings ?? NOOP}
+                onError={(fallback, error, retry) => props.report(fallback, error, retry)}
+                onNotice={props.notice}
+                automationFocus={null}
+                onAutomationFocused={NOOP}
+              />
             </div>
           </>
         ) : (

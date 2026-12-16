@@ -469,4 +469,35 @@ describe("CanvasRuntimeHost", () => {
     const modal = await screen.findByTestId("canvas-file-modal");
     expect(modal.textContent).toContain("tasks/collection.yaml");
   });
+
+  it("loads share proposals once when the workspace becomes ready", async () => {
+    const { api } = setupBridge();
+    const openSettings = vi.fn();
+    const accountDeletion = {
+      start: vi.fn(),
+      reviewing: () => false,
+      attach: () => () => undefined,
+    };
+    const renderAt = (ready: boolean) => (
+      <WorkspaceSessionProvider workspaceId={WORKSPACE.workspaceId}>
+        <CanvasRuntimeHost
+          workspace={WORKSPACE}
+          workspaces={[WORKSPACE]}
+          settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
+          accountDeletion={accountDeletion}
+          refreshWorkspaceRegistry={async () => [WORKSPACE]}
+          ready={ready}
+        >
+          {(runtime) => <TestDesk runtime={runtime} openCanvasSettings={openSettings} />}
+        </CanvasRuntimeHost>
+      </WorkspaceSessionProvider>
+    );
+    const view = render(renderAt(false));
+    expect(api.listShareProposals).not.toHaveBeenCalled();
+
+    view.rerender(renderAt(true));
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.listShareProposals).toHaveBeenCalled());
+    expect(api.listShareProposals).toHaveBeenCalledTimes(1);
+  });
 });

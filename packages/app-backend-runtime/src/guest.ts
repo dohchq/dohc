@@ -5,10 +5,15 @@ import { DatabaseSync, constants, type StatementSync } from "node:sqlite";
 import {
   newQuickJSWASMModuleFromVariant,
   newVariant,
-  RELEASE_SYNC,
   StaticLifetime,
-} from "quickjs-emscripten";
-import type { JSValue, JSValuePointer, QuickJSContext, QuickJSHandle } from "quickjs-emscripten";
+} from "quickjs-emscripten-core";
+import type {
+  JSValue,
+  JSValuePointer,
+  QuickJSContext,
+  QuickJSHandle,
+} from "quickjs-emscripten-core";
+import RELEASE_SYNC from "@jitl/quickjs-wasmfile-release-sync";
 import {
   AppBackendRuntimeError,
   boundedText,
@@ -283,9 +288,7 @@ const MiB = 1024 * 1024,
 let quickjsCode: Promise<WebAssembly.Module> | undefined;
 const compiledQuickJS = () =>
   (quickjsCode ??= readFile(
-    createRequire(createRequire(import.meta.url).resolve("quickjs-emscripten")).resolve(
-      "@jitl/quickjs-wasmfile-release-sync/wasm",
-    ),
+    createRequire(import.meta.url).resolve("@jitl/quickjs-wasmfile-release-sync/wasm"),
   ).then((bytes) => WebAssembly.compile(bytes)));
 
 interface Allocator {

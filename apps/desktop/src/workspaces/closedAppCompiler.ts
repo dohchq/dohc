@@ -24,11 +24,11 @@ import {
 import {
   BUILTIN_NAMESPACE,
   BUILTIN_SPECIFIERS,
-  isReservedAppPackage,
   loadClosedAppBuiltins,
   resolveBuiltinImport,
   type BuiltinFileName,
 } from "./closedAppBuiltins.ts";
+import { isReservedAppPackage } from "./reservedAppPackages.ts";
 
 export interface ClosedAppInput {
   path: string;

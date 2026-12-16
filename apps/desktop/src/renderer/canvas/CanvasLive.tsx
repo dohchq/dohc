@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { registerCanvasApp } from "../RecoveryCloseGuard";
 import { createPortal } from "react-dom";
 import { AppViewBody, useAppView } from "../AppView";
@@ -6,15 +6,13 @@ import { bridge } from "../bridge";
 import type { CollectionTableView } from "../collectionTableViews";
 import { OwnerAppReviewDialog, useReviewStatus } from "../OwnerAppPublication";
 import { basenameOf } from "../path";
+import { PreloadableFallback } from "../preloadableLazy";
+import { LazyTransactionalCollection } from "../shell/lazyViews";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { KeepTablesHere, useKeepTablesHere } from "./CanvasAdd";
 import type { CanvasContext, Placement } from "./types";
 import "./add.css";
-
-const Table = lazy(async () => ({
-  default: (await import("../ConnectedTransactionalCollection")).ConnectedTransactionalCollection,
-}));
 
 type LiveProps = {
   ctx: CanvasContext;
@@ -146,8 +144,8 @@ export function CanvasLive(props: LiveProps) {
   }
   return (
     <div className="cv-live cv-live-table">
-      <Suspense fallback={<p role="status">Opening table…</p>}>
-        <Table
+      <PreloadableFallback fallback={<p role="status">Opening table…</p>}>
+        <LazyTransactionalCollection
           workspaceId={ctx.workspaceId}
           datasetPath={source.path}
           expectedDatasetId={source.datasetId}
@@ -175,7 +173,7 @@ export function CanvasLive(props: LiveProps) {
           onFormCreated={(path) => ctx.open({ kind: "app", path })}
           onOpenScheduleSettings={ctx.openSettings}
         />
-      </Suspense>
+      </PreloadableFallback>
     </div>
   );
 }

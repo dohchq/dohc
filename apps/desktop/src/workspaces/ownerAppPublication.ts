@@ -42,7 +42,7 @@ import { appPublishVersionError } from "@dohc/workspace-contracts/file-version";
 import { collectionVersionError } from "@dohc/workspace-contracts/collection";
 import { DaemonRefusalError, type VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
-import { isReservedAppPackage } from "./closedAppBuiltins";
+import { isReservedAppPackage } from "./reservedAppPackages";
 
 export const APP_PUBLICATION_LIMITS = {
   maxFiles: APP_PUBLICATION_MAX_FILES,

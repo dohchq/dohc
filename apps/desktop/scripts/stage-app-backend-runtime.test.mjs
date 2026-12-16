@@ -172,7 +172,18 @@ test("packaging preserves the relocated child and Wasm closure and rejects resou
   await assert.rejects(requireAppBackendRuntime(staged), /resources changed/);
   await writeFile(join(staged, "child.mjs"), child);
   const manifest = JSON.parse(await readFile(join(staged, "manifest.json"), "utf8"));
-  const wasm = Object.keys(manifest.files).find((path) => path.endsWith(".wasm"));
-  await rm(join(staged, wasm));
+  const wasmFiles = Object.keys(manifest.files).filter((path) => path.endsWith(".wasm"));
+  assert.deepEqual(wasmFiles, [
+    "node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm",
+  ]);
+  assert.equal(
+    Object.keys(manifest.files).some((path) =>
+      /(?:debug-sync|debug-asyncify|release-asyncify|node_modules\/quickjs-emscripten\/)/.test(
+        path,
+      ),
+    ),
+    false,
+  );
+  await rm(join(staged, wasmFiles[0]));
   await assert.rejects(requireAppBackendRuntime(staged), /resources changed/);
 });

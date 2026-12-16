@@ -17,7 +17,7 @@ test("@verification-smoke the canvas desktop opens a local folder and remembers 
   let desktop: Awaited<ReturnType<typeof launch>> | null = null;
   try {
     await writeWorkspaceFiles(workspace, [
-      { path: "proof.md", contents: "# Notes\n\nOriginal.\n" },
+      { path: "proof.md", contents: "# Notes\n\n$$\nx^2\n$$\n\nOriginal.\n" },
     ]);
     desktop = await launch();
     const { page } = desktop;
@@ -32,11 +32,26 @@ test("@verification-smoke the canvas desktop opens a local folder and remembers 
     await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
     await page.getByLabel("Canvas name").fill("Print fair");
     await page.getByRole("button", { name: "Save", exact: true }).click();
+    expect(
+      await page.evaluate(() =>
+        Array.from(document.querySelectorAll('link[rel="stylesheet"]')).some((link) =>
+          link.getAttribute("href")?.includes("katex"),
+        ),
+      ),
+    ).toBe(false);
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await page.getByLabel("Search library").fill("proof.md");
     await page.getByRole("button", { name: /^Add proof\.md, file/ }).click();
     const editor = page.getByTestId("markdown-editor");
     await expect(editor).toContainText("Original.");
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const mathml = document.querySelector(".katex .katex-mathml");
+          return mathml ? getComputedStyle(mathml).clipPath : null;
+        }),
+      )
+      .toBe("inset(50%)");
     await page
       .locator('[data-cv-kind="file"]')
       .getByRole("button", { name: "Widget settings" })
@@ -51,7 +66,7 @@ test("@verification-smoke the canvas desktop opens a local folder and remembers 
     expect(gap).toBeGreaterThan(0);
     expect(gap).toBeLessThan(32);
     await notice.getByRole("button", { name: "Undo" }).click();
-    await editor.click();
+    await editor.getByText("Original.").click();
     await page.keyboard.press(DOCUMENT_END);
     await page.keyboard.type(" Saved from canvas.");
     await expect

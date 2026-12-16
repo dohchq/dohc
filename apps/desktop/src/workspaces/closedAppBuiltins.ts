@@ -58,13 +58,6 @@ const BUILTIN_INTERNAL_SPECIFIERS: ReadonlyMap<string, BuiltinFileName> = new Ma
   ["./dohc-ui.css", "dohc-ui.css"],
 ]);
 
-const RESERVED_ROOTS = new Set(["react", "react-dom", "scheduler", "dohc"]);
-
-export function isReservedAppPackage(specifier: string): boolean {
-  const root = specifier.split("/", 1)[0] ?? "";
-  return RESERVED_ROOTS.has(root);
-}
-
 export function resolveBuiltinImport(
   specifier: string,
   fromBuiltin: boolean,

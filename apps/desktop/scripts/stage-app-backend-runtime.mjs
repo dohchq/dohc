@@ -110,7 +110,8 @@ export async function stageAppBackendRuntime({
       });
       for (const child of Object.keys(manifest.dependencies ?? {})) await dependency(child, source);
     }
-    await dependency("quickjs-emscripten", runtimeRoot);
+    await dependency("quickjs-emscripten-core", runtimeRoot);
+    await dependency("@jitl/quickjs-wasmfile-release-sync", runtimeRoot);
     await writeFile(
       join(staging, "manifest.json"),
       JSON.stringify({ version: 1, files: await identities(staging) }),
