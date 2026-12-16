@@ -121,6 +121,43 @@ it("keeps typing through setup, including a delayed settings read, without chang
   expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
 });
 
+it("remembers first setup in hidden Rooms through reordering and a change of tool", () => {
+  const memory = crypto.randomUUID();
+  const first = { ...nova, settings: settingsWithAgent({ name: "Nova", memory }) };
+  const reordered = {
+    ...nova,
+    settings: {
+      ...nova.settings,
+      agents: {
+        jules: testAgent({ name: "Jules" }),
+        default: testAgent({
+          name: "Nova",
+          memory,
+          launch: { tool: "codex", executable: "/bin/codex" },
+        }),
+      },
+    },
+  };
+  start("Shop", empty);
+  const view = render(room("Shop", empty));
+  write("Draft for Nova");
+  view.rerender(room("Fair", empty));
+  for (const settings of [first, reordered])
+    initializeRoomAgent(
+      "home",
+      channel({ id: "Shop", type: "chat" }),
+      settings,
+      vi.fn(),
+      "awaiting setup",
+    );
+  view.rerender(room("Shop", reordered));
+  expect(input().value).toBe("Draft for Nova");
+  expect(screen.getByRole("button", { name: "Room agent, Nova" })).toBeTruthy();
+  start("New", reordered);
+  view.rerender(room("New", reordered));
+  expect(screen.getByRole("button", { name: "Room agent, Jules" })).toBeTruthy();
+});
+
 it("keeps local conversations local after the first local message", async () => {
   start("Shop", empty);
   const view = render(room("Shop", empty));

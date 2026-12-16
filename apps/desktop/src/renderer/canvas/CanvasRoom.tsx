@@ -123,11 +123,13 @@ const roomScope = (workspaceId: string, channel: CanvasContext["channel"]) =>
 // including Rooms that predate automatic selection.
 const awaitingSetup = ":setup";
 const agentChoice = (agent: Agent) =>
-  JSON.stringify([
-    agent.id,
-    agent.memory ?? agent.name,
-    agent.launch && "tool" in agent.launch ? agent.launch.tool : null,
-  ]);
+  agent.memory
+    ? JSON.stringify([agent.id, agent.memory])
+    : JSON.stringify([
+        agent.id,
+        agent.name,
+        agent.launch && "tool" in agent.launch ? agent.launch.tool : null,
+      ]);
 
 function initialChoice(settings: CanvasContext["settings"]) {
   if (!settings) return awaitingSetup;
@@ -142,10 +144,14 @@ export function initializeRoomAgent(
   channel: CanvasContext["channel"],
   settings: CanvasContext["settings"],
   report: Report,
+  when: "creating" | "awaiting setup" = "creating",
 ) {
   if (channel.fileLinks?.kind === "shared") return;
   const key = roomScope(workspaceId, channel) + ":agent";
-  if (!read(key)) save(key, initialChoice(settings), report);
+  const stored = read(key);
+  if (when === "creating" ? stored !== "" : stored !== awaitingSetup) return;
+  const next = initialChoice(settings);
+  if (next !== stored) save(key, next, report);
 }
 
 function RoomAgent(props: {
@@ -322,7 +328,9 @@ function Room({ ctx, scope, focusComposer }: RoomProps & { scope: string }) {
                 settings && (
                   <button type="button" onClick={ctx.openSettings}>
                     <Bot size={15} aria-hidden />
-                    {agents.length || settings.agentProblems ? "Agent settings" : "Set up an agent"}
+                    {agents.length || settings.agentProblems?.length
+                      ? "Agent settings"
+                      : "Set up an agent"}
                   </button>
                 )
               )}

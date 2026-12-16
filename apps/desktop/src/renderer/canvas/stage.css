@@ -199,12 +199,14 @@
 .cv-card:is(:hover, [data-cv-active]) [data-cv-edge="se"]::after {
   content: "";
   position: absolute;
-  inset: -1px auto auto -1px;
-  width: 10px;
-  height: 10px;
+  pointer-events: none;
+  right: var(--size);
+  bottom: var(--size);
+  width: calc(var(--cv-radius) - 2px);
+  height: calc(var(--cv-radius) - 2px);
   border: solid var(--cv-accent);
   border-width: 0 2px 2px 0;
-  border-radius: 0 0 8px;
+  border-radius: 0 0 100%;
 }
 
 .cv-drop {
@@ -381,7 +383,8 @@
     scrollbar-width: thin;
   }
   & section:has(> [role="list"]) {
-    width: clamp(205px, 30cqw, 272px);
+    flex: 1 0 160px;
+    max-width: 272px;
     border-radius: 14px;
   }
   @media (forced-colors: none) {

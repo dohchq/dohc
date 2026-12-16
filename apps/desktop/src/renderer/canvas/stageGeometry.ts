@@ -38,7 +38,7 @@ export function beside(
   )
     return null;
   const x = first.x + first.width + gap;
-  const y = first.y + (first.height - next.height) / 2;
+  const y = Math.round(first.y + (first.height - next.height) / 2);
   if (x > 1_000_000 || Math.abs(y) > 1_000_000) return null;
   return { ...next, x, y };
 }

@@ -126,13 +126,14 @@ type Confirmation = { title: string; detail: string; label: string; accept: () =
 const toggle = (ids: string[], id: string) =>
   ids.includes(id) ? ids.filter((i) => i !== id) : [id, ...ids];
 const blankCamera = { x: 0, y: 0, zoom: 1 };
-function starterLayout(records: CanvasRecord[]) {
+function starterLayout(records: CanvasRecord[], pending: Layout | null) {
+  if (pending?.cards.length) return pending;
   const used = new Set(records.map(({ layout }) => layout.title.toLowerCase()));
   let title = "Canvas";
   for (let n = 2; used.has(title.toLowerCase()); n++) title = "Canvas " + n;
   const area = viewport({ width: window.innerWidth, height: window.innerHeight });
   return placeCards(
-    newCanvas(title),
+    pending ?? newCanvas(title),
     [{ source: { kind: "room" }, reference: "room" }],
     { x: 0, y: 0 },
     area,
@@ -341,8 +342,9 @@ function Desk({
   const [names, setNames] = useState<Record<string, string>>({});
   const namesFor = useRef(new Map<string, (title: string) => void>());
   const stage = useRef<CanvasStageHandle | null>(null);
-  const [pendingPlan] = useState(() => readLocal(localKey + ":pending", Layout));
+  const [pendingPlan, setPendingPlan] = useState(() => readLocal(localKey + ":pending", Layout));
   const creatingPlan = useRef<Layout | null>(pendingPlan ?? null);
+  const latestSettings = useRef(settings);
   const selected = useRef(id);
   selected.current = id;
   const status = useWorkspaceQuery(session, {
@@ -352,14 +354,26 @@ function Desk({
   const runFor = (r: CanvasRecord) =>
     status.value?.chats.find((chat) => chat.channelId === r.channel.id)?.activeRun;
   const previous = useRef<string | null>(null);
-  useEffect(() => {
-    const plan = creatingPlan.current;
-    if (!plan) return;
-    if (initial.records.some((v) => v.layout.id === plan.id)) {
-      creatingPlan.current = null;
-      localStorage.removeItem(localKey + ":pending");
-    }
-  }, [localKey]);
+  useLayoutEffect(() => {
+    latestSettings.current = settings;
+    // A hidden Room is unmounted. Remember the first setup even if the
+    // person changes the default again before visiting that canvas.
+    if (settings)
+      for (const { channel } of records)
+        initializeRoomAgent(workspaceId, channel, settings, report, "awaiting setup");
+  }, [workspaceId, settings, report]);
+  useLayoutEffect(() => {
+    if (!pendingPlan) return;
+    const saved = initial.records.find(({ layout }) => layout.id === pendingPlan.id);
+    if (!saved) return;
+    // A shutdown can fall between finalizing the marker and saving the choice.
+    const room = pendingPlan.cards.find((card) => card.reference === "room");
+    if (room && saved.layout.cards.some((card) => card.id === room.id && card.reference === "room"))
+      initializeRoomAgent(workspaceId, saved.channel, settings, report);
+    creatingPlan.current = null;
+    setPendingPlan(undefined);
+    localStorage.removeItem(localKey + ":pending");
+  }, [localKey, pendingPlan]);
   const existing = useWorkspaceQuery(session, {
     key: "files",
     manual: true,
@@ -561,9 +575,8 @@ function Desk({
     if (inFlight.current || !live.current) return;
     inFlight.current = true;
     setCreating(true);
-    close();
     navigateOnCreate.current = true;
-    const plan = creatingPlan.current ?? starterLayout(records);
+    const plan = starterLayout(records, creatingPlan.current);
     creatingPlan.current = plan;
     const key = localKey + ":pending";
     try {
@@ -571,9 +584,10 @@ function Desk({
       const result = await createCanvas(workspaceId, plan);
       if (!live.current) return;
       const room = result.layout.cards.find((card) => card.reference === "room");
-      if (room) initializeRoomAgent(workspaceId, result.channel, settings, report);
+      if (room) initializeRoomAgent(workspaceId, result.channel, latestSettings.current, report);
       localStorage.removeItem(key);
       creatingPlan.current = null;
+      setPendingPlan(undefined);
       insert(result);
       if (navigateOnCreate.current) {
         select(plan.id);
@@ -587,6 +601,7 @@ function Desk({
       if (!live.current) return;
       if (cause instanceof OccupiedFolder) {
         creatingPlan.current = null;
+        setPendingPlan(undefined);
         localStorage.removeItem(key);
         report("Couldn’t use this folder. Try New canvas again.", cause);
       } else {
@@ -738,8 +753,7 @@ function Desk({
     <div
       className="cv-desk"
       onPointerDownCapture={(event) => {
-        if (!(event.target as Element).closest(".cv-new, .cv-start .cv-primary"))
-          navigateOnCreate.current = false;
+        if (!(event.target as Element).closest("button:disabled")) navigateOnCreate.current = false;
       }}
       onKeyDownCapture={() => {
         navigateOnCreate.current = false;
@@ -918,7 +932,9 @@ function Desk({
                     </div>
                   );
                 if (p.source.kind === "room")
-                  return visible && (!expanded || expanded === p.id) ? (
+                  return visible &&
+                    pendingPlan?.id !== canvas &&
+                    (!expanded || expanded === p.id) ? (
                     <CanvasRoom
                       ctx={contextForCard}
                       focusComposer={focusRoom === canvas ? focused : undefined}
