@@ -214,7 +214,7 @@ test("@verification-smoke canvas tabs manage the chosen layout without switching
     await expect(tabs).toHaveCount(0);
     await button("Workspace menu").click();
     await item("Settled canvases").click();
-    await page.locator(".cv-option").getByRole("button", { name: "Studio" }).click();
+    await page.locator(".cv-option").getByRole("button", { name: "Studio", exact: true }).click();
     await expect(active).toHaveText("Studio");
     await expect(draft).toHaveValue("Keep this here");
     await button("All canvases").click();
