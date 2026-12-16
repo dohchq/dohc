@@ -17,7 +17,7 @@ import { applyLookSettings, differsOnlyInLook } from "./theme";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { DevPanel } from "./DevPanel";
 import { DesktopWorkspaceShell, type Workspace } from "./DesktopWorkspaceShell";
-import { CloudLogin } from "./CloudLogin";
+import { ServerLinkDialog } from "./CloudLogin";
 import { Overlay, dialogPanel } from "./Overlay";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
 import { passArrival, takeArrival } from "./IslandArrival";
@@ -691,25 +691,23 @@ export function DesktopRoot() {
                 <CanvasShell onWorkspaceReady={openWorkspace} />
               )}
               {/* A link must leave the current guest and its unsent inputs mounted. */}
-              {connectServerUrl ? (
-                <Overlay onClose={connectServerShown} panelProps={dialogPanel("Sync and sharing")}>
-                  <CloudLogin
-                    initialServerUrl={connectServerUrl}
-                    onClose={connectServerShown}
-                    onConnected={connectServerShown}
-                  />
-                </Overlay>
-              ) : shareHandoffStatus.status !== "idle" ? (
-                <Overlay onClose={dismissShareHandoff} panelProps={dialogPanel("Open a share")}>
-                  <ShareHandoffSurface
-                    status={shareHandoffStatus}
-                    onBack={dismissShareHandoff}
-                    onOpened={dismissShareHandoff}
-                    ownWorkspace={!!workspace}
-                    onWorkspaceReady={openWorkspace}
-                  />
-                </Overlay>
-              ) : null}
+              <ServerLinkDialog
+                serverUrl={connectServerUrl}
+                onShown={connectServerShown}
+                defer={shareHandoffStatus.status !== "idle"}
+              >
+                {shareHandoffStatus.status !== "idle" ? (
+                  <Overlay onClose={dismissShareHandoff} panelProps={dialogPanel("Open a share")}>
+                    <ShareHandoffSurface
+                      status={shareHandoffStatus}
+                      onBack={dismissShareHandoff}
+                      onOpened={dismissShareHandoff}
+                      ownWorkspace={!!workspace}
+                      onWorkspaceReady={openWorkspace}
+                    />
+                  </Overlay>
+                ) : null}
+              </ServerLinkDialog>
             </Suspense>
           ) : !workspace ? (
             <>

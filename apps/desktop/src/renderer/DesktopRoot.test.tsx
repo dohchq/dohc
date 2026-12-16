@@ -21,11 +21,22 @@ vi.mock("./dev/StatesPage", () => ({
 
 const shellReactions = vi.hoisted(() => ({ current: null as ReactionStore | null }));
 
-vi.mock("./canvas/CanvasShell", () => ({
-  CanvasShell: ({ workspace }: { workspace?: Workspace }) => (
-    <input aria-label={workspace ? "App draft" : "Folder name"} />
-  ),
-}));
+vi.mock("./canvas/CanvasShell", async () => {
+  const { NewWorkspaceCard } = await import("./NewWorkspaceCard");
+  return {
+    CanvasShell: ({ workspace }: { workspace?: Workspace }) =>
+      workspace ? (
+        <input aria-label="App draft" />
+      ) : (
+        <NewWorkspaceCard
+          canvasHome
+          islandOffered={false}
+          islandFirst={false}
+          onWorkspaceReady={() => undefined}
+        />
+      ),
+  };
+});
 
 vi.mock("./WorkspaceManager", () => ({
   WorkspaceManager: (props: {
@@ -156,7 +167,7 @@ function workspace(workspaceId: string): Workspace {
 }
 
 describe("workspace summary changes", () => {
-  function setup(canvasPreview = false) {
+  function setup(canvasPreview = false, initialShare: ShareHandoffStatus = { status: "idle" }) {
     let connect: (() => void) | undefined;
     let handoff: ((status: ShareHandoffStatus) => void) | undefined;
     let url: string | null = null;
@@ -177,6 +188,8 @@ describe("workspace summary changes", () => {
       }),
       onWorkspaceActivated: vi.fn(() => () => undefined),
       canvasPreview,
+      getDefaultWorkspaceRoot: async () => "/home/sam/dohc",
+      suggestWorkspaceFolderName: async () => "Personal",
       takeConnectServerRequest: async () => url,
       onConnectServerRequest: (take: () => void) => {
         connect = take;
@@ -187,7 +200,7 @@ describe("workspace summary changes", () => {
         return () => undefined;
       },
       dismissShareHandoff: vi.fn(async () => undefined),
-      getShareHandoffStatus: vi.fn(async () => ({ status: "idle" })),
+      getShareHandoffStatus: vi.fn(async () => initialShare),
     });
     return {
       getWorkspaceRegistry,
@@ -225,6 +238,33 @@ describe("workspace summary changes", () => {
       expect(screen.getByDisplayValue("Jill")).toBe(draft);
     },
   );
+
+  it("keeps focus on a share opened at first run and preserves the active address when links overlap", async () => {
+    const h = setup(true, { status: "waiting-for-sign-in", statusId: "incoming" });
+    h.replace([]);
+    render(<DesktopRoot />);
+    const share = await screen.findByRole("dialog", { name: "Open a share" });
+    const address = await within(share).findByLabelText("Server address");
+    const folder = await screen.findByLabelText("Folder name");
+    expect(share.contains(document.activeElement)).toBe(true);
+    fireEvent.change(address, { target: { value: "https://typed.invalid" } });
+    await act(async () => h.connect("https://pending.invalid"));
+    expect(screen.getByDisplayValue("https://typed.invalid")).toBe(address);
+    fireEvent.click(within(share).getByRole("button", { name: "Back" }));
+    const login = await screen.findByRole("dialog", { name: "Sync and sharing" });
+    const pending = await within(login).findByDisplayValue("https://pending.invalid");
+    fireEvent.change(pending, { target: { value: "https://editing.invalid" } });
+    await act(async () => h.connect("https://second.invalid"));
+    expect(screen.getByDisplayValue("https://editing.invalid")).toBe(pending);
+    act(() => h.handoff());
+    expect(screen.getByDisplayValue("https://editing.invalid")).toBe(pending);
+    fireEvent.click(within(login).getByRole("button", { name: "Close" }));
+    const next = await screen.findByRole("dialog", { name: "Open a share" });
+    expect(next.contains(document.activeElement)).toBe(true);
+    fireEvent.click(within(next).getByRole("button", { name: "Back" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByDisplayValue("Personal")).toBe(folder);
+  });
 
   it("keeps a synced workspace on the regular desktop even in the preview", async () => {
     const h = setup(true);

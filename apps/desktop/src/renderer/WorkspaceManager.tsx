@@ -16,9 +16,8 @@ import type { NoticeTarget } from "../notices/noticeTarget";
 import type { PrivacySettings } from "../settings/userSettings";
 import { bridge } from "./bridge";
 import type { Workspace } from "./DesktopWorkspaceShell";
-import { CloudLogin } from "./CloudLogin";
+import { ServerLinkDialog } from "./CloudLogin";
 import { JoinSyncedWorkspace } from "./JoinSyncedWorkspace";
-import { dialogPanel, Overlay } from "./Overlay";
 import { displayPath, NewWorkspaceCard, openExistingFolder } from "./NewWorkspaceCard";
 import { OpenSharedView } from "./OpenSharedView";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
@@ -266,7 +265,6 @@ export function WorkspaceManager(props: {
   onConnectServerShown?: () => void;
 }) {
   const [joining, setJoining] = useState(false);
-  const [connectingTo, setConnectingTo] = useState<string | null>(null);
   const [openingShare, setOpeningShare] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [pendingPrivacy, setPendingPrivacy] = useState<Partial<PrivacySettings>>({});
@@ -476,13 +474,7 @@ export function WorkspaceManager(props: {
     setOpeningShare(false);
   }, [handoffStatus.status]);
 
-  const { connectServerUrl, onConnectServerShown } = props;
   const routeConnects = joining || openingShare || handoffStatus.status !== "idle";
-  useEffect(() => {
-    if (!connectServerUrl || routeConnects) return;
-    onConnectServerShown?.();
-    setConnectingTo((open) => open ?? connectServerUrl);
-  }, [connectServerUrl, onConnectServerShown, routeConnects]);
 
   const currentWorkspace = props.current;
   const openCurrentRef = useRef<() => void>(() => undefined);
@@ -835,18 +827,12 @@ export function WorkspaceManager(props: {
           </div>
         </div>
       </div>
-      {connectingTo !== null ? (
-        <Overlay onClose={() => setConnectingTo(null)} panelProps={dialogPanel("Sync and sharing")}>
-          <CloudLogin
-            initialServerUrl={connectingTo}
-            onClose={() => setConnectingTo(null)}
-            onConnected={() => setConnectingTo(null)}
-            onConnectionError={connectionNotices.reporter((serverUrl) =>
-              setConnectingTo(serverUrl ?? ""),
-            )}
-          />
-        </Overlay>
-      ) : null}
+      <ServerLinkDialog
+        serverUrl={props.connectServerUrl}
+        onShown={props.onConnectServerShown}
+        defer={routeConnects}
+        notices={connectionNotices}
+      />
       {removing ? (
         <RemoveFromListDialog
           workspace={removing.workspace}

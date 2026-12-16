@@ -88,9 +88,11 @@ export function NewWorkspaceCard(props: {
   }
 
   useEffect(() => {
-    // The suggested name starts selected, so typing replaces it.
-    nameField.current?.focus();
-    nameField.current?.select();
+    // A share link can open a dialog in the same render as the first home.
+    if (!document.querySelector("[data-dohc-modal]")) {
+      nameField.current?.focus();
+      nameField.current?.select();
+    }
     suggestDefaultRoot();
     // rootRequests is a stable ref holder.
   }, []);
