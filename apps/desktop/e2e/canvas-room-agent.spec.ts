@@ -210,6 +210,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await ask(page, "River", second);
     await waitForReply();
     await expect(active(page)).toHaveText("Form Revision");
+    await page.screenshot({ path: test.info().outputPath("room-titles.png") });
     await expect(list(page)).toContainText("Two pear trees");
     await expect.poll(heading).toBe("Ask the garden team");
     await page.getByRole("button", { name: "Review changes" }).click();

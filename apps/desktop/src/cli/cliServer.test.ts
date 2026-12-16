@@ -1061,6 +1061,12 @@ describe("CLI socket server", () => {
       autoTitle: "generated",
     });
     expect(writeChanges.at(-1)).toEqual({ path });
+    await writeFile(target, JSON.stringify({ ...automatic, deleted: true }));
+    expect(await suggest("Deleted")).toMatchObject({ ok: true });
+    expect(JSON.parse(await readFile(target, "utf8"))).toMatchObject({
+      deleted: true,
+      title: "Canvas",
+    });
     await writeFile(target, JSON.stringify({ ...automatic, autoTitle: undefined }));
     expect(await suggest("New Name")).toMatchObject({ ok: true });
     expect(written).toHaveLength(3);

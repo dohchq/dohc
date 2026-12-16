@@ -102,12 +102,12 @@ try {
   assert.match(prompt, /--canvas-title/);
   const canvas = await tool("dohc_read_canvas");
   assert.deepEqual(canvas.references, []);
-  const cli = execFileSync(
-    process.execPath,
-    [fileURLToPath(new URL("cli/bin/dohc.js", packages)), "canvas", "show", "--json"],
-    { encoding: "utf8", windowsHide: true },
-  );
-  assert.ok(cli.includes(canvas.folder));
+  const cli = (...args) =>
+    execFileSync(process.execPath, [fileURLToPath(new URL("cli/bin/dohc.js", packages)), ...args], {
+      encoding: "utf8",
+      windowsHide: true,
+    });
+  assert.ok(cli("canvas", "show", "--json").includes(canvas.folder));
   if (process.argv[2] === "build") {
     assert.match(prompt, /Ask the garden team/);
     await build();
@@ -134,10 +134,9 @@ try {
     assert.equal((await tool("dohc_place_widget", { reference })).status, "already-present");
     receipts.push(placed.link);
   }
-  await reply(
-    "Verified the form. Review it here. " + receipts.join(" "),
-    process.argv[2] === "build" ? "Garden Requests" : "Form Revision",
-  );
+  const report = "Verified the form. Review it here. " + receipts.join(" ");
+  if (process.argv[2] === "build") await reply(report, "Garden Requests");
+  else cli("chat", "reply", threadId, "--as-agent", "--canvas-title", "Form Revision", report);
 } catch (error) {
   await reply("Fixture failed. " + error.message.slice(0, 1200));
   throw error;

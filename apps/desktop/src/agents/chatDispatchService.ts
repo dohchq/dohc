@@ -558,24 +558,23 @@ ${instructionsFile}Work on the request represented by this thread. ${workspaceTo
 
 async function firstCanvasRun(
   { workspaceId, rootPath }: ChatDispatchWorkspace,
-  channelId: string,
-  folder: string,
+  { channel, thread }: Awaited<ReturnType<LinkedChatStore["getThread"]>>,
   wireId: string,
-  threadId: string,
   store: LinkedChatStore,
   dispatch: AwaitableAgentDispatchStore,
 ) {
-  const record = await readRoomLayout(rootPath, folder, wireId);
+  if (!channel?.folderPath) return false;
+  const record = await readRoomLayout(rootPath, channel.folderPath, wireId);
   if (!record || !awaitingTitle(record.layout)) return false;
   // The claim is already recorded. A Room can span several chat threads.
-  if ((await dispatch.recentDispatchCount({ workspaceId, threadId, sinceMs: 0 })) !== 1)
+  if ((await dispatch.recentDispatchCount({ workspaceId, threadId: thread.id, sinceMs: 0 })) !== 1)
     return false;
-  for (const { thread } of await store.listChannelThreads({
+  for (const { thread: other } of await store.listChannelThreads({
     workspaceId,
-    channelId,
+    channelId: channel.id,
     lane: "chat",
   })) {
-    if (thread.id !== threadId && (await dispatch.latestRunForThread(workspaceId, thread.id)))
+    if (other.id !== thread.id && (await dispatch.latestRunForThread(workspaceId, other.id)))
       return false;
   }
   return true;
@@ -1488,16 +1487,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       const canNameCanvas =
         inRoom &&
         !!roomId &&
-        !!source.channel?.folderPath &&
-        (await firstCanvasRun(
-          workspace,
-          source.channel.id,
-          source.channel.folderPath,
-          roomId,
-          claim.run.threadId,
-          store,
-          dispatch,
-        ).catch(() => false));
+        (await firstCanvasRun(workspace, source, roomId, store, dispatch).catch(() => false));
       const child = await spawnConfiguredRunner({
         rootPath: workspace.rootPath,
         threadId: claim.run.threadId,

@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
-import { Layout, marker, print, widgetSource } from "../canvasLayout";
+import { type Layout, marker, print, widgetSource } from "../canvasLayout";
 import { isCanvasFolder } from "../canvasFolder";
 import { placeCards, widgetSize } from "../canvasPlacement";
 import { awaitingTitle, readRoomLayout } from "../workspaces/roomLayout";
