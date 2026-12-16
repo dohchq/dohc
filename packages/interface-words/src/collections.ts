@@ -60,6 +60,8 @@ export const collectionWords = {
     `Sorted by ${field}, ${ascending ? "ascending" : "descending"}`,
   /** The views the phone adds to a document Collection's saved ones. */
   list: "List",
+  widgetFilters: "This phone can’t apply the filters saved on this widget.",
+  openWithoutFilters: "Open without filters",
   board: "Board",
   calendar: "Calendar",
   /** A board's lane for records without a value. */

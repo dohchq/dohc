@@ -169,6 +169,40 @@ async function fixture() {
 }
 
 describe("a phone's work links", () => {
+  it("pins a canvas file by object and withholds unsupported and inaccessible targets", async () => {
+    const { h } = await fixture();
+    const references = [
+      refs.plan,
+      refs.draft,
+      refs.secret,
+      refs.env,
+      refs.tasks,
+      refs.thread,
+      refs.app,
+    ];
+    const cards = async (user: string) => {
+      const response = await h(ask(ws, user, { references, canvas: true }));
+      expect(response.status).toBe(200);
+      return PHONE_READS.workReferences.parse((await json(response)).result).references;
+    };
+    const unavailable = Object.fromEntries(references.map((ref) => [ref, null]));
+    expect(await cards("ana")).toEqual({
+      ...unavailable,
+      [refs.plan]: { kind: "file", path: "docs/plan.md", objectId: "plan" },
+      [refs.secret]: { kind: "file", path: "private/secret.md", objectId: "secret" },
+    });
+    expect(await cards("ben")).toEqual(unavailable);
+    const bytes = (expected: string) =>
+      h(
+        new Request(
+          `http://relay.test/sync/${ws}/ops/fileBytes?path=docs%2Fplan.md&expectedObjectId=${expected}`,
+          { headers: { authorization: "Bearer session:ana" } },
+        ),
+      );
+    expect((await bytes("another-object")).status).toBe(404);
+    expect(await (await bytes("plan")).text()).toBe("docs/plan.md");
+  });
+
   it("names where each link opens for the owner, and nothing for links it doesn't hold", async () => {
     const { read } = await fixture();
     expect(await read("ana", Object.values(refs))).toEqual({

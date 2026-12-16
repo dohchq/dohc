@@ -11,7 +11,7 @@ export function msSinceStartup(): number | null {
   return typeof start === "number" ? performance.now() - start : null;
 }
 
-export type LaunchStep = "keychain" | "databases" | "chosen" | "chats";
+export type LaunchStep = "keychain" | "databases" | "chosen" | "canvas";
 
 export function createLaunchTimings(since: () => number | null = msSinceStartup) {
   const marks = new Map<LaunchStep, { readonly ms: number; readonly from?: string }>();
@@ -42,7 +42,7 @@ export function markLaunch(step: LaunchStep, from?: string) {
 
 /**
  * Runs `run` once launch reaches `step`, or after `fallbackMs` if it doesn't, as when a link opens a screen other
- * than Chats. Runs it at once when launch reached `step` already. Returns a cancel.
+ * than the canvas. Runs it at once when launch reached `step` already. Returns a cancel.
  */
 export function afterLaunch(step: LaunchStep, run: () => void, fallbackMs = 800): () => void {
   if (reached.has(step)) {

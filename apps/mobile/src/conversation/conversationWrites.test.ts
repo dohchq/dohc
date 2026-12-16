@@ -185,6 +185,26 @@ describe("a stream's writes", () => {
 });
 
 describe("submit", () => {
+  it("pauses new actions while a Room is rechecked but acknowledges an already kept send", async () => {
+    const answer = deferred<Awaited<ReturnType<WriteOutbox["enqueue"]>>>();
+    const { outbox, asked } = fakeOutbox(READY, () => answer.promise);
+    let checking = false;
+    const writes = createConversationWrites({
+      outbox,
+      isCurrent: () => true,
+      paused: () => checking,
+    });
+    const sent = writes.submit("ws-1", send("@Nova check the booking"));
+    checking = true;
+    answer.resolve({} as Awaited<ReturnType<WriteOutbox["enqueue"]>>);
+    expect(await sent).toEqual({ kind: "kept" });
+    expect(await writes.submit("ws-1", send("Next"))).toEqual({ kind: "blocked" });
+    expect(await writes.retry("held")).toEqual({ kind: "blocked" });
+    expect(asked).toEqual(["enqueue"]);
+    checking = false;
+    expect(await writes.submit("ws-1", send("Next"))).toEqual({ kind: "kept" });
+  });
+
   it("keeps the write in the outbox, and says so only once it is durable", async () => {
     const disk = keptDisk();
     const server = testServer();

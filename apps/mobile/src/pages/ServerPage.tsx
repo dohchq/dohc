@@ -125,7 +125,7 @@ const pageScript = (
 export function ServerPage() {
   const { data } = useAccountStores();
   const signIn = useSignIn();
-  const params = useLocalSearchParams<PageParams>();
+  const params = useLocalSearchParams<PageParams & { objectId?: string; instance?: string }>();
   const path = one(params.path) ?? "";
   const workspace = one(params.workspace);
   const heading = one(params.heading);
@@ -163,10 +163,12 @@ export function ServerPage() {
     if (!next && heldRef.current && heldRef.current.instance !== latestInstance.current)
       setSync((value) => value + 1);
   }, []);
-  if (!mount) return <ElsewherePage />;
+  if (!mount || (params.instance !== undefined && params.instance !== String(mount.held?.instance)))
+    return <ElsewherePage />;
   return (
     <PageScreen
-      key={mount.key}
+      key={JSON.stringify([mount.key, params.objectId])}
+      expectedObjectId={params.objectId}
       mountKey={mount.key}
       path={path}
       heading={heading}
@@ -181,6 +183,7 @@ function ElsewherePage() {
   const theme = useTheme();
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
+      <Stack.Screen options={{ title: "", headerTitle: undefined, headerRight: undefined }} />
       <ScreenFailure text={documentWords.noLongerAvailable} />
     </View>
   );
@@ -213,6 +216,7 @@ const openProblem = (reason: string): ServerProblemKind | null =>
       : null;
 
 function PageScreen(props: {
+  expectedObjectId?: string;
   mountKey: string;
   path: string;
   heading: string | undefined;
@@ -224,7 +228,15 @@ function PageScreen(props: {
   const router = useRouter();
   const name = path.split("/").pop() ?? path;
   const view = useMemo(() => views.page(path), [path]);
-  const { state, retry } = useView(view);
+  const { state: current, retry } = useView(view);
+  const { expectedObjectId } = props;
+  // A path-keyed read may still contain a previous occupant, including its last text after deletion.
+  const state: typeof current =
+    expectedObjectId !== undefined &&
+    (current.value?.kind === "missing" ||
+      (current.value?.kind === "page" && current.value.objectId !== expectedObjectId))
+      ? { ...current, value: current.loading ? null : { kind: "missing" } }
+      : current;
   const { state: docCollectionsState } = useView(views.documentCollections);
   const showToast = useShowToast();
   const { current: currentWorkspace } = useShownWorkspaces();
@@ -549,7 +561,10 @@ function PageScreen(props: {
       path,
       objectId,
       before: closeSocketBeforeMutation,
-      onDone: (nextPath) => router.replace({ pathname: "/page", params: { path: nextPath } }),
+      onDone: (nextPath) =>
+        expectedObjectId
+          ? router.setParams({ path: encodeURIComponent(nextPath) })
+          : router.replace({ pathname: "/page", params: { path: nextPath } }),
       onCancel: cancelMutation,
     });
   };
@@ -930,9 +945,15 @@ function PageScreen(props: {
   useEffect(() => {
     if (!editsLive || !webShown || !data || mutatingRef.current) return;
     host.open((post) =>
-      createPageLive({ client: signIn.client, workspaceId: data.workspaceId, path, post }),
+      createPageLive({
+        client: signIn.client,
+        workspaceId: data.workspaceId,
+        path,
+        post,
+        expectedObjectId,
+      }),
     );
-  }, [editsLive, webShown, live, data, signIn, path]);
+  }, [editsLive, webShown, live, data, signIn, path, expectedObjectId]);
 
   // What stopped editing, under the header, with Try again when another open may work.
   const lostReason = liveState.phase === "lost" ? liveState.reason : null;

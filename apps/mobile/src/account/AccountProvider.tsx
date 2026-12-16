@@ -360,9 +360,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   );
   useEffect(() => {
     if (!alerts) return;
-    // Launch reads Chats first; the alerts' requests wait for it. Only a return from the background syncs again, not
+    // Alerts wait for the first canvas screen. Only a return from the background syncs again, not
     // one from Control Center, a notification, Face ID or a system sheet, which pass through "inactive" only.
-    const cancel = afterLaunch("chats", () => void alerts.sync());
+    const cancel = afterLaunch("canvas", () => void alerts.sync());
     let away = AppState.currentState === "background";
     const subscription = AppState.addEventListener("change", (next) => {
       if (next === "background") away = true;

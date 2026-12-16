@@ -125,6 +125,13 @@ export const chatWords = {
   title: "Title",
   /** The composer's placeholder, and the name of its field. */
   messageTo: (name: string) => `Message ${name}`,
+  room: "Room",
+  roomTitle: (group: string) => `Room · ${group}`,
+  roomPrompt: "Type @ to ask an agent in this Group.",
+  roomAudience: "Everyone in this Group can read your message.",
+  roomNoAgents: "No computer agents listed. Type @ to check again.",
+  roomComputerAgent: "Computer agent",
+  roomPersonalAgent: "Personal agent",
   /** The @name menu above the composer when nobody the chat knows matches what follows the @. */
   noMentionMatch: "No matching people or agents",
   /** A row of that menu, for VoiceOver: the name, then what they are. */

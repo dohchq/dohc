@@ -35,10 +35,10 @@ export function WarmEditor() {
     return () => subscription.remove();
   }, [gone]);
   const restart = () => setGone(true);
-  // It starts once Chats first shows its content, so launch doesn't load it alongside the first screen.
+  // It starts after the first canvas render, so launch doesn't load it alongside the first screen.
   useEffect(() => {
     let alive = true;
-    const cancel = afterLaunch("chats", () => {
+    const cancel = afterLaunch("canvas", () => {
       void editorHtmlUri().then(
         (next) => {
           if (alive) setUri(next);

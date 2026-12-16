@@ -70,12 +70,13 @@ export function openPage(
   workspaceId: string,
   path: string,
   signal: AbortSignal,
+  expectedObjectId?: string,
 ): Promise<PageOpen> {
   return client.send(
     "POST",
     `/sync/${segment(workspaceId)}/ops/openPage`,
     readOpen,
-    { path },
+    { path, expectedObjectId },
     { signal },
   );
 }

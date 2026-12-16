@@ -19,6 +19,20 @@ import { FEED_HOLD_MS } from "./workspaceReads";
 
 type Server = ReturnType<typeof testServer>;
 
+it("restores only the stream whose Group id was checked for this view", () => {
+  const { codec } = views.stream("channel-2");
+  const stream = {
+    kind: "stream",
+    name: "Planning",
+    groupKind: "group",
+    items: [],
+    readPosition: null,
+  };
+  expect(codec.safeParse(stream).success).toBe(false);
+  expect(codec.safeParse({ ...stream, groupId: "channel-1" }).success).toBe(false);
+  expect(codec.safeParse({ ...stream, groupId: "channel-2" }).success).toBe(true);
+});
+
 const ops = (result: unknown, cursor: string): Answer => ({
   status: 200,
   body: { ok: true, result, cursor },

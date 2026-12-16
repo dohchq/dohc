@@ -4,8 +4,8 @@ import { documentWords } from "@dohc/interface-words/documents";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import * as Crypto from "expo-crypto";
 import { haptics } from "../haptics";
-import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
-import { Stack, useIsFocused, useRouter, useScrollToTop } from "expo-router";
+import { LegendList } from "@legendapp/list/react-native";
+import { Stack, useIsFocused, useRouter } from "expo-router";
 import {
   AppWindow,
   ChevronRight,
@@ -25,7 +25,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type RefObject,
 } from "react";
 import {
   ActivityIndicator,
@@ -37,6 +36,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { SettingsButton } from "../account/SettingsButton";
 import { HeaderButton } from "../AndroidHeader";
@@ -51,21 +51,9 @@ import { appState } from "../apps/reviewControls";
 import { useOpenApp } from "../apps/useOpenApp";
 import { defaultInboxCaptureTitle } from "@dohc/workspace-contracts/inbox";
 import { OfflineBand } from "../notices/OfflineBand";
-import { useShowToast } from "../notices/Toast";
-import {
-  MAX_WORKSPACE_UPLOAD_BYTES,
-  pickDocument,
-  sanitizeUploadFileName,
-} from "../server/binaryFiles";
 import { shownProblem } from "../server/client";
 import type { QueuedCapture } from "../server/captureQueue";
-import {
-  canWriteFiles,
-  fileWriteOperations,
-  fileWriteRefusalText,
-  isLifecycleManagedPath,
-  newFileRequestId,
-} from "../server/fileWrites";
+import { canWriteFiles, isLifecycleManagedPath } from "../server/fileWrites";
 import { appName, type PhoneApp } from "../server/phoneApps";
 import { createSketch } from "../server/phoneSketches";
 import { writesIn } from "../server/phoneWrites";
@@ -73,13 +61,12 @@ import { views, type ReadProblem } from "../server/workspaceData";
 import { allSketchRows, uniqueSketchPath } from "../sketches/sketchList";
 import { useTheme } from "../theme";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
-import { WorkspaceButton } from "../WorkspaceButton";
-import { instanceFailureState } from "../workspace/failureReports";
 import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStates";
 import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { useFailureNotice, useView } from "../workspace/useView";
 import { useFileLifecycle } from "./FileNameSheet";
 import { QuickCaptureSheet } from "./QuickCaptureSheet";
+import { useStartUpload } from "./UploadProvider";
 import {
   appGroups,
   buildHomeTree,
@@ -101,7 +88,7 @@ const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0,
 const NO_COLLECTIONS: CollectionsState = { collections: null, problem: null, failures: 0 };
 const nothing = () => () => undefined;
 
-// Home in a signed-in build, in the desktop Home's order: the open workspace's apps, one row per root folder or Member
+// All work in a signed-in build, in the desktop Home's order: the open workspace's apps, one row per root folder or Member
 // app (homeModel.ts); then its pages, in the folders that hold them, then its sketches, its transactional Collections,
 // and last its other files.
 // A page opens to read; a folder opens in place; an approved app opens, and one that waits for a review opens its
@@ -111,8 +98,7 @@ export function ServerHome() {
   const theme = useTheme();
   const router = useRouter();
   const { current } = useWorkspaces();
-  const { data, apps, collections } = useAccountStores();
-  const signIn = useSignIn();
+  const { data, signIn, apps, collections } = useAccountStores();
   const [pulling, setPulling] = useState<number | null>(null);
   const refresh = useCallback(() => {
     if (!data) return;
@@ -125,134 +111,25 @@ export function ServerHome() {
       collections?.refresh(),
     ]).then(() => setPulling((shown) => (shown === instance ? null : shown)));
   }, [data, apps, collections]);
-  const showToast = useShowToast();
   const canEditFiles = canWriteFiles(data, current);
   const lifecycle = useFileLifecycle(current?.name ?? "");
   const [creatingCollection, setCreatingCollection] = useState(false);
   const [capturing, setCapturing] = useState<boolean | QueuedCapture>(false);
-  const [uploadingFile, setUploadingFile] = useState(false);
-  const [uploadFailure, setUploadFailure] = useState<{
-    instance: number;
-    problem: ReadProblem | null;
-    body?: string;
-    failures: number;
-  }>(() => ({
-    instance: data?.instance ?? 0,
-    problem: null,
-    failures: 0,
-  }));
-  const uploadAbort = useRef<AbortController | null>(null);
-  const pickingFile = useRef(false);
+  // Upload file sends from above the screens, so its send and Try again outlive leaving All work (UploadProvider.tsx).
+  const startUpload = useStartUpload();
   // The open workspace's list starts a sketch and reports when the live file list is ready for it.
   const newSketch = useRef<(() => void) | null>(null);
   const [canCreateSketch, setCanCreateSketch] = useState(false);
-  const uploadAttempt = useRef<{ path: string; requestId: string; bytesBase64: string } | null>(
-    null,
-  );
   useEffect(() => {
     setCreatingCollection(false);
     setCapturing(false);
-    uploadAbort.current?.abort();
-    uploadAttempt.current = null;
-    setUploadingFile(false);
-    // Keep the state object when it is already clear, so the mount run renders nothing again.
-    const instance = data?.instance ?? 0;
-    setUploadFailure((prev) =>
-      prev.instance === instance && prev.problem === null && prev.failures === 0 && !prev.body
-        ? prev
-        : { instance, problem: null, failures: 0 },
-    );
   }, [data?.workspaceId, data?.instance]);
   const openCreate = () =>
     lifecycle.openCreate((path) =>
       router.push({ pathname: "/page", params: { path, t0: String(Date.now()) } }),
     );
-  const sendUpload = useCallback(async () => {
-    const attempt = uploadAttempt.current;
-    if (!data || !canEditFiles || uploadingFile || !attempt) return;
-    setUploadingFile(true);
-    setUploadFailure((prev) => ({
-      instance: data.instance,
-      problem: null,
-      failures: prev.instance === data.instance ? prev.failures : 0,
-    }));
-    const controller = new AbortController();
-    uploadAbort.current = controller;
-    try {
-      const result = await fileWriteOperations(signIn.client, data.workspaceId).uploadFile(
-        attempt,
-        controller.signal,
-      );
-      if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return;
-      uploadAttempt.current = null;
-      if (result.ok) {
-        data.invalidate(views.files);
-        showToast({ tone: "success", title: workspaceWords.fileUploaded(result.path) });
-      } else {
-        setUploadFailure((prev) => ({
-          instance: data.instance,
-          problem: "refused",
-          body: fileWriteRefusalText(result.refusal),
-          failures: (prev.instance === data.instance ? prev.failures : 0) + 1,
-        }));
-      }
-    } catch (error) {
-      if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return;
-      const problem = shownProblem(error);
-      if (problem !== null) {
-        if (problem === "refused") uploadAttempt.current = null;
-        setUploadFailure((prev) => ({
-          instance: data.instance,
-          problem,
-          failures: (prev.instance === data.instance ? prev.failures : 0) + 1,
-        }));
-      }
-    } finally {
-      if (uploadAbort.current === controller) uploadAbort.current = null;
-      setUploadingFile(false);
-    }
-  }, [canEditFiles, data, showToast, signIn, uploadingFile]);
-  const shownUploadFailure = instanceFailureState(uploadFailure, data?.instance ?? 0);
-  useFailureNotice(
-    `upload:${data?.workspaceId ?? "none"}:file`,
-    workspaceWords.fileUploadFailed,
-    shownUploadFailure,
-    shownUploadFailure.problem === "refused" ? null : () => void sendUpload(),
-  );
-  const startUploadFile = useCallback(async () => {
-    if (!data || !canEditFiles || uploadingFile || pickingFile.current) return;
-    pickingFile.current = true;
-    const workspaceId = data.workspaceId;
-    try {
-      const picked = await pickDocument(MAX_WORKSPACE_UPLOAD_BYTES);
-      if (!signIn.isCurrent() || !data.isOpen() || data.workspaceId !== workspaceId) return;
-      if (!picked.ok) {
-        const title =
-          picked.reason === "too-large"
-            ? workspaceWords.fileOverLimit(picked.name, picked.size, MAX_WORKSPACE_UPLOAD_BYTES)
-            : picked.reason === "empty"
-              ? workspaceWords.fileEmpty
-              : picked.reason === "unreadable"
-                ? workspaceWords.fileUploadFailed
-                : null;
-        if (title) showToast({ tone: "failure", title });
-        return;
-      }
-      const safePath = sanitizeUploadFileName(picked.name);
-      if (!safePath) {
-        showToast({ tone: "failure", title: workspaceWords.filePathNotAllowed });
-        return;
-      }
-      uploadAttempt.current = {
-        path: safePath,
-        requestId: newFileRequestId(),
-        bytesBase64: picked.bytesBase64,
-      };
-      await sendUpload();
-    } finally {
-      pickingFile.current = false;
-    }
-  }, [canEditFiles, data, sendUpload, showToast, signIn, uploadingFile]);
+  // Both platforms keep the choices from the workspace that opened the sheet. Native toolbar
+  // menu events carry only an item position, which can resolve to a different workspace's action.
   const openCreateMenu = () => {
     const options = [
       { label: workspaceWords.quickCapture, run: () => setCapturing(true) },
@@ -260,11 +137,11 @@ export function ServerHome() {
       ...(canCreateSketch
         ? [{ label: workspaceWords.newSketch, run: () => newSketch.current?.() }]
         : []),
-      { label: workspaceWords.uploadFile, run: () => void startUploadFile() },
+      { label: workspaceWords.uploadFile, run: startUpload },
       { label: collectionWords.newCollection, run: () => setCreatingCollection(true) },
     ];
     void choose({ title: workspaceWords.pages, options }).then((picked) => {
-      if (picked !== null) options[picked]?.run();
+      if (picked !== null && data?.isOpen() && signIn?.isCurrent()) options[picked]?.run();
     });
   };
   // The header reads the latest render's menu, so it is sent again only when what it shows changes.
@@ -272,8 +149,7 @@ export function ServerHome() {
   const hasWorkspace = Boolean(current);
   const options = useMemo(
     () => ({
-      title: "Home",
-      headerLeft: workspaceButton,
+      title: workspaceWords.allWork,
       headerRight:
         Platform.OS === "android"
           ? () => (
@@ -313,34 +189,11 @@ export function ServerHome() {
             />
           ) : null}
           {canEditFiles ? (
-            <Stack.Toolbar.Menu icon="plus" accessibilityLabel={collectionWords.create}>
-              <Stack.Toolbar.MenuAction
-                icon="tray.and.arrow.down"
-                onPress={() => setCapturing(true)}
-              >
-                {workspaceWords.quickCapture}
-              </Stack.Toolbar.MenuAction>
-              <Stack.Toolbar.MenuAction icon="doc.badge.plus" onPress={openCreate}>
-                {workspaceWords.newPage}
-              </Stack.Toolbar.MenuAction>
-              {canCreateSketch ? (
-                <Stack.Toolbar.MenuAction
-                  icon="scribble.variable"
-                  onPress={() => newSketch.current?.()}
-                >
-                  {workspaceWords.newSketch}
-                </Stack.Toolbar.MenuAction>
-              ) : null}
-              <Stack.Toolbar.MenuAction icon="arrow.up.doc" onPress={() => void startUploadFile()}>
-                {workspaceWords.uploadFile}
-              </Stack.Toolbar.MenuAction>
-              <Stack.Toolbar.MenuAction
-                icon="tablecells"
-                onPress={() => setCreatingCollection(true)}
-              >
-                {collectionWords.newCollection}
-              </Stack.Toolbar.MenuAction>
-            </Stack.Toolbar.Menu>
+            <Stack.Toolbar.Button
+              icon="plus"
+              accessibilityLabel={collectionWords.create}
+              onPress={openCreateMenu}
+            />
           ) : null}
           <Stack.Toolbar.View hidesSharedBackground>
             <SettingsButton />
@@ -395,7 +248,6 @@ export function ServerHome() {
   );
 }
 
-const workspaceButton = () => <WorkspaceButton />;
 // Above the rows: the band when the server doesn't answer, and why no workspace is open, when none is.
 const HOME_HEADER = (
   <>
@@ -457,6 +309,7 @@ function Files({
   const createAbort = useRef<AbortController | null>(null);
   const createAttempt = useRef<{ path: string; requestId: string } | null>(null);
   const { data, apps, collections, captureQueue, runner } = useAccountStores();
+  const { bottom } = useSafeAreaInsets();
   const openApp = useOpenApp(apps, runner);
   const captureState = useSyncExternalStore(captureQueue.subscribe, captureQueue.state);
   const signIn = useSignIn();
@@ -594,7 +447,7 @@ function Files({
     data.prefetchPages(revealedPages(rows.pages, passed.current.paths));
   }, [data, rows, pagesShown]);
 
-  // The workspace's apps and Collections read each time Home shows, and its apps after an approval or a revoke.
+  // The workspace's apps and Collections read each time All work shows, and its apps after an approval or a revoke.
   // Collections show only when there is one; a failed read is a toast and a Notices row.
   const theme = useTheme();
   const appsState = useSyncExternalStore(
@@ -701,9 +554,6 @@ function Files({
       onCanCreateSketch(false);
     };
   }, [canCreateSketch, newSketch, onCanCreateSketch, handlers]);
-  const list = useRef<LegendListRef>(null);
-  // Tapping Home again scrolls back to the top, as Chats and Notices do.
-  useScrollToTop(list as RefObject<LegendListRef>);
   const renderItem = useCallback(
     ({ item }: { item: HomeItem }) => {
       switch (item.kind) {
@@ -899,16 +749,15 @@ function Files({
   );
   return (
     <LegendList
-      ref={list}
       data={items}
       // Rows draw again when what they read from the screen changes, not only their own item.
       extraData={renderItem}
       keyExtractor={itemKey}
       getItemType={itemType}
       estimatedItemSize={TOUCH}
+      contentContainerStyle={{ paddingBottom: 24 + (Platform.OS === "android" ? bottom : 0) }}
       contentInsetAdjustmentBehavior="automatic"
       style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={styles.list}
       {...(refresh ?? {})}
       ListHeaderComponent={HOME_HEADER}
       renderItem={renderItem}
@@ -1131,8 +980,7 @@ const Row = memo(function Row({
 });
 
 const styles = StyleSheet.create({
-  content: { flexGrow: 1, paddingBottom: 120 },
-  list: { paddingBottom: 120 },
+  content: { flexGrow: 1 },
   headerRight: { flexDirection: "row", alignItems: "center" },
   rowWrap: { flexDirection: "row", alignItems: "center", paddingRight: 4 },
   rowMain: { flex: 1 },

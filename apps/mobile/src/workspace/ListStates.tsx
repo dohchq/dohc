@@ -86,7 +86,7 @@ export function useWorkspaceGap(): WorkspaceGap | null {
 }
 
 /**
- * What a screen shows without a workspace open, a tab or a page or chat alike: why the account's list could not load,
+ * What a screen shows without a workspace open, on a canvas, page or chat: why the account's list could not load,
  * with Try again, or why no workspace shows on the phone. Null while the list loads, or once a workspace is open.
  */
 export function NoWorkspace() {

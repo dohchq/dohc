@@ -265,10 +265,14 @@ export const downloadWorkspaceFile = (
   workspaceId: string,
   path: string,
   signal?: AbortSignal,
+  expectedObjectId?: string,
 ) =>
   client.bytes(
     "GET",
-    `/sync/${segment(workspaceId)}/ops/fileBytes?path=${encodeURIComponent(path)}`,
+    `/sync/${segment(workspaceId)}/ops/fileBytes?path=${encodeURIComponent(path)}` +
+      (expectedObjectId === undefined
+        ? ""
+        : `&expectedObjectId=${encodeURIComponent(expectedObjectId)}`),
     undefined,
     { signal, timeoutMs: 60_000, maxBytes: MAX_WORKSPACE_DOWNLOAD_BYTES },
   );

@@ -20,5 +20,5 @@ Reuse `@dohc/interface-words`.
 - Use native iOS navigation, large titles, sheets, and haptics, and Material equivalents on Android. Use 17 pt system body text with Dynamic Type. Reserve SF Symbols for iOS chrome with `symbolFallback`. Use Lucide for content.
 - Use `src/touch.ts` for 44 pt iOS and 48 dp Android targets and Android ripples. Give every swipe or long press a visible alternative. Omit tooltips.
 - Use `src/confirm.ts` for choices and confirmations. Mark Delete, Forget, Leave, and Remove as destructive.
-- Dock the composer to the keyboard. Place dismissible toasts above the composer or tab bar with a visible close button.
-- Android tab stacks use `src/AndroidHeader.tsx`. Mirror iOS `Stack.Toolbar` actions in `headerRight` with `HeaderButton`. Handle Back through `src/backCloses.ts` before leaving.
+- Dock the composer to the keyboard. Place dismissible toasts above the composer or canvas controls with a visible close button.
+- Android utility screens use `src/AndroidHeader.tsx`. Mirror iOS `Stack.Toolbar` actions in `headerRight` with `HeaderButton`. Handle Back through `src/backCloses.ts` before leaving.

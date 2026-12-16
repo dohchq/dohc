@@ -1,5 +1,7 @@
 import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
+import { sampleCanvases, sampleFiles } from "../canvas/sample";
+import { views } from "../server/workspaceData";
 import { sampleWorkspaces } from "../chats/sample";
 import type { ChatKind } from "../chats/types";
 import { samplePageReads } from "../pages/sample";
@@ -370,6 +372,7 @@ function sampleReads(demo: string | null): ReadonlyMap<string, unknown> {
     const { items, lanes, group } = seeded[row.id] ?? { items: [] };
     reads.set(`stream:${row.id}`, {
       kind: "stream",
+      groupId: row.id,
       name: row.name,
       groupKind,
       items,
@@ -395,13 +398,53 @@ function sampleReads(demo: string | null): ReadonlyMap<string, unknown> {
         ...group,
       });
   }
+  const roomMessages: ChatMessage[] = [];
+  for (const { layout, group } of sampleCanvases) {
+    const items =
+      layout === sampleCanvases[0]?.layout
+        ? [
+            chatItem(
+              message(
+                "trip-list",
+                "trip-plans",
+                maya,
+                today(9, 40),
+                "I added the train tickets to the packing list.",
+              ),
+            ),
+          ]
+        : [];
+    roomMessages.push(...items.map((item) => item.message));
+    reads.set("stream:" + group.id, {
+      kind: "stream",
+      groupId: group.id,
+      name: group.name,
+      groupKind: group.kind,
+      items,
+      readPosition: null,
+    } satisfies GroupStream);
+    reads.set("lanes:" + group.id, {
+      kind: "lanes",
+      groupKind: group.kind,
+      canPost: false,
+      canSend: true,
+    } satisfies StreamLanes);
+    chats.push({
+      ...group,
+      threadIds: items.map((item) => item.message.threadId),
+      unreadCount: 0,
+      unreadThreadIds: [],
+      unreadByThread: {},
+      messagesByThread: {},
+    });
+  }
   reads.set("chats", chats);
   // Each message once, in the thread it's in: the Porto thread's first, so its ask leads it.
   const threads = new Map<string, ChatMessage[]>();
   const shown = Object.values(seeded).flatMap(
     (chat) => chat?.items.map((item) => item.message) ?? [],
   );
-  for (const entry of new Set([...portoThread, ...shown]))
+  for (const entry of new Set([...portoThread, ...shown, ...roomMessages]))
     threads.set(entry.threadId, [...(threads.get(entry.threadId) ?? []), entry]);
   for (const [id, messages] of threads)
     reads.set(`thread:${id}`, { kind: "thread", id, title: "", messages } satisfies ChatThread);
@@ -455,6 +498,9 @@ export function sampleChatOps(demo: string | null): SampleOps {
           id: group.id,
           name: group.name,
           kind: group.kind,
+          type: group.type,
+          channelWireId: group.channelWireId,
+          fileFolder: group.fileFolder,
           threads: group.threadIds.map((id) => ({
             id,
             title: group.postTitles?.[id] ?? "",
@@ -484,7 +530,11 @@ const FEED: FeedState = { problem: null, failures: 0, reach: "answering", drops:
  * time, or as a server would for a chat or page it doesn't have. Nothing reads again, and read marks go nowhere.
  */
 export function createSampleWorkspace(demo: string | null): WorkspaceData {
-  const reads = sampleReads(demo);
+  const reads = new Map(sampleReads(demo));
+  reads.set(views.files.id, sampleFiles);
+  for (const { layout, markerFile } of sampleCanvases) {
+    reads.set(views.canvas(layout.id, markerFile.objectId).id, { status: "ready", layout });
+  }
   const states = new Map<string, ViewState<unknown>>();
   // `read-only` opens the sample as a Member's joined workspace, which takes no owner writes.
   const joined = demo === "read-only";

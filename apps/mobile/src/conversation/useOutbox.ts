@@ -36,8 +36,12 @@ export function useOutboxState(outbox: WriteOutbox | null): OutboxState | null {
 export function useConversationWrites(
   outbox: WriteOutbox | null,
   isCurrent: () => boolean,
+  paused?: () => boolean,
 ): ConversationWrites {
-  return useMemo(() => createConversationWrites({ outbox, isCurrent }), [outbox, isCurrent]);
+  return useMemo(
+    () => createConversationWrites({ outbox, isCurrent, paused }),
+    [outbox, isCurrent, paused],
+  );
 }
 
 /** What a message only this phone has offers: Send on a withheld one, Copy, and Discard. */

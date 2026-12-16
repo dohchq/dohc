@@ -25,6 +25,7 @@ import {
 } from "../server/phoneCollections";
 import { cachedList, views, type ReadCache, type ReadProblem } from "../server/workspaceData";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
+import { supportsSearch } from "./collectionFields";
 
 // The open workspace's transactional Collections, and the one Collection on screen. The list is kept in the read
 // cache with the workspace's views. Each Collection opened stays in memory, so opening it again shows it at once while
@@ -117,6 +118,7 @@ export interface OpenRecord {
 /** The Collection on screen: its tables, and the records of one, read a page at a time. */
 export interface CollectionView {
   readonly datasetId: string;
+  readonly target?: TableTarget;
   readonly description: CollectionDescription | null;
   readonly tableId: string | null;
   readonly rows: readonly CollectionRecord[];
@@ -135,6 +137,8 @@ export interface CollectionView {
   readonly opened: OpenRecord | null;
 }
 
+export type TableTarget = { tableId: string; search?: string; sort?: RecordSort | null };
+
 export interface WorkspaceCollections {
   readonly signIn: object;
   readonly workspaceId: string;
@@ -150,7 +154,7 @@ export interface WorkspaceCollections {
   /** Starts reading `datasetId` before it opens, so `open` joins it. */
   prefetch(datasetId: string): Promise<void>;
   /** Puts `datasetId` on screen and reads it, replacing the last one. */
-  open(datasetId: string): Promise<void>;
+  open(datasetId: string, target?: TableTarget): Promise<void>;
   /** Leaves `datasetId`, unless another Collection replaced it. */
   close(datasetId: string): void;
   /** Reads the Collection on screen again: its tables, then its table's first page. */
@@ -241,7 +245,7 @@ export function createWorkspaceCollections(
   let lastListFreshAt: number | null = null;
   let warmed = false;
   let view: CollectionView | null = null;
-  const held = new Map<string, CollectionView>();
+  const held = new Map<string, CollectionView | Pick<CollectionView, "tableId">>();
   const latestRead = new Map<string, number>();
   const nextRead = (datasetId: string) => {
     const next = (latestRead.get(datasetId) ?? 0) + 1;
@@ -473,6 +477,7 @@ export function createWorkspaceCollections(
     const more = mode === "more";
     const reuse =
       mode === "first" &&
+      !now.target &&
       describe &&
       now.search === "" &&
       now.sort === null &&
@@ -500,8 +505,9 @@ export function createWorkspaceCollections(
             ? await operations.describe(datasetId)
             : now.description;
         if (!lands()) return;
-        table =
-          description.tables.find((each) => each.tableId === now.tableId) ?? description.tables[0];
+        table = description.tables.find((each) => each.tableId === now.tableId);
+        if (!table && now.target) throw new ServerError("refused");
+        table ??= description.tables[0];
         activeSort =
           table &&
           now.sort &&
@@ -509,12 +515,15 @@ export function createWorkspaceCollections(
             ? now.sort
             : null;
         sameSort = activeSort === now.sort;
-        page = table
-          ? await operations.records(datasetId, table, more && sameSort ? now.next : null, {
-              search: now.search,
-              sort: activeSort,
-            })
-          : null;
+        page =
+          now.target && table && (!sameSort || (now.search && !supportsSearch(table.fields)))
+            ? { status: "unsupported-query" }
+            : table
+              ? await operations.records(datasetId, table, more && sameSort ? now.next : null, {
+                  search: now.search,
+                  sort: activeSort,
+                })
+              : null;
         if (!lands() || !view) return;
       }
       described = datasetId;
@@ -522,7 +531,7 @@ export function createWorkspaceCollections(
         update(datasetId, {
           description,
           tableId: table?.tableId ?? null,
-          sort: activeSort,
+          sort: now.sort,
           rows: [],
           files: {},
           relations: {},
@@ -586,7 +595,7 @@ export function createWorkspaceCollections(
       if (!lands()) return;
       const refused =
         cause === "refused" && !(error instanceof ServerError && error.status === 413);
-      if (refused) held.delete(datasetId);
+      if (refused && !now.target) held.delete(datasetId);
       update(datasetId, {
         ...(refused
           ? {
@@ -680,9 +689,12 @@ export function createWorkspaceCollections(
       prefetched = entry;
       return done;
     },
-    open(datasetId) {
+    open(datasetId, target) {
       if (!isLive()) return Promise.resolve();
-      const last = held.get(datasetId);
+      // A widget can change rows. Keep only the table selected in All work until it reads again.
+      const previous = held.get(datasetId);
+      if (target && previous) held.set(datasetId, { tableId: previous.tableId });
+      const last = !target && previous && "rows" in previous ? previous : undefined;
       const queried = Boolean(last && (last.search || last.sort || last.queryUnsupported));
       described = null;
       view = last
@@ -697,14 +709,15 @@ export function createWorkspaceCollections(
           }
         : {
             datasetId,
+            target,
             description: null,
-            tableId: null,
+            tableId: target?.tableId ?? previous?.tableId ?? null,
             rows: [],
             files: {},
             relations: {},
             next: null,
-            search: "",
-            sort: null,
+            search: target?.search ?? "",
+            sort: target?.sort ?? null,
             reading: null,
             refused: false,
             queryUnsupported: false,
@@ -717,8 +730,8 @@ export function createWorkspaceCollections(
     close(datasetId) {
       if (view?.datasetId !== datasetId) return;
       viewReads.next();
-      if (view.refused) held.delete(datasetId);
-      else held.set(datasetId, { ...view, reading: null });
+      if (!view.target && view.refused) held.delete(datasetId);
+      else if (!view.target) held.set(datasetId, { ...view, reading: null });
       view = null;
       emit();
     },

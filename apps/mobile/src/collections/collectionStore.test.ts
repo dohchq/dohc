@@ -158,6 +158,81 @@ describe("the Collections list", () => {
 });
 
 describe("a Collection's records", () => {
+  it.each(["ready", "missing", "no-read"])(
+    "keeps All work’s selected table separate from a widget query (%s)",
+    async (result) => {
+      const { server, collections } = setup();
+      const ready = records(["fixture"], null);
+      server.on("POST", OPS + "/collectionRecords", ready);
+      await collections.open(D);
+      await collections.chooseTable("t-notes");
+      collections.close(D);
+
+      const tableId = result === "missing" ? "gone" : "t-people";
+      await collections.open(D, { tableId, search: "sample" });
+      if (result === "missing") expect(collections.view()?.problem?.cause).toBe("refused");
+      if (result === "no-read") {
+        server.on(
+          "POST",
+          OPS + "/collectionRecords",
+          ok({ status: "refused", reason: "no-read" }),
+          ready,
+        );
+        await collections.chooseTable("t-notes");
+        expect(collections.view()?.refused).toBe(true);
+      }
+      collections.close(D);
+
+      const reopening = collections.open(D);
+      expect(collections.view()).toMatchObject({ tableId: "t-notes", search: "", rows: [] });
+      await reopening;
+      expect(collections.view()?.tableId).toBe("t-notes");
+    },
+  );
+
+  it("opens the exact widget table and query without showing a held or prefetched table", async () => {
+    const { server, collections } = setup();
+    pages(server);
+    await collections.open(D);
+    collections.close(D);
+    const slow = deferred<Answer>();
+    server.on("POST", OPS + "/collectionRecords", () => slow.promise, records(["Fair"], null));
+    const prefetch = collections.prefetch(D);
+    await sent(server, 4);
+    const before = server.calls.length;
+    const sort = { fieldId: "f-name", direction: "desc" } as const;
+    const opening = collections.open(D, { tableId: "t-notes", search: "Fair", sort });
+    expect(collections.view()?.rows).toEqual([]);
+    await opening;
+    expect(server.calls.slice(before).map((call) => call.body)).toEqual([
+      { datasetId: D },
+      { datasetId: D, tableId: "t-notes", search: "Fair", sort },
+    ]);
+    slow.resolve(records(["Shop"], null));
+    await prefetch;
+    expect(collections.view()?.tableId).toBe("t-notes");
+    expect(names(collections.view()?.rows)).toEqual(["Fair"]);
+    collections.close(D);
+    await collections.open(D, { tableId: "t-notes", sort: { ...sort, fieldId: "gone" } });
+    await collections.reload();
+    expect(collections.view()).toMatchObject({ queryUnsupported: true, rows: [] });
+    expect(server.calls.at(-1)?.path).toBe(OPS + "/collection");
+  });
+
+  it("never substitutes the first table when a widget's table disappears", async () => {
+    const { collections, server } = setup();
+    pages(server);
+    await collections.open(D, { tableId: "gone" });
+    await collections.reload();
+    expect(server.calls.every((call) => call.path === OPS + "/collection")).toBe(true);
+    expect(collections.view()).toMatchObject({
+      tableId: "gone",
+      rows: [],
+      description: null,
+      problem: { cause: "refused" },
+    });
+  });
+
   it("reads the first table's first page, then the next as asked, and stops at the end", async () => {
     const { server, collections } = setup();
     pages(server);

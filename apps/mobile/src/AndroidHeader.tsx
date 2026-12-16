@@ -6,10 +6,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "./theme";
 import { ripple, TOUCH } from "./touch";
 
-// Android's header for the screens in a tab's stack. There the system header lays a nested stack's screen out under
-// itself, so this one sits above the screen in its column instead. It shows the screen's own options: its title,
-// headerLeft and headerRight, and a back arrow on a screen pushed inside the tab.
-export function TabHeader({ options, back, navigation }: NativeStackHeaderProps) {
+// A native-sized bar for utilities with the same actions as their iOS toolbar.
+export function AndroidHeader({ options, back, navigation }: NativeStackHeaderProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const props = { tintColor: theme.ink, canGoBack: back !== undefined };

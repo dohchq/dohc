@@ -1,16 +1,8 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
-import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import { LegendList } from "@legendapp/list/react-native";
 import { haptics } from "../haptics";
-import { Stack, useIsFocused, useRouter, useScrollToTop } from "expo-router";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { Stack, useIsFocused, useRouter } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   StyleSheet,
   Text,
@@ -24,7 +16,7 @@ import { useOutboxState } from "../conversation/useOutbox";
 import { ActionPill } from "../notices/ActionPill";
 import { OfflineBand } from "../notices/OfflineBand";
 import { writesIn } from "../server/phoneWrites";
-import { markLaunch } from "../startup";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { views } from "../server/workspaceData";
 import type { ChatGroup } from "../server/workspaceReads";
 import { markColor, useTheme } from "../theme";
@@ -91,19 +83,10 @@ const sameOtherChats = (a: readonly ChatGroup[], b: readonly ChatGroup[]) =>
   });
 
 // Chats in a signed-in build, from the server's reads. A sample build feeds ChatsScreen its own sections instead
-// (app/(tabs)/(chats)/index.tsx).
+// (app/chats.tsx).
 export function ServerChats() {
   const { current } = useWorkspaces();
-  const {
-    data,
-    apps,
-    collections,
-    outbox,
-    workspaces,
-    choosingWorkspace,
-    chooseWorkspace,
-    cacheRows,
-  } = useAccount();
+  const { data, outbox, workspaces, choosingWorkspace, chooseWorkspace, cacheRows } = useAccount();
   const signIn = useSignIn();
   const [otherChats, setOtherChats] = useState(EMPTY_OTHER_CHATS);
   const [cacheVersion, setCacheVersion] = useState(0);
@@ -231,13 +214,10 @@ export function ServerChats() {
     void data.refresh(views.chats).finally(() => setPulling(false));
   }, [data]);
   useEffect(() => {
-    if (current && sections) markLaunch("chats", state.fromCache ? "cache" : "server");
     if (current && sections && data) {
       warmUnread(data, sections, writesIn(data));
-      void apps?.warm();
-      void collections?.warm();
     }
-  }, [current, sections, state.fromCache, data, apps, collections, warmUnread]);
+  }, [current, sections, data, warmUnread]);
   return (
     <ChatsScreen
       key={current?.id ?? "none"}
@@ -308,7 +288,7 @@ const personInitials = (name: string): string =>
 const NO_HEADER = { headerShown: false };
 
 /**
- * The Chats tab from either source: the workspace's header, then each section's chats under a header that folds all of
+ * Chats from either source: the workspace's header, then each section's chats under a header that folds all of
  * them away, unread ones too. Key it by workspace, so one workspace's folded sections don't carry over to another.
  */
 export function ChatsScreen({
@@ -317,7 +297,6 @@ export function ChatsScreen({
   otherSections,
   failure,
   notice,
-  list,
   refresh,
   onPressIn,
   onSwitchWorkspace,
@@ -331,7 +310,6 @@ export function ChatsScreen({
   failure?: { readonly label: string; onRetry(): void } | null;
   /** Between the header and the list: why no workspace is open, or the sample's band. */
   notice?: ReactNode;
-  list?: RefObject<LegendListRef | null>;
   /** Pull to refresh: reads the chats again, with the spinner while that read runs. */
   refresh?: { readonly refreshing: boolean; onRefresh(): void };
   /** A finger is on a chat's row, before it opens. */
@@ -341,11 +319,7 @@ export function ChatsScreen({
 }) {
   const theme = useTheme();
   const router = useRouter();
-  // Tapping Chats again scrolls back to the top. iOS's tab bar finds the list itself; Android's looks only down the
-  // screen's first views, where the header is.
-  const own = useRef<LegendListRef>(null);
-  const listRef = list ?? own;
-  useScrollToTop(listRef as RefObject<LegendListRef>);
+  const insets = useSafeAreaInsets();
   const [scrolled, setScrolled] = useState(false);
   const scrolledRef = useRef(false);
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -457,7 +431,6 @@ export function ChatsScreen({
       {notice}
       {showList ? (
         <LegendList
-          ref={listRef}
           data={items}
           keyExtractor={keyOf}
           getItemType={typeOf}
@@ -465,7 +438,7 @@ export function ChatsScreen({
           recycleItems
           scrollEventThrottle={32}
           onScroll={onScroll}
-          contentContainerStyle={{ paddingTop: 0, paddingBottom: 120 }}
+          contentContainerStyle={{ paddingTop: 0, paddingBottom: insets.bottom + 24 }}
           {...(refresh ?? {})}
           renderItem={renderItem}
         />

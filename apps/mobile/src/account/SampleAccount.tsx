@@ -1,5 +1,8 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { useState, type ReactNode } from "react";
+import { View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { sampleCanvasOps } from "../canvas/sample";
 import {
   createSampleOutbox,
   createSampleWakes,
@@ -44,7 +47,7 @@ const signIn: SignIn = {
   email: "you@sample.dohc.invalid",
   client: createSampleClient(
     sampleScope.origin,
-    (name, args) => chats(name, args) ?? pages(name, args),
+    (name, args) => chats(name, args) ?? pages(name, args) ?? sampleCanvasOps(name, args),
     createSampleRelay(sampleScope.workspaceId),
   ),
   accountName: () => Promise.resolve(chatWords.you),
@@ -97,9 +100,17 @@ const sampleStores = (): AccountStores => ({
 
 export function SampleAccount({ children }: { children: ReactNode }) {
   const [stores] = useState(sampleStores);
+  const { bottom } = useSafeAreaInsets();
   return (
     <AccountContexts stores={stores} status={status}>
       {children}
+      {/* The iOS sample scroll checks measure content against the native safe area. */}
+      <View
+        pointerEvents="none"
+        accessible={false}
+        testID="safe-area-bottom"
+        style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: bottom }}
+      />
     </AccountContexts>
   );
 }

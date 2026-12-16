@@ -78,6 +78,58 @@ function setup() {
 }
 
 describe("createChatWakes", () => {
+  it("hides previous agent choices during refresh, pause and re-entry without losing wake history", async () => {
+    const { server, wakes } = setup();
+    const runner = { kind: "agent", handle: "nova", label: "Nova", computers: ["Studio"] };
+    const roster: Answer = {
+      status: 200,
+      body: {
+        ok: true,
+        cursor: "0.1.1",
+        result: {
+          ok: true,
+          conversation: stream,
+          mentions: [runner],
+          wakes: [wake(1)],
+          wakeCursor: "7",
+        },
+      },
+    };
+    const fresh = deferred<Answer>();
+    server.on("POST", CONTEXT, roster, () => fresh.promise, roster, context(stream, [], "8"));
+    server.on("GET", waitPath("7"), never);
+    server.on("GET", waitPath("8"), never);
+    const leave = wakes.want("w1", STREAM, SHOWN);
+    const view = () => wakes.view("w1", STREAM);
+    await vi.waitFor(() => expect(view()?.mentions).toEqual([runner]));
+    wakes.refresh("w1");
+    expect(view()?.stale).toBe(true);
+    expect(view()?.byMessage.get("m-1")).toEqual([wake(1)]);
+    fresh.resolve(roster);
+    await vi.waitFor(() => expect(view()?.stale).toBeUndefined());
+    expect(view()).toMatchObject({ failed: false, mentions: [runner] });
+    wakes.pause();
+    expect(view()?.stale).toBe(true);
+    wakes.resume();
+    await vi.waitFor(() => expect(view()?.stale).toBeUndefined());
+    leave();
+    wakes.want("w1", STREAM, SHOWN);
+    expect(view()?.stale).toBe(true);
+    await vi.waitFor(() => expect(view()?.mentions).toEqual([]));
+    expect(view()?.stale).toBeUndefined();
+  });
+
+  it("doesn't treat a missing conversation as a current empty roster", async () => {
+    const { server, wakes } = setup();
+    server.on("POST", CONTEXT, {
+      status: 200,
+      body: { ok: true, cursor: "0.1.1", result: { ok: false, refusal: "missing" } },
+    });
+    wakes.want("w1", STREAM, SHOWN);
+    await vi.waitFor(() => expect(wakes.view("w1", STREAM)).not.toBeNull());
+    expect(wakes.view("w1", STREAM)?.stale).toBe(true);
+  });
+
   it("reads a wanted stream's wakes, waits from its cursor, and reads it again when a shown thread changes", async () => {
     const { server, wakes, callsTo } = setup();
     const change = deferred<Answer>();
@@ -254,6 +306,7 @@ describe("wantKey", () => {
   });
   const streamOf = (messages: ChatMessage[]): GroupStream => ({
     kind: "stream",
+    groupId: "g-1",
     name: "Planning",
     groupKind: "group",
     items: messages.map((each) => ({

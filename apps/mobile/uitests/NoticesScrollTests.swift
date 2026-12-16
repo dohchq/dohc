@@ -1,9 +1,9 @@
 import XCTest
 
 // Notices with its native large title. Scrolling folds the title into the bar, following the finger; scrolling back
-// expands it; the last row ends 24 pt above the tab bar, past the gap between rows; Mark all read stays put. The
-// bar's own frame doesn't follow a collapse on iOS 27, so these read the title's frame instead. Frames are kept for
-// review.
+// expands it; the last row ends 24 pt above the bottom safe area, past the gap between rows; Mark all read stays put.
+// The bar's own frame doesn't follow a collapse on iOS 27, so these read the title's frame instead. Frames are kept for
+// review. Notices opens over the canvas, from its Menu, and the canvas's Room opens and comes back the same way.
 final class NoticesScrollTests: XCTestCase {
   private func keep(_ app: XCUIApplication, _ name: String) {
     let theme = XCUIDevice.shared.appearance == .dark ? "dark" : "light"
@@ -62,40 +62,61 @@ final class NoticesScrollTests: XCTestCase {
 
     for _ in 0..<5 { app.swipeUp() }
     XCTAssertTrue(waitUntil(5) { self.folded(app, from: open) }, "Scrolling should fold the large title into the bar")
-    let tabBar = app.tabBars.firstMatch
-    XCTAssertTrue(waitUntil(5) { !last.frame.isEmpty && last.frame.maxY <= tabBar.frame.minY + 2 }, "The last row should end at the tab bar")
+    let safeBottom = app.safeAreaBottom()
+    XCTAssertTrue(waitUntil(5) { !last.frame.isEmpty && last.frame.maxY <= safeBottom + 2 }, "The last row should end at the bottom safe area")
     let rowGap = last.frame.minY - previous.frame.maxY
-    let endGap = tabBar.frame.minY - last.frame.maxY
-    XCTAssertEqual(endGap, rowGap + 24, accuracy: 2, "The list should end 24 pt past the gap between rows, above the tab bar")
+    let endGap = safeBottom - last.frame.maxY
+    XCTAssertEqual(endGap, rowGap + 24, accuracy: 2, "The list should end 24 pt past the gap between rows, above the bottom safe area")
     XCTAssertEqual(markAllRead.frame.midX, button.midX, accuracy: 1, "Mark all read should stay at the bar's trailing edge")
     keep(app, "07-notices-end-dragged")
     // The element tree after the drag, with every frame, for the record if the title didn't fold.
     print("NOTICES TREE BEGIN\n\(app.debugDescription)\nNOTICES TREE END")
-    print("NOTICES END: title \(open) → \(titles(app)); last row ends \(last.frame.maxY); tab bar starts \(tabBar.frame.minY); row gap \(rowGap), end gap \(endGap)")
+    print("NOTICES END: title \(open) → \(titles(app)); last row ends \(last.frame.maxY); safe area starts \(safeBottom); row gap \(rowGap), end gap \(endGap)")
 
     for _ in 0..<5 { app.swipeDown() }
     XCTAssertTrue(waitUntil(5) { self.expanded(app, like: open) }, "Scrolling back to the top should expand the large title again")
     keep(app, "07-notices-back-to-top")
   }
 
-  // Opened from the tab bar after launch has settled, so its list may have mounted after the screen: the title must
-  // still fold on a drag.
-  @MainActor
-  func testOpeningTheTabLaterStillFoldsTheTitle() {
+  /// No route and no demo, whatever an earlier run left in the settings, so the app opens on its canvas.
+  private func launchOnCanvas() -> XCUIApplication {
     let app = XCUIApplication()
-    // No route and no demo, whatever an earlier run left in the settings, so the app opens on Chats.
     app.launchArguments += ["-dohcTestRoute", "", "-dohcDemo", ""]
     app.launch()
-    let chats = app.tabBars.firstMatch.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Chats")).firstMatch
-    let tab = app.tabBars.firstMatch.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Notices")).firstMatch
-    XCTAssertTrue(tab.waitForExistence(timeout: 45))
-    XCTAssertTrue(chats.isSelected, "The app should open on Chats")
-    // Measurement protocol, not a pass condition: let launch settle before the tap.
-    Thread.sleep(forTimeInterval: 4)
-    tab.tap()
+    app.assertOnCanvas(timeout: 45, "The app should open on its canvas")
+    return app
+  }
+
+  // Opened from the canvas's Menu after launch has settled, so its list may have mounted after the screen: the title
+  // must still fold on a drag.
+  @MainActor
+  func testOpeningNoticesLaterStillFoldsTheTitle() {
+    let app = launchOnCanvas()
+    XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 15))
+    app.openFromCanvasMenu("Notices")
     XCTAssertTrue(row(app, "Maya Chen mentioned you in #planning").waitForExistence(timeout: 15))
     guard let open = largeTitle(app) else { return XCTFail("Notices should show its large title") }
     for _ in 0..<5 { app.swipeUp() }
-    XCTAssertTrue(waitUntil(5) { self.folded(app, from: open) }, "The title should fold after opening the tab later")
+    XCTAssertTrue(waitUntil(5) { self.folded(app, from: open) }, "The title should fold after opening Notices later")
+  }
+
+  // The sample canvas has one Room widget. It opens the Room on its own screen, and the visible Back returns to the
+  // canvas's overview, with Library at hand.
+  @MainActor
+  func testTheRoomWidgetOpensAndBackReturnsToTheOverview() {
+    let app = launchOnCanvas()
+    let rooms = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Room"))
+    XCTAssertTrue(rooms.firstMatch.waitForExistence(timeout: 30), "The canvas should show its Room widget")
+    XCTAssertEqual(rooms.count, 1, "The canvas should show one Room widget")
+    rooms.firstMatch.tap()
+    let room = app.navigationBars["Room · #Travel plans"]
+    XCTAssertTrue(room.waitForExistence(timeout: 15), "The widget should open the verified travel Room")
+    XCTAssertFalse(app.canvasMenu.exists && app.canvasMenu.isHittable, "The Room should cover the canvas")
+    let back = room.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "BackButton", "Back")).firstMatch
+    XCTAssertTrue(back.waitForExistence(timeout: 10) && back.isHittable, "The Room should show Back")
+    back.tap()
+    app.assertOnCanvas(timeout: 10, "Back from the Room should return to the canvas")
+    let library = app.buttons["Library"]
+    XCTAssertTrue(library.waitForExistence(timeout: 10) && library.isHittable, "The overview should offer Library")
   }
 }

@@ -45,10 +45,12 @@ export interface WakeView {
   readonly byMessage: ReadonlyMap<string, readonly PhoneChatWake[]>;
   /** The latest read or wait failed: the wakes and mentions are from the read before it. */
   readonly failed: boolean;
+  /** The previous context still decorates messages but cannot offer mention choices. */
+  readonly stale?: true;
   readonly mentions: readonly PhoneMentionCandidate[];
 }
 
-const NO_WAKES: WakeView = { byMessage: new Map(), failed: false, mentions: [] };
+const NO_WAKES: WakeView = { byMessage: new Map(), failed: false, stale: true, mentions: [] };
 
 /**
  * Where a line's Try again stands, for the wake generation it was pressed on. `sending` until its answer and the read
@@ -302,6 +304,9 @@ export function createChatWakes(options: {
   const markFailed = (entry: Entry) => {
     if (entry.view && !entry.view.failed) setView(entry, { ...entry.view, failed: true });
   };
+  const markStale = (entry: Entry) => {
+    if (entry.view && !entry.view.stale) setView(entry, { ...entry.view, stale: true });
+  };
 
   /** Shows the entry's Try again states as they stand now. */
   const publish = (entry: Entry) => {
@@ -357,6 +362,7 @@ export function createChatWakes(options: {
     entry.read?.abort();
     entry.read = null;
     if (!live() || entry.wanted === 0) return;
+    if (fresh) markStale(entry);
     const controller = new AbortController();
     entry.read = controller;
     const current = () => entry.read === controller && live();
@@ -381,7 +387,11 @@ export function createChatWakes(options: {
         const nextMentions =
           prev && sameMentions(prev.mentions, answer.mentions) ? prev.mentions : answer.mentions;
         const nextView =
-          prev && !prev.failed && nextByMessage === prev.byMessage && nextMentions === prev.mentions
+          prev &&
+          !prev.failed &&
+          !prev.stale &&
+          nextByMessage === prev.byMessage &&
+          nextMentions === prev.mentions
             ? prev
             : { byMessage: nextByMessage, failed: false, mentions: nextMentions };
         setView(entry, nextView);
@@ -550,6 +560,7 @@ export function createChatWakes(options: {
         wanted.read?.abort();
         wanted.read = null;
         wanted.cursor = null;
+        markStale(wanted);
         drop(wanted);
         if (![...place.entries.values()].some((each) => each.wanted > 0)) {
           place.hold?.abort();
@@ -627,6 +638,7 @@ export function createChatWakes(options: {
           entry.read?.abort();
           entry.read = null;
           entry.cursor = null;
+          markStale(entry);
           drop(entry);
         }
       }

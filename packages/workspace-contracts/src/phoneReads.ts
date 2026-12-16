@@ -145,19 +145,31 @@ export const PHONE_WORK_REFERENCE_BATCH = 64;
 /**
  * Where a work reference, `@[work:REF]`, opens on the phone: a file by its path, a document Collection by its folder,
  * a transactional Collection's table, a thread at a message, or a chat it names but the phone can't open by reference.
+ * Canvas reads can also return a runnable owner app and include file identity or the table name.
  * A malformed one reads as one the reader can't reach.
  */
 const WorkDestination = z
   .nullable(
     z.discriminatedUnion("kind", [
-      z.object({ kind: z.literal("file"), path: text() }),
+      z.object({ kind: z.literal("file"), path: text(), objectId: id.optional() }),
+      AppVersion.extend({
+        kind: z.literal("app"),
+        approved: z.literal(true),
+        audience: z.literal("owner"),
+      }),
       z.object({ kind: z.literal("documentCollection"), path: text() }),
-      z.object({ kind: z.literal("collection"), datasetId: text(64), tableId: id }),
+      z.object({
+        kind: z.literal("collection"),
+        datasetId: text(64),
+        tableId: id,
+        name: text(1024).optional(),
+      }),
       z.object({ kind: z.literal("thread"), threadId: id, messageId: z.optional(id) }),
       z.object({ kind: z.literal("chat") }),
     ]),
   )
   .catch(null);
+export type WorkDestination = z.output<typeof WorkDestination>;
 
 export const PHONE_READS = {
   listFiles: z.discriminatedUnion("ok", [
@@ -230,7 +242,7 @@ export const PHONE_READS = {
     z.object({
       ok: z.literal(true),
       stream: z.object({
-        group: z.object({ name: text(500), kind: GroupKind }),
+        group: z.object({ id, name: text(500), kind: GroupKind }),
         items: z.array(
           z.object({
             position: StreamPosition,

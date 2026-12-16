@@ -15,7 +15,7 @@ public final class BarBandModule: Module {
 /// Holds a list, its first child, and the band drawn over it, its second. It does four things and draws nothing: it
 /// tells iOS the band's strip is covered, through its screen's safe area; it keeps the band's bottom on the list's
 /// content top, no higher than the folded bar; it has VoiceOver read the band before the list; and it reports the space
-/// between the bar's resting edge and the tab bar, which caps the band's height. The list stays the first child, so the
+/// between the bar's resting edge and the bottom safe area, which caps the band's height. The list stays the first child, so the
 /// large title still folds with it. Keep the host to layout styles: a shadow, an outline or clipping wraps its children in
 /// one view.
 final class BarBandHost: ExpoView {
@@ -180,7 +180,7 @@ final class BarBandHost: ExpoView {
 
   /// Covers the strip through the screen's own safe area, and moves the list's content by exactly the change, once. A
   /// list resting at its top stays at its top, which also holds before iOS has given it its first inset. The list stays
-  /// within its ends: near the bottom, the band leaving can't leave a gap above the tab bar. Leaving and returning to
+  /// within its ends: near the bottom, the band leaving can't leave a gap above the bottom safe area. Leaving and returning to
   /// the window don't move it here; the list's place is kept and put back instead.
   private func setCovered(_ height: CGFloat, moving: Bool = true) {
     guard let screen, height != appliedHeight else { return }
@@ -240,8 +240,7 @@ final class BarBandHost: ExpoView {
     return bar.convert(bar.bounds, to: self).minY + (openHeight?.height ?? 0)
   }
 
-  /// The space from the bar's resting edge to the top of the screen's bottom safe area: the tab bar on a phone, the
-  /// home indicator where the tab bar sits at the top, as on iPad. A fold doesn't change the resting edge, so scrolling
+  /// The space from the bar's resting edge to the top of the screen's bottom safe area. A fold doesn't change the resting edge, so scrolling
   /// sends nothing.
   private func reportSpace() {
     guard window != nil, let view = screen?.view else { return }

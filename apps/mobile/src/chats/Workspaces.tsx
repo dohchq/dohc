@@ -69,8 +69,7 @@ function ServerWorkspaces({ children }: { children: ReactNode }) {
 }
 
 /**
- * The account's workspaces that show on this phone, as the server lists them, and the one open. The switcher sheet,
- * outside the tabs, reads them here too.
+ * The account's workspaces that show on this phone, as the server lists them, and the one open. The switcher sheet also reads them here.
  */
 export function useShownWorkspaces(): WorkspacesState {
   const { workspaces: list, currentWorkspaceId, chooseWorkspace, preloadWorkspace } = useAccount();

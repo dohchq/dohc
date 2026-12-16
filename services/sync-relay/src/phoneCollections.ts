@@ -1255,6 +1255,24 @@ export function createPhoneCollections(options: {
   }
 
   return {
+    /** Called only for a live table reference already authorized for the workspace owner. */
+    canvasTable(userId: string, workspaceId: string, datasetId: string, tableId: string) {
+      if (!options.host) return null;
+      try {
+        const description = describe(
+          options.host,
+          { kind: "named", workspaceId, userId },
+          workspaceId,
+          datasetId,
+        );
+        if (!readOperation(description, tableId)) return null;
+        return description.tables.find((table) => table.tableId === tableId)?.name ?? null;
+      } catch (error) {
+        if (error instanceof RelayError || error instanceof DatasetHostError) return null;
+        throw error;
+      }
+    },
+
     /** One Collection operation, answered as the dataset routes answer the host's refusals. */
     async respond(input: Parameters<typeof run>[0]): Promise<Response> {
       try {

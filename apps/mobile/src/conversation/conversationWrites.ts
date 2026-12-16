@@ -348,6 +348,8 @@ export interface ConversationWrites {
 export function createConversationWrites(options: {
   readonly outbox: WriteOutbox | null;
   readonly isCurrent: () => boolean;
+  /** Rechecking the Room pauses new actions. An earlier send can still finish keeping its draft. */
+  readonly paused?: () => boolean;
 }): ConversationWrites {
   const { outbox, isCurrent } = options;
   // One submit at a time, and one Send or Discard at a time per record, so a second tap does nothing.
@@ -357,7 +359,7 @@ export function createConversationWrites(options: {
     key: string,
     run: (outbox: WriteOutbox) => Promise<T>,
   ): Promise<T | { readonly kind: "blocked" } | { readonly kind: "stale" }> {
-    if (!outbox || running.has(key) || blockedBy(outbox.state()) !== null)
+    if (!outbox || options.paused?.() || running.has(key) || blockedBy(outbox.state()) !== null)
       return { kind: "blocked" };
     if (!isCurrent()) return { kind: "stale" };
     running.add(key);

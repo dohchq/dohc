@@ -18,7 +18,7 @@ final class NoticesActionsTests: XCTestCase {
       app.swipeUp()
     }
     XCTAssertTrue(row.waitForExistence(timeout: 45), "The sample's mention row never showed")
-    // Past the end, so the last row rests above the tab bar.
+    // Past the end, so the last row rests above the bottom safe area.
     app.swipeUp()
     XCTAssertTrue(row.isHittable)
 

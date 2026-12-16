@@ -49,6 +49,7 @@ export { default as ListFilter } from "lucide-react-native/icons/list-filter";
 export { default as LoaderCircle } from "lucide-react-native/icons/loader-circle";
 export { default as Lock } from "lucide-react-native/icons/lock";
 export { default as Mail } from "lucide-react-native/icons/mail";
+export { default as Menu } from "lucide-react-native/icons/menu";
 export { default as MessageSquare } from "lucide-react-native/icons/message-square";
 export { default as Paperclip } from "lucide-react-native/icons/paperclip";
 export { default as PenTool } from "lucide-react-native/icons/pen-tool";

@@ -3,6 +3,7 @@
 // Strings with names or counts are functions, so no app builds a sentence from pieces.
 
 export const workspaceWords = {
+  allWork: "All work",
   /** Phone only: the back arrow in an Android header. */
   back: "Back",
   // SidebarSections.tsx
@@ -127,4 +128,37 @@ export const workspaceWords = {
   /** Phone only: the Add files menu. */
   photosAndVideos: "Photos and videos",
   chooseFiles: "Files",
+} as const;
+
+export const canvasWords = {
+  canvas: "Canvas",
+  canvases: "Canvases",
+  room: "Room",
+  library: "Library",
+  refresh: "Refresh",
+  menu: "Menu",
+  chats: "Chats",
+  unread: (title: string, count: number) => (count ? `${title} (${count})` : title),
+  switchHome: (name: string) => `Workspace: ${name}. Switch workspace`,
+  switchCanvas: (title: string) => `Switch canvas, ${title}`,
+  unavailable: "Widget unavailable",
+  missing: "Canvas unavailable",
+  locked: "This canvas is locked.",
+  missingAt: (n: number) => `Canvas ${n} unavailable`,
+  retryWidget: "Try opening this widget again",
+  loading: "Opening canvas…",
+  failed: "dohc could not load your canvases.",
+  offline: "Reconnect to open your canvases.",
+  empty: "No connected canvases here yet.",
+  joined: "Open shared work in All work or Chats.",
+  disconnected: "Choose a connected home to open its canvases.",
+  invalid: "dohc could not read this canvas.",
+  roomUnavailable: "This canvas’s Room is unavailable.",
+  changedRoom: "This Room is no longer available. Go back to the canvas to check what changed.",
+  page: "Page",
+  file: "File",
+  app: "App",
+  sketch: "Sketch",
+  list: "List",
+  note: "Note",
 } as const;

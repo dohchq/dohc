@@ -2,16 +2,17 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// A link can open any route directly, so each route says which builds it serves (src/sampleOnly.tsx). The tabs, a chat,
+// A link can open any route directly, so each route says which builds it serves (src/sampleOnly.tsx). The canvas, Chats, Notices, a chat,
 // a page and an agent's card serve both builds: each shows sample data only in a sample build.
 const ROOT = join(__dirname, "..");
 const APP = join(ROOT, "app");
 /** The test that a production build folds to false, written out where a sample module is required (src/sampleBuild.ts). */
 const SAMPLE_TEST = '__DEV__ || process.env.EXPO_PUBLIC_DOHC_SAMPLE === "1"';
 const BOTH_BUILDS: Readonly<Record<string, string>> = {
-  "(tabs)/(chats)/index.tsx": "export default demo ? ChatsFromSample : ServerChats;",
-  "(tabs)/notices/index.tsx": "export default ServerNotices;",
-  "(tabs)/home/index.tsx": "sampleBuild ?",
+  "index.tsx": "export default CanvasScreen;",
+  "room.tsx": "export default RoomScreen;",
+  "chats.tsx": "export default demo ? ChatsFromSample : ServerChats;",
+  "notices.tsx": "export default ServerNotices;",
   "chat/[id].tsx": "export default ServerConversation;",
   "page.tsx": "export default ServerPage;",
   "agent-card.tsx": `export default ${SAMPLE_TEST} ?`,
@@ -36,6 +37,21 @@ const routes = () =>
     .map((path) => slashed(relative(APP, path)));
 
 describe("routes opened from a link", () => {
+  it("opens directly on the canvas and keeps the focus and utility routes", () => {
+    const all = routes();
+    expect(all).toEqual(
+      expect.arrayContaining([
+        ...Object.keys(BOTH_BUILDS),
+        "home.tsx",
+        "settings.tsx",
+        "outbox.tsx",
+        "workspaces.tsx",
+        "sharing.tsx",
+      ]),
+    );
+    expect(all.some((route) => route.startsWith("(tabs)/"))).toBe(false);
+  });
+
   it("each serve only the builds they're for", () => {
     const found = routes();
     expect(found.length).toBeGreaterThan(0);
@@ -55,9 +71,10 @@ describe("routes opened from a link", () => {
   it("keep sample screens out of a signed-in build, and Settings out of a sample build", () => {
     const wrapped = (route: string) =>
       readFileSync(join(APP, route), "utf8").match(/^export default (\w+)\(/m)?.[1];
-    for (const route of ["(tabs)/(chats)/sharing.tsx", "checks.tsx"])
+    for (const route of ["sharing.tsx", "checks.tsx"])
       expect(wrapped(route), route).toBe("sampleOnly");
     for (const route of [
+      "home.tsx",
       "settings.tsx",
       "settings-notifications.tsx",
       "settings-sessions.tsx",
@@ -75,10 +92,10 @@ describe("routes opened from a link", () => {
   });
 
   it("give Chats one screen, which the sample feeds without bringing its sheets to a signed-in build", () => {
-    const route = readFileSync(join(APP, "(tabs)/(chats)/index.tsx"), "utf8");
+    const route = readFileSync(join(APP, "chats.tsx"), "utf8");
     expect(route).toContain("<ChatsScreen");
     expect(readFileSync(join(ROOT, "src/chats/Chats.tsx"), "utf8")).toContain("<ChatsScreen");
-    expect(route).toContain(`${SAMPLE_TEST} ? { ...(require("../../../src/chats/demoSheets")`);
+    expect(route).toContain(`${SAMPLE_TEST} ? (require("../src/chats/demoSheets")`);
   });
 });
 
@@ -103,6 +120,7 @@ describe("sample modules", () => {
         .sort(),
     ).toEqual([
       "src/account/SampleAccount.tsx",
+      "src/canvas/sample.ts",
       "src/chats/SampleAgentCard.tsx",
       "src/chats/sample.ts",
       "src/conversation/sample.ts",

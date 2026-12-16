@@ -16,9 +16,11 @@ const MENU_SHARE = 0.3;
 export function MentionMenu({
   matches,
   onPick,
+  room = false,
 }: {
   matches: readonly PhoneMention[];
   onPick(candidate: PhoneMention): void;
+  room?: boolean;
 }) {
   const theme = useTheme();
   const { height } = useWindowDimensions();
@@ -32,6 +34,12 @@ export function MentionMenu({
     >
       {matches.map((candidate) => {
         const person = candidate.kind === "user";
+        const agentKind =
+          room && !person
+            ? candidate.connected
+              ? chatWords.roomPersonalAgent
+              : chatWords.roomComputerAgent
+            : null;
         const handleShown =
           candidate.handle.toLocaleLowerCase() !== candidate.label.toLocaleLowerCase();
         return (
@@ -42,7 +50,9 @@ export function MentionMenu({
             accessibilityLabel={
               person
                 ? chatWords.mentionPerson(candidate.label)
-                : chatWords.mentionAgent(candidate.label)
+                : agentKind
+                  ? `${candidate.label}, @${candidate.handle}, ${agentKind}`
+                  : chatWords.mentionAgent(candidate.label)
             }
             onPress={() => onPick(candidate)}
             android_ripple={ripple(theme)}
@@ -71,6 +81,9 @@ export function MentionMenu({
                 </Text>
               ) : null}
             </View>
+            {agentKind ? (
+              <Text style={[styles.handle, { color: theme.muted }]}>{agentKind}</Text>
+            ) : null}
           </RipplePressable>
         );
       })}
