@@ -43,7 +43,19 @@ export function requireWorkshopIsland(
   }
 }
 
+/**
+ * Keep extracted app directories and AppImage staging free of group/other write
+ * bits under umask 0002; dohc-engine-reader rejects group-writable ancestors on Linux.
+ */
+export function tightenPackagingUmask() {
+  if (process.platform === "win32") return;
+  const previous = process.umask(0o022);
+  const tightened = previous | 0o022;
+  if (tightened !== 0o022) process.umask(tightened);
+}
+
 export default async function requireWorkspaceEngineBeforePack(context) {
+  tightenPackagingUmask();
   requireWorkspaceEngine();
   requireWorkshopIsland();
   await requireAppBackendRuntime();

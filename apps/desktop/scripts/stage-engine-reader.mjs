@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmod,
@@ -13,13 +12,11 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import { buildEngineReader } from "../../../packages/ydoc-projection/scripts/build-engine-reader.mjs";
 import { NODE_VERSION, PINNED_NODE, SELF_HOST_NODE } from "./pinned-node.mjs";
 
 const desktop = fileURLToPath(new URL("..", import.meta.url));
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const run = promisify(execFile);
 const identity = (platform, arch) => ({
   version: NODE_VERSION,
   platform,
@@ -30,6 +27,14 @@ const identity = (platform, arch) => ({
 // A self-host build passes the image's own Node as hostNode.
 const pin = (platform, arch, selfHost) =>
   (selfHost ? SELF_HOST_NODE : PINNED_NODE)[`${platform}-${arch}`];
+// Desktop staging shares app-compiler's pinned Node; stage-app-compiler.mjs runs first.
+const compilerNodePath = (resources, platform, arch) =>
+  join(resources, "app-compiler", PINNED_NODE[`${platform}-${arch}`].file);
+
+async function ensureMode(path, mode) {
+  if (process.platform === "win32") return;
+  if (((await lstat(path)).mode & 0o777) !== mode) await chmod(path, mode);
+}
 
 async function regular(path) {
   if (!(await lstat(path)).isFile()) throw new Error(`Reader asset is not a regular file: ${path}`);
@@ -53,9 +58,7 @@ async function verifyGeneration(resources, platform, arch, generation, hostNode)
   const root = join(resources, "engine-reader", generation);
   const manifest = JSON.parse(await regular(join(root, "manifest.json")));
   const { sources, buildSha256, ...built } = manifest;
-  const runtime =
-    hostNode ??
-    (platform === "win32" ? join(resources, "app-compiler/node.exe") : join(root, "node"));
+  const runtime = hostNode ?? compilerNodePath(resources, platform, arch);
   if (
     manifest.version !== 1 ||
     buildSha256 !== generation ||
@@ -70,6 +73,10 @@ async function verifyGeneration(resources, platform, arch, generation, hostNode)
     hash(await regular(join(root, "reader.cjs"))) !== manifest.bundleSha256
   )
     throw new Error("Reader asset hash mismatch.");
+  if (
+    JSON.stringify((await readdir(root)).sort()) !== JSON.stringify(["manifest.json", "reader.cjs"])
+  )
+    throw new Error("Reader generation contains unexpected files.");
   return {
     node: resolve(runtime),
     bundle: resolve(root, "reader.cjs"),
@@ -94,44 +101,6 @@ async function prune(base, generation, selfHost) {
   }
 }
 
-async function archivedNode(staging, fetchNode, resources, platform, arch) {
-  const pinned = PINNED_NODE[`${platform}-${arch}`];
-  const previous = await requireEngineReader(resources, platform, arch).catch(() => null);
-  for (const candidate of fetchNode === fetch ? [previous?.node, process.execPath] : []) {
-    if (!candidate) continue;
-    const bytes = await regular(candidate).catch(() => null);
-    if (bytes && hash(bytes) === pinned.sha256) {
-      await writeFile(join(staging, "node"), bytes);
-      return bytes;
-    }
-  }
-  const response = await fetchNode(pinned.url, {
-    redirect: "error",
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (!response.ok || !response.body)
-    throw new Error(`Reader runtime download failed: ${response.status}`);
-  const chunks = [];
-  let length = 0;
-  for await (const chunk of response.body) {
-    length += chunk.byteLength;
-    if (length > 128 * 1024 * 1024) throw new Error("Reader runtime download too large.");
-    chunks.push(chunk);
-  }
-  const bytes = Buffer.concat(chunks);
-  if (hash(bytes) !== pinned.archiveSha256)
-    throw new Error("Reader runtime download checksum mismatch.");
-  const archive = join(staging, "node.tar.gz");
-  await writeFile(archive, bytes);
-  const tar =
-    process.platform === "win32" ? join(process.env.SystemRoot, "System32/tar.exe") : "tar";
-  await run(tar, ["-xzf", archive, "-C", staging, "--strip-components=2", pinned.member]);
-  await rm(archive);
-  const node = await regular(join(staging, "node"));
-  if (hash(node) !== pinned.sha256) throw new Error("Extracted reader runtime checksum mismatch.");
-  return node;
-}
-
 /** Preparation verifies before selecting; packages retain only the selected generation. */
 export async function stageEngineReader(options = {}) {
   const platform = options.platform ?? process.platform,
@@ -140,7 +109,7 @@ export async function stageEngineReader(options = {}) {
   if (!pin(platform, arch, options.selfHost)) return { supported: false };
   const base = join(resources, "engine-reader");
   await mkdir(base, { recursive: true, mode: 0o755 });
-  await chmod(base, 0o755);
+  await ensureMode(base, 0o755);
   if (platform !== "win32") {
     const config = await requireEngineReader(
       resources,
@@ -158,7 +127,7 @@ export async function stageEngineReader(options = {}) {
       })
       .catch(() => null);
     if (config) {
-      await chmod(dirname(config.bundle), 0o755);
+      await ensureMode(dirname(config.bundle), 0o755);
       const generation = basename(dirname(config.bundle));
       if (options.selfHost)
         await writeFile(join(base, "startup.json"), JSON.stringify(config) + "\n", { mode: 0o644 });
@@ -166,36 +135,31 @@ export async function stageEngineReader(options = {}) {
       return { supported: true, generation, ...config };
     }
   }
+  const runtime = await regular(
+    options.selfHost ? process.execPath : compilerNodePath(resources, platform, arch),
+  );
+  if (!options.selfHost && hash(runtime) !== PINNED_NODE[`${platform}-${arch}`].sha256)
+    throw new Error("Reader requires the pinned compiler Node.");
+  if (options.selfHost) {
+    for (const [key, value] of Object.entries(identity(platform, arch))) {
+      const actual =
+        key === "version"
+          ? process.versions.node
+          : key === "unicode" || key === "icu"
+            ? process.versions[key]
+            : process[key];
+      if (actual !== value) throw new Error("Self-host reader runtime version mismatch.");
+    }
+  }
   const staging = await mkdtemp(join(base, ".staging-"));
   try {
     const manifest = await buildEngineReader(staging);
-    const runtime =
-      platform === "win32"
-        ? await regular(join(resources, "app-compiler/node.exe"))
-        : options.selfHost
-          ? await regular(process.execPath)
-          : await archivedNode(staging, options.fetchNode ?? fetch, resources, platform, arch);
-    if (platform === "win32" && hash(runtime) !== PINNED_NODE["win32-x64"].sha256)
-      throw new Error("Reader requires the pinned compiler Node.");
-    if (options.selfHost) {
-      for (const [key, value] of Object.entries(identity(platform, arch))) {
-        const actual =
-          key === "version"
-            ? process.versions.node
-            : key === "unicode" || key === "icu"
-              ? process.versions[key]
-              : process[key];
-        if (actual !== value) throw new Error("Self-host reader runtime version mismatch.");
-      }
-    }
     manifest.runtime = { ...identity(platform, arch), sha256: hash(runtime) };
     const { sources, buildSha256, ...built } = manifest;
     manifest.buildSha256 = hash(JSON.stringify(built));
     await writeFile(join(staging, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
-    for (const file of platform === "win32" || options.selfHost
-      ? ["reader.cjs", "manifest.json"]
-      : ["node", "reader.cjs", "manifest.json"]) {
-      await chmod(join(staging, file), file === "node" ? 0o755 : 0o644);
+    for (const file of ["reader.cjs", "manifest.json"]) {
+      await chmod(join(staging, file), 0o644);
     }
     await chmod(staging, 0o755);
     const generation = manifest.buildSha256,
@@ -225,7 +189,6 @@ export async function stageEngineReader(options = {}) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const result = await stageEngineReader({
-    platform: process.argv.includes("--linux") ? "linux" : process.platform,
     resources: process.env.DOHC_READER_STAGE_RESOURCES,
     selfHost: process.argv.includes("--self-host"),
   });

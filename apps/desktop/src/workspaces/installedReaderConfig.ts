@@ -19,7 +19,7 @@ export function installedReaderConfig(
     if (typeof generation !== "string" || !/^[a-f0-9]{64}$/.test(generation)) return;
     const root = resolve(resources, "engine-reader", generation);
     return JSON.stringify({
-      node: platform === "win32" ? resolve(resources, "app-compiler/node.exe") : join(root, "node"),
+      node: resolve(resources, "app-compiler", platform === "win32" ? "node.exe" : "node"),
       bundle: join(root, "reader.cjs"),
       manifest: join(root, "manifest.json"),
     });

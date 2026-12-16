@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   chmod,
-  copyFile,
   cp,
   link,
   mkdir,
@@ -19,6 +18,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { load } from "js-yaml";
 import { stageEngineReader, requireEngineReader } from "./stage-engine-reader.mjs";
+import { readPinnedCompilerNode } from "./stage-app-compiler.mjs";
 import { installedReaderConfig } from "../src/workspaces/installedReaderConfig.ts";
 import { NODE_VERSION, PINNED_NODE } from "./pinned-node.mjs";
 import signReader from "./sign-engine-reader-macos.mjs";
@@ -54,10 +54,21 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
     await removeLayout(source);
     await rm(root, { recursive: true, force: true });
   });
-  const staged = await stageEngineReader({ resources: source, platform: "darwin", arch: "arm64" });
   const sourceCompiler = join(source, "app-compiler");
-  await mkdir(sourceCompiler);
-  await copyFile(staged.node, join(sourceCompiler, "node"));
+  await mkdir(sourceCompiler, { recursive: true, mode: 0o755 });
+  await chmod(sourceCompiler, 0o755);
+  await writeFile(
+    join(sourceCompiler, "node"),
+    await readPinnedCompilerNode({
+      platform: "darwin",
+      arch: "arm64",
+      stagedNodePaths:
+        process.platform === "darwin" && process.arch === "arm64"
+          ? [join(desktop, "resources/app-compiler/node")]
+          : [],
+    }),
+    { mode: 0o755 },
+  );
   const upstreamCompilerManifest = {
     platform: "darwin",
     arch: "arm64",
@@ -65,7 +76,10 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
     nodeSha256: PINNED_NODE["darwin-arm64"].sha256,
     files: { node: PINNED_NODE["darwin-arm64"].sha256, "unchanged-asset": "unchanged digest" },
   };
-  await writeFile(join(sourceCompiler, "manifest.json"), JSON.stringify(upstreamCompilerManifest));
+  await writeFile(join(sourceCompiler, "manifest.json"), JSON.stringify(upstreamCompilerManifest), {
+    mode: 0o644,
+  });
+  const staged = await stageEngineReader({ resources: source, platform: "darwin", arch: "arm64" });
   const sourceBase = join(source, "engine-reader");
   const stale = ["b".repeat(64), ".staging-leaked", ".selection-leaked.json"];
   for (const name of stale.slice(0, 2)) {
@@ -128,7 +142,11 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
         );
       const base = join(f.resources, "engine-reader");
       for (const [path, mode] of [
+        [f.app, 0o755],
+        [join(f.app, "Contents"), 0o755],
+        [f.resources, 0o755],
         [base, 0o755],
+        [dirname(f.original.bundle), 0o755],
         [dirname(f.original.node), 0o755],
         [join(base, "selection.json"), 0o644],
         [f.original.manifest, 0o644],
@@ -139,6 +157,7 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
         if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, mode);
       }
       await assertOwnerWritable(base);
+      await assertOwnerWritable(join(f.resources, "app-compiler"));
       await rm(f.app, { recursive: true, force: true });
     },
   );
@@ -151,23 +170,20 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
   const sourceCompilerManifest = await readFile(join(sourceCompiler, "manifest.json"));
   const sourceNodeHash = PINNED_NODE["darwin-arm64"].sha256;
   for (const scenario of [
-    "compiler signing",
+    "shared runtime signing",
     "transient timestamp failures",
     "permanent signing failure",
     "verification failure",
     "ad hoc signing",
     "hard-linked source",
-    "compiler signing failure",
-    "compiler verification failure",
-    "outer reader mutation",
-    "outer compiler mutation",
+    "outer runtime mutation",
   ]) {
     await t.test(`handles ${scenario}`, async (sub) => {
       const f = await fixture(sub);
       const compilerNode = join(f.resources, "app-compiler/node");
+      assert.equal(f.original.node, compilerNode);
       if (scenario === "hard-linked source") {
         for (const [sourcePath, target] of [
-          [staged.node, f.original.node],
           [staged.manifest, f.original.manifest],
           [join(sourceBase, "selection.json"), join(f.resources, "engine-reader/selection.json")],
           [join(sourceCompiler, "node"), compilerNode],
@@ -182,7 +198,6 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
         verifications = 0,
         sealed = false,
         outerCalls = 0;
-      const attemptsByNode = new Map();
       const waits = [];
       const options = {
         app: f.app,
@@ -204,12 +219,10 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
             if (args.includes("--sign")) {
               attempts++;
               const node = args.at(-1);
-              assert.ok([f.original.node, compilerNode].includes(node));
-              attemptsByNode.set(node, (attemptsByNode.get(node) ?? 0) + 1);
+              assert.equal(node, compilerNode);
               if (
                 scenario === "permanent signing failure" ||
-                (scenario === "compiler signing failure" && node === compilerNode) ||
-                (scenario === "transient timestamp failures" && attemptsByNode.get(node) < 3)
+                (scenario === "transient timestamp failures" && attempts < 3)
               )
                 throw Error("timestamp server unavailable");
               assert.equal(args[args.indexOf("--sign") + 1], options.identity);
@@ -230,19 +243,18 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
             } else {
               verifications++;
               const node = args.at(-1);
-              assert.ok([f.original.node, compilerNode].includes(node));
+              assert.equal(node, compilerNode);
               assert.deepEqual(args, ["--verify", "--strict", node]);
-              if (
-                scenario === "verification failure" ||
-                (scenario === "compiler verification failure" && node === compilerNode)
-              )
-                throw Error("invalid code signature");
+              if (scenario === "verification failure") throw Error("invalid code signature");
             }
           },
           signApp: async (signedOptions) => {
             sealed = true;
             outerCalls++;
-            assert.equal(verifications, 2);
+            assert.equal(verifications, 1);
+            const signedNodeHash = createHash("sha256")
+              .update(await readFile(compilerNode))
+              .digest("hex");
             const compilerManifest = JSON.parse(
               await readFile(join(f.resources, "app-compiler/manifest.json"), "utf8"),
             );
@@ -250,28 +262,25 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
               ...upstreamCompilerManifest,
               files: {
                 ...upstreamCompilerManifest.files,
-                node: createHash("sha256")
-                  .update(await readFile(compilerNode))
-                  .digest("hex"),
+                node: signedNodeHash,
               },
             });
             assert.notEqual(compilerManifest.files.node, upstreamCompilerManifest.files.node);
             const final = JSON.parse(installedReaderConfig(f.resources, "darwin", "arm64"));
             const finalManifest = JSON.parse(await readFile(final.manifest, "utf8"));
-            assert.notEqual(final.node, f.original.node);
-            assert.equal(
-              finalManifest.runtime.sha256,
-              createHash("sha256")
-                .update(await readFile(final.node))
-                .digest("hex"),
-            );
+            assert.equal(final.node, compilerNode);
+            assert.notEqual(final.bundle, f.original.bundle);
+            assert.equal(finalManifest.runtime.sha256, signedNodeHash);
             const { sources, buildSha256, ...identity } = finalManifest;
             assert.equal(
               buildSha256,
               createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
             );
-            assert.equal(dirname(final.node), join(f.resources, "engine-reader", buildSha256));
-            assert.ok(signedOptions.ignore(final.node));
+            assert.equal(dirname(final.bundle), join(f.resources, "engine-reader", buildSha256));
+            assert.deepEqual((await readdir(dirname(final.bundle))).sort(), [
+              "manifest.json",
+              "reader.cjs",
+            ]);
             assert.ok(signedOptions.ignore(compilerNode));
             assert.ok(signedOptions.ignore("already-ignored"));
             assert.equal(
@@ -300,58 +309,45 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
             }
             for (const [path, mode] of [
               [join(f.resources, "engine-reader"), 0o755],
-              [dirname(final.node), 0o755],
+              [dirname(final.bundle), 0o755],
               [join(f.resources, "engine-reader/selection.json"), 0o644],
               [final.manifest, 0o644],
-              [final.node, 0o755],
+              [join(f.resources, "app-compiler"), 0o755],
+              [join(f.resources, "app-compiler/manifest.json"), 0o644],
+              [compilerNode, 0o755],
             ]) {
-              assert.equal(
-                f.modes.get(
-                  path === final.manifest
-                    ? f.original.manifest
-                    : path === final.node
-                      ? f.original.node
-                      : path,
-                ),
-                mode,
-              );
+              assert.equal(f.modes.get(path === final.manifest ? f.original.manifest : path), mode);
               if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, mode);
             }
             await assertOwnerWritable(join(f.resources, "engine-reader"));
-            if (scenario === "outer reader mutation" || scenario === "outer compiler mutation") {
-              const node = scenario === "outer reader mutation" ? final.node : compilerNode;
-              await chmod(node, 0o755);
-              await writeFile(node, "outer signing changed the runtime");
+            await assertOwnerWritable(join(f.resources, "app-compiler"));
+            if (scenario === "outer runtime mutation") {
+              await chmod(compilerNode, 0o755);
+              await writeFile(compilerNode, "outer signing changed the runtime");
             }
           },
         },
       );
-      if (scenario === "permanent signing failure" || scenario === "compiler signing failure") {
+      if (scenario === "permanent signing failure") {
         await assert.rejects(operation, /timestamp server unavailable/);
-        assert.equal(attempts, scenario === "compiler signing failure" ? 4 : 3);
-        assert.equal(verifications, scenario === "compiler signing failure" ? 1 : 0);
+        assert.equal(attempts, 3);
+        assert.equal(verifications, 0);
         assert.equal(sealed, false);
         assert.deepEqual(waits, [5000, 10000]);
-      } else if (
-        scenario === "verification failure" ||
-        scenario === "compiler verification failure"
-      ) {
+      } else if (scenario === "verification failure") {
         await assert.rejects(operation, /invalid code signature/);
-        assert.equal(attempts, scenario === "compiler verification failure" ? 2 : 1);
-        assert.equal(verifications, scenario === "compiler verification failure" ? 2 : 1);
+        assert.equal(attempts, 1);
+        assert.equal(verifications, 1);
         assert.equal(sealed, false);
         assert.deepEqual(waits, []);
-      } else if (scenario === "outer reader mutation" || scenario === "outer compiler mutation") {
+      } else if (scenario === "outer runtime mutation") {
         await assert.rejects(operation, /Signing changed the pinned/);
         assert.equal(sealed, true);
       } else {
         await operation;
         assert.equal(sealed, true);
-        assert.equal(attempts, scenario === "transient timestamp failures" ? 6 : 2);
-        assert.deepEqual(
-          waits,
-          scenario === "transient timestamp failures" ? [5000, 10000, 5000, 10000] : [],
-        );
+        assert.equal(attempts, scenario === "transient timestamp failures" ? 3 : 1);
+        assert.deepEqual(waits, scenario === "transient timestamp failures" ? [5000, 10000] : []);
       }
       assert.equal(outerCalls, sealed ? 1 : 0);
       if (scenario === "hard-linked source") {

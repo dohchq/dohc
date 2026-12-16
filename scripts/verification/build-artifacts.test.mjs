@@ -8,6 +8,8 @@ import { artifactFingerprint, artifactSourceFingerprint } from "./build.mjs";
 
 const probe = "apps/desktop/resources/agent-probe";
 const node = "apps/desktop/resources/app-compiler/node.exe";
+const nodeFor = (platform) =>
+  `apps/desktop/resources/app-compiler/${platform === "win32" ? "node.exe" : "node"}`;
 const reader = "apps/desktop/resources/engine-reader";
 
 function scratch(t, prefix) {
@@ -20,7 +22,7 @@ function scratch(t, prefix) {
   return { root, write };
 }
 
-function artifacts(t) {
+function artifacts(t, platform = "win32") {
   const fixture = scratch(t, "dohc-artifacts-");
   for (const directory of [
     "apps/desktop/dist",
@@ -31,9 +33,9 @@ function artifacts(t) {
   ]) {
     mkdirSync(join(fixture.root, directory), { recursive: true });
   }
-  fixture.write(node, "node");
+  fixture.write(nodeFor(platform), "node");
   fixture.write(`${reader}/selection.json`, "selection");
-  for (const name of ["node", "reader.cjs", "manifest.json"])
+  for (const name of ["reader.cjs", "manifest.json"])
     fixture.write(`${reader}/generation/${name}`, name);
   for (const name of ["agentProbeOwner.exe", "agentProbeRelay.mjs", "manifest.json"])
     fixture.write(`${probe}/${name}`, name);
@@ -65,18 +67,27 @@ for (const [platform, arch] of [
   ["linux", "x64"],
 ]) {
   test(`a ${platform} ${arch} desktop artifact rejects reader drift and missing generations`, (t) => {
-    const { root, write } = artifacts(t);
+    const { root, write } = artifacts(t, platform);
+    const sharedNode = nodeFor(platform);
     const fingerprint = () => artifactFingerprint("desktop", root, platform, arch);
     const prepared = fingerprint();
     for (const path of [
+      sharedNode,
       `${reader}/selection.json`,
-      ...["node", "reader.cjs", "manifest.json"].map((name) => `${reader}/generation/${name}`),
+      ...["reader.cjs", "manifest.json"].map((name) => `${reader}/generation/${name}`),
     ]) {
       write(path, "drift");
       assert.notEqual(fingerprint(), prepared, `${path} changed`);
       rmSync(join(root, path));
       assert.notEqual(fingerprint(), prepared, `${path} deleted`);
-      write(path, path.endsWith("selection.json") ? "selection" : path.split("/").at(-1));
+      write(
+        path,
+        path === sharedNode
+          ? "node"
+          : path.endsWith("selection.json")
+            ? "selection"
+            : path.split("/").at(-1),
+      );
       assert.equal(fingerprint(), prepared);
     }
     rmSync(join(root, reader), { recursive: true });
