@@ -161,8 +161,17 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
       };
     }
     async function click(selector: string) {
-      const { x, y } = await point(selector);
-      await page.mouse.click(x, y);
+      // The guest can lay out its controls before Electron displays the new frame.
+      // Wait until the control actually receives the pointer before clicking once.
+      await expect
+        .poll(async () => {
+          const { x, y } = await point(selector);
+          await page.mouse.move(x, y);
+          return inForm(`document.querySelector(${JSON.stringify(selector)})?.matches(":hover")`);
+        })
+        .toBe(true);
+      await page.mouse.down();
+      await page.mouse.up();
     }
     async function send(name: string, request: string) {
       await expect
