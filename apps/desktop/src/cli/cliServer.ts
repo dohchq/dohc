@@ -50,6 +50,7 @@ import {
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { makeFolderReference, missingAsNull } from "../workspaces/folderReference";
 import { roomCanvas } from "./canvas";
+import { isCanvasFolder } from "../canvasFolder";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkTargetInput } from "@dohc/workspace-engine-client/daemon";
 import { SHARED_AUTOMATION_HISTORY_REASON } from "@dohc/workspace-contracts/automation-controls";
@@ -702,7 +703,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
     files: CliFileWrite[],
     origin: LiveDocumentEditOrigin,
     requestId: string,
-    check?: () => void,
+    check?: (path: string) => void,
   ): Promise<CliResultByVerb["fileWrite"]>;
   historyOperation?(input: {
     operationId: string;
@@ -3663,17 +3664,6 @@ async function dispatchWorkspace(
           written: [],
           reason: `A file write through the CLI socket is recorded as an agent's; send actor "agent".`,
         };
-      if (
-        context.inRoomRun &&
-        request.args.files.some((file) =>
-          /^canvas-[a-f0-9-]{36}\/canvas\.dohc\.json$/i.test(file.path),
-        )
-      )
-        return {
-          ok: false,
-          written: [],
-          reason: "Use canvas place to add an app or list. Leave the layout file to dohc.",
-        };
       if (!context.writeFiles)
         return {
           ok: false,
@@ -3685,6 +3675,18 @@ async function dispatchWorkspace(
           request.args.files,
           editOrigin(context.writer, request.args.agent),
           request.args.requestId,
+          context.inRoomRun
+            ? (path) => {
+                const folder = path.split("/")[0]!;
+                if (
+                  isCanvasFolder(folder) &&
+                  path.toLowerCase() === folder.toLowerCase() + "/canvas.dohc.json"
+                )
+                  throw new Error(
+                    "Use canvas place to add an app or list. Leave the layout file to dohc.",
+                  );
+              }
+            : undefined,
         );
         if (result.written?.length) await notifyWrite(options, context);
         return result;

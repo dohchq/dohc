@@ -11,7 +11,8 @@ const first =
 const second =
   "Find the existing Requests app and list in my Library. Reuse both on this canvas. Change the form heading to the text in headline.txt and verify the result. Keep the same records and access. Leave approval to me.";
 const picker = (page: Page) => page.getByRole("button", { name: /^Room agent,/ });
-const composer = (page: Page) => page.getByTestId("chats-lane-composer");
+const currentRoom = (page: Page) => page.locator("[data-current-canvas] [data-canvas-room]");
+const composer = (page: Page) => currentRoom(page).getByTestId("chats-lane-composer");
 
 async function ask(page: Page, name: string, prompt: string) {
   const active = page.locator(".cv-tabs [aria-current=page]");
@@ -22,7 +23,9 @@ async function ask(page: Page, name: string, prompt: string) {
   await page.getByRole("button", { name: "New canvas", exact: true }).click();
   const title = page.getByLabel("Canvas name");
   await expect(
-    title.or(page.locator('[data-current-canvas]:not([data-current-canvas="' + previous + '"])')),
+    title.or(
+      page.locator('[data-current-canvas]:not([data-current-canvas="' + previous + '"]) .cv-stage'),
+    ),
   ).toBeVisible();
   if (await title.isVisible()) {
     await title.fill(name + " desk");
@@ -97,7 +100,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await page.locator(".cv-stage").dispatchEvent("wheel", { deltaX: -1500 });
     await expect(box).not.toBeInViewport();
     const waitForReply = async () => {
-      const transcript = page.locator("[data-canvas-room]");
+      const transcript = currentRoom(page);
       await expect(transcript).toContainText(/Fixture failed|Verified the form/, {
         timeout: 90000,
       });
@@ -109,10 +112,12 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await expect(review).toBeInViewport();
     await expect
       .poll(() =>
-        page.getByTestId("chats-lane-message").evaluateAll((messages) => {
-          const rows = messages.map((el) => el.getBoundingClientRect()).sort((a, b) => a.y - b.y);
-          return rows.length === 2 && rows[0]!.bottom <= rows[1]!.top + 1;
-        }),
+        currentRoom(page)
+          .getByTestId("chats-lane-message")
+          .evaluateAll((messages) => {
+            const rows = messages.map((el) => el.getBoundingClientRect()).sort((a, b) => a.y - b.y);
+            return rows.length === 2 && rows[0]!.bottom <= rows[1]!.top + 1;
+          }),
       )
       .toBe(true);
     await expect(box).toBeFocused();
@@ -163,6 +168,9 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
       await expect
         .poll(() => inForm("document.querySelector('button[type=submit]')?.disabled"))
         .toBe(false);
+      await expect
+        .poll(() => inForm("document.querySelector('input')?.getBoundingClientRect().width > 0"))
+        .toBe(true);
       await click("input");
       await expect
         .poll(() => inForm("document.activeElement===document.querySelector('input')"))

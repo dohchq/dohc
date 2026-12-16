@@ -19,7 +19,11 @@ import { NOTICE_BODY_MAX_CHARS, NOTICE_TITLE_MAX_CHARS } from "@dohc/workspace-c
 import { cutText } from "@dohc/workspace-contracts/names";
 import type { PostNoticeInput } from "../notices/noticeStore";
 import type { OwedRunNotices } from "./owedRunNotices";
-import { assertPrivateRoom, type RoomWorkspace } from "../workspaces/chatFileLinkScope";
+import {
+  assertPrivateRoom,
+  isLocalRoomHome,
+  type RoomWorkspace,
+} from "../workspaces/chatFileLinkScope";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { isCanvasFolder } from "../canvasFolder";
 import { agentMemoryId, type AgentMemory, type MemoryTurn } from "./agentMemory";
@@ -280,6 +284,7 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   listSyncWorkspaces(): ChatDispatchWorkspace[];
   chatStoreFor(workspace: ChatDispatchWorkspace): LinkedChatStore;
   roomWorkspace?(workspaceId: string): RoomWorkspace | null;
+  roomOnMain?(workspace: ChatDispatchWorkspace): Promise<boolean>;
   dispatchStoreFor(workspace: ChatDispatchWorkspace): AwaitableAgentDispatchStore;
   // The person's agents, in the order the settings file lists them.
   readDispatchAgents(): Promise<Agent[]>;
@@ -1460,7 +1465,10 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           claim.run.runId,
           profile?.tool,
           dohcTools,
-          !!roomId && dohcTools === "all",
+          !!roomId &&
+            dohcTools === "all" &&
+            isLocalRoomHome(options.roomWorkspace?.(workspaceId) ?? null) &&
+            (await options.roomOnMain?.(workspace)) === true,
         ),
         runSecret: secret,
         // A reply-only Codex run checks its servers first, and dohc can start

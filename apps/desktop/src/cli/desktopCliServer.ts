@@ -6,7 +6,7 @@ import {
   readWorkspaceHistoryOperation,
   undoWorkspaceHistoryOperation,
 } from "../workspaces/workspaceHistoryOperations";
-import { assertPrivateRoom } from "../workspaces/chatFileLinkScope";
+import { assertPrivateRoom, isLocalRoomHome } from "../workspaces/chatFileLinkScope";
 import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
 import {
   addInboxItem,
@@ -1019,8 +1019,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             publicationAttachment.throwIfAborted();
             trusted();
             const owner = findWorkspace(workspace.workspaceId);
-            if (owner?.remote || owner?.pausedRemote)
-              throw new Error("Choose a private local home.");
+            if (!isLocalRoomHome(owner)) throw new Error("Choose a private local home.");
             assertPrivateRoom(owner, wireId);
           };
         }),

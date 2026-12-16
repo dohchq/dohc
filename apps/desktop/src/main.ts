@@ -5301,6 +5301,13 @@ async function toolThreadAgent(agentId: string, rootPath: string) {
 
 const chatDispatchService = createChatDispatchService({
   roomWorkspace: findWorkspace,
+  roomOnMain: async ({ workspaceId, rootPath }) =>
+    (
+      await activity
+        .engineCaptureFor(workspaceId, rootPath)
+        ?.listVersions()
+        .catch(() => null)
+    )?.activeVersionId === "main",
   // An agent runs in the workspace folder, where its CLI may follow the
   // folder's own settings, so it starts only where app commands may run.
   assertMayStartAgent: (workspace) => workspaceTrust.assertTrusted(workspace),

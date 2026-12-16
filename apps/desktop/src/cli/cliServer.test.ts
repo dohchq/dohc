@@ -1,5 +1,6 @@
 import { makeLink as mcpMakeLink, readCanvas, placeWidget } from "@dohc/mcp/tools";
 import { stageDeleteRecovery } from "../workspaces/workspaceDeleteRecovery";
+import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
 import { finishMoveRecovery } from "../workspaces/workspaceMoveRecovery";
 import {
   readWorkspaceHistoryOperation,
@@ -952,7 +953,7 @@ describe("CLI socket server", () => {
           .update(await readFile(target))
           .digest("hex"),
       );
-      check?.();
+      check?.(file.path);
       written.push(origin);
       if (written.length === 1) {
         await writeFile(target, JSON.stringify({ ...layout, title: "Renamed" }));
@@ -1000,13 +1001,42 @@ describe("CLI socket server", () => {
       attribution: { actorKind: "agent", agentRunId: "run-1", depth: 0 },
     });
     expect(writeChanges).toEqual([{ path }]);
-    await expect(
-      invokeAny("fileWrite", {
-        ...reader,
-        requestId: "marker-edit",
-        files: [{ path, contentBase64: "e30=" }],
-      }),
-    ).resolves.toMatchObject({ ok: false, reason: expect.stringContaining("canvas place") });
+    const writeAuthoredFile = vi.fn(async (): Promise<never> => {
+      throw Error("Unexpected marker write");
+    });
+    context.writeFiles = (files, origin, requestId, check) =>
+      writeWorkspaceFilesAs(
+        {
+          workspace: { rootPath: workspaceRoot, attachmentId: Symbol() },
+          state: {},
+          signal: new AbortController().signal,
+          assertCurrent: vi.fn(),
+        },
+        files,
+        agentWriteAuthor(origin),
+        { capture: { writeAuthoredFile }, requestId, check },
+      );
+    await symlink(
+      join(workspaceRoot, folder),
+      join(workspaceRoot, "Shortcut"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    for (const spelling of [
+      path,
+      "./" + path,
+      path.replace("/", "\\"),
+      path.replace("/", "%2f"),
+      "Shortcut/canvas.dohc.json",
+    ]) {
+      await expect(
+        invokeAny("fileWrite", {
+          ...reader,
+          requestId: "marker-edit",
+          files: [{ path: spelling, contentBase64: "e30=" }],
+        }),
+      ).resolves.toMatchObject({ ok: false, reason: expect.stringContaining("canvas place") });
+    }
+    expect(writeAuthoredFile).not.toHaveBeenCalled();
     context.appPublication = async () => {
       throw Error("Unexpected approval");
     };
