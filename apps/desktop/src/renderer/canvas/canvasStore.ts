@@ -118,20 +118,13 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
     index(Layout.parse(local)),
     index(disk),
   ] as const;
-  // Two simultaneous Add actions can give the same default widget different IDs.
-  // Retain the mounted ID so the local view (including an app form) stays alive.
-  const defaults = (c: Layout["cards"][number]) =>
-    !before.has(c.id) &&
-    !c.sticky &&
-    (!c.view ||
-      (c.view.kind === "table" &&
-        !c.view.field &&
-        !c.view.search &&
-        !c.view.filters?.length &&
-        !c.view.sort));
-  const added = new Set([...mine.values()].filter(defaults).map((c) => c.reference));
+  // Equivalent concurrent placements can differ only in generated identity.
+  // Preserve the local widget and its mounted guest.
+  const placement = ({ reference, bounds, view, sticky }: Layout["cards"][number]) =>
+    JSON.stringify([reference, bounds, view ?? { kind: "table" }, sticky]);
+  const added = new Set([...mine.values()].filter((c) => !before.has(c.id)).map(placement));
   for (const c of theirs.values()) {
-    if (!mine.has(c.id) && defaults(c) && added.has(c.reference)) theirs.delete(c.id);
+    if (!mine.has(c.id) && !before.has(c.id) && added.has(placement(c))) theirs.delete(c.id);
   }
   const cards = [...new Set([...mine.keys(), ...theirs.keys()])].flatMap(
     (id) => merge(before.get(id), mine.get(id), theirs.get(id)) ?? [],
@@ -238,17 +231,12 @@ export async function loadHome(workspaceId: string) {
     bridge().listWorkspaceFiles({ workspaceId }),
     bridge().listChatChannels({ workspaceId, localOnly: true }),
   ]);
-  const ids = [
-    ...new Set([
-      ...files.files.flatMap(({ path }) => markerId(path) ?? []),
-      ...channels.flatMap((c) =>
-        c.kind === "channel" && c.type === "chat" && isCanvasFolder(c.folderPath)
-          ? [c.folderPath!.slice("canvas-".length)]
-          : [],
-      ),
-    ]),
-  ];
-  return { ...(await readCanvases(workspaceId, ids, channels)), files };
+  const ids = new Set(files.files.flatMap(({ path }) => markerId(path) ?? []));
+  for (const c of channels) {
+    if (c.kind === "channel" && c.type === "chat" && c.folderPath && isCanvasFolder(c.folderPath))
+      ids.add(c.folderPath.slice("canvas-".length));
+  }
+  return { ...(await readCanvases(workspaceId, [...ids], channels)), files };
 }
 
 export async function readCanvases(

@@ -121,6 +121,8 @@ const CameraState = z.object({
   zoom: z.number().min(0.1).max(3),
 });
 type View = { key: string; canvas: string; title: string };
+const widgetCount = ({ cards }: Layout) =>
+  cards.length === 1 ? "1 widget" : cards.length + " widgets";
 type Confirmation = { title: string; detail: string; label: string; accept: () => void };
 const toggle = (ids: string[], id: string) =>
   ids.includes(id) ? ids.filter((i) => i !== id) : [id, ...ids];
@@ -307,7 +309,12 @@ function Desk({
   const [revision, setRevision] = useState(0);
   const [changedFiles, setChangedFiles] = useState<Record<string, number>>({});
   const recovery = recoveries.find((r) => r.draft.id === id);
-  const [later, setLater] = useState<typeof recovery>();
+  const [later, setLater] = useState<string>();
+  const review =
+    recovery && (recovery.file?.key ?? recovery.legacy ?? id) + ":" + recovery.disk.hash;
+  const merged = recovery && recoveryLayout(recovery);
+  const restored = merged ?? recovery?.draft;
+  const unreadable = !!id && unavailableIds.includes(id);
   const [active, setActive] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -387,33 +394,24 @@ function Desk({
   const limit = Math.min(8, bridge().keptAppViews);
   useEffect(() => {
     if (!lookup.value) return;
-    const resolved = lookup.value;
-    const keepKeys = new Set(
-      visited.flatMap((r) =>
-        r.layout.cards
-          .filter((c) => resolved.get(c.reference)?.kind === "app")
-          .map((c) => r.layout.id + "/" + c.id),
-      ),
+    const apps = visited.flatMap(({ layout }) =>
+      layout.cards.flatMap((c) => {
+        const source = lookup.value?.get(c.reference);
+        const canvas = layout.id;
+        return source?.kind === "app"
+          ? [{ canvas, key: canvas + "/" + c.id, title: shortName(source) }]
+          : [];
+      }),
     );
-    if (!current) {
-      setRunning((all) => all.filter((v) => keepKeys.has(v.key)));
-      return;
-    }
-    const canvas = current.layout.id;
-    const candidates = current.layout.cards.flatMap((c) => {
-      const source = lookup.value?.get(c.reference);
-      return source?.kind === "app"
-        ? [{ canvas, key: canvas + "/" + c.id, title: shortName(source) }]
-        : [];
-    });
     setRunning((before) => {
-      const keep = before.filter((v) => keepKeys.has(v.key));
+      const keep = before.filter((v) => apps.some((a) => a.key === v.key));
+      const candidates = apps.filter((a) => a.canvas === id);
       const extra = candidates
         .filter((c) => !keep.some((v) => v.key === c.key))
         .slice(0, limit - keep.length);
       return keep.length === before.length && !extra.length ? before : [...keep, ...extra];
     });
-  }, [lookup.value, records, current, limit]);
+  }, [lookup.value, records, id, limit]);
   useEffect(() => {
     const listing = createActivityCoalescer(() => void refresh());
     const refs = createActivityCoalescer(() => void lookup.retry());
@@ -948,7 +946,7 @@ function Desk({
         </div>
         <span className="cv-saving" role="status">
           {saving ? "Saving…" : ""}
-          {recovery && later === recovery && (
+          {recovery && later === review && (
             <button className="cv-btn" onClick={() => setLater(undefined)}>
               Review changes
             </button>
@@ -1384,19 +1382,22 @@ function Desk({
           ))}
         </Panel>
       )}
-      {recovery && recovery !== later && current && (
+      {recovery && restored && review !== later && current && (
         <Panel
           title={recovery.active ? "Review layout changes" : "Recover unsaved changes?"}
-          close={() => setLater(recovery)}
+          close={() => setLater(review)}
         >
           <p>
-            Saved “{recovery.disk.layout.title}” has {recovery.disk.layout.cards.length} widgets.
-            Your version “{recovery.draft.title}” has {recovery.draft.cards.length}.{" "}
-            {recoveryLayout(recovery)
+            Saved “{recovery.disk.layout.title}” has {widgetCount(recovery.disk.layout)}. Restoring
+            gives you “{restored.title}” with {widgetCount(restored)}.{" "}
+            {merged
               ? "Restoring combines your edits with the saved layout."
               : "Restoring replaces the saved layout and title."}{" "}
             Keeping the saved layout discards your version. Files, data and messages stay the same.
           </p>
+          {unreadable && (
+            <p>Can’t read the saved layout. Repair the canvas file and its Room to continue.</p>
+          )}
           {running.some((v) => v.canvas === id) && (
             <p>
               Save unfinished forms before changing layouts. Apps removed from the canvas will
@@ -1406,14 +1407,14 @@ function Desk({
           <footer>
             <button
               className="cv-btn"
-              disabled={!!saving}
+              disabled={!!saving || unreadable}
               onClick={() => resolveDraft(recovery, "discard")}
             >
               Keep saved
             </button>
             <button
               className="cv-primary"
-              disabled={!!saving}
+              disabled={!!saving || unreadable}
               onClick={() => resolveDraft(recovery, "restore")}
             >
               Restore draft

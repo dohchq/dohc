@@ -146,8 +146,7 @@ it("captures the newest edit before a crash, merges independent changes on resto
   desk.disk = { ...desk.disk, cards: [card] };
   const { result } = open();
   act(() => result.current.resolveDraft(result.current.recoveries[0]!, "restore"));
-  await waitFor(() => expect(result.current.saving).toBe(0));
-  expect(desk.disk).toMatchObject({ title: "Final", cards: [card] });
+  await waitFor(() => expect(desk.disk).toMatchObject({ title: "Final", cards: [card] }));
   await waitFor(() => expect(store.files.size).toBe(0));
 });
 
@@ -194,11 +193,10 @@ it("does not overwrite a conflicting title when a queued edit races an independe
   await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
   desk.disk = { ...desk.disk, title: "Third" };
   act(() => result.current.resolveDraft(result.current.recoveries[0]!, "restore"));
-  await waitFor(() => expect(result.current.saving).toBe(0));
+  await waitFor(() => expect(result.current.recoveries[0]?.disk.layout.title).toBe("Third"));
   expect(desk.disk.title).toBe("Third");
-  await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
   act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
-  expect(result.current.records[0]!.layout.title).toBe("Third");
+  await waitFor(() => expect(result.current.records[0]!.layout.title).toBe("Third"));
 });
 
 it("keeps legacy drafts separate from other homes and rooms and forgets only a reviewed copy", async () => {
@@ -224,6 +222,7 @@ it("keeps legacy drafts separate from other homes and rooms and forgets only a r
   const newer = JSON.stringify(copy.draft);
   localStorage.setItem(key, newer);
   act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
+  await waitFor(() => expect(result.current.recoveries).toHaveLength(0));
   expect(localStorage.getItem(key)).toBe(newer);
   expect(store.files.size).toBe(3);
 });
@@ -238,7 +237,7 @@ it("waits for confirmation before an external removal can unmount a running app"
   await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
   expect(result.current.records[0]!.layout.cards).toEqual([app]);
   act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
-  expect(result.current.records[0]!.layout.cards).toEqual([]);
+  await waitFor(() => expect(result.current.records[0]!.layout.cards).toEqual([]));
 });
 
 it("does not promise a recovery copy while a blocked device write is still pending", async () => {
@@ -269,4 +268,124 @@ it("rediscovers a repaired canvas without restarting and never rewrites a missin
   await waitFor(() => expect(result.current.records[0]?.layout).toEqual(layout));
   expect(result.current.unavailable).toEqual([]);
   expect(write).not.toHaveBeenCalled();
+});
+
+it("combines a failed live edit with an independent placement when the marker is repaired", async () => {
+  const { desk, id, card, open } = fixture();
+  vi.spyOn(desk, "writeWorkspaceText").mockRejectedValueOnce(Error("unreadable"));
+  const { result } = open();
+  act(() => result.current.edit(id, (l) => ({ ...l, title: "June" })));
+  await waitFor(() => expect(result.current.saving).toBe(0));
+  desk.disk = { ...desk.disk, cards: [card] };
+  act(() => result.current.refreshLayouts());
+  await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
+  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "restore"));
+  await waitFor(() => expect(desk.disk.title).toBe("June"));
+  expect(desk.disk.cards).toEqual([card]);
+});
+
+it("keeps a deferred app removal and later edits reviewable together after restart", async () => {
+  const { desk, id, card, open, store } = fixture();
+  const app = { ...card, reference: "a".repeat(43) };
+  desk.disk = { ...desk.disk, cards: [app] };
+  const first = open([{ key: id + "/" + app.id }]);
+  desk.disk = { ...desk.disk, cards: [] };
+  act(() => first.result.current.refreshLayouts());
+  await waitFor(() => expect(first.result.current.recoveries).toHaveLength(1));
+  act(() => first.result.current.edit(id, (l) => ({ ...l, title: "Orders for May" })));
+  await waitFor(() => expect(store.rows()).toMatchObject([{ draft: { title: "Orders for May" } }]));
+  first.unmount();
+  await loadDraftFiles();
+  const { result } = open();
+  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "restore"));
+  await waitFor(() => expect(desk.disk.title).toBe("Orders for May"));
+  expect(desk.disk.cards).toEqual([app]);
+});
+
+it("requires a new review when Keep saved races damage or a newer disk layout", async () => {
+  const { desk, id, store, open } = fixture();
+  const { result } = open();
+  desk.disk = { ...desk.disk, title: "June" };
+  act(() => result.current.edit(id, (l) => ({ ...l, title: "May" })));
+  await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
+  const reviewed = desk.disk;
+  desk.disk = { ...reviewed, roomId: "other" };
+  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
+  await waitFor(() => expect(result.current.unavailable).toContain(id));
+  expect(result.current.recoveries).toHaveLength(1);
+  expect(store.files.size).toBe(1);
+  desk.disk = reviewed;
+  act(() => result.current.refreshLayouts());
+  await waitFor(() => expect(result.current.unavailable).toHaveLength(0));
+  desk.disk = { ...reviewed, title: "July" };
+  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
+  await waitFor(() => expect(result.current.recoveries[0]?.disk.layout.title).toBe("July"));
+  expect(result.current.records[0]!.layout.title).toBe("May");
+  expect(store.files.size).toBe(1);
+});
+
+it("retires the original recovery after a restore conflicts then Keep saved wins", async () => {
+  const { desk, marker, layout, store, open } = fixture();
+  const draft = { ...layout, title: "May" };
+  store.set(
+    crypto.randomUUID(),
+    JSON.stringify({
+      workspaceId: "home",
+      version: "canvas-layout-1",
+      path: marker,
+      base: layout,
+      draft,
+    }),
+  );
+  await loadDraftFiles();
+  const { result } = open();
+  vi.spyOn(desk, "writeWorkspaceText").mockImplementationOnce(async () => {
+    desk.disk = { ...layout, title: "June" };
+    return { status: "conflict" };
+  });
+  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "restore"));
+  await waitFor(() => expect(result.current.recoveries[0]?.active).toBe(true));
+  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
+  await waitFor(() => expect(result.current.recoveries).toHaveLength(0));
+  await waitFor(() => expect(store.files.size).toBe(0));
+  expect(desk.disk.title).toBe("June");
+});
+
+it("retires a legacy draft after a failed restore succeeds on Retry", async () => {
+  const { desk, layout, open, key, card, report } = fixture();
+  localStorage.setItem(key, JSON.stringify({ ...layout, title: "May", cards: [card] }));
+  vi.spyOn(desk, "writeWorkspaceText").mockRejectedValueOnce(Error("busy"));
+  const { result } = open();
+  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "restore"));
+  await waitFor(() => expect(report).toHaveBeenCalled());
+  act(() => report.mock.calls.at(-1)![2]());
+  await waitFor(() => expect(desk.disk.title).toBe("May"));
+  expect(localStorage.getItem(key)).toBeNull();
+});
+
+it("unpauses when a conflicting layout converges and saves the next edit", async () => {
+  const { desk, id, layout, open, store } = fixture();
+  const { result } = open();
+  desk.disk = { ...layout, title: "Theirs" };
+  act(() => result.current.edit(id, (l) => ({ ...l, title: "Mine" })));
+  await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
+  desk.disk = { ...layout, title: "Mine" };
+  act(() => result.current.refreshLayouts());
+  await waitFor(() => expect(result.current.recoveries).toHaveLength(0));
+  await waitFor(() => expect(store.files.size).toBe(0));
+  act(() => result.current.edit(id, (l) => ({ ...l, title: "Later" })));
+  await waitFor(() => expect(desk.disk.title).toBe("Later"));
+});
+
+it("retires a deferred startup draft when another writer saves the same layout", async () => {
+  const { desk, key, open, layout } = fixture();
+  const draft = { ...layout, title: "May" };
+  localStorage.setItem(key, JSON.stringify(draft));
+  const { result } = open();
+  expect(result.current.recoveries).toHaveLength(1);
+  desk.disk = draft;
+  act(() => result.current.refreshLayouts());
+  await waitFor(() => expect(result.current.records[0]!.layout).toEqual(draft));
+  expect(result.current.recoveries).toHaveLength(0);
+  expect(localStorage.getItem(key)).toBeNull();
 });

@@ -175,6 +175,8 @@ it("merges simultaneous default placements only once and retains distinct views"
   const mine = { ...base, cards: [card] };
   const other = { ...card, id: crypto.randomUUID() };
   expect(mergeLayout(base, mine, { ...base, cards: [other] }).cards).toEqual([card]);
+  const moved = { ...other, bounds: { ...other.bounds, x: 100 } };
+  expect(mergeLayout(base, mine, { ...base, cards: [moved] }).cards).toEqual([card, moved]);
   expect(
     mergeLayout(base, mine, {
       ...base,
