@@ -91,15 +91,26 @@ final class ConversationWakeTests: XCTestCase {
   }
 
   @MainActor
-  func testTryOnAnotherComputerAsksFirstAndCancelChangesNothing() {
+  func testTryOnAnotherComputerAsksFirstAndCancelChangesNothing() throws {
+    continueAfterFailure = false
     let app = launch()
     let line = "Iris isn't confirmed on Ice's Mac. It may have started."
     let waiting = "Iris is waiting for a computer"
     XCTAssertTrue(text(app, line).waitForExistence(timeout: 15), "Iris's wake should say it isn't confirmed")
-    guard let button = pill(app, "Try on another computer", under: line) else {
-      return XCTFail("Iris's line should offer Try on another computer")
+
+    // Chat opens at the end. Iris's retry on the last message must be reachable without scrolling.
+    func tapRetry() throws {
+      let button = try XCTUnwrap(pill(app, "Try on another computer", under: line), "Iris's line should offer a retry")
+      let hittable = button.wait(for: \.isHittable, toEqual: true, timeout: 5)
+      let frame = button.frame
+      let field = app.textViews["Message #planning"].frame
+      print("Iris retry button \(frame), message field \(field), hittable \(hittable)")
+      XCTAssertTrue(hittable, "Iris's retry should be tappable without scrolling")
+      XCTAssertLessThanOrEqual(frame.maxY, field.minY, "The retry should be above the message field")
+      button.tap()
     }
-    button.tap()
+
+    try tapRetry()
     let sheet = app.sheets.firstMatch
     XCTAssertTrue(sheet.waitForExistence(timeout: 15), "Try on another computer should ask first")
     XCTAssertTrue(
@@ -107,13 +118,11 @@ final class ConversationWakeTests: XCTestCase {
       "The alert should name the computer and the agent"
     )
     sheet.buttons["Cancel"].tap()
+    XCTAssertTrue(sheet.waitForNonExistence(timeout: 10), "Cancel should dismiss the confirmation")
     XCTAssertTrue(text(app, line).exists, "Cancel should leave the line as it was")
     XCTAssertFalse(text(app, waiting).exists, "Cancel should try nothing")
 
-    guard let again = pill(app, "Try on another computer", under: line) else {
-      return XCTFail("The line should still offer Try on another computer after Cancel")
-    }
-    again.tap()
+    try tapRetry()
     XCTAssertTrue(sheet.waitForExistence(timeout: 15), "Try on another computer should ask again")
     sheet.buttons["Try on another computer"].tap()
     XCTAssertTrue(
