@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomBytes } from "node:crypto";
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
@@ -32,7 +32,50 @@ type Bridge = Pick<
   | "workspaceMembers"
 >;
 
-test("@canvas-cutover @canvas-tab-actions delete and restore canvases without losing the Room or files", async () => {
+test("@canvas-cutover-home @canvas-tab-actions handle a canvas changed or deleted elsewhere", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await openWorkspaceFromFirstRun(page, workspace);
+    await button("New canvas").click();
+    await expect(button("Canvases")).toHaveText("Canvas");
+    await button("New canvas").click();
+    await expect(button("Canvases")).toHaveText("Canvas 2");
+    const id = await page.locator("[data-current-canvas]").getAttribute("data-current-canvas");
+    const marker = join(workspace.rootPath, "canvas-" + id, "canvas.dohc.json");
+    const renamed = { ...JSON.parse(await readFile(marker, "utf8")), title: "Renamed elsewhere" };
+    await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+    await button("Canvas 2").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Delete canvas" }).click();
+    await writeFile(marker, JSON.stringify(renamed));
+    await expect(page.locator(".cv-tabs")).toContainText(renamed.title);
+    await button("Delete").click();
+    await page
+      .getByTestId("workspace-shell-notice")
+      .getByRole("button", { name: "Try again" })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect
+      .soft(dialog)
+      .toHaveAccessibleName("Delete “Renamed elsewhere”?", { timeout: 3000 });
+    await page.screenshot({ path: test.info().outputPath("canvas-confirm.png") });
+    await button("Cancel").click();
+
+    await button("Add").click();
+    await expect(page.getByLabel("Search library")).toBeVisible();
+    await writeFile(marker, JSON.stringify({ ...renamed, deleted: true }));
+    await expect(page.locator(".cv-tabs")).toHaveText("Canvas");
+    await expect(page.getByLabel("Search library")).toHaveCount(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-cutover-home @canvas-tab-actions delete and restore canvases without losing the Room or files", async () => {
   test.setTimeout(120_000);
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
@@ -88,6 +131,8 @@ test("@canvas-cutover @canvas-tab-actions delete and restore canvases without lo
     desktop = await launchDesktopApp({ workspace });
     const reopened = desktop.page;
     await reopened.getByRole("button", { name: "Deleted canvases" }).click();
+    await expect(reopened.getByRole("button", { name: "Restore Fair" })).toBeVisible();
+    await reopened.screenshot({ path: test.info().outputPath("canvas-deleted.png") });
     await reopened.getByRole("button", { name: "Restore Fair" }).click();
     await expect(reopened.getByRole("button", { name: "Canvases", exact: true })).toHaveText(
       "Fair",
