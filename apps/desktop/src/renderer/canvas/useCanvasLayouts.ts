@@ -277,8 +277,13 @@ export function useCanvasLayouts(
         continue;
       }
       if (before.hash === disk.hash && !dirty && !review) continue;
-      const protect = protectApps(local.layout, disk.layout);
-      if ((dirty || protect) && !equal(local.layout, disk.layout)) {
+      const draft = local.layout;
+      // A newly opened local app can be absent on disk but survive the merge.
+      const proposed = { draft, disk, base: before.layout };
+      const protect =
+        protectApps(draft, disk.layout) &&
+        protectApps(draft, recoveryLayout(proposed) ?? disk.layout);
+      if ((dirty || protect) && !equal(draft, disk.layout)) {
         // A deferred removal must remain a choice after restart. Merging from
         // the old layout would silently accept the removal.
         const base = protect ? undefined : before.layout;
@@ -286,7 +291,7 @@ export function useCanvasLayouts(
         paused.current.set(id, protect ? "replace" : "merge");
         if (protect !== (previous === "replace")) void checkpoint(id);
         setRecoveries((all) => [
-          { draft: local.layout, base, disk, active: true },
+          { draft, base, disk, active: true },
           ...all.filter((r) => !r.active || r.draft.id !== id),
         ]);
       } else {

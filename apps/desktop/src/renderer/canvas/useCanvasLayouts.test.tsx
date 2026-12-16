@@ -389,3 +389,31 @@ it("retires a deferred startup draft when another writer saves the same layout",
   expect(result.current.recoveries).toHaveLength(0);
   expect(localStorage.getItem(key)).toBeNull();
 });
+
+it.each(["live", "restart"])(
+  "preserves a locally added running app and a repaired Room during %s recovery",
+  async (mode) => {
+    const { desk, id, open, store, card, layout } = fixture();
+    const app = { ...card, id: crypto.randomUUID(), reference: "a".repeat(43) };
+    const read = vi.spyOn(desk, "readWorkspaceText").mockRejectedValue(Error("damaged"));
+    vi.spyOn(desk, "writeWorkspaceText").mockRejectedValueOnce(Error("damaged"));
+    let session = open([{ key: id + "/" + app.id }]);
+    await waitFor(() => expect(session.result.current.unavailable).toContain(id));
+    act(() => session.result.current.edit(id, (l) => ({ ...l, cards: [app] })));
+    await waitFor(() => expect(session.result.current.saving).toBe(0));
+    await waitFor(() => expect(store.rows()).toMatchObject([{ draft: { cards: [app] } }]));
+    read.mockRestore();
+    desk.disk = { ...layout, title: "Night market", cards: [card] };
+    if (mode === "restart") {
+      session.unmount();
+      await loadDraftFiles();
+      session = open();
+    } else act(() => session.result.current.refreshLayouts());
+    const { result } = session;
+    await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
+    act(() => result.current.resolveDraft(result.current.recoveries[0]!, "restore"));
+    await waitFor(() => expect(result.current.recoveries).toHaveLength(0));
+    await waitFor(() => expect(store.files.size).toBe(0));
+    expect(desk.disk).toMatchObject({ title: "Night market", cards: [app, card] });
+  },
+);
