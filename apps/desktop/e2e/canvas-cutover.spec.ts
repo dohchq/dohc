@@ -53,10 +53,7 @@ test("@canvas-cutover-home @canvas-tab-actions handle a canvas changed or delete
     await writeFile(marker, JSON.stringify(renamed));
     await expect(page.locator(".cv-tabs")).toContainText(renamed.title);
     await button("Delete").click();
-    await page
-      .getByTestId("workspace-shell-notice")
-      .getByRole("button", { name: "Try again" })
-      .click();
+    await button("Try again").click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await expect
@@ -69,7 +66,7 @@ test("@canvas-cutover-home @canvas-tab-actions handle a canvas changed or delete
     await expect(page.getByLabel("Search library")).toBeVisible();
     await writeFile(marker, JSON.stringify({ ...renamed, deleted: true }));
     await expect(page.locator(".cv-tabs")).toHaveText("Canvas");
-    await expect(page.getByLabel("Search library")).toHaveCount(0);
+    await expect(page.getByLabel("Search library")).toHaveCount(0, { timeout: 3000 });
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
