@@ -26,6 +26,7 @@ import {
 } from "../workspaces/chatFileLinkScope";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { isCanvasFolder } from "../canvasFolder";
+import { awaitingTitle, readRoomLayout } from "../workspaces/roomLayout";
 import { agentMemoryId, type AgentMemory, type MemoryTurn } from "./agentMemory";
 import { randomBytes, randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
@@ -371,6 +372,7 @@ interface ChatDispatchThreadState {
 }
 
 interface LiveRun {
+  canNameCanvas: boolean;
   roomFolder?: string;
   workspace: ChatDispatchWorkspace;
   claim: AgentDispatchClaim;
@@ -504,7 +506,8 @@ function buildRunnerPrompt(
   runId: string,
   tool: AgentLaunchProfile["tool"] | undefined,
   dohcTools: RunDohcTools,
-  inRoom = false,
+  inRoom: boolean,
+  canNameCanvas: boolean,
 ): string {
   const form = replyFormFor(tool);
   const instructionsFile = tool ? profileTool(tool).instructions : "";
@@ -512,7 +515,12 @@ function buildRunnerPrompt(
     form === "mcp" && dohcTools === "all"
       ? `To make and change things in this workspace, such as files, documents, Collections and their records, and chats, use the tools of the \`${serverName(tool)}\` MCP server. `
       : "";
-  const canvas = inRoom ? roomInstructions(form) : "";
+  const naming = canNameCanvas
+    ? "On your first reply, including a progress update, suggest a short project name in " +
+      (form === "mcp" ? "`canvasTitle`" : '`--canvas-title "<name>"`') +
+      ". Use the person's language, 1–3 words, at most 18 characters (9 wide characters). Omit it if the request is vague. Keep private details out. "
+    : "";
+  const canvas = inRoom ? roomInstructions(form) + naming : "";
   const approvals =
     form === "mcp" && !inRoom
       ? "Nobody can approve actions during this run, so anything that needs approval is refused. Do what you can without it. "
@@ -546,6 +554,30 @@ function buildRunnerPrompt(
 ## Report contract
 
 ${instructionsFile}Work on the request represented by this thread. ${workspaceTools}${canvas}${approvals}${report}${links}${replyInstruction}${quiet} On long tasks, post progress the way a teammate would. ${decisionInstruction}`;
+}
+
+async function firstCanvasRun(
+  { workspaceId, rootPath }: ChatDispatchWorkspace,
+  { channel, thread }: Awaited<ReturnType<LinkedChatStore["getThread"]>>,
+  wireId: string,
+  store: LinkedChatStore,
+  dispatch: AwaitableAgentDispatchStore,
+) {
+  if (!channel?.folderPath) return false;
+  const record = await readRoomLayout(rootPath, channel.folderPath, wireId);
+  if (!record || !awaitingTitle(record.layout)) return false;
+  // The claim is already recorded. A Room can span several chat threads.
+  if ((await dispatch.recentDispatchCount({ workspaceId, threadId: thread.id, sinceMs: 0 })) !== 1)
+    return false;
+  for (const { thread: other } of await store.listChannelThreads({
+    workspaceId,
+    channelId: channel.id,
+    lane: "chat",
+  })) {
+    if (other.id !== thread.id && (await dispatch.latestRunForThread(workspaceId, other.id)))
+      return false;
+  }
+  return true;
 }
 
 export function createChatDispatchService(options: ChatDispatchServiceOptions) {
@@ -1447,6 +1479,15 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
             profile.tool,
           )
         : undefined;
+      const inRoom =
+        !!roomId &&
+        dohcTools === "all" &&
+        isLocalRoomHome(options.roomWorkspace?.(workspaceId) ?? null) &&
+        (await options.roomOnMain?.(workspace)) === true;
+      const canNameCanvas =
+        inRoom &&
+        !!roomId &&
+        (await firstCanvasRun(workspace, source, roomId, store, dispatch).catch(() => false));
       const child = await spawnConfiguredRunner({
         rootPath: workspace.rootPath,
         threadId: claim.run.threadId,
@@ -1465,10 +1506,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           claim.run.runId,
           profile?.tool,
           dohcTools,
-          !!roomId &&
-            dohcTools === "all" &&
-            isLocalRoomHome(options.roomWorkspace?.(workspaceId) ?? null) &&
-            (await options.roomOnMain?.(workspace)) === true,
+          inRoom,
+          canNameCanvas,
         ),
         runSecret: secret,
         // A reply-only Codex run checks its servers first, and dohc can start
@@ -1486,6 +1525,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       let memoryEnd: Promise<void> | null = null;
       const tool = profile ? profileTool(profile.tool) : null;
       const live: LiveRun = {
+        canNameCanvas,
         roomFolder: roomId ? source.channel?.folderPath : undefined,
         workspace,
         claim,
@@ -2677,6 +2717,17 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     retryStoppedRun,
     endRunQuietly,
     selfTestReply,
+    takeCanvasTitle(workspaceId: string, runId: string, threadId: string) {
+      const live = liveRuns.get(workspaceId);
+      if (
+        !live?.canNameCanvas ||
+        live.claim.run.runId !== runId ||
+        live.claim.run.threadId !== threadId
+      )
+        return false;
+      live.canNameCanvas = false;
+      return true;
+    },
     runnerSelfTest,
     setPaused,
     isPaused: () => paused,

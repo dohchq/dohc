@@ -6655,6 +6655,9 @@
           "nothingToReport": {
             "type": "boolean",
             "const": true
+          },
+          "canvasTitle": {
+            "type": "string"
           }
         },
         "required": [

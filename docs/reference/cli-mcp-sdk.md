@@ -2443,6 +2443,7 @@ Use - as the body to read it from stdin. With --work, the thread shows a Work ca
 - `--option <choice>`: Offer a choice. Repeat for more choices. Implies --needs-decision.
 - `--resolve <message>`: Resolve this open decision with the reply.
 - `--choose <choice>`: Pick this choice of the decision. Needs --resolve.
+- `--canvas-title <name>`: Suggest a short name when the Room asks for one.
 - `--work <status>`: Report where your work outside dohc stands: working, waiting, done, failed, stopped. Only an agent reports work.
 - `--link <url>`: Link to that work, such as its thread or pull request: an http or https address in plain ASCII. Needs --work.
 - `--agent <name>`: Record this agent name when --as-agent is set.

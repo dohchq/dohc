@@ -640,6 +640,7 @@ function buildCliRequest(
           ...(command.work ? { work: command.work } : {}),
           ...(command.resolve ? { resolve: command.resolve } : {}),
           ...(command.choose ? { choose: command.choose } : {}),
+          ...(command.canvasTitle ? { canvasTitle: command.canvasTitle } : {}),
           body: stdinBody ?? command.body,
           ...(command.agent ? { agent: command.agent } : {}),
         },

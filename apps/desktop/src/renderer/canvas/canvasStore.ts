@@ -102,7 +102,11 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
     (id) => merge(before.get(id), mine.get(id), theirs.get(id)) ?? [],
   );
   if (cards.filter((c) => c.reference === "room").length > 1) throw new LayoutConflict();
-  return { ...disk, title: merge(base.title, local.title, disk.title), cards };
+  // A person naming an automatic tab wins even if they kept its original text.
+  if (base.autoTitle && !local.autoTitle && disk.autoTitle)
+    return { ...disk, title: local.title, autoTitle: undefined, cards };
+  const name = ({ title, autoTitle }: Layout) => ({ title, autoTitle });
+  return { ...disk, ...merge(name(base), name(local), name(disk)), cards };
 }
 
 export async function saveChanges(workspaceId: string, base: CanvasRecord, layout: Layout) {

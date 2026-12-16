@@ -1021,6 +1021,56 @@ describe("CLI socket server", () => {
       attribution: { actorKind: "agent", agentRunId: "run-1", depth: 0 },
     });
     expect(writeChanges).toEqual([{ path }]);
+
+    // The first reply can suggest a name, but the same run cannot replace an explicit one.
+    serverOptions.chatRuns = {
+      dispatchStateForThread: async () => {
+        throw Error("Unexpected dispatch lookup");
+      },
+      retryStoppedRun: async () => false,
+      endRunQuietly: () => "not-running",
+      selfTestReply: () => null,
+      takeCanvasTitle: () => true,
+    };
+    const automatic = {
+      ...layout,
+      title: "Canvas",
+      channelName: "Canvas " + id.slice(0, 12),
+      autoTitle: "available",
+    };
+    await writeFile(target, JSON.stringify(automatic));
+    const suggest = (canvasTitle: string) =>
+      replyToChat(mcp, { threadId: thread.id, body: "Planning", canvasTitle });
+    for (const title of [
+      "Canvas 2",
+      "Untitled",
+      "One\nTwo",
+      "A very long title",
+      "計画予定表計画予定表",
+      "WWWWWWWWWWWWWW",
+    ]) {
+      expect(await suggest(title)).toMatchObject({ ok: true });
+    }
+    expect(written).toHaveLength(2);
+    callerRunSecret = undefined;
+    expect(await suggest("Wrong Caller")).toMatchObject({ ok: true });
+    callerRunSecret = RUN_SECRET;
+    expect(await suggest("  Garden   Requests ")).toMatchObject({ ok: true });
+    expect(JSON.parse(await readFile(target, "utf8"))).toMatchObject({
+      title: "Garden Requests",
+      autoTitle: "generated",
+    });
+    expect(writeChanges.at(-1)).toEqual({ path });
+    await writeFile(target, JSON.stringify({ ...automatic, deleted: true }));
+    expect(await suggest("Deleted")).toMatchObject({ ok: true });
+    expect(JSON.parse(await readFile(target, "utf8"))).toMatchObject({
+      deleted: true,
+      title: "Canvas",
+    });
+    await writeFile(target, JSON.stringify({ ...automatic, autoTitle: undefined }));
+    expect(await suggest("New Name")).toMatchObject({ ok: true });
+    expect(written).toHaveLength(3);
+    expect(await readCanvas(mcp)).toMatchObject({ title: "Canvas" });
     const writeAuthoredFile = vi.fn(async (): Promise<never> => {
       throw Error("Unexpected marker write");
     });
@@ -3217,6 +3267,7 @@ describe("CLI socket server", () => {
         },
         retryStoppedRun: async () => false,
         endRunQuietly: () => "not-running",
+        takeCanvasTitle: () => false,
         selfTestReply(workspaceId, { threadId, body, runAgentId }) {
           if (threadId !== SELF_TEST_THREAD || body !== "dohc-runner-self-test:run_check")
             return null;

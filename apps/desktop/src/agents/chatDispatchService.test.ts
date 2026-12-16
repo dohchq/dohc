@@ -1124,6 +1124,49 @@ describe("chatDispatchService", () => {
       expect(fixture.spawnCalls[1]!.command).toContain("codex");
     });
 
+    it("offers a short canvas name only on the first Room run, even if it gave no title", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      const { thread } = await askGroup(fixture, "Canvas", shopFolder);
+      const roomId = await fixture.chat.getChannelWireId({
+        workspaceId: WORKSPACE_ID,
+        channelId: thread.channelId!,
+      });
+      await mkdir(join(fixture.root, shopFolder));
+      await writeFile(
+        join(fixture.root, shopFolder, "canvas.dohc.json"),
+        JSON.stringify({
+          version: 1,
+          id: shopFolder.slice(7),
+          title: "Canvas",
+          autoTitle: "available",
+          channelName: "Canvas " + shopFolder.slice(7, 19),
+          roomId,
+          cards: [],
+        }),
+      );
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      const call = fixture.spawnCalls[0]!;
+      expect(call.process.stdinText).toContain("canvasTitle");
+      const { run } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      expect(fixture.service.takeCanvasTitle(WORKSPACE_ID, run.runId, "another")).toBe(false);
+      expect(fixture.service.takeCanvasTitle(WORKSPACE_ID, run.runId, thread.id)).toBe(true);
+      expect(fixture.service.takeCanvasTitle(WORKSPACE_ID, run.runId, thread.id)).toBe(false);
+      await linkAgentReply(fixture, thread.id, run.runId);
+      await end(fixture, call, 0);
+      await fixture.chat.sendMessage({
+        workspaceId: WORKSPACE_ID,
+        threadId: thread.id,
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "user_local",
+        wakeAgentIds: ["default"],
+        body: "@Nova Follow up",
+      });
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.spawnCalls[1]!.process.stdinText).not.toContain("canvasTitle");
+    });
+
     it("guides a Room run to inspect and place real work, leaving activation to review", async () => {
       const fixture = await memoryFixture();
       await activate(fixture);

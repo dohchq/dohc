@@ -262,6 +262,7 @@ const replyArgsSchema = z
     optionDetails: z.array(z.string().nullable()).max(12).optional(),
     resolve: z.string().min(1).optional(),
     choose: z.string().min(1).optional(),
+    canvasTitle: z.string().optional(),
     body: z.string().min(1),
     agent: documentAgentNameSchema.optional(),
   })

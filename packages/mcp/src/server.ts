@@ -1398,6 +1398,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
         to: z.string().min(1).max(200).optional(),
         resolve: z.string().min(1).max(200).optional(),
         choose: z.string().min(1).max(200).optional(),
+        ...(ctx.shareAccess === undefined ? { canvasTitle: z.string().optional() } : {}),
         ...chatWriteInput,
         body: chatWriteInput.body.optional(),
         nothingToReport: z.literal(true).optional(),
@@ -1426,7 +1427,10 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
           ok: false as const,
           reason: "Send a body, or nothingToReport to end an automation's run with no message.",
         });
-      return text(await replyToChat(ctx, { ...args, body }, agentName(), reported(model)));
+      const canvasTitle = typeof args.canvasTitle === "string" ? args.canvasTitle : undefined;
+      return text(
+        await replyToChat(ctx, { ...args, body, canvasTitle }, agentName(), reported(model)),
+      );
     },
   );
 

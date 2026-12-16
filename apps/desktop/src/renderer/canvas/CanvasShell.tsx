@@ -171,7 +171,7 @@ function starterLayout(records: CanvasRecord[], pending: Layout | null) {
   for (let n = 2; used.has(title.toLowerCase()); n++) title = "Canvas " + n;
   const area = viewport({ width: window.innerWidth, height: window.innerHeight });
   return placeCards(
-    pending ?? newCanvas(title),
+    pending ?? { ...newCanvas(title), autoTitle: "available" },
     [{ source: { kind: "room" }, reference: "room" }],
     { x: 0, y: 0 },
     area,
@@ -1740,7 +1740,7 @@ function Desk({
                   e.preventDefault();
                   const title = String(new FormData(e.currentTarget).get("title")).trim();
                   if (!title) return;
-                  edit(renaming.layout.id, (v) => ({ ...v, title }));
+                  edit(renaming.layout.id, (v) => ({ ...v, title, autoTitle: undefined }));
                   close();
                 }}
               >

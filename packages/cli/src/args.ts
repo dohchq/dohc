@@ -227,6 +227,7 @@ type CliCommandBody =
       work?: CliWorkReport;
       resolve?: string;
       choose?: string;
+      canvasTitle?: string;
       body: string;
       agent?: string;
     }
@@ -1392,6 +1393,11 @@ const CHAT_VERBS = {
         value: "choice",
         text: "Pick this choice of the decision. Needs --resolve.",
       },
+      {
+        name: "--canvas-title",
+        value: "name",
+        text: "Suggest a short name when the Room asks for one.",
+      },
       ...workFlags,
       chatAgentFlag,
     ],
@@ -1405,6 +1411,7 @@ const CHAT_VERBS = {
       const to = lastValue(input, "--to");
       const resolve = lastValue(input, "--resolve");
       const choose = lastValue(input, "--choose");
+      const canvasTitle = lastValue(input, "--canvas-title");
       if (choose && !resolve) fail("--choose needs --resolve <message>");
       return {
         verb: "reply",
@@ -1415,6 +1422,7 @@ const CHAT_VERBS = {
         ...workFields(input),
         ...(resolve ? { resolve } : {}),
         ...(choose ? { choose } : {}),
+        ...(canvasTitle ? { canvasTitle } : {}),
         body,
         ...chatAgent(input),
       };
