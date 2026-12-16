@@ -592,12 +592,19 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     const intakes = createIntakeStore(db, workspaceId);
     const intakeFor = (datasetId: string) =>
       intakes.list().find((entry) => entry.local.datasetId === datasetId);
-    function assertCanChange(datasetId: string) {
+    function changeRefusal(datasetId: string) {
       const record = intakeFor(datasetId);
-      if (record)
+      if (!record) return null;
+      return record.phase === "draining"
+        ? `Wait for submissions from ${record.appRoot} to arrive.`
+        : `End the link for ${record.appRoot} in Settings → Published apps and wait for all submissions to arrive.`;
+    }
+    function assertCanChange(datasetId: string) {
+      const refusal = changeRefusal(datasetId);
+      if (refusal)
         throw new JournalError(
           "conflict",
-          `Before changing this list, restore it if archived, end the link for ${record.appRoot} in Published apps and finish receiving submissions.`,
+          `${refusal} If this list is archived, restore it first.`,
         );
     }
     const changeListeners = new Set<(datasetId: string | null) => void>();
@@ -1970,7 +1977,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       },
       /** For main's link publishing only: each published link and where its accepted responses go. */
       intakes: {
-        assertCanChange,
+        changeRefusal,
         list(): IntakeRecord[] {
           assertCurrent();
           return intakes.list();

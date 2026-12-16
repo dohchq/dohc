@@ -15,8 +15,8 @@ const temporary = () => `migration_${randomUUID().replaceAll("-", "")}`;
 // Marks the sentence a field change's guard refuses with, wherever the runtime's failure carries it.
 const FIELD_REFUSAL = "dohc-field-refusal: ";
 
-/** A field change that records stop. The message is the sentence to show where the change was asked. */
-class FieldChangeRefusalError extends Error {
+/** A field change that records or a published form prevent. Show the reason in the dialog. */
+export class FieldChangeRefusalError extends Error {
   override name = "FieldChangeRefusalError";
 }
 /** The refusal a field change's guard raised, if this failure is one. */

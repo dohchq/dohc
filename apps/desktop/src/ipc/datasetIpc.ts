@@ -53,6 +53,7 @@ import {
 import { generateDatasetHistoryRestore } from "../workspaces/datasetHistoryRestore";
 import {
   fieldChangeRefusal,
+  FieldChangeRefusalError,
   hasGeneratedDatasetSources,
 } from "../workspaces/datasetFieldMigration";
 import { generateDatasetSchemaChange } from "../workspaces/datasetSchemaChanges";
@@ -1536,8 +1537,10 @@ export function createDatasetHandler<
                 operation.signal,
               );
               current();
-              if (place?.kind === "here")
-                (await localHost()).intakes.assertCanChange(input.datasetId);
+              if (place?.kind === "here") {
+                const refusal = (await localHost()).intakes.changeRefusal(input.datasetId);
+                if (refusal) throw new FieldChangeRefusalError(refusal);
+              }
             }
             const prepared = await (async () => {
               await onMainLocked(() => writeSources(generated.files));

@@ -184,11 +184,7 @@ window.addEventListener("message",event=>{
           approvalId: prepared.approvalId,
           candidateDigest: prepared.candidateDigest,
         });
-        return {
-          pinned,
-          tableId: dataset.tables[0]!.tableId,
-          readOperationId: op("records.list").operationId,
-        };
+        return { pinned, readOperationId: op("records.list").operationId };
       });
 
     /** How many of the owner's records hold `text`, read through the list's own read action. */
@@ -384,25 +380,25 @@ window.addEventListener("message",event=>{
       await showCanvas(fair);
       await listShows(widget("table"), name);
       await page.screenshot({ path: info.outputPath("fair.png") });
+      await expect.poll(() => missedAck).toBe(true);
+      const before = await readdir(join(workspace.rootPath, LIST), { recursive: true });
+      await widget("table").getByRole("button", { name: "Add field", exact: true }).click();
+      const fields = page.getByRole("dialog", { name: "Fields and names" });
+      await fields.getByRole("textbox", { name: "Name", exact: true }).fill("Status");
+      await fields.getByRole("button", { name: "Review change", exact: true }).click();
+      await expect(fields.getByRole("alert")).toContainText(
+        /end the link.*Published apps.*submissions/i,
+      );
+      await page.screenshot({ path: info.outputPath("blocked-field.png") });
+      await fields.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(fields).toBeHidden();
+      expect(await readdir(join(workspace.rootPath, LIST), { recursive: true })).toEqual(before);
       await showCanvas(shop);
       await expect.poll(() => ownerCount(name), { timeout: 30_000 }).toBe(1);
 
       await formOf(guest).getByRole("button", { name: "Check list access" }).click();
       await expect(formOf(guest).getByText("List is private")).toBeVisible();
       await guest.screenshot({ path: info.outputPath("submitted.png") });
-      await expect.poll(() => missedAck).toBe(true);
-      const before = await readdir(join(workspace.rootPath, LIST), { recursive: true });
-      await expect(
-        cli("dataset", "prepareSchemaChange", {
-          ...seeded.pinned,
-          change: {
-            kind: "addField",
-            tableId: seeded.tableId,
-            field: { name: "Status", type: "text", required: false, unique: false },
-          },
-        }),
-      ).rejects.toThrow(/Published apps/);
-      expect(await readdir(join(workspace.rootPath, LIST), { recursive: true })).toEqual(before);
       await guest.close();
       const outsiderRead = await relayJson(
         relay!.baseUrl,

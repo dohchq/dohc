@@ -290,7 +290,7 @@ it("ends a link after its list is archived", async () => {
       reviewToken: preview.reviewToken,
       acknowledge: true,
     }),
-  ).rejects.toThrow(/Published apps/);
+  ).rejects.toThrow(/Wait for submissions.*restore it first/);
   await f.host.restore({ datasetId: id(1) });
   await deliver(f.host, "row-1", { [id(4)]: "Kept" });
   f.host.intakes.remove(id(50));
@@ -329,7 +329,10 @@ it("refuses to prepare an optional field before writing any revision files", asy
         field: { name: "Status", type: "text", required: false, unique: false },
       },
     }),
-  ).rejects.toThrow(/Published apps/);
+  ).rejects.toMatchObject({
+    name: "FieldChangeRefusalError",
+    message: expect.stringMatching(/Published apps/),
+  });
 });
 
 it.each(["rename", "add", "type"])(
@@ -371,7 +374,7 @@ it.each(["rename", "add", "type"])(
     if (change === "rename") await apply();
     else await expect(apply()).rejects.toThrow(/Published apps/);
     f.host.intakes.save(f.record({ registered: true, phase: "draining" }));
-    if (change !== "rename") await expect(apply()).rejects.toThrow(/Published apps/);
+    if (change !== "rename") await expect(apply()).rejects.toThrow(/Wait for submissions/);
     await deliver(f.host, "first", { [id(4)]: "Ana" });
     await deliver(f.host, "second", { [id(4)]: "Ben" });
     expect(await f.rows()).toHaveLength(2);
