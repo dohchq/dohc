@@ -6,8 +6,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 
 const app = "app.dohc.mobile";
-// Check the rendered editor body above the fold on the 320 × 640 emulator.
-const packingItem = 'text="Walking shoes, already broken in"';
+// Android can expose the visible item on its own or inside the full editor text.
+const packingItem = "Walking shoes, already broken in";
 const screens = [
   ["canvas", "dohc:///", 'content-desc="Room"'],
   ["chats", "dohc:///chats", 'content-desc="planning, unread, 2 new"'],
