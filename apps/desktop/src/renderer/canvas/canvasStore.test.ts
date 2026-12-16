@@ -2,6 +2,9 @@ import { expect, it, vi } from "vitest";
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
 import {
   createCanvas,
+  mergeLayout,
+  OccupiedFolder,
+  loadHome,
   openCanvas,
   saveCanvas,
   saveChanges,
@@ -17,6 +20,14 @@ const desk = vi.hoisted(() => {
     folders,
     files,
     channels,
+    async openWorkspace() {},
+    async listWorkspaceFiles() {
+      return {
+        files: [...files.keys()].map((path) => ({ path })),
+        folders: [...folders],
+        visibility: { status: "ready" },
+      };
+    },
     async createWorkspaceFolder({ relativePath }: { relativePath: string }) {
       if (folders.has(relativePath)) throw Error("occupied");
       folders.add(relativePath);
@@ -124,4 +135,40 @@ it("refuses to overwrite a concurrent layout and never treats a missing referenc
   const restored = await openCanvas(home, first.layout.id, desk.channels);
   expect(restored.layout.title).toBe("New title");
   expect((await resolveCards(home, ["x".repeat(43)])).size).toBe(0);
+});
+
+it("retries a temporary marker read failure without abandoning the original room", async () => {
+  const plan = newCanvas("Order");
+  const first = await createCanvas(home, plan);
+  vi.spyOn(desk, "readWorkspaceText").mockRejectedValueOnce(new Error("busy"));
+  await expect(createCanvas(home, plan)).rejects.toThrow("busy");
+  expect((await createCanvas(home, plan)).channel.id).toBe(first.channel.id);
+  const key = first.channel.folderPath + "/canvas.dohc.json";
+  desk.files.delete(key);
+  expect((await loadHome(home)).unavailable).toContain(plan.id);
+});
+it("rejects a foreign Room as an occupied folder on retry", async () => {
+  const plan = newCanvas("Order");
+  const first = await createCanvas(home, plan);
+  const key = first.channel.folderPath + "/canvas.dohc.json";
+  desk.files.set(key, JSON.stringify({ ...first.layout, roomId: "different" }));
+  await expect(createCanvas(home, plan)).rejects.toBeInstanceOf(OccupiedFolder);
+});
+it("merges simultaneous default placements only once and retains distinct views", async () => {
+  const base = (await createCanvas(home, newCanvas("Orders"))).layout;
+  const card = {
+    id: crypto.randomUUID(),
+    reference: "z".repeat(43),
+    bounds: { x: 0, y: 0, width: 400, height: 300 },
+    z: 1,
+  };
+  const mine = { ...base, cards: [card] };
+  const other = { ...card, id: crypto.randomUUID() };
+  expect(mergeLayout(base, mine, { ...base, cards: [other] }).cards).toEqual([card]);
+  expect(
+    mergeLayout(base, mine, {
+      ...base,
+      cards: [{ ...other, view: { kind: "table", search: "paid" } }],
+    }).cards,
+  ).toHaveLength(2);
 });

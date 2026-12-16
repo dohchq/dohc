@@ -41,7 +41,10 @@ import {
 import type { DesktopUserSettingsResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { z } from "zod";
 import { bridge } from "../bridge";
-import { readLocal, useCanvasLayouts } from "./useCanvasLayouts";
+import { activityAffectsFiles } from "../../ipc/bridgeConstants";
+import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
+import { createActivityCoalescer } from "../workspaceActivityCoalescer";
+import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { dialogPanel, Overlay } from "../Overlay";
 import { NewWorkspaceCard, openExistingFolder } from "../NewWorkspaceCard";
 import { basenameOf } from "../path";
@@ -72,6 +75,7 @@ import {
   canvasFolder,
   createCanvas,
   loadHome,
+  markerId,
   newCanvas,
   referenceFor,
   resolveCards,
@@ -267,11 +271,24 @@ function Desk({
   const [prefs, setPrefs] = useState<z.infer<typeof Preferences>>(
     () => readLocal(localKey, Preferences) ?? { pinned: [], settled: [] },
   );
-  const { records, edit, insert, saving, recoveries, resolveDraft, live } = useCanvasLayouts(
+  const [running, setRunning] = useState<View[]>([]);
+  const {
+    records,
+    edit,
+    insert,
+    saving,
+    recoveries,
+    resolveDraft,
+    live,
+    refreshLayouts,
+    unavailable: unavailableIds,
+  } = useCanvasLayouts(
     workspaceId,
     localKey,
     initial.records,
     report,
+    initial.unavailable,
+    running,
   );
   const current =
     records.find((r) => r.layout.id === prefs.current && !prefs.settled.includes(r.layout.id)) ??
@@ -289,11 +306,15 @@ function Desk({
   const [creating, setCreating] = useState(false);
   const [revision, setRevision] = useState(0);
   const [changedFiles, setChangedFiles] = useState<Record<string, number>>({});
-  const recovery = recoveries.find((r) => r.id === id);
+  const recovery = recoveries.find((r) => r.draft.id === id);
+  const [later, setLater] = useState<typeof recovery>();
   const [active, setActive] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [running, setRunning] = useState<View[]>([]);
+  useEffect(() => {
+    if (active && !current?.layout.cards.some((c) => c.id === active)) setActive(null);
+    if (expanded && !current?.layout.cards.some((c) => c.id === expanded)) setExpanded(null);
+  }, [current, active, expanded]);
   const [waiting, setWaiting] = useState<View | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
   const namesFor = useRef(new Map<string, (title: string) => void>());
@@ -358,14 +379,30 @@ function Desk({
     return () => clearTimeout(timer);
   }, [unresolved, lookup.retry, files]);
   const sourceFor = (ref: string) =>
-    ref === "room"
-      ? sources.current.get(ref)
-      : lookup.error
-        ? undefined
-        : (lookup.value ?? sources.current).get(ref);
+    ref === "room" ? sources.current.get(ref) : (lookup.value ?? sources.current).get(ref);
+  useEffect(() => {
+    if (lookup.error)
+      report(
+        "Couldn’t refresh the widgets. Try again to check their sources.",
+        lookup.error,
+        lookup.retry,
+      );
+  }, [lookup.error]);
   const limit = Math.min(8, bridge().keptAppViews);
   useEffect(() => {
-    if (!current || !lookup.value) return;
+    if (!lookup.value) return;
+    const resolved = lookup.value;
+    const keepKeys = new Set(
+      visited.flatMap((r) =>
+        r.layout.cards
+          .filter((c) => resolved.get(c.reference)?.kind === "app")
+          .map((c) => r.layout.id + "/" + c.id),
+      ),
+    );
+    if (!current) {
+      setRunning((all) => all.filter((v) => keepKeys.has(v.key)));
+      return;
+    }
     const canvas = current.layout.id;
     const candidates = current.layout.cards.flatMap((c) => {
       const source = lookup.value?.get(c.reference);
@@ -374,37 +411,42 @@ function Desk({
         : [];
     });
     setRunning((before) => {
-      const keep = before.filter(
-        (v) => v.canvas !== canvas || candidates.some((c) => c.key === v.key),
-      );
+      const keep = before.filter((v) => keepKeys.has(v.key));
       const extra = candidates
         .filter((c) => !keep.some((v) => v.key === c.key))
         .slice(0, limit - keep.length);
       return keep.length === before.length && !extra.length ? before : [...keep, ...extra];
     });
-  }, [lookup.value, current, limit]);
+  }, [lookup.value, records, current, limit]);
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const listing = createActivityCoalescer(() => void refresh());
+    const refs = createActivityCoalescer(() => void lookup.retry());
     const stop = bridge().onWorkspaceActivity((e) => {
       if (e.workspaceId && e.workspaceId !== workspaceId) return;
       if (e.chatChanged || !e.paths) setRevision((r) => r + 1);
-      const paths = e.paths?.filter((p) => !p.endsWith("/canvas.dohc.json"));
+      if (!activityAffectsFiles(e)) return;
+      refreshLayouts(e.paths);
+      const paths = e.paths?.filter((p) => !markerId(p));
       if (paths?.length)
         setChangedFiles((before) => {
           const after = { ...before };
           for (const p of paths) after[p] = (before[p] ?? 0) + 1;
           return after;
         });
-      if (e.pathSetChanged || paths?.length) {
-        clearTimeout(timer);
-        timer = setTimeout(() => void refresh(), 150);
-      }
+      if (!paths || e.pathSetChanged || paths.length) listing.schedule();
+      if (
+        !paths ||
+        e.pathSetChanged ||
+        paths.some((p) => isWorkspaceVisibilityPolicyPath(p, bridge().platform))
+      )
+        refs.schedule();
     });
     return () => {
       stop();
-      clearTimeout(timer);
+      listing.cancel();
+      refs.cancel();
     };
-  }, [workspaceId, refresh]);
+  }, [workspaceId, refresh, refreshLayouts, lookup.retry]);
   useEffect(() => {
     try {
       localStorage.setItem(localKey, JSON.stringify(prefs));
@@ -789,7 +831,10 @@ function Desk({
                       ) : (
                         <>
                           <LockKeyhole />
-                          <p>This item is unavailable.</p>
+                          <p>
+                            This item is unavailable. Check its location and access, then try again.
+                            Removing this widget leaves the source in place.
+                          </p>
                           <button className="cv-btn" onClick={lookup.retry}>
                             Try again
                           </button>
@@ -907,6 +952,11 @@ function Desk({
         </div>
         <span className="cv-saving" role="status">
           {saving ? "Saving…" : ""}
+          {recovery && later === recovery && (
+            <button className="cv-btn" onClick={() => setLater(undefined)}>
+              Review changes
+            </button>
+          )}
         </span>
         <div className="cv-tools">
           {id && (
@@ -1026,8 +1076,23 @@ function Desk({
                 Settled <small>{settledCount}</small>
               </button>
             )}
-            {initial.unavailable.length > 0 && (
-              <p>{initial.unavailable.length} unavailable. Check the canvas files.</p>
+            {unavailableIds.length > 0 && (
+              <div>
+                <p>
+                  Can’t open {unavailableIds.length}{" "}
+                  {unavailableIds.length === 1 ? "canvas" : "canvases"}. Check that each folder
+                  contains its original canvas.dohc.json and belongs to the same Room. If you moved
+                  a folder, put it back under its original name.
+                </p>
+                {unavailableIds.map((value) => (
+                  <p className="select-text break-all" key={value}>
+                    {canvasFolder(value)}
+                  </p>
+                ))}
+                <button className="cv-btn" onClick={() => refreshLayouts()}>
+                  Try again
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -1304,7 +1369,10 @@ function Desk({
       )}
       {sheet === "limit" && waiting && (
         <Panel title="Choose an app to pause" close={close}>
-          <p>Save unfinished forms before pausing an app. Its card stays on the canvas.</p>
+          <p>
+            {running.length} of {limit} apps are open. Pausing an app closes its unfinished forms.
+            Save them first. Its widget stays on the canvas.
+          </p>
           {running.map((v) => (
             <button
               className="cv-row"
@@ -1320,18 +1388,38 @@ function Desk({
           ))}
         </Panel>
       )}
-      {recovery && current && (
-        <Panel title="Recover unsaved changes?" close={() => resolveDraft(recovery, "later")}>
+      {recovery && recovery !== later && current && (
+        <Panel
+          title={recovery.active ? "Review layout changes" : "Recover unsaved changes?"}
+          close={() => setLater(recovery)}
+        >
           <p>
-            “{current.layout.title}” has {current.layout.cards.length} saved cards. The draft on
-            this computer has {recovery.cards.length}. Restoring replaces the layout and title.
-            Files, data and messages stay the same.
+            Saved “{recovery.disk.layout.title}” has {recovery.disk.layout.cards.length} widgets.
+            Your version “{recovery.draft.title}” has {recovery.draft.cards.length}.{" "}
+            {recoveryLayout(recovery)
+              ? "Restoring combines your edits with the saved layout."
+              : "Restoring replaces the saved layout and title."}{" "}
+            Keeping the saved layout discards your version. Files, data and messages stay the same.
           </p>
+          {running.some((v) => v.canvas === id) && (
+            <p>
+              Save unfinished forms before changing layouts. Apps removed from the canvas will
+              close.
+            </p>
+          )}
           <footer>
-            <button className="cv-btn" onClick={() => resolveDraft(recovery, "discard")}>
+            <button
+              className="cv-btn"
+              disabled={!!saving}
+              onClick={() => resolveDraft(recovery, "discard")}
+            >
               Keep saved
             </button>
-            <button className="cv-primary" onClick={() => resolveDraft(recovery, "restore")}>
+            <button
+              className="cv-primary"
+              disabled={!!saving}
+              onClick={() => resolveDraft(recovery, "restore")}
+            >
               Restore draft
             </button>
           </footer>
