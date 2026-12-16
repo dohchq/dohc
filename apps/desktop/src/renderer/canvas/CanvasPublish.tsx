@@ -166,8 +166,8 @@ export function CanvasPublish({
       </h3>
       {closed && (
         <p role="status">
-          Link ended. Your form and records stay here. Previously accepted submissions will finish
-          arriving when this computer is online.
+          Link ended. Your form and records stay here. Keep this workspace open and stay signed in
+          to receive any remaining submissions.
         </p>
       )}
       {!account || (active && !active.accountMatches) ? (

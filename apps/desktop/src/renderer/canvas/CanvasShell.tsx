@@ -698,6 +698,14 @@ function Desk({
       .openWorkspaceWindow({ workspaceId: next.workspaceId })
       .then(close, (cause) => report("Couldn’t open this folder.", cause, () => openFolder(next)));
   }
+  function browseFiles() {
+    close();
+    runtime.openHomeFiles();
+  }
+  function showAllChanges() {
+    close();
+    runtime.openHomeHistory();
+  }
   function show(next: Sheet) {
     close();
     setSheetOwner(selected.current);
@@ -908,7 +916,7 @@ function Desk({
     setConfirm({
       title: `Delete “${record.layout.title}”?`,
       detail:
-        "This moves the canvas to Deleted on all synced devices. Open apps will close. Save unfinished forms first. Files, lists, apps and the Room stay in your home. You can restore it from Deleted canvases.",
+        "This moves the canvas to Deleted on all synced devices. Open apps will close. Save unfinished forms first. You keep your files, lists, apps and the Room. Restore the canvas from Deleted canvases.",
       label: "Delete",
       accept: () => void changeDeletion(record, true),
     });
@@ -1861,10 +1869,7 @@ function Desk({
               search={sheet === "find"}
               deletedFolders={deletedFolders}
               onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
-              onBrowseFiles={() => {
-                close();
-                runtime.openHomeFiles();
-              }}
+              onBrowseFiles={browseFiles}
               filePath={file || undefined}
               preview={(path) => (
                 <CanvasFile ctx={ctx} path={path} revision={changedFiles[path] ?? 0} />
@@ -1874,10 +1879,7 @@ function Desk({
           {sheet === "history" && ctx && (
             <CanvasHistory
               close={close}
-              openHomeHistory={() => {
-                close();
-                runtime.openHomeHistory();
-              }}
+              openHomeHistory={showAllChanges}
               ctx={{
                 ...ctx,
                 open: (source) => {
@@ -1903,23 +1905,11 @@ function Desk({
               <div className="cv-prefs">
                 {!id && (
                   <>
-                    <button
-                      className="cv-row"
-                      onClick={() => {
-                        close();
-                        runtime.openHomeFiles();
-                      }}
-                    >
+                    <button className="cv-row" onClick={browseFiles}>
                       <Files size={16} />
                       Files
                     </button>
-                    <button
-                      className="cv-row"
-                      onClick={() => {
-                        close();
-                        runtime.openHomeHistory();
-                      }}
-                    >
+                    <button className="cv-row" onClick={showAllChanges}>
                       <History size={16} />
                       History
                     </button>
