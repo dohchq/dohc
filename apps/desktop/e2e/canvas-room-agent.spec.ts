@@ -65,7 +65,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     desktop = await launch();
     const { page } = desktop;
     await page.getByLabel("Folder name").fill("Garden");
-    await page.getByRole("button", { name: "Create home" }).click();
+    await page.getByRole("button", { name: "Create folder" }).click();
     await expect(page.getByRole("button", { name: "New canvas", exact: true })).toBeVisible();
     const root = await page.evaluate(async () => {
       const api = (

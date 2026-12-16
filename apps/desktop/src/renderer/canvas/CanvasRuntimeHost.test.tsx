@@ -126,6 +126,7 @@ function TestDesk(props: {
       hasActiveCanvas: false,
       refreshFiles: vi.fn(),
       openCanvasSettings,
+      openCanvasHistory: vi.fn(),
       placeFileOnCanvas: vi.fn(),
       importFiles: vi.fn(),
       closeSheets,

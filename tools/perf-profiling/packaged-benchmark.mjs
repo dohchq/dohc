@@ -839,7 +839,7 @@ try {
     launchStages.pageObservedMs = performance.now() - started;
     if (canvasSmoke) page.setDefaultTimeout(30000);
     const readiness = canvasSmoke
-      ? page.getByRole("button", { name: "Workspace menu", exact: true }).waitFor()
+      ? page.locator(".cv-bar").waitFor()
       : page.evaluate(observeStartupReadiness, startupTarget);
     // Window ownership verification and renderer observation run concurrently.
     // The launch failure path owns shutdown if either rejects.

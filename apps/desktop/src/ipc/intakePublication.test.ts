@@ -69,11 +69,11 @@ test("rejects a switched, connected, paused or received home before loading cred
     current = value;
     await expect(
       publish({ workspaceId: "home", action: "review", appRoot: "form" }, operation, 1),
-    ).rejects.toThrow("original local home");
+    ).rejects.toThrow("original local workspace");
   }
   current = workspace;
   await expect(
     publish({ workspaceId: "another-home", action: "receive" }, operation, 1),
-  ).rejects.toThrow("original local home");
+  ).rejects.toThrow("original local workspace");
   expect(stop).not.toHaveBeenCalled();
 });

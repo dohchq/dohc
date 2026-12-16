@@ -21,6 +21,7 @@ export type SelectedHistoryMoment = {
 
 export function CanvasHomeHistoryModal(props: {
   workspaceId: string;
+  onShowCanvas?: () => void;
   initialMoment?: SelectedHistoryMoment | null;
   paused?: boolean;
   beginLineageOperation: () => Promise<() => void>;
@@ -160,7 +161,7 @@ export function CanvasHomeHistoryModal(props: {
     setSelected({ momentId, path: filePath });
   }, []);
 
-  const title = selected ? "History change" : "Home history";
+  const title = selected ? "History change" : "History";
 
   return (
     <Overlay
@@ -185,6 +186,20 @@ export function CanvasHomeHistoryModal(props: {
             </button>
           ) : null}
           <h2 className="m-0 truncate text-base font-semibold text-ink">{title}</h2>
+          {!selected && props.onShowCanvas && (
+            <>
+              <span className="text-subtle">/</span>
+              <span className="text-sm text-muted">All changes</span>
+              <button
+                type="button"
+                onClick={props.onShowCanvas}
+                className="inline-flex items-center gap-1 cursor-pointer rounded-md px-2 py-1 text-sm text-muted hover:bg-hover hover:text-ink"
+              >
+                <ArrowLeft size={14} />
+                This canvas
+              </button>
+            </>
+          )}
         </div>
         <button
           type="button"

@@ -6,7 +6,7 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 
 | Term | Meaning |
 | --- | --- |
-| **Home** | The private workspace that holds a person's canvases and reusable work. |
+| **Workspace** | The folder that holds a person’s canvases and reusable work. Call it a folder during setup. |
 | **Canvas** | A named arrangement of widgets with its own Room. Switch canvases along the bottom. |
 | **Widget** | A note, file, app, Room or list view placed on a canvas. Removing it leaves the underlying work intact. |
 | **Library** | Open **+** to browse widgets and work you can reuse. Adding an existing item keeps it linked to the original. Importing a file from a device copies it into the canvas folder. |

@@ -167,7 +167,7 @@ export function CanvasPublish({
       {closed && (
         <p role="status">
           Link ended. Your form and records stay here. Previously accepted submissions will finish
-          arriving when this home is online.
+          arriving when this computer is online.
         </p>
       )}
       {!account || (active && !active.accountMatches) ? (
@@ -175,14 +175,15 @@ export function CanvasPublish({
           {account && active ? (
             <p>
               This app was published on {active.serverUrl}. The current account can’t manage its
-              link. Disconnect to switch accounts. This pauses sync for every home on this computer.
+              link. Disconnect to switch accounts. This pauses sync for every workspace on this
+              computer.
             </p>
           ) : active ? (
             <p>Sign in to the publishing account on {active.serverUrl} to receive submissions.</p>
           ) : (
             <p>
-              Sign in to dohc Drive or your own server to publish this form. Signing in leaves this
-              home on your computer.
+              Sign in to dohc Drive or your own server to publish this form. Signing in keeps your
+              files on this computer.
             </p>
           )}
           <CloudLogin
@@ -240,8 +241,8 @@ export function CanvasPublish({
                 </details>
                 <p className="cv-publish-private">
                   <LockKeyhole size={15} />
-                  Your home stays local. This link shares no canvas, Room, private files or existing
-                  records.
+                  Your files stay on this computer. This link shares no canvas, Room, private files
+                  or existing records.
                 </p>
               </>
             )}

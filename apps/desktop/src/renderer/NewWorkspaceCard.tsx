@@ -176,8 +176,8 @@ export function NewWorkspaceCard(props: {
               <DohcMark size={24} title="" />
               dohc
             </span>
-            <h1>A home for your canvases</h1>
-            <p>Keep everything in one folder on this computer. No account needed.</p>
+            <h1>A folder for your canvases</h1>
+            <p>Keep your work on this computer. No account needed.</p>
             <label className="cv-form">
               Folder name
               <input
@@ -203,7 +203,7 @@ export function NewWorkspaceCard(props: {
             </button>
             {(error || nameError) && <p role="alert">{nameError || error}</p>}
             <button type="submit" className="cv-primary" disabled={!canCreate}>
-              {creating ? "Creating…" : "Create home"}
+              {creating ? "Creating…" : "Create folder"}
             </button>
             <button
               type="button"

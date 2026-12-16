@@ -100,7 +100,7 @@ test("canvas lists share edits across canvases and keep the source after removal
     desktop = await launch(workspace);
     let { page } = desktop;
     await page.getByLabel("Folder name").fill("Studio");
-    await button(page, "Create home").click();
+    await button(page, "Create folder").click();
     const firstTab = await createCanvas(page);
     const board = await createList(page, "Board", "Orders");
     await addCard(board, "New record in Doing", "Blue print");
@@ -231,7 +231,7 @@ test("canvas lists add Status to a calendar and reuse a CLI list in an attached 
     const input = picker.getByRole("textbox", { name: "Name", exact: true });
     await input.fill("Supplies");
     await input.press("Enter");
-    await expect(picker.getByRole("alert")).toContainText("already in this home");
+    await expect(picker.getByRole("alert")).toContainText("already exists");
     await input.fill("Customers");
     await input.press("Enter");
     await expect(widget(page, "Customers").getByRole("grid")).toBeVisible();

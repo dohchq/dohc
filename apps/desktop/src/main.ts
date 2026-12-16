@@ -11604,7 +11604,7 @@ function registerIpcHandlers(): AgentDoors {
       if (workspace.pausedRemote || !(await localDatasetStoreExists(workspace.rootPath))) return;
       if ((await localDatasetHostFor(workspace, signal)).intakes.list().length)
         throw new Error(
-          "End your form links in Published apps and finish receiving submissions before syncing this home.",
+          "End your form links in Published apps and finish receiving submissions before syncing this workspace.",
         );
     },
     async sendCollectionsUp(workspace, credentials) {

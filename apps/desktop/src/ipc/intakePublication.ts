@@ -117,7 +117,7 @@ function onRelay(
         })
         .safeParse(await request("/sync/workspaces", { deploymentId, intake }));
       if (!receipt.success)
-        throw new Error("This server does not support publishing a form from a local home.");
+        throw new Error("This server does not support publishing a form from a local workspace.");
       await data.activate(prepared.projection);
       record.registered = true;
       host.intakes.save(record);
@@ -316,7 +316,7 @@ export function createIntakePublication(deps: Dependencies) {
         current.pausedRemote ||
         current.joinBootstrapPending
       )
-        throw new Error("Open the original local home to manage this form.");
+        throw new Error("Open the original local workspace to manage this form.");
     }
     assertHome();
     if (input.action === "receive" && !(await deps.storeExists(workspace.rootPath)))
@@ -432,7 +432,7 @@ export function createIntakePublication(deps: Dependencies) {
           ),
         ),
       );
-      if (!prepared) throw new Error("Reopen this home to review the form.");
+      if (!prepared) throw new Error("Reopen this workspace to review the form.");
       const { projection, local, listName, fields, action, candidate, readId, deleteId } = prepared;
       if (host.transferStatus(local.datasetId) || host.transferInFlight(local.datasetId))
         throw new Error("Choose a list kept on this computer.");
