@@ -1,9 +1,17 @@
 // @vitest-environment jsdom
 import "./DesktopWorkspaceShell.testSupport";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ShareHandoffStatus } from "../ipc/bridgeContract";
-import { CollectionFieldWriteHost } from "./collections/recordFieldWrites";
+import { collectionChangesAdmitted } from "./collectionChangeShells";
+import {
+  abandonPendingCollectionFieldWrites,
+  collectionWriteFailures,
+  discardCollectionFieldWrite,
+  enqueueCollectionFieldWrite,
+  resetCollectionFieldWritesForTests,
+  CollectionFieldWriteHost,
+} from "./collections/recordFieldWrites";
 import { DesktopRoot } from "./DesktopRoot";
 import type { Workspace } from "./DesktopWorkspaceShell";
 import { makeBridge, OTHER_WORKSPACE, WORKSPACE } from "./DesktopWorkspaceShell.testHarness";
@@ -51,6 +59,7 @@ function renderRoot(registry: Workspace[], openFailure: Error) {
 
 async function openedNext(bridge: ReturnType<typeof renderRoot>) {
   await screen.findByRole("button", { name: "Canvases" });
+  expect(collectionChangesAdmitted(OTHER_WORKSPACE.workspaceId)).toBe(true);
   expect(bridge.openWorkspace).toHaveBeenLastCalledWith({
     workspaceId: OTHER_WORKSPACE.workspaceId,
   });
@@ -106,4 +115,27 @@ describe("a listed workspace dohc can't open", () => {
     await screen.findByRole("button", { name: "Canvases" });
     expect(bridge.forgetWorkspace).not.toHaveBeenCalled();
   });
+});
+
+it("waits for an unsaved change from the previous workspace before opening a canvas home", async () => {
+  enqueueCollectionFieldWrite(OTHER_WORKSPACE.workspaceId, "tasks", {
+    recordId: "rec-1",
+    recordPath: "tasks/one.md",
+    field: "done",
+    value: true,
+  });
+  abandonPendingCollectionFieldWrites("Could not save.");
+  try {
+    const bridge = renderRoot([WORKSPACE], new Error("Open failed"));
+    const recovery = await screen.findByTestId("workspace-open-failed");
+    expect(recovery.textContent).toContain("change in another workspace has not saved");
+    expect(bridge.openWorkspace).not.toHaveBeenCalled();
+    act(() => discardCollectionFieldWrite(collectionWriteFailures()[0]!.id));
+    await waitFor(() =>
+      expect(bridge.openWorkspace).toHaveBeenCalledWith({ workspaceId: WORKSPACE.workspaceId }),
+    );
+    expect(collectionChangesAdmitted(WORKSPACE.workspaceId)).toBe(false);
+  } finally {
+    resetCollectionFieldWritesForTests();
+  }
 });

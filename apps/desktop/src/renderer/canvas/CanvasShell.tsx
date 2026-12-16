@@ -56,6 +56,11 @@ import { CanvasFooter, CanvasStyle, type QuickSection, palette } from "./CanvasF
 import { CanvasData } from "./CanvasData";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { CanvasAdd } from "./CanvasAdd";
+import {
+  settlePreviousWorkspace,
+  useCollectionWritesBlockingAdmission,
+} from "../collections/recordFieldWrites";
+import { useCanvasListChanges } from "./canvasListChanges";
 import { CanvasLive } from "./CanvasLive";
 import { CanvasRoom, EarlierChats } from "./CanvasRoom";
 import { CanvasAgents } from "./CanvasAgents";
@@ -191,20 +196,31 @@ function Home(props: Props) {
         reportError("dohc could not open the workspace manager.", cause, manage),
       );
   }
+  const otherWrites = useCollectionWritesBlockingAdmission(workspaceId);
   const home = useWorkspaceQuery(session, {
     key: "canvas",
-    load: () => loadHome(workspaceId),
+    load: async (signal) => {
+      const blocked = await settlePreviousWorkspace(workspaceId, () => signal.aborted);
+      signal.throwIfAborted();
+      return blocked ?? loadHome(workspaceId);
+    },
   });
+  const blocked = home.value && "blockedOnCollectionWrites" in home.value ? home.value : null;
+  const opened = home.value && "records" in home.value ? home.value : null;
+  useEffect(() => {
+    if (blocked && !otherWrites && !home.pending && !home.error) void home.retry();
+  }, [blocked, otherWrites, home.pending, home.error, home.retry]);
+  useCanvasListChanges(workspaceId, Boolean(opened), owner);
   return (
     <NoticeSurface owner={owner}>
       <main className="cv-shell" data-platform={bridge().platform}>
-        {!home.value && <div className="cv-top" />}
-        {home.value ? (
-          <Desk {...props} initial={home.value} />
-        ) : home.error ? (
+        {!opened && <div className="cv-top" />}
+        {opened ? (
+          <Desk {...props} initial={opened} />
+        ) : home.error || blocked ? (
           <WorkspaceOpenFailure
             workspace={props.workspace}
-            failure={workspaceOpenFailureFor(home.error)}
+            failure={blocked && !home.error ? blocked : workspaceOpenFailureFor(home.error)}
             retry={home.retry}
             refreshWorkspaceRegistry={props.refreshWorkspaceRegistry}
             report={reportError}

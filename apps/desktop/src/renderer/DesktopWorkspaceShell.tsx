@@ -316,12 +316,9 @@ import { useSharedViewAccess } from "./shell/useSharedViewAccess";
 import { disposeAutomationButtons } from "./collections/useAutomationButtons";
 import { ConnectedCollectionRecoveryRestore } from "./ConnectedCollectionRecoveryRestore";
 import {
-  abandonPendingCollectionFieldWrites,
   advanceCollectionWriteLineage,
-  COLLECTION_WRITE_STALL_MS,
-  collectionWriteFailures,
   remapCollectionFieldWritePaths,
-  settleCollectionFieldWrites,
+  settlePreviousWorkspace,
   setCollectionFieldWriteAccess,
   useCollectionWritesBlockingAdmission,
   useCollectionWriteLineage,
@@ -7385,39 +7382,10 @@ function WorkspaceShell(props: {
     // as every other read of that lane.
     const token = ++engineHistoryToken.current;
     void (async () => {
-      // Admission revokes the PREVIOUS workspace's renderer session, and a
-      // queued collection cell write still needs it to open its record
-      // (engineYDocSessionIpc rejects opens for a non-current workspace).
-      // Those accepted writes land first; this workspace's own writes are
-      // untouched by its admission and do not hold it up.
-      const settled = await settleCollectionFieldWrites(workspaceId, {
-        stallMs: COLLECTION_WRITE_STALL_MS,
-      });
+      const blocked = await settlePreviousWorkspace(workspaceId, () => cancelled);
       if (cancelled) return;
-      if (settled.stalled) {
-        // Unapplied input from other workspaces becomes retained failures.
-        // Applied writes remain owned until the engine confirms their save.
-        abandonPendingCollectionFieldWrites(
-          "dohc could not finish saving this change. Try again, or discard the unsaved change.",
-          workspaceId,
-        );
-      }
-      if (settled.stalled || settled.failed > 0) {
-        // Admission would strand these writes' retries. The failure surface
-        // shows blocked instead of a spinner, and resolving the failures
-        // (or Try again) reruns this effect.
-        const retainedFailures = collectionWriteFailures().filter(
-          (failure) => failure.workspaceId !== workspaceId,
-        ).length;
-        setWorkspaceOpenFailure({
-          message:
-            retainedFailures === 0
-              ? "dohc has not confirmed this save yet. Keep dohc open until saving finishes."
-              : retainedFailures === 1
-                ? "A Collection change in another workspace has not saved. Try again or discard it to continue."
-                : "Collection changes in another workspace have not saved. Try again or discard them to continue.",
-          blockedOnCollectionWrites: true,
-        });
+      if (blocked) {
+        setWorkspaceOpenFailure(blocked);
         return;
       }
       let status: SyncStatusResult;
