@@ -1,7 +1,19 @@
-import { ArrowUpRight, File, LayoutDashboard, Lock, RefreshCw, Trash2 } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  File,
+  History,
+  Info,
+  LayoutDashboard,
+  Lock,
+  RefreshCw,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import type { EngineMomentRecord as Moment, TimelineCursor } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
+import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf } from "../path";
 import { formatChatDay, formatClock, sameChatDay } from "../time";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -30,15 +42,17 @@ function author(m: Moment) {
   );
 }
 
-const operation = { delete: "Deleted", write: "Saved", rename: "Renamed" };
-type Props = { ctx: CanvasContext };
+const operation = { delete: "deleted", write: "saved", rename: "renamed" };
+type Props = { ctx: CanvasContext; close: () => void; openHomeHistory: () => void };
 
-export function CanvasHistory({ ctx }: Props) {
-  return <Timeline key={JSON.stringify([ctx.workspaceId, ctx.folder])} ctx={ctx} />;
+export function CanvasHistory(props: Props) {
+  const { workspaceId, folder } = props.ctx;
+  return <Timeline key={JSON.stringify([workspaceId, folder])} {...props} />;
 }
 
-function Timeline({ ctx }: Props) {
+function Timeline({ ctx, close, openHomeHistory }: Props) {
   const { workspaceId, folder } = ctx;
+  const [help, setHelp] = useState(false);
   const [page, setPage] = useState<{ index: number; prior: Moment[]; cursor?: TimelineCursor }>({
     index: 0,
     prior: [],
@@ -81,17 +95,19 @@ function Timeline({ ctx }: Props) {
         }) ?? [],
       );
   function refresh() {
+    setHelp(false);
     if (page.cursor) setPage({ index: page.index + 1, prior: [] });
     else void query.retry();
   }
   return (
-    <section className="cv-history">
-      <div>
-        <p>
-          Saved layouts and files in <strong>{ctx.title}</strong>. Open a file to see its current
-          contents. Changes inside apps, lists and files stored elsewhere aren’t included. To put a
-          removed widget back, use Undo after removal or add it again from the Library.
-        </p>
+    <Overlay
+      onClose={close}
+      panelProps={{ ...dialogPanel("History"), className: "cv-panel cv-history" }}
+    >
+      <header>
+        <h2>History</h2>
+        <span aria-hidden>/</span>
+        <strong title={ctx.title}>{ctx.title}</strong>
         <button
           className="cv-icon"
           aria-label="Refresh history"
@@ -101,8 +117,24 @@ function Timeline({ ctx }: Props) {
         >
           <RefreshCw size={15} />
         </button>
-      </div>
-      <section aria-label="Canvas changes" tabIndex={0} aria-busy={query.pending}>
+        <button className="cv-icon" aria-label="Close" onClick={close}>
+          <X size={17} />
+        </button>
+      </header>
+      {help && (
+        <section aria-label="What’s included?" tabIndex={0}>
+          <h3>What’s included?</h3>
+          <p>
+            History shows layout and file changes in this canvas. It excludes edits inside apps and
+            lists, and changes to files stored elsewhere.
+          </p>
+          <p>
+            Files open as they are now. To bring back a widget, use Undo right after removing it or
+            add it again from the Library.
+          </p>
+        </section>
+      )}
+      <section hidden={help} aria-label="Canvas changes" tabIndex={0} aria-busy={query.pending}>
         {changes.map((m, i) => {
           const layout = m.path === folder + "/canvas.dohc.json";
           const deleted = m.operation === "delete";
@@ -111,11 +143,18 @@ function Timeline({ ctx }: Props) {
           const open = !m.protected && !layout && !deleted && files.has(m.path);
           const row = (
             <>
-              <Icon size={17} aria-hidden />
+              <Icon size={18} aria-hidden />
               <span>
-                <strong>{name}</strong>
+                <strong>
+                  {name} {m.origin === "restore" ? "restored" : operation[m.operation]}
+                </strong>
                 <small>
-                  {m.origin === "restore" ? "Restored" : operation[m.operation]} · {author(m)}
+                  <span>{author(m)}</span>
+                  {open && (
+                    <span>
+                      Open current file <ArrowUpRight size={12} aria-hidden />
+                    </span>
+                  )}
                 </small>
               </span>
               <time
@@ -124,7 +163,6 @@ function Timeline({ ctx }: Props) {
               >
                 {formatClock(m.recordedAtMs)}
               </time>
-              {open && <ArrowUpRight size={15} aria-hidden />}
             </>
           );
           return (
@@ -173,6 +211,15 @@ function Timeline({ ctx }: Props) {
           </>
         )}
       </section>
-    </section>
+      <footer>
+        <button className="cv-btn" onClick={() => setHelp(!help)}>
+          {help ? <History size={15} /> : <Info size={15} />}
+          {help ? "Back to changes" : "What’s included?"}
+        </button>
+        <button className="cv-btn" data-testid="canvas-open-home-history" onClick={openHomeHistory}>
+          All home history <ArrowRight size={15} />
+        </button>
+      </footer>
+    </Overlay>
   );
 }

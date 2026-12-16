@@ -49,7 +49,7 @@ function setup() {
     };
     return (
       <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
-        <CanvasHistory ctx={ctx} />
+        <CanvasHistory ctx={ctx} close={vi.fn()} openHomeHistory={vi.fn()} />
       </WorkspaceSessionProvider>
     );
   }
@@ -99,19 +99,25 @@ it("shows this folder's actual changes, opens only listed current files and page
       ]),
     );
   const { container, open } = setup();
-  await screen.findByText("Layout");
-  expect(screen.getByText("Saved · Nova")).toBeTruthy();
-  expect(screen.getByText("Deleted · Mia")).toBeTruthy();
-  expect(screen.getByText("Renamed · Mia")).toBeTruthy();
+  await screen.findByText("Layout saved");
+  expect(screen.getByText("Print fair")).toBeTruthy();
+  expect(screen.getByText("Nova")).toBeTruthy();
+  expect(screen.getByText("removed.doc deleted")).toBeTruthy();
+  expect(screen.getByText("old.txt renamed")).toBeTruthy();
   expect(container.querySelector("time")?.dateTime).toBe("2026-12-01T09:18:00.000Z");
-  const current = screen.getByRole("button", { name: /flyer.pdf/ });
+  const current = screen.getByRole("button", { name: /flyer\.pdf saved.*Open current file/ });
   expect(container.querySelectorAll("button.cv-change")).toHaveLength(1);
   fireEvent.click(current);
   expect(open).toHaveBeenCalledWith({ kind: "file", path: source });
   fireEvent.click(screen.getByText("Load older"));
-  await screen.findByText("earlier.md");
-  expect(screen.getByText("Layout")).toBeTruthy();
-  expect(screen.getByText("Saved · Link visitor")).toBeTruthy();
+  await screen.findByText("earlier.md saved");
+  expect(screen.queryByText(/Library/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "What’s included?" }));
+  expect(screen.getByText(/Library/)).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Canvas changes" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back to changes" }));
+  expect(screen.getByText("Layout saved")).toBeTruthy();
+  expect(screen.getByText("Link visitor")).toBeTruthy();
   expect(container.innerHTML).not.toMatch(
     /generated-|confidential|internal-key|offsite|canvas\.dohc|private\.txt|canvas-b537/,
   );
@@ -136,7 +142,7 @@ it("retracts older results on a policy refusal and distinguishes retry, settling
   const { container } = setup();
   fireEvent.click(await screen.findByText("Load older"));
   await screen.findByText(/access rules/);
-  expect(screen.queryByText("flyer.pdf")).toBeNull();
+  expect(screen.queryByText(/flyer\.pdf/)).toBeNull();
   fireEvent.click(screen.getByText("Try again"));
   await screen.findByText(/Couldn’t load/);
   expect(container.innerHTML).not.toContain("internal-key");
@@ -155,9 +161,9 @@ it("drops a late page when switching canvases in the same workspace", async () =
   const { switchCanvas } = setup();
   fireEvent.click(await screen.findByText("Load older"));
   switchCanvas();
-  await screen.findByText("new.md");
+  await screen.findByText("new.md saved");
   await act(async () => old.resolve(timelinePage([file(folder + "/stale.md")])));
-  expect(screen.queryByText("flyer.pdf")).toBeNull();
-  expect(screen.queryByText("stale.md")).toBeNull();
-  expect(screen.getByText("new.md")).toBeTruthy();
+  expect(screen.queryByText(/flyer\.pdf/)).toBeNull();
+  expect(screen.queryByText(/stale\.md/)).toBeNull();
+  expect(screen.getByText("new.md saved")).toBeTruthy();
 });
