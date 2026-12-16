@@ -1,4 +1,7 @@
-import { useLayoutEffect, type RefObject } from "react";
+import { createContext, useContext, useLayoutEffect, type RefObject } from "react";
+
+// A composer can be pinned inside a widget that moves freely across the window.
+export const ToastClearanceEnabled = createContext(true);
 
 // A chat's message box pinned to the bottom of its view keeps the toasts above
 // it, so Send stays in reach while a toast shows. NoticeCenter's stack starts at
@@ -32,9 +35,10 @@ export function onComposerRoomChange(listener: () => void): () => void {
 let observer: ResizeObserver | null = null;
 
 export function useToastsAbove(ref: RefObject<HTMLElement | null>, enabled = true) {
+  const reserveSpace = useContext(ToastClearanceEnabled) && enabled;
   useLayoutEffect(() => {
     const box = ref.current;
-    if (!enabled || !box) return;
+    if (!reserveSpace || !box) return;
     if (boxes.size === 0) window.addEventListener("resize", measure);
     boxes.add(box);
     if (!observer && typeof ResizeObserver !== "undefined") observer = new ResizeObserver(measure);
@@ -46,5 +50,5 @@ export function useToastsAbove(ref: RefObject<HTMLElement | null>, enabled = tru
       if (boxes.size === 0) window.removeEventListener("resize", measure);
       measure();
     };
-  }, [ref, enabled]);
+  }, [ref, reserveSpace]);
 }

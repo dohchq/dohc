@@ -44,6 +44,12 @@ test("@verification-smoke the canvas desktop opens a local folder and remembers 
     await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
     const notice = page.getByTestId("workspace-shell-notice");
     await expect(notice).toContainText("Removed from canvas.");
+    const gap = await page.getByTestId("notice-toasts").evaluate((stack) => {
+      const tools = document.querySelector(".cv-actions")!;
+      return tools.getBoundingClientRect().top - stack.getBoundingClientRect().bottom;
+    });
+    expect(gap).toBeGreaterThan(0);
+    expect(gap).toBeLessThan(32);
     await notice.getByRole("button", { name: "Undo" }).click();
     await editor.click();
     await page.keyboard.press(DOCUMENT_END);

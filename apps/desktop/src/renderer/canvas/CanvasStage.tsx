@@ -18,6 +18,7 @@ import {
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { hasBlockingModal } from "../modalFocus";
 import { PortalOverlays } from "../Overlay";
+import { ToastClearanceEnabled } from "../workbench/toastClearance";
 import { adjust, edges, fitCamera, viewport, world, zoomAt, type Edge } from "./stageGeometry";
 import type { Bounds, Camera, Placement, Point } from "./types";
 import { widgetSize } from "./canvasPlacement";
@@ -598,7 +599,7 @@ export function CanvasStage(props: Props) {
                 }
                 onRestore={expanded ? () => props.onExpand(p.id) : undefined}
               >
-                {body}
+                <ToastClearanceEnabled value={expanded}>{body}</ToastClearanceEnabled>
               </WidgetFrame>
               {!expanded &&
                 edges.map((edge) => (
