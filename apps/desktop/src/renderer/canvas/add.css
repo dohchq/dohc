@@ -333,6 +333,19 @@
   &[data-art=board] .cv-mini {border:none;align-items:start;
     & i {width:30%;border-top:7px solid #0002}
   }
+  &[data-new] svg {color:#25271f8c;stroke-width:1.6}
+}
+.cv-list-form {
+  display:grid;gap:14px;max-width:440px;padding:4px 3px 22px;overflow:auto;
+  & label, & input {min-width:0}
+  & label {display:grid;gap:6px;color:var(--cv-muted);font-size:12px;font-weight:550}
+  & input {padding:10px 12px;border-radius:12px;border:1px solid var(--cv-line);background:var(--cv-card);color:var(--cv-ink);font-size:13px;font-weight:450}
+  & input:focus {border-color:color-mix(in srgb,var(--cv-accent) 60%,var(--cv-line));outline:none}
+  & [role=alert] {margin:0;color:var(--cv-muted);overflow-wrap:anywhere;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+  & footer {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:12px;padding-top:4px}
+  & footer small {color:var(--cv-muted);font-size:12px}
+  & footer button {background:var(--cv-ink);color:var(--cv-paper);padding-inline:12px}
+  & footer button:enabled:hover {background:color-mix(in srgb,var(--cv-ink) 85%,var(--cv-paper))}
 }
 @media(max-width:700px){
   .cv-library {grid-template-columns:125px minmax(0,1fr)}

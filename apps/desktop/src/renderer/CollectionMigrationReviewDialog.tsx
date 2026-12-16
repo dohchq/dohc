@@ -42,6 +42,8 @@ export interface CollectionMigrationReviewDialogProps {
   initialPreparation?: DatasetMigrationPreparation;
   /** Native field controls prepare generated changes without asking for source paths. */
   generatedChange?: boolean;
+  /** A field added to a canvas list may still be hidden by custom read rules. */
+  canvasTableId?: string;
   /** Who approves: an Admin has no Collection History or recovery export, and a former Admin can't approve. */
   reviewer?: "owner" | "admin" | "former-admin";
   onClose(): void;
@@ -296,6 +298,23 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
   );
   const hasAffectedBoundApps = affectedBoundApps.length > 0;
   const namesOnly = !!props.generatedChange && preservesAccess && noRecordChanges;
+  const definition = preparation?.revision.definition;
+  const read = definition?.operations.find(
+    (operation) =>
+      operation.tableId === props.canvasTableId && operation.kind === "read" && operation.readOnly,
+  );
+  const prior = preparation?.previousRevision.definition.tables.find(
+    (table) => table.tableId === props.canvasTableId,
+  );
+  const hiddenField =
+    prior &&
+    definition?.tables
+      .find((table) => table.tableId === props.canvasTableId)
+      ?.fields.find(
+        (field) =>
+          !prior.fields.some((old) => old.fieldId === field.fieldId) &&
+          !read?.fieldIds.includes(field.fieldId),
+      );
   const previewTotals = useMemo(
     () =>
       preparation && candidateMatches
@@ -571,6 +590,12 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
             )}
             <section aria-label="Field changes">
               <h3 className="m-0 text-[12px] font-semibold text-ink">Fields</h3>
+              {hiddenField && (
+                <p role="alert" className="text-[13px] text-warning">
+                  {hiddenField.name} won’t appear in this list until its custom read action includes
+                  the field. Edit the rules in source and review the change.
+                </p>
+              )}
               {diff.length ? (
                 <ul className="m-0 mt-2 flex list-none flex-col gap-3 p-0">
                   {diff.map((change, index) => {

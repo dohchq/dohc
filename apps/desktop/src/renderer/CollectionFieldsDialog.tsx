@@ -9,6 +9,8 @@ import {
   parseDateInput,
 } from "@dohc/collection-views/calendar-dates";
 import { fieldChangeRefusalWords } from "../ipc/errorWords";
+import { listDefaults } from "./canvas/canvasNewList";
+import { isGeneratedRecordIdField } from "./transactionalCollectionModel";
 import { Overlay } from "./Overlay";
 import {
   CollectionMigrationReviewDialog,
@@ -30,6 +32,7 @@ import {
 } from "./collections/FieldForm";
 
 export interface CollectionFieldsDialogProps {
+  canvas?: boolean;
   workspaceId: string;
   dataset: DatasetDescription;
   tableId: string;
@@ -123,9 +126,17 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
   const [today] = useState(() => new Date());
   const table = props.dataset.tables.find((table) => table.tableId === props.tableId);
   // Buttons get their own controls. Names stay unique across every field.
-  const columns = table ? datasetColumnFields(table) : [];
+  const columns = table
+    ? datasetColumnFields(table).filter(
+        (field) => !props.canvas || !isGeneratedRecordIdField(field),
+      )
+    : [];
+  const available = (label: string) =>
+    !table?.fields.some((field) => field.name.toLowerCase() === label.toLowerCase());
   const [kind, setKind] = useState<DatasetSchemaChange["kind"]>("addField"),
-    [name, setName] = useState("");
+    [name, setName] = useState(
+      props.canvas && props.addType === "date" && available("Date") ? "Date" : "",
+    );
   const [fieldId, setFieldId] = useState(columns[0]?.fieldId ?? ""),
     [type, setType] = useState<FieldType>(props.addType ?? "text");
   const [required, setRequired] = useState(false),
@@ -396,6 +407,9 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
         workspaceId={props.workspaceId}
         datasetId={props.dataset.datasetId}
         initialPreparation={review.preparation}
+        canvasTableId={
+          props.canvas && review.change.kind === "addField" ? props.tableId : undefined
+        }
         generatedChange
         reviewer={props.reviewer}
         onPrepare={(_input, signal) => props.onPrepare(review.change, signal)}
@@ -461,6 +475,11 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             <X size={14} strokeWidth={1.9} aria-hidden />
           </IconButton>
         </div>
+        {props.canvas && (
+          <p className="m-0 text-[13px] text-muted">
+            Changes apply to every view of {table?.name ?? props.dataset.name}.
+          </p>
+        )}
         <label className="text-[12px] text-muted">
           Change
           <select
@@ -503,8 +522,8 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             <option value="addField">Add field</option>
             <option value="renameField">Rename field</option>
             <option value="changeField">Change field type or requirement</option>
-            <option value="renameTable">Rename table</option>
-            <option value="renameCollection">Rename Collection</option>
+            <option value="renameTable">{props.canvas ? "Rename list" : "Rename table"}</option>
+            {!props.canvas && <option value="renameCollection">Rename Collection</option>}
           </select>
         </label>
         {(kind === "renameField" || kind === "changeField") && (
@@ -528,6 +547,39 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             </select>
           </label>
         )}
+        {props.canvas &&
+          kind === "addField" &&
+          !name &&
+          !rulesOpen &&
+          !options &&
+          !required &&
+          !unique &&
+          !hasDefault && (
+            <div className="flex gap-2">
+              {(["calendar", "board"] as const).map((layout) => {
+                const preset = listDefaults[layout];
+                return (
+                  available(preset.field) && (
+                    <SecondaryButton
+                      key={layout}
+                      type="button"
+                      size="compact"
+                      disabled={pending}
+                      onClick={() => {
+                        setName(preset.field);
+                        setType(layout === "board" ? "select" : "date");
+                        setOptions(preset.options);
+                        setError(null);
+                        controls.current.name?.focus();
+                      }}
+                    >
+                      + {preset.field}
+                    </SecondaryButton>
+                  )
+                );
+              })}
+            </div>
+          )}
         {kind !== "changeField" && (
           <div className="flex flex-col gap-1">
             <label htmlFor={nameId} className="text-[12px] text-muted">

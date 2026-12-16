@@ -6,7 +6,11 @@ import {
   type CollectionCellChange,
 } from "@dohc/collection-views";
 import type { TableCellStatuses } from "@dohc/collection-views/table";
-import { nearestRecordDay, parseIsoDate } from "@dohc/collection-views/calendar-dates";
+import {
+  formatIsoDate,
+  nearestRecordDay,
+  parseIsoDate,
+} from "@dohc/collection-views/calendar-dates";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { CollectionRecordGroup } from "@dohc/workspace-contracts";
 import type { CollectionTableView } from "./collectionTableViews";
@@ -55,6 +59,8 @@ interface Props {
   /** The record the page shows open in its panel, by its key. Its card or entry is marked. */
   openRecord?: string | null;
   recordDay?: AppBackendJson;
+  /** Day shown by the calendar, for the host's New record button. */
+  calendarDay?: React.RefObject<string | null>;
   onMove(row: TransactionalRow, fieldId: string, value: AppBackendJson): void;
   canMove(fieldId: string): boolean;
   cellStatuses: TableCellStatuses;
@@ -77,6 +83,14 @@ const beginning = (): Position => ({ after: null, history: [] });
 export function TransactionalCollectionViews(props: Props) {
   const { search, filters, sort } = props.view;
   const navigation = useCalendarNavigation(props.recordDay);
+  const { calendarDay, view } = props;
+  useLayoutEffect(() => {
+    if (!calendarDay || view.kind !== "calendar") return;
+    calendarDay.current = formatIsoDate(navigation.month);
+    return () => {
+      calendarDay.current = null;
+    };
+  }, [calendarDay, view.kind, navigation.month]);
   // A different result set starts at its first page, in the same week or month.
   return (
     <PagedView key={JSON.stringify([search, filters, sort])} {...props} navigation={navigation} />

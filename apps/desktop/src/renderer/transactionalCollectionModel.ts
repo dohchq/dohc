@@ -135,6 +135,15 @@ export function supportsSort(field: TransactionalField): boolean {
     !field.relation?.many
   );
 }
+/** A sole choice field gives a board its columns. With no choices, use the only possible grouping. */
+export function boardGroup(fields: readonly TransactionalField[]): string | undefined {
+  const choices = fields.filter((field) => field.type === "select");
+  return choices.length === 1
+    ? choices[0]!.fieldId
+    : fields.length === 1
+      ? fields[0]!.fieldId
+      : undefined;
+}
 /** What a field's stored values mean: two definitions with one shape read the same values the same way. A rename or `required` keeps it. */
 export function fieldShape(field: TransactionalField): string {
   return JSON.stringify([

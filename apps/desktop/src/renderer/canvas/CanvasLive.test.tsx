@@ -190,7 +190,8 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
   ]);
 });
 
-it("keeps a saved table bound to its original dataset on open and retry", async () => {
+it("keeps a saved table bound to its original dataset on open, local storage consent and retry", async () => {
+  await import("../ConnectedTransactionalCollection");
   const ctx = { workspaceId: "home", report: vi.fn() } as unknown as CanvasContext;
   const placement: Placement = {
     id: "slot",
@@ -198,13 +199,17 @@ it("keeps a saved table bound to its original dataset on open and retry", async 
     z: 1,
     source: { kind: "table", path: "orders/dataset.json", datasetId: "stock", tableId: "item" },
   };
+  const keep = vi.fn(async () => ({ kept: true }));
   const read = vi.fn(async ({ expectedDatasetId }: { expectedDatasetId?: string }) => {
+    if (!keep.mock.calls.length)
+      throw collectionsRefusalError({ kind: "unclaimed", words: "Choose a computer." });
     if (expectedDatasetId === "stock") throw new Error("This dataset has moved.");
     throw new Error("Unscoped read.");
   });
   const subscribe = () => () => {};
   vi.stubGlobal("dohcDesktop", {
     dataset: read,
+    keepCollectionsHere: keep,
     onAutomationRunsChanged: subscribe,
     onCollectionAutomationsChanged: subscribe,
     onCollectionRulesChanged: subscribe,
@@ -217,8 +222,14 @@ it("keeps a saved table bound to its original dataset on open and retry", async 
       <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
     </WorkspaceSessionProvider>,
   );
+  fireEvent.click(await screen.findByRole("button", { name: "Use this computer" }));
+  expect(keep).toHaveBeenCalledExactlyOnceWith({ workspaceId: "home" });
   fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   await screen.findByRole("button", { name: "Try again" });
-  expect(read.mock.calls.map(([input]) => input.expectedDatasetId)).toEqual(["stock", "stock"]);
+  expect(read.mock.calls.map(([input]) => input.expectedDatasetId)).toEqual([
+    "stock",
+    "stock",
+    "stock",
+  ]);
   expect(screen.queryByTestId("collection-page")).toBeNull();
 });

@@ -449,16 +449,81 @@ it("keeps layout, search and grouping independent for two placements of the same
   await viewIdle("calendar");
   fireEvent.click(settings[0]!);
   fireEvent.click(screen.getByRole("menuitemradio", { name: "Board", hidden: true }));
-  expect(first.queryByTestId("board")).toBeNull();
-  fireEvent.click(await first.findByRole("button", { name: "Group board by" }));
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "Status" }));
   await first.findByTestId("board");
   expect(views[0]).toMatchObject({ kind: "board", groupBy: "status", search: "River" });
+  await viewIdle("board");
+  fireEvent.click(first.getByRole("button", { name: "Group by Status" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Date" }));
+  expect(views[0]).toMatchObject({ kind: "board", groupBy: "date", search: "River" });
   expect(second.getByRole<HTMLInputElement>("searchbox").value).toBe("other");
   fireEvent.click(settings[1]!);
   expect(
     screen.getByRole("menuitemradio", { name: "Table", hidden: true }).getAttribute("aria-checked"),
   ).toBe("true");
+});
+it("keeps field management on compact placements and offers an unset Calendar only to editors", async () => {
+  const onReviewSchema = vi.fn();
+  const onAddDateField = vi.fn();
+  const withoutDate = {
+    ...dataset,
+    tables: [
+      {
+        ...dataset.tables[0]!,
+        fields: [
+          dataset.tables[0]!.fields[0]!,
+          {
+            fieldId: "status",
+            name: "Notes",
+            type: "text" as const,
+            required: false,
+            unique: false,
+          },
+        ],
+      },
+    ],
+  };
+  const invoke = async ({ input }: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+    const { range } = input as Record<string, AppBackendJson>;
+    return {
+      result: range
+        ? { ...empty, range }
+        : { ...empty, rows: [{ id: 1, version: 1, values: { name: "Blue", status: "In stock" } }] },
+    };
+  };
+  const show = (kind: "table" | "calendar", editor: boolean, dated = false) => (
+    <WidgetFrame title="Stock" expand={null} actions={[]}>
+      <TransactionalCollectionPage
+        workspaceId="w"
+        dataset={dated ? dataset : withoutDate}
+        tableId="table"
+        invoke={invoke}
+        onError={vi.fn()}
+        owner
+        onReviewSchema={editor ? onReviewSchema : undefined}
+        onAddDateField={editor ? onAddDateField : undefined}
+        placementView={{
+          compact: true,
+          value: { ...board, kind, groupBy: undefined },
+          change: vi.fn(),
+        }}
+      />
+    </WidgetFrame>
+  );
+  const { rerender } = render(show("table", false));
+  await screen.findByRole("button", { name: "Open Blue" });
+  expect(screen.queryByRole("grid")).toBeNull();
+  const menu = screen.getByRole("button", { name: "Widget settings" });
+  fireEvent.click(menu);
+  expect(screen.queryByRole("menuitem", { name: "Fields and names", hidden: true })).toBeNull();
+  expect(screen.queryByRole("menuitemradio", { name: "Calendar", hidden: true })).toBeNull();
+  rerender(show("table", true));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Fields and names", hidden: true }));
+  expect(onReviewSchema).toHaveBeenCalledOnce();
+  rerender(show("calendar", true));
+  fireEvent.click(await screen.findByRole("button", { name: "Add a date field" }));
+  expect(onAddDateField).toHaveBeenCalledOnce();
+  rerender(show("calendar", true, true));
+  await screen.findByTestId("calendar");
 });
 it("offers layout changes to readers without owner view-source controls", async () => {
   const invoke = vi.fn(
