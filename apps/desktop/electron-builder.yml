@@ -31,6 +31,13 @@ files:
   # Main bundles the Effect runtime; the CLI owns its dependencies.
   - "!node_modules/effect/**"
   - "!node_modules/electron-updater/**"
+  # The app compiler and app backend runtime ship their own esbuild and QuickJS
+  # in extraResources below. Nothing in app.asar loads these copies.
+  - "!node_modules/esbuild/**"
+  - "!node_modules/@esbuild/**"
+  - "!node_modules/quickjs-emscripten/**"
+  - "!node_modules/quickjs-emscripten-core/**"
+  - "!node_modules/@jitl/**"
 asar: true
 # A direct electron-builder invocation must not be able to silently omit the
 # engine sidecar. The hook throws before packaging if staging did not happen.
