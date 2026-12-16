@@ -77,6 +77,64 @@ function fixture() {
   return { desk, report, id, marker, key, open, card, layout, store };
 }
 
+it("deletes and restores the exact saved layout and refuses a stale deletion", async () => {
+  const { desk, open, card, layout, id } = fixture();
+  desk.disk = { ...layout, cards: [card] };
+  const original = desk.disk;
+  const first = open();
+  const target = first.result.current.records[0]!;
+  await act(async () => {
+    await first.result.current.setDeleted(target, true);
+  });
+  expect(desk.disk).toEqual({ ...original, deleted: true });
+  act(() => first.result.current.edit(id, (l) => ({ ...l, title: "Late edit" })));
+  first.unmount();
+  const { result } = open();
+  expect(result.current.records[0]!.layout).toEqual({ ...original, deleted: true });
+  await act(async () => {
+    await result.current.setDeleted(result.current.records[0]!, false);
+  });
+  expect(desk.disk).toEqual(original);
+  desk.disk = { ...original, title: "Newer edit" };
+  await act(async () => {
+    await expect(result.current.setDeleted(result.current.records[0]!, true)).rejects.toThrow();
+  });
+  expect(desk.disk).toEqual({ ...original, title: "Newer edit" });
+  await waitFor(() => expect(result.current.records[0]!.layout).toEqual(desk.disk));
+});
+
+it("retires a matching recovery copy when a deleted canvas is restored after restart", async () => {
+  const { desk, id, card, open, store } = fixture();
+  const app = { ...card, reference: "a".repeat(43) };
+  desk.disk = { ...desk.disk, cards: [app] };
+  const first = open([{ key: id + "/" + app.id }]);
+  desk.disk = { ...desk.disk, deleted: true };
+  act(() => first.result.current.refreshLayouts());
+  await waitFor(() => expect(store.files.size).toBe(1));
+  first.unmount();
+  await loadDraftFiles();
+  const { result } = open();
+  await act(async () => {
+    await result.current.setDeleted(result.current.records[0]!, false);
+  });
+  await waitFor(() => expect(store.files.size).toBe(0));
+  expect(result.current.recoveries).toHaveLength(0);
+  expect(desk.disk.cards).toEqual([app]);
+});
+
+it("holds a remote deletion for review when it would close an open app", async () => {
+  const { desk, id, card, open } = fixture();
+  const app = { ...card, reference: "a".repeat(43) };
+  desk.disk = { ...desk.disk, cards: [app] };
+  const { result } = open([{ key: id + "/" + app.id }]);
+  desk.disk = { ...desk.disk, deleted: true };
+  act(() => result.current.refreshLayouts());
+  await waitFor(() => expect(result.current.recoveries[0]?.disk.layout.deleted).toBe(true));
+  expect(result.current.records[0]!.layout.deleted).toBeUndefined();
+  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
+  await waitFor(() => expect(result.current.records[0]!.layout.deleted).toBe(true));
+});
+
 it("adopts a live placement, rejects a room substitution and recovers on a broad refresh without echo writes", async () => {
   const { desk, report, marker, open, card } = fixture();
   const write = vi.spyOn(desk, "writeWorkspaceText");

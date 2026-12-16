@@ -129,13 +129,13 @@
 .cv-more-tabs {display:none}
 [data-cv-focus] {
   & .cv-top:not(:hover,:has(:focus-visible,.cv-pop,[aria-expanded=true])) > :is(.cv-bar,.cv-tools) {opacity:0}
-  & .cv-strip:not(:hover,:has(:focus-visible)) {
+  & .cv-strip:not(:hover,:has(:focus-visible,[role=menu])) {
     padding:4px;
     & .cv-btn[aria-current] {background:transparent}
     & .cv-more-tabs {display:block}
   }
   /* Keep these in the tab order while focus moves between controls. */
-  & .cv-strip:not(:hover,:has(:focus-visible)) :is(.cv-btn:not([aria-current]),.cv-new),
+  & .cv-strip:not(:hover,:has(:focus-visible,[role=menu])) :is(.cv-btn:not([aria-current]),.cv-new),
   & .cv-dock:not(:hover,:has(:focus-visible)) .cv-zoom:not(:has(.cv-btn)) {
     position:absolute;top:0;left:0;opacity:0;pointer-events:none;
   }
@@ -176,6 +176,7 @@
   & svg {color:var(--cv-muted)}
   & small {margin-left:auto;color:var(--cv-muted)}
 }
+.cv-shell .cv-row.cv-danger, .cv-shell .cv-danger svg {color:var(--dohc-danger)}
 .cv-pop section {max-height:min(54vh,500px);overflow-y:auto;scrollbar-width:thin;}
 .cv-pop section:not(:empty) {border-block:1px solid var(--cv-line);padding:4px 0;margin:4px 0}
 .cv-option {gap:0;border-radius:10px}
@@ -211,7 +212,7 @@
   width:min(398px,100%);max-height:100%;overflow:auto;
   border-radius:21px;padding:20px;box-shadow:0 20px 70px -15px #18130b36;
   &>header {justify-content:space-between;margin-bottom:14px}
-  &>header h2 {font-size:17px;font-weight:600;letter-spacing:-.025em}
+  &>header h2 {overflow-wrap:anywhere;font-size:17px;font-weight:600;letter-spacing:-.025em}
   &>p {color:var(--cv-muted);line-height:1.6;margin-bottom:18px;}
   &>footer {justify-content:flex-end}
 }

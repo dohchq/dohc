@@ -68,7 +68,14 @@ export function sameCanvas(a: Layout, b: Layout) {
   return a.id === b.id && a.roomId === b.roomId && a.channelName === b.channelName;
 }
 export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
-  if (!sameCanvas(base, disk) || !sameCanvas(base, local)) throw new LayoutConflict();
+  if (
+    base.deleted ||
+    disk.deleted ||
+    local.deleted ||
+    !sameCanvas(base, disk) ||
+    !sameCanvas(base, local)
+  )
+    throw new LayoutConflict();
   function merge<T>(before: T, mine: T, theirs: T) {
     const prior = JSON.stringify(before);
     const next = JSON.stringify(mine);

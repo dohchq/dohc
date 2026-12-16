@@ -46,6 +46,7 @@ const placement = z.strictObject({
 
 export const Layout = z.strictObject({
   version: z.literal(1),
+  deleted: z.literal(true).optional(),
   id: z.uuid(),
   title: z.string().trim().min(1).max(64),
   channelName: z.string().min(1).max(80),

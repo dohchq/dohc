@@ -40,6 +40,8 @@ import {
   Waypoints,
   Palette,
   Maximize,
+  Trash2,
+  RotateCcw,
 } from "lucide-react";
 import {
   ENGINE_STORE_BACKUP_DIR,
@@ -54,6 +56,7 @@ import type {
 import type { NoticeTarget } from "../../notices/noticeTarget";
 import { z } from "zod";
 import { bridge } from "../bridge";
+import type { MenuItem } from "../ui/Menu";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
@@ -129,7 +132,7 @@ type FirstRunProps = {
   onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
 };
 type Sheet =
-  | "rename"
+  | { rename: string }
   | "settings"
   | "agents"
   | "earlier"
@@ -407,7 +410,8 @@ function Desk({
   );
   const [running, setRunning] = useState<View[]>([]);
   const {
-    records,
+    records: allRecords,
+    setDeleted,
     edit,
     insert,
     saving,
@@ -424,15 +428,27 @@ function Desk({
     initial.unavailable,
     running,
   );
+  const records = useMemo(() => allRecords.filter((r) => !r.layout.deleted), [allRecords]);
+  const deleted = useMemo(() => allRecords.filter((r) => r.layout.deleted), [allRecords]);
+  const deletedFolders = useMemo(
+    () => new Set(deleted.map((r) => canvasFolder(r.layout.id))),
+    [deleted],
+  );
   const current =
     records.find((r) => r.layout.id === prefs.current && !prefs.settled.includes(r.layout.id)) ??
     records.find((r) => !prefs.settled.includes(r.layout.id));
   const id = current?.layout.id;
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [sheetOwner, setSheetOwner] = useState<string>();
+  if (sheetOwner !== id && typeof sheet === "string" && sheet !== "settings" && sheet !== "earlier")
+    setSheet(null);
   const [quick, setQuick] = useState<QuickSection>();
   const [list, setList] = useState(false);
   const [menu, setMenu] = useState(false);
-  const [archive, setArchive] = useState(false);
+  const [archive, setArchive] = useState<"Settled" | "Deleted" | null>(null);
+  const renaming =
+    sheet && typeof sheet === "object" && records.find((r) => r.layout.id === sheet.rename);
+  if (sheet && typeof sheet === "object" && !renaming) setSheet(null);
   const [filter, setFilter] = useState("");
   const [recordsFor, setRecordsFor] = useState<string>();
   const [publishRoot, setPublishRoot] = useState<string>();
@@ -647,7 +663,7 @@ function Desk({
     setSheet(null);
     setMenu(false);
     setList(false);
-    setArchive(false);
+    setArchive(null);
     setFilter("");
     setFile("");
     setEarlierTarget(null);
@@ -660,6 +676,7 @@ function Desk({
   }
   function show(next: Sheet) {
     close();
+    setSheetOwner(selected.current);
     setSheet(next);
   }
   function showPublish(path: string) {
@@ -748,7 +765,8 @@ function Desk({
   }, [current, expanded]);
 
   function select(canvas: string) {
-    if (id && id !== canvas) previous.current = id;
+    if (!live.current) return;
+    if (selected.current && selected.current !== canvas) previous.current = selected.current;
     setPrefs((p) => ({ ...p, current: canvas, settled: p.settled.filter((i) => i !== canvas) }));
     setActive(null);
     setFocusRoom(undefined);
@@ -760,7 +778,7 @@ function Desk({
     inFlight.current = true;
     setCreating(true);
     navigateOnCreate.current = true;
-    const plan = starterLayout(records, creatingPlan.current);
+    const plan = starterLayout(allRecords, creatingPlan.current);
     creatingPlan.current = plan;
     const key = localKey + ":pending";
     try {
@@ -798,12 +816,13 @@ function Desk({
       if (live.current) setCreating(false);
     }
   }
-  function settle(canvas: string) {
+  function settle(record: CanvasRecord) {
+    const canvas = record.layout.id;
     const putAway = () => {
       setRunning((all) => all.filter((v) => v.canvas !== canvas));
       setPrefs((p) => ({
         ...p,
-        current: previous.current ?? undefined,
+        current: selected.current === canvas ? (previous.current ?? undefined) : p.current,
         settled: [canvas, ...p.settled],
       }));
       if (id === canvas) {
@@ -814,9 +833,9 @@ function Desk({
       notice("Canvas settled.", () => select(canvas));
     };
     const count = running.filter((v) => v.canvas === canvas).length;
-    if (count || (current && runFor(current)))
+    if (count || runFor(record))
       setConfirm({
-        title: "Settle this canvas?",
+        title: `Settle “${record.layout.title}”?`,
         detail:
           "Open apps will close. Save any unfinished forms first. Running agents and rules will continue.",
         label: "Settle",
@@ -824,13 +843,91 @@ function Desk({
       });
     else putAway();
   }
+  async function changeDeletion(record: CanvasRecord, deleting: boolean) {
+    const { id: canvas, title } = record.layout;
+    try {
+      const saved = await setDeleted(record, deleting);
+      if (!saved || !live.current) return;
+      if (deleting) {
+        setPrefs((p) => ({
+          ...p,
+          current: p.current === canvas ? (previous.current ?? undefined) : p.current,
+          settled: p.settled.filter((v) => v !== canvas),
+        }));
+        notice(`Moved “${title}” to Deleted.`, () => void changeDeletion(saved, false));
+      } else select(canvas);
+    } catch (cause) {
+      if (!live.current) return;
+      report(`Couldn’t ${deleting ? "delete" : "restore"} “${title}”.`, cause, () =>
+        deskCallbackRef.current.retryDeletion(canvas, deleting),
+      );
+    }
+  }
+  function retryDeletion(canvas: string, deleting: boolean) {
+    const target = allRecords.find((r) => r.layout.id === canvas);
+    if (!live.current || !target || !!target.layout.deleted === deleting) return;
+    if (deleting) confirmDelete(target);
+    else void changeDeletion(target, false);
+  }
+  function confirmDelete(record: CanvasRecord) {
+    close();
+    setConfirm({
+      title: `Delete “${record.layout.title}”?`,
+      detail:
+        "This moves the canvas to Deleted on all synced devices. Open apps will close. Save unfinished forms first. Files, lists, apps and the Room stay in your home. Restore it from Canvases → Deleted.",
+      label: "Delete",
+      accept: () => void changeDeletion(record, true),
+    });
+  }
+  function openGroup(name: typeof archive) {
+    setArchive(name);
+    setList(true);
+    setFilter("");
+  }
+  function pin(canvas: string) {
+    setPrefs((p) => ({ ...p, pinned: toggle(p.pinned, canvas) }));
+  }
+  function canvasActions(record: CanvasRecord): MenuItem[] {
+    const canvas = record.layout.id;
+    const pinned = prefs.pinned.includes(canvas);
+    return [
+      {
+        id: "pin",
+        label: pinned ? "Unpin" : "Pin",
+        icon: pinned ? <PinOff size={15} /> : <Pin size={15} />,
+        onSelect: () => {
+          close();
+          pin(canvas);
+        },
+      },
+      {
+        id: "rename",
+        label: "Rename",
+        icon: <PenLine size={15} />,
+        onSelect: () => show({ rename: canvas }),
+      },
+      {
+        id: "settle",
+        label: "Settle canvas",
+        icon: <Archive size={15} />,
+        onSelect: () => settle(record),
+      },
+      {
+        id: "delete",
+        label: "Delete canvas",
+        danger: true,
+        icon: <Trash2 size={15} />,
+        onSelect: () => confirmDelete(record),
+      },
+    ];
+  }
   const settledCount = records.filter((r) => prefs.settled.includes(r.layout.id)).length;
-  const filtered = records
-    .filter(
-      (r) =>
-        prefs.settled.includes(r.layout.id) === archive &&
-        r.layout.title.toLowerCase().includes(filter.trim().toLowerCase()),
-    )
+  const group =
+    archive === "Deleted"
+      ? deleted
+      : records.filter((r) => prefs.settled.includes(r.layout.id) === (archive === "Settled"));
+  const filtered = group
+    .filter((r) => r.layout.title.toLowerCase().includes(filter.trim().toLowerCase()))
     .sort(
       (a, b) =>
         Number(prefs.pinned.includes(b.layout.id)) - Number(prefs.pinned.includes(a.layout.id)),
@@ -935,8 +1032,8 @@ function Desk({
     return <CanvasFile ctx={ctx} sticky={sticky} path={path} revision={changedFiles[path] ?? 0} />;
   }
   const canvasTitles = useMemo(
-    () => new Map(records.map((r) => [canvasFolder(r.layout.id), r.layout.title])),
-    [records],
+    () => new Map(allRecords.map((r) => [canvasFolder(r.layout.id), r.layout.title])),
+    [allRecords],
   );
   const ctx = current && context(current);
   const openChatTarget = useCallback(
@@ -977,14 +1074,9 @@ function Desk({
     void refresh();
     void lookup.retry();
   }, [runtime.versionEpoch, refreshLayouts, refresh, lookup.retry]);
-  const deskCallbackRef = useRef({
-    refresh,
-    ctx,
-    show,
-    close,
-    openChatTarget,
-  });
-  deskCallbackRef.current = { refresh, ctx, show, close, openChatTarget };
+  const deskCallbacks = { refresh, ctx, show, close, openChatTarget, retryDeletion };
+  const deskCallbackRef = useRef(deskCallbacks);
+  deskCallbackRef.current = deskCallbacks;
   const { registerDesk, openHomeFiles } = runtime;
   useEffect(() => {
     registerDesk({
@@ -1269,11 +1361,13 @@ function Desk({
       })}
       {!current && (
         <div className="cv-empty cv-start">
-          <h1>{records.length ? "Ready for another canvas?" : "Your first canvas"}</h1>
+          <h1>{allRecords.length ? "Ready for another canvas?" : "Your first canvas"}</h1>
           <p>
-            {records.length
+            {settledCount
               ? "Reopen a settled canvas or start fresh."
-              : "Bring your apps, files and conversations together."}
+              : deleted.length
+                ? "Restore a deleted canvas or start fresh."
+                : "Bring your apps, files and conversations together."}
           </p>
           <button className="cv-primary" disabled={creating} onClick={() => void create()}>
             <Plus size={16} />
@@ -1289,16 +1383,13 @@ function Desk({
               Browse files
             </button>
           )}
-          {records.length > 0 && (
-            <button
-              className="cv-btn"
-              onClick={() => {
-                setList(true);
-                setArchive(true);
-              }}
-            >
-              Settled canvases
-            </button>
+          {(["Settled", "Deleted"] as const).map(
+            (name) =>
+              (name === "Settled" ? settledCount : deleted.length) > 0 && (
+                <button key={name} className="cv-btn" onClick={() => openGroup(name)}>
+                  {name} canvases
+                </button>
+              ),
           )}
         </div>
       )}
@@ -1315,7 +1406,7 @@ function Desk({
             className="cv-switch"
             onClick={() => {
               setList(!list);
-              setArchive(false);
+              setArchive(null);
               setMenu(false);
               setFilter("");
             }}
@@ -1388,9 +1479,9 @@ function Desk({
         {list && (
           <div className="cv-pop cv-glass">
             {archive ? (
-              <button className="cv-row" onClick={() => setArchive(false)}>
+              <button className="cv-row" onClick={() => openGroup(null)}>
                 <ChevronLeft size={15} />
-                Settled
+                {archive}
               </button>
             ) : (
               <button className="cv-row" disabled={creating} onClick={() => void create()}>
@@ -1398,7 +1489,7 @@ function Desk({
                 New canvas
               </button>
             )}
-            {records.length > 6 && (
+            {(group.length > 6 || filter) && (
               <input
                 type="search"
                 aria-label="Filter canvases"
@@ -1410,6 +1501,20 @@ function Desk({
             <section>
               {filtered.map((r) => {
                 const { layout } = r;
+                if (layout.deleted)
+                  return (
+                    <div key={layout.id} className="cv-option">
+                      <button
+                        className="cv-row"
+                        aria-label={`Restore ${layout.title}`}
+                        onClick={() => void changeDeletion(r, false)}
+                      >
+                        <RotateCcw size={15} />
+                        <span>{layout.title}</span>
+                        <small>Restore</small>
+                      </button>
+                    </div>
+                  );
                 return (
                   <div key={layout.id} className="cv-option" data-active={layout.id === id}>
                     <button className="cv-row" onClick={() => select(layout.id)}>
@@ -1422,13 +1527,19 @@ function Desk({
                       {runFor(r) && <small>Running</small>}
                       {id === layout.id && <Check size={14} />}
                     </button>
-                    {!archive && (
+                    {archive ? (
+                      <button
+                        className="cv-icon"
+                        aria-label={`Delete ${layout.title}`}
+                        onClick={() => confirmDelete(r)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    ) : (
                       <button
                         className="cv-icon"
                         aria-label={prefs.pinned.includes(layout.id) ? "Unpin" : "Pin"}
-                        onClick={() =>
-                          setPrefs((p) => ({ ...p, pinned: toggle(p.pinned, layout.id) }))
-                        }
+                        onClick={() => pin(layout.id)}
                       >
                         {prefs.pinned.includes(layout.id) ? (
                           <PinOff size={14} />
@@ -1442,15 +1553,15 @@ function Desk({
               })}
             </section>
             {!archive && settledCount > 0 && (
-              <button
-                className="cv-row"
-                onClick={() => {
-                  setArchive(true);
-                  setFilter("");
-                }}
-              >
+              <button className="cv-row" onClick={() => openGroup("Settled")}>
                 <Archive size={15} />
                 Settled <small>{settledCount}</small>
+              </button>
+            )}
+            {!archive && deleted.length > 0 && (
+              <button className="cv-row" onClick={() => openGroup("Deleted")}>
+                <Trash2 size={15} />
+                Deleted <small>{deleted.length}</small>
               </button>
             )}
             {unavailableIds.length > 0 && (
@@ -1475,18 +1586,17 @@ function Desk({
         )}
         {menu && (
           <div className="cv-pop cv-menu cv-glass">
-            {id && (
-              <>
-                <button className="cv-row" onClick={() => show("rename")}>
-                  <PenLine size={15} />
-                  Rename
+            {current &&
+              canvasActions(current).map((action) => (
+                <button
+                  key={action.id}
+                  className={action.danger ? "cv-row cv-danger" : "cv-row"}
+                  onClick={action.onSelect}
+                >
+                  {action.icon}
+                  {action.label}
                 </button>
-                <button className="cv-row" onClick={() => settle(id)}>
-                  <Archive size={15} />
-                  Settle canvas
-                </button>
-              </>
-            )}
+              ))}
             <button
               className="cv-row"
               data-testid="canvas-menu-home-files"
@@ -1524,14 +1634,17 @@ function Desk({
           expanded={!!expanded}
           focusMode={focusMode}
           toggleFocus={() => setFocusMode((v) => !v)}
-          tabs={records
-            .map(({ layout }, i) => ({
-              id: layout.id,
-              title: layout.title,
+          tabs={allRecords
+            .map((record, i) => ({
+              id: record.layout.id,
+              title: record.layout.title,
+              deleted: record.layout.deleted,
+              actions: () => canvasActions(record),
               style:
-                prefs.styles?.[layout.id] ?? palette[(records.length - 1 - i) % palette.length],
+                prefs.styles?.[record.layout.id] ??
+                palette[(allRecords.length - 1 - i) % palette.length],
             }))
-            .filter((t) => !prefs.settled.includes(t.id))
+            .filter((t) => !t.deleted && !prefs.settled.includes(t.id))
             .sort(
               (a, b) => Number(prefs.pinned.includes(b.id)) - Number(prefs.pinned.includes(a.id)),
             )}
@@ -1616,7 +1729,7 @@ function Desk({
               />
             </Panel>
           )}
-          {sheet === "rename" && id && (
+          {renaming && (
             <Panel title="Rename canvas" close={close}>
               <form
                 className="cv-form"
@@ -1624,7 +1737,7 @@ function Desk({
                   e.preventDefault();
                   const title = String(new FormData(e.currentTarget).get("title")).trim();
                   if (!title) return;
-                  edit(id, (v) => ({ ...v, title }));
+                  edit(renaming.layout.id, (v) => ({ ...v, title }));
                   close();
                 }}
               >
@@ -1635,7 +1748,7 @@ function Desk({
                   maxLength={64}
                   aria-label="Canvas name"
                   placeholder="Canvas name"
-                  defaultValue={ctx?.title}
+                  defaultValue={renaming.layout.title}
                 />
                 <button className="cv-primary">Save</button>
               </form>
@@ -1647,6 +1760,7 @@ function Desk({
               close={close}
               initialSection={quick}
               search={sheet === "find"}
+              deletedFolders={deletedFolders}
               onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
               filePath={file || undefined}
               preview={(path) => viewer(ctx, path)}
@@ -1861,13 +1975,19 @@ function Desk({
               close={() => setLater(review)}
             >
               <p>
-                Saved “{recovery.disk.layout.title}” has {widgetCount(recovery.disk.layout)}.
-                Restoring gives you “{restored.title}” with {widgetCount(restored)}.{" "}
-                {merged
-                  ? "Restoring combines your edits with the saved layout."
-                  : "Restoring replaces the saved layout and title."}{" "}
-                Keeping the saved layout discards your version. Files, data and messages stay the
-                same.
+                {recovery.disk.layout.deleted ? (
+                  "This canvas was deleted on another device or in another window. Restoring your draft brings it back. Keep saved to accept the deletion."
+                ) : (
+                  <>
+                    Saved “{recovery.disk.layout.title}” has {widgetCount(recovery.disk.layout)}.
+                    Restoring gives you “{restored.title}” with {widgetCount(restored)}.{" "}
+                    {merged
+                      ? "Restoring combines your edits with the saved layout."
+                      : "Restoring replaces the saved layout and title."}{" "}
+                    Keeping the saved layout discards your version. Files, data and messages stay
+                    the same.
+                  </>
+                )}
               </p>
               {unreadable && (
                 <p>Can’t read the saved layout. Repair the canvas file and its Room to continue.</p>

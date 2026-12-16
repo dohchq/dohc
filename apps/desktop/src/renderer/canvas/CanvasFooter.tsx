@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
+import { isContextMenuKey } from "../ui/keys";
+import { Menu, type MenuItem } from "../ui/Menu";
 import { importCanvasFiles } from "./canvasImport";
 import type { CanvasContext } from "./types";
 
@@ -82,7 +84,7 @@ export function CanvasFooter({
   ctx: CanvasContext;
   id: string;
   expanded: boolean;
-  tabs: { id: string; title: string; style?: Style }[];
+  tabs: { id: string; title: string; style?: Style; actions: () => MenuItem[] }[];
   select: (id: string) => void;
   create: () => void;
   creating: boolean;
@@ -92,6 +94,13 @@ export function CanvasFooter({
   const current = useRef<HTMLButtonElement>(null);
   const plus = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const [menu, setMenu] = useState<{
+    id: string;
+    at: { x: number; y: number };
+    keyboard: boolean;
+  }>();
+  const target = menu && tabs.find((tab) => tab.id === menu.id);
+  if (menu && !target) setMenu(undefined);
   useLayoutEffect(() => {
     current.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     setOpen(false);
@@ -114,6 +123,23 @@ export function CanvasFooter({
               aria-current={tab.id === id ? "page" : undefined}
               className="cv-btn"
               title={tab.title}
+              aria-haspopup="menu"
+              aria-expanded={target?.id === tab.id}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                setMenu({
+                  id: tab.id,
+                  at: { x: event.clientX, y: event.clientY },
+                  keyboard: false,
+                });
+              }}
+              onKeyDown={(event) => {
+                if (!isContextMenuKey(event)) return;
+                event.preventDefault();
+                const box = event.currentTarget.getBoundingClientRect();
+                setMenu({ id: tab.id, at: { x: box.left, y: box.top }, keyboard: true });
+              }}
               onClick={() => {
                 if (expanded || tab.id !== id) select(tab.id);
               }}
@@ -124,6 +150,19 @@ export function CanvasFooter({
             </button>
           ))}
         </nav>
+        {menu && target && (
+          <Menu
+            key={target.id}
+            label={target.title}
+            open
+            topLayer
+            width={180}
+            at={menu.at}
+            fromKeyboard={menu.keyboard}
+            onOpenChange={() => setMenu(undefined)}
+            items={target.actions()}
+          />
+        )}
         <button
           className="cv-icon cv-new"
           aria-label="New canvas"

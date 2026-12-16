@@ -977,6 +977,18 @@ describe("CLI socket server", () => {
     slot.run.depth = 1;
     await expect(invokeAny("canvasRead", reader)).rejects.toThrow(/private canvas Room/);
     slot.run.depth = 0;
+    const deleted = JSON.stringify({ ...layout, deleted: true });
+    await writeFile(target, deleted);
+    await expect(readCanvas(mcp)).resolves.toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/deleted/i),
+    });
+    await expect(placeWidget(mcp, { reference })).resolves.toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/deleted/i),
+    });
+    expect(await readFile(target, "utf8")).toBe(deleted);
+    await writeFile(target, JSON.stringify(layout));
     await expect(readCanvas(mcp)).resolves.toEqual({ title: "Requests", folder, references: [] });
     await expect(
       invokeAny("canvasPlace", { ...reader, reference: "B".repeat(43) }),
