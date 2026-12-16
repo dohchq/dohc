@@ -1308,6 +1308,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       )}
       {editingFields && (
         <CollectionFieldsDialog
+          canvas={!!props.placementView}
           workspaceId={workspaceId}
           dataset={dataset}
           tableId={tableId}

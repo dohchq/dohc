@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { ImportWorkspaceFilesResult } from "../../ipc/bridgeContract";
 import { collectionsRefusalError } from "../../ipc/errorWords";
 import { deferred } from "../../testing/deferred";
@@ -32,45 +33,52 @@ const api = vi.hoisted(() => ({
       },
     ],
   })),
-  dataset: vi.fn(async ({ after }: { after?: string }) => ({
-    kind: "list",
-    nextCursor: after ? null : "second",
-    datasets: after
-      ? [
-          {
-            datasetId: "stock",
-            datasetPath: "orders/dataset.json",
-            name: "Stock",
-            operations: [
-              { kind: "read", readOnly: true, tableId: "item", fieldIds: ["status", "due"] },
-            ],
-            tables: [
-              {
-                tableId: "item",
-                name: "Items",
-                fields: [
-                  { fieldId: "status", name: "Status", type: "select", options: ["Open", "Done"] },
-                  { fieldId: "due", name: "Due", type: "date" },
-                  { fieldId: "internal", name: "Internal", type: "date" },
-                ],
-              },
-            ],
-          },
-        ]
-      : [
-          {
-            datasetId: "old",
-            datasetPath: "archive/dataset.json",
-            archived: true,
-            tables: [{ tableId: "old", name: "Archived" }],
-          },
-          {
-            datasetId: "wrong",
-            datasetPath: null,
-            tables: [{ tableId: "bad", name: "Ambiguous" }],
-          },
-        ],
-  })),
+  dataset: vi.fn<(input: { after?: string; action?: string }) => Promise<unknown>>(
+    async ({ after }) => ({
+      kind: "list",
+      nextCursor: after ? null : "second",
+      datasets: after
+        ? [
+            {
+              datasetId: "stock",
+              datasetPath: "orders/dataset.json",
+              name: "Stock",
+              operations: [
+                { kind: "read", readOnly: true, tableId: "item", fieldIds: ["status", "due"] },
+              ],
+              tables: [
+                {
+                  tableId: "item",
+                  name: "Items",
+                  fields: [
+                    {
+                      fieldId: "status",
+                      name: "Status",
+                      type: "select",
+                      options: ["Open", "Done"],
+                    },
+                    { fieldId: "due", name: "Due", type: "date" },
+                    { fieldId: "internal", name: "Internal", type: "date" },
+                  ],
+                },
+              ],
+            },
+          ]
+        : [
+            {
+              datasetId: "old",
+              datasetPath: "archive/dataset.json",
+              archived: true,
+              tables: [{ tableId: "old", name: "Archived" }],
+            },
+            {
+              datasetId: "wrong",
+              datasetPath: null,
+              tables: [{ tableId: "bad", name: "Ambiguous" }],
+            },
+          ],
+    }),
+  ),
   importWorkspaceFiles: vi.fn<() => Promise<ImportWorkspaceFilesResult>>(),
   getDroppedFilePaths: ([file]: File[]) => (file.name === "virtual" ? [] : ["C:/in/" + file.name]),
   createWorkspaceFile: vi.fn(async ({ relativePath }: { relativePath: string }) => ({
@@ -80,6 +88,7 @@ const api = vi.hoisted(() => ({
   keepCollectionsHere: vi.fn(async () => ({ kept: true })),
 }));
 vi.mock("../bridge", () => ({ bridge: () => api }));
+const listed = api.dataset.getMockImplementation()!;
 
 const folder = "canvas-f0d85ec8-19ab-4aea-848a-e059e96b6a80";
 function context() {
@@ -121,7 +130,140 @@ function picker() {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  api.dataset.mockImplementation(listed);
 });
+
+// A fresh home: no lists yet, and creation approves exactly the definition it was sent.
+function emptyHome() {
+  api.dataset.mockImplementation(async (input) =>
+    input.action === "create"
+      ? {
+          kind: "approved",
+          revision: {
+            datasetId: (input as { definition: DatasetDefinition }).definition.datasetId,
+            definition: (input as { definition: DatasetDefinition }).definition,
+          },
+        }
+      : { kind: "list", nextCursor: null, datasets: [] },
+  );
+  return picker();
+}
+const created = () =>
+  (
+    api.dataset.mock.calls.find(([input]) => input.action === "create")![0] as {
+      definition: DatasetDefinition;
+    }
+  ).definition;
+
+it("starts a blank table, board or calendar from an empty home and places it", async () => {
+  for (const [section, view] of [
+    ["Table", undefined],
+    ["Board", "board"],
+    ["Calendar", "calendar"],
+  ] as const) {
+    const { ctx, close } = emptyHome();
+    fireEvent.click(screen.getByRole("button", { name: section }));
+    expect(screen.queryByRole("status")?.textContent ?? "").not.toMatch(/needs|approved/);
+    fireEvent.click(await screen.findByRole("button", { name: /^New / }));
+    expect(screen.getByRole("heading").textContent).toBe("New " + section.toLowerCase());
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Tasks" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    const definition = created();
+    const [table] = definition.tables;
+    expect(definition.schemaPath).toBe("Tasks/schema.sql");
+    expect(ctx.open).toHaveBeenCalledExactlyOnceWith({
+      kind: "table",
+      path: "Tasks/dataset.json",
+      datasetId: definition.datasetId,
+      tableId: table!.tableId,
+      ...(view && { view: { kind: view, field: table!.fields[2]!.fieldId } }),
+    });
+    expect(ctx.refresh).toHaveBeenCalled();
+    cleanup();
+    vi.clearAllMocks();
+  }
+});
+
+it("keeps a taken name and a refused store from creating anything", async () => {
+  emptyHome();
+  fireEvent.click(screen.getByRole("button", { name: "Board" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New board" }));
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Orders" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Orders is already in this home. Choose another name.",
+  );
+  cleanup();
+  api.dataset.mockRejectedValueOnce(
+    collectionsRefusalError({ kind: "unclaimed", words: "Choose a computer." }),
+  );
+  picker();
+  fireEvent.click(screen.getByRole("button", { name: "Table" }));
+  const choose = await screen.findByRole("button", { name: "Use this computer" });
+  expect(screen.queryByRole("button", { name: "New table" })).toBeNull();
+  fireEvent.click(choose);
+  await screen.findByRole("button", { name: "New table" });
+  expect(api.dataset.mock.calls.some(([input]) => input.action === "create")).toBe(false);
+});
+
+it("keeps the draft when creation is refused and creates only after the person retries", async () => {
+  const { close } = emptyHome();
+  const creates = () => api.dataset.mock.calls.filter(([input]) => input.action === "create");
+  fireEvent.click(screen.getByRole("button", { name: "Table" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New table" }));
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Tasks" } });
+  api.dataset.mockRejectedValueOnce(
+    collectionsRefusalError({ kind: "unclaimed", words: "Choose a computer." }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  const consent = await screen.findByRole("button", { name: "Use this computer" });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Try again" }).disabled).toBe(true);
+  fireEvent.click(consent);
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(api.keepCollectionsHere).toHaveBeenCalledOnce();
+  expect(creates()).toHaveLength(1);
+  expect(close).not.toHaveBeenCalled();
+  expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Tasks");
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(creates()).toHaveLength(2);
+  expect(creates()[1]![0]).toEqual(creates()[0]![0]);
+});
+
+it.each([
+  new Error("Source capture interrupted."),
+  collectionsRefusalError({ kind: "changed", words: "Storage changed while saving." }),
+])(
+  "retries with the original definition after writing source files and receiving %s",
+  async (error) => {
+    const { ctx, close } = emptyHome();
+    fireEvent.click(screen.getByRole("button", { name: "Calendar" }));
+    fireEvent.change(screen.getByLabelText("Search library"), { target: { value: "Trips" } });
+    fireEvent.click(await screen.findByRole("button", { name: "New calendar" }));
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value).toBe("Trips");
+    const pending = deferred<never>();
+    api.dataset.mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Close" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Board" }).disabled).toBe(true);
+    const definition = created();
+    ctx.files = [{ path: "Trips/schema.sql", kind: "file" }];
+    pending.reject(error);
+    await screen.findByRole("alert");
+    const retry = screen.getByRole<HTMLButtonElement>("button", { name: "Try again" });
+    expect(retry.disabled).toBe(false);
+    fireEvent.click(retry);
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(api.dataset).toHaveBeenLastCalledWith({
+      action: "create",
+      workspaceId: "home",
+      definition,
+    });
+    expect(ctx.open).toHaveBeenCalledOnce();
+  },
+);
 
 it("offers the local table choice on an attached folder and waits for consent", async () => {
   api.dataset.mockRejectedValueOnce(
@@ -163,14 +305,12 @@ it("uses the current search to place an app by keyboard", async () => {
   expect(ctx.open).toHaveBeenCalledWith({ kind: "app", path: "orders" });
 });
 
-it("asks for the board grouping and opens a calendar with the one readable date", async () => {
+it("prefers the only readable choice for a board and the one readable date for a calendar", async () => {
   const { ctx } = picker();
   await screen.findByText("Items");
   fireEvent.click(screen.getByRole("button", { name: "Board" }));
   fireEvent.click(screen.getByText("Items"));
   expect(screen.queryByText("Internal")).toBeNull();
-  expect(ctx.open).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText("Status"));
   expect(ctx.open).toHaveBeenCalledWith(
     expect.objectContaining({ tableId: "item", view: { kind: "board", field: "status" } }),
   );
@@ -181,6 +321,38 @@ it("asks for the board grouping and opens a calendar with the one readable date"
   fireEvent.click(screen.getByText("Items"));
   expect(calendar.ctx.open).toHaveBeenCalledWith(
     expect.objectContaining({ tableId: "item", view: { kind: "calendar", field: "due" } }),
+  );
+});
+
+it("lets a person choose when several choice fields are readable", async () => {
+  const fields = ["Stage", "Priority"].map((name) => ({
+    name,
+    fieldId: name,
+    type: "select",
+    options: ["One", "Two"],
+  }));
+  api.dataset.mockResolvedValueOnce({
+    kind: "list",
+    nextCursor: null,
+    datasets: [
+      {
+        datasetId: "a",
+        datasetPath: "Work/dataset.json",
+        name: "Work",
+        operations: [
+          { kind: "read", readOnly: true, tableId: "task", fieldIds: ["Stage", "Priority"] },
+        ],
+        tables: [{ tableId: "task", name: "Tasks", fields }],
+      },
+    ],
+  });
+  const { ctx } = picker();
+  fireEvent.click(screen.getByRole("button", { name: "Board" }));
+  fireEvent.click(await screen.findByText("Tasks"));
+  expect(ctx.open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Priority"));
+  expect(ctx.open).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ view: { kind: "board", field: "Priority" } }),
   );
 });
 

@@ -1,6 +1,6 @@
 import { Ellipsis } from "lucide-react";
 import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
-import { Menu, type MenuEntry } from "../ui/Menu";
+import { Menu, type MenuEntry, type MenuItem } from "../ui/Menu";
 import type { CollectionTableView } from "../collectionTableViews";
 
 type ViewKind = CollectionTableView["kind"];
@@ -8,6 +8,7 @@ type Views = {
   kinds: readonly ViewKind[];
   current: ViewKind;
   disabled: boolean;
+  fields?: MenuItem;
   select: (kind: ViewKind) => void;
 };
 
@@ -52,6 +53,7 @@ export function WidgetFrame({
     }
     items.push("separator");
   }
+  if (views?.fields) items.push(views.fields, "separator");
   return (
     <>
       <div className="cv-head">

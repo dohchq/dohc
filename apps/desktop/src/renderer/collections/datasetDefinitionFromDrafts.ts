@@ -7,6 +7,13 @@ import type {
 } from "@dohc/security-contract/dataset";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 
+/** Defaults for new lists and for adding the same fields to an existing list. */
+export const listDefaults = {
+  table: { first: "Name", field: "", options: "" },
+  board: { first: "Name", field: "Status", options: "To do, Doing, Done" },
+  calendar: { first: "Name", field: "Date", options: "" },
+};
+
 export interface TransactionalFieldDraft {
   name: string;
   type: Exclude<DatasetColumnFieldType, "relation" | "vector">;

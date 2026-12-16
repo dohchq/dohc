@@ -22,11 +22,13 @@ import {
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
 import {
+  HELD_COLLECTIONS_REFUSALS,
   KEEPABLE_COLLECTIONS_REFUSALS,
   readCollectionsRefusal,
   USE_THIS_COMPUTER,
 } from "../../ipc/errorWords";
 import { useRequestSequence } from "../useRequestSequence";
+import { boardGroup } from "../transactionalCollectionModel";
 import { ipcErrorMessage } from "../ipcError";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
@@ -42,6 +44,8 @@ import {
   readTables,
   type LibraryItem,
 } from "./canvasLibrary";
+import { listDefaults } from "../collections/datasetDefinitionFromDrafts";
+import { createList, planList, type ListKind, type ListPlan } from "./canvasNewList";
 import type { CanvasContext, Source } from "./types";
 import "./add.css";
 
@@ -140,10 +144,122 @@ function NewFolder({
   );
 }
 
-export function KeepTablesHere({ ctx, onKept }: { ctx: CanvasContext; onKept: () => void }) {
+const fieldLabels = { table: "", board: "Group by", calendar: "Date field" };
+
+function NewList({
+  ctx,
+  kind,
+  name,
+  busy,
+  setBusy,
+  onKept,
+  done,
+}: {
+  ctx: CanvasContext;
+  kind: ListKind;
+  name: string;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  onKept: () => void;
+  done: () => void;
+}) {
+  const [draft, setDraft] = useState({ ...listDefaults[kind], name });
+  const [error, setError] = useState<unknown>(null);
+  const [retry, setRetry] = useState<ListPlan>();
+  const refusal = readCollectionsRefusal(error);
+  const held = !!refusal && HELD_COLLECTIONS_REFUSALS.includes(refusal.kind);
+  const requests = useRequestSequence([ctx.workspaceId, ctx.folder]);
+  const taken = (folder: string) => {
+    const key = folder.toLowerCase();
+    const matches = (path: string) => path.split("/", 1)[0]!.toLowerCase() === key;
+    return ctx.folders.some(matches) || ctx.files.some((file) => matches(file.path));
+  };
+  async function create() {
+    if (busy || held) return;
+    // An interrupted create may have already written files. Only the identical definition can finish it.
+    const plan = retry ?? planList(kind, draft, taken, bridge().platform);
+    if ("error" in plan) return setError(plan.error);
+    const token = requests.next();
+    setBusy(true);
+    setError(null);
+    try {
+      const source = await createList(ctx.workspaceId, plan);
+      if (!requests.isCurrent(token)) return;
+      ctx.refresh();
+      ctx.open(source);
+      done();
+    } catch (cause) {
+      if (!requests.isCurrent(token)) return;
+      ctx.refresh();
+      setRetry(plan);
+      setError(cause);
+      setBusy(false);
+    }
+  }
+  const field = (key: keyof typeof draft, label: string, placeholder?: string) => (
+    <label>
+      {label}
+      <input
+        value={draft[key]}
+        placeholder={placeholder}
+        required={key !== "options" || kind === "board"}
+        disabled={busy}
+        autoFocus={key === "name"}
+        onChange={(event) => {
+          setDraft({ ...draft, [key]: event.target.value });
+          setRetry(undefined);
+          setError(null);
+        }}
+      />
+    </label>
+  );
+  return (
+    <form
+      className="cv-list-form"
+      // planList says what to fix in the form's own alert, not the browser's bubble.
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        void create();
+      }}
+    >
+      {field("name", "Name", "Tasks")}
+      {field("first", "First field")}
+      {kind !== "table" && field("field", fieldLabels[kind])}
+      {kind === "board" && field("options", "Columns", "To do, Doing, Done")}
+      {error !== null && (
+        <p role="alert">
+          {typeof error === "string"
+            ? error
+            : refusal
+              ? refusal.words
+              : ipcErrorMessage(error, "Couldn’t create the list.")}
+          {refusal && KEEPABLE_COLLECTIONS_REFUSALS.includes(refusal.kind) && (
+            <KeepTablesHere
+              ctx={ctx}
+              onKept={() => {
+                setError(null);
+                onKept();
+              }}
+            />
+          )}
+        </p>
+      )}
+      <footer>
+        <small>Saved in your Library for any canvas</small>
+        <button type="submit" disabled={busy || held}>
+          <Plus size={15} />
+          {busy ? "Creating…" : retry && error ? "Try again" : "Create"}
+        </button>
+      </footer>
+    </form>
+  );
+}
+
+export function useKeepTablesHere(ctx: CanvasContext) {
   const requests = useRequestSequence([ctx.workspaceId]);
   const [busy, setBusy] = useState(false);
-  async function keep() {
+  async function keep(onKept: () => void) {
     const token = requests.next();
     setBusy(true);
     try {
@@ -151,13 +267,18 @@ export function KeepTablesHere({ ctx, onKept }: { ctx: CanvasContext; onKept: ()
       if (kept && requests.isCurrent(token)) onKept();
     } catch (error) {
       if (requests.isCurrent(token))
-        ctx.report("Couldn't keep the tables on this computer.", error, keep);
+        ctx.report("Couldn't keep the tables on this computer.", error, () => void keep(onKept));
     } finally {
       if (requests.isCurrent(token)) setBusy(false);
     }
   }
+  return { busy, keep };
+}
+
+export function KeepTablesHere({ ctx, onKept }: { ctx: CanvasContext; onKept: () => void }) {
+  const { busy, keep } = useKeepTablesHere(ctx);
   return (
-    <button disabled={busy} onClick={keep}>
+    <button type="button" disabled={busy} onClick={() => void keep(onKept)}>
       {USE_THIS_COMPUTER}
     </button>
   );
@@ -180,6 +301,8 @@ export function CanvasAdd({
   const [choosing, choose] = useState<Extract<Source, { kind: "table" }>>();
   const [filter, setFilter] = useState("");
   const [creating, setCreating] = useState(false);
+  const [drafting, setDrafting] = useState(false);
+  const [savingList, setSavingList] = useState(false);
   const [limit, setLimit] = useState(60);
   const session = useWorkspaceSession();
   const search = useRef<HTMLInputElement>(null);
@@ -200,6 +323,7 @@ export function CanvasAdd({
   const browsing = section === "Files";
   const library = section === "Library";
   const layout = section === "Board" ? "board" : section === "Calendar" ? "calendar" : null;
+  const listKind: ListKind | null = section === "Table" ? "table" : layout;
   const choosingFor =
     choosing &&
     tables.value?.find(
@@ -258,7 +382,15 @@ export function CanvasAdd({
             ...item,
             source: {
               ...item.source,
-              view: { kind: layout, field: fields.length === 1 ? fields[0]!.fieldId : undefined },
+              view: {
+                kind: layout,
+                field:
+                  layout === "board"
+                    ? boardGroup(fields)
+                    : fields.length === 1
+                      ? fields[0]!.fieldId
+                      : undefined,
+              },
             },
           });
         }
@@ -311,11 +443,12 @@ export function CanvasAdd({
     setFilter("");
     select(undefined);
     setCreating(false);
+    setDrafting(false);
     setLimit(60);
   }
   useLayoutEffect(() => {
     if (!creating) search.current?.focus();
-  }, [section, folder, selected, creating, choosing]);
+  }, [section, folder, selected, creating, choosing, drafting]);
 
   function add(source: Source) {
     if (layout && source.kind === "table" && !source.view?.field) {
@@ -334,19 +467,35 @@ export function CanvasAdd({
     ...(section === "Apps" && !canKeep ? [] : [tables]),
   ];
   const pending = queries.some((query) => query.pending);
-  const heading = choosingFor
-    ? layout === "board"
-      ? `Group ${choosingFor.title} by`
-      : `Date for ${choosingFor.title}`
-    : selected
-      ? basenameOf(selected)
-      : spotlight
-        ? "Search"
-        : library
-          ? "Add to canvas"
-          : browsing && folder
-            ? folderTitle
-            : section;
+  const drafted = drafting && listKind;
+  const fresh = listKind && !choosingFor && tables.value && tables.error === null && (
+    <button
+      className="cv-add-entry"
+      aria-label={`New ${listKind}`}
+      onClick={() => setDrafting(true)}
+    >
+      <span className="cv-art" data-art={listKind} data-new aria-hidden>
+        <Plus size={30} />
+      </span>
+      <span>New {listKind}</span>
+      <small>Blank list</small>
+    </button>
+  );
+  const heading = drafted
+    ? `New ${drafted}`
+    : choosingFor
+      ? layout === "board"
+        ? `Group ${choosingFor.title} by`
+        : `Date for ${choosingFor.title}`
+      : selected
+        ? basenameOf(selected)
+        : spotlight
+          ? "Search"
+          : library
+            ? "Add to canvas"
+            : browsing && folder
+              ? folderTitle
+              : section;
   const placeholder = choosingFor
     ? "Search fields"
     : spotlight
@@ -356,7 +505,7 @@ export function CanvasAdd({
         : "Search library";
   return (
     <Overlay
-      onClose={close}
+      onClose={savingList ? undefined : close}
       panelProps={{
         ...dialogPanel(spotlight ? "Search" : "Add to canvas"),
         className: spotlight || selected ? "cv-add" : "cv-add cv-library",
@@ -364,11 +513,13 @@ export function CanvasAdd({
     >
       {(!spotlight || selected) && (
         <div className="cv-add-head">
-          {(choosingFor || selected || (browsing && folder)) && (
+          {(drafted || choosingFor || selected || (browsing && folder)) && (
             <button
               aria-label="Back"
+              disabled={savingList}
               onClick={() => {
-                if (choosingFor) navigate(section);
+                if (drafted) setDrafting(false);
+                else if (choosingFor) navigate(section);
                 else if (selected) select(undefined);
                 else if (browsing && folder) navigate("Files", dirnameOf(folder));
                 else navigate("Library");
@@ -378,7 +529,7 @@ export function CanvasAdd({
             </button>
           )}
           <h2 title={selected || folder}>{heading}</h2>
-          <button aria-label="Close" onClick={close}>
+          <button aria-label="Close" disabled={savingList} onClick={close}>
             <X size={17} />
           </button>
         </div>
@@ -387,13 +538,19 @@ export function CanvasAdd({
         <nav className="cv-categories" aria-label="Categories">
           {[{ name: "Library" as const, icon: LayoutGrid }, ...sections].map(
             ({ name, icon: Icon }) => (
-              <button key={name} aria-pressed={section === name} onClick={() => navigate(name)}>
+              <button
+                key={name}
+                disabled={savingList}
+                aria-pressed={section === name}
+                onClick={() => navigate(name)}
+              >
                 <Icon size={17} />
                 {name}
               </button>
             ),
           )}
           <button
+            disabled={savingList}
             onClick={() => {
               close();
               void importCanvasFiles(ctx);
@@ -417,6 +574,18 @@ export function CanvasAdd({
             </button>
           </div>
         </>
+      ) : drafted ? (
+        <div className="cv-add-body">
+          <NewList
+            ctx={ctx}
+            kind={drafted}
+            name={filter.trim()}
+            busy={savingList}
+            setBusy={setSavingList}
+            onKept={tables.retry}
+            done={close}
+          />
+        </div>
       ) : (
         <>
           <div className="cv-add-body">
@@ -540,6 +709,7 @@ export function CanvasAdd({
                   </small>
                 </button>
               )}
+              {!needle && fresh}
               {list.slice(0, limit).map((item) => {
                 if ("folder" in item)
                   return (
@@ -638,6 +808,7 @@ export function CanvasAdd({
               {list.length > limit && (
                 <button onClick={() => setLimit(limit + 60)}>Show more</button>
               )}
+              {needle && fresh}
               {pending && <p role="status">Loading…</p>}
               {queries.map(
                 (query, i) =>
@@ -668,6 +839,7 @@ export function CanvasAdd({
                   !spotlight &&
                   ["sticky note", "room"].some((t) => t.includes(needle))
                 ) &&
+                !(fresh && !needle) &&
                 !pending &&
                 queries.every((query) => !query.error) && (
                   <p role="status">
@@ -677,13 +849,7 @@ export function CanvasAdd({
                         ? "This folder is empty."
                         : library
                           ? "Add a file from your device to get started."
-                          : section === "Apps"
-                            ? "No apps in this folder yet."
-                            : layout === "calendar"
-                              ? "Calendar needs a list with a date field."
-                              : layout === "board"
-                                ? "Board needs a list with a field to group by."
-                                : "No approved tables yet."}
+                          : "No apps in this folder yet."}
                   </p>
                 )}
             </div>

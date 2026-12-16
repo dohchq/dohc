@@ -107,6 +107,8 @@ import type {
   CollectionResourceScope,
 } from "./transactionalCollectionResources";
 import {
+  boardGroup,
+  tableRead,
   cannotTake,
   display,
   emptyValue,
@@ -639,7 +641,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const operations = dataset.operations.filter(
     (operation) => operation.tableId === tableId && (!offline || operation.readOnly),
   );
-  const read = operations.find((operation) => operation.kind === "read" && operation.readOnly);
+  const read = tableRead(operations, tableId);
   const create = operations.find((operation) => operation.kind === "create" && !operation.readOnly);
   const remove = operations.find((operation) => operation.kind === "delete" && !operation.readOnly);
   const fields =
@@ -685,14 +687,27 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // Rises when a field change leaves a board or calendar holding groups, months or values of the old fields, so it opens afresh.
   const [visualEpoch, setVisualEpoch] = useState(0);
   const visual = selectedView?.kind === "board" || selectedView?.kind === "calendar";
-  // A calendar uses its date field, or the first one when that is gone or was never chosen, so adding a date field shows it.
+  const calendarDay = useRef<string | null>(null);
+  const groupable = fields.filter(supportsSort);
   const dateFields = fields.filter((field) => field.type === "date");
-  const shownView =
-    !placement &&
+  // Resolve a newly added field only when unambiguous. Never redirect a saved placement to
+  // a different field if access to its original field changed.
+  let shownView = selectedView;
+  if (
     selectedView?.kind === "calendar" &&
-    !dateFields.some((field) => field.fieldId === selectedView.dateField)
-      ? { ...selectedView, dateField: dateFields[0]?.fieldId }
-      : selectedView;
+    (placement
+      ? !selectedView.dateField && dateFields.length === 1
+      : !dateFields.some((field) => field.fieldId === selectedView.dateField))
+  ) {
+    shownView = { ...selectedView, dateField: dateFields[0]?.fieldId };
+  } else if (placement && selectedView?.kind === "board" && !selectedView.groupBy) {
+    const groupBy = boardGroup(groupable);
+    if (groupBy) shownView = { ...selectedView, groupBy };
+  }
+  // Pin an unambiguous choice so another field won't displace it and + can find this widget again.
+  useLayoutEffect(() => {
+    if (placement && shownView && shownView !== placement.value) placement.change(shownView);
+  }, [placement, shownView]);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState<Query>({ after: null, search: "" });
   function changeQuery(next: Query) {
@@ -2629,7 +2644,19 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     onError,
   };
   const rowHosted = !visual && page !== null && canCreate === true && !needsPanel;
-  const startRecord = rowHosted ? startRow : startPanel;
+  const startRecord = rowHosted
+    ? startRow
+    : (opener: HTMLElement) => {
+        const date =
+          placement &&
+          shownView?.kind === "calendar" &&
+          createFields.find(
+            (field) => field.type === "date" && field.fieldId === shownView.dateField,
+          );
+        if (date && date.default === undefined && calendarDay.current) {
+          openCreate(opener, { [date.fieldId]: { under: date, value: calendarDay.current } });
+        } else startPanel(opener);
+      };
   // What needs the person and has no cell to say so: on a board or calendar, on another page of records, or in a
   // field the table no longer shows or changes.
   const inCell = (recordKey: string, fieldId: string) =>
@@ -2697,7 +2724,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const icon = (Icon: typeof Archive) => <Icon size={14} strokeWidth={1.9} aria-hidden />;
   // A canvas placement or a local reader switches layouts without touching shared named views.
   const saved = placement ? undefined : props.views;
-  const groupable = fields.filter(supportsSort);
   const tabs: readonly CollectionFrameTab[] = saved
     ? [
         { id: ALL_RECORDS, name: "All records", kind: "table" },
@@ -2711,7 +2737,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     : LAYOUT_TABS.filter(
         (tab) =>
           (tab.kind !== "board" || groupable.length > 0) &&
-          (tab.kind !== "calendar" || !placement || dateFields.length > 0),
+          (tab.kind !== "calendar" ||
+            !placement ||
+            dateFields.length > 0 ||
+            !!props.onAddDateField),
       );
   const criteria = { search: query.search, filters: query.filters ?? [], sort: query.sort ?? null };
   const showLayout = (kind: CollectionTableView["kind"]) => {
@@ -2722,7 +2751,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         name: kind,
         kind,
         ...criteria,
-        ...(kind === "board" && groupable.length === 1 && { groupBy: groupable[0]!.fieldId }),
+        ...(kind === "board" && { groupBy: boardGroup(groupable) }),
         ...(kind === "calendar" &&
           dateFields.length === 1 && { dateField: dateFields[0]!.fieldId }),
       });
@@ -2776,7 +2805,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       : shownView?.kind === "calendar" && (shownView.dateField || placement)
         ? {
             label: "Calendar date",
-            prefix: "Date",
+            prefix: placement ? "Show by" : "Date",
             value: shownView.dateField,
             options: dateFields.map((field) => ({ id: field.fieldId, name: field.name })),
             onChange: (dateField) => changeViewField({ dateField }),
@@ -3047,8 +3076,17 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       ]}
     />
   ) : null;
+  const editFields = props.onReviewSchema && {
+    id: "fields",
+    label: "Fields and names",
+    icon: icon(LayoutList),
+    disabled: writeDisabled || editor !== null,
+    reason: why(true),
+    onSelect: props.onReviewSchema,
+  };
   const widgetViews = placement && (
     <WidgetViews
+      fields={editFields}
       kinds={tabs.map((tab) => tab.kind)}
       current={placement.value.kind}
       disabled={paused}
@@ -3226,14 +3264,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         {
           label: "View",
           commands: [
-            props.onReviewSchema && {
-              id: "fields",
-              label: "Fields and names",
-              icon: icon(LayoutList),
-              disabled: writeDisabled || editor !== null,
-              reason: why(true),
-              onSelect: props.onReviewSchema,
-            },
+            !placement && editFields,
             saved && {
               id: "views",
               label: "Views",
@@ -3370,9 +3401,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             <PendingState label="Loading records…" className="first:mt-3" />
           )
         ) : null}
-        {placement &&
-        viewField &&
-        !viewField.options.some((option) => option.id === viewField.value) ? (
+        {shownView?.kind === "calendar" &&
+        !dateFields.length &&
+        (!placement || props.onAddDateField) ? (
+          <CalendarNeedsDateField
+            disabled={writeDisabled || editor !== null}
+            onAddDateField={props.onAddDateField}
+          />
+        ) : placement &&
+          viewField &&
+          !viewField.options.some((option) => option.id === viewField.value) ? (
           <p className="m-auto px-4 text-sm text-muted">
             {viewField.options.length
               ? shownView?.kind === "board"
@@ -3380,11 +3418,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 : "Choose a date field for this calendar."
               : "This view needs a different field. Switch to Table to see the records."}
           </p>
-        ) : visual && shownView?.kind === "calendar" && !shownView.dateField ? (
-          <CalendarNeedsDateField
-            disabled={writeDisabled || editor !== null}
-            onAddDateField={props.onAddDateField}
-          />
         ) : visual && shownView && queryView === activeViewKey ? (
           <div className="flex min-h-0 flex-1 flex-col px-5 pb-3 first:pt-3">
             <PreloadableFallback fallback={<PendingState label="Opening view…" />}>
@@ -3396,6 +3429,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                   visualEpoch,
                 ])}
                 view={{ ...shownView, ...criteria }}
+                calendarDay={placement ? calendarDay : undefined}
                 fields={fields}
                 refresh={visualRefresh}
                 changed={visualChanged}

@@ -140,6 +140,38 @@ function setup(overrides: Partial<CollectionFieldsDialogProps> = {}) {
 }
 afterEach(cleanup);
 
+it("renames the list shown on the canvas and offers an editable Status preset", () => {
+  setup({ canvas: true });
+  expect(screen.getByRole("option", { name: "Rename list" })).toHaveProperty(
+    "value",
+    "renameTable",
+  );
+  expect(screen.getByText("Changes apply to every view of People.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "+ Status" }));
+  expect(screen.getByLabelText("Options")).toHaveProperty("value", "To do, Doing, Done");
+  expect(screen.getByLabelText("Type")).toHaveProperty("value", "select");
+});
+
+it("warns before approving a field hidden by a canvas list's custom read action", async () => {
+  const prepared = preparation();
+  // A separate read can see Note. The read used by this table still can't.
+  const { operations } = prepared.revision.definition;
+  operations.push({
+    ...operations[0]!,
+    operationId: id(13),
+    name: "summary",
+    fieldIds: [id(3), id(4)],
+  });
+  const { props } = setup({ canvas: true, onPrepare: vi.fn(async () => prepared) });
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+  await screen.findByText(/Note won’t appear in this list/);
+  expect(props.onApprove).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Discard review" }));
+  await waitFor(() => expect(props.onDiscard).toHaveBeenCalledOnce());
+  expect(props.onApprove).not.toHaveBeenCalled();
+});
+
 it("adds a field without source paths and approves only the captured revision", async () => {
   const { props } = setup();
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });

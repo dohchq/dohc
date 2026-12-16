@@ -8,7 +8,7 @@ import { OwnerAppReviewDialog } from "../OwnerAppPublication";
 import { basenameOf } from "../path";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { KeepTablesHere } from "./CanvasAdd";
+import { KeepTablesHere, useKeepTablesHere } from "./CanvasAdd";
 import type { CanvasContext, Placement } from "./types";
 import "./add.css";
 
@@ -117,6 +117,7 @@ function CanvasApp({
 
 export function CanvasLive(props: LiveProps) {
   const { ctx, placement, onTitle } = props;
+  const { keep, busy } = useKeepTablesHere(ctx);
   const { source } = placement;
   if (source.kind === "app")
     return <CanvasApp key={placement.id} {...props} appRoot={source.path} />;
@@ -140,6 +141,7 @@ export function CanvasLive(props: LiveProps) {
           workspaceId={ctx.workspaceId}
           datasetPath={source.path}
           expectedDatasetId={source.datasetId}
+          onKeepCollections={busy ? undefined : keep}
           tableId={source.tableId}
           placementView={{
             compact: !props.expanded && placement.bounds.width < 520,
