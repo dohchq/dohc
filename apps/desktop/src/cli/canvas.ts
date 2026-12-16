@@ -122,7 +122,7 @@ async function withRoomLayout<T>(
   );
 }
 
-export function shortCanvasTitle(input: string) {
+function shortCanvasTitle(input: string) {
   if (input.length > 64 || input.search(HIDDEN_IN_NAMES) !== -1) return;
   const title = input
     .trim()
