@@ -1653,33 +1653,22 @@ function Desk({
             />
           )}
           {sheet === "history" && ctx && (
-            <Panel wide title="History" close={close}>
-              <div className="mb-2 flex justify-end">
-                <button
-                  type="button"
-                  className="cv-btn"
-                  data-testid="canvas-open-home-history"
-                  onClick={() => {
-                    close();
-                    runtime.openHomeHistory();
-                  }}
-                >
-                  <History size={14} />
-                  All home history
-                </button>
-              </div>
-              <CanvasHistory
-                ctx={{
-                  ...ctx,
-                  open: (source) => {
-                    if (!Array.isArray(source) && source.kind === "file") {
-                      show("file");
-                      setFile(source.path);
-                    }
-                  },
-                }}
-              />
-            </Panel>
+            <CanvasHistory
+              close={close}
+              openHomeHistory={() => {
+                close();
+                runtime.openHomeHistory();
+              }}
+              ctx={{
+                ...ctx,
+                open: (source) => {
+                  if (!Array.isArray(source) && source.kind === "file") {
+                    show("file");
+                    setFile(source.path);
+                  }
+                },
+              }}
+            />
           )}
           {sheet === "publish" && delivery && (
             <Panel title={publishRoot ? "Publish app" : "Published apps"} close={close}>
