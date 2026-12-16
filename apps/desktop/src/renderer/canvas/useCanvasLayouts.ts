@@ -299,15 +299,7 @@ export function useCanvasLayouts(
       } else {
         paused.current.delete(id);
         clearCopy(id);
-        written.current.set(id, disk);
-        publish(disk);
-        const matches = recoveries.filter((r) => r.draft.id === id && equal(r.draft, disk.layout));
-        matches.forEach(forget);
-        setRecoveries((all) =>
-          all
-            .filter((r) => !matches.includes(r))
-            .map((r) => (r.draft.id === id ? { ...r, disk } : r)),
-        );
+        adopt(disk);
       }
     }
   }, [query.value]);
@@ -360,6 +352,18 @@ export function useCanvasLayouts(
     }
   }
 
+  function adopt(disk: CanvasRecord) {
+    const { id } = disk.layout;
+    written.current.set(id, disk);
+    publish(disk);
+    if (!live.current) return;
+    const matches = recoveries.filter((r) => r.draft.id === id && equal(r.draft, disk.layout));
+    matches.forEach(forget);
+    setRecoveries((all) =>
+      all.filter((r) => !matches.includes(r)).map((r) => (r.draft.id === id ? { ...r, disk } : r)),
+    );
+  }
+
   function finishWrite(canvas: string) {
     writers.current.delete(canvas);
     changing.current.delete(canvas);
@@ -373,7 +377,7 @@ export function useCanvasLayouts(
   // Unlike a drag, closing a canvas must wait for the exact layout the person confirmed.
   async function setDeleted(record: CanvasRecord, deleted: boolean) {
     const { id } = record.layout;
-    if (!live.current) return;
+    if (!live.current || changing.current.has(id)) return;
     if (
       writers.current.has(id) ||
       paused.current.has(id) ||
@@ -390,10 +394,7 @@ export function useCanvasLayouts(
     setSaving((n) => n + 1);
     const job = saveCanvas(workspaceId, layout, record.hash).then((hash) => {
       const saved = { ...record, layout, hash };
-      written.current.set(id, saved);
-      publish(saved);
-      if (live.current)
-        setRecoveries((all) => all.map((r) => (r.draft.id === id ? { ...r, disk: saved } : r)));
+      adopt(saved);
       return saved;
     });
     writers.current.set(

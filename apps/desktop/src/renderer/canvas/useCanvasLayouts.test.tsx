@@ -103,6 +103,25 @@ it("deletes and restores the exact saved layout and refuses a stale deletion", a
   await waitFor(() => expect(result.current.records[0]!.layout).toEqual(desk.disk));
 });
 
+it("retires a matching recovery copy when a deleted canvas is restored after restart", async () => {
+  const { desk, id, card, open, store } = fixture();
+  const app = { ...card, reference: "a".repeat(43) };
+  desk.disk = { ...desk.disk, cards: [app] };
+  const first = open([{ key: id + "/" + app.id }]);
+  desk.disk = { ...desk.disk, deleted: true };
+  act(() => first.result.current.refreshLayouts());
+  await waitFor(() => expect(store.files.size).toBe(1));
+  first.unmount();
+  await loadDraftFiles();
+  const { result } = open();
+  await act(async () => {
+    await result.current.setDeleted(result.current.records[0]!, false);
+  });
+  await waitFor(() => expect(store.files.size).toBe(0));
+  expect(result.current.recoveries).toHaveLength(0);
+  expect(desk.disk.cards).toEqual([app]);
+});
+
 it("holds a remote deletion for review when it would close an open app", async () => {
   const { desk, id, card, open } = fixture();
   const app = { ...card, reference: "a".repeat(43) };

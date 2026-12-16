@@ -439,6 +439,9 @@ function Desk({
     records.find((r) => !prefs.settled.includes(r.layout.id));
   const id = current?.layout.id;
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [sheetOwner, setSheetOwner] = useState<string>();
+  if (sheetOwner !== id && typeof sheet === "string" && sheet !== "settings" && sheet !== "earlier")
+    setSheet(null);
   const [quick, setQuick] = useState<QuickSection>();
   const [list, setList] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -673,6 +676,7 @@ function Desk({
   }
   function show(next: Sheet) {
     close();
+    setSheetOwner(selected.current);
     setSheet(next);
   }
   function showPublish(path: string) {
@@ -774,7 +778,7 @@ function Desk({
     inFlight.current = true;
     setCreating(true);
     navigateOnCreate.current = true;
-    const plan = starterLayout(records, creatingPlan.current);
+    const plan = starterLayout(allRecords, creatingPlan.current);
     creatingPlan.current = plan;
     const key = localKey + ":pending";
     try {
@@ -854,12 +858,16 @@ function Desk({
       } else select(canvas);
     } catch (cause) {
       if (!live.current) return;
-      report(`Couldn’t ${deleting ? "delete" : "restore"} “${title}”.`, cause, () => {
-        if (!live.current) return;
-        if (deleting) confirmDelete(record);
-        else void changeDeletion(record, false);
-      });
+      report(`Couldn’t ${deleting ? "delete" : "restore"} “${title}”.`, cause, () =>
+        deskCallbackRef.current.retryDeletion(canvas, deleting),
+      );
     }
+  }
+  function retryDeletion(canvas: string, deleting: boolean) {
+    const target = allRecords.find((r) => r.layout.id === canvas);
+    if (!live.current || !target || !!target.layout.deleted === deleting) return;
+    if (deleting) confirmDelete(target);
+    else void changeDeletion(target, false);
   }
   function confirmDelete(record: CanvasRecord) {
     close();
@@ -1066,14 +1074,9 @@ function Desk({
     void refresh();
     void lookup.retry();
   }, [runtime.versionEpoch, refreshLayouts, refresh, lookup.retry]);
-  const deskCallbackRef = useRef({
-    refresh,
-    ctx,
-    show,
-    close,
-    openChatTarget,
-  });
-  deskCallbackRef.current = { refresh, ctx, show, close, openChatTarget };
+  const deskCallbacks = { refresh, ctx, show, close, openChatTarget, retryDeletion };
+  const deskCallbackRef = useRef(deskCallbacks);
+  deskCallbackRef.current = deskCallbacks;
   const { registerDesk, openHomeFiles } = runtime;
   useEffect(() => {
     registerDesk({

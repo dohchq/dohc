@@ -100,6 +100,7 @@ export function CanvasFooter({
     keyboard: boolean;
   }>();
   const target = menu && tabs.find((tab) => tab.id === menu.id);
+  if (menu && !target) setMenu(undefined);
   useLayoutEffect(() => {
     current.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     setOpen(false);
