@@ -6,12 +6,13 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 
 const app = "app.dohc.mobile";
-// Each screen's link and an attribute only that screen shows. The page's is a line of the sample note, so its editor ran.
+// Check the rendered editor body above the fold on the 320 × 640 emulator.
+const packingItem = 'text="Walking shoes, already broken in"';
 const screens = [
   ["canvas", "dohc:///", 'content-desc="Room"'],
   ["chats", "dohc:///chats", 'content-desc="planning, unread, 2 new"'],
   ["notices", "dohc:///notices", 'content-desc="Mark all read"'],
-  ["page", "dohc:///page?path=trip%2Fpacking-list.md", 'text="First-aid kit"'],
+  ["page", "dohc:///page?path=trip%2Fpacking-list.md", packingItem],
   ["chat", "dohc:///chat/g-planning?name=planning", 'text="#planning"'],
   ["settings", "dohc:///settings", 'text="Settings"'],
 ];
@@ -72,7 +73,7 @@ async function backToCanvas() {
   const missing = await waitFor(page);
   if (missing) return missing;
   tap(page);
-  const unopened = await waitFor('text="First-aid kit"');
+  const unopened = await waitFor(packingItem);
   if (unopened) return unopened;
   // Back can background the activity while its process stays alive.
   shell("input keyevent KEYCODE_BACK");
