@@ -8,6 +8,7 @@ import type {
   WorkspaceActivatedMessage,
   WorkspaceSummary,
 } from "../ipc/bridgeContract";
+import { confirmExternalOpen } from "./ExternalLinkConfirm";
 import type { PathAllows } from "./shell/pathAllows";
 import type { RefreshCauses } from "./refreshCauses";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
@@ -107,6 +108,7 @@ const NO_EDIT = "This share does not have Edit access.";
 
 const fakes = new Map<string, ReturnType<typeof vi.fn>>();
 const versionListeners = new Set<(message: VersionRoundMessage) => void>();
+const cloudListeners = new Set<(event: { phase: "settled" | "starting" }) => void>();
 let files = ["Notes.md", "Plan/Board.excalidraw"];
 let refreshResult = (_payload: RefreshSharedViewPayload): RefreshSharedViewResult => ({
   ok: true,
@@ -131,6 +133,14 @@ const known: Record<string, (...args: never[]) => unknown> = {
     versionListeners.add(listener);
     return () => versionListeners.delete(listener);
   },
+  onCloudSessionChanged: (listener: (event: { phase: "settled" | "starting" }) => void) => {
+    cloudListeners.add(listener);
+    return () => cloudListeners.delete(listener);
+  },
+  getWorkspaceSettings: async () => ({
+    settings: { privacy: { confirmExternalLinks: true } },
+    source: "default",
+  }),
 };
 function fake(name: string) {
   let fn = fakes.get(name);
@@ -164,6 +174,7 @@ const inspector = () => screen.getByTestId("inspector");
 beforeEach(() => {
   fakes.clear();
   versionListeners.clear();
+  cloudListeners.clear();
   files = ["Notes.md", "Plan/Board.excalidraw"];
   mocks.settleDrafts.mockResolvedValue(true);
   mocks.writeAccess.mockClear();
@@ -379,4 +390,75 @@ it("reports an explicit notice when a chat message activation targets a shared v
   expect(screen.getByTestId("notices").textContent).toContain(
     "dohc cannot open chat messages from this shared view yet.",
   );
+});
+
+it("stays fail-closed during cloud session refresh and reports cloudStatus failures on joined workspaces", async () => {
+  const joined = withShare({
+    access: "edit",
+    membership: true,
+  });
+  let resolveRefresh!: (value: unknown) => void;
+  fake("cloudStatus")
+    .mockResolvedValueOnce({
+      connected: true,
+      email: "member@dohc.test",
+      joinedBySignedInAccount: true,
+    })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    )
+    .mockRejectedValueOnce(new Error("relay unreachable"));
+
+  render(show(joined));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
+
+  // Account session changes on the SAME workspace: fail closed while refresh is in flight.
+  act(() => {
+    for (const listener of cloudListeners) listener({ phase: "settled" });
+  });
+  await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, "Checking which account is signed in…");
+
+  // Refresh reports another account -> writes stay revoked with account mismatch.
+  await act(async () => {
+    resolveRefresh({
+      connected: true,
+      email: "other@dohc.test",
+      joinedBySignedInAccount: false,
+    });
+  });
+  await waitFor(() =>
+    expect(screen.getByTestId("shared-view-banner").textContent).toContain("other@dohc.test"),
+  );
+  expect(inspector().dataset.editable).toBe("false");
+
+  // Subsequent refresh failure keeps writes off AND surfaces an error notice.
+  act(() => {
+    for (const listener of cloudListeners) listener({ phase: "settled" });
+  });
+  await waitFor(() =>
+    expect(screen.getByTestId("notices").textContent).toContain(
+      "dohc could not check which account is signed in.",
+    ),
+  );
+  expect(inspector().dataset.editable).toBe("false");
+});
+
+it("installs ExternalLinkConfirm in SharedWorkspaceView", async () => {
+  render(show(VIEW_SHARE));
+  await screen.findByRole("button", { name: "Notes.md" });
+
+  let decision: boolean | undefined;
+  const pending = confirmExternalOpen("https://example.com").then((allowed) => {
+    decision = allowed;
+  });
+  const dialog = await screen.findByTestId("external-link-confirm");
+  expect(dialog.textContent).toContain("https://example.com");
+  fireEvent.click(screen.getByTestId("external-link-confirm-cancel"));
+  await pending;
+  expect(decision).toBe(false);
 });

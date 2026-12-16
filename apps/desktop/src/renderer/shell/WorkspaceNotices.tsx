@@ -132,7 +132,7 @@ export interface WorkspaceNoticesProps {
   conflictSummaries?: readonly string[] | undefined;
   activeAgentRun?: ActiveAgentRunNotice | null | undefined;
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
-  onSwitchWorkspace?: ((workspace: WorkspaceSummary) => void) | undefined;
+  onSwitchWorkspace?: ((workspace: WorkspaceSummary, target?: NoticeTarget) => void) | undefined;
   // Reads the file listing again, after a share's content changed.
   refreshFiles?: (() => Promise<unknown>) | undefined;
   onExplorerPathsChanged?: ((changes: PendingTreeChange[]) => void) | undefined;
@@ -810,9 +810,9 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       Promise.resolve(openTarget(target, signal)),
     [openTarget],
   );
-  const switchWorkspace = useCallback((next: WorkspaceSummary) => {
+  const switchWorkspace = useCallback((next: WorkspaceSummary, target?: NoticeTarget) => {
     if (latest.current.onSwitchWorkspace) {
-      latest.current.onSwitchWorkspace(next);
+      latest.current.onSwitchWorkspace(next, target);
       return;
     }
     void bridge().openWorkspaceWindow({ workspaceId: next.workspaceId });

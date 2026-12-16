@@ -109,7 +109,7 @@ export function WorkspaceFolderMissingCover(props: {
       role="dialog"
       aria-modal="true"
       aria-label="Workspace folder missing"
-      className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
+      className="fixed inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
     >
       <div className="max-w-md select-text cursor-text space-y-1.5">
         <p className="text-sm font-medium text-ink">dohc cannot find this workspace's folder</p>
@@ -163,7 +163,7 @@ export function EngineStoreRefusedCover(props: {
       role="dialog"
       aria-modal="true"
       aria-label="Update required to open workspace"
-      className="fixed inset-0 z-40 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
+      className="fixed inset-0 z-20 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
     >
       <div className="row-start-2 flex flex-col items-center gap-5">
         <div className="max-w-md space-y-2">

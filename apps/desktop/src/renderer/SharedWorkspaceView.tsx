@@ -18,6 +18,7 @@ import {
 } from "../ipc/bridgeContract";
 import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 import { joinedByAnother } from "../ipc/joinedAccountWords";
+import type { NoticeTarget } from "../notices/noticeTarget";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { bridge } from "./bridge";
 import { closeHiddenEngineDocs } from "./collab/engineDocLease";
@@ -31,6 +32,7 @@ import {
 } from "./collections/recordFieldWrites";
 import { advanceReopenKey, useReopenKey, watchLiveSessions } from "./documentVersionKey";
 import { forwardEditHistory } from "./editHistory";
+import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
 import { FileInspector } from "./FileInspector";
 import { loadLiveDraftRecovery, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { pathAllows } from "./shell/pathAllows";
@@ -64,7 +66,7 @@ export type SharedWorkspaceViewProps = {
   workspace: WorkspaceSummary;
   workspaces: WorkspaceSummary[];
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
-  onSwitchWorkspace?: (workspace: WorkspaceSummary, message?: WorkspaceActivatedMessage) => void;
+  onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
   // A file or chat message deep link to handle once. A new id handles it again.
   activation?: { id: number; file?: string; message?: WorkspaceActivatedMessage };
   onActivationHandled?: (id: number) => void;
@@ -154,10 +156,19 @@ function View(props: SharedWorkspaceViewProps) {
       }),
     [ready, reloadCloud],
   );
-  const accountUnverified = membership && !ended && cloud.value === undefined;
+  useEffect(() => {
+    if (!membership || ended || !cloud.error) return;
+    reportShellError("dohc could not check which account is signed in.", cloud.error, () => {
+      void reloadCloud();
+    });
+  }, [membership, ended, cloud.error, reportShellError, reloadCloud]);
+  const accountUnverified =
+    membership && !ended && (cloud.value === undefined || cloud.pending || cloud.error !== null);
   const otherAccount =
     membership &&
     !ended &&
+    !cloud.pending &&
+    cloud.error === null &&
     cloud.value?.connected === true &&
     cloud.value.joinedBySignedInAccount === false;
   const levelWritable = !damaged && !ended && access === "edit";
@@ -465,8 +476,8 @@ function View(props: SharedWorkspaceViewProps) {
     workspaceId,
     reloadFiles,
     reportShellError,
+    reportShellFailure,
     showSuccessNotice,
-    showWarningNotice,
     granter,
     checkShareAccess,
   ]);
@@ -909,6 +920,7 @@ function View(props: SharedWorkspaceViewProps) {
                 />
               </div>
             ) : null}
+            <ExternalLinkConfirm workspaceId={workspaceId} />
           </div>
         </CollectionFieldMarksProvider>
       </ShellNoticeClear.Provider>

@@ -44,6 +44,8 @@ import {
   useHeldWorkspacePathOpenFailures,
   WorkspacePathOpenFailures,
 } from "./shell/workspacePathOpenFailures";
+import type { NoticeTarget } from "../notices/noticeTarget";
+import { useStatesPageOpen } from "./dev/statesRoute";
 import { ReactionStoreProvider } from "./workbench/reactionStore";
 import { PendingSendsProvider } from "./workbench/pendingSends";
 import { useAccountDeletion } from "./shell/useAccountDeletion";
@@ -55,6 +57,10 @@ const CanvasShell = lazy(() =>
 );
 const SharedWorkspaceView = lazy(() =>
   import("./SharedWorkspaceView").then((module) => ({ default: module.SharedWorkspaceView })),
+);
+// Development only, and its own chunk: the app's bundle does not carry it.
+const LazyStatesPage = lazy(() =>
+  import("./dev/StatesPage").then((module) => ({ default: module.StatesPage })),
 );
 
 const NOOP = () => undefined;
@@ -316,6 +322,7 @@ export function DesktopRoot() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const isManagerWindow = bridge().windowRole === "manager";
+  const statesPageOpen = useStatesPageOpen(bridge().devTools);
   const [userSettings, setUserSettings] = useState<DesktopUserSettingsSnapshot | null>(null);
   const [shareHandoffStatus, setShareHandoffStatus] = useState<ShareHandoffStatusSnapshot>({
     status: "idle",
@@ -338,6 +345,7 @@ export function DesktopRoot() {
     workspaceId: string;
     file?: string;
     message?: WorkspaceActivatedMessage;
+    target?: NoticeTarget;
   } | null>(null);
 
   const refreshWorkspaceRegistry = useCallback(async (): Promise<Workspace[]> => {
@@ -582,6 +590,13 @@ export function DesktopRoot() {
     }
   }, [loaded]);
 
+  if (statesPageOpen) {
+    return (
+      <Suspense fallback={null}>
+        <LazyStatesPage />
+      </Suspense>
+    );
+  }
   if (!loaded) return null;
   if (loadError) {
     const loadDetailsText = errorDetails([
@@ -653,13 +668,27 @@ export function DesktopRoot() {
       </WorkspacePathOpenFailures.Provider>
     );
   }
-  function openWorkspace(next: Workspace, message?: WorkspaceActivatedMessage) {
+  function openWorkspace(next: Workspace, target?: NoticeTarget) {
     setWorkspaces((known) =>
       known.some((entry) => entry.workspaceId === next.workspaceId) ? known : [...known, next],
     );
-    if (message !== undefined) {
+    if (target !== undefined) {
       const id = ++activationSeq.current;
-      setActivation({ id, workspaceId: next.workspaceId, message });
+      if (target.to === "file") {
+        setActivation({ id, workspaceId: next.workspaceId, file: target.path });
+      } else if (target.to === "chat" && target.message !== undefined) {
+        setActivation({
+          id,
+          workspaceId: next.workspaceId,
+          message: {
+            channelId: target.channel ?? null,
+            threadId: target.thread,
+            messageId: target.message,
+          },
+        });
+      } else {
+        setActivation({ id, workspaceId: next.workspaceId, target });
+      }
     } else {
       setActivation(null);
     }
@@ -674,6 +703,7 @@ export function DesktopRoot() {
           id: activation.id,
           ...(activation.file !== undefined ? { file: activation.file } : {}),
           ...(activation.message !== undefined ? { message: activation.message } : {}),
+          ...(activation.target !== undefined ? { target: activation.target } : {}),
         }
       : undefined;
   const linksOverlay = (

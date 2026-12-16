@@ -51,6 +51,7 @@ import type {
   WorkspaceActivatedMessage,
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
+import type { NoticeTarget } from "../../notices/noticeTarget";
 import { z } from "zod";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
@@ -108,13 +109,14 @@ type CanvasActivation = {
   id: number;
   file?: string;
   message?: WorkspaceActivatedMessage;
+  target?: NoticeTarget;
 };
 type Props = {
   accountDeletion: AccountDeletion;
   sentNotices?: SentNotices;
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
   onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
-  onSwitchWorkspace?: (workspace: WorkspaceSummary, message?: WorkspaceActivatedMessage) => void;
+  onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
   activation?: CanvasActivation;
   onActivationHandled?: (id: number) => void;
   workspace: WorkspaceSummary;
@@ -222,12 +224,15 @@ function Home(props: Props) {
   const workspaceId = props.workspace.workspaceId;
   const session = useWorkspaceSession();
   const otherWrites = useCollectionWritesBlockingAdmission(workspaceId);
+  const loadSeq = useRef(0);
   const home = useWorkspaceQuery(session, {
     key: "canvas",
     load: async (signal) => {
       const blocked = await settlePreviousWorkspace(workspaceId, () => signal.aborted);
       signal.throwIfAborted();
-      return blocked ?? loadHome(workspaceId);
+      if (blocked) return blocked;
+      const loaded = await loadHome(workspaceId);
+      return { ...loaded, generation: ++loadSeq.current };
     },
   });
   const blocked = home.value && "blockedOnCollectionWrites" in home.value ? home.value : null;
@@ -235,6 +240,9 @@ function Home(props: Props) {
   useEffect(() => {
     if (blocked && !otherWrites && !home.pending && !home.error) void home.retry();
   }, [blocked, otherWrites, home.pending, home.error, home.retry]);
+  const reloadHome = useCallback(() => {
+    void home.retry();
+  }, [home.retry]);
   return (
     <CanvasRuntimeHost
       workspace={props.workspace}
@@ -247,7 +255,8 @@ function Home(props: Props) {
       onSwitchWorkspace={props.onSwitchWorkspace}
       ready={Boolean(opened)}
       statusReady={!blocked && (Boolean(opened) || Boolean(home.error))}
-      onEngineStoreRebuilt={() => void home.retry()}
+      onEngineStoreRebuilt={reloadHome}
+      onWorkspaceStateChanged={reloadHome}
       initialFiles={opened?.files.files}
     >
       {(runtime) => (
@@ -266,7 +275,7 @@ function Home(props: Props) {
 
 function HomeContent(
   props: Props & {
-    opened: Awaited<ReturnType<typeof loadHome>> | null;
+    opened: (Awaited<ReturnType<typeof loadHome>> & { generation: number }) | null;
     blocked: Extract<Awaited<ReturnType<typeof settlePreviousWorkspace>>, object> | null;
     homeError: unknown;
     retryHome: () => Promise<void>;
@@ -294,7 +303,13 @@ function HomeContent(
     >
       {!opened && <div className="cv-top" />}
       {opened ? (
-        <Desk {...props} initial={opened} notice={notices.showSuccess} runtime={runtime} />
+        <Desk
+          key={opened.generation}
+          {...props}
+          initial={opened}
+          notice={notices.showSuccess}
+          runtime={runtime}
+        />
       ) : homeError && rebuildRefusal ? (
         <div
           className="cv-empty mx-auto flex max-w-md flex-col items-center gap-3 px-6 text-center"
@@ -934,13 +949,22 @@ function Desk({
     },
     [records],
   );
+  const lastVersionEpochRef = useRef(runtime.versionEpoch);
+  useEffect(() => {
+    if (lastVersionEpochRef.current === runtime.versionEpoch) return;
+    lastVersionEpochRef.current = runtime.versionEpoch;
+    refreshLayouts();
+    void refresh();
+    void lookup.retry();
+  }, [runtime.versionEpoch, refreshLayouts, refresh, lookup.retry]);
   const deskCallbackRef = useRef({
     refresh,
     ctx,
     show,
+    close,
     openChatTarget,
   });
-  deskCallbackRef.current = { refresh, ctx, show, openChatTarget };
+  deskCallbackRef.current = { refresh, ctx, show, close, openChatTarget };
   const { registerDesk, openHomeFiles } = runtime;
   useEffect(() => {
     registerDesk({
@@ -957,13 +981,18 @@ function Desk({
         }
         void importCanvasFiles(activeCtx);
       },
+      closeSheets: () => {
+        deskCallbackRef.current.close();
+        setConfirm(null);
+      },
       openChat: (target) => deskCallbackRef.current.openChatTarget(target),
     });
     return () => registerDesk(null);
   }, [registerDesk, openHomeFiles, files, current]);
 
   useEffect(() => {
-    if (!activation || handledActivationRef.current === activation.id) return;
+    if (runtime.workspaceStopped || !activation || handledActivationRef.current === activation.id)
+      return;
     handledActivationRef.current = activation.id;
     if (activation.file) {
       if (deskCallbackRef.current.ctx) {
@@ -977,6 +1006,8 @@ function Desk({
         threadId: activation.message.threadId,
         messageId: activation.message.messageId,
       });
+    } else if (activation.target) {
+      runtime.openNoticeTarget(activation.target);
     }
     onActivationHandled?.(activation.id);
   }, [activation, onActivationHandled, runtime]);
@@ -1528,343 +1559,357 @@ function Desk({
           </button>
         </CanvasFooter>
       )}
-      {sheet === "style" && id && (
-        <Panel title="Canvas style" close={close}>
-          <CanvasStyle
-            current={prefs.styles?.[id] ?? "Paper"}
-            change={(style) => {
-              setPrefs((before) => ({ ...before, styles: { ...before.styles, [id]: style } }));
-              close();
-            }}
-          />
-        </Panel>
-      )}
-      {(sheet === "records" || sheet === "connections") && ctx && current && (
-        <Panel title={sheet === "records" ? "Connected tables" : "Connections"} close={close}>
-          <CanvasData
-            ctx={ctx}
-            connections={sheet === "connections"}
-            sources={current.layout.cards.flatMap((c) =>
-              sheet === "connections" || c.id === recordsFor ? (sourceFor(c.reference) ?? []) : [],
-            )}
-            open={(source) => {
-              close();
-              const card = current.layout.cards.find((c) => {
-                const s = sourceFor(c.reference);
-                return (
-                  s?.kind === "table" &&
-                  s.datasetId === source.datasetId &&
-                  s.tableId === source.tableId &&
-                  (!c.view || c.view.kind === "table")
-                );
-              });
-              if (card) setExpanded(card.id);
-              else ctx.open(source);
-            }}
-          />
-        </Panel>
-      )}
-      {sheet === "rename" && id && (
-        <Panel title="Rename canvas" close={close}>
-          <form
-            className="cv-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const title = String(new FormData(e.currentTarget).get("title")).trim();
-              if (!title) return;
-              edit(id, (v) => ({ ...v, title }));
-              close();
-            }}
-          >
-            <input
-              name="title"
-              autoFocus
-              required
-              maxLength={64}
-              aria-label="Canvas name"
-              placeholder="Canvas name"
-              defaultValue={ctx?.title}
-            />
-            <button className="cv-primary">Save</button>
-          </form>
-        </Panel>
-      )}
-      {ctx && (sheet === "add" || sheet === "find" || sheet === "file") && (
-        <CanvasAdd
-          ctx={ctx}
-          close={close}
-          initialSection={quick}
-          search={sheet === "find"}
-          onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
-          filePath={file || undefined}
-          preview={(path) => viewer(ctx, path)}
-        />
-      )}
-      {sheet === "history" && ctx && (
-        <Panel wide title="History" close={close}>
-          <div className="mb-2 flex justify-end">
-            <button
-              type="button"
-              className="cv-btn"
-              data-testid="canvas-open-home-history"
-              onClick={() => {
-                close();
-                runtime.openHomeHistory();
-              }}
-            >
-              <History size={14} />
-              All home history
-            </button>
-          </div>
-          <CanvasHistory
-            ctx={{
-              ...ctx,
-              open: (source) => {
-                if (!Array.isArray(source) && source.kind === "file") {
-                  show("file");
-                  setFile(source.path);
-                }
-              },
-            }}
-          />
-        </Panel>
-      )}
-      {sheet === "publish" && delivery && (
-        <Panel title={publishRoot ? "Publish app" : "Published apps"} close={close}>
-          <CanvasPublish workspaceId={workspaceId} appRoot={publishRoot} receive={delivery.retry} />
-        </Panel>
-      )}
-      {sheet === "settings" && (
-        <Panel title="Settings" close={close}>
-          <div className="cv-prefs">
-            <div className="cv-choice">
-              <span>Appearance</span>
-              {(["system", "light", "dark"] as const).map((themeMode, i) => {
-                const Icon = [Monitor, Sun, Moon][i]!;
-                return (
-                  <button
-                    className="cv-icon"
-                    key={themeMode}
-                    aria-label={themeMode}
-                    title={themeMode}
-                    aria-pressed={settings?.settings.appearance.themeMode === themeMode}
-                    onClick={() => {
-                      if (settings) {
-                        const base = settings.settings;
-                        void bridge()
-                          .setUserSettings({
-                            base,
-                            settings: { ...base, appearance: { ...base.appearance, themeMode } },
-                          })
-                          .catch((cause) => report("Couldn’t change appearance.", cause));
-                      }
-                    }}
-                  >
-                    <Icon size={16} />
-                  </button>
-                );
-              })}
-            </div>
-            <label className="cv-choice">
-              <span>Scroll wheel zoom</span>
-              <input
-                type="checkbox"
-                checked={prefs.wheelZoom ?? true}
-                onChange={(event) => {
-                  const wheelZoom = event.currentTarget.checked;
-                  setPrefs((p) => ({ ...p, wheelZoom }));
+      {!runtime.workspaceStopped && (
+        <>
+          {sheet === "style" && id && (
+            <Panel title="Canvas style" close={close}>
+              <CanvasStyle
+                current={prefs.styles?.[id] ?? "Paper"}
+                change={(style) => {
+                  setPrefs((before) => ({ ...before, styles: { ...before.styles, [id]: style } }));
+                  close();
                 }}
               />
-            </label>
-            {ctx && (
-              <button className="cv-row" onClick={() => show("agents")}>
-                <Settings2 size={16} />
-                Agents
-              </button>
-            )}
-            {delivery && (
-              <button className="cv-row" onClick={() => show("publish")}>
-                <AppWindow size={16} />
-                Published apps
-                {delivery.value?.items.some((item) => item.problem) && (
-                  <small>Check delivery</small>
+            </Panel>
+          )}
+          {(sheet === "records" || sheet === "connections") && ctx && current && (
+            <Panel title={sheet === "records" ? "Connected tables" : "Connections"} close={close}>
+              <CanvasData
+                ctx={ctx}
+                connections={sheet === "connections"}
+                sources={current.layout.cards.flatMap((c) =>
+                  sheet === "connections" || c.id === recordsFor
+                    ? (sourceFor(c.reference) ?? [])
+                    : [],
                 )}
-              </button>
-            )}
-            <button
-              className="cv-row"
-              data-testid="canvas-settings-sync"
-              onClick={() => {
-                close();
-                runtime.openSyncSheet("sync");
-              }}
-            >
-              <Cloud size={16} />
-              Sync and sharing
-            </button>
-            <button
-              className="cv-row"
-              data-testid="canvas-settings-manage"
-              onClick={() => {
-                close();
-                runtime.manageWorkspaces();
-              }}
-            >
-              <LayoutGrid size={16} />
-              Manage workspaces
-            </button>
-            <button className="cv-row" onClick={() => show("earlier")}>
-              <History size={16} />
-              Earlier chats
-            </button>
-            <button
-              className="cv-row"
-              onClick={() =>
-                void openExistingFolder((cause) =>
-                  report("Couldn’t open this folder.", cause),
-                ).then(openFolder)
-              }
-            >
-              <FolderOpen size={16} />
-              Open folder
-            </button>
-            {workspaces
-              .filter((w) => w.workspaceId !== workspaceId && !w.shareView)
-              .map((w) => (
-                <button
-                  key={w.workspaceId}
-                  className="cv-row"
-                  title={w.rootPath}
-                  onClick={() => openFolder(w)}
-                >
-                  <FolderOpen size={16} />
-                  {basenameOf(w.rootPath)}
-                </button>
-              ))}
-            {runtime.update.step ? (
-              <button
-                className="cv-row"
-                data-testid="canvas-settings-update"
-                disabled={runtime.update.step.action === null}
-                onClick={() => {
-                  const action = runtime.update.step?.action;
-                  if (action) void runtime.update.run(action);
+                open={(source) => {
+                  close();
+                  const card = current.layout.cards.find((c) => {
+                    const s = sourceFor(c.reference);
+                    return (
+                      s?.kind === "table" &&
+                      s.datasetId === source.datasetId &&
+                      s.tableId === source.tableId &&
+                      (!c.view || c.view.kind === "table")
+                    );
+                  });
+                  if (card) setExpanded(card.id);
+                  else ctx.open(source);
+                }}
+              />
+            </Panel>
+          )}
+          {sheet === "rename" && id && (
+            <Panel title="Rename canvas" close={close}>
+              <form
+                className="cv-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const title = String(new FormData(e.currentTarget).get("title")).trim();
+                  if (!title) return;
+                  edit(id, (v) => ({ ...v, title }));
+                  close();
                 }}
               >
-                <ArrowUpRight size={16} />
-                {runtime.update.step.label}
-              </button>
-            ) : null}
-            <button
-              className="cv-row"
-              onClick={() =>
-                void bridge()
-                  .openUserSettingsFile()
-                  .catch((cause) => report("Couldn’t open settings.", cause))
-              }
-            >
-              <ArrowUpRight size={16} />
-              Open settings file
-            </button>
-          </div>
-        </Panel>
-      )}
-      {sheet === "agents" && ctx && (
-        <Panel wide title="Agents" close={close}>
-          <CanvasAgents ctx={ctx} />
-        </Panel>
-      )}
-      {sheet === "earlier" && (
-        <Panel wide title="Earlier chats" close={close}>
-          <EarlierChats
-            workspaceId={workspaceId}
-            report={report}
-            canvasTitles={canvasTitles}
-            initialSource={earlierTarget?.source}
-            initialThread={earlierTarget?.thread}
-            initialMessage={earlierTarget?.messageId}
-          />
-        </Panel>
-      )}
-      {sheet === "limit" && waiting && (
-        <Panel title="Choose an app to pause" close={close}>
-          <p>
-            {running.length} of {limit} apps are open. Pausing an app closes its unfinished forms.
-            Save them first. Its widget stays on the canvas.
-          </p>
-          {running.map((v) => (
-            <button
-              className="cv-row"
-              key={v.key}
-              onClick={() => {
-                setRunning((all) => all.map((item) => (item === v ? waiting : item)));
-                close();
-              }}
-            >
-              {names[v.key] ?? v.title} ·{" "}
-              {records.find((item) => item.layout.id === v.canvas)?.layout.title}
-            </button>
-          ))}
-        </Panel>
-      )}
-      {recovery && restored && review !== later && current && (
-        <Panel
-          title={recovery.active ? "Review layout changes" : "Recover unsaved changes?"}
-          close={() => setLater(review)}
-        >
-          <p>
-            Saved “{recovery.disk.layout.title}” has {widgetCount(recovery.disk.layout)}. Restoring
-            gives you “{restored.title}” with {widgetCount(restored)}.{" "}
-            {merged
-              ? "Restoring combines your edits with the saved layout."
-              : "Restoring replaces the saved layout and title."}{" "}
-            Keeping the saved layout discards your version. Files, data and messages stay the same.
-          </p>
-          {unreadable && (
-            <p>Can’t read the saved layout. Repair the canvas file and its Room to continue.</p>
+                <input
+                  name="title"
+                  autoFocus
+                  required
+                  maxLength={64}
+                  aria-label="Canvas name"
+                  placeholder="Canvas name"
+                  defaultValue={ctx?.title}
+                />
+                <button className="cv-primary">Save</button>
+              </form>
+            </Panel>
           )}
-          {running.some((v) => v.canvas === id) && (
-            <p>
-              Save unfinished forms before changing layouts. Apps removed from the canvas will
-              close.
-            </p>
+          {ctx && (sheet === "add" || sheet === "find" || sheet === "file") && (
+            <CanvasAdd
+              ctx={ctx}
+              close={close}
+              initialSection={quick}
+              search={sheet === "find"}
+              onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
+              filePath={file || undefined}
+              preview={(path) => viewer(ctx, path)}
+            />
           )}
-          <footer>
-            <button
-              className="cv-btn"
-              disabled={!!saving || unreadable}
-              onClick={() => resolveDraft(recovery, "discard")}
+          {sheet === "history" && ctx && (
+            <Panel wide title="History" close={close}>
+              <div className="mb-2 flex justify-end">
+                <button
+                  type="button"
+                  className="cv-btn"
+                  data-testid="canvas-open-home-history"
+                  onClick={() => {
+                    close();
+                    runtime.openHomeHistory();
+                  }}
+                >
+                  <History size={14} />
+                  All home history
+                </button>
+              </div>
+              <CanvasHistory
+                ctx={{
+                  ...ctx,
+                  open: (source) => {
+                    if (!Array.isArray(source) && source.kind === "file") {
+                      show("file");
+                      setFile(source.path);
+                    }
+                  },
+                }}
+              />
+            </Panel>
+          )}
+          {sheet === "publish" && delivery && (
+            <Panel title={publishRoot ? "Publish app" : "Published apps"} close={close}>
+              <CanvasPublish
+                workspaceId={workspaceId}
+                appRoot={publishRoot}
+                receive={delivery.retry}
+              />
+            </Panel>
+          )}
+          {sheet === "settings" && (
+            <Panel title="Settings" close={close}>
+              <div className="cv-prefs">
+                <div className="cv-choice">
+                  <span>Appearance</span>
+                  {(["system", "light", "dark"] as const).map((themeMode, i) => {
+                    const Icon = [Monitor, Sun, Moon][i]!;
+                    return (
+                      <button
+                        className="cv-icon"
+                        key={themeMode}
+                        aria-label={themeMode}
+                        title={themeMode}
+                        aria-pressed={settings?.settings.appearance.themeMode === themeMode}
+                        onClick={() => {
+                          if (settings) {
+                            const base = settings.settings;
+                            void bridge()
+                              .setUserSettings({
+                                base,
+                                settings: {
+                                  ...base,
+                                  appearance: { ...base.appearance, themeMode },
+                                },
+                              })
+                              .catch((cause) => report("Couldn’t change appearance.", cause));
+                          }
+                        }}
+                      >
+                        <Icon size={16} />
+                      </button>
+                    );
+                  })}
+                </div>
+                <label className="cv-choice">
+                  <span>Scroll wheel zoom</span>
+                  <input
+                    type="checkbox"
+                    checked={prefs.wheelZoom ?? true}
+                    onChange={(event) => {
+                      const wheelZoom = event.currentTarget.checked;
+                      setPrefs((p) => ({ ...p, wheelZoom }));
+                    }}
+                  />
+                </label>
+                {ctx && (
+                  <button className="cv-row" onClick={() => show("agents")}>
+                    <Settings2 size={16} />
+                    Agents
+                  </button>
+                )}
+                {delivery && (
+                  <button className="cv-row" onClick={() => show("publish")}>
+                    <AppWindow size={16} />
+                    Published apps
+                    {delivery.value?.items.some((item) => item.problem) && (
+                      <small>Check delivery</small>
+                    )}
+                  </button>
+                )}
+                <button
+                  className="cv-row"
+                  data-testid="canvas-settings-sync"
+                  onClick={() => {
+                    close();
+                    runtime.openSyncSheet("sync");
+                  }}
+                >
+                  <Cloud size={16} />
+                  Sync and sharing
+                </button>
+                <button
+                  className="cv-row"
+                  data-testid="canvas-settings-manage"
+                  onClick={() => {
+                    close();
+                    runtime.manageWorkspaces();
+                  }}
+                >
+                  <LayoutGrid size={16} />
+                  Manage workspaces
+                </button>
+                <button className="cv-row" onClick={() => show("earlier")}>
+                  <History size={16} />
+                  Earlier chats
+                </button>
+                <button
+                  className="cv-row"
+                  onClick={() =>
+                    void openExistingFolder((cause) =>
+                      report("Couldn’t open this folder.", cause),
+                    ).then(openFolder)
+                  }
+                >
+                  <FolderOpen size={16} />
+                  Open folder
+                </button>
+                {workspaces
+                  .filter((w) => w.workspaceId !== workspaceId && !w.shareView)
+                  .map((w) => (
+                    <button
+                      key={w.workspaceId}
+                      className="cv-row"
+                      title={w.rootPath}
+                      onClick={() => openFolder(w)}
+                    >
+                      <FolderOpen size={16} />
+                      {basenameOf(w.rootPath)}
+                    </button>
+                  ))}
+                {runtime.update.step ? (
+                  <button
+                    className="cv-row"
+                    data-testid="canvas-settings-update"
+                    disabled={runtime.update.step.action === null}
+                    onClick={() => {
+                      const action = runtime.update.step?.action;
+                      if (action) void runtime.update.run(action);
+                    }}
+                  >
+                    <ArrowUpRight size={16} />
+                    {runtime.update.step.label}
+                  </button>
+                ) : null}
+                <button
+                  className="cv-row"
+                  onClick={() =>
+                    void bridge()
+                      .openUserSettingsFile()
+                      .catch((cause) => report("Couldn’t open settings.", cause))
+                  }
+                >
+                  <ArrowUpRight size={16} />
+                  Open settings file
+                </button>
+              </div>
+            </Panel>
+          )}
+          {sheet === "agents" && ctx && (
+            <Panel wide title="Agents" close={close}>
+              <CanvasAgents ctx={ctx} />
+            </Panel>
+          )}
+          {sheet === "earlier" && (
+            <Panel wide title="Earlier chats" close={close}>
+              <EarlierChats
+                workspaceId={workspaceId}
+                report={report}
+                canvasTitles={canvasTitles}
+                initialSource={earlierTarget?.source}
+                initialThread={earlierTarget?.thread}
+                initialMessage={earlierTarget?.messageId}
+              />
+            </Panel>
+          )}
+          {sheet === "limit" && waiting && (
+            <Panel title="Choose an app to pause" close={close}>
+              <p>
+                {running.length} of {limit} apps are open. Pausing an app closes its unfinished
+                forms. Save them first. Its widget stays on the canvas.
+              </p>
+              {running.map((v) => (
+                <button
+                  className="cv-row"
+                  key={v.key}
+                  onClick={() => {
+                    setRunning((all) => all.map((item) => (item === v ? waiting : item)));
+                    close();
+                  }}
+                >
+                  {names[v.key] ?? v.title} ·{" "}
+                  {records.find((item) => item.layout.id === v.canvas)?.layout.title}
+                </button>
+              ))}
+            </Panel>
+          )}
+          {recovery && restored && review !== later && current && (
+            <Panel
+              title={recovery.active ? "Review layout changes" : "Recover unsaved changes?"}
+              close={() => setLater(review)}
             >
-              Keep saved
-            </button>
-            <button
-              className="cv-primary"
-              disabled={!!saving || unreadable}
-              onClick={() => resolveDraft(recovery, "restore")}
-            >
-              Restore draft
-            </button>
-          </footer>
-        </Panel>
-      )}
-      {confirm && (
-        <Panel title={confirm.title} close={() => setConfirm(null)}>
-          <p>{confirm.detail}</p>
-          <footer>
-            <button className="cv-btn" onClick={() => setConfirm(null)}>
-              Cancel
-            </button>
-            <button
-              className="cv-primary"
-              onClick={() => {
-                setConfirm(null);
-                confirm.accept();
-              }}
-            >
-              {confirm.label}
-            </button>
-          </footer>
-        </Panel>
+              <p>
+                Saved “{recovery.disk.layout.title}” has {widgetCount(recovery.disk.layout)}.
+                Restoring gives you “{restored.title}” with {widgetCount(restored)}.{" "}
+                {merged
+                  ? "Restoring combines your edits with the saved layout."
+                  : "Restoring replaces the saved layout and title."}{" "}
+                Keeping the saved layout discards your version. Files, data and messages stay the
+                same.
+              </p>
+              {unreadable && (
+                <p>Can’t read the saved layout. Repair the canvas file and its Room to continue.</p>
+              )}
+              {running.some((v) => v.canvas === id) && (
+                <p>
+                  Save unfinished forms before changing layouts. Apps removed from the canvas will
+                  close.
+                </p>
+              )}
+              <footer>
+                <button
+                  className="cv-btn"
+                  disabled={!!saving || unreadable}
+                  onClick={() => resolveDraft(recovery, "discard")}
+                >
+                  Keep saved
+                </button>
+                <button
+                  className="cv-primary"
+                  disabled={!!saving || unreadable}
+                  onClick={() => resolveDraft(recovery, "restore")}
+                >
+                  Restore draft
+                </button>
+              </footer>
+            </Panel>
+          )}
+          {confirm && (
+            <Panel title={confirm.title} close={() => setConfirm(null)}>
+              <p>{confirm.detail}</p>
+              <footer>
+                <button className="cv-btn" onClick={() => setConfirm(null)}>
+                  Cancel
+                </button>
+                <button
+                  className="cv-primary"
+                  onClick={() => {
+                    setConfirm(null);
+                    confirm.accept();
+                  }}
+                >
+                  {confirm.label}
+                </button>
+              </footer>
+            </Panel>
+          )}
+        </>
       )}
     </div>
   );

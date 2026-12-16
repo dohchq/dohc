@@ -18,8 +18,7 @@ import {
 } from "./helpers/workspace";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 
-const launch = (workspace: TempWorkspace) =>
-  launchDesktopApp({ workspace, env: { DOHC_CANVAS_PREVIEW: "1" } });
+const launch = (workspace: TempWorkspace) => launchDesktopApp({ workspace });
 const button = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
 const tabs = (page: Page) =>

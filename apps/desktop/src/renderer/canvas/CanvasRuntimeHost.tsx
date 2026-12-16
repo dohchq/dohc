@@ -15,7 +15,7 @@ import type {
   WorkspaceFileEntry,
   WorkspaceSummary as Workspace,
 } from "../../ipc/bridgeContract";
-import type { NoticeTarget } from "../../notices/noticeTarget";
+import { workLinkTarget, type NoticeTarget } from "../../notices/noticeTarget";
 import type { PrivacySettings } from "../../settings/userSettings";
 import { bridge } from "../bridge";
 import { CloudLogin } from "../CloudLogin";
@@ -28,6 +28,7 @@ import {
   useReopenKey,
   watchLiveSessions,
 } from "../documentVersionKey";
+import { ExternalLinkConfirm } from "../ExternalLinkConfirm";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { OpenSharedView, shareLevel } from "../OpenSharedView";
 import { dialogPanel, Overlay } from "../Overlay";
@@ -89,6 +90,7 @@ export interface CanvasDeskCallbacks {
   openCanvasSettings: () => void;
   placeFileOnCanvas: (path: string) => void;
   importFiles: () => void;
+  closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
 }
 
@@ -97,6 +99,7 @@ export interface CanvasRuntimeHandle {
   syncStatus: SyncStatusResult | null;
   mountContentEpoch: number;
   versionEpoch: number;
+  workspaceStopped: boolean;
   statusBar: ReactNode;
   update: DesktopUpdate;
   openSyncSheet: (tab?: CanvasSyncTab) => void;
@@ -106,6 +109,7 @@ export interface CanvasRuntimeHandle {
   openSharePath: (path: string) => void;
   openConflicts: () => void;
   openRebuildEngineStore: () => void;
+  openNoticeTarget: (target: NoticeTarget) => void;
   openToEditFor: (path: string) => (() => void) | undefined;
   registerDesk: (desk: CanvasDeskCallbacks | null) => void;
   manageWorkspaces: () => void;
@@ -119,12 +123,13 @@ export function CanvasRuntimeHost(props: {
   accountDeletion: AccountDeletion;
   sentNotices?: SentNotices;
   refreshWorkspaceRegistry: () => Promise<Workspace[]>;
-  onSwitchWorkspace?: (workspace: Workspace, message?: WorkspaceActivatedMessage) => void;
+  onSwitchWorkspace?: (workspace: Workspace, target?: NoticeTarget) => void;
   ready: boolean;
   // Allows sync/engine-store status checks once workspace admission succeeded,
   // even if canvas chat discovery failed due to a refused engine store.
   statusReady?: boolean;
   onEngineStoreRebuilt?: () => void;
+  onWorkspaceStateChanged?: () => void;
   initialFiles?: readonly WorkspaceFileEntry[];
   children: (runtime: CanvasRuntimeHandle) => ReactNode;
 }) {
@@ -211,6 +216,7 @@ export function CanvasRuntimeHost(props: {
   useEffect(() => {
     if (!workspaceStopped) return;
     stopDialogs();
+    deskRef.current?.closeSheets?.();
     setHomeFilesOpen(false);
     setHomeFileModal(null);
     setHistoryModal(null);
@@ -362,6 +368,12 @@ export function CanvasRuntimeHost(props: {
     engineRebuildToken.current += 1;
     if (engineRebuild !== null) setEngineRebuild(null);
   }
+  useEffect(
+    () => () => {
+      engineRebuildToken.current += 1;
+    },
+    [],
+  );
   const confirmEngineRebuild = useCallback(
     async (refusal: EngineStoreRefusal) => {
       const token = engineRebuildToken.current;
@@ -425,7 +437,7 @@ export function CanvasRuntimeHost(props: {
         });
         return;
       }
-      props.onSwitchWorkspace?.(workspace, message);
+      props.onSwitchWorkspace?.(workspace, workLinkTarget(message));
     },
     [props.onSwitchWorkspace, workspace],
   );
@@ -566,6 +578,8 @@ export function CanvasRuntimeHost(props: {
             openHomeFiles={openHomeFiles}
             openHomeFile={openHomeFile}
             openRebuildEngineStore={openRebuildEngineStore}
+            openNoticeTarget={openNoticeTarget}
+            onWorkspaceStateChanged={props.onWorkspaceStateChanged}
             setBellSlot={setBellSlot}
             engineRebuild={engineRebuild}
             setEngineRebuild={setEngineRebuild}
@@ -585,7 +599,7 @@ function RuntimeInner(props: {
   settings: DesktopUserSettingsResult | null;
   accountDeletion: AccountDeletion;
   refreshWorkspaceRegistry: () => Promise<Workspace[]>;
-  onSwitchWorkspace?: (workspace: Workspace, message?: WorkspaceActivatedMessage) => void;
+  onSwitchWorkspace?: (workspace: Workspace, target?: NoticeTarget) => void;
   ready: boolean;
   initialFiles?: readonly WorkspaceFileEntry[];
   notices: WorkspaceNoticesHandle;
@@ -626,6 +640,8 @@ function RuntimeInner(props: {
   openHomeFiles: () => void;
   openHomeFile: (path: string) => void;
   openRebuildEngineStore: () => void;
+  openNoticeTarget: (target: NoticeTarget, signal: AbortSignal) => RowOpen;
+  onWorkspaceStateChanged?: () => void;
   setBellSlot: (slot: HTMLSpanElement | null) => void;
   engineRebuild:
     | { phase: "confirm"; refusal: EngineStoreRefusal }
@@ -752,8 +768,15 @@ function RuntimeInner(props: {
     advanceReopenKey(workspaceId);
     props.setFileRevision((n) => n + 1);
     props.deskRef.current?.refreshFiles();
+    props.onWorkspaceStateChanged?.();
     refreshSyncStatus();
-  }, [workspaceId, props.setFileRevision, props.deskRef, refreshSyncStatus]);
+  }, [
+    workspaceId,
+    props.setFileRevision,
+    props.deskRef,
+    props.onWorkspaceStateChanged,
+    refreshSyncStatus,
+  ]);
 
   useVersionRounds(workspaceId, beginLineageOperation, onWorkspaceStateChanged);
 
@@ -848,8 +871,8 @@ function RuntimeInner(props: {
         return;
       }
       if (command === "close-tab") {
-        if (props.engineRebuild && props.engineRebuild.phase !== "moving") {
-          props.setEngineRebuild(null);
+        if (props.engineRebuild) {
+          if (props.engineRebuild.phase !== "moving") props.setEngineRebuild(null);
           return;
         }
         if (stopAndRestore.session) {
@@ -1094,6 +1117,7 @@ function RuntimeInner(props: {
       syncStatus,
       mountContentEpoch: notices.shareMounts.mountContentEpoch,
       versionEpoch: props.versionEpoch,
+      workspaceStopped: props.workspaceStopped,
       statusBar,
       update: notices.desktopUpdate,
       openSyncSheet: props.openSyncSheet,
@@ -1103,6 +1127,10 @@ function RuntimeInner(props: {
       openSharePath,
       openConflicts: props.openConflicts,
       openRebuildEngineStore: props.openRebuildEngineStore,
+      openNoticeTarget: (target) => {
+        const controller = new AbortController();
+        void props.openNoticeTarget(target, controller.signal);
+      },
       openToEditFor,
       registerDesk: props.registerDesk,
       manageWorkspaces,
@@ -1111,6 +1139,7 @@ function RuntimeInner(props: {
       notices,
       syncStatus,
       props.versionEpoch,
+      props.workspaceStopped,
       statusBar,
       props.openSyncSheet,
       props.openHomeHistory,
@@ -1119,6 +1148,7 @@ function RuntimeInner(props: {
       openSharePath,
       props.openConflicts,
       props.openRebuildEngineStore,
+      props.openNoticeTarget,
       openToEditFor,
       props.registerDesk,
       manageWorkspaces,
@@ -1129,7 +1159,10 @@ function RuntimeInner(props: {
 
   return (
     <>
-      <div inert={props.workspaceStopped || undefined} className="h-full w-full">
+      <div
+        inert={props.workspaceStopped || undefined}
+        className="relative isolate z-0 h-full w-full"
+      >
         {props.children(runtime)}
       </div>
 
@@ -1169,6 +1202,7 @@ function RuntimeInner(props: {
           report={report}
           notice={notices.showSuccess}
           onOpenPath={props.openHomeFile}
+          onRefreshFiles={() => props.deskRef.current?.refreshFiles()}
           onSharePath={openSharePath}
           onOpenToEdit={openToEditFor(props.homeFileModal)}
           onOpenSettings={() => props.deskRef.current?.openCanvasSettings()}
@@ -1333,7 +1367,19 @@ function RuntimeInner(props: {
               onBack={() => closeDialog("openShare")}
               onOpened={() => closeDialog("openShare")}
               onWorkspaceReady={(opened) => {
+                const openShare = dialog.openShare;
                 closeDialog("openShare");
+                const target =
+                  openShare && openShare !== "blank"
+                    ? (openShare.controls ??
+                      (openShare.path
+                        ? ({ to: "file", path: openShare.path } as const)
+                        : undefined))
+                    : undefined;
+                if (props.onSwitchWorkspace) {
+                  props.onSwitchWorkspace(opened, target);
+                  return;
+                }
                 void bridge()
                   .openWorkspaceWindow({ workspaceId: opened.workspaceId })
                   .catch((error: unknown) =>
@@ -1484,6 +1530,8 @@ function RuntimeInner(props: {
           </div>
         </Overlay>
       ) : null}
+
+      <ExternalLinkConfirm workspaceId={workspaceId} />
     </>
   );
 }

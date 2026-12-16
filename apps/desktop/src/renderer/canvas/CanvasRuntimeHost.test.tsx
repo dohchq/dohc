@@ -8,6 +8,7 @@ import type {
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
+import { confirmExternalOpen } from "../ExternalLinkConfirm";
 import { registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -114,9 +115,10 @@ function setupBridge(overrides: Record<string, unknown> = {}) {
 function TestDesk(props: {
   runtime: CanvasRuntimeHandle;
   openCanvasSettings: () => void;
+  closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
 }) {
-  const { runtime, openCanvasSettings, openChat } = props;
+  const { runtime, openCanvasSettings, closeSheets, openChat } = props;
   const { registerDesk } = runtime;
   useEffect(() => {
     registerDesk({
@@ -126,10 +128,11 @@ function TestDesk(props: {
       openCanvasSettings,
       placeFileOnCanvas: vi.fn(),
       importFiles: vi.fn(),
+      closeSheets,
       openChat,
     });
     return () => registerDesk(null);
-  }, [registerDesk, openCanvasSettings, openChat]);
+  }, [registerDesk, openCanvasSettings, closeSheets, openChat]);
   return (
     <div data-testid="canvas-body">
       {runtime.statusBar}
@@ -146,7 +149,8 @@ function renderHost(
     ready?: boolean;
     statusReady?: boolean;
     onEngineStoreRebuilt?: () => void;
-    onSwitchWorkspace?: (workspace: WorkspaceSummary, message?: unknown) => void;
+    onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: unknown) => void;
+    closeSheets?: () => void;
     openChat?: (target: {
       channelId?: string | null;
       threadId?: string;
@@ -184,6 +188,7 @@ function renderHost(
           <TestDesk
             runtime={runtime}
             openCanvasSettings={openCanvasSettings}
+            closeSheets={options?.closeSheets}
             openChat={options?.openChat}
           />
         )}
@@ -267,8 +272,9 @@ describe("CanvasRuntimeHost", () => {
     expect(await screen.findByTestId("conflict-review-dialog")).toBeTruthy();
   });
 
-  it("renders WorkspaceFolderMissingCover when the workspace folder disappears and keeps open-workspace working", async () => {
+  it("renders WorkspaceFolderMissingCover at z-20, isolates inert canvas, closes desk sheets, and keeps open-workspace working", async () => {
     const pickWorkspaceRoot = vi.fn(async () => null);
+    const closeSheets = vi.fn();
     const { api, emitMenuCommand } = setupBridge({
       getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
         ...SYNCED,
@@ -276,10 +282,14 @@ describe("CanvasRuntimeHost", () => {
       })),
       pickWorkspaceRoot,
     });
-    renderHost();
+    renderHost(vi.fn(), { closeSheets });
 
     const cover = await screen.findByTestId("workspace-folder-missing");
-    expect(screen.getByTestId("canvas-body").parentElement?.hasAttribute("inert")).toBe(true);
+    expect(cover.className).toContain("z-20");
+    const inertWrapper = screen.getByTestId("canvas-body").parentElement;
+    expect(inertWrapper?.hasAttribute("inert")).toBe(true);
+    expect(inertWrapper?.className).toContain("isolate");
+    expect(closeSheets).toHaveBeenCalled();
     const notices = screen.getByTestId("workspace-notices");
     expect(notices.closest("[inert]")).toBeNull();
     act(() => emitMenuCommand("open-workspace"));
@@ -374,7 +384,60 @@ describe("CanvasRuntimeHost", () => {
     expect(handledOther).toBe(true);
     expect(onSwitchWorkspace).toHaveBeenCalledWith(
       expect.objectContaining({ workspaceId: "ws-canvas-2" }),
-      { channelId: "chan-2", threadId: "thread-2", messageId: "msg-2" },
+      { to: "chat", channel: "chan-2", thread: "thread-2", message: "msg-2" },
     );
+  });
+
+  it("does not close the macOS window on close-tab while engine-store rebuild is moving", async () => {
+    let resolveMove!: (value: { outcome: "moved" }) => void;
+    const closeThisWindow = vi.fn(async () => undefined);
+    const { emitMenuCommand } = setupBridge({
+      platform: "darwin",
+      closeThisWindow,
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        historyCaptureFailed: true,
+        engineStoreRefused: "foreign-database",
+      })),
+      rebuildEngineStore: vi.fn(
+        () =>
+          new Promise<{ outcome: "moved" }>((resolve) => {
+            resolveMove = resolve;
+          }),
+      ),
+    });
+    renderHost();
+    await waitFor(() => expect(screen.getByTestId("trigger-rebuild")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("trigger-rebuild"));
+    await screen.findByTestId("engine-rebuild-dialog");
+    fireEvent.click(screen.getByTestId("engine-rebuild-confirm"));
+
+    act(() => emitMenuCommand("close-tab"));
+    expect(closeThisWindow).not.toHaveBeenCalled();
+    expect(screen.getByTestId("engine-rebuild-dialog")).toBeTruthy();
+
+    await act(async () => {
+      resolveMove({ outcome: "moved" });
+    });
+  });
+
+  it("installs ExternalLinkConfirm in CanvasRuntimeHost", async () => {
+    setupBridge({
+      getWorkspaceSettings: vi.fn(async () => ({
+        settings: { privacy: { confirmExternalLinks: true } },
+        source: "default",
+      })),
+    });
+    renderHost();
+
+    let allowed: boolean | undefined;
+    const pending = confirmExternalOpen("https://example.org").then((value) => {
+      allowed = value;
+    });
+    const dialog = await screen.findByTestId("external-link-confirm");
+    expect(dialog.textContent).toContain("https://example.org");
+    fireEvent.click(screen.getByTestId("external-link-confirm-open"));
+    await pending;
+    expect(allowed).toBe(true);
   });
 });

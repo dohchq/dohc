@@ -1,13 +1,18 @@
+import { CreationPartialError, creationPartialNotice } from "@dohc/cli/creation";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { Plus, X } from "lucide-react";
-import { Suspense, useCallback, useMemo, useState } from "react";
+import { Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import { withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
+import type { NewRecordOptions } from "../CollectionPage";
+import { useCollectionWriteLineage } from "../collections/recordFieldWrites";
 import { FileInspector } from "../FileInspector";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { LazyCollectionPage } from "../shell/lazyViews";
+import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import type { Report } from "./types";
 
 const NOOP = () => undefined;
@@ -28,6 +33,7 @@ export function CanvasFileModal(props: {
   report: Report;
   notice: (message: string, undo?: () => void) => void;
   onOpenPath: (path: string) => void;
+  onRefreshFiles?: () => void;
   onSharePath?: (path: string) => void;
   onOpenToEdit?: () => void;
   onPlaceOnCanvas?: () => void;
@@ -36,8 +42,17 @@ export function CanvasFileModal(props: {
 }) {
   const { workspaceId, path, files, revision, versionEpoch, mountContentEpoch } = props;
   const collectionFolder = documentCollectionFolder(path);
+  const collectionLineage = useCollectionWriteLineage(workspaceId);
   const [showSchema, setShowSchema] = useState(false);
   const [activeViewName, setActiveViewName] = useState<string | null>(null);
+  const pendingRecordPaths = useRef(new Set<string>());
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [workspaceId]);
   const kind = fileKindForPath(path).displayKind;
   const causes = useMemo<RefreshCauses>(
     () => ({
@@ -56,27 +71,113 @@ export function CanvasFileModal(props: {
     [files, kind],
   );
   const handleNewRecord = useCallback(
-    (
+    async (
       collectionPath: string,
       created?: (record: { path: string; recordId: string }) => void,
-      options?: { open?: boolean; initialFields?: Record<string, unknown> },
+      options: NewRecordOptions = {},
     ) => {
-      const slug = `record-${Date.now()}`;
-      const relativePath = collectionPath ? `${collectionPath}/${slug}.md` : `${slug}.md`;
-      void bridge()
-        .createWorkspaceFile({
-          workspaceId,
-          relativePath,
-          initialText: `# New record\n`,
-          exclusive: true,
-        })
-        .then((result) => {
-          created?.({ path: result.path, recordId: slug });
-          if (options?.open !== false) props.onOpenPath(result.path);
-        })
-        .catch((error: unknown) => props.report("dohc could not create that record.", error));
+      const platform = bridge().platform;
+      const occupied = new Set(
+        [...files.map((file) => file.path), ...pendingRecordPaths.current].map((entry) =>
+          entry.toLowerCase(),
+        ),
+      );
+      const stem = options.title === undefined ? "Untitled" : pageFileStem(options.title, platform);
+      const reservedPath = nextPagePath(collectionPath, stem, occupied, platform);
+      const name = reservedPath.slice(collectionPath ? collectionPath.length + 1 : 0, -3);
+      pendingRecordPaths.current.add(reservedPath);
+      let made = false;
+      const moved = () => !mountedRef.current;
+
+      const execute = async (recordId?: string): Promise<void> => {
+        const resume = recordId === undefined ? null : () => void execute(recordId);
+        const shownInPage = (
+          reason: string,
+          retry: (() => void) | null = resume,
+          partial = recordId !== undefined,
+        ) =>
+          options.onFailure?.({
+            reason,
+            retry: moved() ? null : retry,
+            partial,
+            ...(recordId === undefined ? {} : { recordId }),
+          }) ?? false;
+        const could =
+          recordId === undefined
+            ? "dohc could not create this record."
+            : "dohc created the record file but could not finish the record.";
+        if (moved()) {
+          shownInPage(
+            recordId === undefined
+              ? "This window changed workspaces before dohc created the record."
+              : `${could} This window changed workspaces first.`,
+          );
+          return;
+        }
+        let result: Awaited<ReturnType<ReturnType<typeof bridge>["createCollectionRecord"]>>;
+        try {
+          result = await bridge().createCollectionRecord({
+            workspaceId,
+            collectionPath,
+            name,
+            recordId,
+          });
+        } catch (error) {
+          const words = withErrorWords(could, error);
+          if (moved()) {
+            shownInPage(words);
+            return;
+          }
+          if (!shownInPage(words))
+            props.report("dohc could not create a record.", error, resume ?? undefined);
+          return;
+        }
+        if ("kind" in result) {
+          const partial = result;
+          for (const createdPath of partial.created) pendingRecordPaths.current.add(createdPath);
+          made ||= partial.created.length > 0;
+          const next =
+            partial.retry.mode === "resume" ? () => void execute(partial.retry.recordId) : null;
+          const shown = shownInPage(creationPartialNotice(partial), next, true);
+          if (!moved() && (!shown || next === null)) {
+            props.report(
+              "dohc could not finish this record.",
+              new CreationPartialError(partial),
+              next ?? undefined,
+            );
+          }
+          return;
+        }
+        pendingRecordPaths.current.add(result.path);
+        made = true;
+        if (result.delivery === "refused") {
+          props.onRefreshFiles?.();
+          const reason = result.reason ?? "The server did not accept this record.";
+          const shown = shownInPage(reason);
+          if (moved()) return;
+          if (!shown) {
+            props.report(
+              reason,
+              new Error(reason),
+              resume ?? (() => void handleNewRecord(collectionPath, created, options)),
+            );
+          }
+          if (options.open !== false) props.onOpenPath(result.path);
+          return;
+        }
+        created?.(result);
+        if (moved()) return;
+        props.onRefreshFiles?.();
+        if (options.open !== false) props.onOpenPath(result.path);
+      };
+
+      try {
+        await execute();
+      } finally {
+        if (!made) pendingRecordPaths.current.delete(reservedPath);
+      }
     },
-    [workspaceId, props.onOpenPath, props.report],
+    [files, props.onOpenPath, props.onRefreshFiles, props.report, workspaceId],
   );
   const title =
     collectionFolder !== null && !showSchema
@@ -134,7 +235,7 @@ export function CanvasFileModal(props: {
         {collectionFolder !== null && !showSchema ? (
           <Suspense fallback={null}>
             <LazyCollectionPage
-              key={`${workspaceId}:${collectionFolder}`}
+              key={`${workspaceId}:${collectionFolder}:${collectionLineage}:${versionEpoch}`}
               workspaceId={workspaceId}
               collectionPath={collectionFolder}
               activeViewName={activeViewName}

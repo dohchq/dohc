@@ -3,6 +3,7 @@ import type {
   WorkspaceActivatedMessage,
   WorkspaceSummary as Workspace,
 } from "../../ipc/bridgeContract";
+import { workLinkTarget, type NoticeTarget } from "../../notices/noticeTarget";
 import { bridge } from "../bridge";
 import { installWorkLinkOpener } from "../workLinkOpener";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -23,7 +24,7 @@ export function useWorkLinkOpener(options: {
   workspaces: readonly Workspace[];
   enabled?: boolean;
   onOpenMessage: (message: WorkspaceActivatedMessage) => void;
-  onSwitchWorkspace?: (workspace: Workspace, message: WorkspaceActivatedMessage) => void;
+  onSwitchWorkspace?: (workspace: Workspace, target?: NoticeTarget) => void;
 }): void {
   const { workspaceId, workspaces, enabled = true, onOpenMessage, onSwitchWorkspace } = options;
   const session = useWorkspaceSession();
@@ -86,7 +87,7 @@ export function useWorkLinkOpener(options: {
       pending.resolve(false);
       return;
     }
-    latestRef.current.onSwitchWorkspace(next, message);
+    latestRef.current.onSwitchWorkspace(next, workLinkTarget(message));
     pending.resolve(true);
   }, [lookupQuery.value, workspaceId]);
 

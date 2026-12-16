@@ -24,10 +24,12 @@ type Bridge = Pick<
   DohcDesktopBridge,
   | "createRelayShare"
   | "listShareProposals"
+  | "listRelayShares"
   | "openSharedView"
   | "mountShare"
   | "getSyncStatus"
   | "getWorkspaceRegistry"
+  | "workspaceMembers"
 >;
 
 test("@canvas-cutover existing home with zero canvases opens files outside canvas folders, survives restart, and restores with Undo", async () => {
@@ -394,10 +396,23 @@ test("@canvas-cutover received View and Edit shares open in isolated SharedWorks
     const mountedFile = `shared-with-me/${mounted.mount.label}/notes/shared.md`;
     const fileModal = await openHomeFile(mounter.page, mountedFile);
     await expect(fileModal.getByText("Owner draft.")).toBeVisible({ timeout: 15_000 });
-    await expect(fileModal.getByRole("button", { name: "Open to edit", exact: true })).toBeVisible({
+    const openToEdit = fileModal.getByRole("button", { name: "Open to edit", exact: true });
+    await expect(openToEdit).toBeVisible({ timeout: 15_000 });
+    await openToEdit.click();
+    await expect(mounter.page.getByTestId("open-shared-view")).toBeVisible({ timeout: 15_000 });
+    await expect(mounter.page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
+    await mounter.page.getByTestId("open-share-start").click();
+    await expect(mounter.page.getByTestId("shared-workspace-view")).toHaveAttribute(
+      "data-ready",
+      "true",
+      { timeout: 60_000 },
+    );
+    await expect(mounter.page.locator(".cv-shell")).toHaveCount(0);
+    await expect(
+      mounter.page.getByTestId("inspector").or(mounter.page.getByText("Owner draft.")).first(),
+    ).toBeVisible({
       timeout: 15_000,
     });
-    await closeHomeFile(mounter.page);
   } finally {
     await relay?.stop();
     await cleanupDesktopWorkspace(mounter, mountHomeTemp);
@@ -430,21 +445,57 @@ test("@canvas-cutover missing workspace folder shows WorkspaceOpenFailure recove
   }
 });
 
-test("@canvas-cutover CLI version switch reopens an open canvas file editor so subsequent edits save cleanly", async () => {
-  test.setTimeout(180_000);
+test("@canvas-cutover CLI version switch reconciles canvas cards, reopens file editors, and lets Collection tables add records cleanly", async () => {
+  test.setTimeout(240_000);
   const temp = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
+  const tasksSchema = [
+    "name: Tasks",
+    "fields:",
+    "  Name:",
+    "    type: text",
+    "  Status:",
+    "    type: select",
+    "    options:",
+    "      - Todo",
+    "      - Doing",
+    "views:",
+    "  - name: Board",
+    "    kind: board",
+    "    groupBy: Status",
+    "",
+  ].join("\n");
   try {
     await writeWorkspaceFiles(temp, [
       { path: "notes/versioned.md", contents: "# Versioned\n\nMain baseline.\n" },
+      { path: "tasks/collection.yaml", contents: tasksSchema },
+      {
+        path: "tasks/seed.md",
+        contents: "---\nid: rec_seede2e234567abcdefgh23456\nName: Seed task\nStatus: Todo\n---\n",
+      },
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
     await waitForCliEndpoint(temp.homeDir);
 
-    // Create and switch to Draft via CLI, then edit the note in the open CanvasFileModal.
+    // Create a canvas on Main (starts with zero file cards).
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    const addButton = page.getByRole("button", { name: "Add", exact: true });
+    await expect(addButton).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(0);
+
+    // Create and switch to Draft via CLI, then add a file widget on Draft's canvas.
     await runDohcCli(temp, ["version", "create", "Draft"]);
+    await addButton.click();
+    await page.getByLabel("Search library").fill("notes/versioned.md");
+    await page
+      .getByRole("button", { name: /^Add versioned\.md, file/u })
+      .first()
+      .click();
+    await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(1, { timeout: 15_000 });
+
+    // Edit the note inside CanvasFileModal on Draft.
     const fileModal = await openHomeFile(page, "notes/versioned.md");
     const editor = fileModal.getByTestId("markdown-editor");
     await expect(editor).toBeVisible({ timeout: 15_000 });
@@ -469,7 +520,185 @@ test("@canvas-cutover CLI version switch reopens an open canvas file editor so s
       .poll(() => readFile(join(temp.rootPath, "notes/versioned.md"), "utf8"), { timeout: 20_000 })
       .toContain("Main baseline. Back on Main.");
     await expect(page.getByText("Could not save")).toHaveCount(0);
+    await closeHomeFile(page);
+
+    // Main's canvas stage must have reconciled (Draft's file widget is gone).
+    await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(0, { timeout: 15_000 });
+
+    // Open the document Collection in Draft, switch to Main, and create a new board record in Doing.
+    await runDohcCli(temp, ["version", "switch", "Draft"]);
+    await openHomeFile(page, "tasks/collection.yaml");
+    await expect(page.getByTestId("collection-page")).toBeVisible({ timeout: 20_000 });
+    await runDohcCli(temp, ["version", "switch", "Main"]);
+    const newInDoing = page.getByRole("button", { name: "New record in Doing" });
+    await expect(newInDoing).toBeVisible({ timeout: 20_000 });
+    await newInDoing.click();
+    await expect(page.locator('section[aria-label="Doing"] [role="listitem"]')).toHaveCount(1, {
+      timeout: 20_000,
+    });
+    await expect(page.getByText("This record is no longer in this Collection")).toHaveCount(0);
+    await expect(page.getByText("changed versions or restored earlier work")).toHaveCount(0);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("@canvas-cutover joined workspace grants Edit to the invited account and locks out another account", async () => {
+  test.setTimeout(240_000);
+  const ownerTemp = await createTempWorkspace();
+  const memberTemp = await createTempWorkspace();
+  let relay: SyncRelayHandle | null = null;
+  let owner: LaunchedDesktopApp | null = null;
+  let member: LaunchedDesktopApp | null = null;
+  const OWNER = "e2e-joined-owner";
+  const MEMBER = "e2e-joined-member";
+  const OTHER = "e2e-joined-other";
+  const OWNER_WS = "cutover-joined-owner";
+  try {
+    await seedWorkspaceManifest(ownerTemp, OWNER_WS);
+    await writeWorkspaceFiles(ownerTemp, [
+      { path: "notes/team.txt", contents: "Team baseline.\n" },
+    ]);
+    relay = await spawnSyncRelay({
+      dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite"),
+      linkBoundary: {
+        linkKey: randomBytes(32).toString("base64url"),
+        relayExchangeKey: randomBytes(32).toString("base64url"),
+        publicViewerOrigin: "http://127.0.0.1:4199",
+      },
+    });
+    await claimRelayWorkspace({
+      baseUrl: relay.baseUrl,
+      token: `test:${OWNER}`,
+      workspaceId: OWNER_WS,
+    });
+    await seedWorkspaceRegistry(ownerTemp, [
+      {
+        workspaceId: OWNER_WS,
+        rootPath: ownerTemp.rootPath,
+        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
+      },
+    ]);
+    await seedCloudCredentials(ownerTemp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${OWNER}@dohc.test`,
+      userId: OWNER,
+      token: `test:${OWNER}`,
+    });
+
+    owner = await launchDesktopApp({ workspace: ownerTemp });
+    await openWorkspaceFromFirstRun(owner.page, ownerTemp);
+    await expect
+      .poll(
+        () =>
+          owner!.page.evaluate(async (workspaceId) => {
+            const status = await (
+              window as unknown as { dohcDesktop: Bridge }
+            ).dohcDesktop.getSyncStatus({ workspaceId });
+            return status.state === "synced" && status.lastSyncedAtMs != null;
+          }, OWNER_WS),
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+
+    // Register member account on relay and invite them as an Edit member.
+    await seedCloudCredentials(memberTemp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${MEMBER}@dohc.test`,
+      userId: MEMBER,
+      token: `test:${MEMBER}`,
+    });
+    member = await launchDesktopApp({ workspace: memberTemp });
+    await member.page.evaluate(async () => {
+      await (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.listRelayShares();
+    });
+    await owner.page.evaluate(
+      async ({ workspaceId, email }) => {
+        const api = (window as unknown as { dohcDesktop: Bridge }).dohcDesktop;
+        await api.workspaceMembers({ workspaceId, request: { action: "level", level: "edit" } });
+        await api.workspaceMembers({ workspaceId, request: { action: "invite", email } });
+      },
+      { workspaceId: OWNER_WS, email: `${MEMBER}@dohc.test` },
+    );
+
+    // Member opens their joined workspace through the first-run Open share flow.
+    let shareCode = "";
+    await expect
+      .poll(
+        async () => {
+          shareCode = await member!.page.evaluate(async () => {
+            const listed = await (
+              window as unknown as { dohcDesktop: Bridge }
+            ).dohcDesktop.listRelayShares();
+            return (
+              listed.received.find(
+                (entry) =>
+                  entry.selector !== null &&
+                  "kind" in entry.selector &&
+                  entry.selector.kind === "workspace",
+              )?.shareCode ?? ""
+            );
+          });
+          return shareCode;
+        },
+        { timeout: 30_000 },
+      )
+      .not.toBe("");
+
+    await member.page.getByTestId("first-run-open-share").click();
+    await member.page.getByTestId("open-share-code").fill(shareCode);
+    await expect(member.page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
+    await member.page.getByTestId("open-share-start").click();
+
+    await expect(member.page.getByTestId("shared-workspace-view")).toHaveAttribute(
+      "data-ready",
+      "true",
+      { timeout: 60_000 },
+    );
+    await expect(member.page.locator(".cv-shell")).toHaveCount(0);
+    await expect(member.page.getByTestId("shared-view-banner")).toHaveAttribute(
+      "data-access",
+      "edit",
+      { timeout: 20_000 },
+    );
+    await member.page
+      .getByRole("navigation", { name: "Shared files" })
+      .getByRole("button", { name: "notes/team.txt", exact: true })
+      .click();
+    await expect(member.page.getByRole("textbox").first()).toBeEditable({ timeout: 15_000 });
+
+    // Signing in as another account locks out editing on reopen with the account mismatch notice.
+    await member.close();
+    member = null;
+    await seedCloudCredentials(memberTemp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${OTHER}@dohc.test`,
+      userId: OTHER,
+      token: `test:${OTHER}`,
+    });
+    member = await launchDesktopApp({ workspace: memberTemp });
+    await expect(member.page.getByTestId("shared-workspace-view")).toHaveAttribute(
+      "data-ready",
+      "true",
+      { timeout: 60_000 },
+    );
+    await expect(member.page.getByTestId("shared-view-banner")).toContainText(
+      `${OTHER}@dohc.test`,
+      {
+        timeout: 20_000,
+      },
+    );
+    await member.page
+      .getByRole("navigation", { name: "Shared files" })
+      .getByRole("button", { name: "notes/team.txt", exact: true })
+      .click();
+    await expect(member.page.getByRole("textbox")).toHaveCount(0);
+  } finally {
+    await relay?.stop();
+    await cleanupDesktopWorkspace(member, memberTemp);
+    await cleanupDesktopWorkspace(owner, ownerTemp);
   }
 });
