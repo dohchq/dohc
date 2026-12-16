@@ -57,7 +57,8 @@ test("desktop proofs require each restart proof, smoke, onboarding, the agent si
   ];
   const everywhere = [
     "@verification-smoke",
-    "@canvas-cutover",
+    "@canvas-cutover-home",
+    "@canvas-cutover-shares",
     ...restart,
     "@self-host-onboarding",
     "@share-link-agent-sign-in",

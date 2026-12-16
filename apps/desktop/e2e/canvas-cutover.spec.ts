@@ -32,7 +32,7 @@ type Bridge = Pick<
   | "workspaceMembers"
 >;
 
-test("@canvas-cutover existing home with zero canvases opens files outside canvas folders, survives restart, and restores with Undo", async () => {
+test("@canvas-cutover @canvas-cutover-home existing home with zero canvases opens files outside canvas folders, survives restart, and restores with Undo", async () => {
   test.setTimeout(180_000);
   const temp = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
@@ -170,7 +170,7 @@ test("@canvas-cutover existing home with zero canvases opens files outside canva
   }
 });
 
-test("@canvas-cutover received View and Edit shares open in isolated SharedWorkspaceView and mounted shares offer Open to edit", async () => {
+test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open in isolated SharedWorkspaceView and mounted shares offer Open to edit", async () => {
   test.setTimeout(240_000);
   const ownerTemp = await createTempWorkspace();
   const recipientTemp = await createTempWorkspace();
@@ -436,7 +436,7 @@ test("@canvas-cutover received View and Edit shares open in isolated SharedWorks
   }
 });
 
-test("@canvas-cutover missing workspace folder shows WorkspaceOpenFailure recovery screen", async () => {
+test("@canvas-cutover @canvas-cutover-home missing workspace folder shows WorkspaceOpenFailure recovery screen", async () => {
   test.setTimeout(120_000);
   const temp = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
@@ -460,7 +460,7 @@ test("@canvas-cutover missing workspace folder shows WorkspaceOpenFailure recove
   }
 });
 
-test("@canvas-cutover CLI version switch reconciles canvas cards, reopens file editors, and lets Collection tables add records cleanly", async () => {
+test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas cards, reopens file editors, and lets Collection tables add records cleanly", async () => {
   test.setTimeout(240_000);
   const temp = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
@@ -558,7 +558,7 @@ test("@canvas-cutover CLI version switch reconciles canvas cards, reopens file e
   }
 });
 
-test("@canvas-cutover joined workspace grants Edit to the invited account and locks out another account", async () => {
+test("@canvas-cutover @canvas-cutover-shares joined workspace grants Edit to the invited account and locks out another account", async () => {
   test.setTimeout(240_000);
   const ownerTemp = await createTempWorkspace();
   const memberTemp = await createTempWorkspace();

@@ -189,7 +189,8 @@ export function desktopProofTags() {
   ];
   const tags = [
     "@verification-smoke",
-    "@canvas-cutover",
+    "@canvas-cutover-home",
+    "@canvas-cutover-shares",
     ...restart,
     "@self-host-onboarding",
     "@share-link-agent-sign-in",
