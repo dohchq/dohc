@@ -306,7 +306,7 @@
 }
 @container cv-markdown (height < 320px) {
   .dohc-page-header {display:none}
-  .dohc-notion-editor {padding:12px 24px 24px 32px}
+  .dohc-notion-editor {padding-block:12px 24px;padding-right:24px}
   .dohc-editor-surface, .dohc-editor-content {min-height:100%;flex:1}
 }
 [data-paper=Mint], [data-cv-paper=Mint] .cv-top {--cv-paper:light-dark(#dce9e0,#183730)}

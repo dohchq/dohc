@@ -285,6 +285,12 @@ export function KeepTablesHere({ ctx, onKept }: { ctx: CanvasContext; onKept: ()
   );
 }
 
+const markdown: LibraryItem = {
+  title: "Markdown",
+  detail: "New file",
+  source: { kind: "file", path: "Untitled.md" },
+};
+
 export function CanvasAdd({
   ctx,
   close,
@@ -324,7 +330,7 @@ export function CanvasAdd({
   const needle = filter.trim().toLowerCase();
   const browsing = section === "Files";
   const library = section === "Library";
-  const showMarkdown = library && !spotlight && "markdown note".includes(needle);
+  const showMarkdown = library && !spotlight && "markdown md note".includes(needle);
   const showRoom = library && !spotlight && "room".includes(needle);
   const layout = section === "Board" ? "board" : section === "Calendar" ? "calendar" : null;
   const listKind: ListKind | null = section === "Table" ? "table" : layout;
@@ -689,16 +695,11 @@ export function CanvasAdd({
                     void createMarkdown(ctx);
                   }}
                 >
-                  <span className="cv-art" data-art="file" aria-hidden>
-                    <span className="cv-mini-file">
-                      <FileText />
-                      <b>md</b>
-                    </span>
-                  </span>
-                  <span>Markdown</span>
+                  <CanvasArtwork workspaceId={ctx.workspaceId} item={markdown} />
+                  <span>{markdown.title}</span>
                   <small>
                     <FileText size={13} />
-                    New file
+                    {markdown.detail}
                   </small>
                 </button>
               )}

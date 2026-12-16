@@ -474,11 +474,10 @@ function Desk({
   const navigateOnCreate = useRef(false);
   const [focusFile, setFocusFile] = useState<string>();
   const focusCreatedFile = useCallback((page: PageEditor | null) => {
-    if (!page) return;
     setFocusFile(undefined);
+    if (!page) return;
     const target = document.activeElement;
-    if (!target || target === document.body || target.matches(".cv-add-button"))
-      page.editor.focus("start");
+    if (!target || target === document.body) page.editor.focus("start");
   }, []);
   const [focusRoom, setFocusRoom] = useState<string>();
   const focused = useCallback(() => setFocusRoom(undefined), []);
@@ -1008,7 +1007,12 @@ function Desk({
         const focus = placed.focus;
         if (focus && selected.current === canvas) {
           setActive(focus.id);
-          if (intent === "edit" && placed.layout !== now) setFocusFile(focus.id);
+          if (intent === "edit" && placed.layout !== now) {
+            // Library returns focus to Add. Space must not reopen it while the editor loads.
+            const target = document.activeElement;
+            if (target instanceof HTMLElement && target.matches(".cv-add-button")) target.blur();
+            setFocusFile(focus.id);
+          }
           if (focus.reference === "room") setFocusRoom(canvas);
           setExpanded(null);
           const existing = placed.layout === now;
@@ -1160,7 +1164,6 @@ function Desk({
         if (!(event.target as Element).closest("button:disabled")) navigateOnCreate.current = false;
       }}
       onKeyDownCapture={() => {
-        if (focusFile) setFocusFile(undefined);
         navigateOnCreate.current = false;
       }}
       data-cv-focus={id && focusMode ? "" : undefined}
