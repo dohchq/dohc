@@ -9,7 +9,7 @@ import type {
 } from "../../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { confirmExternalOpen } from "../ExternalLinkConfirm";
-import { registerPendingEditorDraft } from "../pendingEditorDrafts";
+import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
@@ -235,8 +235,9 @@ describe("CanvasRuntimeHost", () => {
       emitVersionRound({ kind: "end", roundId: 1, changed: true, activeVersionId: "main" });
     });
 
+    let dirty = true;
     const unregister = registerPendingEditorDraft(
-      () => true,
+      () => dirty,
       async () => {
         throw new Error("disk full");
       },
@@ -254,8 +255,10 @@ describe("CanvasRuntimeHost", () => {
         }),
       );
     } finally {
+      dirty = false;
       unregister();
     }
+    expect(hasPendingEditorDrafts()).toBe(false);
   });
 
   it("wires app menu commands for Settings and Check for updates", async () => {
