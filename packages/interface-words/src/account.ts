@@ -22,6 +22,10 @@ export const accountWords = {
   expired: "The code expired. Start again.",
 
   // The phone's.
+  connectPhone: "Connect this phone",
+  sameServer: "Use the same server as your computer to open your synced work.",
+  scanOnComputer: "On a connected computer, look for Connect a phone in Settings.",
+  checkServer: (host: string) => `Connect to ${host}?`,
   signingInTo: (server: string) => `Signing in to ${server}`,
   forgetFailed: "dohc could not delete the sign-in saved on this phone.",
   couldNotSignIn: (server: string) =>
