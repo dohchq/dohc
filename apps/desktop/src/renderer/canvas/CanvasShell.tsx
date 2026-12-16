@@ -476,7 +476,8 @@ function Desk({
     records.find((r) => r.layout.id === prefs.current && !prefs.settled.includes(r.layout.id)) ??
     records.find((r) => !prefs.settled.includes(r.layout.id));
   const id = current?.layout.id;
-  const [sheet, setSheet] = useState<Sheet | null>(null);
+  // The runtime keeps Sync open when a workspace refresh remounts the desk.
+  const [sheet, setSheet] = useState<Sheet | null>(runtime.syncSettings ? "settings" : null);
   const [settingsPage, setSettingsPage] = useState<"agents" | "publish" | "earlier" | null>(null);
   const [sheetOwner, setSheetOwner] = useState<string>();
   if (sheetOwner !== id && typeof sheet === "string" && sheet !== "settings" && sheet !== "earlier")
@@ -705,7 +706,7 @@ function Desk({
     navigateOnCreate.current = false;
     setQuick(undefined);
     setPublishRoot(undefined);
-    setSettingsPage(null);
+    backToSettings();
     setRecordsFor(undefined);
     setSheet(null);
     setMenu(false);
@@ -1160,36 +1161,37 @@ function Desk({
     runtime.syncSettings?.close();
     setSettingsPage(null);
   }
-  const openChatTarget = useCallback(
-    (target: { channelId?: string | null; threadId?: string; messageId?: string }) => {
-      const { channelId, threadId, messageId } = target;
-      const roomCanvas = channelId
-        ? records.find((record) => record.channel.id === channelId)
-        : undefined;
-      const roomCard = roomCanvas?.layout.cards.find((card) => card.reference === "room");
-      if (roomCanvas && roomCard) {
-        select(roomCanvas.layout.id);
-        setActive(roomCard.id);
-        setRoomFocus(
-          messageId || threadId
-            ? {
-                canvasId: roomCanvas.layout.id,
-                ...(threadId ? { threadId } : {}),
-                ...(messageId ? { messageId } : {}),
-              }
-            : null,
-        );
-        return;
-      }
-      setEarlierTarget({
-        source: channelId ? `chat:${channelId}` : threadId ? `file:${threadId}` : "",
-        thread: channelId && threadId ? threadId : "",
-        ...(messageId ? { messageId } : {}),
-      });
-      setSheet("earlier");
-    },
-    [records],
-  );
+  function openChatTarget(target: {
+    channelId?: string | null;
+    threadId?: string;
+    messageId?: string;
+  }) {
+    const { channelId, threadId, messageId } = target;
+    const roomCanvas = channelId
+      ? records.find((record) => record.channel.id === channelId)
+      : undefined;
+    const roomCard = roomCanvas?.layout.cards.find((card) => card.reference === "room");
+    if (roomCanvas && roomCard) {
+      select(roomCanvas.layout.id);
+      setActive(roomCard.id);
+      setRoomFocus(
+        messageId || threadId
+          ? {
+              canvasId: roomCanvas.layout.id,
+              ...(threadId ? { threadId } : {}),
+              ...(messageId ? { messageId } : {}),
+            }
+          : null,
+      );
+      return;
+    }
+    show("earlier");
+    setEarlierTarget({
+      source: channelId ? `chat:${channelId}` : threadId ? `file:${threadId}` : "",
+      thread: channelId && threadId ? threadId : "",
+      ...(messageId ? { messageId } : {}),
+    });
+  }
   const listTitle =
     archive === "Settled" && !settledCount
       ? "Unavailable canvases"

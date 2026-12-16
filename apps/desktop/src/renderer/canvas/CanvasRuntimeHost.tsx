@@ -344,7 +344,7 @@ export function CanvasRuntimeHost(props: {
   const openSyncSheet = useCallback(
     (tab: CanvasSyncTab = "sync") => {
       setSyncSheetTab(tab);
-      setDialog("settings", { section: "cloud", focus: null, agent: null });
+      setDialog("settings", (current) => current ?? { section: "cloud", focus: null, agent: null });
     },
     [setDialog],
   );

@@ -10,9 +10,11 @@ import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  closeCanvasSyncSettings,
   closeHomeFile,
   createTempWorkspace,
   createCanvas,
+  openCanvasSyncSettings,
   openHomeFile,
   openHomeHistory,
   openWorkspaceFromFirstRun,
@@ -98,9 +100,9 @@ test("@canvas-cutover-home Settings returns to the selected row when a section c
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     const dialog = page.getByRole("dialog");
     await openWorkspaceFromFirstRun(page, workspace);
-    await button("New canvas").click();
-    await button("Canvas menu").click();
-    await button("Settings").click();
+    await createCanvas(page);
+    await button("Workspace menu").click();
+    await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
     for (const name of ["Agents", "Published apps", "Earlier chats", "Sync and sharing"]) {
       const row = button(name);
       await row.click();
@@ -618,6 +620,19 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
     });
     mounter = await launchDesktopApp({ workspace: mountHomeTemp });
     const mountWs = await openWorkspaceFromFirstRun(mounter.page, mountHomeTemp);
+    // This signed-in home has no sync yet. The setup link stays in Settings.
+    await openCanvasSyncSettings(mounter.page);
+    await mounter.page.getByRole("tab", { name: "Sharing", exact: true }).click();
+    await mounter.page
+      .getByTestId("sharing-granted")
+      .getByRole("button", { name: "Sync and sharing" })
+      .click();
+    await expect(mounter.page.getByRole("dialog")).toHaveCount(1);
+    await expect(mounter.page.getByRole("tab", { name: "Sync", exact: true })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await closeCanvasSyncSettings(mounter.page);
     const mounted = await mounter.page.evaluate(
       async ({ workspaceId, shareCode }) =>
         (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.mountShare({
@@ -770,8 +785,16 @@ test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas 
     // Main's canvas stage must have reconciled (Draft's file widget is gone).
     await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(0, { timeout: 15_000 });
 
-    // Open the document Collection in Draft, switch to Main, and create a new board record in Doing.
+    // Reloading the canvas must keep the selected Settings tab and its return path.
+    await openCanvasSyncSettings(page);
+    const sharing = page.getByRole("tab", { name: "Sharing", exact: true });
+    await sharing.click();
     await runDohcCli(temp, ["version", "switch", "Draft"]);
+    await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(1, { timeout: 15_000 });
+    await expect(sharing).toHaveAttribute("aria-selected", "true");
+    await closeCanvasSyncSettings(page);
+
+    // Open the document Collection in Draft, switch to Main, and create a new board record in Doing.
     await openHomeFile(page, "tasks/collection.yaml");
     await expect(page.getByTestId("collection-page")).toBeVisible({ timeout: 20_000 });
     await runDohcCli(temp, ["version", "switch", "Main"]);
