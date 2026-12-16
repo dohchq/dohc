@@ -1,3 +1,4 @@
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { DohcMark } from "@dohc/brand";
 import {
   useCallback,
@@ -36,7 +37,6 @@ import {
   X,
   AppWindow,
   Table2,
-  StickyNote,
   Waypoints,
   Palette,
   Maximize,
@@ -63,6 +63,7 @@ import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { dialogPanel, Overlay } from "../Overlay";
 import { openExistingFolder } from "../NewWorkspaceCard";
+import type { PageEditor } from "../MarkdownView";
 import { basenameOf } from "../path";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
@@ -471,6 +472,14 @@ function Desk({
   const [creating, setCreating] = useState(false);
   const inFlight = useRef(false);
   const navigateOnCreate = useRef(false);
+  const [focusFile, setFocusFile] = useState<string>();
+  const focusCreatedFile = useCallback((page: PageEditor | null) => {
+    if (!page) return;
+    setFocusFile(undefined);
+    const target = document.activeElement;
+    if (!target || target === document.body || target.matches(".cv-add-button"))
+      page.editor.focus("start");
+  }, []);
   const [focusRoom, setFocusRoom] = useState<string>();
   const focused = useCallback(() => setFocusRoom(undefined), []);
   const [revision, setRevision] = useState(0);
@@ -770,6 +779,7 @@ function Desk({
     if (selected.current && selected.current !== canvas) previous.current = selected.current;
     setPrefs((p) => ({ ...p, current: canvas, settled: p.settled.filter((i) => i !== canvas) }));
     setActive(null);
+    setFocusFile(undefined);
     setFocusRoom(undefined);
     setExpanded(null);
     close();
@@ -958,7 +968,7 @@ function Desk({
   function context(record: CanvasRecord): CanvasContext {
     const { layout, channel } = record;
     const canvas = layout.id;
-    const open = async (input: Source | Source[], at?: Point, match?: "reference") => {
+    const open = async (input: Source | Source[], at?: Point, intent?: "reference" | "edit") => {
       const pending = Array.isArray(input) ? input : [input];
       const camera = cameraFor(canvas);
       const area = viewport({ width: window.innerWidth, height: window.innerHeight });
@@ -982,7 +992,7 @@ function Desk({
             report(
               "Couldn’t add " + shortName(source) + " to " + layout.title + ".",
               result.reason,
-              () => void open(source, at, match),
+              () => void open(source, at, intent),
             );
             continue;
           }
@@ -991,12 +1001,14 @@ function Desk({
         }
       }
       edit(canvas, (now) => {
+        const match = intent === "reference" ? intent : "view";
         const placed = placeCards(now, items, center, size, at, match);
         for (const added of placed.layout.cards.slice(now.cards.length))
           placedHere.current.add(added.id);
         const focus = placed.focus;
         if (focus && selected.current === canvas) {
           setActive(focus.id);
+          if (intent === "edit" && placed.layout !== now) setFocusFile(focus.id);
           if (focus.reference === "room") setFocusRoom(canvas);
           setExpanded(null);
           const existing = placed.layout === now;
@@ -1050,9 +1062,6 @@ function Desk({
           cards: v.cards.map((c) => (c.id === key ? { ...c, view } : c)),
         })),
     };
-  }
-  function viewer(ctx: CanvasContext, path: string, sticky = false) {
-    return <CanvasFile ctx={ctx} sticky={sticky} path={path} revision={changedFiles[path] ?? 0} />;
   }
   const canvasTitles = useMemo(
     () => new Map(allRecords.map((r) => [canvasFolder(r.layout.id), r.layout.title])),
@@ -1147,9 +1156,11 @@ function Desk({
     <div
       className="cv-desk"
       onPointerDownCapture={(event) => {
+        if (focusFile) setFocusFile(undefined);
         if (!(event.target as Element).closest("button:disabled")) navigateOnCreate.current = false;
       }}
       onKeyDownCapture={() => {
+        if (focusFile) setFocusFile(undefined);
         navigateOnCreate.current = false;
       }}
       data-cv-focus={id && focusMode ? "" : undefined}
@@ -1173,12 +1184,7 @@ function Desk({
           return {
             ...c,
             z: visible && c.id === active ? front : c.z,
-            source:
-              source.kind === "table"
-                ? { ...source, view: c.view }
-                : source.kind === "file" && c.sticky && /\.md$/i.test(source.path)
-                  ? { ...source, sticky: true }
-                  : source,
+            source: source.kind === "table" ? { ...source, view: c.view } : source,
           };
         });
         const unavailable = (p: Placement) => p.source.kind === "file" && !p.source.path;
@@ -1265,19 +1271,17 @@ function Desk({
                     ? MessageCircle
                     : p.source.kind === "app"
                       ? AppWindow
-                      : p.source.kind === "table"
-                        ? Table2
-                        : StickyNote;
+                      : Table2;
                 const name = unavailable(p)
                   ? lookup.pending
                     ? "Opening…"
                     : "Unavailable"
-                  : p.source.kind === "file" && p.source.sticky
-                    ? basenameOf(p.source.path).replace(/\.md$/i, "")
+                  : p.source.kind === "file"
+                    ? fileDisplayName(p.source.path)
                     : (names[keyOf(p)] ?? shortName(p.source));
                 return (
                   <span className="cv-heading">
-                    {p.source.kind === "file" && !p.source.sticky && p.source.path ? (
+                    {p.source.kind === "file" && p.source.path ? (
                       <CanvasFileIcon path={p.source.path} />
                     ) : (
                       <Icon size={16} />
@@ -1351,7 +1355,16 @@ function Desk({
                   const path = p.source.path;
                   return (
                     <div className="cv-file">
-                      {viewer(contextForCard, path, p.source.sticky && expanded !== p.id)}
+                      <CanvasFile
+                        ctx={contextForCard}
+                        path={path}
+                        revision={changedFiles[path] ?? 0}
+                        onEditorReady={
+                          focusFile === p.id && active === p.id && !sheet && !confirm
+                            ? focusCreatedFile
+                            : undefined
+                        }
+                      />
                     </div>
                   );
                 }
@@ -1766,7 +1779,9 @@ function Desk({
               deletedFolders={deletedFolders}
               onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
               filePath={file || undefined}
-              preview={(path) => viewer(ctx, path)}
+              preview={(path) => (
+                <CanvasFile ctx={ctx} path={path} revision={changedFiles[path] ?? 0} />
+              )}
             />
           )}
           {sheet === "history" && ctx && (

@@ -7,7 +7,7 @@ export type CanvasView = Pick<CollectionTableView, "kind"> &
 export type Source =
   | { kind: "app"; path: string }
   | { kind: "table"; path: string; datasetId: string; tableId: string; view?: CanvasView }
-  | { kind: "file"; path: string; sticky?: boolean }
+  | { kind: "file"; path: string }
   | { kind: "room" };
 
 export type Point = { x: number; y: number };

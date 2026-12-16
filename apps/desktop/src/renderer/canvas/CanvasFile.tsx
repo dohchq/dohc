@@ -3,6 +3,7 @@ import { File, FolderOpen, Headphones, Video } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
+import type { PageEditor } from "../MarkdownView";
 import { FileInspector } from "../FileInspector";
 import { ImageView } from "../ImageView";
 import { basenameOf, extensionOf } from "../path";
@@ -12,9 +13,14 @@ import { chatFileLook } from "../workbench/chatFileLook";
 import { DocumentPreview } from "./DocumentPreview";
 import type { CanvasContext } from "./types";
 
-type Props = { ctx: CanvasContext; path: string; revision: number; sticky?: boolean };
+type Props = {
+  ctx: CanvasContext;
+  path: string;
+  revision: number;
+  onEditorReady?: (page: PageEditor | null) => void;
+};
 
-export function CanvasFile({ ctx, path, revision, sticky }: Props) {
+export function CanvasFile({ ctx, path, revision, onEditorReady }: Props) {
   const { workspaceId, files } = ctx;
   const kind = fileKindForPath(path).displayKind;
   const mount = ctx.mountContentEpoch ?? 0;
@@ -46,7 +52,7 @@ export function CanvasFile({ ctx, path, revision, sticky }: Props) {
       path={path}
       appLookup="unknown"
       autoFocus={false}
-      recordBody={sticky}
+      onEditorReady={onEditorReady}
       onButtonError={ctx.report}
       onButtonNotice={ctx.notice}
       knownMarkdownFiles={pages}

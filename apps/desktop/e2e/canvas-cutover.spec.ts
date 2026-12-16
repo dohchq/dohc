@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { randomBytes } from "node:crypto";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { Layout } from "../src/canvasLayout";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
@@ -19,6 +20,54 @@ import {
   seedWorkspaceRegistry,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
+
+test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary file", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Open an existing folder").click();
+    await button("New canvas").click();
+    await expect(page.getByTestId("chats-lane-composer")).toBeFocused();
+    await button("Add").hover();
+    await button("Markdown").click();
+    const card = page.locator('[data-cv-kind="file"]');
+    const editor = card.getByTestId("markdown-editor");
+    await expect(editor).toBeFocused();
+    await page.keyboard.type("Pick up the prints on Friday");
+    await expect(card.getByTestId("page-title")).toBeHidden();
+    await card.locator(".cv-grip").dblclick();
+    await expect(card.getByTestId("page-title")).toBeVisible();
+    await button("Back to canvas").click();
+    await button("Add").click();
+    await page.getByRole("button", { name: /Markdown.*New/ }).click();
+    const second = card.filter({ hasText: "Untitled 2" }).getByTestId("markdown-editor");
+    await expect(second).toBeFocused();
+    await page.keyboard.type("Bring envelopes");
+    const folder = (await readdir(workspace.rootPath)).find((name) => name.startsWith("canvas-"))!;
+    const path = (name: string) => join(workspace.rootPath, folder, name);
+    await expect.poll(() => readFile(path("Untitled.md"), "utf8")).toContain("on Friday");
+    await expect.poll(() => readFile(path("Untitled 2.md"), "utf8")).toContain("Bring envelopes");
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await desktop.close();
+    desktop = null;
+    const layout = Layout.parse(JSON.parse(await readFile(path("canvas.dohc.json"), "utf8")));
+    const first = layout.cards.find((c) => c.reference !== "room")!;
+    expect(first.sticky).toBeUndefined();
+    first.sticky = true;
+    await writeFile(path("canvas.dohc.json"), JSON.stringify(layout));
+    desktop = await launchDesktopApp({ workspace });
+    const restored = desktop.page.locator(`[data-cv-id="${first.id}"]`);
+    await expect(restored.getByTestId("markdown-editor")).toContainText("on Friday");
+    await expect(restored).toHaveCSS("width", first.bounds.width + "px");
+    await expect(restored.getByTestId("markdown-editor")).not.toBeFocused();
+    await expect(desktop.page.getByText("Bring envelopes")).toBeVisible();
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
 
 type Bridge = Pick<
   DohcDesktopBridge,

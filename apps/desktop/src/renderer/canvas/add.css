@@ -310,12 +310,6 @@
   &[data-art=folder],&[data-art=room] {background:#e4e7f9 center/64px no-repeat url("../../../../site/public/folder.png");image-rendering:pixelated}
   &[data-art=room] {background-color:#dbeaf4;background-image:url("../../../../site/public/mailbox.png")}
   &[data-art=app] {background:#dbd9ed}
-  &[data-art=note] {background:#ffe6bc}
-  &[data-art=note] i {height:64px;width:68px;rotate:-7deg;background:linear-gradient(135deg,#fffae1 84%,#efd081 85% 96%,transparent 97%);
-    box-shadow:0 5px 7px -3px #805a323d;position:relative;
-    &::after {content:"";position:absolute;width:30px;height:9px;left:19px;top:-4px;background:#d2a55188;rotate:12deg}
-    &::before {content:"";position:absolute;inset:17px 12px;background:repeating-linear-gradient(#e5b965 0 2px,transparent 2px 10px)}
-  }
   &[data-art=table] {background:#d5eae0}
   &[data-art=calendar] {background:#ffdfcf}
   &[data-art=board] {background:#d9e5f4}

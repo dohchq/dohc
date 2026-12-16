@@ -159,7 +159,6 @@
   border-radius:15px;background:var(--cv-card);border:1px solid var(--cv-line);
   box-shadow:0 12px 35px -8px #231b1233;
   &::after {content:"";position:absolute;bottom:-12px;left:0;right:0;height:12px}
-  & .cv-row:first-child svg {color:light-dark(#b96113,#f6b770)}
 }
 .cv-shell .cv-add-button, .cv-shell .cv-primary {
   color:var(--cv-card);background:var(--cv-ink);justify-content:center;
