@@ -17,6 +17,7 @@ import { applyLookSettings, differsOnlyInLook } from "./theme";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { DevPanel } from "./DevPanel";
 import { DesktopWorkspaceShell, type Workspace } from "./DesktopWorkspaceShell";
+import { NewWorkspaceCard } from "./NewWorkspaceCard";
 import { passArrival, takeArrival } from "./IslandArrival";
 import { Titlebar, workspaceName } from "./Titlebar";
 import { ChevronDown, ChevronRight, CircleAlert, LockKeyhole } from "lucide-react";
@@ -48,6 +49,10 @@ import { ReactionStoreProvider } from "./workbench/reactionStore";
 import { PendingSendsProvider } from "./workbench/pendingSends";
 import { useAccountDeletion } from "./shell/useAccountDeletion";
 import { useOldWindowState } from "./shell/oldWindowState";
+
+const CanvasShell = lazy(() =>
+  import("./canvas/CanvasShell").then((module) => ({ default: module.CanvasShell })),
+);
 
 // Development only, and its own chunk: the app's bundle does not carry it.
 const LazyStatesPage = lazy(() =>
@@ -389,13 +394,13 @@ export function DesktopRoot() {
   // The look applies to the document directly. The shell keeps the copy it
   // has when nothing else changed, so a save that only restyles the window,
   // such as the accent or the editor font, does not render it again. Its
-  // look settings may then be older; saves send only what they change. Its
-  // zoom level is current, so the palette can say when a zoom step did nothing.
+  // theme and zoom remain current for the appearance controls and palette.
   const acceptUserSettings = useCallback((result: DesktopUserSettingsSnapshot) => {
     applyLookSettings(result.settings);
     setUserSettings((current) =>
       current !== null &&
       differsOnlyInLook(current, result) &&
+      current.settings.appearance.themeMode === result.settings.appearance.themeMode &&
       current.settings.appearance.zoomLevel === result.settings.appearance.zoomLevel
         ? current
         : result,
@@ -654,7 +659,21 @@ export function DesktopRoot() {
     <WorkspacePathOpenFailures.Provider value={pathOpenFailures}>
       <ReactionStoreProvider workspaceId={workspace?.workspaceId ?? null}>
         <PendingSendsProvider workspaceId={workspace?.workspaceId ?? null}>
-          {!workspace ? (
+          {bridge().canvasPreview &&
+          !workspace &&
+          !workspaces.length &&
+          !connectServerUrl &&
+          shareHandoffStatus.status === "idle" ? (
+            <NewWorkspaceCard
+              canvasHome
+              islandOffered={false}
+              islandFirst={false}
+              onWorkspaceReady={(next) => {
+                setWorkspaces([next]);
+                setWorkspace(next);
+              }}
+            />
+          ) : !workspace ? (
             <>
               <WorkspaceManager
                 workspaces={workspaces}
@@ -683,6 +702,23 @@ export function DesktopRoot() {
             <StandaloneNotices>
               <UpdatingAccess key={workspace.workspaceId} workspace={workspace} />
             </StandaloneNotices>
+          ) : bridge().canvasPreview &&
+            workspace.mode === "local-first" &&
+            !workspace.sync &&
+            !workspace.shareView &&
+            !oldWindow &&
+            !openOnSwitch &&
+            !connectServerUrl &&
+            shareHandoffStatus.status === "idle" ? (
+            <Suspense fallback={null}>
+              <CanvasShell
+                workspace={workspace}
+                workspaces={workspaces}
+                settings={userSettings}
+                accountDeletion={accountDeletion.deletion}
+                refreshWorkspaceRegistry={refreshWorkspaceRegistry}
+              />
+            </Suspense>
           ) : (
             <>
               <DesktopWorkspaceShell

@@ -297,6 +297,7 @@
     "desktop:restrict-workspace",
     "desktop:workspace-trust-changed",
     "desktop:read-diagnostics",
+    "desktop:read-document-preview",
     "desktop:read-engine-moment",
     "desktop:read-explorer-menu",
     "desktop:read-old-window-state",

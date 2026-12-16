@@ -1,3 +1,4 @@
+import { DohcMark } from "@dohc/brand";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
 import { Folder, Pencil, Play } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -39,6 +40,7 @@ export function NewWorkspaceCard(props: {
   islandOffered: boolean | null;
   // Where the switch starts when the island is offered.
   islandFirst: boolean;
+  canvasHome?: boolean;
 }) {
   const [root, setRoot] = useState<string | null>(null);
   const [folderName, setFolderName] = useState(DEFAULT_FOLDER_NAME);
@@ -152,6 +154,69 @@ export function NewWorkspaceCard(props: {
   }
 
   const path = root ? `${displayPath(root)}${isWindows() ? "\\" : "/"}${folderName.trim()}` : null;
+
+  if (props.canvasHome)
+    return (
+      <main className="cv-shell" data-platform={bridge().platform}>
+        <div className="cv-top" />
+        <div className="cv-empty cv-start">
+          <form
+            className="cv-panel cv-first"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void createWorkspace();
+            }}
+          >
+            <span className="cv-brand">
+              <DohcMark size={24} title="" />
+              dohc
+            </span>
+            <h1>A home for your canvases</h1>
+            <p>Keep everything in one folder on this computer. No account needed.</p>
+            <label className="cv-form">
+              Folder name
+              <input
+                ref={nameField}
+                required
+                value={folderName}
+                disabled={creating}
+                onChange={(event) => {
+                  nameTyped.current = true;
+                  setFolderName(event.target.value);
+                  setNameError(null);
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              className="cv-row"
+              disabled={creating}
+              onClick={() => void chooseFolder()}
+            >
+              <Folder size={15} />
+              <span>{path ?? "Choose a folder"}</span>
+            </button>
+            {(error || nameError) && <p role="alert">{nameError || error}</p>}
+            <button type="submit" className="cv-primary" disabled={!canCreate}>
+              {creating ? "Creating…" : "Create home"}
+            </button>
+            <button
+              type="button"
+              className="cv-btn"
+              disabled={creating}
+              onClick={async () => {
+                const workspace = await openExistingFolder((cause) =>
+                  setError(ipcErrorMessage(cause)),
+                );
+                if (workspace) props.onWorkspaceReady(workspace);
+              }}
+            >
+              Open an existing folder
+            </button>
+          </form>
+        </div>
+      </main>
+    );
 
   return (
     <form

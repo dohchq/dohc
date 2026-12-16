@@ -1,25 +1,39 @@
 # dohc vocabulary
 
-Canonical names for the UI, docs, and code. Use the canonical term rather than its avoided synonyms.
+## Desktop canvas
+
+Use these names in the canvas preview. The [workspace terms](#workspace-and-services) below still apply to file formats, service contracts and the existing workspace UI.
+
+| Term | Meaning |
+| --- | --- |
+| **Home** | The private workspace that holds a person's canvases and reusable work. |
+| **Canvas** | A named arrangement of widgets with its own Room. Switch canvases along the bottom. |
+| **Widget** | A note, file, app, Room or list view placed on a canvas. Removing it leaves the underlying work intact. |
+| **Library** | Open **+** to browse widgets and work you can reuse. Adding an existing item keeps it linked to the original. Importing a file from a device copies it into the canvas folder. |
+| **Room** | The canvas conversation. Open it through **+**. Reopening it brings back the same conversation and draft. The underlying chat uses a Group. |
+| **List** | A named set of records, such as Requests. Show the person's list name. Keep Collection setup out of the canvas. |
+| **Table / Board / Calendar** | Views of the same records. Choose **… → View as** on the widget. Board needs a grouping field and Calendar needs a date field. |
+| **Settle / Reopen** | Put a canvas away or bring it back with its layout and Room. Settling leaves saved work and permissions intact. |
+
+## Workspace and services
 
 | Term | Meaning | Avoid |
 | --- | --- | --- |
 | **Workspace** | One folder on disk managed by dohc (files, pages, Collections, chats, apps, shares, history). | calling dohc itself a workspace |
-| **Files** | The workspace tree in the unified left sidebar, with inline Search. | Explorer (in UI), file browser |
+| **Files** | Workspace files and folders. On a canvas, open **+ → Files**. In the existing workspace UI, use the left sidebar. | Explorer (in UI), file browser |
 | **dohc Drive** | Optional managed sync and sharing service. | dohc Cloud |
 | **Self-hosted server** | User-operated dohc sync and sharing server. | self-hosted Drive |
 | **Server connection / Server account** | Device connection or identity scoped to one server. | Drive connection (self-hosted), global account |
 | **Page** | A Markdown file (`.md`) shown in the workspace UI (drops `.md` in display names). | document, doc (in UI) |
-| **Canvas** | The desktop surface where people arrange apps, files, and other widgets together. | Sketch |
-| **Sketch** | An Excalidraw file (`.excalidraw`). | drawing, whiteboard, canvas |
+| **Sketch** | An Excalidraw file (`.excalidraw`). | drawing, whiteboard, calling a sketch a canvas |
 | **Lossy note** | Markdown note the editor cannot round-trip without altering; opens read-only. | reader-built note, unsupported note |
-| **Collection / Record / Field / View** | Structured workspace view of typed records with named layouts (table, board, calendar). Two kinds: a Document Collection (Markdown records, `collection.yaml`) or a Data Collection (records in a Dataset, `dataset.json`). | database, table, row, column, dashboard |
+| **Collection / Record / Field / View** | A Collection holds typed records and named views. A Document Collection uses Markdown records and `collection.yaml`. A Data Collection uses a Dataset and `dataset.json`. | calling the underlying Collection a table or database |
 | **Relation** | Typed field referencing records by ID (survives renames). Distinct from a body prose link. | link, backlink |
 | **Notice** | Item in Notices for a local error/finished task or a message sent to a person. Never lands in Inbox. | notification, alert, inbox |
 | **Inbox** | Workspace's private `Inbox/` Document Collection for captures, dropped files, and webhooks. | Notices, triage queue |
 | **Moment** | Recorded file change inside a workspace version (writes, renames, deletes, restores). | version, snapshot, checkpoint |
 | **Automation / Personal step** | Collection rule (trigger, conditions, steps). Personal steps run under one person's reach. | workflow, zap, private step |
-| **Group** | Named chat space (posts, chat, or both). Distinct from an editor split group. | channel, room, space |
+| **Group** | Named chat space in the workspace UI (posts, chat, or both). Distinct from an editor split group. | channel, space, calling every Group a Room |
 | **Direct message** | Account-scoped one-to-one conversation between two people on one server; belongs to no workspace. | workspace DM, private channel |
 | **Posts** | Chats' feed of posts from the Groups, people, agents, and threads a person follows. | Home (for the feed), timeline, all posts |
 | **Comment** | File-attached chat started from About. Distinct from a share's discussion. | linked chat, file chat (in UI) |

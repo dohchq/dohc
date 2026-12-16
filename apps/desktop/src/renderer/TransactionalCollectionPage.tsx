@@ -1,3 +1,4 @@
+import { WidgetViews } from "./canvas/WidgetSettings";
 import type { CurrentWorkTarget } from "../ipc/bridgeContract";
 import {
   Fragment,
@@ -27,6 +28,7 @@ import {
   FileSpreadsheet,
   History,
   Inbox,
+  Pencil,
   LayoutList,
   Maximize2,
   PanelsTopLeft,
@@ -184,9 +186,15 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   /** The fields switched-on automations set, by name, with those automations' names. */
   fieldMarks?: FieldMarks;
   activeView?: CollectionTableView | null;
+  /** Canvas settings belong to this placement, outside the list's shared views. */
+  placementView?: {
+    compact?: boolean;
+    value: CollectionTableView;
+    change(view: CollectionTableView): void;
+  };
   icon?: string;
   onSetIcon?(icon: string | undefined): void;
-  /** What someone who can save views does with them. Without it, the tabs change the layout on this computer and save nothing. */
+  /** Shared named views for this table. */
   views?: TransactionalViewControls;
   copy?: DatasetCopyStatus;
   /** Who approved the rules the Collection runs, beside the copy's status. */
@@ -574,7 +582,7 @@ interface Live {
   /** A load or a new record open in the panel holds the page's own controls. */
   held: boolean;
   query: Query;
-  load(next: Query, history?: PreviousPages): Promise<void>;
+  changeQuery(next: Query): void;
   openCreate(opener: HTMLElement | null): void;
   changeDraft(fieldId: string, value: AppBackendJson): void;
   tableName: string;
@@ -662,7 +670,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         operation.kind === "edit" && !operation.readOnly && operation.fieldIds.includes(fieldId),
     );
   const [localView, setLocalView] = useState<CollectionTableView | null>(null);
-  const selectedView = localView ?? props.activeView;
+  const placement = props.placementView;
+  const selectedView = placement?.value ?? localView ?? props.activeView;
   useLayoutEffect(() => {
     setLocalView(null);
   }, [props.activeView]);
@@ -679,12 +688,22 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // A calendar uses its date field, or the first one when that is gone or was never chosen, so adding a date field shows it.
   const dateFields = fields.filter((field) => field.type === "date");
   const shownView =
+    !placement &&
     selectedView?.kind === "calendar" &&
     !dateFields.some((field) => field.fieldId === selectedView.dateField)
       ? { ...selectedView, dateField: dateFields[0]?.fieldId }
       : selectedView;
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState<Query>({ after: null, search: "" });
+  function changeQuery(next: Query) {
+    if (!placement) return void load(next, []);
+    placement.change({
+      ...placement.value,
+      search: next.search,
+      filters: next.filters ?? [],
+      sort: next.sort ?? null,
+    });
+  }
   const [previous, setPrevious] = useState<PreviousPages>([]);
   const rowOffset = previous.at(-1)?.end ?? 0;
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -702,10 +721,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const editorRef = useRef(editor);
   editorRef.current = editor;
   const readingOpenKey = useRef<string | null>(null);
-  const pageAnchorRef = useRef<HTMLDivElement | null>(null);
+  const pageAnchorRef = useRef<HTMLElement | null>(null);
   const undoByKey = useRef((): boolean => false);
   const stopUndoKeys = useRef<(() => void) | null>(null);
-  const setPageAnchor = useCallback((node: HTMLDivElement | null) => {
+  const setPageAnchor = useCallback((node: HTMLElement | null) => {
     pageAnchorRef.current = node;
     stopUndoKeys.current?.();
     // The frame holds the record panel too, where an edit can leave focus.
@@ -1920,14 +1939,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const now = live.current,
       by = next[0];
     if (!now || now.held) return;
-    void now.load(
-      {
-        ...now.query,
-        after: null,
-        sort: by ? { fieldId: by.field, direction: by.direction } : undefined,
-      },
-      [],
-    );
+    now.changeQuery({
+      ...now.query,
+      after: null,
+      sort: by ? { fieldId: by.field, direction: by.direction } : undefined,
+    });
   }, []);
   const startRow = useCallback(() => tableSide.current?.start(), []);
   const startPanel = useCallback((opener: HTMLElement) => live.current?.openCreate(opener), []);
@@ -2437,10 +2453,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
 
   if (!table || !read)
     return (
-      <section aria-label="Collection" className="p-4 text-sm text-muted">
-        {table && props.owner
-          ? "This table has no table view yet. Ask the agent that built this Collection to add a read operation for it."
-          : "This Collection is unavailable. Ask its owner for access."}
+      <section aria-label={placement ? "List" : "Collection"} className="p-4 text-sm text-muted">
+        {placement
+          ? "This list is unavailable. Check its source and access."
+          : table && props.owner
+            ? "This table has no table view yet. Ask the agent that built this Collection to add a read operation for it."
+            : "This Collection is unavailable. Ask its owner for access."}
       </section>
     );
   // Why the panel's new record can't be made, or why its buttons wait, over them.
@@ -2518,7 +2536,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     editOperation,
     held: disabled || editor !== null,
     query,
-    load,
+    changeQuery,
     openCreate,
     scope,
     offline,
@@ -2677,9 +2695,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           ? RECORDS_FAILED
           : undefined;
   const icon = (Icon: typeof Archive) => <Icon size={14} strokeWidth={1.9} aria-hidden />;
-  // The tabs. Someone who can save views gets All records and each saved view. Anyone else gets the three
-  // layouts, which change what this computer shows and save nothing.
-  const saved = props.views;
+  // A canvas placement or a local reader switches layouts without touching shared named views.
+  const saved = placement ? undefined : props.views;
   const groupable = fields.filter(supportsSort);
   const tabs: readonly CollectionFrameTab[] = saved
     ? [
@@ -2691,9 +2708,26 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           saved: true,
         })),
       ]
-    : LAYOUT_TABS.filter((tab) => tab.kind !== "board" || groupable.length > 0);
+    : LAYOUT_TABS.filter(
+        (tab) =>
+          (tab.kind !== "board" || groupable.length > 0) &&
+          (tab.kind !== "calendar" || !placement || dateFields.length > 0),
+      );
   const criteria = { search: query.search, filters: query.filters ?? [], sort: query.sort ?? null };
-  const showLayout = (kind: CollectionTableView["kind"]) =>
+  const showLayout = (kind: CollectionTableView["kind"]) => {
+    if (placement) {
+      if (kind === placement.value.kind) return;
+      placement.change({
+        viewId: placement.value.viewId,
+        name: kind,
+        kind,
+        ...criteria,
+        ...(kind === "board" && groupable.length === 1 && { groupBy: groupable[0]!.fieldId }),
+        ...(kind === "calendar" &&
+          dateFields.length === 1 && { dateField: dateFields[0]!.fieldId }),
+      });
+      return;
+    }
     setLocalView({
       viewId: "local",
       name: "Current view",
@@ -2707,6 +2741,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         : {}),
       ...(kind === "calendar" ? { dateField: dateFields[0]?.fieldId } : {}),
     });
+  };
   const groupableRank = (fieldType: string): number =>
     fieldType === "select" ? 0 : fieldType === "checkbox" ? 1 : 2;
   const frameViews: CollectionFrameViews | undefined = saved && {
@@ -2724,7 +2759,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // A saved view keeps the field its board groups by and its calendar's date field. A layout that is not saved changes here only.
   const changeViewField = (field: { groupBy: string } | { dateField: string }) => {
     if (!shownView) return;
-    if (saved && localView === null && props.activeView?.viewId === shownView.viewId)
+    if (placement) placement.change({ ...shownView, ...field });
+    else if (saved && localView === null && props.activeView?.viewId === shownView.viewId)
       saved.setField(shownView.viewId, field);
     else setLocalView({ ...shownView, ...field });
   };
@@ -2737,7 +2773,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           options: groupable.map((field) => ({ id: field.fieldId, name: field.name })),
           onChange: (groupBy) => changeViewField({ groupBy }),
         }
-      : shownView?.kind === "calendar" && shownView.dateField
+      : shownView?.kind === "calendar" && (shownView.dateField || placement)
         ? {
             label: "Calendar date",
             prefix: "Date",
@@ -2748,7 +2784,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         : undefined;
   const shownRecords = !visual && page ? page.rows.length : null;
   const { filters } = criteria;
-  const filter = (next: typeof filters) => void load({ ...query, after: null, filters: next }, []);
+  const filter = (next: typeof filters) => changeQuery({ ...query, after: null, filters: next });
   const sortField = fields.find((field) => field.fieldId === query.sort?.fieldId);
   const activeQuery = {
     disabled: paused,
@@ -2784,7 +2820,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     ],
     onClearAll: () => {
       setSearch("");
-      void load({ after: null, search: "" }, []);
+      changeQuery({ after: null, search: "" });
     },
   };
   // The open record, in the panel. It shows no key and no version: the record's name is its heading.
@@ -3011,6 +3047,67 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       ]}
     />
   ) : null;
+  const widgetViews = placement && (
+    <WidgetViews
+      kinds={tabs.map((tab) => tab.kind)}
+      current={placement.value.kind}
+      disabled={paused}
+      select={showLayout}
+    />
+  );
+  // Narrow canvas cards expand into the full table, including filters and record creation.
+
+  if (
+    placement?.compact &&
+    !search &&
+    !query.sort &&
+    !undo &&
+    canLink &&
+    page &&
+    !visual &&
+    openKey === null &&
+    !props.activeView &&
+    !query.search &&
+    !filters.length &&
+    !previous.length &&
+    !page.nextCursor &&
+    !props.rulesNotice &&
+    !props.rulesStatus &&
+    !props.copy &&
+    !queue.size &&
+    !unshown.length &&
+    page.rows.length > 0 &&
+    fields.length > 1 &&
+    fields.every((field) => field.type === "text")
+  ) {
+    return (
+      <section ref={setPageAnchor} className="canvas-letters" aria-label={table.name}>
+        {widgetViews}
+        {page.rows.map((row) => {
+          const name = recordName(row, fields);
+          return (
+            <article key={JSON.stringify(row.id)}>
+              <div className="flex items-center gap-2">
+                <span aria-hidden>{Array.from(name)[0]}</span>
+                <strong className="min-w-0 flex-1 truncate">{name}</strong>
+                <button type="button" aria-label={`Open ${name}`} onClick={() => openPanel(row)}>
+                  <Pencil size={15} aria-hidden />
+                </button>
+              </div>
+              {fields.slice(1).map((field) => {
+                const value = row.values[field.fieldId];
+                return typeof value === "string" && value ? (
+                  <p key={field.fieldId} title={field.name}>
+                    {value}
+                  </p>
+                ) : null;
+              })}
+            </article>
+          );
+        })}
+      </section>
+    );
+  }
   return (
     <CollectionFrame
       name={table.name}
@@ -3048,6 +3145,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           </span>
         ) : undefined
       }
+      showTabs={!placement}
       tabs={tabs}
       activeTabId={
         saved ? (props.activeView?.viewId ?? ALL_RECORDS) : (selectedView?.kind ?? "table")
@@ -3068,7 +3166,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         onChange: setSearch,
         disabled: paused,
         onSubmit: (nextSearch = search) =>
-          void load({ ...query, after: null, search: nextSearch }, []),
+          changeQuery({ ...query, after: null, search: nextSearch }),
       }}
       actions={[
         ...tools.actions,
@@ -3123,7 +3221,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             }
           : undefined
       }
-      menuLabel="Manage Collection"
+      menuLabel={placement ? "Manage list" : "Manage Collection"}
       menu={[
         {
           label: "View",
@@ -3155,7 +3253,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           ],
         },
         {
-          label: "Collection",
+          label: placement ? "List" : "Collection",
           commands: [
             props.automations && {
               id: "automations",
@@ -3244,6 +3342,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       panelHidden={props.suppressRightPanel}
       // The table starts at the tabs' line, as a document Collection's does. What stands above or in place of it keeps 12px under the tabs.
     >
+      {widgetViews}
       {changeMarksReader}
       <div ref={setPageAnchor} className="flex min-h-0 flex-1 flex-col gap-3">
         {props.rulesNotice ? (
@@ -3271,7 +3370,17 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             <PendingState label="Loading records…" className="first:mt-3" />
           )
         ) : null}
-        {visual && shownView?.kind === "calendar" && !shownView.dateField ? (
+        {placement &&
+        viewField &&
+        !viewField.options.some((option) => option.id === viewField.value) ? (
+          <p className="m-auto px-4 text-sm text-muted">
+            {viewField.options.length
+              ? shownView?.kind === "board"
+                ? "Choose a field to group these records."
+                : "Choose a date field for this calendar."
+              : "This view needs a different field. Switch to Table to see the records."}
+          </p>
+        ) : visual && shownView?.kind === "calendar" && !shownView.dateField ? (
           <CalendarNeedsDateField
             disabled={writeDisabled || editor !== null}
             onAddDateField={props.onAddDateField}
@@ -3362,7 +3471,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 "data",
                 dataset.datasetId,
                 tableId,
-                props.activeView?.viewId,
+                props.placementView?.value.viewId ?? props.activeView?.viewId,
               ])}
               renderColumnMenu={tools.menu}
               onSortChange={sortTable}

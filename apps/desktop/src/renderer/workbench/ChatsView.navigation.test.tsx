@@ -48,6 +48,27 @@ describe("ChatsView side-pane conversation", () => {
     },
   ];
 
+  it("reports a rejected paste in a regular Group chat without losing the draft", async () => {
+    const group = channel({ type: "chat", folderPath: "Launch" });
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [group], fileThreads: [] });
+    bridgeMock.getDroppedFilePaths.mockReturnValue([]);
+    const { onError } = renderView(vi.fn(), vi.fn(), {
+      variant: "panel",
+      sidePane: true,
+      initialNav: { level: "channel", channel: group },
+    });
+    const composer = await screen.findByTestId<HTMLTextAreaElement>("chats-lane-composer");
+    fireEvent.change(composer, { target: { value: "See the clip" } });
+    fireEvent.paste(composer, {
+      clipboardData: {
+        files: [new File(["clip"], "launch.mp4", { type: "video/mp4" })],
+        getData: () => "",
+      },
+    });
+    await waitFor(() => expect(onError.mock.calls[0]?.[0]).toContain("launch.mp4"));
+    expect(composer.value).toBe("See the clip");
+  });
+
   it.each(cases)(
     "opens $surface and inserts the current file reference into an unsent draft",
     async ({ initialNav, composerId }) => {

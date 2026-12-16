@@ -203,6 +203,7 @@ function launchEnv(input: {
   const entries = Object.entries({
     ...process.env,
     CI: process.env.CI ?? "0",
+    DOHC_CANVAS_PREVIEW: undefined,
     DOHC_DESKTOP_TEST: "1",
     DOHC_TEST_IGNORE_MOUSE: "1",
     // The e2e relay is a local plain-http server; the daemon transport only

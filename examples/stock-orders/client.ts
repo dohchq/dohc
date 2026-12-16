@@ -1,5 +1,5 @@
 type Reply = { id: string; ok: boolean; value?: any; error?: { message: string }; status?: number };
-export function connect() {
+export function connect(onDatasetChanged?: () => void) {
   let port: MessagePort | undefined;
   const pending = new Map<
     string,
@@ -23,7 +23,11 @@ export function connect() {
       return;
     window.removeEventListener("message", receive);
     port = event.ports[0];
-    port.onmessage = ({ data }: MessageEvent<Reply>) => {
+    port.onmessage = ({ data }: MessageEvent<Reply | { kind: "dataset.changed" }>) => {
+      if ("kind" in data) {
+        if (data.kind === "dataset.changed") onDatasetChanged?.();
+        return;
+      }
       const request = pending.get(data.id);
       if (!request) return;
       pending.delete(data.id);

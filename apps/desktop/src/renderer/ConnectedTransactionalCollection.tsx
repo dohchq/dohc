@@ -82,6 +82,8 @@ export interface ConnectedTransactionalCollectionProps {
   role?: "owner" | "admin" | "member";
   workspaceId: string;
   datasetPath: string;
+  expectedDatasetId?: string;
+  placementView?: TransactionalCollectionPageProps["placementView"];
   tableId: string;
   icon?: string;
   onError(fallback: string, error: unknown, retry?: (() => void) | null, identity?: string): void;
@@ -131,7 +133,7 @@ const COPY_READ_MS = 10_000;
 export function ConnectedTransactionalCollection(props: ConnectedTransactionalCollectionProps) {
   return (
     <ScopedCollection
-      key={`${props.workspaceId}:${props.datasetPath}:${props.tableId}`}
+      key={`${props.workspaceId}:${props.datasetPath}:${props.expectedDatasetId ?? ""}:${props.tableId}`}
       {...props}
     />
   );
@@ -193,11 +195,14 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   );
   // One row in Notices for this page's failed reads of the Collection; a read that succeeds removes it.
   const openIdentity = `collection-open:${datasetPath}`;
+  const openFailure = props.placementView
+    ? "Could not open this list."
+    : "dohc could not open this Collection.";
   const addressInput = <T extends { datasetId: string }>(input: T) => {
     const { datasetId: expectedDatasetId, ...fields } = input;
     return { ...fields, datasetPath, expectedDatasetId };
   };
-  const describedId = useRef<string | undefined>(undefined);
+  const describedId = useRef(props.expectedDatasetId);
   const [copy, setCopy] = useState<DatasetCopyStatus | undefined>();
   const [loading, setLoading] = useState(true);
   // Why this computer cannot use the workspace's Collections; the page says so in place.
@@ -301,7 +306,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       if (refused || away) setDataset(null);
       else
         onError(
-          "dohc could not open this Collection.",
+          openFailure,
           error,
           () => {
             void refresh();
@@ -312,7 +317,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     } finally {
       if (sequence === request.current) setLoading(false);
     }
-  }, [workspaceId, datasetPath, onError, onSettled, openIdentity, owner]);
+  }, [workspaceId, datasetPath, onError, onSettled, openIdentity, openFailure, owner]);
   useEffect(() => {
     void refresh();
     return () => {
@@ -712,7 +717,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   }, [props.formRequest, dataset, owner, copy?.offline, props.onFormShown]);
   // The view source controls are the owner's. Anyone else changes the layout on their own computer.
   const views = useCollectionTableViews({
-    enabled: owner,
+    enabled: owner && !props.placementView,
     workspaceId,
     dataset,
     tableId,
@@ -789,12 +794,13 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   }
   if (!dataset || !columns)
     return loading ? (
-      <PendingState layout="panel" label="Opening Collection…" />
+      <PendingState
+        layout="panel"
+        label={props.placementView ? "Opening list…" : "Opening Collection…"}
+      />
     ) : (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
-        <span className="text-sm text-muted">
-          {unreachable ?? "dohc could not open this Collection."}
-        </span>
+        <span className="text-sm text-muted">{unreachable ?? openFailure}</span>
         <SecondaryButton
           onClick={() => {
             void refresh();
@@ -1036,6 +1042,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           fieldMarks={automations.fieldMarks}
           onNotice={(message) => onNotice?.(message)}
           activeView={views?.active ?? null}
+          placementView={props.placementView}
           icon={hasListingIcon ? icon : views?.icon}
           onSetIcon={views?.setIcon}
           views={views ?? undefined}

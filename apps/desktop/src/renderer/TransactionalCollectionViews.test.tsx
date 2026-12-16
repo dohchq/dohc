@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BoardViewProps, CalendarViewProps } from "@dohc/collection-views";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { shortDate } from "@dohc/collection-views/values";
+import { WidgetFrame } from "./canvas/WidgetSettings";
 import { deferred } from "../testing/deferred";
 import {
   resetKeptCollectionEditsForTests,
@@ -386,6 +387,78 @@ it("does not move offline records and refuses an authored read that ignores boar
   expect((await screen.findByRole("button", { name: "Move 4" })).hasAttribute("disabled")).toBe(
     true,
   );
+});
+it("keeps layout, search and grouping independent for two placements of the same records", async () => {
+  const invoke = async ({ input }: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+    const { range, group } = input as Record<string, AppBackendJson>;
+    return { result: { ...empty, ...(range ? { range } : {}), ...(group ? { group } : {}) } };
+  };
+  const views: CollectionTableView[] = [
+    {
+      ...board,
+      viewId: "one",
+      kind: "table",
+      groupBy: undefined,
+      filters: [{ fieldId: "status", value: "Todo" }],
+      sort: { fieldId: "name", direction: "asc" },
+    },
+    { ...board, viewId: "two", kind: "table", groupBy: undefined, search: "other" },
+  ];
+  const show = () => (
+    <>
+      {views.map((value, i) => (
+        <WidgetFrame key={value.viewId} title={value.name} expand={null} actions={[]}>
+          <TransactionalCollectionPage
+            workspaceId="w"
+            dataset={dataset}
+            tableId="table"
+            invoke={invoke}
+            onError={vi.fn()}
+            placementView={{
+              value,
+              change(next) {
+                views[i] = next;
+                rerender(show());
+              },
+            }}
+          />
+        </WidgetFrame>
+      ))}
+    </>
+  );
+  const { rerender } = render(show());
+  const first = within(screen.getAllByTestId("collection-page")[0]!);
+  const second = within(screen.getAllByTestId("collection-page")[1]!);
+  const search = first.getByRole<HTMLInputElement>("searchbox");
+  await waitFor(() => expect(search.disabled).toBe(false));
+  fireEvent.change(search, { target: { value: "River" } });
+  fireEvent.submit(first.getByRole("search"));
+  await waitFor(() => expect(search.disabled).toBe(false));
+  const settings = screen.getAllByRole("button", { name: "Widget settings" });
+  expect(first.queryByRole("button", { name: "Calendar" })).toBeNull();
+  fireEvent.click(settings[0]!);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Calendar", hidden: true }));
+  await first.findByTestId("calendar");
+  expect(views[0]).toMatchObject({
+    kind: "calendar",
+    dateField: "date",
+    search: "River",
+    filters: [{ fieldId: "status", value: "Todo" }],
+    sort: { fieldId: "name", direction: "asc" },
+  });
+  await viewIdle("calendar");
+  fireEvent.click(settings[0]!);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Board", hidden: true }));
+  expect(first.queryByTestId("board")).toBeNull();
+  fireEvent.click(await first.findByRole("button", { name: "Group board by" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Status" }));
+  await first.findByTestId("board");
+  expect(views[0]).toMatchObject({ kind: "board", groupBy: "status", search: "River" });
+  expect(second.getByRole<HTMLInputElement>("searchbox").value).toBe("other");
+  fireEvent.click(settings[1]!);
+  expect(
+    screen.getByRole("menuitemradio", { name: "Table", hidden: true }).getAttribute("aria-checked"),
+  ).toBe("true");
 });
 it("offers layout changes to readers without owner view-source controls", async () => {
   const invoke = vi.fn(

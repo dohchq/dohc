@@ -101,7 +101,6 @@ import {
   isLiveEditingRefusal,
   isLiveFolderRefusal,
   isPathTaken,
-  isPrivacyDenied,
   isRestorePolicyRefusal,
   isLivePageOwnedRefusal,
   isSharedLiveFileRefusal,
@@ -366,8 +365,7 @@ import { titleBarNamesServer } from "./workbench/WorkspaceSyncStatus";
 import { workspaceName } from "./Titlebar";
 import { membershipRefreshFailure, otherAccountWords } from "./shell/membershipRefreshWords";
 import { joinedByAnother } from "../ipc/joinedAccountWords";
-import { REMOVE_FAILED, RemoveFromListDialog } from "./RemoveFromListDialog";
-import { removalFacts } from "./workspaceRemoval";
+import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "./WorkspaceOpenFailure";
 import { PathLine } from "./ui/PathLine";
 import { displayPath, openExistingFolder } from "./NewWorkspaceCard";
 import { toggleTheme } from "./theme";
@@ -3927,7 +3925,7 @@ function WorkspaceShell(props: {
       // Whether an open file changed, read apart from the page, which can
       // succeed while this fails. A shared view re-reads no open file.
       latestMomentRequest.current = token;
-      if (!shareView)
+      if (!isShareView)
         latestMomentLane.settle(
           token,
           readNewestMomentOrder(
@@ -3970,7 +3968,7 @@ function WorkspaceShell(props: {
     );
   }, [
     latestMomentLane,
-    !!shareView,
+    isShareView,
     markHistoryReady,
     refreshHistoryPage,
     reportLaneFailure,
@@ -4112,7 +4110,7 @@ function WorkspaceShell(props: {
         // version surface on screen. Not asking leaves the previous statement
         // standing — what the catch below already does. Same clauses as
         // `captureAvailable`, so the fetch cannot outlive the render gate.
-        !shareView &&
+        !isShareView &&
         captureDecidedRef.current === workspaceId &&
         !statusSaysNoRecorder(syncStatusLane.latest())
       ) {
@@ -4150,7 +4148,7 @@ function WorkspaceShell(props: {
       );
     },
     [
-      !!shareView,
+      isShareView,
       observeEngineVersion,
       refreshFiles,
       refreshHistory,
@@ -5082,7 +5080,7 @@ function WorkspaceShell(props: {
       if (automationOpens.current !== request || signal?.aborted) return null;
       const shown =
         found.status === "found" &&
-        (shareView ? shareViewWritable : collectionFoldersRef.current.has(found.collectionPath));
+        (isShareView ? shareViewWritable : collectionFoldersRef.current.has(found.collectionPath));
       if (!shown) {
         openFile(sharedFile);
         return null;
@@ -5099,7 +5097,7 @@ function WorkspaceShell(props: {
       });
       return null;
     },
-    [!!shareView, openAutomation, openCollectionTab, openFile, shareViewWritable, workspaceId],
+    [isShareView, openAutomation, openCollectionTab, openFile, shareViewWritable, workspaceId],
   );
   // Full Chats opens in tab://chats.
   const openChatsNavigator = useCallback(() => {
@@ -6987,7 +6985,7 @@ function WorkspaceShell(props: {
           );
           return;
         }
-        if (shareView && !shareViewWritableRef.current) {
+        if (isShareView && !shareViewWritableRef.current) {
           const message = shareWriteRefusalRef.current;
           if (!shownInPage(message)) reportShellError(message, new Error(message), resume);
           return;
@@ -7005,7 +7003,8 @@ function WorkspaceShell(props: {
           const words = withErrorWords(could, error);
           // A check of the share's access that fails leaves the creation's own error to say why.
           try {
-            if (!moved() && shareView && shouldRecheckShareAccess(error)) await checkShareAccess();
+            if (!moved() && isShareView && shouldRecheckShareAccess(error))
+              await checkShareAccess();
           } catch {
             /* Reported below. */
           }
@@ -7013,7 +7012,7 @@ function WorkspaceShell(props: {
             shownInPage(words);
             return;
           }
-          if (shareView && !shareViewWritableRef.current) {
+          if (isShareView && !shareViewWritableRef.current) {
             const message = shareWriteRefusalRef.current;
             if (!shownInPage(message)) reportShellError(message, new Error(message), resume);
           } else if (!shownInPage(words))
@@ -7049,13 +7048,13 @@ function WorkspaceShell(props: {
             } catch (error) {
               if (!moved()) reportShellError("dohc could not refresh workspace files.", error);
             }
-          if (!moved() && shareView)
+          if (!moved() && isShareView)
             try {
               await checkShareAccess();
             } catch {
               /* The refusal says why. */
             }
-          const restricted = !moved() && shareView && !shareViewWritableRef.current;
+          const restricted = !moved() && isShareView && !shareViewWritableRef.current;
           const reason = restricted
             ? shareWriteRefusalRef.current
             : (result.reason ?? "The server did not accept this record.");
@@ -7091,7 +7090,7 @@ function WorkspaceShell(props: {
         if (!made) pendingRecordPaths.current.delete(reservedPath);
       }
     },
-    [files, folders, openFile, refreshFiles, reportShellError, workspaceId, !!shareView],
+    [files, folders, openFile, refreshFiles, reportShellError, workspaceId, isShareView],
   );
   const createUntitledDrawing = useCallback(async () => {
     try {
@@ -7426,12 +7425,7 @@ function WorkspaceShell(props: {
         status = await bridge().openWorkspace({ workspaceId });
       } catch (error) {
         if (!cancelled) {
-          const { words, cause, refusal } = readError(error);
-          setWorkspaceOpenFailure({
-            message: words ?? "dohc could not open this workspace.",
-            ...(cause ? { cause } : {}),
-            ...(refusal === "not-a-workspace" ? { notAWorkspace: true } : {}),
-          });
+          setWorkspaceOpenFailure(workspaceOpenFailureFor(error));
         }
         return;
       }
@@ -7640,50 +7634,6 @@ function WorkspaceShell(props: {
     },
     [props.onSwitchWorkspace, reportOpenFolderFailure],
   );
-
-  // Remove from list for a folder that can never be a workspace: the step
-  // its row in Manage workspaces takes, asking first when the row holds more
-  // than its place. The folder stays. The list main answers with opens the
-  // next workspace, or the empty startup screen.
-  const [failedRemoval, setFailedRemoval] = useState<{
-    busy: boolean;
-    error: string | null;
-  } | null>(null);
-  const removingFailed = useRef(false);
-  async function removeFailedWorkspace(asked: boolean) {
-    if (removingFailed.current) return;
-    removingFailed.current = true;
-    if (asked) setFailedRemoval({ busy: true, error: null });
-    try {
-      await bridge().forgetWorkspace({ workspaceId });
-    } catch (error) {
-      removingFailed.current = false;
-      if (asked) setFailedRemoval({ busy: false, error: ipcErrorMessage(error, REMOVE_FAILED) });
-      else reportShellError(REMOVE_FAILED, error, requestFailedRemoval);
-      return;
-    }
-    await refreshAfterFailedRemoval();
-    // A list that could not be read leaves this screen up, and its toast
-    // reads the list again.
-    removingFailed.current = false;
-    setFailedRemoval(null);
-  }
-  // The removal already worked, so trying again only reads the list.
-  async function refreshAfterFailedRemoval() {
-    try {
-      await props.refreshWorkspaceRegistry();
-    } catch (error) {
-      reportShellError(
-        "dohc could not refresh the workspace list.",
-        error,
-        () => void refreshAfterFailedRemoval(),
-      );
-    }
-  }
-  function requestFailedRemoval() {
-    if (removalFacts(props.workspace).length > 0) setFailedRemoval({ busy: false, error: null });
-    else void removeFailedWorkspace(false);
-  }
 
   // The file Share… shares: the active editor's, wherever it draws Share file.
   const activeSharePath =
@@ -12470,79 +12420,16 @@ function WorkspaceShell(props: {
                             </div>
                           </div>
                         ) : !workspaceIsReady && workspaceOpenFailure ? (
-                          <>
-                            <div
-                              data-testid="workspace-open-failed"
-                              role="alert"
-                              style={coverStyle}
-                              className="absolute right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
-                            >
-                              <div className="max-w-md select-text cursor-text space-y-1.5">
-                                <p className="text-sm font-medium text-ink">
-                                  dohc could not open this workspace
-                                </p>
-                                <p className="text-xs text-balance text-muted">
-                                  {workspaceOpenFailure.message}
-                                </p>
-                                <p
-                                  data-testid="workspace-open-failed-folder"
-                                  title={displayPath(props.workspace.rootPath)}
-                                >
-                                  <PathLine
-                                    path={displayPath(props.workspace.rootPath)}
-                                    className="justify-center text-[12px] leading-4 text-muted"
-                                  />
-                                </p>
-                                {/* The button is the next step for a folder that can never be a workspace. */}
-                                {workspaceOpenFailure.notAWorkspace ? null : (
-                                  <p className="text-xs text-muted">
-                                    Choose another workspace from the title bar.
-                                  </p>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-2">
-                                {workspaceOpenFailure.notAWorkspace ? (
-                                  <PrimaryButton autoFocus onClick={requestFailedRemoval}>
-                                    Remove from list
-                                  </PrimaryButton>
-                                ) : isPrivacyDenied(workspaceOpenFailure.message) ? (
-                                  <>
-                                    <PrimaryButton onClick={privacySettingsAction.run}>
-                                      {privacySettingsAction.label}
-                                    </PrimaryButton>
-                                    <SecondaryButton onClick={retryWorkspaceOpen}>
-                                      Try again
-                                    </SecondaryButton>
-                                  </>
-                                ) : (
-                                  <PrimaryButton onClick={retryWorkspaceOpen}>
-                                    Try again
-                                  </PrimaryButton>
-                                )}
-                                <CopyButton
-                                  label="Copy details"
-                                  pinName
-                                  getText={() =>
-                                    errorDetails([
-                                      ["Error", "dohc could not open this workspace"],
-                                      ["Detail", workspaceOpenFailure.message],
-                                      ["Cause", workspaceOpenFailure.cause],
-                                      ...reportFacts(Date.now()),
-                                    ])
-                                  }
-                                />
-                              </div>
-                            </div>
-                            {failedRemoval ? (
-                              <RemoveFromListDialog
-                                workspace={props.workspace}
-                                busy={failedRemoval.busy}
-                                error={failedRemoval.error}
-                                onCancel={() => setFailedRemoval(null)}
-                                onConfirm={() => void removeFailedWorkspace(true)}
-                              />
-                            ) : null}
-                          </>
+                          <WorkspaceOpenFailure
+                            workspace={props.workspace}
+                            failure={workspaceOpenFailure}
+                            style={coverStyle}
+                            retry={retryWorkspaceOpen}
+                            refreshWorkspaceRegistry={props.refreshWorkspaceRegistry}
+                            report={reportShellError}
+                            privacy={privacySettingsAction}
+                            facts={reportFacts}
+                          />
                         ) : !workbenchRestored || arrival ? (
                           <div
                             data-testid="workspace-preparing"

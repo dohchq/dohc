@@ -174,6 +174,7 @@ const {
   collectionOpenOnly,
   presencePeers,
 } = options;
+const canvasSmoke = scenario === "canvas-smoke";
 await createEvidenceDirectory(output);
 const json = (path, value) => writeFile(path, JSON.stringify(value, null, 2));
 const settings = {
@@ -511,6 +512,10 @@ try {
       "soak samples working set and private bytes per process kind after each mixed cycle. Growth includes allocator and garbage-collector timing; it is not a leak proof.",
     ],
   });
+  if (canvasSmoke) {
+    receipt.diagnostic = true;
+    receipt.limits = ["Functional check of a private home. No performance comparison."];
+  }
   const { chromium } = require("playwright");
   await json(join(output, "result.json"), receipt);
   feed = createServer((req, res) => {
@@ -526,6 +531,7 @@ try {
   });
   const feedUrl = `http://127.0.0.1:${feed.address().port}`;
   const env = benchmarkEnvironment(process.env, feedUrl);
+  if (canvasSmoke) env.DOHC_CANVAS_PREVIEW = "1";
   let profileOrdinal = 0;
   // Every process's V8 samples, the renderer timeline and IPC, for --profile-trace and --trace-startup.
   const TRACE_CATEGORIES = [
@@ -626,7 +632,7 @@ try {
     const sizeDocument = documentCase
       ? documentFixture(documentCase.mib, documentCase.shape)
       : null;
-    for (let index = 0; index < 2; index++) {
+    for (let index = 0; index < (canvasSmoke ? 1 : 2); index++) {
       benchmarkSignal.throwIfAborted();
       const workspace = {
         workspaceId: `perf4-package-${index}`,
@@ -641,16 +647,17 @@ try {
         kind: workspace.kind,
         mode: workspace.mode,
       });
-      await json(join(workspace.rootPath, ".dohc/local/ui-state.json"), {
-        version: 3,
-        activeView: "explorer",
-        sidebarVisible: true,
-        sidebarWidth: 320,
-        editorGroups: [{ id: "primary", tabs: ["small.md"], activeTab: "small.md", size: 1 }],
-        activeEditorGroup: "primary",
-        aboutVisible: false,
-        aboutWidth: 360,
-      });
+      if (!canvasSmoke)
+        await json(join(workspace.rootPath, ".dohc/local/ui-state.json"), {
+          version: 3,
+          activeView: "explorer",
+          sidebarVisible: true,
+          sidebarWidth: 320,
+          editorGroups: [{ id: "primary", tabs: ["small.md"], activeTab: "small.md", size: 1 }],
+          activeEditorGroup: "primary",
+          aboutVisible: false,
+          aboutWidth: 360,
+        });
       const workspaceHash = createHash("sha256");
       if (sizeDocument && index === 0) {
         await mkdir(join(workspace.rootPath, "linked"), { recursive: true });
@@ -723,8 +730,9 @@ try {
     return { profile, workspaces, fixtureHashes, sizeDocument };
   }
   async function launch(runDir, fixture, phase) {
-    const startupTarget =
-      phase === "fresh"
+    const startupTarget = canvasSmoke
+      ? null
+      : phase === "fresh"
         ? { workspaceName: "workspace-0", path: "small.md", content: "Workspace 0 small" }
         : startupTargetFromRegistry(
             JSON.parse(await readFile(join(fixture.profile, "dohc-workspaces.json"), "utf8")),
@@ -830,7 +838,10 @@ try {
       active.debug = debug;
     }
     launchStages.pageObservedMs = performance.now() - started;
-    const readiness = page.evaluate(observeStartupReadiness, startupTarget);
+    if (canvasSmoke) page.setDefaultTimeout(30000);
+    const readiness = canvasSmoke
+      ? page.getByRole("button", { name: "Canvases", exact: true }).waitFor()
+      : page.evaluate(observeStartupReadiness, startupTarget);
     // Window ownership verification and renderer observation run concurrently.
     // The launch failure path owns shutdown if either rejects.
     void readiness.catch(() => {});
@@ -846,7 +857,7 @@ try {
     const startup = {
       phase,
       startedAt,
-      editablePaintObservedMs: performance.now() - started,
+      ...(canvasSmoke ? {} : { editablePaintObservedMs: performance.now() - started }),
       pid: child.pid,
       windowState,
       windowControlObservedMs,
@@ -928,6 +939,62 @@ try {
     }
     void instance.browser.close().catch(() => {});
     active = null;
+  }
+  async function smokeCanvas(runDir, fresh, data) {
+    const { page, fixture } = fresh;
+    const file = join(fixture.workspaces[0].rootPath, "small.md");
+    const heading = "Workspace 0 small";
+    const marker = "x".repeat(keystrokes);
+    const edited = marker + heading;
+    const editor = (view) =>
+      view.locator('[data-current-canvas] [data-cv-kind="file"] .tiptap[contenteditable="true"]');
+    const current = (view) =>
+      view.locator("[data-current-canvas]").getAttribute("data-current-canvas");
+    const switcher = page.getByRole("button", { name: "Canvases", exact: true });
+    async function create(title) {
+      await switcher.click();
+      await page.locator(".cv-pop").getByRole("button", { name: "New canvas" }).click();
+      await page.getByLabel("Canvas name").fill(title);
+      await page.getByRole("button", { name: "Create", exact: true }).click();
+      await switcher.filter({ hasText: title }).waitFor();
+      const id = await current(page);
+      if (!id) throw Error(`Missing canvas ID for ${title}`);
+      return id;
+    }
+    const notes = await create("Notes");
+    await page.locator(".cv-add-button").click();
+    await page.locator(".cv-add input").fill("small.md");
+    await page.getByRole("button", { name: /^Add small\.md, file/i }).click();
+    await editor(page)
+      .filter({ hasText: heading })
+      .click({ position: { x: 30, y: 30 } });
+    await page.keyboard.press(mac ? "Meta+ArrowUp" : "Control+Home");
+    await page.keyboard.type(marker);
+    await editor(page).filter({ hasText: edited }).waitFor();
+    await waitUntil(async () => (await fileTextOrEmpty(file)).includes(edited), 30000);
+    const savedSha256 = await sha256(file);
+    const other = await create("Scratch");
+    await page.locator("[data-current-canvas] .cv-welcome").waitFor();
+    if (notes === other || (await editor(page).count()))
+      throw Error("Expected a separate empty canvas");
+
+    async function confirm(view, phase) {
+      await editor(view).filter({ hasText: edited }).waitFor();
+      if ((await current(view)) !== notes) throw Error(`Wrong canvas after ${phase}`);
+      if ((await sha256(file)) !== savedSha256) throw Error(`small.md changed after ${phase}`);
+      await view.screenshot({ path: join(runDir, `${phase}.png`) });
+    }
+    await switcher.click();
+    await page.locator(".cv-option").getByRole("button", { name: "Notes", exact: true }).click();
+    await confirm(page, "reopen");
+    data.canvasSmoke = { notes, other, file, edited, savedSha256 };
+    await shutdown(runDir, fresh);
+    const restart = await launch(runDir, fixture, "restart");
+    data.restartStartup = restart.startup;
+    if (restart.child.pid === fresh.child.pid) throw Error("Expected a new process after restart");
+    await confirm(restart.page, "restart");
+    await shutdown(runDir, restart);
+    data.restartHasSavedInput = true;
   }
   // A large fixture's virtualized tree renders only the rows in view. Scroll the tree, outside the
   // timed open, until the document's row exists.
@@ -2522,6 +2589,11 @@ try {
                 ms: fresh.startup.editablePaintObservedMs,
               }),
             );
+            if (canvasSmoke) {
+              await smokeCanvas(runDir, fresh, data);
+              await json(join(output, "result.json"), receipt);
+              continue;
+            }
             if (scenario === "document-size") {
               const phase = async (instance, name, extra = {}) => {
                 await filesListed(instance.page, fixtureFiles + 2);

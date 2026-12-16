@@ -30,7 +30,7 @@ import {
   type MentionComposerHandle,
 } from "./MentionComposer";
 import { TextDraftValue, useTextDraft, type TextDraft } from "./textDraft";
-import { agentMentionId } from "../../settings/userSettings";
+import { agentMentionId, type Agent } from "../../settings/userSettings";
 import { useAgentOffer } from "./AgentOffer";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { DecisionStatus } from "./ChatPosts";
@@ -53,6 +53,7 @@ import { neutralPresentation } from "./actorPresentation";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import type { ChatViewCache } from "./chatViewCache";
 import { useChatThreadView } from "./chatThreadView";
+import { agentModelTool, ModelPicker, usePickedModel } from "./ModelPicker";
 
 // The change to a Collection's rules a message asks a person to apply.
 const changeFileOf = (message: ChatMessageRecord) =>
@@ -116,6 +117,14 @@ export function ChatLane(props: {
   // One line over the composer when something stops the agent answering,
   // with the action that fixes it.
   notice?: ReactNode;
+  selectedAgent?: Agent;
+  room?: {
+    title: string;
+    canvasTitles?: ReadonlyMap<string, string>;
+    picker: ReactNode;
+    picture: ReactNode;
+    replyDraft: (messageId: string) => TextDraft;
+  };
   // A message to land on once it loads, such as the reply a notice named.
   // One the lane does not hold leaves it at its end, and says so.
   focusMessageId?: string;
@@ -141,7 +150,7 @@ export function ChatLane(props: {
     onThreadRead: props.onThreadRead,
     onAgentWaitsForTrust: props.onAgentWaitsForTrust,
   });
-  const { show, refresh, stop, resume, retryRun, readAgain, answer } = view;
+  const { show, refresh, stop, resume, retryRun, readAgain, answer: sendAnswer } = view;
   const { loading, failed, gone, dispatch, firstUnreadMessageId } = view;
   const { stopping, resuming, retrying } = view.busy;
   // The conversation's threads, oldest first. A new message goes in the first.
@@ -162,6 +171,28 @@ export function ChatLane(props: {
   const token = useRef(0);
   const listRef = useRef<ChatMessageListHandle | null>(null);
   const composerHandle = useRef<MentionComposerHandle>(null);
+  // The model control shows beside the agent picker, for an agent dohc starts.
+  const targetAgentId = props.room && !agentDm ? props.selectedAgent?.id : undefined;
+  const modelTool = targetAgentId ? agentModelTool(props.selectedAgent) : null;
+  const [pickedModel, pickModel] = usePickedModel(
+    workspaceId,
+    chatAgentId ?? targetAgentId,
+    modelTool,
+    props.room ? channelId : undefined,
+  );
+  const routing = useMemo(
+    () => ({
+      ...(targetAgentId ? { targetAgentId } : {}),
+      ...(targetAgentId && modelTool && pickedModel
+        ? { agentModel: { tool: modelTool, id: pickedModel } }
+        : {}),
+    }),
+    [targetAgentId, modelTool, pickedModel],
+  );
+  const answer = useCallback<typeof sendAnswer>(
+    (send, words) => sendAnswer({ ...send, ...routing }, words),
+    [sendAnswer, routing],
+  );
   // Lands once per message asked for: scrolls to it, washes it and moves
   // focus to it.
   const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
@@ -238,6 +269,7 @@ export function ChatLane(props: {
       body,
       ...(options ? { options } : {}),
       ...(references.length > 0 ? { fileReferences: references } : {}),
+      ...routing,
       target: threadId
         ? { to: "chat", thread: threadId, channel: channelId }
         : { to: "chat-channel", channel: channelId },
@@ -245,7 +277,7 @@ export function ChatLane(props: {
     text.set("");
     setPoll(null);
     listRef.current?.scrollToEnd();
-  }, [channelId, conversation, pending, poll, props.locked, setPoll, text, threadId]);
+  }, [channelId, conversation, pending, poll, props.locked, setPoll, text, threadId, routing]);
   usePendingSaved((saved) => {
     const rootId = saved.conversation.startsWith("reply:") ? saved.conversation.slice(6) : null;
     if (saved.conversation !== conversation && !messages.some((each) => each.id === rootId)) return;
@@ -300,11 +332,13 @@ export function ChatLane(props: {
         ...(root !== undefined && postThreadIds.includes(root) ? {} : { parentMessageId: rootId }),
         body,
         ...(references.length > 0 ? { fileReferences: references } : {}),
+        ...routing,
         target: { to: "chat", thread: target, channel: channelId },
       });
       return true;
     },
     [
+      routing,
       answerInReply,
       channelId,
       conversation,
@@ -507,6 +541,9 @@ export function ChatLane(props: {
   // The messages that wait for the agent to end its run, which none do while
   // a pause holds them. Another agent asked here takes the default agent color.
   const waiting = dispatchPaused ? undefined : dispatch?.waiting;
+  const busyCanvas = waiting?.roomFolder
+    ? props.room?.canvasTitles?.get(waiting.roomFolder)
+    : undefined;
   const waitingIds = useMemo(() => new Set(waiting?.triggerMessageIds), [waiting]);
   const waitingPresentation =
     (waiting && waiting.agentId === chatAgentId ? props.agentPresentation : undefined) ??
@@ -600,9 +637,11 @@ export function ChatLane(props: {
   // Under a message: its question, and why the agent didn't answer it. A
   // choice answers at once. Answer starts a reply in the question's thread.
   // Where a change card's reply posts, as a reply that fails to post names it.
-  const replyPlace = agentDm
-    ? `your chat with ${props.agentName ?? "your agent"}`
-    : `#${props.channel.name}`;
+  const replyPlace = props.room
+    ? props.room.title
+    : agentDm
+      ? `your chat with ${props.agentName ?? "your agent"}`
+      : `#${props.channel.name}`;
   // A failed run's ask-again readies this composer; it never sends.
   const askAgain = useCallback((agentId: string, mention: boolean) => {
     if (mention) composerHandle.current?.mention(agentMentionId(agentId));
@@ -718,6 +757,7 @@ export function ChatLane(props: {
             <WaitingLine
               testIdPrefix="chats-lane"
               agentName={waiting.name}
+              canvas={busyCanvas}
               presentation={waitingPresentation}
               className="mt-1"
             />
@@ -761,6 +801,7 @@ export function ChatLane(props: {
       retryRun,
       askAgain,
       waiting,
+      busyCanvas,
       waitingIds,
       waitingPresentation,
       pausedPostThreadIds,
@@ -768,19 +809,46 @@ export function ChatLane(props: {
       resumeDispatch,
     ],
   );
-  const place = agentDm ? (props.agentName ?? "Your agent") : `# ${props.channel.name}`;
+  const place =
+    props.room?.title ?? (agentDm ? (props.agentName ?? "Your agent") : `# ${props.channel.name}`);
+  const modelPicker =
+    modelTool && props.selectedAgent ? (
+      <ModelPicker
+        agent={props.selectedAgent}
+        tool={modelTool}
+        model={pickedModel}
+        onPick={pickModel}
+      />
+    ) : null;
+  const roomPicker = props.room && (
+    <>
+      {props.room.picker}
+      {modelPicker}
+    </>
+  );
 
   return (
     <>
       <ThreadedChat
         key={`${workspaceId}:${channelId}`}
         deleteAction={messageDelete.action}
+        replyDraftStore={props.room?.replyDraft}
+        replyPicker={roomPicker}
         testIdPrefix="chats-lane"
         chatIds={reactionThreads}
         messages={messageDelete.shown(messages)}
         runs={runs}
         loading={loading}
-        emptyLabel={agentDm ? "No messages yet." : `No messages in #${props.channel.name} yet.`}
+        emptyPicture={props.room?.picture}
+        emptyLabel={
+          props.room
+            ? props.selectedAgent
+              ? `Ask ${props.selectedAgent.name} to work on ${place}`
+              : "Write a note or choose an agent to get started"
+            : agentDm
+              ? "No messages yet."
+              : `No messages in #${props.channel.name} yet.`
+        }
         failed={
           failed ? (
             <RetryRow testId="chats-lane-retry" onRetry={readAgain}>
@@ -858,15 +926,22 @@ export function ChatLane(props: {
                 {(value) => (
                   <MentionComposer
                     pinned
+                    backgroundDraft={props.room ? text : undefined}
+                    agentPicker={roomPicker}
                     testIdPrefix="chats-lane"
                     composerId="chats-lane-composer"
                     value={value}
                     sending={false}
                     placeholder={
-                      agentDm
-                        ? `Message ${props.agentName ?? "your agent"}`
-                        : `Message #${props.channel.name}`
+                      props.room
+                        ? props.selectedAgent
+                          ? `Message ${props.selectedAgent.name}…`
+                          : "Message the room…"
+                        : agentDm
+                          ? `Message ${props.agentName ?? "your agent"}`
+                          : `Message #${props.channel.name}`
                     }
+                    sendDisabled={Boolean(props.room && (loading || failed))}
                     sendLabel="Send message"
                     candidates={props.mentionCandidates}
                     fileCandidates={props.fileCandidates}

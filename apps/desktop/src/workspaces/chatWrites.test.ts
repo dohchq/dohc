@@ -1,3 +1,4 @@
+import { testAgent } from "../testing/agentSettings";
 import { describe, expect, it, vi } from "vitest";
 import { parseActorKey } from "@dohc/workspace-contracts/actor-identity";
 import type {
@@ -198,6 +199,10 @@ function fixture() {
       objectId === "object" ? "plans/day-1.md" : null,
   );
   const writes = createChatWrites({
+    readRoomAgents: async () => [
+      { id: "codex", ...testAgent({ launch: { tool: "codex", executable: "/bin/codex" } }) },
+      { id: "default", ...testAgent({ enabled: false }) },
+    ],
     currentPathOf,
     findWorkspace: () => row,
     warmCredentials,
@@ -945,6 +950,67 @@ describe("chat writes", () => {
       listedAtMs: 1,
     };
   };
+  const roomFolder = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+
+  it("wakes mentioned agents in a synced Group without allowing a room agent selection", async () => {
+    const test = fixture();
+    test.channel.type = "chat";
+    const post = (targetAgentId?: string) =>
+      test.writes.startThread(test.place, {
+        writer: { via: "renderer", targetAgentId },
+        channelId: "channel",
+        lane: "chat",
+        body: "Hello @codex",
+        resolveAttachments: test.attachments,
+      });
+    await post();
+    expect(test.store.startChannelThread.mock.calls[0]?.[0].wakeAgentIds).toEqual(["codex"]);
+    sharedRow(test, []);
+    await expect(post("codex")).rejects.toThrow("room");
+    expect(test.store.startChannelThread).toHaveBeenCalledOnce();
+  });
+
+  it("routes a plain room message once, deduplicating mentions", async () => {
+    const test = fixture();
+    sharedRow(test, []);
+    test.channel.type = "chat";
+    test.channel.folderPath = roomFolder;
+    const remember = vi.fn(async () => {});
+    for (const body of ["Hello", "Hello @codex"]) {
+      await test.writes.startThread(test.place, {
+        writer: { via: "renderer", targetAgentId: "codex", modelTool: "codex" },
+        channelId: "channel",
+        lane: "chat",
+        body,
+        resolveAttachments: test.attachments,
+        rememberAgentModel: remember,
+      });
+      expect(test.store.startChannelThread.mock.calls.at(-1)?.[0].wakeAgentIds).toEqual(["codex"]);
+    }
+    expect(remember.mock.calls).toEqual([["codex"], ["codex"]]);
+  });
+
+  it("checks the room, the current agent and its tool before dispatch", async () => {
+    const test = fixture();
+    sharedRow(test, []);
+    const ask = (targetAgentId: string, modelTool?: "claude") =>
+      test.writes.startThread(test.place, {
+        writer: { via: "renderer", targetAgentId, modelTool },
+        channelId: "channel",
+        lane: "chat",
+        body: "Hello",
+        resolveAttachments: test.attachments,
+      });
+    test.channel.folderPath = roomFolder;
+    await expect(ask("codex")).rejects.toThrow("room");
+    test.channel.type = "chat";
+    await expect(ask("default")).rejects.toThrow("enabled");
+    await expect(ask("codex", "claude")).rejects.toThrow("tool");
+    sharedRow(test, [groupGrant(["Trip"])]);
+    await expect(ask("codex")).rejects.toThrow("private");
+    expect(test.store.startChannelThread).not.toHaveBeenCalled();
+  });
+
   const SHARE_REFUSAL =
     "This Group's share doesn't include Budget/plan.md. Remove the link or share the file first.";
 

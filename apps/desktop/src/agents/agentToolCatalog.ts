@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ProbeOutput } from "./agentToolProbe";
+import { AgentModelId, withRunModel } from "./agentModels";
 import { claudeCodeTool } from "./claudeCodeTool";
 import { codexTool } from "./codexTool";
 import { openCodeTool } from "./openCodeTool";
@@ -7,6 +8,9 @@ import { openCodeTool } from "./openCodeTool";
 // The tools dohc starts with its own flags.
 export const PROFILE_TOOLS = ["claude", "codex", "opencode"] as const;
 export type ProfileTool = (typeof PROFILE_TOOLS)[number];
+
+export const AgentModel = z.object({ tool: z.enum(PROFILE_TOOLS), id: AgentModelId });
+export type AgentModel = z.infer<typeof AgentModel>;
 
 // A tool's own id for a conversation: a UUID in Claude Code and Codex, and
 // `ses_` and 26 letters and digits in OpenCode.
@@ -228,16 +232,19 @@ export const AGENT_TOOLS = [
 // through and anything else its tool needs. The person's own flags come right
 // after the subcommand, so where they set an option dohc sets too, dohc's
 // later one wins. A reply-only run leaves them out, as it leaves out the
-// person's saved approvals and hooks.
+// person's saved approvals and hooks. A model picked for the run replaces
+// the one the person's flags set, and a reply-only run takes it too.
 export function agentProfileArguments(
   profile: AgentLaunchProfile,
   runArguments: readonly string[] = [],
   readOnly = false,
   shell = false,
   memory?: { sessionId: string; resume: boolean },
+  model?: string,
 ): string[] {
+  const own = readOnly ? [] : (profile.arguments ?? []);
   return profileTool(profile.tool).arguments({
-    own: readOnly ? [] : (profile.arguments ?? []),
+    own: model === undefined ? own : withRunModel(profile.tool, own, model),
     runArguments,
     readOnly,
     shell,

@@ -410,6 +410,8 @@ export function createChatRunnerProcess(
     dohcTools: RunDohcTools;
     shell?: boolean;
     memory?: MemoryTurn;
+    // Replaces the profile's own model for this run only.
+    model?: string;
     prompt: string;
     runSecret: string;
     // Throws unless the runner may still start, such as when the workspace
@@ -482,6 +484,7 @@ export function createChatRunnerProcess(
           readOnly,
           shell: input.shell === true,
           memory: readOnly ? undefined : input.memory,
+          ...(input.model === undefined ? {} : { model: input.model }),
           env: shared,
           server: {
             ...replyServer({

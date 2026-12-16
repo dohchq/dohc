@@ -1,0 +1,225 @@
+import {
+  AppWindow,
+  Check,
+  ChevronDown,
+  Eye,
+  FileUp,
+  MessageCircle,
+  Plus,
+  ScanEye,
+  StickyNote,
+  Table2,
+} from "lucide-react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { bridge } from "../bridge";
+import { importCanvasFiles } from "./canvasImport";
+import type { CanvasContext } from "./types";
+
+export const palette = ["Paper", "Mint", "Dusk", "Lakeside"] as const;
+type Style = (typeof palette)[number];
+export type QuickSection = "Apps" | "Table";
+
+export function CanvasStyle({
+  current,
+  change,
+}: {
+  current: Style;
+  change: (style: Style) => void;
+}) {
+  return (
+    <div className="cv-palette">
+      {palette.map((style) => (
+        <button
+          key={style}
+          data-paper={style}
+          aria-pressed={style === current}
+          onClick={() => change(style)}
+        >
+          <span />
+          {style}
+          {style === current && <Check size={15} />}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export async function createSticky(ctx: CanvasContext) {
+  const used = new Set(ctx.files.map((f) => f.path.toLowerCase()));
+  let path = ctx.folder + "/Sticky note.md";
+  for (let i = 2; used.has(path.toLowerCase()); i++)
+    path = ctx.folder + "/Sticky note " + i + ".md";
+  try {
+    const file = await bridge().createWorkspaceFile({
+      workspaceId: ctx.workspaceId,
+      relativePath: path,
+      initialText: "",
+      exclusive: true,
+    });
+    ctx.refresh();
+    ctx.open({ kind: "file", path: file.path, sticky: true });
+  } catch (cause) {
+    ctx.refresh();
+    ctx.report("Couldn’t create a sticky note.", cause, () => void createSticky(ctx));
+  }
+}
+
+export function CanvasFooter({
+  ctx,
+  id,
+  tabs,
+  select,
+  create,
+  add,
+  children,
+  expanded,
+  focusMode,
+  toggleFocus,
+}: {
+  focusMode: boolean;
+  toggleFocus: () => void;
+  ctx: CanvasContext;
+  id: string;
+  expanded: boolean;
+  tabs: { id: string; title: string; style?: Style }[];
+  select: (id: string) => void;
+  create: () => void;
+  add: (section?: QuickSection) => void;
+  children: ReactNode;
+}) {
+  const current = useRef<HTMLButtonElement>(null);
+  const plus = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    current.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    setOpen(false);
+  }, [id, tabs.length, focusMode]);
+  const actions = [
+    { label: "Sticky note", icon: StickyNote, run: () => void createSticky(ctx) },
+    { label: "Room", icon: MessageCircle, run: () => ctx.open({ kind: "room" }) },
+    { label: "Apps", icon: AppWindow, run: () => add("Apps") },
+    { label: "Table", icon: Table2, run: () => add("Table") },
+    { label: "From device", icon: FileUp, run: () => void importCanvasFiles(ctx) },
+  ];
+  return (
+    <footer className="cv-footer">
+      <div className="cv-strip">
+        <nav className="cv-tabs" aria-label="Open canvases">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              ref={tab.id === id ? current : undefined}
+              aria-current={tab.id === id ? "page" : undefined}
+              className="cv-btn"
+              title={tab.title}
+              onClick={() => {
+                if (expanded || tab.id !== id) select(tab.id);
+              }}
+            >
+              <i aria-hidden data-swatch={tab.style} />
+              <span>{tab.title}</span>
+              {focusMode && tab.id === id && <ChevronDown className="cv-more-tabs" size={13} />}
+            </button>
+          ))}
+        </nav>
+        <button
+          className="cv-icon cv-new"
+          aria-label="New canvas"
+          title="New canvas"
+          onClick={create}
+        >
+          <Plus size={16} />
+        </button>
+      </div>
+      <div className="cv-actions">
+        <nav className="cv-dock" aria-label="Canvas tools">
+          <div className="cv-zoom">
+            {expanded ? (
+              <button className="cv-btn" onClick={() => select(id)}>
+                Back to canvas
+              </button>
+            ) : (
+              children
+            )}
+          </div>
+          <button
+            className="cv-icon cv-focus-toggle"
+            aria-label="Focus mode"
+            aria-pressed={focusMode}
+            title={focusMode ? "Exit focus mode (Esc)" : "Focus mode"}
+            onClick={toggleFocus}
+          >
+            {focusMode ? <Eye size={17} /> : <ScanEye size={17} />}
+          </button>
+        </nav>
+        <div
+          className="cv-launch"
+          onPointerEnter={(e) => {
+            if (e.pointerType === "mouse") setOpen(true);
+          }}
+          onPointerLeave={(e) => {
+            if (!e.currentTarget.contains(document.activeElement)) setOpen(false);
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && open) {
+              e.preventDefault();
+              plus.current?.focus();
+              setOpen(false);
+            }
+          }}
+        >
+          <button
+            ref={plus}
+            className="cv-add-button"
+            aria-label="Add"
+            title="Add to canvas"
+            onKeyUp={(e) => {
+              if (e.key === "Tab") setOpen(true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setOpen(true);
+              }
+            }}
+            onClick={() => {
+              setOpen(false);
+              add();
+            }}
+          >
+            <Plus size={23} />
+          </button>
+          {open && (
+            <div
+              className="cv-quick"
+              role="group"
+              aria-label="Quick add"
+              popover="manual"
+              ref={(node) => {
+                if (node?.showPopover && node.isConnected && !node.matches(":popover-open"))
+                  node.showPopover();
+              }}
+            >
+              {actions.map(({ label, icon: Icon, run }) => (
+                <button
+                  key={label}
+                  className="cv-row"
+                  onClick={() => {
+                    setOpen(false);
+                    run();
+                  }}
+                >
+                  <Icon size={16} />
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </footer>
+  );
+}

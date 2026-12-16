@@ -80,7 +80,12 @@ import { z } from "zod";
 import { AGENT_HUES } from "@dohc/workspace-contracts/agent-hues";
 import { CHAT_WORK_STATUSES, isWorkUrl } from "@dohc/workspace-contracts/chat-work";
 import { SharedReversalsSchema } from "@dohc/workspace-contracts/shared-file-settlement";
-import { PROFILE_TOOLS, ToolSessionId, type AgentToolsResult } from "../agents/agentToolCatalog";
+import {
+  AgentModel,
+  PROFILE_TOOLS,
+  ToolSessionId,
+  type AgentToolsResult,
+} from "../agents/agentToolCatalog";
 import type { Automation, AutomationDiagnostic } from "@dohc/workspace-contracts/automations";
 import type {
   AutomationDefinitionList,
@@ -1434,6 +1439,12 @@ export const ReadWorkspaceTextPayload = z.object({
   expectedVersionId: z.string().min(1).max(200).optional(),
 });
 export type ReadWorkspaceTextPayload = z.infer<typeof ReadWorkspaceTextPayload>;
+
+const previewRequest = z.strictObject({ workspaceId: WORKSPACE_ID, requestId: z.uuid() });
+export const ReadDocumentPreviewPayload = z.union([
+  previewRequest.extend({ relativePath: PATH_STRING }),
+  previewRequest.extend({ cancel: z.literal(true) }),
+]);
 
 const WORKSPACE_TEXT_CONTENT_HASH = z
   .string()
@@ -3036,6 +3047,10 @@ export const SendChatMessagePayload = z.object({
       }
     })
     .optional(),
+  // The model this computer's person picked for the run this message starts.
+  // Main keeps it on this computer; the chat never holds it.
+  targetAgentId: AgentId.optional(),
+  agentModel: AgentModel.optional(),
 });
 export type SendChatMessagePayload = z.infer<typeof SendChatMessagePayload>;
 
@@ -3452,6 +3467,10 @@ export const StartChannelThreadPayload = z.object({
   options: z.array(z.string().max(200)).max(12).optional(),
   lane: z.enum(["posts", "chat"]).optional(),
   fileReferences: z.array(ChatFileReferenceInput).max(CHAT_FILE_REFERENCES_MAX).optional(),
+  // The model this computer's person picked for the run this message starts.
+  // Main keeps it on this computer; the chat never holds it.
+  targetAgentId: AgentId.optional(),
+  agentModel: AgentModel.optional(),
 });
 export type StartChannelThreadPayload = z.infer<typeof StartChannelThreadPayload>;
 
@@ -4530,6 +4549,8 @@ export const AppViewRequest = z.discriminatedUnion("action", [
       colorScheme: z.enum(["light", "dark"]),
       // The app shows in an editor tab, so the window can open a Collection beside it.
       inEditorTab: z.boolean().optional(),
+      // Routes native pointer input only. A placement grants no app actions.
+      canvasPlacementId: AppViewId.optional(),
       // Runs the app as its share link's visitor would, where `visitors` allowed it. Absent: as the owner.
       visitor: AppViewVisitor.optional(),
     })
@@ -4604,6 +4625,15 @@ const appNoticeLine = (max: number) =>
     .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u)
     .refine((value) => value.trim() !== "");
 export const AppViewEvent = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("canvas-input"),
+    viewId: AppViewId,
+    placementId: AppViewId,
+    phase: z.enum(["focus", "heading", "start", "move", "end", "cancel", "zoom"]),
+    x: z.number(),
+    y: z.number(),
+    delta: z.number(),
+  }),
   z.object({ viewId: AppViewId, kind: z.literal("approval-ended") }).strict(),
   z.object({ viewId: AppViewId, kind: z.literal("session-ended") }).strict(),
   z
@@ -7563,6 +7593,7 @@ export const ChatDispatchStateForThreadResult = z
         agentId: AgentId,
         name: z.string().min(1).max(1_000),
         triggerMessageIds: z.array(OPAQUE_ID).min(1),
+        roomFolder: PATH_STRING.optional(),
       })
       .strict()
       .optional(),
@@ -8274,6 +8305,7 @@ export function encodeTransactionalRecordKey(recordId: unknown): string | undefi
 }
 
 export const CurrentWorkTarget = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("file"), path: SAFE_RELATIVE_PATH }).strict(),
   z.object({ kind: z.literal("app"), path: SAFE_RELATIVE_PATH }).strict(),
   z
     .object({
@@ -10176,6 +10208,9 @@ export interface DohcDesktopBridge
   // manager window; "workspace" is an ordinary window. Read from the load
   // URL by the preload, never from the renderer.
   windowRole: "workspace" | "manager";
+  // The isolated canvas preview covers local homes while sync onboarding and
+  // document recovery still need the regular desktop.
+  canvasPreview: boolean;
   // Constant: main's own dev-tools decision (DOHC_DEV_TOOLS=1 in an
   // unpackaged build), handed to the preload at window creation. The
   // renderer shows the debug panel on it; every dev channel is separately

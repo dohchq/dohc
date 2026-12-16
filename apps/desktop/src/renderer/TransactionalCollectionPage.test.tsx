@@ -781,6 +781,45 @@ describe("a Data Collection's table", () => {
 });
 
 describe("a Data Collection's record panel and forms", () => {
+  it("shows short text records on a narrow canvas and keeps the table when expanded", async () => {
+    const data = dataset();
+    data.operations[0].fieldIds = [name, secret];
+    const placementView = {
+      compact: true,
+      value: {
+        viewId: "card",
+        name: "People",
+        kind: "table" as const,
+        search: "",
+        filters: [],
+        sort: null,
+      },
+      change: vi.fn(),
+    };
+    const view = setup({
+      dataset: data,
+      datasetPath: "People/dataset.json",
+      owner: true,
+      placementView,
+    });
+    await screen.findByRole("button", { name: "Open Alice" });
+    expect(screen.queryByRole("button", { name: "Ask about Alice" })).toBeNull();
+    expect(screen.queryByRole("grid")).toBeNull();
+    view.rerender(
+      <TransactionalCollectionPage
+        {...view.props}
+        placementView={{ ...placementView, compact: false }}
+      />,
+    );
+    await screen.findByRole("grid");
+    expect(cell("Name").textContent).toBe("Alice");
+    view.rerender(<TransactionalCollectionPage {...view.props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Alice" }));
+    expect(
+      (await screen.findByTestId("collection-record-panel")).getAttribute("aria-label"),
+    ).toContain("Alice");
+  });
+
   it("follows the open record and returns the keyboard to its row after stepping through the panel", async () => {
     setup({
       invoke: async () => ({ result: twoRecords() }),

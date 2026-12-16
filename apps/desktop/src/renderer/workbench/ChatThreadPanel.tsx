@@ -297,6 +297,7 @@ export function WorkingLine(props: {
 // Under a message that waits for its agent to end another run: the agent's
 // mark and that it will reply. It goes once the agent starts on the message.
 export function WaitingLine(props: {
+  canvas?: string;
   testIdPrefix: string;
   agentName: string;
   presentation: ActorPresentation;
@@ -313,7 +314,11 @@ export function WaitingLine(props: {
         kind="agent"
         size="strip"
       />
-      <span className="min-w-0 truncate">{`Waiting for ${props.agentName} to finish its current run.`}</span>
+      <span className="min-w-0 truncate">
+        {props.canvas
+          ? `Waiting for ${props.agentName} to finish in ${props.canvas}.`
+          : `Waiting for ${props.agentName} to finish its current run.`}
+      </span>
     </div>
   );
 }

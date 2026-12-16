@@ -20,6 +20,8 @@ export interface ToolRun {
   shell: boolean;
   // Absent for a reply-only run.
   memory?: MemoryTurn;
+  // The model the person picked for the message that started the run (agentModels.ts).
+  model?: string;
   env: NodeJS.ProcessEnv;
   // The run's dohc MCP server, started in cliBin.
   server: { command: string; args: string[]; cliBin: string };

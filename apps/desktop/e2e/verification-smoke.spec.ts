@@ -53,6 +53,45 @@ test("@verification-smoke an editor change reaches disk and survives restart", a
   }
 });
 
+test("@verification-smoke the canvas preview opens a local folder and remembers its file card", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  const launch = () => launchDesktopApp({ workspace, env: { DOHC_CANVAS_PREVIEW: "1" } });
+  let desktop: Awaited<ReturnType<typeof launch>> | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [
+      { path: "proof.md", contents: "# Notes\n\nOriginal.\n" },
+    ]);
+    desktop = await launch();
+    const { page } = desktop;
+    await page.getByRole("button", { name: "Open an existing folder" }).click();
+    await page.getByRole("button", { name: "New canvas" }).click();
+    await page.getByLabel("Canvas name").fill("Print fair");
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByLabel("Search library").fill("proof.md");
+    await page.getByRole("button", { name: /^Add proof\.md, file/ }).click();
+    const editor = page.getByTestId("markdown-editor");
+    await expect(editor).toContainText("Original.");
+    await editor.click();
+    await page.keyboard.press(DOCUMENT_END);
+    await page.keyboard.type(" Saved from canvas.");
+    await expect
+      .poll(() => readFile(join(workspace.rootPath, "proof.md"), "utf8"))
+      .toContain("Original. Saved from canvas.");
+    await desktop.close();
+    desktop = null;
+    desktop = await launch();
+    await expect(desktop.page.getByRole("button", { name: "Canvases" })).toHaveText("Print fair");
+    await expect(desktop.page.getByTestId("markdown-editor")).toContainText(
+      "Original. Saved from canvas.",
+    );
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("@artifact-proof a failing run keeps its desktop evidence", async () => {
   test.skip(
     process.env.DOHC_QA_ARTIFACT_PROBE !== "1",

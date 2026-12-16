@@ -1,0 +1,619 @@
+import { ArrowUpRight, Bot, FilePlus2, Minimize2, RotateCcw, Scan, Table2, X } from "lucide-react";
+import {
+  type Ref,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import type { AppViewEvent } from "../../ipc/bridgeContract";
+import { hasBlockingModal } from "../modalFocus";
+import { PortalOverlays } from "../Overlay";
+import { adjust, edges, fitCamera, viewport, world, zoomAt, type Edge } from "./stageGeometry";
+import type { Bounds, Camera, Placement, Point } from "./types";
+import { widgetSize } from "./canvasPlacement";
+import { WidgetFrame } from "./WidgetSettings";
+import type { MenuEntry } from "../ui/Menu";
+import "./stage.css";
+
+export type CanvasPosition = { center: Point; zoom: number };
+
+export interface CanvasStageHandle {
+  restore(position: CanvasPosition | null): void;
+  centerOn(bounds: Bounds): void;
+  zoomBy(factor: number): void;
+  reset(): void;
+  fit(): void;
+  center(): Point;
+}
+
+interface Props {
+  ref?: Ref<CanvasStageHandle>;
+  onExitFocus?(): void;
+  wheelZoom?: boolean;
+  onShowRecords?(id: string): void;
+  onRoomSettings?(): void;
+  placements: readonly Placement[];
+  camera: Camera;
+  zoomLabel?: RefObject<HTMLButtonElement | null>;
+  activeId: string | null;
+  expandedId: string | null;
+  onCamera(camera: Camera, position: CanvasPosition | null): void;
+  onFocus(id: string): void;
+  onMove(id: string, bounds: Bounds): void;
+  onExpand(id: string): void;
+  onRemove(id: string): void;
+  onDropFiles(files: File[], at: Point): void;
+  dropLabel?: string;
+  renderBody(placement: Placement): ReactNode;
+  renderTitle(placement: Placement): ReactNode;
+}
+
+interface Gesture {
+  start: Point;
+  camera: Camera;
+  pointerId?: number;
+  handle?: HTMLElement;
+  viewId?: string;
+  placement?: Placement;
+  edge?: Edge;
+}
+
+function client(event: { clientX: number; clientY: number }): Point {
+  return { x: event.clientX, y: event.clientY };
+}
+
+function preview(g: Gesture, point: Point) {
+  const dx = point.x - g.start.x;
+  const dy = point.y - g.start.y;
+  const { camera: c, placement: p } = g;
+  if (!p) return { camera: { ...c, x: c.x + dx, y: c.y + dy } };
+  return { id: p.id, bounds: adjust(p.bounds, g.edge, dx / c.zoom, dy / c.zoom) };
+}
+
+function same(a: Bounds, b: Bounds) {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+const directions: Record<string, [number, number]> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
+
+export function CanvasStage(props: Props) {
+  const { placements, activeId, expandedId, camera, zoomLabel, renderBody, renderTitle } = props;
+  const stage = useRef<HTMLDivElement>(null);
+  const plane = useRef<HTMLDivElement>(null);
+  const frame = useRef<number | null>(null);
+  const gesture = useRef<Gesture | null>(null);
+  const [draft, setDraft] = useState<ReturnType<typeof preview> | null>(null);
+  const [hand, setHand] = useState(false);
+  const [drop, setDrop] = useState<Point | null>(null);
+  const live = useRef(camera);
+  useLayoutEffect(() => {
+    live.current = camera;
+  }, [camera]);
+  const paint = useCallback(
+    (c: Camera) => {
+      const spacing = 19 * c.zoom * (c.zoom < 0.25 ? 4 : c.zoom < 0.55 ? 2 : 1);
+      const paper = stage.current!.style;
+      paper.backgroundSize = `${spacing}px ${spacing}px`;
+      paper.backgroundPosition = `${c.x - spacing / 2}px ${c.y - spacing / 2}px`;
+      plane.current!.style.transform = expandedId
+        ? "none"
+        : `translate(${c.x}px, ${c.y}px) scale(${c.zoom})`;
+      const label = zoomLabel?.current;
+      const percent = `${Math.round(c.zoom * 100)}%`;
+      if (label && label.textContent !== percent) label.textContent = percent;
+    },
+    [expandedId, zoomLabel],
+  );
+  useLayoutEffect(() => {
+    paint(draft?.camera ?? live.current);
+    return () => {
+      if (frame.current !== null) cancelAnimationFrame(frame.current);
+      frame.current = null;
+    };
+  }, [camera, draft?.camera, paint]);
+
+  // Moving a webview node within the same parent still tears down its Electron guest.
+  const [order, setOrder] = useState(() => new Map(placements.map((p, i) => [p.id, i])));
+  const contents = useMemo(
+    () =>
+      placements
+        .toSorted((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size))
+        .map((p) => ({
+          p,
+          body: renderBody(p),
+          title: renderTitle(p),
+        })),
+    [placements, order, renderBody, renderTitle],
+  );
+  useLayoutEffect(() => {
+    if (order.size !== contents.length || contents.some(({ p }) => !order.has(p.id)))
+      setOrder(new Map(contents.map(({ p }, i) => [p.id, i])));
+  }, [contents, order]);
+  const rect = () => stage.current!.getBoundingClientRect();
+  const center = () => viewport(rect()).center;
+  const local = ({ x, y }: Point) => {
+    const r = rect();
+    return { x: x - r.left, y: y - r.top };
+  };
+  const active = () =>
+    stage.current && !stage.current.closest("[inert], [hidden]") && !hasBlockingModal();
+
+  function change(next: Camera, fitAll = false) {
+    if (gesture.current) return;
+    // Save every input for hit testing and navigation. Only the last one needs a paint.
+    live.current = next;
+    props.onCamera(next, fitAll ? null : { center: world(next, center()), zoom: next.zoom });
+    if (frame.current !== null) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = null;
+      paint(live.current);
+    });
+  }
+  const zoomBy = (factor: number) => change(zoomAt(live.current, center(), factor));
+  const reset = () => change({ ...zoomAt(live.current, center(), 1 / live.current.zoom), zoom: 1 });
+  const fit = () => change(fitCamera(rect(), placements), true);
+  const fitWidget = (p: Placement) => change(fitCamera(rect(), [p], 3));
+  useImperativeHandle(props.ref, () => ({
+    restore(position) {
+      const area = rect();
+      if (!area.width || !area.height) return;
+      const { center } = viewport(area);
+      const next = position
+        ? {
+            x: center.x - position.center.x * position.zoom,
+            y: center.y - position.center.y * position.zoom,
+            zoom: position.zoom,
+          }
+        : fitCamera(area, placements);
+      live.current = next;
+      props.onCamera(next, position);
+      paint(next);
+    },
+    centerOn: (bounds) => change(fitCamera(rect(), [{ bounds }], live.current.zoom)),
+    zoomBy,
+    reset,
+    fit,
+    center: () => world(live.current, center()),
+  }));
+
+  function begin(g: Gesture) {
+    gesture.current = g;
+    setDraft(preview(g, g.start));
+  }
+
+  function finish(at?: Point) {
+    const g = gesture.current;
+    if (!g) return;
+    gesture.current = null;
+    if (g.pointerId !== undefined && g.handle?.hasPointerCapture?.(g.pointerId))
+      g.handle.releasePointerCapture(g.pointerId);
+    setDraft(null);
+    if (!at || !active()) return;
+    const next = preview(g, at);
+    if (next.camera && (at.x !== g.start.x || at.y !== g.start.y)) change(next.camera);
+    if (g.placement && next.bounds && !same(g.placement.bounds, next.bounds))
+      props.onMove(g.placement.id, next.bounds);
+  }
+
+  useLayoutEffect(() => {
+    const g = gesture.current;
+    if (!g) return;
+    const p = g.placement;
+    const saved = p && placements.find((item) => item.id === p.id);
+    if (!active() || expandedId || (p && (!saved || !same(p.bounds, saved.bounds)))) finish();
+  });
+
+  function escape() {
+    if (gesture.current) finish();
+    else if (expandedId) props.onExpand(expandedId);
+    else return false;
+    return true;
+  }
+
+  function press(event: PointerEvent<HTMLDivElement>) {
+    const target = event.target as Element;
+    if (!event.currentTarget.contains(target) || gesture.current || !active()) return;
+    const card = target.closest<HTMLElement>(".cv-card");
+    const p = card && placements.find((item) => item.id === card.dataset.cvId);
+    if (target.closest('[role="menu"]')) return;
+    if (!hand && event.button === 0 && p && p.id !== activeId) props.onFocus(p.id);
+    if (expandedId || (event.button !== 0 && event.button !== 1)) return;
+    const grip = target.closest<HTMLElement>(".cv-grip");
+    const edge = target.closest<HTMLElement>("[data-cv-edge]")?.dataset.cvEdge as Edge | undefined;
+    const pan = hand || event.button === 1 || !p;
+    if (!pan && !grip && !edge) return;
+    event.preventDefault();
+    if (pan) event.stopPropagation();
+    const handle = pan ? event.currentTarget : (grip ?? card!);
+    begin({
+      start: client(event),
+      camera: live.current,
+      pointerId: event.pointerId,
+      handle,
+      placement: pan ? undefined : p,
+      edge,
+    });
+    handle.focus({ preventScroll: true });
+    handle.setPointerCapture?.(event.pointerId);
+  }
+
+  function track(event: PointerEvent<HTMLDivElement>) {
+    const g = gesture.current;
+    if (!g || (g.pointerId !== undefined && event.pointerId !== g.pointerId)) return;
+    if (event.type === "pointerup") finish(client(event));
+    else if (event.type !== "pointermove") finish();
+    else {
+      if (g.viewId && !(event.buttons & 4)) return finish();
+      if (g.pointerId === undefined) {
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        g.handle = event.currentTarget;
+        g.pointerId = event.pointerId;
+      }
+      setDraft(preview(g, client(event)));
+    }
+  }
+
+  function zoomWheel(delta: number, point: Point) {
+    change(
+      zoomAt(live.current, local(point), Math.exp(-Math.max(-250, Math.min(delta, 250)) * 0.0018)),
+    );
+  }
+
+  const wheel = useEffectEvent((event: WheelEvent) => {
+    if (expandedId || !active() || event.defaultPrevented || !(event.target instanceof Element))
+      return;
+    const modified = event.ctrlKey || event.metaKey;
+    if (event.target.closest('[role="menu"]') || (!modified && event.target.closest(".cv-body")))
+      return;
+    const zoom = modified || (props.wheelZoom !== false && !event.shiftKey && !event.deltaX);
+    event.preventDefault();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect().height : 1;
+    const dy = event.deltaY * unit;
+    if (zoom) return zoomWheel(dy, client(event));
+    const horizontal = event.shiftKey && !event.deltaX;
+    const c = live.current;
+    change({
+      ...c,
+      x: c.x - (horizontal ? dy : event.deltaX * unit),
+      y: c.y - (horizontal ? 0 : dy),
+    });
+  });
+
+  const guest = useEffectEvent((event: AppViewEvent) => {
+    if (event.kind !== "canvas-input" || !active()) return;
+    const { viewId, placementId, phase } = event;
+    const card = stage.current
+      ?.querySelector(`webview[data-cv-view="${viewId}"]`)
+      ?.closest<HTMLElement>(".cv-card");
+    if (card?.dataset.cvId !== placementId || card.inert) return;
+    if (phase === "focus") {
+      if (placementId !== activeId) props.onFocus(placementId);
+    } else if (phase === "heading")
+      card.querySelector<HTMLElement>(".cv-grip")?.focus({ preventScroll: true });
+    else if (phase === "cancel") {
+      if (!escape()) props.onExitFocus?.();
+    } else if (!expandedId) {
+      const g = gesture.current;
+      if (!g && phase === "zoom") zoomWheel(event.delta, event);
+      if (!g && phase === "start") {
+        stage.current?.focus({ preventScroll: true });
+        begin({ start: event, camera: live.current, viewId });
+      }
+      if (g?.viewId === viewId && phase === "move") setDraft(preview(g, event));
+      if (g?.viewId === viewId && phase === "end") finish(event);
+    }
+  });
+  const cancel = useEffectEvent(() => {
+    finish();
+    setHand(false);
+    setDrop(null);
+  });
+
+  const shortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if (event.type === "keyup") {
+      if (event.code === "Space") setHand(false);
+      return;
+    }
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      expandedId ||
+      !active() ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      gesture.current
+    )
+      return;
+    const target = event.target;
+    if (
+      target !== document.body &&
+      target !== window &&
+      target !== stage.current &&
+      !(target instanceof HTMLElement && target.matches(".cv-grip"))
+    )
+      return;
+    if (event.code === "Space") setHand(true);
+    else if (event.shiftKey && event.code === "Digit1") fit();
+    else if (event.shiftKey && event.code === "Digit2") {
+      const current = placements.find((p) => p.id === activeId);
+      if (!current) return;
+      fitWidget(current);
+    } else return;
+    event.preventDefault();
+  });
+
+  useEffect(() => {
+    const root = stage.current!;
+    window.addEventListener("keydown", shortcut);
+    window.addEventListener("keyup", shortcut);
+    root.addEventListener("wheel", wheel, { passive: false });
+    window.addEventListener("blur", cancel);
+    const unsubscribe = window.dohcDesktop?.onAppViewEvent?.(guest);
+    return () => {
+      window.removeEventListener("keydown", shortcut);
+      window.removeEventListener("keyup", shortcut);
+      root.removeEventListener("wheel", wheel);
+      window.removeEventListener("blur", cancel);
+      unsubscribe?.();
+    };
+  }, []);
+
+  function focusCard(id: string, target: HTMLElement) {
+    if (gesture.current || !target.matches(".cv-grip, :focus-visible") || !active()) return;
+    if (activeId !== id) props.onFocus(id);
+    if (expandedId || !target.matches(".cv-grip, .cv-head > button, .cv-settings")) return;
+    if (frame.current !== null) paint(live.current);
+    const area = rect();
+    const b = target.getBoundingClientRect();
+    if (!b.width || !b.height) return;
+    const dx = Math.max(area.left + 16 - b.left, Math.min(0, area.right - 16 - b.right));
+    const dy = Math.max(area.top + 64 - b.top, Math.min(0, area.bottom - 82 - b.bottom));
+    const c = live.current;
+    if (dx || dy) change({ ...c, x: c.x + dx, y: c.y + dy });
+  }
+
+  function key(event: KeyboardEvent<HTMLDivElement>) {
+    if (
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      !active() ||
+      !event.currentTarget.contains(event.target as Node)
+    )
+      return;
+    const target = event.target as HTMLElement;
+    if (event.key === "Escape") {
+      if (escape()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (
+      expandedId ||
+      gesture.current ||
+      event.ctrlKey ||
+      event.metaKey ||
+      (target !== stage.current && !target.matches(".cv-grip"))
+    )
+      return;
+    const id = target.closest<HTMLElement>(".cv-card")?.dataset.cvId;
+    const p = placements.find((item) => item.id === id);
+    const dir = directions[event.key];
+    if (dir) {
+      const [x, y] = dir;
+      if (p) {
+        const step = event.shiftKey ? 1 : 8;
+        props.onMove(p.id, adjust(p.bounds, event.altKey ? "se" : undefined, x * step, y * step));
+      } else {
+        const c = live.current;
+        change({ ...c, x: c.x - x * 48, y: c.y - y * 48 });
+      }
+    } else if (event.key === "+" || event.key === "=") zoomBy(1.2);
+    else if (event.key === "-") zoomBy(1 / 1.2);
+    else if (event.key === "0") reset();
+    else if (event.key === "1") fit();
+    else if (p && event.key === "Enter") props.onExpand(p.id);
+    else return;
+    event.preventDefault();
+  }
+
+  function files(event: DragEvent<HTMLDivElement>) {
+    if (event.type === "drop") setDrop(null);
+    if (
+      expandedId ||
+      gesture.current ||
+      event.defaultPrevented ||
+      !active() ||
+      !event.currentTarget.contains(event.target as Node) ||
+      (event.target as Element).closest(
+        "[data-canvas-room], webview, [data-cv-kind=app] .cv-body",
+      ) ||
+      !event.dataTransfer.types.includes("Files")
+    ) {
+      setDrop(null);
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    const at = local(client(event));
+    if (event.type !== "drop") return setDrop(at);
+    const list = Array.from(event.dataTransfer.files);
+    if (list.length) props.onDropFiles(list, world(live.current, at));
+  }
+
+  const surface = (
+    <div
+      className="cv-stage"
+      ref={stage}
+      role="region"
+      aria-label="Canvas"
+      tabIndex={0}
+      data-cv-hand={hand ? "" : undefined}
+      data-cv-panning={draft?.camera ? "" : undefined}
+      data-cv-dragging={draft ? "" : undefined}
+      onPointerDownCapture={press}
+      onPointerMoveCapture={track}
+      onPointerUpCapture={track}
+      onPointerCancel={track}
+      onLostPointerCapture={track}
+      onKeyDown={key}
+      onDragOver={files}
+      onDrop={files}
+      onDragLeave={(event) => {
+        if (
+          !(
+            event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)
+          )
+        )
+          setDrop(null);
+      }}
+    >
+      <div className="cv-plane" ref={plane}>
+        {contents.map(({ p, body, title }) => {
+          const expanded = expandedId === p.id;
+          const b = draft?.id === p.id ? draft.bounds : p.bounds;
+          const expand = expanded ? "Restore" : "Expand";
+          const Icon = expanded ? Minimize2 : ArrowUpRight;
+          const actions: MenuEntry[] = [];
+          if (p.source.kind === "app" && props.onShowRecords)
+            actions.push({
+              id: "tables",
+              label: "Connected tables",
+              icon: <Table2 size={15} />,
+              onSelect: () => props.onShowRecords?.(p.id),
+            });
+          if (p.source.kind === "room" && props.onRoomSettings)
+            actions.push({
+              id: "agents",
+              label: "Agent settings",
+              icon: <Bot size={15} />,
+              onSelect: props.onRoomSettings,
+            });
+          if (!expanded)
+            actions.push(
+              {
+                id: "fit",
+                label: "Zoom to widget",
+                icon: <Scan size={15} />,
+                onSelect: () => fitWidget(p),
+              },
+              {
+                id: "reset",
+                label: "Reset size",
+                icon: <RotateCcw size={15} />,
+                onSelect: () => props.onMove(p.id, { ...p.bounds, ...widgetSize(p.source) }),
+              },
+            );
+          if (actions.length) actions.push("separator");
+          actions.push({
+            id: "remove",
+            label: "Remove from canvas",
+            icon: <X size={15} />,
+            onSelect: () => props.onRemove(p.id),
+          });
+          return (
+            <article
+              key={p.id}
+              className="cv-card"
+              data-cv-id={p.id}
+              data-cv-kind={p.source.kind}
+              data-cv-note={p.source.kind === "file" && p.source.sticky ? "" : undefined}
+              aria-labelledby={`cv-title-${p.id}`}
+              tabIndex={-1}
+              inert={!!expandedId && !expanded}
+              data-cv-expanded={expanded ? "" : undefined}
+              data-cv-active={activeId === p.id ? "" : undefined}
+              data-cv-lift={draft?.id === p.id ? "" : undefined}
+              onFocusCapture={(event) => focusCard(p.id, event.target)}
+              style={
+                expanded
+                  ? {}
+                  : {
+                      transform: `translate(${b.x}px, ${b.y}px)`,
+                      width: b.width,
+                      height: b.height,
+                      zIndex: p.z,
+                    }
+              }
+            >
+              <WidgetFrame
+                actions={actions}
+                title={
+                  <div
+                    className="cv-grip"
+                    tabIndex={0}
+                    role="group"
+                    aria-labelledby={`cv-title-${p.id}`}
+                    title={
+                      expanded
+                        ? "Double-click to restore"
+                        : "Drag or use arrows to move · Alt + arrows to resize · Double-click to expand"
+                    }
+                    onDoubleClick={() => props.onExpand(p.id)}
+                  >
+                    <div className="cv-title" id={`cv-title-${p.id}`}>
+                      {title}
+                    </div>
+                  </div>
+                }
+                expand={
+                  <button
+                    type="button"
+                    title={expand}
+                    aria-label={expand}
+                    onClick={() => props.onExpand(p.id)}
+                  >
+                    <Icon size={16} />
+                  </button>
+                }
+              >
+                {body}
+              </WidgetFrame>
+              {!expanded &&
+                edges.map((edge) => (
+                  <div
+                    key={edge}
+                    className="cv-edge"
+                    data-cv-edge={edge}
+                    aria-hidden
+                    style={{ cursor: edge + "-resize" }}
+                  />
+                ))}
+            </article>
+          );
+        })}
+      </div>
+      {drop && (
+        <div className="cv-drop" style={{ left: drop.x, top: drop.y }}>
+          <span
+            style={{
+              left: drop.x > rect().width / 2 ? "auto" : 14,
+              right: drop.x > rect().width / 2 ? 14 : "auto",
+              top: drop.y > rect().height / 2 ? -52 : 14,
+            }}
+          >
+            <FilePlus2 size={16} />
+            {props.dropLabel ?? "Add to canvas"}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+  return <PortalOverlays.Provider value>{surface}</PortalOverlays.Provider>;
+}

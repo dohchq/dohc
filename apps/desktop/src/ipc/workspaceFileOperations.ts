@@ -21,6 +21,7 @@ import {
   ImportWorkspaceFilesResult,
   ReadWorkspaceTextPayload,
   ReadWorkspaceTextResult,
+  ReadDocumentPreviewPayload,
   WriteWorkspaceTextPayload,
   WriteWorkspaceTextResult,
   WriteWorkspaceAssetPayload,
@@ -30,6 +31,7 @@ import {
   ReadExternalOpenResult,
 } from "./bridgeContract";
 import type { OperationTable } from "./operationTable";
+import { DocumentPreviewResult } from "./documentPreview";
 
 export const workspaceFileOperations = {
   listWorkspaceFiles: {
@@ -188,6 +190,16 @@ export const workspaceFileOperations = {
     inactiveMessage: "File read stopped because this window changed workspaces.",
     payload: ReadWorkspaceTextPayload,
     result: ReadWorkspaceTextResult,
+  },
+  readDocumentPreview: {
+    capabilityId: "file.read",
+    channel: "desktop:read-document-preview",
+    reads: true,
+    scope: "workspace",
+    guard: "active-workspace",
+    inactiveMessage: "Preview stopped because this window changed workspaces.",
+    payload: ReadDocumentPreviewPayload,
+    result: DocumentPreviewResult,
   },
   writeWorkspaceText: {
     capabilityId: "file.text.write",

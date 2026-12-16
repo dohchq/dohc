@@ -26,6 +26,28 @@ const pick = (agentId: string, sessionId: string | null) => ({
 });
 
 describe("agent memory", () => {
+  it("keeps two rooms and the agent's private session apart across restarts", async () => {
+    const path = join(await createTestScratch("dohc-room-memory-"), "agent-memory.json");
+    const before = createAgentMemory(() => path);
+    await before.choose(pick("default", PICKED));
+    const shop = await before.take({ ...turn("one"), roomId: "shop" });
+    await before.finish("trip", "default", shop!.sessionId);
+    const fair = await before.take({ ...turn("two"), roomId: "fair" });
+    await before.finish("trip", "default", fair!.sessionId);
+    expect(new Set([PICKED, shop?.sessionId, fair?.sessionId]).size).toBe(3);
+    const after = createAgentMemory(() => path);
+    await expect(after.choose(pick("default", shop!.sessionId))).rejects.toThrow("room");
+    await expect(after.take(turn("three"))).resolves.toEqual({ sessionId: PICKED, resume: true });
+    await expect(after.take({ ...turn("four"), roomId: "shop" })).resolves.toEqual({
+      ...shop,
+      resume: true,
+    });
+    await expect(after.take({ ...turn("five"), roomId: "fair" })).resolves.toEqual({
+      ...fair,
+      resume: true,
+    });
+  });
+
   it("gives each message to a session once, even after dohc restarts", async () => {
     const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
     const before = createAgentMemory(() => path);

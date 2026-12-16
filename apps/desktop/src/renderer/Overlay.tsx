@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -21,6 +23,9 @@ import { menuClosingPresses } from "./ui/useDismiss";
 // a value it refused, a save that failed, or typing that waits for its own
 // button.
 const HELD_FIELD = "[data-unsaved]";
+
+// A transformed canvas card clips fixed descendants to its own bounds.
+export const PortalOverlays = createContext(false);
 
 type PanelProps = Omit<HTMLAttributes<HTMLDivElement>, "children" | "onClick" | "tabIndex"> & {
   "data-testid"?: string;
@@ -175,6 +180,7 @@ export function Overlay(props: {
   }, []);
 
   const hiddenParent = useSidePanelHidden();
+  const portal = useContext(PortalOverlays);
   const frame = (
     <OverlayFrame
       appearance={props.appearance}
@@ -186,7 +192,7 @@ export function Overlay(props: {
       {props.children}
     </OverlayFrame>
   );
-  return hiddenParent && typeof document !== "undefined"
+  return (hiddenParent || portal) && typeof document !== "undefined"
     ? createPortal(frame, document.body)
     : frame;
 }

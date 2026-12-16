@@ -1,0 +1,224 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { AppViewEvent } from "../../ipc/bridgeContract";
+import { collectionsRefusalError } from "../../ipc/errorWords";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { CanvasAdd } from "./CanvasAdd";
+import { CanvasLive } from "./CanvasLive";
+import type { CanvasContext, Placement } from "./types";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it("offers the location choice in Apps and on a placed app before approval", async () => {
+  const ctx = { workspaceId: "home", files: [], report: vi.fn() } as unknown as CanvasContext;
+  const refusal = { kind: "unclaimed", words: "Choose a computer." } as const;
+  let kept = false;
+  vi.stubGlobal("dohcDesktop", {
+    listSites: async () => ({ sites: [] }),
+    dataset: async () => ({ kind: "collections-refused", refusal }),
+    appView: async ({ viewId }: { viewId: string }) => {
+      if (!kept) throw collectionsRefusalError(refusal);
+      return { kind: "unapproved", viewId };
+    },
+    keepCollectionsHere: async () => {
+      kept = true;
+      return { kept };
+    },
+    onAppViewEvent: () => () => {},
+    getSitePackage: async () => ({ root: "orders", title: "Order form" }),
+    onLocalAppsChanged: () => () => {},
+  });
+  const { rerender } = render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Apps" }));
+  expect(await screen.findByRole("button", { name: "Use this computer" })).toBeTruthy();
+  const placement: Placement = {
+    id: "slot",
+    source: { kind: "app", path: "orders" },
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+  };
+  rerender(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
+    </WorkspaceSessionProvider>,
+  );
+  const keep = await screen.findByRole("button", { name: "Use this computer" });
+  expect(kept).toBe(false);
+  fireEvent.click(keep);
+  await screen.findByRole("button", { name: "Review and open app" });
+  expect(kept).toBe(true);
+  expect(screen.queryByTestId("app-view-webview")).toBeNull();
+});
+
+it("does not offer to take over a joined workspace's tables", async () => {
+  const ctx = { workspaceId: "home", report: vi.fn() } as unknown as CanvasContext;
+  vi.stubGlobal("dohcDesktop", {
+    appView: async () => {
+      throw collectionsRefusalError({
+        kind: "joined",
+        words: "Open the workspace on the other computer.",
+      });
+    },
+    onAppViewEvent: () => () => {},
+    getSitePackage: async () => ({ root: "orders", title: "Order form" }),
+    onLocalAppsChanged: () => () => {},
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive
+        expanded={false}
+        ctx={ctx}
+        placement={{
+          id: "slot",
+          source: { kind: "app", path: "orders" },
+          bounds: { x: 0, y: 0, width: 500, height: 400 },
+          z: 1,
+        }}
+        focused
+        visible
+      />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Open the workspace on the other computer.");
+  expect(screen.queryByRole("button", { name: "Use this computer" })).toBeNull();
+});
+
+it("keeps an unapproved app stopped, then runs its own view without editor actions", async () => {
+  const open = vi.fn();
+  const ctx = {
+    workspaceId: "home",
+    open,
+    report: vi.fn(),
+    refresh: vi.fn(),
+  } as unknown as CanvasContext;
+  const placement: Placement = {
+    id: "slot",
+    source: { kind: "app", path: "orders" },
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+  };
+  const listeners = new Set<(event: { workspaceId: string }) => void>();
+  let approved = false;
+  const appView = vi.fn(async ({ viewId }: { viewId: string }) =>
+    approved
+      ? {
+          kind: "opened",
+          viewId,
+          publicationId: "orders",
+          partition: "owner-orders",
+          url: "http://127.0.0.1:43101/",
+        }
+      : { kind: "unapproved", viewId },
+  );
+  let emit!: (event: AppViewEvent) => void;
+  vi.stubGlobal("dohcDesktop", {
+    appView,
+    onAppViewEvent: (listener: typeof emit) => {
+      emit = listener;
+      return () => {};
+    },
+    getSitePackage: async () => ({ root: "orders", title: "Order form" }),
+    onLocalAppsChanged: (listener: (event: { workspaceId: string }) => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    cloudStatus: async () => ({ workspaceSynced: false }),
+    getUserSettings: async () => ({ settings: { apps: { sendToPhones: false } } }),
+    listRelayShareLinks: async () => ({ links: [] }),
+    publishOwnerApp: async ({ action }: { action: string }) =>
+      action === "checkLocal"
+        ? {
+            kind: "localChecked",
+            review: "unapproved",
+            approval: null,
+            ended: [],
+            source: { sourceRevision: "b".repeat(64), sourcePaths: ["orders/main.ts"] },
+          }
+        : { kind: "listed", publications: [], nextCursor: null },
+  });
+  const show = (focused: boolean) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive expanded={false} ctx={ctx} placement={placement} focused={focused} visible />
+    </WorkspaceSessionProvider>
+  );
+  const { rerender, container } = render(show(false));
+  fireEvent.click(await screen.findByRole("button", { name: "Review and open app" }));
+  const dialog = await screen.findByRole("dialog", { name: "Order form" });
+  expect(container.contains(dialog)).toBe(false);
+  expect(screen.queryByTestId("app-view-webview")).toBeNull();
+  fireEvent.keyDown(document, { key: "Escape" });
+  approved = true;
+  act(() => {
+    for (const notify of listeners) notify({ workspaceId: "home" });
+  });
+  const guest = await screen.findByTestId("app-view-webview");
+  expect(appView).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: "open",
+      canvasPlacementId: "slot",
+      inEditorTab: false,
+      viewId: guest.dataset.cvView,
+    }),
+  );
+  expect(guest.getAttribute("partition")).toBe("owner-orders");
+  rerender(show(true));
+  expect(screen.getByTestId("app-view-webview")).toBe(guest);
+  const viewId = guest.dataset.cvView!;
+  emit({ viewId: "other", kind: "app-open-file", path: "other/info.md" });
+  emit({ viewId, kind: "app-open-file", path: "orders/info.md" });
+  emit({
+    viewId,
+    kind: "app-open-collection",
+    datasetPath: "orders/dataset.json",
+    datasetId: "stock",
+    tableId: "item",
+    history: false,
+  });
+  expect(open.mock.calls).toEqual([
+    [{ kind: "file", path: "orders/info.md" }],
+    [{ kind: "table", path: "orders/dataset.json", datasetId: "stock", tableId: "item" }],
+  ]);
+});
+
+it("keeps a saved table bound to its original dataset on open and retry", async () => {
+  const ctx = { workspaceId: "home", report: vi.fn() } as unknown as CanvasContext;
+  const placement: Placement = {
+    id: "slot",
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+    source: { kind: "table", path: "orders/dataset.json", datasetId: "stock", tableId: "item" },
+  };
+  const read = vi.fn(async ({ expectedDatasetId }: { expectedDatasetId?: string }) => {
+    if (expectedDatasetId === "stock") throw new Error("This dataset has moved.");
+    throw new Error("Unscoped read.");
+  });
+  const subscribe = () => () => {};
+  vi.stubGlobal("dohcDesktop", {
+    dataset: read,
+    onAutomationRunsChanged: subscribe,
+    onCollectionAutomationsChanged: subscribe,
+    onCollectionRulesChanged: subscribe,
+    onCollectionRecordsChanged: subscribe,
+    onCollectionCopyChanged: subscribe,
+    onCloudSessionChanged: subscribe,
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  await screen.findByRole("button", { name: "Try again" });
+  expect(read.mock.calls.map(([input]) => input.expectedDatasetId)).toEqual(["stock", "stock"]);
+  expect(screen.queryByTestId("collection-page")).toBeNull();
+});

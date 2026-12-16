@@ -4,6 +4,7 @@
   "inputs": [
     "frontend.ts",
     "client.ts",
+    "shirt.ts",
     "frontend.css"
   ],
   "packageMap": {},

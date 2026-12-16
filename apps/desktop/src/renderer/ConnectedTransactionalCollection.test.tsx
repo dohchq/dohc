@@ -372,6 +372,27 @@ describe("a dataset table's saved views", () => {
     expect(screen.queryByRole("region", { name: "View tabs" })).toBeNull();
     expect(backend.readWorkspaceText).not.toHaveBeenCalled();
   });
+
+  it("never reads or writes shared view settings for an owner's canvas placement", async () => {
+    backend.dataset.mockResolvedValue({ kind: "description", dataset: readable });
+    backend.readWorkspaceText.mockResolvedValue(saved([unpaid]));
+    render(
+      <ConnectedTransactionalCollection
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        placementView={{ value: unpaid, change: vi.fn() }}
+        onError={vi.fn()}
+        onFormCreated={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+      />,
+    );
+    await screen.findByLabelText("Collection view state");
+    expect(backend.readWorkspaceText).not.toHaveBeenCalled();
+    expect(backend.writeWorkspaceText).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "View tabs" })).toBeNull();
+  });
 });
 
 it("keeps the worker usable after a read is aborted", async () => {

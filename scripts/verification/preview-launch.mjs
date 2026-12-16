@@ -136,7 +136,7 @@ export function previewPaths(deliveryDir) {
   };
 }
 
-export function previewEnvironment(inherited, paths, feedUrl) {
+export function previewEnvironment(inherited, paths, feedUrl, scenario) {
   const env = Object.fromEntries(
     Object.entries(inherited).filter(([name]) => {
       const key = name.toUpperCase();
@@ -149,6 +149,7 @@ export function previewEnvironment(inherited, paths, feedUrl) {
     USERPROFILE: paths.home,
     APPDATA: paths.appData,
     LOCALAPPDATA: paths.localAppData,
+    ...(scenario === "canvas-smoke" ? { DOHC_CANVAS_PREVIEW: "1" } : {}),
     DOHC_UPDATE_URL: feedUrl,
   };
 }
@@ -228,7 +229,7 @@ export async function launchPreview(
     // The app keeps its own console and log handles if the launcher closes.
     child = spawnApp(executable, previewArgs(paths), {
       cwd: paths.data,
-      env: previewEnvironment(env, paths, feed.url),
+      env: previewEnvironment(env, paths, feed.url, manifest.smoke.scenario),
       stdio: ["ignore", logDescriptor, logDescriptor],
       detached: true,
       windowsHide: false,

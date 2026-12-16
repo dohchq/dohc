@@ -20,6 +20,7 @@ function renderRoot(registry: Workspace[], openFailure: Error) {
   const bridge = makeBridge(Promise.resolve(null));
   bridge.openWorkspace.mockRejectedValueOnce(openFailure);
   const root = Object.assign(bridge, {
+    canvasPreview: true,
     windowRole: "workspace" as const,
     getWorkspaceRegistry: vi.fn(async () => ({ workspaces: listed })),
     forgetWorkspace: vi.fn(async ({ workspaceId }: { workspaceId: string }) => {
@@ -49,7 +50,7 @@ function renderRoot(registry: Workspace[], openFailure: Error) {
 }
 
 async function openedNext(bridge: ReturnType<typeof renderRoot>) {
-  await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+  await screen.findByRole("button", { name: "Canvases" });
   expect(bridge.openWorkspace).toHaveBeenLastCalledWith({
     workspaceId: OTHER_WORKSPACE.workspaceId,
   });
@@ -96,13 +97,13 @@ describe("a listed workspace dohc can't open", () => {
     expect(within(recovery).getByTestId("workspace-open-failed-folder").textContent).toBe(
       WORKSPACE.rootPath,
     );
-    expect(recovery.textContent).toContain("Choose another workspace from the title bar.");
+    expect(within(recovery).getByRole("button", { name: "Open another workspace" })).toBeTruthy();
     expect(within(recovery).queryByRole("button", { name: "Remove from list" })).toBeNull();
     expect(within(recovery).getByRole("button", { name: "Copy details" })).toBeTruthy();
 
     fireEvent.click(within(recovery).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(bridge.openWorkspace).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    await screen.findByRole("button", { name: "Canvases" });
     expect(bridge.forgetWorkspace).not.toHaveBeenCalled();
   });
 });

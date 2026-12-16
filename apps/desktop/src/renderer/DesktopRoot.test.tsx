@@ -21,6 +21,25 @@ vi.mock("./dev/StatesPage", () => ({
 
 const shellReactions = vi.hoisted(() => ({ current: null as ReactionStore | null }));
 
+vi.mock("./NewWorkspaceCard", () => ({
+  NewWorkspaceCard: () => <div data-testid="first-run" />,
+}));
+
+vi.mock("./canvas/CanvasShell", async () => {
+  const { useReactions } = await import("./workbench/reactionStore");
+  return {
+    CanvasShell: ({ workspace, workspaces }: { workspace: Workspace; workspaces: Workspace[] }) => {
+      shellReactions.current = useReactions();
+      return (
+        <div data-testid="workspace-shell">
+          <span data-testid="active-workspace">{workspace.workspaceId}</span>
+          <span data-testid="workspace-count">{workspaces.length}</span>
+        </div>
+      );
+    },
+  };
+});
+
 vi.mock("./WorkspaceManager", () => ({
   WorkspaceManager: (props: {
     workspaces: Workspace[];

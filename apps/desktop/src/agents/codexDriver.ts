@@ -150,7 +150,14 @@ export const codexDriver: AgentToolDriver = {
         replyOnly: readOnly,
       }),
     ];
-    const args = agentProfileArguments(run.profile, runArguments, readOnly, run.shell, run.memory);
+    const args = agentProfileArguments(
+      run.profile,
+      runArguments,
+      readOnly,
+      run.shell,
+      run.memory,
+      run.model,
+    );
     // An apostrophe in the folder's path puts double quotes in a Codex run's
     // trust entry (codexRunConfig.ts).
     if (behindCmd && args.some((arg) => arg.includes('"'))) {

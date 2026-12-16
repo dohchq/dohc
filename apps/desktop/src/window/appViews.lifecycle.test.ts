@@ -7,6 +7,7 @@ vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
   return {
     app: Object.assign(new EventEmitter(), { isPackaged: false }),
+    screen: { getCursorScreenPoint: () => ({ x: 300, y: 180 }) },
     BrowserWindow: { fromWebContents: vi.fn() },
     session: { fromPartition: vi.fn() },
   };
@@ -16,6 +17,7 @@ import { appViewOperations } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
 import { type AppLaunchActions } from "../workspaces/localAppLaunch";
+import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
 import {
   appFileInside,
   appFilePath,
@@ -180,6 +182,19 @@ it("opens the version's approved app in that version's partition", async () => {
   expect(f.activePublication).toHaveBeenCalledWith(expect.anything(), "app", "feature");
   expect(result.partition).toBe(appViewPartition("w", "app", "feature"));
   expect(f.launches[0]!.actions.beginOpenCollection).toBeUndefined();
+  f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "canvas",
+    canvasPlacementId: "slot",
+    versionId: "feature",
+    colorScheme: "dark",
+    inEditorTab: false,
+  });
+  expect(f.launches[1]!.actions.beginOpenCollection).toBeUndefined();
+  expect(f.launches[1]!.actions.beginOpenFile).toBeUndefined();
   const main = (await f.open("two")) as { partition: string };
   expect(f.activePublication).toHaveBeenLastCalledWith(expect.anything(), "app", undefined);
   expect(main.partition).toBe(appViewPartition("w", "app", "main"));
@@ -227,7 +242,175 @@ it("denies unissued attachments and strips every renderer-supplied preference fr
   expect(reject.preventDefault).toHaveBeenCalledTimes(2);
 });
 
-it("offers no Collection open to an app outside an editor tab, as one pinned in the side panel", async () => {
+it("preserves a location refusal from the app's store", async () => {
+  const f = fixture();
+  f.activePublication.mockRejectedValueOnce(new CollectionsRefusalError({ kind: "unclaimed" }));
+  await expect(f.open()).rejects.toMatchObject({ code: "collections-unclaimed" });
+  expect(f.launches).toHaveLength(0);
+});
+
+it("allows a pressed canvas app to open verified targets but gives camera gestures no authority", async () => {
+  const f = fixture({
+    appFile: async (_, __, path) => path === "app/notes.md",
+    askAgent: vi.fn(),
+    liveLaunch: vi.fn(),
+    liveReloadAllowed: () => true,
+  });
+  f.activePublication.mockResolvedValueOnce({
+    publicationId: "approved",
+    versionId: "main",
+    agent: true,
+    signIn: true,
+  });
+  Object.assign(f.window, { getContentBounds: () => ({ x: 100, y: -20 }) });
+  Object.assign(f.owner, { getZoomFactor: () => 2 });
+  const opened = (await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "one",
+    canvasPlacementId: "photo",
+    inEditorTab: false,
+    colorScheme: "dark",
+  })) as { url: string };
+  expect(opened).toMatchObject({ liveReload: false, visitors: false });
+  const actions = f.launches[0]!.actions;
+  expect(actions.beginAskAgent).toBeUndefined();
+  expect(actions.workSummary).toBeUndefined();
+  expect(actions.beginOpenAccess).toBeUndefined();
+  const guest = Object.assign(new EventEmitter(), {
+    id: nextId++,
+    hostWebContents: f.owner,
+    session: f.isolated,
+    getType: () => "webview",
+    isDestroyed: () => false,
+    isFocused: () => true,
+    close: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
+    debugger: fakeDebugger(),
+  });
+  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
+  app.emit("web-contents-created", {}, guest);
+  const event = { preventDefault: vi.fn() };
+  guest.emit("before-mouse-event", event, { type: "mouseWheel" });
+  guest.emit("before-input-event", event, {
+    type: "keyDown",
+    key: "b",
+    code: "KeyB",
+    control: true,
+    shift: false,
+    meta: false,
+    alt: false,
+    isComposing: false,
+  });
+  expect(event.preventDefault).not.toHaveBeenCalled();
+  expect(f.owner.send).not.toHaveBeenCalled();
+  guest.emit("before-mouse-event", event, {
+    type: "mouseDown",
+    button: "middle",
+    globalX: 102,
+    globalY: 20,
+  });
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(actions.beginOpenCollection!()).toBeUndefined();
+  expect(actions.beginOpenFile!()).toBeUndefined();
+  const route = { kind: "canvas-input", viewId: "one", placementId: "photo" };
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    ...route,
+    phase: "start",
+    x: 1,
+    y: 20,
+    delta: 0,
+  });
+  guest.setWindowOpenHandler.mock.calls[0]![0]({ url: "https://example.com" });
+  expect(f.owner.send).toHaveBeenCalledOnce();
+  const attach = (sessionId: string) =>
+    guest.debugger.emit("message", {}, "Target.attachedToTarget", {
+      sessionId,
+      targetInfo: { type: "iframe" },
+    });
+  attach("app");
+  await expect
+    .poll(() =>
+      guest.debugger.sendCommand.mock.calls.some(
+        ([method, , id]) => method === "Runtime.runIfWaitingForDebugger" && id === "app",
+      ),
+    )
+    .toBe(true);
+  const binding = guest.debugger.sendCommand.mock.calls.find(
+    ([method, , id]) => method === "Runtime.addBinding" && id === "app",
+  )?.[1] as { name: string; executionContextName: string } | undefined;
+  expect(binding?.executionContextName).toBeTruthy();
+  const sequence = guest.debugger.sendCommand.mock.calls
+    .filter(([, , id]) => id === "app")
+    .map(([method]) => method);
+  expect(sequence).toContain("Runtime.enable");
+  expect(sequence.indexOf("Runtime.enable")).toBeLessThan(
+    sequence.indexOf("Page.addScriptToEvaluateOnNewDocument"),
+  );
+  expect(guest.debugger.sendCommand).toHaveBeenCalledWith(
+    "Page.addScriptToEvaluateOnNewDocument",
+    expect.objectContaining({ worldName: binding!.executionContextName }),
+    "app",
+  );
+  const wheel = (session: string, payload: string) =>
+    guest.debugger.emit(
+      "message",
+      {},
+      "Runtime.bindingCalled",
+      { name: binding!.name, payload },
+      session,
+    );
+  wheel("unrelated", "300,180,-30");
+  wheel("app", "300,180,NaN");
+  expect(f.owner.send).toHaveBeenCalledOnce();
+  wheel("app", "300,180,-30");
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    ...route,
+    phase: "zoom",
+    x: 100,
+    y: 100,
+    delta: -30,
+  });
+  guest.emit("before-mouse-event", event, { type: "mouseDown", button: "left" });
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(f.owner.send).toHaveBeenLastCalledWith(
+    CHANNELS.appViewEvent,
+    expect.objectContaining({ ...route, phase: "focus" }),
+  );
+  guest.debugger.emit("message", {}, "Target.detachedFromTarget", { sessionId: "app" });
+  wheel("app", "300,180,-30");
+  expect(f.owner.send).toHaveBeenCalledTimes(3);
+  const target = {
+    datasetPath: "app/dataset.json",
+    datasetId: "stock",
+    tableId: "item",
+    history: false,
+  };
+  expect(actions.beginOpenCollection!()!(target)).toBe(true);
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    kind: "app-open-collection",
+    viewId: "one",
+    ...target,
+  });
+  expect(actions.beginOpenFile!()).toBeUndefined();
+  guest.emit("before-mouse-event", event, { type: "mouseDown", button: "left" });
+  expect(await actions.beginOpenFile!()!("missing.md")).toBe(false);
+  guest.emit("before-mouse-event", event, { type: "mouseDown", button: "left" });
+  expect(await actions.beginOpenFile!()!("notes.md")).toBe(true);
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    kind: "app-open-file",
+    viewId: "one",
+    path: "app/notes.md",
+  });
+  await f.manager.closeOwner(f.owner.id);
+  f.owner.send.mockClear();
+  wheel("", "300,180,-30");
+  expect(f.owner.send).not.toHaveBeenCalled();
+});
+
+it("offers no Collection open to an app pinned in the side panel", async () => {
   const f = fixture();
   await f.open("side");
   await f.open("pinned", false);

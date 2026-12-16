@@ -1,11 +1,19 @@
 import { connect } from "./client.ts";
+import { shirt } from "./shirt.ts";
 import "./frontend.css";
-const api = connect(),
+const api = connect(() => void refresh()),
   root = document.getElementById("root")!;
-root.innerHTML = `<main><h1>Stock board</h1><p>A separate app reading the same inventory.</p><button>Refresh stock</button><div class="cards" id="stock"></div><p role="status"></p></main>`;
+root.innerHTML = `<main><h1>Stock board</h1><div class="cards" id="stock"></div>
+  <footer><p role="status"></p><button>Refresh stock</button></footer></main>`;
 const button = root.querySelector("button")!,
   status = root.querySelector<HTMLElement>('[role="status"]')!;
+let changedWhileReading = false;
 async function refresh() {
+  if (button.disabled) {
+    changedWhileReading = true;
+    return;
+  }
+  changedWhileReading = false;
   button.disabled = true;
   try {
     const items = await api.invoke("listItems"),
@@ -18,7 +26,7 @@ async function refresh() {
       heading.textContent = item.name;
       count.textContent = `${item.remaining} available`;
       article.dataset.itemId = item.id;
-      article.append(heading, count);
+      article.append(shirt(), heading, count);
       cards.append(article);
     }
     status.textContent = "Stock updated";
@@ -26,6 +34,7 @@ async function refresh() {
     status.textContent = (error as Error).message;
   } finally {
     button.disabled = false;
+    if (changedWhileReading) void refresh();
   }
 }
 button.addEventListener("click", () => void refresh());

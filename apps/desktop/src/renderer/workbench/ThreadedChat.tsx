@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -43,6 +44,7 @@ import {
 } from "./MentionComposer";
 import { RunDetails } from "./ChatPosts";
 import { showChat } from "./chatsOnScreen";
+import type { TextDraft } from "./textDraft";
 import { PendingSendRows } from "./PendingSendRows";
 
 // Within this distance of the end the reader is following the conversation.
@@ -65,6 +67,7 @@ export function ThreadedChat(props: {
   messages: readonly ChatMessageRecord[];
   loading: boolean;
   emptyLabel: string;
+  emptyPicture?: ReactNode;
   failed?: ReactNode;
   // Where a thread is, for its header: "# general" or a name.
   place: ReactNode;
@@ -83,6 +86,8 @@ export function ThreadedChat(props: {
   // the question the reply answers, after the reader pressed its Answer.
   onSendReply: (rootId: string, body: string, answers?: string) => boolean | Promise<boolean>;
   replyDisabled?: boolean;
+  replyDraftStore?: (messageId: string) => TextDraft;
+  replyPicker?: ReactNode;
   mentionCandidates: readonly MentionCandidate[];
   fileCandidates?: readonly FileMentionCandidate[];
   onAddFiles?: AddMessageFiles;
@@ -250,23 +255,39 @@ export function ThreadedChat(props: {
     if (active !== request.from && active !== null && active !== document.body) return;
     rootRef.current?.querySelector<HTMLTextAreaElement>("[data-thread-composer] textarea")?.focus();
   }, [answering, openRootId, replying]);
-  const replyDraft = openRootId ? (replyDrafts.get(openRootId) ?? "") : "";
+  const storedReply = useMemo(
+    () => (openRootId ? props.replyDraftStore?.(openRootId) : undefined),
+    [openRootId, props.replyDraftStore],
+  );
+  const replyDraft = useSyncExternalStore(
+    storedReply?.subscribe ?? (() => () => {}),
+    storedReply?.get ?? (() => (openRootId ? (replyDrafts.get(openRootId) ?? "") : "")),
+  );
   const setReplyDraft = useCallback(
     (value: string) => {
       if (!openRootId) return;
-      setReplyDrafts((drafts) => new Map(drafts).set(openRootId, value));
+      setReplyDrafts((previous) => {
+        const next = new Map(previous);
+        if (value) next.set(openRootId, value);
+        else next.delete(openRootId);
+        return next;
+      });
     },
     [openRootId],
   );
   const { onSendReply } = props;
   const sendReply = useCallback(async () => {
     const rootId = openRootId;
-    const body = (rootId ? (replyDrafts.get(rootId) ?? "") : "").trim();
+    const body = replyDraft.trim();
     if (!rootId || body.length === 0 || replying) return;
     const answers = answering?.rootId === rootId ? answering.messageId : undefined;
     const sent = () => {
       if (answers) setAnswering((current) => (current?.messageId === answers ? null : current));
       threadListRef.current?.scrollToEnd();
+      if (storedReply) {
+        if (storedReply.get() === replyDraft) storedReply.set("");
+        return;
+      }
       setReplyDrafts((drafts) => {
         const next = new Map(drafts);
         next.delete(rootId);
@@ -280,11 +301,14 @@ export function ThreadedChat(props: {
     }
     setReplying(true);
     try {
-      if ((await sending) && mounted.current) sent();
+      if (await sending) {
+        if (mounted.current) sent();
+        else if (storedReply?.get() === replyDraft) storedReply.set("");
+      }
     } finally {
       if (mounted.current) setReplying(false);
     }
-  }, [answering, onSendReply, openRootId, replyDrafts, replying]);
+  }, [answering, onSendReply, openRootId, replyDraft, storedReply, replying]);
 
   // The thread the working agent answers in, if it was asked in one.
   const workingRootId = props.workingMessageId
@@ -429,7 +453,14 @@ export function ThreadedChat(props: {
   }, [openRoot, openRootId, props.loading]);
 
   return (
-    <div ref={rootRef} data-testid={prefix} className="flex min-h-0 flex-1">
+    <div
+      ref={rootRef}
+      data-testid={prefix}
+      data-empty-chat={
+        (!stream.length && !props.loading && !props.failed && !working && !openRootId) || undefined
+      }
+      className="flex min-h-0 flex-1"
+    >
       {streamShown ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {props.header}
@@ -439,7 +470,7 @@ export function ThreadedChat(props: {
             messages={stream}
             loading={props.loading}
             emptyLabel={props.emptyLabel}
-            emptyPicture={EMPTY_ART.posts}
+            emptyPicture={props.emptyPicture ?? EMPTY_ART.posts}
             failed={props.failed}
             listRef={streamListRef}
             mentionCandidates={mentionCandidates}
@@ -535,7 +566,9 @@ export function ThreadedChat(props: {
                   fileCandidates={props.fileCandidates}
                   loadFileHeadings={props.loadFileHeadings}
                   onAddFiles={props.onAddFiles}
-                  onChange={setReplyDraft}
+                  agentPicker={props.replyPicker}
+                  backgroundDraft={storedReply}
+                  onChange={storedReply?.set ?? setReplyDraft}
                   onSend={() => void sendReply()}
                   inset={narrow ? "narrow" : "thread"}
                 />
