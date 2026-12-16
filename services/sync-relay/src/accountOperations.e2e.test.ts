@@ -1,7 +1,7 @@
 import { parseAccessRule } from "@dohc/security-contract/access-rules";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { randomBytes } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -29,6 +29,19 @@ import {
   type ChatsHost,
 } from "@dohc/workspace-operations/chats";
 import { requireEngineBinaryOrSkip } from "../../../apps/desktop/src/testing/engineBinary";
+import { seedThroughDaemon } from "../../../apps/desktop/e2e/helpers/daemonSeed";
+import { canvasFolder, marker, print } from "../../../apps/desktop/src/canvasLayout";
+import { newCanvas } from "../../../apps/desktop/src/renderer/canvas/canvasStore";
+import { createGroup } from "../../../apps/desktop/src/workspaces/groupCreate";
+import { connectedCanvases } from "../../../apps/mobile/src/canvas/connected/model";
+import { listWorkspaces } from "../../../apps/mobile/src/server/api";
+import { createCacheRows } from "../../../apps/mobile/src/server/cacheRows";
+import { createServerClient } from "../../../apps/mobile/src/server/client";
+import { keptDisk } from "../../../apps/mobile/src/server/testKeptDisk";
+import {
+  createReadCache,
+  createWorkspaceData,
+} from "../../../apps/mobile/src/server/workspaceData";
 import {
   createChatWakeClient,
   type ChatWakeClient,
@@ -223,7 +236,10 @@ const shared = (value: unknown): unknown =>
     ),
   );
 
-async function relayAndOwner(lookupUserDisplayName?: (userId: string) => string | null) {
+async function relayAndOwner(
+  lookupUserDisplayName?: (userId: string) => string | null,
+  ownerRoot?: string,
+) {
   const root = await tempRoot("account-operations-e2e");
   const storage = await testStorage();
   const key = new Uint8Array(32).fill(7),
@@ -262,7 +278,7 @@ async function relayAndOwner(lookupUserDisplayName?: (userId: string) => string 
   });
   const relayUrl = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
   const owner = await computer({
-    root: join(root, "owner"),
+    root: ownerRoot ?? join(root, "owner"),
     relayUrl,
     bearerToken: "test:owner",
     identity: { kind: "claim" },
@@ -358,6 +374,113 @@ async function relayAndOwner(lookupUserDisplayName?: (userId: string) => string 
   const copySettled = () => lane;
   return { storage, relay, relayUrl, owner, openCopy, route, same, copySettled };
 }
+
+it.skipIf(engine.missing)(
+  "continues a local canvas on the phone after connection, edits and restart",
+  async () => {
+    const rootPath = await tempRoot("private-home");
+    const workspaceId = WORKSPACE;
+    const plan = newCanvas("Print fair");
+    const path = marker(plan.id);
+    const folderPath = canvasFolder(plan.id);
+    // Start with a local desktop daemon, no relay, and wait for the finished marker to reach capture.
+    const layout = await seedThroughDaemon({ workspaceId, rootPath }, async ({ chats, files }) => {
+      await mkdir(join(rootPath, folderPath));
+      await writeFile(join(rootPath, path), print(plan));
+      const channel = await createGroup(
+        chats,
+        async (folder) => {
+          await mkdir(join(rootPath, folder), { recursive: true });
+        },
+        { workspaceId, name: plan.channelName, type: "chat", folderPath },
+      );
+      const roomId = await chats.getChannelWireId({ workspaceId, channelId: channel.id });
+      expect(roomId).toBe(channel.id);
+      const finished = { ...plan, roomId };
+      await writeFile(join(rootPath, path), print(finished));
+      await expect
+        .poll(
+          async () => {
+            await files.flushCapture?.();
+            return (await files.readTextFile({ workspaceId, versionId: "main", path }))?.text;
+          },
+          { timeout: DEADLINE_MS },
+        )
+        .toBe(print(finished));
+      return finished;
+    });
+    const { owner, storage, openCopy, relayUrl } = await relayAndOwner(undefined, rootPath);
+    const client = createServerClient({
+      origin: relayUrl,
+      token: "session:owner",
+      fetch,
+      signal: new AbortController().signal,
+    });
+    const signIn = { origin: relayUrl, userId: "owner", client, isCurrent: () => true };
+    expect(await listWorkspaces(client)).toEqual([]);
+    await owner.sync();
+    await openCopy();
+    expect(await listWorkspaces(client)).toMatchObject([
+      { workspaceId, role: "owner", showOnPhone: true, canOpen: true },
+    ]);
+    const disk = keptDisk().cache;
+    function phone() {
+      const rows = createCacheRows(disk.launch());
+      const data = createWorkspaceData({
+        workspaceId,
+        signIn,
+        cache: createReadCache(rows),
+        holdMs: 1000,
+      });
+      const model = connectedCanvases(data, signIn);
+      const unsubscribe = model.subscribe(() => {});
+      data.resume();
+      const close = async () => {
+        if (!data.isOpen()) return;
+        unsubscribe();
+        data.stop();
+        await rows.flush();
+      };
+      cleanup.push(close);
+      return { ...model, close };
+    }
+    const first = phone();
+    const ready = {
+      id: plan.id,
+      status: "ready",
+      roomId: layout.roomId,
+      groupId: layout.roomId,
+      layout,
+    };
+    await expect.poll(() => first.snapshot().canvases, { timeout: DEADLINE_MS }).toEqual([ready]);
+    const edited = { ...layout, title: "Summer fair" };
+    await owner.request(
+      "versionedText.write",
+      { versionId: "main", path, text: print(edited), origin: "api", publish: true },
+      owner.workspace,
+    );
+    await owner.sync();
+    await expect
+      .poll(() => first.snapshot().canvases, { timeout: DEADLINE_MS })
+      .toEqual([{ ...ready, layout: edited }]);
+    await first.close();
+    disk.crash();
+    expect(disk.sql("SELECT view_id FROM view_rows ORDER BY view_id")).toEqual([
+      { view_id: "chats" },
+      { view_id: "files" },
+    ]);
+    const restarted = phone();
+    expect(restarted.snapshot().canvases).toEqual([]);
+    await expect
+      .poll(() => restarted.snapshot().canvases, { timeout: DEADLINE_MS })
+      .toEqual([{ ...ready, layout: edited }]);
+    expect(storage.setShowOnPhone({ workspaceId, userId: "owner", showOnPhone: false })).toBe(true);
+    await expect
+      .poll(restarted.snapshot, { timeout: DEADLINE_MS })
+      .toMatchObject({ status: "unavailable", canvases: [] });
+  },
+  120_000,
+);
 
 it.skipIf(engine.missing)(
   "answers the phone's reads from the server's copy as the owner's computer reads them, and a page read sends nothing",
