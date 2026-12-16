@@ -249,6 +249,10 @@ export function AddAgentSheet(props: {
       form.querySelector<HTMLElement>('[data-testid="agent-runs-with-link"]')?.focus();
     }
   }, [choice, onSetup]);
+  useLayoutEffect(() => {
+    if (props.addError)
+      document.getElementById("agent-add-error")?.scrollIntoView?.({ block: "nearest" });
+  }, [props.addError]);
   const turned = useRef<"setup" | "choice" | "name" | null>(null);
   useLayoutEffect(() => {
     const to = turned.current;
@@ -333,6 +337,7 @@ export function AddAgentSheet(props: {
     if (!onSetup && HAS_SETUP.has(choice)) {
       if (choice !== "link" && problem) {
         setShownError(true);
+        document.getElementById("agent-add-name")?.focus();
         return;
       }
       turn("setup");

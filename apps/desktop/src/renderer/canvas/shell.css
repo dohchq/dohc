@@ -214,7 +214,7 @@
   &>p {color:var(--cv-muted);line-height:1.6;margin-bottom:18px;}
   &>footer {justify-content:flex-end}
 }
-.cv-panel:has(#agents-title) {
+.cv-panel:has(div > #agents-title) {
   position:relative;
   & > header { position:absolute; top:17px; right:20px; margin:0 }
   & > header h2 { display:none }

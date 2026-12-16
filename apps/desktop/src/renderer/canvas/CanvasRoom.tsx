@@ -335,20 +335,18 @@ function Room({
             ),
           }}
           notice={
-            !shared && !local.length ? (
+            !shared && !local.length && (resolving || settings) ? (
               <div className="cv-room-setup">
                 {resolving ? (
                   <button type="button" onClick={() => choose("")}>
                     Continue without an agent
                   </button>
                 ) : (
-                  settings && (
-                    <button type="button" onClick={openAgents} data-setup={setup}>
-                      <Bot size={15} aria-hidden />
-                      {setup ? "Set up an agent" : "Agent settings"}
-                      {setup && <ArrowRight size={14} aria-hidden />}
-                    </button>
-                  )
+                  <button type="button" onClick={openAgents} data-setup={setup}>
+                    <Bot size={15} aria-hidden />
+                    {setup ? "Set up an agent" : "Agent settings"}
+                    {setup && <ArrowRight size={14} aria-hidden />}
+                  </button>
                 )}
               </div>
             ) : undefined

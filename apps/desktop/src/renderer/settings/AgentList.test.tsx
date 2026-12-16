@@ -238,6 +238,9 @@ it("moves the Runs with choice by keyboard, skipping missing tools and keeping t
   await within(runsWith("codex")).findByText("Ready");
   const name = () => form.getByRole<HTMLInputElement>("textbox", { name: "Name" });
   await userEvent.clear(name());
+  await userEvent.click(form.getByRole("button", { name: "Next" }));
+  expect(document.activeElement).toBe(name());
+  expect(form.getByRole("alert").textContent).toContain("Enter an agent name.");
   await userEvent.type(name(), "Garden helper");
   runsWith("codex").focus();
   await userEvent.keyboard("{ArrowRight}");
