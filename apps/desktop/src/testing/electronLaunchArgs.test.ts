@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { windowsAppUserModelId } from "../systemThemeIcon";
 import { electronLaunchArgs } from "./electronLaunchArgs";
 
 const MAIN = "C:/repo/apps/desktop/dist/main/main.js";
 
 describe("electronLaunchArgs", () => {
-  it("points Electron at the run's own user data dir", () => {
+  it("keeps an isolated Windows launch separate from the installed profile and taskbar group", () => {
     const args = electronLaunchArgs({
       mainEntry: MAIN,
       userDataDir: "C:/temp/dohc-desktop-e2e-ab12/electron-user-data",
@@ -12,6 +13,9 @@ describe("electronLaunchArgs", () => {
     });
     expect(args).toContain("--user-data-dir=C:/temp/dohc-desktop-e2e-ab12/electron-user-data");
     expect(args).toContain("--dohc-isolated-test");
+    const installed = windowsAppUserModelId(["dohc.exe"]);
+    expect(installed).toBe("app.dohc.desktop");
+    expect(windowsAppUserModelId(args)).not.toBe(installed);
   });
 
   // Two concurrent runs must not share a user data dir: that directory is what

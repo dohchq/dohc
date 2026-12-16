@@ -597,6 +597,7 @@ import { startupFailureBox } from "./launch/startupFailureBox";
 import { createExitRounds, createQuitGuard, type ExitKind } from "./quitGuard";
 import { createVersionRounds } from "./versionRounds";
 import { decideNavigation } from "./security/electronSecurity";
+import { windowsAppUserModelId } from "./systemThemeIcon";
 import { createDesktopTray } from "./window/desktopTray";
 import { linuxTrayShown } from "./window/linuxTrayShown";
 import { createDesktopWindows } from "./window/desktopWindows";
@@ -14447,7 +14448,7 @@ function registerIpcHandlers(): AgentDoors {
 
 // These identities must be set before ready so Windows taskbar grouping and
 // Linux X11/Wayland launcher association use the package identities.
-if (process.platform === "win32") app.setAppUserModelId("app.dohc.desktop");
+if (process.platform === "win32") app.setAppUserModelId(windowsAppUserModelId(process.argv));
 if (process.platform === "linux") app.setDesktopName("dohc.desktop");
 
 void appLifecycle.start();

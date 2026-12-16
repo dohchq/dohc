@@ -29,3 +29,8 @@ export function resolveSystemThemeIconPath(
 ): string {
   return join(directory, systemThemeIconFileName(shouldUseDarkColors));
 }
+
+// Windows can use the installed shortcut's icon for every window with its ID.
+export function windowsAppUserModelId(argv: readonly string[]): string {
+  return argv.includes("--dohc-isolated-test") ? "app.dohc.desktop.preview" : "app.dohc.desktop";
+}
