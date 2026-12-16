@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { IntakeRequest, IntakeResult } from "../../ipc/bridgeContract";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import type { IntakeRequest, IntakeResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { CanvasPublish } from "./CanvasPublish";
+import { CanvasPublish, useIntakeDelivery } from "./CanvasPublish";
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 const account = { email: "owner@example.test", serverUrl: "https://forms.example.test" };
@@ -24,6 +25,48 @@ const scoped = {
   phase: "live" as const,
   deploymentId,
 };
+it.each(["on", "paused"] as const)(
+  "skips intake on mount, session refresh and scheduled retries with sync %s",
+  async (sync) => {
+    vi.useFakeTimers();
+    const publishIntake = vi.fn(async () => ({ account, items: [scoped] }));
+    const listeners = new Set<(event: { phase: string }) => void>();
+    vi.stubGlobal("dohcDesktop", {
+      publishIntake,
+      onCloudSessionChanged(listener: (event: { phase: string }) => void) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    const refresh = () =>
+      act(async () => {
+        for (const listener of listeners) listener({ phase: "ready" });
+      });
+    const { result, rerender } = renderHook(
+      (state: WorkspaceSummary["sync"]) => useIntakeDelivery({ workspaceId: "home", sync: state }),
+      {
+        initialProps: sync,
+        wrapper: ({ children }) => (
+          <WorkspaceSessionProvider workspaceId="home">{children}</WorkspaceSessionProvider>
+        ),
+      },
+    );
+    await refresh();
+    expect(publishIntake).not.toHaveBeenCalled();
+    expect(result.current).toBeNull();
+    await act(async () => rerender(undefined));
+    expect(publishIntake).toHaveBeenCalledWith({ workspaceId: "home", action: "receive" });
+    await refresh();
+    expect(publishIntake).toHaveBeenCalledTimes(2);
+    rerender(sync);
+    await refresh();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(publishIntake).toHaveBeenCalledTimes(2);
+    expect(result.current).toBeNull();
+  },
+);
 function setup(handler: (input: IntakeRequest) => Promise<IntakeResult>, root?: string) {
   const publishIntake = vi.fn(handler);
   vi.stubGlobal("dohcDesktop", {

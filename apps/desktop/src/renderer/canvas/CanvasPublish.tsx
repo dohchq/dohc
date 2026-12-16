@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, Globe, LockKeyhole } from "lucide-react";
+import type { WorkspaceSummary } from "../../ipc/bridgeContract";
 import { appLinkUrl } from "../appReviewCollectionContext";
 import { bridge } from "../bridge";
 import { CloudLogin } from "../CloudLogin";
@@ -8,33 +9,37 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import "./publish.css";
 
-function useSessionRefresh(retry: () => Promise<void>) {
-  useEffect(
-    () =>
-      bridge().onCloudSessionChanged(({ phase }) => {
-        if (phase === "ready") void retry();
-      }),
-    [retry],
-  );
+function useSessionRefresh(retry?: () => Promise<void>) {
+  useEffect(() => {
+    if (!retry) return;
+    return bridge().onCloudSessionChanged(({ phase }) => {
+      if (phase === "ready") void retry();
+    });
+  }, [retry]);
 }
 
 // One receiver for the home. A committed row refreshes every placement through the existing list subscription.
-export function useIntakeDelivery(workspaceId: string) {
+export function useIntakeDelivery({
+  workspaceId,
+  sync,
+}: Pick<WorkspaceSummary, "workspaceId" | "sync">) {
+  const enabled = !sync;
   const query = useWorkspaceQuery(useWorkspaceSession(), {
-    key: "form-delivery",
+    key: `form-delivery:${enabled}`,
+    manual: !enabled,
     load: () => bridge().publishIntake({ workspaceId, action: "receive" }),
   });
   const { value, error, pending, retry } = query;
   useEffect(() => {
-    if (pending || (!error && !value?.items.length)) return;
+    if (!enabled || pending || (!error && !value?.items.length)) return;
     const timer = setTimeout(
       retry,
       error || value?.items.some((item) => item.problem) ? 30_000 : 3_000,
     );
     return () => clearTimeout(timer);
-  }, [value, error, pending, retry]);
-  useSessionRefresh(retry);
-  return query;
+  }, [enabled, value, error, pending, retry]);
+  useSessionRefresh(enabled ? retry : undefined);
+  return enabled ? query : null;
 }
 
 const reason = (error: unknown) =>
