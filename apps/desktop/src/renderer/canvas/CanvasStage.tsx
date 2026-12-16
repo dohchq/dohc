@@ -1,14 +1,4 @@
-import {
-  ArrowUpRight,
-  Bot,
-  FilePlus2,
-  Globe,
-  Minimize2,
-  RotateCcw,
-  Scan,
-  Table2,
-  X,
-} from "lucide-react";
+import { Bot, FilePlus2, Globe, RotateCcw, Scan, Table2, X } from "lucide-react";
 import {
   type Ref,
   useCallback,
@@ -515,8 +505,6 @@ export function CanvasStage(props: Props) {
         {contents.map(({ p, body, title }) => {
           const expanded = expandedId === p.id;
           const b = draft?.id === p.id ? draft.bounds : p.bounds;
-          const expand = expanded ? "Restore" : "Expand";
-          const Icon = expanded ? Minimize2 : ArrowUpRight;
           const actions: MenuEntry[] = [];
           if (p.source.kind === "app" && props.onPublish) {
             const appRoot = p.source.path;
@@ -608,16 +596,7 @@ export function CanvasStage(props: Props) {
                     </div>
                   </div>
                 }
-                expand={
-                  <button
-                    type="button"
-                    title={expand}
-                    aria-label={expand}
-                    onClick={() => props.onExpand(p.id)}
-                  >
-                    <Icon size={16} />
-                  </button>
-                }
+                onRestore={expanded ? () => props.onExpand(p.id) : undefined}
               >
                 {body}
               </WidgetFrame>
