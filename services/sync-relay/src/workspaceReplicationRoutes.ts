@@ -61,6 +61,7 @@ export interface HostedAdmission {
 }
 
 const MAX_IDENTITY_BYTES = 512;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export function createWorkspaceReplicationRoutes(
   storage: Pick<
@@ -87,6 +88,8 @@ export function createWorkspaceReplicationRoutes(
   lookupUserDisplayName?: LogAuthorNameLookup,
   refreshMentionAccountNames?: RefreshMentionAccountNames,
   onWorkspaceCreated?: () => void,
+  // Whether this relay can host a published app's intake.
+  intakes = false,
 ) {
   const accountNames = lookupUserDisplayName && cacheLogAuthorNames(lookupUserDisplayName, nowMs);
   async function respondToWorkspaceRegistration(
@@ -95,6 +98,7 @@ export function createWorkspaceReplicationRoutes(
   ): Promise<Response> {
     if (request.method === "POST") {
       const input = await readJsonObject(request);
+      if (input.intake !== undefined) return registerIntake(input, actor);
       const workspaceId = parseWorkspaceId(input.workspaceId);
       // Parse before workspaces.claim mutates storage: a malformed partial
       // identity must not reserve a brand-new workspace row.
@@ -105,6 +109,7 @@ export function createWorkspaceReplicationRoutes(
         createdAtMs: nowMs(),
       });
       if (result === "not-owner") throw notFound();
+      if (result === "conflict") throw relayError("conflict", "workspace hosts a published intake");
       if (identity !== null) {
         assertWorkspaceIdentityResult(storage.claimWorkspaceIdentity({ workspaceId, ...identity }));
       }
@@ -113,6 +118,41 @@ export function createWorkspaceReplicationRoutes(
     }
 
     throw relayError("method_not_allowed");
+  }
+
+  // An intake workspace hosts one published app's records and nothing else.
+  // Its body has no workspaceId, so a relay without intakes refuses it.
+  function registerIntake(input: Record<string, unknown>, actor: { userId: string }): Response {
+    if (!intakes) throw notFound();
+    const pin = input.intake;
+    if (
+      Object.keys(input).sort().join() !== "deploymentId,intake" ||
+      typeof pin !== "object" ||
+      pin === null ||
+      Object.keys(pin).sort().join() !== "datasetId,revisionSha256"
+    )
+      throw badRequest(
+        "an intake needs exactly deploymentId and intake.{datasetId,revisionSha256}",
+      );
+    const { datasetId, revisionSha256 } = pin as Record<string, unknown>;
+    if (typeof input.deploymentId !== "string" || !UUID.test(input.deploymentId))
+      throw badRequest("deploymentId must be a lowercase UUID");
+    if (datasetId !== input.deploymentId)
+      throw badRequest("intake.datasetId must equal deploymentId");
+    if (typeof revisionSha256 !== "string" || !/^[0-9a-f]{64}$/.test(revisionSha256))
+      throw badRequest("intake.revisionSha256 must be 64 lowercase hex characters");
+    const workspaceId = parseWorkspaceId(input.deploymentId);
+    const intake = { datasetId, revisionSha256 };
+    const result = storage.workspaces.claim({
+      workspaceId,
+      ownerUserId: actor.userId,
+      createdAtMs: nowMs(),
+      intake,
+    });
+    if (result === "not-owner") throw notFound();
+    if (result === "conflict") throw relayError("conflict", "workspace is already registered");
+    if (result === "created") onWorkspaceCreated?.();
+    return jsonResponse({ ok: true, workspaceId, created: result === "created", intake });
   }
 
   async function respondToWorkspaceReplication(

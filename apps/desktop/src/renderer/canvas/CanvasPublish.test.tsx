@@ -1,0 +1,88 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { IntakeRequest, IntakeResult } from "../../ipc/bridgeContract";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { CanvasPublish } from "./CanvasPublish";
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+const account = { email: "owner@example.test", serverUrl: "https://forms.example.test" };
+const form = {
+  appRoot: "requests-form",
+  listName: "Requests",
+  files: ["app/frontend.js"],
+  action: "Create record",
+  fields: [{ name: "Name", fieldId: "f", required: true }],
+};
+const deploymentId = "ff392bf1-8a03-46d5-a37f-c85c673ddf45";
+const scoped = {
+  ...form,
+  accountMatches: true,
+  serverUrl: account.serverUrl,
+  phase: "live" as const,
+  deploymentId,
+};
+function setup(handler: (input: IntakeRequest) => Promise<IntakeResult>, root?: string) {
+  const publishIntake = vi.fn(handler);
+  vi.stubGlobal("dohcDesktop", { publishIntake, onCloudSessionChanged: () => () => {} });
+  const page = (workspaceId: string) => (
+    <WorkspaceSessionProvider workspaceId={workspaceId}>
+      <CanvasPublish workspaceId={workspaceId} appRoot={root} receive={async () => {}} />
+    </WorkspaceSessionProvider>
+  );
+  return { ...render(page("home")), page, publishIntake };
+}
+it("reviews locally and sends only the confirmed digest", async () => {
+  const digest = "a".repeat(64);
+  const { publishIntake } = setup(
+    async (input) => ({
+      account,
+      items: [],
+      ...(input.action === "review" ? { review: { ...form, digest } } : {}),
+    }),
+    form.appRoot,
+  );
+  const button = await screen.findByRole("button", { name: "Publish app" });
+  expect(screen.getByText("Requests")).toBeTruthy();
+  expect(screen.getByText("Name")).toBeTruthy();
+  expect(publishIntake.mock.calls.map(([input]) => input.action)).toEqual(["list", "review"]);
+  fireEvent.click(button);
+  expect(publishIntake).toHaveBeenCalledWith({ action: "publish", workspaceId: "home", digest });
+});
+it("keeps End link reachable after removing an app and does not report an unconfirmed end", async () => {
+  const { publishIntake } = setup(async (input) => {
+    if (input.action === "end") throw Error("Server disconnected");
+    return { account, items: [scoped] };
+  });
+  fireEvent.click(await screen.findByText(form.appRoot));
+  fireEvent.click(screen.getByRole("button", { name: "End link" }));
+  expect(publishIntake).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Confirm end" }));
+  expect(await screen.findByText("Server disconnected")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "End link" })).toBeTruthy();
+  expect(screen.queryByText(/Link ended\./)).toBeNull();
+  expect(publishIntake).toHaveBeenCalledWith({ action: "end", deploymentId, workspaceId: "home" });
+});
+it("drops an old home's late review and offers no action under another account", async () => {
+  const pending = Promise.withResolvers<IntakeResult>();
+  const { rerender, page, publishIntake } = setup(async (input) => {
+    if (input.workspaceId === "other")
+      return { account, items: [{ ...scoped, accountMatches: false }] };
+    if (input.action === "review") return pending.promise;
+    return { account, items: [] };
+  }, form.appRoot);
+  await screen.findByText(/Checking the draft/);
+  rerender(page("other"));
+  await screen.findByText(/current account/);
+  await act(async () =>
+    pending.resolve({ account, items: [], review: { ...form, digest: "a".repeat(64) } }),
+  );
+  expect(screen.queryByRole("button", { name: /Publish app|Copy app link|End link/ })).toBeNull();
+  expect(publishIntake.mock.calls.map(([input]) => input.action)).toEqual([
+    "list",
+    "review",
+    "list",
+  ]);
+});

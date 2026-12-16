@@ -22,6 +22,12 @@ function workspaceIdentityFromRow(row: Record<string, unknown>): WorkspaceSyncId
   return { replicationEpoch, streamIdentity };
 }
 
+/** The one dataset revision an intake workspace hosts, fixed when it is created. */
+export interface IntakePin {
+  datasetId: string;
+  revisionSha256: string;
+}
+
 /** Whether an account, or a workspace it owned, is being deleted. */
 export interface AccountFence {
   account(userId: string): boolean;
@@ -39,12 +45,18 @@ export interface Workspaces {
   /** The account that may act as Owner now, or null. */
   owner(workspaceId: string): string | null;
   isOwnedBy(workspaceId: string, userId: string): boolean;
-  /** Creates the workspace for its first owner, in a transaction of its own. */
+  /** The pin of an intake workspace, or null for an ordinary one. */
+  intake(workspaceId: string): IntakePin | null;
+  /**
+   * Creates the workspace for its first owner, in a transaction of its own,
+   * with its intake pin if it has one. A retry must repeat the same pin.
+   */
   claim(input: {
     workspaceId: string;
     ownerUserId: string;
     createdAtMs: number;
-  }): "created" | "owned" | "not-owner";
+    intake?: IntakePin;
+  }): "created" | "owned" | "not-owner" | "conflict";
 }
 
 /** What a route needs to ask whether an account owns a workspace. */
@@ -59,9 +71,20 @@ export function createWorkspaces(store: RelayStore, fence: AccountFence): Worksp
     const ownerUserId = row ? String(row.owner_user_id) : null;
     return ownerUserId === null || fence.account(ownerUserId) ? null : ownerUserId;
   };
+  const intake = (workspaceId: string): IntakePin | null => {
+    const row = store.db
+      .prepare(
+        "SELECT dataset_id, revision_sha256 FROM sync_relay_intake_scopes WHERE workspace_id = ?",
+      )
+      .get(workspaceId);
+    return row
+      ? { datasetId: String(row.dataset_id), revisionSha256: String(row.revision_sha256) }
+      : null;
+  };
   return {
     owner,
     isOwnedBy: (workspaceId, userId) => owner(workspaceId) === userId,
+    intake,
     claim: (input) =>
       store.tx(() => {
         if (fence.account(input.ownerUserId) || fence.workspace(input.workspaceId))
@@ -70,7 +93,12 @@ export function createWorkspaces(store: RelayStore, fence: AccountFence): Worksp
           .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id = ?")
           .get(input.workspaceId);
         if (typeof existing?.owner_user_id === "string") {
-          return existing.owner_user_id === input.ownerUserId ? "owned" : "not-owner";
+          if (existing.owner_user_id !== input.ownerUserId) return "not-owner";
+          const pin = intake(input.workspaceId);
+          return pin?.datasetId === input.intake?.datasetId &&
+            pin?.revisionSha256 === input.intake?.revisionSha256
+            ? "owned"
+            : "conflict";
         }
         store.db
           .prepare(
@@ -78,6 +106,10 @@ export function createWorkspaces(store: RelayStore, fence: AccountFence): Worksp
                VALUES (?, ?, ?)`,
           )
           .run(input.workspaceId, input.ownerUserId, Math.trunc(input.createdAtMs));
+        if (input.intake)
+          store.db
+            .prepare("INSERT INTO sync_relay_intake_scopes VALUES (?, ?, ?)")
+            .run(input.workspaceId, input.intake.datasetId, input.intake.revisionSha256);
         return "created";
       }),
   };

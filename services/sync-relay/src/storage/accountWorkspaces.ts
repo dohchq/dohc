@@ -55,7 +55,8 @@ export function listAccountWorkspaces(storage: StorageContext, userId: string): 
     const owned = storage.db
       .prepare(
         `SELECT w.workspace_id, w.display_name, w.replication_epoch IS NOT NULL AS can_open
-     FROM sync_relay_workspaces w WHERE w.owner_user_id = ? ORDER BY w.workspace_id`,
+     FROM sync_relay_workspaces w WHERE w.owner_user_id = ?
+     AND NOT EXISTS (SELECT 1 FROM sync_relay_intake_scopes i WHERE i.workspace_id = w.workspace_id) ORDER BY w.workspace_id`,
       )
       .all(userId)
       .map((row) => ({

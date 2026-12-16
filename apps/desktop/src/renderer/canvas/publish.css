@@ -1,0 +1,20 @@
+.cv-publish {
+  display: grid;
+  gap: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  color: var(--cv-muted);
+  & h3, & footer, & li, & .cv-publish-private {display:flex; gap:8px; align-items:center}
+  & h3, & strong, & b, & li, & footer {color:var(--cv-ink)}
+  & h3 {font-size:15px}
+  & svg {flex:none}
+  & section {border:1px solid var(--cv-line);padding:12px 14px;border-radius:12px;background:var(--cv-card)}
+  & ul {margin:8px 0;padding:0}
+  & li {padding:5px 0;border-top:1px solid var(--cv-line)}
+  & small {margin-left:auto;color:var(--cv-muted)}
+  & summary {cursor:pointer;color:var(--cv-accent)}
+  & details code {display:block;user-select:text}
+  & .cv-publish-private {align-items:baseline}
+  & footer {justify-content:flex-end}
+  & [role=alert] {color:light-dark(#96390c,#ffad80)}
+}

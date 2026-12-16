@@ -272,6 +272,8 @@ export async function startServerProxy(
       response: ProxiedCollectionWriteResponse,
     ): "drop" | void | Promise<"drop" | void>;
     refuse?(method: string, path: string): boolean;
+    /** Inspect a test client's writes, optionally losing one before it reaches the real service. */
+    write?(path: string, body: string): "drop" | void;
     answer?(method: string, path: string): { status: number; body: unknown } | undefined;
     delayMs?: number;
   } = {},
@@ -430,7 +432,17 @@ export async function startServerProxy(
       barrier?.fail(error);
       upstream.destroy();
     });
-    body.pipe(upstream);
+    if (options.write && (incoming.method === "POST" || incoming.method === "PUT")) {
+      const chunks: Buffer[] = [];
+      body.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+      body.once("end", () => {
+        const bytes = Buffer.concat(chunks);
+        if (options.write?.(path, bytes.toString("utf8")) === "drop") {
+          upstream.destroy();
+          outgoing.destroy();
+        } else upstream.end(bytes);
+      });
+    } else body.pipe(upstream);
   };
   const server: Server = tls
     ? createHttpsServer({ cert: tls.certificate, key: tls.key }, delayed)

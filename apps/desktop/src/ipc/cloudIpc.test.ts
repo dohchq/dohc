@@ -177,6 +177,7 @@ async function harness() {
   const unlocked = vi.fn<Dependencies["activity"]["protectedFilesUnlocked"]>(async () => {
     steps.push("unlocked");
   });
+  const assertCanStartSync = vi.fn<Dependencies["assertCanStartSync"]>(async () => {});
   const sendUp = vi.fn<Dependencies["sendCollectionsUp"]>(async () => {
     steps.push("collections");
   });
@@ -332,6 +333,7 @@ async function harness() {
     enrollWorkspaceKeyEnvelope: enroll,
     installWorkspaceDataKey: installDataKey,
     setWorkspaceRemote: setRemote,
+    assertCanStartSync,
     sendCollectionsUp: sendUp,
     sendCollectionsUpLater: sendUpLater,
     usableRoot: roots.usableRoot,
@@ -395,6 +397,7 @@ async function harness() {
     setRemote,
     enable,
     unlocked,
+    assertCanStartSync,
     sendUp,
     sendUpLater,
     notify,
@@ -515,6 +518,17 @@ describe("registered cloud handlers", () => {
     });
     expect(h.workspace.syncPause).toBeUndefined();
     expect(h.workspace.pausedRemote).toBeUndefined();
+  });
+
+  it("keeps the home local while an app still delivers to its private list", async () => {
+    const h = await harness();
+    h.assertCanStartSync.mockRejectedValueOnce(new Error("Finish receiving submissions."));
+    await expect(h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" })).rejects.toThrow(
+      "Finish receiving submissions",
+    );
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.sendUp).not.toHaveBeenCalled();
+    expect(h.setRemote).not.toHaveBeenCalled();
   });
 
   it("rejects credentials retired during enrollment's load before claiming a relay workspace", async () => {

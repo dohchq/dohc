@@ -1383,6 +1383,18 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
           ON DELETE CASCADE
       ) STRICT;
 
+      -- A workspace that only hosts one published app's intake. The pin is
+      -- written with the workspace row and never changes.
+      CREATE TABLE IF NOT EXISTS sync_relay_intake_scopes (
+        workspace_id TEXT PRIMARY KEY
+          REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
+        dataset_id TEXT NOT NULL,
+        revision_sha256 TEXT NOT NULL
+      ) STRICT;
+      CREATE TRIGGER IF NOT EXISTS trg_sync_relay_intake_scopes_immutable
+      BEFORE UPDATE ON sync_relay_intake_scopes
+      BEGIN SELECT RAISE(ABORT, 'intake scope is immutable'); END;
+
       -- Every epoch that stops being active remains durable here. This makes
       -- stale pre-reset credentials permanently identifiable after rotation.
       CREATE TABLE IF NOT EXISTS sync_relay_epoch_supersessions (

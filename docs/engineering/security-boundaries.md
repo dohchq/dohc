@@ -255,6 +255,32 @@ Collection-create responses are ordinary shared files. Anyone with the share can
 read every response field, including fields outside `readFields`.
 Private responses require a dataset with explicitly authorized reads.
 
+### Publishing a form from a local canvas
+
+Only the original home window can approve this publication. A local approval,
+placing a widget and signing in each leave the app private. Publishing sends
+the reviewed compiled app and a new empty list definition to the selected
+account's relay. It sends the list and table names, the selected text fields
+and their identifiers, and the create action. No home, canvas, Room, source
+folder or existing rows are connected. Review the app code too. Anything it
+bundles can become public.
+
+The relay pins the generated revision in a separate scope with a random ID.
+The link reaches the published snapshot and one create action. The two other
+actions, reading a pending submission and removing a delivered one, require
+the owner. The desktop uses the original approved create and its field limits
+to write each response as a link visitor. A stable receipt per submission
+prevents a second record if the desktop stops before acknowledging delivery.
+The local list keeps working offline. Delivery resumes when the owner opens
+the home signed in to the publishing account. If the list can no longer accept
+an entry, the entry stays pending on the server.
+
+End link revokes the grant. The desktop can still collect earlier submissions
+and the server retains their history. Finish delivery before connecting the
+home to sync. A new publication needs a fresh review and gets a new link.
+
+### Network access and withdrawal
+
 Frontends can contact external services and send received data elsewhere.
 Approval does not certify app behavior. Withdrawal stops later authorized dohc
 reads and writes; it cannot recall data or stop a loaded app's external traffic.

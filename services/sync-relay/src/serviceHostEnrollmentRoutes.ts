@@ -638,7 +638,8 @@ export function createServiceHostEnrollmentRoutes(options: {
         request.signal.throwIfAborted();
         if (
           actor.workspaceId !== workspaceId ||
-          !storage.workspaces.isOwnedBy(workspaceId, actor.userId)
+          !storage.workspaces.isOwnedBy(workspaceId, actor.userId) ||
+          storage.workspaces.intake(workspaceId)
         )
           throw notFound();
       };

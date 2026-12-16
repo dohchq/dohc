@@ -345,6 +345,7 @@ import {
   type SyncPauseReopen,
 } from "./workspaces/stopWorkspaceSync";
 import { registerCloudIpcHandlers } from "./ipc/cloudIpc";
+import { createIntakePublication } from "./ipc/intakePublication";
 import { createSharedChannelsIpc } from "./ipc/sharedChannelsIpc";
 import { createShareHandoffIpcHandlers, sendShareHandoffStatus } from "./ipc/shareHandoffIpc";
 import { createDesktopSharedChannelSync } from "./workspaces/desktopSharedChannelSync";
@@ -11590,6 +11591,13 @@ function registerIpcHandlers(): AgentDoors {
     relayClientForWorkspace,
     enrollWorkspaceKeyEnvelope,
     installWorkspaceDataKey,
+    async assertCanStartSync(workspace, signal) {
+      if (workspace.pausedRemote || !(await localDatasetStoreExists(workspace.rootPath))) return;
+      if ((await localDatasetHostFor(workspace, signal)).intakes.list().length)
+        throw new Error(
+          "End your form links in Published apps and finish receiving submissions before syncing this home.",
+        );
+    },
     async sendCollectionsUp(workspace, credentials) {
       if (!(await localDatasetStoreExists(workspace.rootPath))) return;
       const signal = new AbortController().signal;
@@ -12694,7 +12702,19 @@ function registerIpcHandlers(): AgentDoors {
         return { kind: "launched" as const, launch, sourceRevision: built?.sourceRevision };
       }),
   });
+  const publishIntake = createIntakePublication({
+    ...ownerPublicationDependencies,
+    credentials: async () => {
+      await warmCredentialCache();
+      return cachedCredentials;
+    },
+    findWorkspace,
+    storeExists: localDatasetStoreExists,
+    hostForWorkspace: localDatasetHostFor,
+  });
   registerOperations(operationBoundary, appViewOperations, {
+    publishIntake: (input, { operation, event }) =>
+      publishIntake(input, operation, event.sender.id),
     appView: appViews.appView,
     setAppWorkSummary: async ({ appRoot, on }, { operation }) =>
       (await localDatasetHostFor(operation.workspace, operation.signal)).apps.setWorkSummary(

@@ -1,4 +1,14 @@
-import { ArrowUpRight, Bot, FilePlus2, Minimize2, RotateCcw, Scan, Table2, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  Bot,
+  FilePlus2,
+  Globe,
+  Minimize2,
+  RotateCcw,
+  Scan,
+  Table2,
+  X,
+} from "lucide-react";
 import {
   type Ref,
   useCallback,
@@ -41,6 +51,7 @@ interface Props {
   onExitFocus?(): void;
   wheelZoom?: boolean;
   onShowRecords?(id: string): void;
+  onPublish?(appRoot: string): void;
   onRoomSettings?(): void;
   placements: readonly Placement[];
   camera: Camera;
@@ -507,6 +518,15 @@ export function CanvasStage(props: Props) {
           const expand = expanded ? "Restore" : "Expand";
           const Icon = expanded ? Minimize2 : ArrowUpRight;
           const actions: MenuEntry[] = [];
+          if (p.source.kind === "app" && props.onPublish) {
+            const appRoot = p.source.path;
+            actions.push({
+              id: "publish",
+              label: "Publish app",
+              icon: <Globe size={15} />,
+              onSelect: () => props.onPublish?.(appRoot),
+            });
+          }
           if (p.source.kind === "app" && props.onShowRecords)
             actions.push({
               id: "tables",

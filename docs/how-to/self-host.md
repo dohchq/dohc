@@ -410,6 +410,18 @@ Set `DOHC_RELAY_APP_BACKEND_MAX_PARTICIPANTS_PER_GRANT` to change the default li
 Reading an app does not consume this limit. Uploads and write operations do. Workspace storage quotas still apply.
 The release includes the isolated app runtime. The release build checks its compiled child and Wasm dependencies before creating the image.
 
+With a desktop and relay that support publishing local forms, choose **…** on the
+form widget, then **Publish app**. Sign in to the server and review the compiled
+app, list and fields before publishing. **Copy app link** gives you a link
+that anyone can use to submit. The form must use one generated create action
+with text fields. Visitors can submit while your computer is off. Open the
+home while signed in to receive submissions. Your local records stay on your
+computer and the server keeps a history of submissions.
+
+To stop access, choose **Settings → Published apps**, select the form and
+choose **End link**. You can do this even after removing its widget. The app
+and records remain in your home. To share edits, publish the form again.
+
 ### Serve published apps behind Cloudflare
 
 Behind Cloudflare, the gateway can also serve published apps on their app domain.

@@ -28,7 +28,7 @@ import { cursorCodec, parseWorkspaceId } from "./requestInputs";
 import { authorizeLinkShareAction } from "./shareAuthorization";
 import { requireOwnedShareGrant } from "./shareGrantRoutes";
 import type { SyncRelayStorage } from "./storage";
-import type { WorkspaceOwnerCheck } from "./storage/workspaces";
+import type { WorkspaceOwnerCheck, Workspaces } from "./storage/workspaces";
 import {
   AGENT_ACCESS_TOKEN_TTL_MS,
   AGENT_CLIENT_NAME_LIMIT,
@@ -85,7 +85,7 @@ type AgentStorage = Pick<
   | "refreshPersonalTokens"
   | "listPersonalAgents"
 > &
-  WorkspaceOwnerCheck;
+  WorkspaceOwnerCheck & { readonly workspaces: Pick<Workspaces, "intake"> };
 
 const MAX_INTERNAL_BODY_BYTES = 16 * 1024;
 const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/u;
@@ -223,6 +223,8 @@ export function createAgentConnectionRoutes(input: {
     if (!LINK_SECRET_PATTERN.test(secret) || !found || !matches) return null;
     const share = storage.getShare(found.grant.shareId);
     if (!share || !linkIsServable(found.grant.grantId, found.credential.generation)) return null;
+    // An intake's link opens its app only; no agent connects through it.
+    if (storage.workspaces.intake(share.workspaceId)) return null;
     return {
       workspaceId: share.workspaceId,
       shareId: share.shareId,

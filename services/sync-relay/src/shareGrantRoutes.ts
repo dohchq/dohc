@@ -33,7 +33,7 @@ import type {
   SyncRelayShareWithGrantRow,
   SyncRelayStorage,
 } from "./storage";
-import type { WorkspaceOwnerCheck } from "./storage/workspaces";
+import type { WorkspaceOwnerCheck, Workspaces } from "./storage/workspaces";
 import { MAX_ORIGIN_ID_CHARS, MAX_SHARE_ID_CHARS } from "./wireLimits";
 
 // A response that carries a link URL is a bearer secret: never cached.
@@ -136,8 +136,9 @@ export function createShareGrantRoutes(
     | "createShare"
     | "findChannelCreateKind"
     | "findChannelCreateFolderPath"
+    | "listLinkGrantsByWorkspace"
   > &
-    WorkspaceOwnerCheck,
+    WorkspaceOwnerCheck & { readonly workspaces: Pick<Workspaces, "intake"> },
   nowMs: () => number,
   newShareId: () => string,
   newGrantId: () => string,
@@ -734,6 +735,18 @@ export function createShareGrantRoutes(
           NO_STORE,
         );
       }
+      // An intake has one link ever: View, to its app's folder, for no agent.
+      const intake = storage.workspaces.intake(route.workspaceId) !== null;
+      const intakeLinkRefusal = () =>
+        relayError("conflict", "An intake has one View link to its app folder.");
+      if (
+        intake &&
+        (access !== "view" ||
+          agent ||
+          selector.versionId !== null ||
+          selector.paths.join() !== "app")
+      )
+        throw intakeLinkRefusal();
       requireEditableSelector(access, JSON.stringify(selector));
       const shareId = newShareId();
       const grantId = newGrantId();
@@ -776,6 +789,8 @@ export function createShareGrantRoutes(
         },
         guard: () => {
           if (!storage.workspaces.isOwnedBy(route.workspaceId, actor.userId)) throw notFound();
+          if (intake && storage.listLinkGrantsByWorkspace(route.workspaceId).links.length)
+            throw intakeLinkRefusal();
         },
       });
       if (!created) throw notFound();

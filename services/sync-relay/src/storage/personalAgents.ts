@@ -357,6 +357,8 @@ function resolvePersonalReach(
   row: PersonalReachRow,
 ): PersonalReach | null {
   const { workspaceId, startSeq, level } = row;
+  // An intake workspace holds one published app's records; no agent reaches it.
+  if (storage.workspaces.intake(workspaceId)) return null;
   if (storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) {
     const reach = storage.memberReach(workspaceId, ownerUserId, "admin", "edit");
     return {
@@ -400,6 +402,7 @@ function reachIsAllowed(
     reach.every(
       (entry) =>
         (PERSONAL_REACH_LEVELS as readonly string[]).includes(entry.level) &&
+        !storage.workspaces.intake(entry.workspaceId) &&
         (held.some(
           (kept) => kept.workspaceId === entry.workspaceId && kept.level === entry.level,
         ) ||
@@ -459,8 +462,10 @@ function appendPersonalDms(
   added: readonly string[],
   nowMs: number,
 ): void {
-  const workspaceIds = added.filter((workspaceId) =>
-    storage.workspaces.isOwnedBy(workspaceId, ownerUserId),
+  const workspaceIds = added.filter(
+    (workspaceId) =>
+      storage.workspaces.isOwnedBy(workspaceId, ownerUserId) &&
+      !storage.workspaces.intake(workspaceId),
   );
   if (workspaceIds.length === 0) return;
   const name = String(
@@ -1083,7 +1088,8 @@ export function listPersonalAgents(storage: StorageContext, ownerUserId: string)
     if (accountIsFenced(storage, ownerUserId)) return { revision, agents, workspaces: [] };
     const owned = storage.db
       .prepare(`SELECT workspace_id, display_name
-      FROM sync_relay_workspaces WHERE owner_user_id = ? ORDER BY workspace_id`)
+      FROM sync_relay_workspaces w WHERE owner_user_id = ?
+      AND NOT EXISTS (SELECT 1 FROM sync_relay_intake_scopes i WHERE i.workspace_id = w.workspace_id) ORDER BY workspace_id`)
       .all(ownerUserId)
       .filter((row) => !workspaceIsDeleted(storage, String(row.workspace_id)))
       .map((row) => ({

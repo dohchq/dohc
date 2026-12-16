@@ -810,6 +810,7 @@ export function createSyncRelayHandler({
       lookupUserDisplayName,
       refreshMentionAccountNames,
       onWorkspaceCreated,
+      Boolean(appPublicationLimits && datasetHost && linkKey && shareWebOrigin),
     );
 
   const respondToWorkspaceBlobs = createWorkspaceBlobRoutes(storage, nowMs);
@@ -1553,6 +1554,7 @@ export function createSyncRelayHandler({
     resolveActor,
     resolveDesktopSession: resolvePhoneCapableAccountSession ?? resolveAccountSession,
     issuesLinks: !!linkKey && !!shareWebOrigin,
+    ...(linkKey ? { linkKey } : {}),
   });
   const respondToWorkReferences: RelayRouteHandler<
     "work-reference" | "work-references" | "share-work-references" | "internal-work-reference"

@@ -39,6 +39,7 @@ import type { AppBackendAuth } from "./appBackendAuthority";
 import type { AppBackendRoute } from "./appBackendRoutes";
 import { createAppBackendAdmission, type AppBackendAdmissionLimits } from "./appBackendAdmission";
 import { badRequest, notFound, relayError, RelayError } from "./errors";
+import { isIntakeRevision } from "./intakeScope";
 import type { AppEventWaits } from "./appEventWaits";
 import { parseLinkLogHold } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
@@ -760,6 +761,12 @@ export function createDatasetRoutes(
           }
           if (revision.datasetId !== scope.datasetId)
             throw badRequest("Dataset identity does not match this route.");
+          const pin = storage.workspaces.intake(scope.workspaceId);
+          if (pin && (route.action !== "activate" || !isIntakeRevision(pin, revision)))
+            throw relayError(
+              "conflict",
+              "This deployment hosts only its registered intake revision.",
+            );
           const input = {
             ...scope,
             revision,

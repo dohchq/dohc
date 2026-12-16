@@ -7,6 +7,7 @@ import {
   type AppPublicationLimits,
 } from "@dohc/security-contract/app-publication";
 import { badRequest, notFound, relayError } from "./errors";
+import { isIntakeCandidate } from "./intakeScope";
 import { ticketRecord } from "./liveTicketInputs";
 import { parseShareId, parseString } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
@@ -386,6 +387,19 @@ export function createOwnerAppPublicationRoutes(options: {
     } catch {
       throw badRequest("Invalid publication agent.");
     }
+    const pin = storage.workspaces.intake(route.workspaceId);
+    if (
+      pin &&
+      (own ||
+        workspace ||
+        agent ||
+        input.movedFromPublicationId !== undefined ||
+        !isIntakeCandidate(pin, candidate))
+    )
+      throw relayError(
+        "conflict",
+        "This deployment publishes only its registered intake app on its link.",
+      );
     return response(
       storage.publishAppPublication({
         ...owner,

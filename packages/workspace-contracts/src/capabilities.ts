@@ -104,6 +104,9 @@ const LISTED_CAPABILITIES = {
   "chat.archive.set": capability(
     "Archive or unarchive a chat in this computer's sidebar for the admitted workspace.",
   ),
+  "app.intake.publish": capability(
+    "Review, publish, receive submissions from or end a form link in the original home window.",
+  ),
   "app.view": capability(
     "Open, theme or close an approved app in a tab of the admitted workspace.",
   ),

@@ -60,6 +60,7 @@
   "app.test",
   "app.users.list",
   "app.users.remove",
+  "app.intake.publish",
   "app.view",
   "app.work.summary.set",
   "automation.button.press",

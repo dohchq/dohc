@@ -58,6 +58,7 @@ export function registerCloudIpcHandlers<
   Event extends { sender: Sender },
   Operation extends {
     readonly workspace: RegistryEntry & { readonly attachmentId: symbol };
+    readonly signal: AbortSignal;
     assertCurrent(): void;
   },
 >(dependencies: {
@@ -107,6 +108,7 @@ export function registerCloudIpcHandlers<
   readWorkspaceSecretState: typeof readWorkspaceSecretState;
   readWorkspaceDataKeyForEnrollment: typeof readWorkspaceDataKeyForEnrollment;
   assertWritableWorkspace(workspace: RegistryEntry): void;
+  assertCanStartSync(workspace: RegistryEntry, signal: AbortSignal): Promise<void>;
   relayClientForWorkspace(input: {
     workspaceId: string;
     rootPath: string;
@@ -322,6 +324,8 @@ export function registerCloudIpcHandlers<
           // projection as an owned workspace would claim someone else's filtered
           // copy and creates another engine-open path that has no reason to exist.
           assertWritableWorkspace(workspace);
+          await dependencies.assertCanStartSync(workspace, operation.signal);
+          operation.assertCurrent();
           const credentials = await loadAndCacheCurrentCredentials();
           operation.assertCurrent();
           if (!credentials) throw new Error("Sign in to your server first.");
