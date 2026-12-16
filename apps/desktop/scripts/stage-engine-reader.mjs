@@ -27,8 +27,14 @@ const identity = (platform, arch) => ({
 // A self-host build passes the image's own Node as hostNode.
 const pin = (platform, arch, selfHost) =>
   (selfHost ? SELF_HOST_NODE : PINNED_NODE)[`${platform}-${arch}`];
+// Desktop staging shares app-compiler's pinned Node; stage-app-compiler.mjs runs first.
 const compilerNodePath = (resources, platform, arch) =>
   join(resources, "app-compiler", PINNED_NODE[`${platform}-${arch}`].file);
+
+async function ensureMode(path, mode) {
+  if (process.platform === "win32") return;
+  if (((await lstat(path)).mode & 0o777) !== mode) await chmod(path, mode);
+}
 
 async function regular(path) {
   if (!(await lstat(path)).isFile()) throw new Error(`Reader asset is not a regular file: ${path}`);
@@ -103,7 +109,7 @@ export async function stageEngineReader(options = {}) {
   if (!pin(platform, arch, options.selfHost)) return { supported: false };
   const base = join(resources, "engine-reader");
   await mkdir(base, { recursive: true, mode: 0o755 });
-  await chmod(base, 0o755);
+  await ensureMode(base, 0o755);
   if (platform !== "win32") {
     const config = await requireEngineReader(
       resources,
@@ -121,7 +127,7 @@ export async function stageEngineReader(options = {}) {
       })
       .catch(() => null);
     if (config) {
-      await chmod(dirname(config.bundle), 0o755);
+      await ensureMode(dirname(config.bundle), 0o755);
       const generation = basename(dirname(config.bundle));
       if (options.selfHost)
         await writeFile(join(base, "startup.json"), JSON.stringify(config) + "\n", { mode: 0o644 });
@@ -129,25 +135,25 @@ export async function stageEngineReader(options = {}) {
       return { supported: true, generation, ...config };
     }
   }
+  const runtime = await regular(
+    options.selfHost ? process.execPath : compilerNodePath(resources, platform, arch),
+  );
+  if (!options.selfHost && hash(runtime) !== PINNED_NODE[`${platform}-${arch}`].sha256)
+    throw new Error("Reader requires the pinned compiler Node.");
+  if (options.selfHost) {
+    for (const [key, value] of Object.entries(identity(platform, arch))) {
+      const actual =
+        key === "version"
+          ? process.versions.node
+          : key === "unicode" || key === "icu"
+            ? process.versions[key]
+            : process[key];
+      if (actual !== value) throw new Error("Self-host reader runtime version mismatch.");
+    }
+  }
   const staging = await mkdtemp(join(base, ".staging-"));
   try {
     const manifest = await buildEngineReader(staging);
-    const runtime = await regular(
-      options.selfHost ? process.execPath : compilerNodePath(resources, platform, arch),
-    );
-    if (!options.selfHost && hash(runtime) !== PINNED_NODE[`${platform}-${arch}`].sha256)
-      throw new Error("Reader requires the pinned compiler Node.");
-    if (options.selfHost) {
-      for (const [key, value] of Object.entries(identity(platform, arch))) {
-        const actual =
-          key === "version"
-            ? process.versions.node
-            : key === "unicode" || key === "icu"
-              ? process.versions[key]
-              : process[key];
-        if (actual !== value) throw new Error("Self-host reader runtime version mismatch.");
-      }
-    }
     manifest.runtime = { ...identity(platform, arch), sha256: hash(runtime) };
     const { sources, buildSha256, ...built } = manifest;
     manifest.buildSha256 = hash(JSON.stringify(built));

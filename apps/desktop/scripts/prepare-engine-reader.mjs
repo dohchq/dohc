@@ -3,17 +3,22 @@ import { dirname, join } from "node:path";
 import { requireEngineReader } from "./stage-engine-reader.mjs";
 
 /** afterPack owns only the app copy, including unsigned development packages. */
-export default async function prepareEngineReaderMacOS(context, { chmod: setMode = chmod } = {}) {
+export default async function prepareEngineReader(context, { chmod: setMode = chmod } = {}) {
   const platform = context.electronPlatformName;
   if (platform !== "darwin" && platform !== "linux") return;
-  const resources =
+  const ancestors =
     platform === "darwin"
-      ? join(
-          context.appOutDir,
-          `${context.packager.appInfo.productFilename}.app`,
-          "Contents/Resources",
-        )
-      : join(context.appOutDir, "resources");
+      ? [
+          join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`),
+          join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents"),
+          join(
+            context.appOutDir,
+            `${context.packager.appInfo.productFilename}.app`,
+            "Contents/Resources",
+          ),
+        ]
+      : [context.appOutDir, join(context.appOutDir, "resources")];
+  const resources = ancestors.at(-1);
   const arch =
     context.arch === undefined
       ? process.arch
@@ -37,6 +42,7 @@ export default async function prepareEngineReaderMacOS(context, { chmod: setMode
     if (![generation, "selection.json", "node-LICENSE.txt"].includes(entry))
       await rm(join(base, entry), { recursive: true, force: true });
   }
+  for (const ancestor of ancestors) await setMode(ancestor, 0o755);
   await setMode(join(base, "selection.json"), 0o644);
   await setMode(config.manifest, 0o644);
   await setMode(config.bundle, 0o644);

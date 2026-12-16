@@ -13,6 +13,10 @@ import { BUILTIN_FILES, buildClosedAppBuiltins } from "../src/workspaces/closedA
 const maxNodeBytes = 128 * 1024 * 1024;
 const desktopRoot = fileURLToPath(new URL("..", import.meta.url));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+async function ensureMode(path, mode) {
+  if (process.platform === "win32") return;
+  if (((await stat(path)).mode & 0o777) !== mode) await chmod(path, mode);
+}
 /** The platforms that build apps under crates/dohc-compiler-owner, and its Rust target on each. */
 const ownerTargets = { darwin: "aarch64-apple-darwin", linux: "x86_64-unknown-linux-gnu" };
 const ownerCrate = "crates/dohc-compiler-owner";
@@ -245,7 +249,10 @@ async function stageWindowsCompilerOwner(sourceRoot, destination, staging) {
   return sources;
 }
 
-/** Stage only trusted build inputs, without running dependency install scripts. */
+/**
+ * Stage only trusted build inputs, without running dependency install scripts.
+ * stage-engine-reader.mjs shares this pinned Node; run it after stageAppCompiler when the Node pin changes.
+ */
 export async function stageAppCompiler(options = {}) {
   const platform = options.platform ?? process.platform,
     arch = options.arch ?? process.arch;
@@ -291,7 +298,8 @@ export async function stageAppCompiler(options = {}) {
   const owner = files.includes("compiler-owner")
     ? await buildCompilerOwner(sourceRoot, platform)
     : null;
-  await mkdir(dirname(destination), { recursive: true });
+  await mkdir(dirname(destination), { recursive: true, mode: 0o755 });
+  await ensureMode(dirname(destination), 0o755);
   const staging = await mkdtemp(`${destination}.staging-`);
   let ownerSources;
   try {
@@ -387,6 +395,7 @@ export async function stageAppCompiler(options = {}) {
       ),
       { mode: 0o644 },
     );
+    await chmod(join(staging, "manifest.json"), 0o644);
     await chmod(staging, 0o755);
     await requireAppCompiler(staging, platform, arch);
     const current = await readFile(join(destination, "manifest.json"), "utf8").catch((error) => {
@@ -394,9 +403,10 @@ export async function stageAppCompiler(options = {}) {
       throw error;
     });
     if (current === (await readFile(join(staging, "manifest.json"), "utf8"))) {
-      await chmod(destination, 0o755);
-      await chmod(join(destination, "manifest.json"), 0o644);
-      if (pinned) await chmod(join(destination, pinned.file), 0o755);
+      // Skip chmod when permissions already match so inode ctime stays untouched for concurrent reader startup.
+      await ensureMode(destination, 0o755);
+      await ensureMode(join(destination, "manifest.json"), 0o644);
+      if (pinned) await ensureMode(join(destination, pinned.file), 0o755);
       await requireAppCompiler(destination, platform, arch);
       return { supported: true, destination, changed: false };
     }

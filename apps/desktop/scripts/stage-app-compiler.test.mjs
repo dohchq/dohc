@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -106,7 +106,32 @@ test(
     const sourceRoot = join(root, "source");
     const staged = join(sourceRoot, "resources/app-compiler");
     await stageAppCompiler({ destination: staged });
+    const pinnedNode = PINNED_NODE[`${process.platform}-${process.arch}`];
+    assert.equal((await stat(dirname(staged))).mode & 0o777, 0o755);
+    assert.equal((await stat(staged)).mode & 0o777, 0o755);
+    assert.equal((await stat(join(staged, "manifest.json"))).mode & 0o777, 0o644);
+    const nodeCtimeBefore = pinnedNode
+      ? (await stat(join(staged, pinnedNode.file), { bigint: true })).ctimeNs
+      : null;
+    if (pinnedNode) assert.equal((await stat(join(staged, pinnedNode.file))).mode & 0o777, 0o755);
     assert.equal((await stageAppCompiler({ destination: staged })).changed, false);
+    if (pinnedNode) {
+      assert.equal(
+        (await stat(join(staged, pinnedNode.file), { bigint: true })).ctimeNs,
+        nodeCtimeBefore,
+        "unchanged staging preserves shared Node ctime",
+      );
+    }
+    // Unchanged staging still repairs group-writable or restrictive modes left by older staging or umask 0002.
+    await chmod(dirname(staged), 0o775);
+    await chmod(staged, 0o700);
+    await chmod(join(staged, "manifest.json"), 0o664);
+    if (pinnedNode) await chmod(join(staged, pinnedNode.file), 0o775);
+    assert.equal((await stageAppCompiler({ destination: staged })).changed, false);
+    assert.equal((await stat(dirname(staged))).mode & 0o777, 0o755);
+    assert.equal((await stat(staged)).mode & 0o777, 0o755);
+    assert.equal((await stat(join(staged, "manifest.json"))).mode & 0o777, 0o644);
+    if (pinnedNode) assert.equal((await stat(join(staged, pinnedNode.file))).mode & 0o777, 0o755);
     const resourcesRoot = join(root, "packaged/resources");
     await packageCompiler(sourceRoot, resourcesRoot);
     await rm(sourceRoot, { recursive: true, force: true });

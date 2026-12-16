@@ -142,6 +142,9 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
         );
       const base = join(f.resources, "engine-reader");
       for (const [path, mode] of [
+        [f.app, 0o755],
+        [join(f.app, "Contents"), 0o755],
+        [f.resources, 0o755],
         [base, 0o755],
         [dirname(f.original.bundle), 0o755],
         [dirname(f.original.node), 0o755],

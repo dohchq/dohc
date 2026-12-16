@@ -24,7 +24,8 @@ import { PINNED_NODE } from "./pinned-node.mjs";
 import { cachedNodeFetch, useCachedNodeDownloads } from "./pinned-node-downloads.testSupport.mjs";
 import { installedReaderConfig } from "../src/workspaces/installedReaderConfig.ts";
 import { builderRequire } from "./electron-builder.testSupport.mjs";
-import prepareEngineReader from "./prepare-engine-reader-macos.mjs";
+import prepareEngineReader from "./prepare-engine-reader.mjs";
+import { tightenPackagingUmask } from "./require-workspace-engine.mjs";
 
 builderRequire("app-builder-lib");
 const { getFileMatchers, copyFiles } = builderRequire("app-builder-lib/out/fileMatcher.js");
@@ -270,7 +271,18 @@ for (const [platform, arch] of [
       const recentStaleGen = join(base, "c".repeat(64));
       await mkdir(recentStaleGen, { recursive: true });
       await writeFile(join(recentStaleGen, "node"), "legacy unselected node");
-      const packaged = join(root, "packaged");
+      const outDir = join(root, `${platform}-out`);
+      const ancestors =
+        platform === "darwin"
+          ? [
+              join(outDir, "dohc.app"),
+              join(outDir, "dohc.app", "Contents"),
+              join(outDir, "dohc.app", "Contents/Resources"),
+            ]
+          : platform === "linux"
+            ? [outDir, join(outDir, "resources")]
+            : [];
+      const packaged = ancestors.at(-1) ?? join(root, "packaged");
       await copyFiles(
         getFileMatchers({ extraResources }, "extraResources", packaged, {
           defaultSrc: join(root, "source"),
@@ -285,20 +297,27 @@ for (const [platform, arch] of [
       await rm(join(packaged, "engine-reader", "c".repeat(64)), { recursive: true, force: true });
       await rm(recentStaleGen, { recursive: true, force: true });
       if (platform === "linux" || platform === "darwin") {
-        // Exercise afterPack permission normalization (guards against umask 0002 -> 0o775).
+        // Pre-poison group-writable bits (as umask 0002 leaves) and verify afterPack repairs every ancestor and file.
         const modes = new Map();
         const setMode = async (path, mode) => {
           modes.set(path, mode);
           await chmod(path, mode);
         };
         await mkdir(join(packaged, "engine-reader", "d".repeat(64)));
-        const outDir = join(root, `${platform}-out`);
-        const outResources =
-          platform === "darwin"
-            ? join(outDir, "dohc.app", "Contents/Resources")
-            : join(outDir, "resources");
-        await mkdir(dirname(outResources), { recursive: true });
-        await rename(packaged, outResources);
+        const expectedModes = [
+          ...ancestors.map((path) => [path, 0o755]),
+          [join(packaged, "engine-reader"), 0o755],
+          [join(packaged, "engine-reader", staged.generation), 0o755],
+          [join(packaged, "engine-reader", "selection.json"), 0o644],
+          [join(packaged, "engine-reader", staged.generation, "manifest.json"), 0o644],
+          [join(packaged, "engine-reader", staged.generation, "reader.cjs"), 0o644],
+          [join(packaged, "app-compiler"), 0o755],
+          [join(packaged, "app-compiler", nodeFile), 0o755],
+        ];
+        if (process.platform !== "win32") {
+          for (const [path, mode] of expectedModes)
+            await chmod(path, mode === 0o755 ? 0o775 : 0o664);
+        }
         await prepareEngineReader(
           {
             appOutDir: outDir,
@@ -310,20 +329,22 @@ for (const [platform, arch] of [
           },
           { chmod: setMode },
         );
-        await rename(outResources, packaged);
-        await rm(outDir, { recursive: true, force: true });
-        assert.equal(modes.get(join(outResources, "app-compiler")), 0o755);
-        assert.equal(modes.get(join(outResources, "app-compiler", nodeFile)), 0o755);
+        for (const [path, mode] of expectedModes) {
+          assert.equal(modes.get(path), mode, `requested POSIX mode for ${path}`);
+          if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, mode);
+        }
         assert.deepEqual(
           (await readdir(join(packaged, "engine-reader"))).sort(),
           [staged.generation, "selection.json"].sort(),
         );
         if (platform === "linux") {
-          // Linux arm64 has no desktop reader and returns without throwing.
+          // Linux arm64 has no desktop reader and returns without touching modes.
+          const modeCountBefore = modes.size;
           await prepareEngineReader(
             { appOutDir: root, electronPlatformName: "linux", arch: 3 },
             { chmod: setMode },
           );
+          assert.equal(modes.size, modeCountBefore);
         }
       }
       // Updaters replace every packaged file, and macOS ShipIt cannot clear quarantine from a read-only one.
@@ -432,3 +453,19 @@ test("the reader has no Intel Mac runtime pin", async () => {
   assert.equal(PINNED_NODE["darwin-x64"], undefined);
   assert.equal(SELF_HOST_NODE["darwin-x64"], undefined);
 });
+
+test(
+  "beforePack tightens a group-writable packaging umask without loosening a stricter one",
+  { skip: process.platform === "win32" },
+  () => {
+    const saved = process.umask(0o002);
+    try {
+      tightenPackagingUmask();
+      assert.equal(process.umask(0o077), 0o022);
+      tightenPackagingUmask();
+      assert.equal(process.umask(saved), 0o077);
+    } finally {
+      process.umask(saved);
+    }
+  },
+);
