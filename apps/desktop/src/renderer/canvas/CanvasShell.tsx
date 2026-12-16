@@ -149,6 +149,7 @@ const Preferences = z.object({
   current: z.uuid().optional(),
   wheelZoom: z.boolean().optional(),
   styles: z.record(z.uuid(), z.enum(palette)).optional(),
+  order: z.array(z.uuid()).optional(),
   pinned: z.array(z.uuid()),
   settled: z.array(z.uuid()),
 });
@@ -922,16 +923,38 @@ function Desk({
     ];
   }
   const settledCount = records.filter((r) => prefs.settled.includes(r.layout.id)).length;
-  const group =
-    archive === "Deleted"
-      ? deleted
-      : records.filter((r) => prefs.settled.includes(r.layout.id) === (archive === "Settled"));
-  const filtered = group
-    .filter((r) => r.layout.title.toLowerCase().includes(filter.trim().toLowerCase()))
+  const positions = new Map(prefs.order?.map((canvas, i) => [canvas, i]));
+  const ordered = allRecords
+    .map((record, i) => ({
+      record,
+      id: record.layout.id,
+      title: record.layout.title,
+      actions: () => canvasActions(record),
+      archive: record.layout.deleted
+        ? "Deleted"
+        : prefs.settled.includes(record.layout.id)
+          ? "Settled"
+          : null,
+      pinned: prefs.pinned.includes(record.layout.id),
+      style:
+        prefs.styles?.[record.layout.id] ?? palette[(allRecords.length - 1 - i) % palette.length],
+    }))
     .sort(
       (a, b) =>
-        Number(prefs.pinned.includes(b.layout.id)) - Number(prefs.pinned.includes(a.layout.id)),
+        Number(b.pinned) - Number(a.pinned) ||
+        (positions.get(a.id) ?? -1) - (positions.get(b.id) ?? -1),
     );
+  const group = ordered.filter((tab) => tab.archive === archive);
+  const filtered = group.filter((tab) =>
+    tab.title.toLowerCase().includes(filter.trim().toLowerCase()),
+  );
+  function moveCanvas(from: string, to: string) {
+    const order = ordered.map((tab) => tab.id);
+    const target = order.indexOf(to);
+    order.splice(order.indexOf(from), 1);
+    order.splice(target, 0, from);
+    setPrefs((p) => ({ ...p, order }));
+  }
   function context(record: CanvasRecord): CanvasContext {
     const { layout, channel } = record;
     const canvas = layout.id;
@@ -1499,7 +1522,7 @@ function Desk({
               />
             )}
             <section>
-              {filtered.map((r) => {
+              {filtered.map(({ record: r, pinned }) => {
                 const { layout } = r;
                 if (layout.deleted)
                   return (
@@ -1518,11 +1541,7 @@ function Desk({
                 return (
                   <div key={layout.id} className="cv-option" data-active={layout.id === id}>
                     <button className="cv-row" onClick={() => select(layout.id)}>
-                      {prefs.pinned.includes(layout.id) ? (
-                        <Pin size={14} />
-                      ) : (
-                        <span className="cv-disc" />
-                      )}
+                      {pinned ? <Pin size={14} /> : <span className="cv-disc" />}
                       <span>{layout.title}</span>
                       {runFor(r) && <small>Running</small>}
                       {id === layout.id && <Check size={14} />}
@@ -1538,14 +1557,10 @@ function Desk({
                     ) : (
                       <button
                         className="cv-icon"
-                        aria-label={prefs.pinned.includes(layout.id) ? "Unpin" : "Pin"}
+                        aria-label={pinned ? "Unpin" : "Pin"}
                         onClick={() => pin(layout.id)}
                       >
-                        {prefs.pinned.includes(layout.id) ? (
-                          <PinOff size={14} />
-                        ) : (
-                          <Pin size={14} />
-                        )}
+                        {pinned ? <PinOff size={14} /> : <Pin size={14} />}
                       </button>
                     )}
                   </div>
@@ -1634,20 +1649,8 @@ function Desk({
           expanded={!!expanded}
           focusMode={focusMode}
           toggleFocus={() => setFocusMode((v) => !v)}
-          tabs={allRecords
-            .map((record, i) => ({
-              id: record.layout.id,
-              title: record.layout.title,
-              deleted: record.layout.deleted,
-              actions: () => canvasActions(record),
-              style:
-                prefs.styles?.[record.layout.id] ??
-                palette[(allRecords.length - 1 - i) % palette.length],
-            }))
-            .filter((t) => !t.deleted && !prefs.settled.includes(t.id))
-            .sort(
-              (a, b) => Number(prefs.pinned.includes(b.id)) - Number(prefs.pinned.includes(a.id)),
-            )}
+          tabs={ordered.filter((tab) => !tab.archive)}
+          moveCanvas={moveCanvas}
           create={create}
           creating={creating}
           add={(section) => {
