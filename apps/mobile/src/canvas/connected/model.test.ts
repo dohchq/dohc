@@ -1,0 +1,316 @@
+import { canvasFolder, marker, type Layout } from "@dohc/workspace-contracts/canvas";
+import { expect, it, vi } from "vitest";
+import { createServerClient } from "../../server/client";
+import { deferred, testServer, type Answer } from "../../server/testServer";
+import {
+  cacheScope,
+  createReadCache,
+  createWorkspaceData,
+  views,
+} from "../../server/workspaceData";
+import { FEED_HOLD_MS } from "../../server/workspaceReads";
+import { connectedCanvases } from "./model";
+
+const id = crypto.randomUUID();
+const path = marker(id);
+const group = {
+  id: "local-id",
+  channelWireId: "stable",
+  kind: "group",
+  type: "chat",
+  name: "Renamed",
+  fileFolder: canvasFolder(id),
+  threads: [],
+};
+const layout: Layout = {
+  version: 1,
+  id,
+  title: "Fair",
+  channelName: "Original",
+  roomId: "stable",
+  cards: ["board", "table"].map((kind, z) => ({
+    id: crypto.randomUUID(),
+    reference: "a".repeat(43),
+    z,
+    bounds: { x: 0, y: 0, width: 400, height: 300 },
+    view: { kind: kind === "board" ? "board" : "table", search: String(z), sort: null },
+  })),
+};
+const op = (result: unknown): Answer => ({
+  status: 200,
+  body: { ok: true, cursor: "0.1.0", result },
+});
+const read = (value: unknown, at = path) => op({ ok: true, path: at, text: JSON.stringify(value) });
+const files = (objectId = "a") => op({ ok: true, files: [{ path, objectId }] });
+const chats = (...groups: unknown[]) => op({ ok: true, groups });
+const prefix = "/sync/home/ops/";
+
+function fixture() {
+  const server = testServer();
+  const cache = createReadCache();
+  const current = vi.fn(() => true);
+  const client = createServerClient({
+    origin: server.origin,
+    token: "test",
+    fetch: server.fetch,
+    signal: new AbortController().signal,
+  });
+  const signIn = { client, isCurrent: current, userId: "owner", origin: server.origin };
+  server.on("POST", prefix + "listFiles", files());
+  server.on("POST", prefix + "groupsFull", chats(group));
+  server.on("POST", prefix + "readText", read(layout));
+  function open(role: "owner" | "member" = "owner") {
+    const data = createWorkspaceData({ signIn, workspaceId: "home", role, cache });
+    const model = connectedCanvases(data, signIn);
+    const close = model.subscribe(() => {});
+    return { data, model, close, rows: () => model.snapshot().canvases };
+  }
+  return { server, open, current, cache, signIn };
+}
+
+it("keeps repeated placements and binds only the exact wire, folder and chat Group", async () => {
+  const { open, server } = fixture();
+  const { model, rows } = open();
+  await expect
+    .poll(rows)
+    .toEqual([{ id, status: "ready", layout, roomId: "stable", groupId: "local-id" }]);
+  const initial = rows()[0]!;
+  await model.refresh();
+  expect(rows()[0]).toBe(initial);
+  for (const different of [
+    { kind: "dm" },
+    { type: "posts" },
+    { fileFolder: canvasFolder(crypto.randomUUID()) },
+    { channelWireId: "other", name: layout.channelName },
+    { channelWireId: undefined, id: "stable" },
+  ]) {
+    server.on("POST", prefix + "groupsFull", chats({ ...group, ...different }));
+    await model.refresh();
+    expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+  }
+  server.on("POST", prefix + "groupsFull", chats(group, { ...group, id: "other" }));
+  await model.refresh();
+  expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+  server.on("POST", prefix + "groupsFull", chats({ ...group, fileFolder: null }));
+  await model.refresh();
+  expect(rows()).toEqual([{ id, status: "locked" }]);
+});
+
+it("rejects archived, incomplete, malformed and inaccessible entries", async () => {
+  const { open, server } = fixture();
+  const { model, rows } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const bad = [
+    op({ ok: true, path, text: "{" }),
+    read(layout, "elsewhere"),
+    read({ ...layout, id: crypto.randomUUID() }),
+    read({ ...layout, version: 2 }),
+    read({ ...layout, cards: [layout.cards[0], layout.cards[0]] }),
+    read({ ...layout, cards: [{ ...layout.cards[0], reference: "path" }] }),
+    op({ ok: false, refusal: "binary" }),
+    op({ ok: false, refusal: "too-large" }),
+  ];
+  for (const answer of bad) {
+    server.on("POST", prefix + "readText", answer);
+    await model.refresh();
+    expect(rows()).toEqual([{ id, status: "invalid" }]);
+  }
+  server.on(
+    "POST",
+    prefix + "readText",
+    op({ ok: false, reason: "unavailable" }),
+    read({ ...layout, roomId: null }),
+    read(layout),
+  );
+  await model.refresh();
+  expect(rows()).toEqual([{ id, status: "missing" }]);
+  await model.refresh();
+  expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+  server.on("POST", prefix + "groupsFull", chats({ ...group, archived: true }));
+  await model.refresh();
+  expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+});
+
+it("never reads a joined home or exposes an old sign-in, stopped store or cached binding", async () => {
+  const { open, server, current, cache, signIn } = fixture();
+  const joined = open("member");
+  await joined.model.refresh();
+  expect(joined.model.snapshot()).toMatchObject({
+    status: "unavailable",
+    workspaceId: null,
+    instance: null,
+  });
+  expect(server.calls).toHaveLength(0);
+  const first = open();
+  await expect.poll(() => first.rows()[0]?.status).toBe("ready");
+  expect(
+    cache
+      .entries(cacheScope(signIn, "home"))
+      .map((entry) => entry.view.id)
+      .sort(),
+  ).toEqual(["chats", "files"]);
+  first.data.stop();
+  expect(first.rows()).toEqual([]);
+  const held = deferred<Answer>();
+  server.on("POST", prefix + "groupsFull", () => held.promise);
+  const next = open();
+  expect(next.model.snapshot().status).toBe("loading");
+  expect(next.rows()).toEqual([]);
+  held.resolve(chats(group));
+  await expect.poll(() => next.rows()[0]?.status).toBe("ready");
+  expect(next.data.instance).not.toBe(first.data.instance);
+  current.mockReturnValue(false);
+  expect(next.model.snapshot().status).toBe("unavailable");
+  expect(next.rows()).toEqual([]);
+});
+
+it("drops a delayed answer after replacement or moving a marker out of its exact root folder", async () => {
+  const { open, server } = fixture();
+  const held = deferred<Answer>();
+  server.on("POST", prefix + "readText", () => held.promise, read({ ...layout, title: "New" }));
+  const { data, rows } = open();
+  await expect.poll(() => server.paths()).toContain("POST " + prefix + "readText");
+  server.on("POST", prefix + "listFiles", files("replacement"));
+  await data.refresh(views.files);
+  await expect.poll(rows).toMatchObject([{ layout: { title: "New" } }]);
+  held.resolve(read(layout));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(rows()).toMatchObject([{ layout: { title: "New" } }]);
+  server.on(
+    "POST",
+    prefix + "listFiles",
+    op({
+      ok: true,
+      files: ["old/" + path, path + ".bak", "canvas-other/canvas.dohc.json"].map((path) => ({
+        path,
+        objectId: "replacement",
+      })),
+    }),
+  );
+  await data.refresh(views.files);
+  expect(rows()).toEqual([]);
+  expect(server.calls.filter((call) => call.path === prefix + "readText")).toHaveLength(2);
+});
+
+const feedPath = (cursor: number) => prefix + `changes?since=0.${cursor}.0&hold=${FEED_HOLD_MS}`;
+const change = (cursor: number, changed: object): Answer => ({
+  status: 200,
+  body: { ok: true, cursor: `0.${cursor}.0`, changed },
+});
+
+it("withholds a changing marker until the last feed read while a sibling Room stays usable", async () => {
+  const { open, server } = fixture();
+  const sibling = crypto.randomUUID();
+  server.on(
+    "POST",
+    prefix + "listFiles",
+    op({
+      ok: true,
+      files: [
+        { path, objectId: "a" },
+        { path: marker(sibling), objectId: "b" },
+      ],
+    }),
+  );
+  server.on(
+    "POST",
+    prefix + "groupsFull",
+    chats(group, {
+      ...group,
+      id: "second",
+      channelWireId: "other",
+      fileFolder: canvasFolder(sibling),
+    }),
+  );
+  const before = deferred<Answer>(),
+    after = deferred<Answer>(),
+    more = deferred<Answer>();
+  let reads = 0;
+  server.on("POST", prefix + "readText", ({ body }) => {
+    if ((body as { path: string }).path !== path)
+      return read({ ...layout, id: sibling, roomId: "other" }, marker(sibling));
+    reads++;
+    if (reads === 1) return read(layout);
+    return reads === 2 ? before.promise : after.promise;
+  });
+  const { model, data, rows } = open();
+  await expect.poll(() => rows().map((row) => row.status)).toEqual(["ready", "ready"]);
+  const held = deferred<Answer>();
+  server.on("GET", feedPath(1), change(2, { files: ["a"] }));
+  server.on("GET", feedPath(2), () => more.promise);
+  server.on("GET", feedPath(3), () => held.promise);
+  data.resume();
+  await expect.poll(() => reads).toBe(2);
+  expect(model.snapshot()).toMatchObject({
+    status: "ready",
+    instance: data.instance,
+    workspaceId: "home",
+    canvases: [
+      { id, status: "loading" },
+      { id: sibling, status: "ready" },
+    ],
+  });
+  more.resolve(change(3, { files: ["a"] }));
+  await expect.poll(() => server.paths()).toContain("GET " + feedPath(3));
+  before.resolve(read({ ...layout, title: "Superseded" }));
+  await expect.poll(() => reads).toBe(3);
+  expect(rows()[0]).toEqual({ id, status: "loading" });
+  after.resolve(read({ ...layout, title: "Edited" }));
+  await expect.poll(rows).toMatchObject([
+    { id, layout: { title: "Edited" } },
+    { id: sibling, status: "ready" },
+  ]);
+  data.stop();
+});
+
+it("bounds marker reads on initial load and feed replacement, isolating a busy marker", async () => {
+  const { open, server } = fixture();
+  const list = Array.from({ length: 7 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    objectId: String(i),
+  }));
+  server.on(
+    "POST",
+    prefix + "listFiles",
+    op({ ok: true, files: list.map((f) => ({ path: marker(f.id), objectId: f.objectId })) }),
+  );
+  server.on(
+    "POST",
+    prefix + "groupsFull",
+    chats(
+      ...list.map((f) => ({
+        ...group,
+        id: f.id,
+        channelWireId: f.id,
+        fileFolder: canvasFolder(f.id),
+      })),
+    ),
+  );
+  let active = 0,
+    peak = 0;
+  server.on("POST", prefix + "readText", async ({ body }) => {
+    const path = (body as { path: string }).path;
+    const item = list.find((f) => marker(f.id) === path)!;
+    peak = Math.max(++active, peak);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    active--;
+    if (item === list[0]) return { status: 429 };
+    return read({ ...layout, id: item.id, roomId: item.id }, path);
+  });
+  const { rows, data } = open();
+  const ready = () => rows().filter((row) => row.status === "ready").length;
+  await expect.poll(ready).toBe(6);
+  expect(rows()[0]?.status).toBe("error");
+  server.on("GET", feedPath(1), {
+    status: 200,
+    body: { ok: true, cursor: "0.2.0", replace: true },
+  });
+  server.on("GET", feedPath(2), () => deferred<Answer>().promise);
+  data.resume();
+  await expect
+    .poll(() => server.calls.filter((call) => call.path === prefix + "readText").length)
+    .toBe(14);
+  await expect.poll(ready).toBe(6);
+  expect(peak).toBe(2);
+  data.stop();
+});

@@ -167,6 +167,10 @@ export const PHONE_READS = {
     }),
     z.object({ ok: z.literal(false), reason: z.string() }),
   ]),
+  readText: z.discriminatedUnion("ok", [
+    z.object({ ok: z.literal(true), path: text(), text: z.string() }),
+    refused("binary", "too-large"),
+  ]),
   apps: z.object({
     apps: z.array(AppVersion),
     nextCursor: z.nullable(PublicationId),

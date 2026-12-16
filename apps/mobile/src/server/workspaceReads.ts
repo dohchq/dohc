@@ -22,7 +22,7 @@ const CURSOR = /^(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})(\.[0-9a
 export const isCursor = (value: unknown): value is string =>
   typeof value === "string" && CURSOR.test(value);
 
-function operation<T>(
+export function operation<T>(
   client: ServerClient,
   workspaceId: string,
   name: string,
@@ -111,7 +111,7 @@ export const ChatGroup = z.object({
   unreadByThread: ByThread,
   /** Each unread thread's messages, replies included, so a stream can tell whether it shows them all. */
   messagesByThread: ByThread,
-  /** An agent's chat whose agent none of the account's computers has now. Absent otherwise. */
+  /** The relay currently archives agent chats whose agent no computer has now. */
   archived: z.optional(z.literal(true)),
   /** The owner's chats only: the folder a message's added files go into, which the server answers by the desktop's rule. */
   fileFolder: z.optional(z.string()),
@@ -148,14 +148,15 @@ function chatGroup(group: GroupAnswer): ChatGroup | null {
   const unread = threads.filter((thread) => thread.unreadCount > 0);
   // A thread names its lane, or none, as an older server's does.
   const posts = threads.filter((thread) => thread.lane === "posts");
-  const archived = group.kind === "agent" && group.archived === true;
   return {
     id: group.id,
     ...(channelWireId ? { channelWireId } : {}),
     // The default agent's chat is always stored as "My agent"; the desktop says whose it was.
     name:
-      archived && channelWireId === AGENT_CHANNEL_WIRE_ID ? workspaceWords.yourAgent : group.name,
-    ...(archived ? { archived: true as const } : {}),
+      group.kind === "agent" && group.archived && channelWireId === AGENT_CHANNEL_WIRE_ID
+        ? workspaceWords.yourAgent
+        : group.name,
+    ...(group.archived ? { archived: true as const } : {}),
     kind: group.kind,
     ...(type ? { type } : {}),
     ...(access ? { access } : {}),

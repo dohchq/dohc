@@ -1,5 +1,6 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { z } from "zod";
+import { canvasView } from "../canvas/connected/marker";
 import type { AccountState, SignIn } from "./account";
 import { accountWorkspace, each, selectOpenWorkspace, type WorkspaceRole } from "./api";
 import type { CacheRows, SavedView, SavedViewMeta } from "./cacheRows";
@@ -103,6 +104,8 @@ export interface Known {
 export interface View<T> {
   readonly id: string;
   readonly ownerOnly?: true;
+  /** A live binding must be confirmed again after a change or reopening the workspace. */
+  readonly liveOnly?: true;
   /** The value cache.db keeps for it. A restored value that fails it, as one an earlier build saved, reads as absent. */
   readonly codec: { safeParse(value: unknown): { success: true; data: T } | { success: false } };
   read(
@@ -212,6 +215,7 @@ const samePosition = (a: GroupStream["readPosition"], b: GroupStream["readPositi
     a.id === b.id);
 
 export const views = {
+  canvas: canvasView,
   files: {
     id: "files",
     codec: z.array(WorkspaceFile),
@@ -1137,7 +1141,13 @@ export function createWorkspaceData(options: {
       const state: ViewState<unknown> = hasGone
         ? { value: null, loading: false, problem: "refused", failures: 1 }
         : { value: null, loading: restoring, problem: null, failures: 0 };
-      found = { view, state, listeners: new Set(), stale: false, reads: requestGenerations() };
+      found = {
+        view,
+        state,
+        listeners: new Set(),
+        stale: false,
+        reads: requestGenerations(view.liveOnly ? everything.signal : undefined),
+      };
       entries.set(view.id, found);
     }
     return found;
@@ -1176,7 +1186,8 @@ export function createWorkspaceData(options: {
       target.feeding = null;
       target.feedAgain = false;
     }
-    const request = target.reads.next();
+    const active = target.view.liveOnly ? target.reads.nextAbortable() : null;
+    const request = active?.id ?? target.reads.next();
     const seen = responses;
     const from = cursor;
     const unseen = target.prefetched || target.state.value === null;
@@ -1196,7 +1207,7 @@ export function createWorkspaceData(options: {
     const reading = ahead
       ? target.view.read(signIn.client, workspaceId, ahead.signal)
       : lane.screen(
-          () => target.view.read(signIn.client, workspaceId, everything.signal),
+          () => target.view.read(signIn.client, workspaceId, active?.signal ?? everything.signal),
           by === "person",
         );
     if (ahead) {
@@ -1217,6 +1228,7 @@ export function createWorkspaceData(options: {
         if (!live() || !target.reads.isLatest(request)) return;
         target.onDisk = false;
         target.hydrating = false;
+        if (target.view.liveOnly && target.feedAgain) return;
         target.stale = false;
         const previous = unseen ? null : target.state.value;
         const value = target.view.carry ? target.view.carry(previous, answer.value) : answer.value;
@@ -1226,7 +1238,8 @@ export function createWorkspaceData(options: {
           shownAs !== undefined &&
           (unseen || shownAs(value) !== shownAs(previous));
         const saved = { view: target.view, value, cursor: answer.cursor, stale: false };
-        cache.set(scope, { ...saved, prefetched: target.prefetched || undefined });
+        if (!target.view.liveOnly)
+          cache.set(scope, { ...saved, prefetched: target.prefetched || undefined });
         retire();
         set(target, {
           value: received(target.view, value),
@@ -1516,6 +1529,7 @@ export function createWorkspaceData(options: {
           target.view.id.startsWith("thread:"));
       if (!affected) continue;
       if (target.listeners.size > 0) {
+        if (target.view.liveOnly) markStale(target);
         reread(target);
         continue;
       }
@@ -1539,7 +1553,12 @@ export function createWorkspaceData(options: {
           void read(target);
       }
       shown(target);
-      return () => void target.listeners.delete(listener);
+      return () => {
+        if (target.listeners.delete(listener) && target.view.liveOnly && !target.listeners.size) {
+          forget(target);
+          entries.delete(view.id);
+        }
+      };
     },
     prefetch(view) {
       const target = entry(view);

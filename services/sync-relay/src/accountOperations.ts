@@ -389,7 +389,7 @@ async function answer(
       case "listFiles":
         return phoneWire("listFiles", await listFiles(files(), request.args, PLATFORM));
       case "readText":
-        return await readText(files(), request.args.path, PLATFORM);
+        return phoneWire("readText", await readText(files(), request.args.path, PLATFORM));
       case "groups":
         return await listGroups(chats);
       case "threads":
