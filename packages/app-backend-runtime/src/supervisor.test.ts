@@ -658,12 +658,16 @@ it(
       }),
     );
     await f.supervisor.close();
+    const errors: unknown[] = [];
     const reopened = await createDatasetSupervisor({
       journal: f.journal,
       directory: privateFolder(workerRoot),
+      materializationEvents: 1,
+      maintenanceStorage: { authorize() {}, account() {} },
+      onMaintenanceError: (_scope, error) => errors.push(error),
     });
     cleanups.push(() => reopened.close());
-    const read = (input: { find?: string }) =>
+    const read = (input: { find?: string; id?: string; value?: string }) =>
       reopened.invoke({
         scope: f.scope,
         tables: ["items"],
@@ -673,10 +677,20 @@ it(
         input,
         idempotencyKey: JSON.stringify(input),
         payloadSha256: hash(JSON.stringify(input)),
-        readOnly: true,
+        readOnly: !input.id,
         authorize: f.authorize,
       });
     expect((await read({})).result).toEqual([{ id: "one", value: "saved", note: "migrated" }]);
     expect((await read({ find: "saved" })).result).toEqual(["one"]);
+    // The search opened a second connection to the records. The next snapshot must still
+    // checkpoint them in full (#3705).
+    await read({ id: "two", value: "later" });
+    const snapshot = () =>
+      f.db
+        .prepare("SELECT cursor_json FROM dohc_dataset_materializations")
+        .all()
+        .map((row) => JSON.parse(String(row.cursor_json)).revision);
+    await vi.waitFor(() => expect(snapshot()).toEqual([3]), workerWait);
+    expect(errors).toEqual([]);
   },
 );
