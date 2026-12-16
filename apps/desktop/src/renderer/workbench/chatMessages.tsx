@@ -1376,6 +1376,22 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
         keyExtractor={messageKeyExtractor}
         renderItem={renderMessage}
         onViewableItemsChanged={onViewableItemsChanged}
+        // Legend initially measures transformed rectangles. Room rows must
+        // be positioned in layout pixels, before the canvas applies its zoom.
+        onItemSizeChanged={({ itemKey, size }) => {
+          queueMicrotask(() => {
+            const viewport = list.current?.getScrollableNode();
+            if (!viewport?.closest("[data-canvas-room]")) return;
+            const row = viewport.querySelector<HTMLElement>(
+              `[data-message-id="${CSS.escape(itemKey)}"]`,
+            );
+            if (!row?.offsetHeight || Math.abs(row.offsetHeight - size) < 1) return;
+            list.current?.setItemSize(itemKey, {
+              height: row.offsetHeight,
+              width: row.offsetWidth,
+            });
+          });
+        }}
         estimatedItemSize={80}
         initialScrollAtEnd={anchor === "end"}
         alignItemsAtEnd={anchor === "end"}
