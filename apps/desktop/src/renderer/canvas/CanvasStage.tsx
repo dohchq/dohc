@@ -558,7 +558,6 @@ export function CanvasStage(props: Props) {
               className="cv-card"
               data-cv-id={p.id}
               data-cv-kind={p.source.kind}
-              data-cv-note={p.source.kind === "file" && p.source.sticky ? "" : undefined}
               aria-labelledby={`cv-title-${p.id}`}
               tabIndex={-1}
               inert={!!expandedId && !expanded}

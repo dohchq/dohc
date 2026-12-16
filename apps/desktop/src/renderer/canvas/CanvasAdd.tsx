@@ -3,7 +3,7 @@ import {
   AppWindow,
   LayoutGrid,
   MessageCircle,
-  StickyNote,
+  FileText,
   ArrowLeft,
   CalendarDays,
   ChevronRight,
@@ -33,7 +33,7 @@ import { ipcErrorMessage } from "../ipcError";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
 import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
-import { createSticky } from "./CanvasFooter";
+import { createMarkdown } from "./CanvasFooter";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { importCanvasFiles } from "./canvasImport";
@@ -285,6 +285,12 @@ export function KeepTablesHere({ ctx, onKept }: { ctx: CanvasContext; onKept: ()
   );
 }
 
+const markdown: LibraryItem = {
+  title: "Markdown",
+  detail: "New file",
+  source: { kind: "file", path: "Untitled.md" },
+};
+
 export function CanvasAdd({
   ctx,
   close,
@@ -324,6 +330,8 @@ export function CanvasAdd({
   const needle = filter.trim().toLowerCase();
   const browsing = section === "Files";
   const library = section === "Library";
+  const showMarkdown = library && !spotlight && "markdown md note".includes(needle);
+  const showRoom = library && !spotlight && "room".includes(needle);
   const layout = section === "Board" ? "board" : section === "Calendar" ? "calendar" : null;
   const listKind: ListKind | null = section === "Table" ? "table" : layout;
   const choosingFor =
@@ -679,25 +687,23 @@ export function CanvasAdd({
                 else entries[index + 1]?.focus();
               }}
             >
-              {library && !spotlight && "sticky note".includes(needle) && (
+              {showMarkdown && (
                 <button
                   className="cv-add-entry"
                   onClick={() => {
                     close();
-                    void createSticky(ctx);
+                    void createMarkdown(ctx);
                   }}
                 >
-                  <span className="cv-art" data-art="note" aria-hidden>
-                    <i />
-                  </span>
-                  <span>Sticky note</span>
+                  <CanvasArtwork workspaceId={ctx.workspaceId} item={markdown} />
+                  <span>{markdown.title}</span>
                   <small>
-                    <StickyNote size={13} />
-                    New note
+                    <FileText size={13} />
+                    {markdown.detail}
                   </small>
                 </button>
               )}
-              {library && !spotlight && "room".includes(needle) && (
+              {showRoom && (
                 <button className="cv-add-entry" onClick={() => add({ kind: "room" })}>
                   <span className="cv-art" data-art="room" aria-hidden />
                   <span>Room</span>
@@ -832,11 +838,8 @@ export function CanvasAdd({
                   ),
               )}
               {!list.length &&
-                !(
-                  library &&
-                  !spotlight &&
-                  ["sticky note", "room"].some((t) => t.includes(needle))
-                ) &&
+                !showMarkdown &&
+                !showRoom &&
                 !(fresh && !needle) &&
                 !pending &&
                 queries.every((query) => !query.error) && (

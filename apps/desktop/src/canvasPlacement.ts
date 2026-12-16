@@ -1,3 +1,4 @@
+import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { Layout, Bounds, Point, Source } from "./canvasLayout";
 
 const sizes = {
@@ -8,7 +9,9 @@ const sizes = {
 } as const;
 export function widgetSize(source: Source) {
   const [width, height] =
-    source.kind === "file" && source.sticky ? ([336, 244] as const) : sizes[source.kind];
+    source.kind === "file" && fileKindForPath(source.path).displayKind === "markdown"
+      ? ([336, 244] as const)
+      : sizes[source.kind];
   return { width, height };
 }
 
@@ -99,7 +102,6 @@ export function placeCards(
       reference,
       bounds,
       view,
-      ...(source.kind === "file" && source.sticky && { sticky: true as const }),
       z: z++,
     };
     cards.push(focus);

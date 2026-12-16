@@ -7,10 +7,12 @@ import {
   MessageCircle,
   Plus,
   ScanEye,
-  StickyNote,
+  FileText,
   Table2,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { isPathTaken } from "../../ipc/errorWords";
+import { nextPagePath } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuItem } from "../ui/Menu";
@@ -46,23 +48,31 @@ export function CanvasStyle({
   );
 }
 
-export async function createSticky(ctx: CanvasContext) {
-  const used = new Set(ctx.files.map((f) => f.path.toLowerCase()));
-  let path = ctx.folder + "/Sticky note.md";
-  for (let i = 2; used.has(path.toLowerCase()); i++)
-    path = ctx.folder + "/Sticky note " + i + ".md";
-  try {
-    const file = await bridge().createWorkspaceFile({
-      workspaceId: ctx.workspaceId,
-      relativePath: path,
-      initialText: "",
-      exclusive: true,
-    });
-    ctx.refresh();
-    ctx.open({ kind: "file", path: file.path, sticky: true });
-  } catch (cause) {
-    ctx.refresh();
-    ctx.report("Couldn’t create a sticky note.", cause, () => void createSticky(ctx));
+export async function createMarkdown(ctx: CanvasContext) {
+  const used = new Set(
+    [...ctx.files.map((f) => f.path), ...ctx.folders].map((path) => path.toLowerCase()),
+  );
+  for (;;) {
+    const path = nextPagePath(ctx.folder, "Untitled", used, bridge().platform);
+    try {
+      const file = await bridge().createWorkspaceFile({
+        workspaceId: ctx.workspaceId,
+        relativePath: path,
+        initialText: "",
+        exclusive: true,
+      });
+      ctx.refresh();
+      ctx.open({ kind: "file", path: file.path }, undefined, "edit");
+      return;
+    } catch (cause) {
+      if (isPathTaken(cause)) {
+        used.add(path.toLowerCase());
+        continue;
+      }
+      ctx.refresh();
+      ctx.report("Couldn’t create a Markdown file.", cause, () => void createMarkdown(ctx));
+      return;
+    }
   }
 }
 
@@ -121,7 +131,7 @@ export function CanvasFooter({
     setOpen(false);
   }, [id, tabs.length, focusMode]);
   const actions = [
-    { label: "Sticky note", icon: StickyNote, run: () => void createSticky(ctx) },
+    { label: "Markdown", icon: FileText, run: () => void createMarkdown(ctx) },
     { label: "Room", icon: MessageCircle, run: () => ctx.open({ kind: "room" }) },
     { label: "Apps", icon: AppWindow, run: () => add("Apps") },
     { label: "Table", icon: Table2, run: () => add("Table") },

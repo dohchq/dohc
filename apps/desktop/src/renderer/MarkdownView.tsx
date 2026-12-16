@@ -302,7 +302,9 @@ export type PageEditor = {
  * the record's name, its buttons and its fields.
  */
 function TopMatter(props: { hidden?: boolean; children: React.ReactNode }) {
-  return props.hidden ? null : <div className="group/topmatter shrink-0">{props.children}</div>;
+  return props.hidden ? null : (
+    <div className="dohc-page-header group/topmatter shrink-0">{props.children}</div>
+  );
 }
 
 // The packaged benchmark's launch headline, marked once per process (see MarkdownView).

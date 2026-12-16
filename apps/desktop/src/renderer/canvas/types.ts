@@ -20,7 +20,7 @@ export interface CanvasContext {
   title: string;
   settings: DesktopUserSettingsResult | null;
   revision: number;
-  open: (source: Source | Source[], at?: Point, match?: "reference") => void;
+  open: (source: Source | Source[], at?: Point, intent?: "reference" | "edit") => void;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
   refresh: () => void;

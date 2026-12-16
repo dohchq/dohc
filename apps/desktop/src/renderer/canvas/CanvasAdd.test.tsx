@@ -374,9 +374,13 @@ it("keeps browsing in Files, skips cancelled folders and previews before adding"
   expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path: folder + "/flyer.pdf" });
 });
 
-it("adds a new sticky as a separate Markdown file without replacing an existing note", async () => {
+it("creates a Markdown file without replacing an existing file or folder", async () => {
   const ctx = context();
-  const path = folder + "/Sticky note.md";
+  api.createWorkspaceFile.mockRejectedValueOnce(
+    Object.assign(new Error("Taken"), { code: "EEXIST" }),
+  );
+  const path = folder + "/untitled.md";
+  ctx.folders = [...ctx.folders, folder + "/Untitled 2.md"];
   ctx.files = [...ctx.files, { path, kind: "file" }];
   const close = vi.fn();
   render(
@@ -384,17 +388,25 @@ it("adds a new sticky as a separate Markdown file without replacing an existing 
       <CanvasAdd ctx={ctx} close={close} />
     </WorkspaceSessionProvider>,
   );
-  fireEvent.click(screen.getByText("Sticky note"));
+  fireEvent.change(screen.getByLabelText("Search library"), { target: { value: "markdown" } });
+  fireEvent.click(screen.getByText("Markdown"));
   await waitFor(() =>
-    expect(ctx.open).toHaveBeenCalledWith({
-      kind: "file",
-      path: folder + "/Sticky note 2.md",
-      sticky: true,
-    }),
+    expect(ctx.open).toHaveBeenCalledWith(
+      {
+        kind: "file",
+        path: folder + "/Untitled 4.md",
+      },
+      undefined,
+      "edit",
+    ),
+  );
+  expect(api.createWorkspaceFile).toHaveBeenNthCalledWith(
+    1,
+    expect.objectContaining({ relativePath: folder + "/Untitled 3.md" }),
   );
   expect(api.createWorkspaceFile).toHaveBeenCalledWith({
     workspaceId: "home",
-    relativePath: folder + "/Sticky note 2.md",
+    relativePath: folder + "/Untitled 4.md",
     initialText: "",
     exclusive: true,
   });
