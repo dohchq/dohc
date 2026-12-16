@@ -672,6 +672,14 @@ it("links and resolves a record without turning a text id into a number", () => 
     references: [ref],
   });
   const dashed = "--" + "x".repeat(41);
+  expect(parseCliArguments(["canvas", "show"], {})).toMatchObject({ verb: "canvasRead" });
+  expect(parseCliArguments(["canvas", "place", "--", dashed], {})).toMatchObject({
+    verb: "canvasPlace",
+    reference: dashed,
+  });
+  expect(() => parseCliArguments(["canvas", "show", "other"], {})).toThrow();
+  expect(() => parseCliArguments(["canvas", "place", "path"], {})).toThrow();
+  expect(() => parseCliArguments(["canvas", "place", ref, "other"], {})).toThrow();
   expect(
     parseCliArguments(
       ["links", "work", "--workspace", "ws-1", "--agent-id", "chief", "--json", "--", dashed],

@@ -409,6 +409,22 @@ describe("verifyLocalAppFrontend", () => {
           try {
             const { origin, proof, backend } = await exchangeLaunchProof(started.url);
 
+            const pending = (operation: string, request: object) =>
+              backend({ id: "pending", op: "backend.attempt", operation, request });
+            for (const action of ["resume", "get"]) {
+              const empty = await pending("bookSeat", { action });
+              expect(empty.status).toBe(200);
+              expect(await empty.json()).toEqual({ attempt: null });
+            }
+            expect((await pending("listBookings", { action: "resume" })).status).toBe(404);
+            expect(
+              browserInput.consumeBackendHint("backend.attempt", "listBookings")?.reasonCode,
+            ).toBe("operation_not_approved");
+            expect(
+              (await pending("bookSeat", { action: "save", idempotencyKey: "example", input: {} }))
+                .status,
+            ).toBe(404);
+
             const okRes = await backend({
               id: "r1",
               op: "backend.invoke",

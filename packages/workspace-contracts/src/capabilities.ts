@@ -578,6 +578,12 @@ const LISTED_CAPABILITIES = {
   "work.link.resolve": capability(
     "Find the message a work link names, in the window's workspace or another on the link's server.",
   ),
+  "canvas.read": capability("Read the canvas of the current private Room run.", {
+    mcp: { owner: ["dohc_read_canvas"] },
+  }),
+  "canvas.widget.place": capability("Place an app or list in the current private Room.", {
+    mcp: { owner: ["dohc_place_widget"] },
+  }),
   "work.reference.make": capability(
     "Make a link to a chat, thread, message, file, app, Collection or record for a chat message.",
     { mcp: { owner: ["dohc_link"] } },

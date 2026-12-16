@@ -174,6 +174,8 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_stop_live_editing: ["share.live.document.stop"],
     dohc_list_retained_copies: ["file.retained.list"],
     dohc_delete_retained_copies: ["file.retained.delete"],
+    dohc_read_canvas: ["canvas.read"],
+    dohc_place_widget: ["canvas.widget.place"],
     dohc_link: ["work.reference.make"],
     dohc_read_change: ["history.read"],
     dohc_list_files: ["file.list"],
@@ -2657,6 +2659,13 @@ export async function readChat(
     ok: false as const,
     reason: "Pass a threadId to read a thread, or a group to read its stream.",
   };
+}
+
+export function readCanvas(ctx: ToolContext) {
+  return requestCli(ctx, "canvasRead", {});
+}
+export function placeWidget(ctx: ToolContext, args: { reference: string }) {
+  return requestCli(ctx, "canvasPlace", args);
 }
 
 // A link to put in a chat message, for exactly one of a chat, thread, message, or path.

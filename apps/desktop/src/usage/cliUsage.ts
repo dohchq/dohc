@@ -141,6 +141,8 @@ type StaticLegacyVerb = Exclude<CliVerb, DeclaredVerb | DynamicVerb>;
 
 const STATIC_LEGACY_WRITES: Readonly<Record<StaticLegacyVerb, boolean>> = {
   stopSync: true,
+  canvasRead: false,
+  canvasPlace: true,
   link: false,
   shareCopy: false,
   shareAgents: false,

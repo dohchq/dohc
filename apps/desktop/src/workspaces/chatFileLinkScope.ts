@@ -16,6 +16,10 @@ export type RoomWorkspace = Pick<
   "remote" | "pausedRemote" | "shareView" | "sharedChannels" | "shareRoster"
 >;
 
+export function isLocalRoomHome(workspace: RoomWorkspace | null) {
+  return !!workspace && !workspace.remote && !workspace.pausedRemote && !workspace.shareView;
+}
+
 // A local agent can work across the home. A room with other readers cannot grant that access.
 export function assertPrivateRoom(workspace: RoomWorkspace | null, wireId: string): void {
   const roster = workspace?.shareRoster;

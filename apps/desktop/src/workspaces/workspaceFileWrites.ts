@@ -41,7 +41,12 @@ export function decodeFileWriteContent(contentBase64: string): Buffer {
   return bytes;
 }
 
-async function admit(rootPath: string, path: string, policy: WorkspaceEnginePolicySnapshot) {
+async function admit(
+  rootPath: string,
+  path: string,
+  policy: WorkspaceEnginePolicySnapshot,
+  check?: (path: string) => void,
+) {
   if (policy.errors.length)
     throw new Error(
       `dohc could not read the workspace file policy: ${policy.errors.join("; ")}. Fix the reported policy errors.`,
@@ -65,6 +70,7 @@ async function admit(rootPath: string, path: string, policy: WorkspaceEnginePoli
     access: "write",
   });
   for (const name of [checked.normalized, target.relative]) {
+    check?.(name);
     if (liveDocumentKindForPath(name) !== null) throw new Error(FILE_DOCUMENT_REFUSAL);
   }
   const allowed = historyPathAdmission(policy);
@@ -83,7 +89,12 @@ export async function writeWorkspaceFilesAs<
   operation: WorkspaceAuthorityOperation<Workspace, State>,
   files: readonly CliFileWrite[],
   author: MomentWriteAuthor,
-  options: { capture: Pick<WorkspaceEngineCapture, "writeAuthoredFile">; requestId?: string },
+  options: {
+    capture: Pick<WorkspaceEngineCapture, "writeAuthoredFile">;
+    requestId?: string;
+    check?: (path: string) => void;
+    expectedVersionId?: string;
+  },
 ): Promise<CliResultByVerb["fileWrite"]> {
   const written: string[] = [];
   let failedPath: string | undefined;
@@ -105,7 +116,11 @@ export async function writeWorkspaceFilesAs<
     for (const file of files) {
       failedPath = file.path;
       const bytes = decodeFileWriteContent(file.contentBase64);
-      prepared.push({ ...file, bytes, ...(await admit(rootPath, file.path, policy)) });
+      prepared.push({
+        ...file,
+        bytes,
+        ...(await admit(rootPath, file.path, policy, options.check)),
+      });
     }
     for (const [index, file] of prepared.entries()) {
       failedPath = file.path;
@@ -120,6 +135,7 @@ export async function writeWorkspaceFilesAs<
           {
             createOnly: file.createOnly,
             expectedContentHash: file.expectedSha256,
+            expectedVersionId: options.expectedVersionId,
             signal: operation.signal,
             requestId: `fileWrite:${requestId}:${index}`,
             correlationId: `fileWrite:${requestId}`,
@@ -131,6 +147,7 @@ export async function writeWorkspaceFilesAs<
                 rootPath,
                 file.path,
                 await readWorkspaceEnginePolicy(rootPath),
+                options.check,
               );
               if (queued.resolvedAbsolute !== file.resolvedAbsolute)
                 throw new Error("The file path changed. Check where the path now points.");

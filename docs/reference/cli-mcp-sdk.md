@@ -35,7 +35,7 @@ When an agent connects, the server sends short instructions and serves the skill
 | Category | Tools |
 | --- | --- |
 | **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_inbox_list`](#dohc_inbox_list), [`dohc_inbox_add`](#dohc_inbox_add), [`dohc_inbox_archive`](#dohc_inbox_archive), [`dohc_inbox_move`](#dohc_inbox_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
-| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work) |
+| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_read_canvas`](#dohc_read_canvas), [`dohc_place_widget`](#dohc_place_widget), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work) |
 | **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
 | **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
 | **Versions and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_create_version`](#dohc_create_version), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo) |
@@ -411,6 +411,26 @@ Changes the workspace, so a shared view does not offer it.
 - `confirmNotVersioned`: `boolean`
 
 Returns `{ ok: true, operationId, undo, path, trashed, trashPath?, withoutHistory? }`. Uses the desktop `fileDelete` verb. `trashed` is true when the system trash took the entry; otherwise `trashPath` names its workspace trash entry. `withoutHistory` lists files deleted without History rows: oversized files or non-UTF-8 text that History cannot keep as binary. On failure: `{ ok: false, reason, deleted?, path?, withoutHistory? }`. `deleted` lists files History recorded as deleted before it refused `path`. `withoutHistory` names files already removed without History rows. The reason names their workspace trash location.
+
+### `dohc_read_canvas`
+
+Inspect the canvas that started this private Room run. Returns the title, folder for attachments and work references. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.
+
+Only the local agent running in the owning home's private Room can inspect this canvas.
+
+No arguments.
+
+Returns `{ title, folder, references }`.
+
+### `dohc_place_widget`
+
+Place an existing app or list on the canvas that started this private Room run. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Grants no access. Leave approval to the owner and put the returned link in your reply.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `reference`: `string`. Required.
+
+Returns `{ title, widgetId, status, link }`.
 
 ### `dohc_link`
 
@@ -1302,6 +1322,34 @@ Two environment variables also change what the CLI does:
 - `DOHC_STATE_DIR` names the app's state folder when the CLI cannot find the running app in its default place.
 
 On Windows, dohc starts a chat agent with `NoDefaultCurrentDirectoryInExePath=1`, so in cmd the agent must run a program in the workspace folder as `.\name`, not by its bare name.
+
+### `dohc canvas`
+
+Inspect and add widgets in the Room that started this agent run.
+
+Only a local agent that a person asked in a private Room can use these commands.
+
+#### `dohc canvas show`
+
+```sh
+dohc canvas show [options]
+```
+
+Show this canvas and its work references.
+
+With `--json`, prints `{ schemaVersion, title, folder, references }`.
+
+#### `dohc canvas place`
+
+```sh
+dohc canvas place <reference> [options]
+```
+
+Place an app or list without granting access.
+
+Use the 43 characters inside the work link from dohc chat link --path <folder>. For a list, supply --table there if needed. Repeating a placement returns the existing widget.
+
+With `--json`, prints `{ schemaVersion, title, widgetId, status, link }`.
 
 ### `dohc links`
 

@@ -28,6 +28,7 @@ import {
   LinksInInput,
   LinksResolveInput,
   LinksWorkInput,
+  WorkReference,
   WorkRecordId,
 } from "@dohc/workspace-contracts/links";
 import { PlanUndoAgentRunInput } from "@dohc/workspace-contracts/agent-run-undo";
@@ -119,6 +120,8 @@ type CollectionVerb =
   | "collectionSetFields";
 
 type CliCommandBody =
+  | { verb: "canvasRead" }
+  | { verb: "canvasPlace"; reference: string }
   | { verb: "link"; target: CliLinkTarget }
   | { [Verb in DeclaredVerb]: { verb: Verb } & DeclaredRequestInput<Verb> }[DeclaredVerb]
   | { verb: "stopSync"; agent?: string }
@@ -2984,6 +2987,38 @@ function withDeclaredVerbs(
 
 /** Every command and verb the CLI dispatches. Help reads this table too. */
 export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclaredVerbs({
+  canvas: {
+    summary: "Inspect and add widgets in the Room that started this agent run.",
+    notes: ["Only a local agent that a person asked in a private Room can use these commands."],
+    verbs: {
+      show: {
+        verb: "canvasRead",
+        capabilityId: "canvas.read",
+        summary: "Show this canvas and its work references.",
+        operands: "",
+        parse: ({ operands }) => {
+          noExtraArgs(operands, "canvas show");
+          return { verb: "canvasRead" };
+        },
+      },
+      place: {
+        verb: "canvasPlace",
+        capabilityId: "canvas.widget.place",
+        summary: "Place an app or list without granting access.",
+        operands: "<reference>",
+        notes: [
+          "Use the 43 characters inside the work link from dohc chat link --path <folder>. For a list, supply --table there if needed. Repeating a placement returns the existing widget.",
+        ],
+        parse: ({ operands }) => {
+          const [reference, ...extra] = operands;
+          noExtraArgs(extra, "canvas place");
+          const parsed = WorkReference.safeParse(reference);
+          if (!parsed.success) return fail("Give the 43 characters inside the work link.");
+          return { verb: "canvasPlace", reference: parsed.data };
+        },
+      },
+    },
+  },
   links: { summary: "Find documents, Collections and apps behind links.", notes: [], verbs: {} },
   drawing: {
     summary: "Read, create, and edit .excalidraw drawings.",

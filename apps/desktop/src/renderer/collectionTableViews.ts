@@ -5,25 +5,8 @@ import { inputProblem, supportsSort } from "./transactionalCollectionModel";
 import { bridge } from "./bridge";
 
 const id = z.string().uuid();
-const scalar = z.union([z.string().max(4096), z.number().finite(), z.boolean(), z.null()]);
-export const CollectionTableView = z
-  .object({
-    viewId: id,
-    name: z.string().trim().min(1).max(100),
-    kind: z.enum(["table", "board", "calendar"]),
-    search: z.string().max(200),
-    groupBy: id.optional(),
-    dateField: id.optional(),
-    filters: z
-      .array(z.object({ fieldId: id, value: z.union([scalar, z.array(scalar).max(100)]) }).strict())
-      .max(20),
-    sort: z
-      .object({ fieldId: id, direction: z.enum(["asc", "desc"]) })
-      .strict()
-      .nullable(),
-  })
-  .strict();
-export type CollectionTableView = z.infer<typeof CollectionTableView>;
+export { CollectionTableView } from "@dohc/workspace-contracts/canvas";
+import { CollectionTableView } from "@dohc/workspace-contracts/canvas";
 export const CollectionTableViews = z
   .object({
     formatVersion: z.literal(1),

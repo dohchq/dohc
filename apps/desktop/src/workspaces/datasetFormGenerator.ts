@@ -28,7 +28,9 @@ export function generateDatasetFormSources(input: DatasetFormInput): {
 } {
   const revision = parseDatasetRevision(input.approvedRevision);
   if (!isShareablePath(input.appRoot) || !isPortableNamePath(input.appRoot, 900)) {
-    throw new Error("Choose a workspace folder for the form app.");
+    throw new Error(
+      "Choose a workspace folder for the form app without spaces. Try letters, numbers and dashes.",
+    );
   }
   const table = revision.definition.tables.find((table) => table.tableId === input.tableId);
   const operation = revision.definition.operations.find(

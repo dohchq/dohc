@@ -445,6 +445,12 @@
     ],
     "linksWork": [
       "work.reference.describe"
+    ],
+    "canvasRead": [
+      "canvas.read"
+    ],
+    "canvasPlace": [
+      "canvas.widget.place"
     ]
   },
   "public": {
@@ -637,6 +643,8 @@
     "direct attachment": "direct.read",
     "direct mark-read": "direct.read",
     "direct block": "direct.block",
-    "links work": "work.reference.describe"
+    "links work": "work.reference.describe",
+    "canvas show": "canvas.read",
+    "canvas place": "canvas.widget.place"
   }
 }

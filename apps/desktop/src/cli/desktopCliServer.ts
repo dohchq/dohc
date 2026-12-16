@@ -6,6 +6,8 @@ import {
   readWorkspaceHistoryOperation,
   undoWorkspaceHistoryOperation,
 } from "../workspaces/workspaceHistoryOperations";
+import { assertPrivateRoom, isLocalRoomHome } from "../workspaces/chatFileLinkScope";
+import { CliCommandError } from "./socketAdmission";
 import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
 import {
   addInboxItem,
@@ -187,6 +189,7 @@ async function settledMarkdown(rootPath: string, path: string): Promise<string> 
 }
 
 interface DesktopCliServerDependencies<State> {
+  assertTrusted?(workspace: RegistryEntry): Promise<() => void>;
   reads: DeclaredReadHandlers<WorkspaceAuthorityOperation<RegistryEntry, State>, never>;
   heldChanges: import("../workspaces/workspaceHeldChanges").WorkspaceHeldChanges;
   stopWorkspaceSync?(
@@ -1003,7 +1006,25 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           return result;
         },
       },
-      writeFiles: (files, origin, requestId) =>
+      checkRoom: (wireId) =>
+        withAttachment(async (operation) => {
+          const current = activity.engineCaptureFor(workspace.workspaceId);
+          if (
+            !current ||
+            !dependencies.assertTrusted ||
+            (await current.listVersions()).activeVersionId !== "main"
+          )
+            throw new CliCommandError("Open the owning home on Main and ask again.");
+          const trusted = await dependencies.assertTrusted(operation.workspace);
+          return () => {
+            publicationAttachment.throwIfAborted();
+            trusted();
+            const owner = findWorkspace(workspace.workspaceId);
+            if (!isLocalRoomHome(owner)) throw new CliCommandError("Choose a private local home.");
+            assertPrivateRoom(owner, wireId);
+          };
+        }),
+      writeFiles: (files, origin, requestId, guard) =>
         withAttachment(async (operation) => {
           if (sharedViewOf(workspace.workspaceId))
             throw new Error("This workspace is read-only. Write in the owning workspace.");
@@ -1013,6 +1034,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               "dohc could not start the engine for this workspace. Restart dohc to try again.",
             );
           return writeWorkspaceFilesAs(operation, files, agentWriteAuthor(origin), {
+            ...guard,
             capture: current,
             requestId,
           });
@@ -1702,7 +1724,11 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         notifyRenderer({
           workspaceId: workspace.workspaceId,
           chatChanged: true,
-          ...(change === "chat" ? { paths: [] } : {}),
+          ...(change === "chat"
+            ? { paths: [] }
+            : typeof change === "object"
+              ? { paths: [change.path] }
+              : {}),
         });
         activity.queueCloudSync(workspace.workspaceId);
       },

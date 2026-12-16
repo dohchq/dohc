@@ -1207,6 +1207,14 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
     })
     .strict(),
   z.object({ ...requestBase, verb: z.literal("groups"), args: groupsArgsSchema }).strict(),
+  z.object({ ...requestBase, verb: z.literal("canvasRead"), args: groupsArgsSchema }).strict(),
+  z
+    .object({
+      ...requestBase,
+      verb: z.literal("canvasPlace"),
+      args: z.strictObject({ ...argsBase, reference: WorkReference }),
+    })
+    .strict(),
   z.object({ ...requestBase, verb: z.literal("link"), args: linkArgsSchema }).strict(),
   z
     .object({ ...requestBase, verb: z.literal("groupCreate"), args: groupCreateArgsSchema })
@@ -1446,6 +1454,8 @@ export const CLI_CAPABILITIES = distinct(
   ),
   {
     stopSync: ["workspace.sync.stop"],
+    canvasRead: ["canvas.read"],
+    canvasPlace: ["canvas.widget.place"],
     link: ["work.reference.make"],
     shareCopy: ["share.copy.read"],
     shareAgents: ["share.link.agents.list"],
@@ -3087,6 +3097,17 @@ export const cliResultSchemas = distinct(
         .strict(),
       rawFailureSchema,
     ]),
+    canvasRead: z.strictObject({
+      title: z.string(),
+      folder: z.string(),
+      references: z.array(WorkReference),
+    }),
+    canvasPlace: z.strictObject({
+      title: z.string(),
+      widgetId: z.uuid(),
+      status: z.enum(["placed", "already-present"]),
+      link: z.string().regex(/^@\[work:[A-Za-z0-9_-]{43}\]$/),
+    }),
     // `link` goes in a message body as it is, and shows as a chip that opens
     // what it names for anyone who can see it.
     link: z

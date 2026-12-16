@@ -19,7 +19,11 @@ import { NOTICE_BODY_MAX_CHARS, NOTICE_TITLE_MAX_CHARS } from "@dohc/workspace-c
 import { cutText } from "@dohc/workspace-contracts/names";
 import type { PostNoticeInput } from "../notices/noticeStore";
 import type { OwedRunNotices } from "./owedRunNotices";
-import { assertPrivateRoom, type RoomWorkspace } from "../workspaces/chatFileLinkScope";
+import {
+  assertPrivateRoom,
+  isLocalRoomHome,
+  type RoomWorkspace,
+} from "../workspaces/chatFileLinkScope";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { isCanvasFolder } from "../canvasFolder";
 import { agentMemoryId, type AgentMemory, type MemoryTurn } from "./agentMemory";
@@ -280,6 +284,7 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   listSyncWorkspaces(): ChatDispatchWorkspace[];
   chatStoreFor(workspace: ChatDispatchWorkspace): LinkedChatStore;
   roomWorkspace?(workspaceId: string): RoomWorkspace | null;
+  roomOnMain?(workspace: ChatDispatchWorkspace): Promise<boolean>;
   dispatchStoreFor(workspace: ChatDispatchWorkspace): AwaitableAgentDispatchStore;
   // The person's agents, in the order the settings file lists them.
   readDispatchAgents(): Promise<Agent[]>;
@@ -311,6 +316,7 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
       agentRunId: string;
       depth: number;
       dispatch: AgentRunDispatch;
+      room?: { wireId: string; folder: string };
       threadId?: string;
       secret: string;
     } | null,
@@ -471,6 +477,18 @@ function replyToolCall(
   return `the \`dohc_reply_to_chat\` tool of the \`${serverName(tool)}\` MCP server with \`threadId\` \`${threadId}\` and \`runId\` \`${runId}\``;
 }
 
+function roomInstructions(form: ReplyForm) {
+  const tools =
+    form === "mcp"
+      ? "Inspect this canvas with dohc_read_canvas and resolve its references with dohc_links_work. Use dohc_detect_apps and dohc_dataset list/describe to find reusable work. Read dohc://guides/apps and dohc://guides/collections for the formats. Use dohc_dataset create for new lists and set unique explicitly on each field. For a visitor form, createForm requires a link-eligible create operation. Pass a datasetPath ending in /dataset.json and an appRoot without spaces. Bind only the submitted fields. For owner-only writes, use dohc_create_app with an owner operation. Use it for custom apps too. Edit the frontend with dohc_write_file, then run dohc_publish_app action verifyFrontend. Call dohc_link with the app or list folder, then dohc_place_widget with its reference. "
+      : "Use dohc canvas show, dohc links work, dohc dataset and dohc app verifyFrontend. Get a work reference with dohc chat link --path <folder>, then run dohc canvas place <reference>. ";
+  return (
+    "You are working in a private canvas Room. When asked to build or change an app, make it here. " +
+    tools +
+    "Use existing records and authorized files where relevant. Keep existing paths and bindings. Create new reusable apps and durable lists in separate folders at the home root in your Library outside the canvas. Store records in Data Collections, using approved operations. Give the list an owner-only read operation. Keep private reads out of visitor forms. Edit the actual app source with current file hashes. Never edit canvas.dohc.json directly. Verify the frontend and place the app here, including after changes. A dry run can check form startup and inputs. Leave actual submission to the owner after review. Place a list too when requested. Do not approve, publish or share it. Do not suggest syncing the home to publish an app. Report the returned work link, what you verified, and what still needs Review and open app or Review changes. If a step fails, say what was saved and how to finish. "
+  );
+}
+
 // A Claude Code run loads only the person's own Claude Code settings
 // (claudeCodeTool.ts), a Codex run doesn't trust the workspace
 // (codexRunConfig.ts), and an OpenCode run loads none of the workspace's
@@ -486,6 +504,7 @@ function buildRunnerPrompt(
   runId: string,
   tool: AgentLaunchProfile["tool"] | undefined,
   dohcTools: RunDohcTools,
+  inRoom = false,
 ): string {
   const form = replyFormFor(tool);
   const instructionsFile = tool ? profileTool(tool).instructions : "";
@@ -493,13 +512,17 @@ function buildRunnerPrompt(
     form === "mcp" && dohcTools === "all"
       ? `To make and change things in this workspace, such as files, documents, Collections and their records, and chats, use the tools of the \`${serverName(tool)}\` MCP server. `
       : "";
+  const canvas = inRoom ? roomInstructions(form) : "";
   const approvals =
-    form === "mcp"
+    form === "mcp" && !inRoom
       ? "Nobody can approve actions during this run, so anything that needs approval is refused. Do what you can without it. "
       : "";
   const report =
     form === "mcp"
-      ? "When you finish, say what you made or changed, by name, and write each file as `@[path]`, with its path from the workspace root, so a person can open it. Answer a quick question in a few sentences. For building or debugging work, also say what works now and what is left, in short lines or a list. Leave out tool logs. For each thing you couldn't do, write one line: what you couldn't do, then dohc's reason. Don't ask the person to approve anything, change a setting, or share their screen. "
+      ? "When you finish, say what you made or changed, by name, and write each file as `@[path]`, with its path from the workspace root, so a person can open it. Answer a quick question in a few sentences. For building or debugging work, also say what works now and what is left, in short lines or a list. Leave out tool logs. For each thing you couldn't do, write one line: what you couldn't do, then dohc's reason. " +
+        (inRoom
+          ? ""
+          : "Don't ask the person to approve anything, change a setting, or share their screen. ")
       : "Report outcomes, not tool logs. ";
   const links =
     form === "mcp" && dohcTools === "all"
@@ -522,7 +545,7 @@ function buildRunnerPrompt(
 
 ## Report contract
 
-${instructionsFile}Work on the request represented by this thread. ${workspaceTools}${approvals}${report}${links}${replyInstruction}${quiet} On long tasks, post progress the way a teammate would. ${decisionInstruction}`;
+${instructionsFile}Work on the request represented by this thread. ${workspaceTools}${canvas}${approvals}${report}${links}${replyInstruction}${quiet} On long tasks, post progress the way a teammate would. ${decisionInstruction}`;
 }
 
 export function createChatDispatchService(options: ChatDispatchServiceOptions) {
@@ -1349,14 +1372,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       const update = await updateNeeded(profile);
       if (update) throw new Error(`update ${update} or later to use this agent`);
       const secret = runSecret();
-      await options.setRunAttribution(workspace, {
-        agentId: agent.id,
-        agentRunId: claim.run.runId,
-        depth: claim.chainDepth,
-        dispatch: "run",
-        threadId: claim.run.threadId,
-        secret,
-      });
       // Only people's own messages, which only the owner's send records,
       // start a run at depth 0. A run an automation started gets the reply
       // tool and can't write.
@@ -1380,6 +1395,17 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         if (roomId) assertPrivateRoom(options.roomWorkspace?.(workspaceId) ?? null, roomId);
       };
       checkRoom();
+      await options.setRunAttribution(workspace, {
+        agentId: agent.id,
+        agentRunId: claim.run.runId,
+        depth: claim.chainDepth,
+        dispatch: "run",
+        threadId: claim.run.threadId,
+        ...(roomId && source.channel?.folderPath
+          ? { room: { wireId: roomId, folder: source.channel.folderPath } }
+          : {}),
+        secret,
+      });
       const markdown = await buildRunnerThreadContext({
         dispatchStore: dispatch,
         source,
@@ -1439,6 +1465,10 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           claim.run.runId,
           profile?.tool,
           dohcTools,
+          !!roomId &&
+            dohcTools === "all" &&
+            isLocalRoomHome(options.roomWorkspace?.(workspaceId) ?? null) &&
+            (await options.roomOnMain?.(workspace)) === true,
         ),
         runSecret: secret,
         // A reply-only Codex run checks its servers first, and dohc can start

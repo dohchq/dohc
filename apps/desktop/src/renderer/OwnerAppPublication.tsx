@@ -301,10 +301,12 @@ function useFormRecords(
 // checkLocal captures waiting edits before it reads an approved app's source, so a burst of saves in the app's folder,
 // as an agent's edit makes, runs one check once the folder settles.
 const REVIEW_STATUS_SETTLE_MS = 1000;
-function useReviewStatus(props: ControlProps): ReviewStatus {
-  const { workspaceId, appRoot } = props;
-  const versionId = props.version?.id ?? "main";
-  const enabled = !!props.showStatus && !props.hideTrigger && !props.open && !props.disabled;
+export function useReviewStatus(
+  workspaceId: string,
+  appRoot: string,
+  enabled: boolean,
+  versionId = "main",
+): ReviewStatus {
   const { value, retry } = useWorkspaceQuery<ReviewStatus>(useWorkspaceSession(), {
     key: `app-review-status:${workspaceId}:${versionId}:${appRoot}`,
     manual: true,
@@ -352,7 +354,7 @@ function useReviewStatus(props: ControlProps): ReviewStatus {
       clearTimeout(settling);
     };
   }, [enabled, retry, workspaceId, appRoot]);
-  return props.showStatus ? (value ?? null) : null;
+  return value ?? null;
 }
 
 export function OwnerAppReviewDialog(
@@ -367,7 +369,13 @@ export function OwnerAppReviewDialog(
 }
 
 function PublicationControl(props: ControlProps) {
-  const review = useReviewStatus(props);
+  const statusQuery = useReviewStatus(
+    props.workspaceId,
+    props.appRoot,
+    !!props.showStatus && !props.hideTrigger && !props.open && !props.disabled,
+    props.version?.id,
+  );
+  const review = props.showStatus ? statusQuery : null;
   const status = review?.status;
   const records = useFormRecords(props, review?.approval ?? null);
   const reviewHost = useContext(AppReviewCollectionContext);

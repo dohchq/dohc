@@ -80,6 +80,11 @@ const generate = (input: Partial<DatasetFormInput> = {}) =>
   });
 
 describe("dataset form generation", () => {
+  it("explains how to fix a folder name with spaces", () => {
+    expect(() => generate({ appRoot: "My Form" })).toThrow(/without spaces/);
+    expect(generate({ appRoot: "my-form" }).files["app.publish.json"]).toBeDefined();
+  });
+
   it("emits a deterministic frontend-only binding and compiles without private sources", async () => {
     const { files } = generate();
     expect(generate().files).toEqual(files);

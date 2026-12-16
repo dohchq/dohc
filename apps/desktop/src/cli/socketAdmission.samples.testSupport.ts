@@ -206,6 +206,8 @@ export const SOCKET_SAMPLES: {
 
   // Chat.
   groups: [{}],
+  canvasRead: [{}],
+  canvasPlace: [{ reference: "A".repeat(43) }],
   link: [
     { target: { kind: "path", path: "a.md" } },
     { target: { kind: "group", group: "general" } },
