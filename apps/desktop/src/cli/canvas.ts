@@ -89,6 +89,8 @@ export async function roomCanvas(
     }
     if (layout.id !== id || layout.roomId !== room.wireId)
       throw new CliCommandError("The canvas and Room no longer match. Reopen the intended canvas.");
+    if (layout.deleted)
+      throw new CliCommandError("This canvas was deleted. Restore it in Canvases before using it.");
     check();
     const { title, cards } = layout;
     if (!reference)

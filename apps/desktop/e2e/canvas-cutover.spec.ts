@@ -32,6 +32,74 @@ type Bridge = Pick<
   | "workspaceMembers"
 >;
 
+test("@canvas-cutover @canvas-tab-actions delete and restore canvases without losing the Room or files", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "notes.md", contents: "Keep me" }]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const action = (name: string) => page.getByRole("menuitem", { name, exact: true });
+    await openWorkspaceFromFirstRun(page, workspace);
+    await button("New canvas").click();
+    await page.getByTestId("chats-lane-composer").fill("Bring this back");
+    await button("New canvas").click();
+    await expect(button("Canvases")).toHaveText("Canvas 2");
+    await button("Canvas").click({ button: "right" });
+    await expect(action("Delete canvas")).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("canvas-tab-menu.png") });
+    await action("Pin").click();
+    await expect(page.locator(".cv-tabs button").first()).toHaveText("Canvas");
+    await button("Canvas").press("Shift+F10");
+    await expect(action("Unpin")).toBeFocused();
+    await action("Rename").click();
+    await page.getByLabel("Canvas name").fill("Fair");
+    await button("Save").click();
+    await expect(button("Canvases")).toHaveText("Canvas 2");
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await button("Fair").click({ button: "right" });
+    await action("Delete canvas").click();
+    await expect(page.getByRole("dialog", { name: "Delete “Fair”?" })).toBeVisible();
+    await button("Cancel").click();
+    await button("Fair").click({ button: "right" });
+    await action("Settle canvas").click();
+    await expect(button("Canvases")).toHaveText("Canvas 2");
+    await button("Canvases").click();
+    await page.getByRole("button", { name: /^Settled/ }).click();
+    await button("Delete Fair").click();
+    await button("Delete").click();
+    await expect(page.getByTestId("workspace-shell-notice")).toContainText(
+      "Moved “Fair” to Deleted",
+    );
+    await expect(button("Canvases")).toHaveText("Canvas 2");
+    await button("Canvas 2").click({ button: "right" });
+    await action("Delete canvas").click();
+    await button("Delete").click();
+    await expect(button("Deleted canvases")).toBeVisible();
+    await page.getByTestId("workspace-shell-notice").getByRole("button", { name: "Undo" }).click();
+    await expect(button("Canvases")).toHaveText("Canvas 2");
+    await button("Canvas menu").click();
+    await button("Delete canvas").click();
+    await button("Delete").click();
+    await expect(button("Deleted canvases")).toBeVisible();
+    await desktop.close();
+    desktop = await launchDesktopApp({ workspace });
+    const reopened = desktop.page;
+    await reopened.getByRole("button", { name: "Deleted canvases" }).click();
+    await reopened.getByRole("button", { name: "Restore Fair" }).click();
+    await expect(reopened.getByRole("button", { name: "Canvases", exact: true })).toHaveText(
+      "Fair",
+    );
+    await expect(reopened.getByTestId("chats-lane-composer")).toHaveValue("Bring this back");
+    await expect(reopened.locator(".cv-tabs button")).toHaveCount(1);
+    expect(await readFile(join(workspace.rootPath, "notes.md"), "utf8")).toBe("Keep me");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("@canvas-cutover @canvas-cutover-home existing home with zero canvases opens files outside canvas folders, survives restart, and restores with Undo", async () => {
   test.setTimeout(180_000);
   const temp = await createTempWorkspace();

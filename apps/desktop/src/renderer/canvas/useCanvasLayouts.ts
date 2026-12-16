@@ -102,6 +102,7 @@ export function useCanvasLayouts(
     savedDrafts(workspaceId, prefix, written.current),
   );
   const writers = useRef(new Map<string, Promise<void>>());
+  const changing = useRef(new Set<string>());
   const live = useRef(true);
   const paused = useRef(new Map<string, "merge" | "replace">());
   const copies = useRef(new Map<string, Checkpoint>());
@@ -186,7 +187,8 @@ export function useCanvasLayouts(
     return before.cards.some(
       (c) =>
         apps.current.some((v) => v.key === before.id + "/" + c.id) &&
-        !after.cards.some((next) => next.id === c.id && next.reference === c.reference),
+        (after.deleted ||
+          !after.cards.some((next) => next.id === c.id && next.reference === c.reference)),
     );
   }
 
@@ -358,9 +360,68 @@ export function useCanvasLayouts(
     }
   }
 
+  function finishWrite(canvas: string) {
+    writers.current.delete(canvas);
+    changing.current.delete(canvas);
+    notifyPendingEditorDraftSettled();
+    if (live.current) {
+      if (pending.current.has(canvas)) reads.schedule();
+      setSaving((n) => n - 1);
+    }
+  }
+
+  // Unlike a drag, closing a canvas must wait for the exact layout the person confirmed.
+  async function setDeleted(record: CanvasRecord, deleted: boolean) {
+    const { id } = record.layout;
+    if (!live.current) return;
+    if (
+      writers.current.has(id) ||
+      paused.current.has(id) ||
+      copies.current.has(id) ||
+      unavailable.includes(id)
+    )
+      throw Error("Finish saving or reviewing this canvas first.");
+    if (written.current.get(id)?.hash !== record.hash || !!record.layout.deleted === deleted)
+      throw new LayoutConflict();
+    const layout = { ...record.layout };
+    if (deleted) layout.deleted = true;
+    else delete layout.deleted;
+    changing.current.add(id);
+    setSaving((n) => n + 1);
+    const job = saveCanvas(workspaceId, layout, record.hash).then((hash) => {
+      const saved = { ...record, layout, hash };
+      written.current.set(id, saved);
+      publish(saved);
+      if (live.current)
+        setRecoveries((all) => all.map((r) => (r.draft.id === id ? { ...r, disk: saved } : r)));
+      return saved;
+    });
+    writers.current.set(
+      id,
+      job.then(
+        () => {},
+        () => {},
+      ),
+    );
+    try {
+      return await job;
+    } catch (cause) {
+      if (live.current) refreshLayouts([marker(id)]);
+      throw cause;
+    } finally {
+      finishWrite(id);
+    }
+  }
+
   function edit(canvas: string, change: (layout: Layout) => Layout, restore?: Recovery) {
     const record = latest.current.get(canvas);
-    if (!record || !live.current) return;
+    if (
+      !record ||
+      !live.current ||
+      changing.current.has(canvas) ||
+      (record.layout.deleted && !restore)
+    )
+      return;
     const layout = change(record.layout);
     if (layout === record.layout) return;
     if (!Layout.safeParse(layout).success || !sameCanvas(record.layout, layout)) {
@@ -428,19 +489,13 @@ export function useCanvasLayouts(
             );
         });
       })
-      .finally(() => {
-        writers.current.delete(canvas);
-        notifyPendingEditorDraftSettled();
-        if (live.current) {
-          if (pending.current.has(canvas)) reads.schedule();
-          setSaving((n) => n - 1);
-        }
-      });
+      .finally(() => finishWrite(canvas));
     writers.current.set(canvas, job);
   }
 
   return {
     records,
+    setDeleted,
     edit,
     insert,
     saving,

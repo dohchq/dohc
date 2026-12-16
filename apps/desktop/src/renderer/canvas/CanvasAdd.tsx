@@ -64,6 +64,7 @@ type PickerProps = {
   search?: boolean;
   initialSection?: Section;
   onOpenCanvas?: (folder: string) => void;
+  deletedFolders?: ReadonlySet<string>;
   filePath?: string;
   preview?: (path: string) => ReactNode;
 };
@@ -292,6 +293,7 @@ export function CanvasAdd({
   search: spotlight,
   initialSection,
   onOpenCanvas,
+  deletedFolders,
 }: PickerProps) {
   const [section, setSection] = useState<Section>(
     filePath ? "Files" : (initialSection ?? "Library"),
@@ -343,7 +345,8 @@ export function CanvasAdd({
       (!needle || `${label} ${path}`.toLowerCase().includes(needle));
     if (spotlight && onOpenCanvas) {
       for (const [path, title] of ctx.canvasTitles ?? []) {
-        if (matches(path, title)) items.push({ folder: path, title, canvas: true });
+        if (!deletedFolders?.has(path) && matches(path, title))
+          items.push({ folder: path, title, canvas: true });
       }
     }
     if (browsing) {
@@ -422,6 +425,7 @@ export function CanvasAdd({
     tables.value,
     spotlight,
     onOpenCanvas,
+    deletedFolders,
     ctx.canvasTitles,
     section,
     layout,

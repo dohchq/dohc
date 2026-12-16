@@ -59,12 +59,13 @@ function bind(
   data: WorkspaceData,
   { id, view }: ReturnType<typeof markers>[number],
   groups: readonly ChatGroup[],
-): ConnectedCanvas {
+): ConnectedCanvas | null {
   const state = data.state(view);
   const value = fresh(state);
   if (!value) return { id, status: state.problem ? "error" : "loading" };
   if (value.status !== "ready") return { id, status: value.status };
   const { layout } = value;
+  if (layout.deleted) return null;
   const { roomId } = layout;
   const matches = groups.filter((group) => group.channelWireId === roomId);
   const group = matches[0];
@@ -110,7 +111,7 @@ export function connectedCanvases(
     const problem = files.problem ?? chats.problem ?? data.feed().problem;
     const groups = fresh(chats);
     const ready = !problem && fresh(files) && groups;
-    const rows = ready ? listed().map((entry) => bind(data, entry, groups)) : [];
+    const rows = ready ? listed().flatMap((entry) => bind(data, entry, groups) ?? []) : [];
     const next: Inventory = {
       status: problem ? "error" : ready ? "ready" : "loading",
       workspaceId: data.workspaceId,

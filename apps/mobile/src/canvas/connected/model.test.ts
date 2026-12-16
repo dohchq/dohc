@@ -97,6 +97,17 @@ it("keeps repeated placements and binds only the exact wire, folder and chat Gro
   expect(rows()).toEqual([{ id, status: "locked" }]);
 });
 
+it("hides a deleted canvas and observes its restoration without a listing change", async () => {
+  const { open, server } = fixture();
+  const { model, rows } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  server.on("POST", prefix + "readText", read({ ...layout, deleted: true }), read(layout));
+  await model.refresh();
+  expect(rows()).toEqual([]);
+  await model.refresh();
+  expect(rows()[0]).toMatchObject({ status: "ready", layout });
+});
+
 it("rejects archived, incomplete, malformed and inaccessible entries", async () => {
   const { open, server } = fixture();
   const { model, rows } = open();
