@@ -101,12 +101,16 @@ final class ConversationWakeTests: XCTestCase {
     // Chat opens at the end. Iris's retry on the last message must be reachable without scrolling.
     func tapRetry() throws {
       let button = try XCTUnwrap(pill(app, "Try on another computer", under: line), "Iris's line should offer a retry")
-      let hittable = button.wait(for: \.isHittable, toEqual: true, timeout: 5)
-      let frame = button.frame
-      let field = app.textViews["Message #planning"].frame
-      print("Iris retry button \(frame), message field \(field), hittable \(hittable)")
-      XCTAssertTrue(hittable, "Iris's retry should be tappable without scrolling")
-      XCTAssertLessThanOrEqual(frame.maxY, field.minY, "The retry should be above the message field")
+      let field = app.textViews["Message #planning"]
+      // XCTest can abort the test when asked for a hit point outside the screen.
+      let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        let frame = button.frame
+        return !frame.isEmpty && app.frame.contains(frame) && frame.maxY <= field.frame.minY
+      }, object: nil)
+      let result = XCTWaiter().wait(for: [visible], timeout: 5)
+      print("Iris retry button \(button.frame), message field \(field.frame), screen \(app.frame)")
+      XCTAssertEqual(result, .completed, "Iris's retry should be above the message field.\n\(app.debugDescription)")
+      XCTAssertTrue(button.isHittable, "Iris's retry should be tappable without scrolling")
       button.tap()
     }
 
