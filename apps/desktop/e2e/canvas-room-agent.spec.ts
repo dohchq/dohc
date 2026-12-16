@@ -10,7 +10,6 @@ const first =
   "Build an editable Requests form headed “Ask the garden team” and a private Requests list. Use required Name and Request text fields, without defaults or uniqueness. Keep the list read owner-only. Use createForm and bind the form only to records.create, a link-eligible create operation for those two fields. Verify the frontend and put both on this canvas. Leave approval and publication to me.";
 const second =
   "Find the existing Requests app and list in my Library. Reuse both on this canvas. Change the form heading to the text in headline.txt and verify the result. Keep the same records and access. Leave approval to me.";
-const picker = (page: Page) => page.getByRole("button", { name: /^Room agent,/ });
 const currentRoom = (page: Page) => page.locator("[data-current-canvas] [data-canvas-room]");
 const composer = (page: Page) => currentRoom(page).getByTestId("chats-lane-composer");
 
@@ -21,22 +20,17 @@ async function ask(page: Page, name: string, prompt: string) {
     ? await current.getAttribute("data-current-canvas")
     : null;
   await page.getByRole("button", { name: "New canvas", exact: true }).click();
-  const title = page.getByLabel("Canvas name");
   await expect(
-    title.or(
-      page.locator('[data-current-canvas]:not([data-current-canvas="' + previous + '"]) .cv-stage'),
-    ),
+    page.locator('[data-current-canvas]:not([data-current-canvas="' + previous + '"]) .cv-stage'),
   ).toBeVisible();
-  if (await title.isVisible()) {
-    await title.fill(name + " desk");
-    await page.getByRole("button", { name: "Create", exact: true }).click();
-    await page.getByRole("button", { name: "Add", exact: true }).click();
-    await page.getByRole("button", { name: /^Room/ }).click();
-  }
-  const agent = picker(page);
-  await agent.click();
-  await page.getByTestId("room-agents").getByText(name, { exact: true }).click();
   const box = composer(page);
+  await expect(box).toBeFocused();
+  const agent = currentRoom(page).getByRole("button", { name: "Room agent, Nova", exact: true });
+  await expect(agent).toBeVisible();
+  if (name !== "Nova") {
+    await agent.click();
+    await page.getByTestId("room-agents").getByText(name, { exact: true }).click();
+  }
   await box.fill(prompt);
   await box.press("Enter");
   await expect(box).toHaveValue("");
