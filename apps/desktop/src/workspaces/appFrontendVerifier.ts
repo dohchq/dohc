@@ -961,7 +961,17 @@ export async function createDryRunAppHost(
       }
       if (datasetCapabilities.length > 0) {
         const readOnlyPreview = candidate.versionId !== "main";
-        if (action === "upload" || action === "attempt") {
+        // Generated forms check for an unfinished response at startup. The launch
+        // host already parsed the attempt. Authorize its operation just like an
+        // invoke, but never read or change the person's pending submissions.
+        const lookup =
+          action === "attempt" &&
+          !readOnlyPreview &&
+          raw !== null &&
+          typeof raw === "object" &&
+          "action" in raw &&
+          (raw.action === "resume" || raw.action === "get");
+        if (action === "upload" || (action === "attempt" && !lookup)) {
           failBackend(
             op,
             rawOpName,
@@ -969,11 +979,11 @@ export async function createDryRunAppHost(
             readOnlyPreview ? PREVIEW_READ_ONLY : `${op} is unavailable in dry-run verification.`,
             readOnlyPreview
               ? "Merge this version into Main before testing writes, uploads, or attempts."
-              : "Avoid invoking file uploads or pending attempts during dry-run verification.",
+              : "Avoid file uploads and changes to pending submissions during dry-run verification.",
             readOnlyPreview ? PREVIEW_READ_ONLY : "Unsupported in dry-run verification.",
           );
         }
-        if (action !== "invoke" && action !== "query") {
+        if (action !== "invoke" && action !== "query" && !lookup) {
           failBackend(
             op,
             rawOpName,
@@ -983,7 +993,12 @@ export async function createDryRunAppHost(
             "This app is not approved for document Collection access.",
           );
         }
-        const parsed = parseAppBackendInvokeRequest(raw);
+        let invocation = raw;
+        if (lookup) {
+          const { action: _lookup, ...identity } = raw;
+          invocation = { ...identity, input: {}, idempotencyKey: "attempt" };
+        }
+        const parsed = parseAppBackendInvokeRequest(invocation);
         let selectedCapability: AppDatasetCapability;
         try {
           selectedCapability = selectDatasetCapability(datasetCapabilities, parsed.dataset);
@@ -991,7 +1006,7 @@ export async function createDryRunAppHost(
           const message =
             error instanceof Error ? error.message : "This Collection is not approved for the app.";
           failBackend(
-            "backend.invoke",
+            op,
             parsed.operation,
             "operation_not_approved",
             parsed.dataset
@@ -1008,7 +1023,7 @@ export async function createDryRunAppHost(
         if (!operation || ((action === "query" || readOnlyPreview) && !operation.readOnly)) {
           const previewWrite = Boolean(operation && readOnlyPreview && !operation.readOnly);
           failBackend(
-            "backend.invoke",
+            op,
             parsed.operation,
             "operation_not_approved",
             previewWrite
@@ -1027,13 +1042,25 @@ export async function createDryRunAppHost(
         const held = heldFor(selectedCapability.datasetId);
         if (member && !held?.operations.includes(operation.name)) {
           failBackend(
-            "backend.invoke",
+            op,
             parsed.operation,
             "operation_not_approved",
             `This member cannot run "${parsed.operation}".`,
             "Grant the action to the member's level in the Collection's workspace defaults or with a data grant, or keep the app from calling it for members. Owner-only actions never run for members.",
             "This action is not approved for the app.",
           );
+        }
+        if (lookup) {
+          if (operation.readOnly)
+            failBackend(
+              op,
+              parsed.operation,
+              "operation_not_approved",
+              "Only write operations can have pending submissions.",
+              "Use a declared write operation.",
+              "This action cannot have pending submissions.",
+            );
+          return { attempt: null };
         }
         const restricted = selectedCapability.createFields?.find(
           (entry) => entry.operationId === operation.operationId,
