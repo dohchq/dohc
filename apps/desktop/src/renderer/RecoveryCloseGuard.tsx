@@ -1,6 +1,10 @@
 import { Power, RefreshCw, RotateCw, X, type LucideIcon } from "lucide-react";
 import { hasPendingYDocDeliveries, settleYDocDeliveries } from "./pendingYDocDeliveries";
-import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "./pendingEditorDrafts";
+import {
+  hasPendingEditorDrafts,
+  onPendingEditorDraftSettled,
+  settlePendingEditorDrafts,
+} from "./pendingEditorDrafts";
 import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import type { UpdateActionResult } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
@@ -248,12 +252,31 @@ const DOCUMENTS = {
   settling: true,
 };
 
+// The host knows which guests are open, but cannot verify that a form
+// inside one was saved. Never read the form or persist its contents.
+const canvasApps = new Map<string, ExitRisk>();
+const appListeners = new Set<() => void>();
+export function registerCanvasApp(key: string, label: string) {
+  canvasApps.set(key, {
+    key,
+    label,
+    reason: "Save any unfinished forms in this app first.",
+    settling: false,
+  });
+  for (const refresh of appListeners) refresh();
+  return () => {
+    canvasApps.delete(key);
+    for (const refresh of appListeners) refresh();
+  };
+}
+
 function changesAtRisk(): ExitRisk[] {
   return [
     ...(hasPendingYDocDeliveries() || hasPendingEditorDrafts() ? [DOCUMENTS] : []),
     ...collectionFieldWritesAtRisk(),
     ...tableChangesAtRisk(),
     ...pendingSendsAtRisk(),
+    ...canvasApps.values(),
   ];
 }
 
@@ -455,7 +478,10 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   const [, refresh] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     if (!warningOpen) return;
+    appListeners.add(refresh);
     const stops = [
+      () => appListeners.delete(refresh),
+      onPendingEditorDraftSettled(refresh),
       subscribeToCollectionFieldWrites(refresh),
       subscribeToTableChanges(refresh),
       subscribeToPendingSends(refresh),

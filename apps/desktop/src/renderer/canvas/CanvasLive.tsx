@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
+import { registerCanvasApp } from "../RecoveryCloseGuard";
 import { createPortal } from "react-dom";
 import { AppViewBody, useAppView } from "../AppView";
 import { bridge } from "../bridge";
@@ -70,6 +71,14 @@ function CanvasApp({
       clear() {},
     },
   });
+  const launch = view.state.status === "open" ? view.state.launch : null;
+  useLayoutEffect(() => {
+    if (launch !== null)
+      return registerCanvasApp(
+        "canvas-app:" + view.viewId + ":" + launch,
+        title + " · " + ctx.title,
+      );
+  }, [launch, view.viewId, title, ctx.title]);
   return (
     <div className="cv-live">
       {view.ended && (

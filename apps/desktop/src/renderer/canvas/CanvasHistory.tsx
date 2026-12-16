@@ -88,8 +88,9 @@ function Timeline({ ctx }: Props) {
     <section className="cv-history">
       <div>
         <p>
-          Saved layouts and files in <strong>{ctx.title}</strong>. Changes inside apps and tables
-          aren’t included.
+          Saved layouts and files in <strong>{ctx.title}</strong>. Open a file to see its current
+          contents. Changes inside apps, lists and files stored elsewhere aren’t included. To put a
+          removed widget back, use Undo after removal or add it again from the Library.
         </p>
         <button
           className="cv-icon"

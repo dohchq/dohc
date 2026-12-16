@@ -20,6 +20,9 @@ type StoredOrphanedDraft = {
   recovery?: DraftRecoveryIdentity;
 };
 const files = new Map<string, string>();
+export function* draftFiles() {
+  for (const [key, raw] of files) yield { key, raw, value: parse(raw) };
+}
 const fileListeners = new Set<() => void>();
 // Numeric handles belong to this renderer. Each durable recovery owns one file,
 // so another window never rewrites a file holding this window's work.

@@ -16,6 +16,7 @@ import {
 import { AppErrorBoundary } from "./ErrorBoundary";
 import {
   RecoveryCloseGuard,
+  registerCanvasApp,
   requestGuardedUpdateInstall,
   resetGuardedExits,
 } from "./RecoveryCloseGuard";
@@ -130,6 +131,38 @@ afterEach(async () => {
 // announces it first and carries the recovery list, so the warning offers
 // the very actions it demands.
 describe("RecoveryCloseGuard", () => {
+  it("keeps open canvas forms through a cancelled quit and releases only the closed view", async () => {
+    const rounds = roundBridge();
+    render(
+      <RecoveryCloseGuard>
+        <div />
+      </RecoveryCloseGuard>,
+    );
+    await rounds.ready();
+    const first = registerCanvasApp("first", "Orders · Shop");
+    const second = registerCanvasApp("second", "Orders · Fair");
+    try {
+      rounds.request(1, "quit");
+      await screen.findByText("Orders · Shop");
+      act(() => first());
+      expect(screen.queryByText("Orders · Shop")).toBeNull();
+      expect(screen.getByText("Orders · Fair")).toBeTruthy();
+      await userEvent.setup().click(screen.getByTestId("recovery-close-goback"));
+      expect(rounds.answers()).toEqual([
+        { roundId: 1, decision: "hold" },
+        { roundId: 1, decision: "cancel" },
+      ]);
+      const event = new Event("beforeunload", { cancelable: true });
+      act(() => {
+        window.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(true);
+      await userEvent.setup().click(screen.getByTestId("recovery-close-goback"));
+    } finally {
+      first();
+      second();
+    }
+  });
   it("warns before closing while set-aside edits exist, offers the list, and closes on 'Close anyway'", async () => {
     const user = userEvent.setup();
     noteWorkspaceLabel("ws-1", "Personal notes");

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { WorkReference } from "@dohc/workspace-contracts/links";
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
+import { isCanvasFolder } from "../../canvasFolder";
 import { bridge } from "../bridge";
 import { CollectionTableView } from "../collectionTableViews";
 import type { Source } from "./types";
@@ -39,7 +40,14 @@ export const Layout = z.strictObject({
 export type Layout = z.infer<typeof Layout>;
 export type CanvasRecord = { layout: Layout; hash: string; channel: ChatChannelRecord };
 export const canvasFolder = (id: string) => "canvas-" + id;
-const marker = (id: string) => canvasFolder(id) + "/canvas.dohc.json";
+export const marker = (id: string) => canvasFolder(id) + "/canvas.dohc.json";
+export function markerId(path: string) {
+  const name = bridge().platform === "win32" ? path.toLowerCase().replaceAll("\\", "/") : path;
+  const folder = name.split("/")[0]!;
+  return isCanvasFolder(folder) && name === folder + "/canvas.dohc.json"
+    ? folder.slice("canvas-".length)
+    : undefined;
+}
 const identity = (channel: ChatChannelRecord) => channel.wireId ?? channel.id;
 const print = (layout: Layout) => JSON.stringify(Layout.parse(layout), null, 2) + "\n";
 
@@ -60,10 +68,16 @@ async function readLayout(workspaceId: string, id: string) {
     workspaceId,
     relativePath: marker(z.uuid().parse(id)),
   });
-  if (result.truncated) throw Error("This canvas is too large to open.");
-  const layout = Layout.parse(JSON.parse(result.text));
-  if (layout.id !== id) throw Error("The layout belongs to a different canvas.");
-  return { layout, hash: result.contentHash };
+  try {
+    if (result.truncated) throw Error("This canvas is too large to open.");
+    const layout = Layout.parse(JSON.parse(result.text));
+    if (layout.id !== id) throw Error("The layout belongs to a different canvas.");
+    return { layout, hash: result.contentHash };
+  } catch (cause) {
+    throw new OccupiedFolder("This folder contains a different or unreadable canvas layout.", {
+      cause,
+    });
+  }
 }
 
 export class OccupiedFolder extends Error {}
@@ -85,9 +99,11 @@ export async function saveCanvas(workspaceId: string, layout: Layout, expectedCo
 }
 
 // Cards are independent. A concurrent edit or removal of the same card needs a choice.
+export function sameCanvas(a: Layout, b: Layout) {
+  return a.id === b.id && a.roomId === b.roomId && a.channelName === b.channelName;
+}
 export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
-  if (disk.id !== base.id || disk.roomId !== base.roomId || disk.channelName !== base.channelName)
-    throw new LayoutConflict();
+  if (!sameCanvas(base, disk) || !sameCanvas(base, local)) throw new LayoutConflict();
   function merge<T>(before: T, mine: T, theirs: T) {
     const prior = JSON.stringify(before);
     const next = JSON.stringify(mine);
@@ -102,6 +118,14 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
     index(Layout.parse(local)),
     index(disk),
   ] as const;
+  // Equivalent concurrent placements can differ only in generated identity.
+  // Preserve the local widget and its mounted guest.
+  const placement = ({ reference, bounds, view, sticky }: Layout["cards"][number]) =>
+    JSON.stringify([reference, bounds, view ?? { kind: "table" }, sticky]);
+  const added = new Set([...mine.values()].filter((c) => !before.has(c.id)).map(placement));
+  for (const c of theirs.values()) {
+    if (!mine.has(c.id) && !before.has(c.id) && added.has(placement(c))) theirs.delete(c.id);
+  }
   const cards = [...new Set([...mine.keys(), ...theirs.keys()])].flatMap(
     (id) => merge(before.get(id), mine.get(id), theirs.get(id)) ?? [],
   );
@@ -153,11 +177,20 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
     });
     fresh = true;
   } catch (error) {
-    const existing = await readLayout(workspaceId, plan.id).catch(() => null);
-    if (!existing || existing.layout.channelName !== plan.channelName)
-      throw new OccupiedFolder("Couldn't verify the folder. Try again to start in a new folder.", {
-        cause: error,
-      });
+    // An interrupted create can leave a valid marker. A read error alone
+    // doesn't prove the folder is occupied by someone else's work.
+    const listing = await bridge().listWorkspaceFiles({ workspaceId });
+    if (
+      !listing.folders?.includes(folderPath) ||
+      listing.cached ||
+      listing.visibility.status !== "ready"
+    )
+      throw error;
+    if (!listing.files.some((f) => f.path === marker(plan.id)))
+      throw new OccupiedFolder(
+        "This folder is in use. Choose New canvas to start in a new folder.",
+        { cause: error },
+      );
   }
   if (fresh)
     await bridge().createWorkspaceFile({
@@ -168,12 +201,16 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
     });
   const { layout, hash } = await readLayout(workspaceId, plan.id);
   if (layout.channelName !== plan.channelName)
-    throw Error("Choose a new canvas name and try again.");
+    throw new OccupiedFolder(
+      "Another canvas uses this folder. Choose New canvas to start in a new folder.",
+    );
   const { channels } = await bridge().listChatChannels({ workspaceId, localOnly: true });
   let channel = matchingRoom(layout, channels);
   if (!channel) {
     if (layout.roomId || channels.some((c) => c.folderPath === folderPath))
-      throw Error("This folder already belongs to a different room.");
+      throw new OccupiedFolder(
+        "This folder belongs to a different Room. Choose New canvas to start in a new folder.",
+      );
     channel = (
       await bridge().createChatChannel({
         workspaceId,
@@ -194,12 +231,24 @@ export async function loadHome(workspaceId: string) {
     bridge().listWorkspaceFiles({ workspaceId }),
     bridge().listChatChannels({ workspaceId, localOnly: true }),
   ]);
-  const ids = files.files.flatMap(
-    ({ path }) => /^canvas-([\da-f-]{36})\/canvas\.dohc\.json$/u.exec(path)?.[1] ?? [],
-  );
+  const ids = new Set(files.files.flatMap(({ path }) => markerId(path) ?? []));
+  for (const c of channels) {
+    if (c.kind === "channel" && c.type === "chat" && c.folderPath && isCanvasFolder(c.folderPath))
+      ids.add(c.folderPath.slice("canvas-".length));
+  }
+  return { ...(await readCanvases(workspaceId, [...ids], channels)), files };
+}
+
+export async function readCanvases(
+  workspaceId: string,
+  ids: string[],
+  channels: readonly ChatChannelRecord[],
+  signal?: AbortSignal,
+) {
   const records: CanvasRecord[] = [];
   const unavailable: string[] = [];
   for (let i = 0; i < ids.length; i += 8) {
+    signal?.throwIfAborted();
     const batch = ids.slice(i, i + 8);
     const results = await Promise.allSettled(
       batch.map((id) => openCanvas(workspaceId, id, channels)),
@@ -210,7 +259,7 @@ export async function loadHome(workspaceId: string) {
     }
   }
   records.sort((a, b) => b.channel.createdAtMs - a.channel.createdAtMs);
-  return { records, unavailable, files };
+  return { records, unavailable };
 }
 
 export async function referenceFor(workspaceId: string, source: Source) {

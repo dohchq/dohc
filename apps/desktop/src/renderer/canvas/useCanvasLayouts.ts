@@ -1,10 +1,26 @@
-import { useEffect, useRef, useState } from "react";
-import type { z } from "zod";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { z } from "zod";
+import { draftFiles } from "../orphanedDraftStorage";
+import { bridge } from "../bridge";
 import {
   registerPendingEditorDraft,
   notifyPendingEditorDraftSettled,
 } from "../pendingEditorDrafts";
-import { Layout, LayoutConflict, mergeLayout, saveChanges, type CanvasRecord } from "./canvasStore";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { createActivityCoalescer } from "../workspaceActivityCoalescer";
+import {
+  Layout,
+  LayoutConflict,
+  marker,
+  markerId,
+  mergeLayout,
+  readCanvases,
+  sameCanvas,
+  saveCanvas,
+  saveChanges,
+  type CanvasRecord,
+} from "./canvasStore";
 import type { Report } from "./types";
 
 export const readLocal = <T>(key: string, schema: z.ZodType<T>): T | undefined => {
@@ -16,115 +32,422 @@ export const readLocal = <T>(key: string, schema: z.ZodType<T>): T | undefined =
   }
 };
 
+const Copy = z.object({
+  version: z.literal("canvas-layout-1"),
+  workspaceId: z.string(),
+  path: z.string(),
+  base: Layout.optional(),
+  draft: Layout,
+});
+type Recovery = {
+  base?: Layout;
+  draft: Layout;
+  disk: CanvasRecord;
+  active?: boolean;
+  file?: { key: string; ifCurrent: string };
+  legacy?: string;
+};
+type Checkpoint = { key: string; raw: string | null; writing: Promise<void>; replaced?: Recovery };
+const equal = (a: Layout, b: Layout) =>
+  JSON.stringify(Layout.parse(a)) === JSON.stringify(Layout.parse(b));
+
+function savedDrafts(workspaceId: string, prefix: string, records: Map<string, CanvasRecord>) {
+  const drafts: Recovery[] = [];
+  for (const { key, raw, value } of draftFiles()) {
+    const copy = Copy.safeParse(value).data;
+    if (!copy || copy.workspaceId !== workspaceId || copy.path !== marker(copy.draft.id)) continue;
+    const { base, draft } = copy;
+    const disk = records.get(draft.id);
+    if (
+      disk &&
+      sameCanvas(disk.layout, draft) &&
+      (!base || sameCanvas(base, draft)) &&
+      !equal(disk.layout, draft)
+    )
+      drafts.push({ base, draft, disk, file: { key, ifCurrent: raw } });
+  }
+  for (const [id, disk] of records) {
+    const legacy = prefix + id;
+    const draft = readLocal(legacy, Layout);
+    if (draft && sameCanvas(draft, disk.layout) && !equal(draft, disk.layout))
+      drafts.push({ draft, disk, legacy });
+  }
+  return drafts;
+}
+
+export function recoveryLayout({ base, draft, disk }: Recovery) {
+  if (!base) return null;
+  try {
+    return mergeLayout(base, draft, disk.layout);
+  } catch {
+    return null;
+  }
+}
+
 export function useCanvasLayouts(
   workspaceId: string,
   localKey: string,
   initial: CanvasRecord[],
   report: Report,
+  initialUnavailable: string[] = [],
+  running: readonly { key: string }[] = [],
 ) {
   const [records, setRecords] = useState(initial);
+  const [unavailable, setUnavailable] = useState(initialUnavailable);
   const [saving, setSaving] = useState(0);
   const latest = useRef(new Map(initial.map((r) => [r.layout.id, r])));
-  const written = useRef(new Map(initial.map((r) => [r.layout.id, r])));
-  const recoveryKey = (canvas: string) => localKey + ":recovery:" + canvas;
-  const ownRecovery = useRef(new Set<string>());
+  const written = useRef(new Map(latest.current));
+  const prefix = localKey + ":recovery:";
   const [recoveries, setRecoveries] = useState(() =>
-    initial.flatMap(({ layout }) => {
-      const draft = readLocal(recoveryKey(layout.id), Layout);
-      return draft?.id === layout.id && draft.roomId === layout.roomId ? [draft] : [];
-    }),
+    savedDrafts(workspaceId, prefix, written.current),
   );
   const writers = useRef(new Map<string, Promise<void>>());
   const live = useRef(true);
+  const paused = useRef(new Map<string, "merge" | "replace">());
+  const copies = useRef(new Map<string, Checkpoint>());
+  const stalled = useRef(new Set<string>());
+  const unsafe = useRef(new Set<string>());
+  const apps = useRef(running);
+  useLayoutEffect(() => {
+    apps.current = running;
+  }, [running]);
+
+  function publish(record: CanvasRecord) {
+    const id = record.layout.id;
+    latest.current.set(id, record);
+    if (live.current) setRecords((all) => all.map((r) => (r.layout.id === id ? record : r)));
+  }
+  function insert(record: CanvasRecord) {
+    const { id } = record.layout;
+    known.current.add(id);
+    latest.current.set(id, record);
+    written.current.set(id, record);
+    setUnavailable((all) => all.filter((value) => value !== id));
+    setRecords((all) => [record, ...all.filter((r) => r.layout.id !== id)]);
+  }
+
+  // An interrupted window owns only its own copy. A recovered or deferred
+  // draft stays intact while another window edits the same canvas.
+  function checkpoint(id: string, replaced?: Recovery) {
+    unsafe.current.add(id);
+    stalled.current.delete(id);
+    const file: Checkpoint = copies.current.get(id) ?? {
+      key: crypto.randomUUID(),
+      raw: null,
+      writing: Promise.resolve(),
+    };
+    if (replaced && !replaced.active) file.replaced = replaced;
+    copies.current.set(id, file);
+    const draft = latest.current.get(id)!.layout;
+    const raw = JSON.stringify({
+      version: "canvas-layout-1",
+      workspaceId,
+      path: marker(id),
+      base: paused.current.get(id) === "replace" ? undefined : written.current.get(id)!.layout,
+      draft,
+    });
+    const writing = file.writing
+      .then(async () => {
+        if (
+          file.raw !== raw &&
+          !(await bridge().writeSetAsideDraft({ key: file.key, raw, ifCurrent: file.raw }))
+        )
+          return;
+        file.raw = raw;
+        if (file.writing === writing && copies.current.get(id) === file) {
+          unsafe.current.delete(id);
+          notifyPendingEditorDraftSettled();
+        }
+      })
+      .catch(() => {
+        /* Retain the exit obligation. */
+      });
+    file.writing = writing;
+    return writing;
+  }
+  function remove(file: NonNullable<Recovery["file"]>) {
+    void bridge()
+      .removeSetAsideDraft(file)
+      .catch((cause) => {
+        if (live.current) report("Couldn’t clear the recovery copy.", cause);
+      });
+  }
+  function clearCopy(id: string) {
+    const file = copies.current.get(id);
+    copies.current.delete(id);
+    unsafe.current.delete(id);
+    if (file?.replaced) forget(file.replaced);
+    if (file)
+      void file.writing.then(() => {
+        if (file.raw) remove({ key: file.key, ifCurrent: file.raw });
+      });
+  }
+  function protectApps(before: Layout, after: Layout) {
+    return before.cards.some(
+      (c) =>
+        apps.current.some((v) => v.key === before.id + "/" + c.id) &&
+        !after.cards.some((next) => next.id === c.id && next.reference === c.reference),
+    );
+  }
+
+  // Keep the union of invalidations until a current read commits. A writer
+  // that overlaps a read schedules a fresh read after its last queued edit.
+  type Request = { review?: Recovery; choice?: "restore" | "discard" };
+  const pending = useRef(new Map<string, Request>());
+  const known = useRef(new Set([...written.current.keys(), ...initialUnavailable]));
+  const query = useWorkspaceQuery(useWorkspaceSession(), {
+    key: "canvas-markers",
+    manual: true,
+    load: async (signal) => {
+      const requests = [...pending.current]
+        .filter(([id]) => !writers.current.has(id))
+        .map(([id, token]) => ({ id, token, before: written.current.get(id) }));
+      const { channels } = await bridge().listChatChannels({ workspaceId, localOnly: true });
+      const ids = requests.map((r) => r.id);
+      return { requests, ...(await readCanvases(workspaceId, ids, channels, signal)) };
+    },
+  });
+  const reads = useMemo(() => createActivityCoalescer(() => void query.retry()), [query.retry]);
+  const refreshLayouts = useCallback(
+    (paths?: readonly string[]) => {
+      const ids = paths?.flatMap((path) => markerId(path) ?? []) ?? known.current;
+      for (const id of ids)
+        if (known.current.has(id)) pending.current.set(id, { ...pending.current.get(id) });
+      if (pending.current.size) reads.schedule();
+    },
+    [reads],
+  );
+
+  useEffect(() => {
+    if (!query.error) return;
+    for (const id of pending.current.keys()) pending.current.set(id, {});
+    report("Couldn't refresh the canvases.", query.error, query.retry);
+  }, [query.error]);
+  useEffect(() => {
+    const result = query.value;
+    if (!result) return;
+    for (const { id, token, before } of result.requests) {
+      if (pending.current.get(id) !== token || writers.current.has(id)) continue;
+      if (written.current.get(id) !== before) {
+        reads.schedule();
+        continue;
+      }
+      pending.current.delete(id);
+      const disk = result.records.find((r) => r.layout.id === id);
+      if (!disk || (before && !sameCanvas(before.layout, disk.layout))) {
+        setUnavailable((all) => (all.includes(id) ? all : [...all, id]));
+        if (before)
+          report(
+            `Couldn’t read ${before.layout.title}. Check the layout file and its Room, then try again.`,
+            undefined,
+            () => refreshLayouts(),
+          );
+        continue;
+      }
+      if (!before) {
+        insert(disk);
+        setRecoveries((all) => [
+          ...all,
+          ...savedDrafts(workspaceId, prefix, new Map([[id, disk]])),
+        ]);
+        continue;
+      }
+      setUnavailable((all) => (all.includes(id) ? all.filter((v) => v !== id) : all));
+      const local = latest.current.get(id)!;
+      const review = token.review;
+      const dirty = local.layout !== before.layout || paused.current.has(id);
+      if (review && review.disk.hash !== disk.hash)
+        report("This canvas changed. Review the latest saved layout.");
+      if (
+        review &&
+        recoveries.includes(review) &&
+        review.disk.hash === disk.hash &&
+        (review.active ? review.draft === local.layout : !dirty)
+      ) {
+        paused.current.delete(id);
+        written.current.set(id, disk);
+        publish(disk);
+        if (token.choice === "restore")
+          edit(id, () => recoveryLayout(review) ?? review.draft, review);
+        else {
+          if (review.active) clearCopy(id);
+          forget(review);
+        }
+        setRecoveries((all) => all.filter((r) => r !== review));
+        continue;
+      }
+      if (before.hash === disk.hash && !dirty && !review) continue;
+      const draft = local.layout;
+      // A newly opened local app can be absent on disk but survive the merge.
+      const proposed = { draft, disk, base: before.layout };
+      const protect =
+        protectApps(draft, disk.layout) &&
+        protectApps(draft, recoveryLayout(proposed) ?? disk.layout);
+      if ((dirty || protect) && !equal(draft, disk.layout)) {
+        // A deferred removal must remain a choice after restart. Merging from
+        // the old layout would silently accept the removal.
+        const base = protect ? undefined : before.layout;
+        const previous = paused.current.get(id);
+        paused.current.set(id, protect ? "replace" : "merge");
+        if (protect !== (previous === "replace")) void checkpoint(id);
+        setRecoveries((all) => [
+          { draft, base, disk, active: true },
+          ...all.filter((r) => !r.active || r.draft.id !== id),
+        ]);
+      } else {
+        paused.current.delete(id);
+        clearCopy(id);
+        written.current.set(id, disk);
+        publish(disk);
+        const matches = recoveries.filter((r) => r.draft.id === id && equal(r.draft, disk.layout));
+        matches.forEach(forget);
+        setRecoveries((all) =>
+          all
+            .filter((r) => !matches.includes(r))
+            .map((r) => (r.draft.id === id ? { ...r, disk } : r)),
+        );
+      }
+    }
+  }, [query.value]);
 
   useEffect(() => {
     live.current = true;
+    refreshLayouts();
     return () => {
       live.current = false;
+      reads.cancel();
     };
-  }, []);
+  }, [refreshLayouts, reads]);
   useEffect(
     () =>
       registerPendingEditorDraft(
-        () => writers.current.size > 0,
+        () =>
+          unsafe.current.size > 0 ||
+          [...writers.current.keys()].some((id) => !stalled.current.has(id)),
         async () => {
           await Promise.all(writers.current.values());
+          await Promise.all([...unsafe.current].map((id) => checkpoint(id)));
+          if (unsafe.current.size) throw Error("Couldn’t save the latest canvas layout.");
         },
-        () => {},
+        () => {
+          for (const id of writers.current.keys())
+            if (!unsafe.current.has(id)) stalled.current.add(id);
+        },
       ),
     [],
   );
 
-  function insert(record: CanvasRecord) {
-    const { id } = record.layout;
-    latest.current.set(id, record);
-    written.current.set(id, record);
-    setRecords((all) => [record, ...all.filter((r) => r.layout.id !== id)]);
+  function resolveDraft(review: Recovery, choice: "restore" | "discard") {
+    const { id } = review.draft;
+    if (!live.current || writers.current.has(id) || unavailable.includes(id)) return;
+    pending.current.set(id, { review, choice });
+    void query.retry();
   }
-  function resolveDraft(draft: Layout, choice: "restore" | "discard" | "later") {
-    setRecoveries((items) => items.filter((item) => item !== draft));
-    if (choice === "discard") localStorage.removeItem(recoveryKey(draft.id));
-    if (choice === "restore") {
-      ownRecovery.current.add(draft.id);
-      edit(draft.id, () => draft);
+
+  function forget({ legacy, file, draft }: Recovery) {
+    if (file) remove(file);
+    if (legacy) {
+      const stored = readLocal(legacy, Layout);
+      if (stored && equal(draft, stored)) {
+        try {
+          localStorage.removeItem(legacy);
+        } catch (cause) {
+          if (live.current) report("Couldn’t clear the recovery copy.", cause);
+        }
+      }
     }
   }
-  function edit(canvas: string, change: (layout: Layout) => Layout) {
+
+  function edit(canvas: string, change: (layout: Layout) => Layout, restore?: Recovery) {
     const record = latest.current.get(canvas);
     if (!record || !live.current) return;
     const layout = change(record.layout);
     if (layout === record.layout) return;
-    latest.current.set(canvas, { ...record, layout });
-    setRecords((all) => all.map((r) => (r.layout.id === canvas ? { ...r, layout } : r)));
+    if (!Layout.safeParse(layout).success || !sameCanvas(record.layout, layout)) {
+      report("This change doesn’t fit the canvas. Your previous layout is unchanged.");
+      return;
+    }
+    publish({ ...record, layout });
+    void checkpoint(canvas, restore);
+    if (paused.current.has(canvas)) {
+      setRecoveries((all) =>
+        all.map((r) => (r.active && r.draft.id === canvas ? { ...r, draft: layout } : r)),
+      );
+      return;
+    }
     if (writers.current.has(canvas)) return;
     setSaving((n) => n + 1);
     const flush = async () => {
-      while (written.current.get(canvas)?.layout !== latest.current.get(canvas)?.layout) {
+      while (written.current.get(canvas)!.layout !== latest.current.get(canvas)!.layout) {
         const next = latest.current.get(canvas)!;
-        const saved = await saveChanges(workspaceId, written.current.get(canvas)!, next.layout);
+        const base = written.current.get(canvas)!;
+        const saved = restore
+          ? {
+              ...base,
+              layout: next.layout,
+              hash: await saveCanvas(workspaceId, next.layout, base.hash),
+            }
+          : await saveChanges(workspaceId, base, next.layout);
+        restore = undefined;
+        const queued = latest.current.get(canvas)!.layout;
+        const merged =
+          next.layout === queued
+            ? saved.layout
+            : saved.layout === next.layout
+              ? queued
+              : mergeLayout(next.layout, queued, saved.layout);
+        if (protectApps(queued, merged)) throw new LayoutConflict();
         written.current.set(canvas, saved);
-        if (saved.layout !== next.layout) {
-          const queued = latest.current.get(canvas)!.layout;
-          const merged =
-            next.layout === queued ? saved.layout : mergeLayout(next.layout, queued, saved.layout);
-          const updated = { ...saved, layout: merged };
-          latest.current.set(canvas, updated);
-          if (live.current)
-            setRecords((all) => all.map((r) => (r.layout.id === canvas ? updated : r)));
-        }
+        publish({ ...saved, layout: merged });
+        if (merged !== saved.layout) void checkpoint(canvas);
       }
-      if (ownRecovery.current.delete(canvas)) localStorage.removeItem(recoveryKey(canvas));
+      clearCopy(canvas);
     };
     const job = flush()
       .catch((cause) => {
-        try {
-          localStorage.setItem(
-            recoveryKey(canvas),
-            JSON.stringify(latest.current.get(canvas)!.layout),
-          );
-          ownRecovery.current.add(canvas);
-        } catch {
-          if (live.current)
-            report("Couldn't save a recovery copy. Keep this window open.", cause, retry);
-          return;
-        }
+        if (!live.current) return;
         function retry() {
           edit(canvas, (value) => ({ ...value }));
         }
-        if (live.current)
-          report(
-            "Couldn’t save " + layout.title + ". A draft is available when you restart.",
-            cause,
-            cause instanceof LayoutConflict ? undefined : retry,
-          );
+        if (cause instanceof LayoutConflict) {
+          paused.current.set(canvas, "merge");
+          refreshLayouts();
+        }
+        const file = copies.current.get(canvas)!;
+        const writing = file.writing;
+        void writing.then(() => {
+          if (!live.current || copies.current.get(canvas) !== file || file.writing !== writing)
+            return;
+          if (unsafe.current.has(canvas))
+            report("Couldn't save a recovery copy. Keep this window open.", cause, retry);
+          else if (!(cause instanceof LayoutConflict))
+            report(
+              "Couldn’t save " + layout.title + ". A draft is available when you restart.",
+              cause,
+              retry,
+            );
+        });
       })
       .finally(() => {
         writers.current.delete(canvas);
         notifyPendingEditorDraftSettled();
-        if (live.current) setSaving((n) => n - 1);
+        if (live.current) {
+          if (pending.current.has(canvas)) reads.schedule();
+          setSaving((n) => n - 1);
+        }
       });
     writers.current.set(canvas, job);
   }
 
-  return { records, edit, insert, saving, recoveries, resolveDraft, live };
+  return {
+    records,
+    edit,
+    insert,
+    saving,
+    recoveries,
+    resolveDraft,
+    live,
+    refreshLayouts,
+    unavailable,
+  };
 }
