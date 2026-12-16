@@ -1,12 +1,13 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { DatabaseSync } from "node:sqlite";
 import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
+import { sqliteFilePath } from "@dohc/app-backend-runtime/sqlite-path";
 import { readLocalDatasetHistory, type LocalDatasetHistoryInput } from "./localDatasetHistory.ts";
 
 const port = parentPort;
 if (!port) throw new Error("Collection history is unavailable.");
 const { path, workspaceId } = workerData as { path: string; workspaceId: string };
-const db = new DatabaseSync(path, { readOnly: true, allowExtension: false });
+const db = new DatabaseSync(sqliteFilePath(path), { readOnly: true, allowExtension: false });
 db.exec("PRAGMA busy_timeout=0;");
 if (
   db.prepare("SELECT workspace_id FROM local_dataset_identity WHERE singleton=1").get()

@@ -633,3 +633,64 @@ it("refuses a SQL read whose Collection changed while running on a warm worker",
     message: "The Collection changed while dohc read it. Try again.",
   });
 });
+
+it(
+  "saves, changes and reopens records in a folder nested past 260 characters",
+  workerWait,
+  async () => {
+    // SQLite on Windows refuses a plain path of 252 or more characters.
+    const deep = await mkdtemp(join(tmpdir(), "dohc-deep-"));
+    cleanups.push(() => rm(deep, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 }));
+    let workerRoot = deep;
+    while (workerRoot.length < 300) workerRoot = join(workerRoot, "a nested folder");
+    const searching = source.replace(
+      "globalThis.operations = { run(ctx,input) {",
+      "$&\n  if(input.find) return ctx.search.fts('items',input.find).map((hit) => hit.id);",
+    );
+    const f = await fixture({ workerRoot, source: searching });
+    await f.invoke({ id: "one", value: "saved" });
+    await f.supervisor.migrate(
+      migration(f, {
+        source: searching.replace(
+          "INSERT INTO items VALUES(?,?)",
+          "INSERT INTO items(id,value) VALUES(?,?)",
+        ),
+      }),
+    );
+    await f.supervisor.close();
+    const errors: unknown[] = [];
+    const reopened = await createDatasetSupervisor({
+      journal: f.journal,
+      directory: privateFolder(workerRoot),
+      materializationEvents: 1,
+      maintenanceStorage: { authorize() {}, account() {} },
+      onMaintenanceError: (_scope, error) => errors.push(error),
+    });
+    cleanups.push(() => reopened.close());
+    const read = (input: { find?: string; id?: string; value?: string }) =>
+      reopened.invoke({
+        scope: f.scope,
+        tables: ["items"],
+        operation: "run",
+        caller: { kind: "owner" },
+        callerKey: "owner",
+        input,
+        idempotencyKey: JSON.stringify(input),
+        payloadSha256: hash(JSON.stringify(input)),
+        readOnly: !input.id,
+        authorize: f.authorize,
+      });
+    expect((await read({})).result).toEqual([{ id: "one", value: "saved", note: "migrated" }]);
+    expect((await read({ find: "saved" })).result).toEqual(["one"]);
+    // The search opened a second connection to the records. The next snapshot must still
+    // checkpoint them in full (#3705).
+    await read({ id: "two", value: "later" });
+    const snapshot = () =>
+      f.db
+        .prepare("SELECT cursor_json FROM dohc_dataset_materializations")
+        .all()
+        .map((row) => JSON.parse(String(row.cursor_json)).revision);
+    await vi.waitFor(() => expect(snapshot()).toEqual([3]), workerWait);
+    expect(errors).toEqual([]);
+  },
+);

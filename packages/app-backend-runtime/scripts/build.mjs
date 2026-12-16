@@ -55,6 +55,7 @@ try {
         "recovery-install": fileURLToPath(new URL("../src/recovery-install.ts", import.meta.url)),
         "replica-host": fileURLToPath(new URL("../src/replica-host.ts", import.meta.url)),
         replica: fileURLToPath(new URL("../src/replica.ts", import.meta.url)),
+        "sqlite-path": fileURLToPath(new URL("../src/sqlite-path.ts", import.meta.url)),
         "dataset-history": fileURLToPath(new URL("../src/dataset-history.ts", import.meta.url)),
         "dataset-error": fileURLToPath(new URL("../src/dataset-error.ts", import.meta.url)),
         "dataset-host": fileURLToPath(new URL("../src/dataset-host.ts", import.meta.url)),

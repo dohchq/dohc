@@ -43,6 +43,7 @@ import {
   type JournalDb,
 } from "@dohc/app-backend-runtime/journal";
 import { createRecoveryInstaller } from "@dohc/app-backend-runtime/recovery-install";
+import { sqliteFilePath } from "@dohc/app-backend-runtime/sqlite-path";
 import {
   createDatasetSupervisor,
   type DatasetInvocationResult,
@@ -2424,7 +2425,7 @@ const sqlite = () => createRequire(import.meta.url)("node:sqlite") as typeof imp
 // the store or removes its -wal and -shm when it closes. It may create the
 // -shm index, and an empty -wal when there is none.
 function openStore(path: string, readOnly = false): DatabaseSync {
-  return new (sqlite().DatabaseSync)(path, { allowExtension: false, readOnly });
+  return new (sqlite().DatabaseSync)(sqliteFilePath(path), { allowExtension: false, readOnly });
 }
 
 /** The id the store keeps for the record to name, or null when it keeps none. */
@@ -2487,7 +2488,7 @@ async function copyOldStore(
     try {
       if (storeIdOf(source) !== storeId)
         throw new CollectionsRefusalError({ kind: "replaced", path: OLD_STORE_PATH });
-      await sqlite().backup(source, copy);
+      await sqlite().backup(source, sqliteFilePath(copy));
     } finally {
       source.close();
     }

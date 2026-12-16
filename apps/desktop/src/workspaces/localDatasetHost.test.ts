@@ -814,10 +814,11 @@ describe("the computer that keeps a workspace's Collections", () => {
     // A workspace from before .dohc/local, whose record names this computer's
     // store. Copied while the host was open, as a synced folder holds it, so
     // its -wal holds commits its database file does not.
-    async function storeInOldPlace() {
-      const root = await mkdtemp(join(tmpdir(), "dohc-local-dataset-test-"));
+    async function storeInOldPlace(depth = 0) {
+      let root = await mkdtemp(join(tmpdir(), "dohc-local-dataset-test-"));
       roots.push(root);
-      await mkdir(join(root, ".dohc"));
+      while (root.length < depth) root = join(root, "a nested folder");
+      await mkdir(join(root, ".dohc"), { recursive: true });
       await recordNewCollectionsHolder(root, "w", here);
       const first = await open({ workspaceRoot: root, holder: guarded });
       const approved = await activate(first.host);
@@ -864,6 +865,20 @@ describe("the computer that keeps a workspace's Collections", () => {
       expect((await datasetFiles(root))!.filter((name) => name.includes("moving"))).toEqual([]);
       await host.action(call(approved, id(6), "after-move", { name: "Lens" }));
       expect(await names(host, approved)).toEqual(["Camera", "Lens"]);
+    });
+
+    it("copies the store from a folder nested past 260 characters", async () => {
+      // SQLite on Windows refuses a plain path of 252 or more characters.
+      const { root, approved } = await storeInOldPlace(300);
+      const { host } = await open({
+        workspaceRoot: root,
+        holder: guarded,
+        trashItem: systemTrash().trashItem,
+      });
+      await host.action(call(approved, id(6), "after-move", { name: "Lens" }));
+      expect(await names(host, approved)).toEqual(["Camera", "Lens"]);
+      expect(await oldFiles(root)).toEqual([]);
+      expect((await host.historyHeads()).sourceIds).toContain(id(1));
     });
 
     it("opens the moved store when the old one is still there with its id, and trashes the old one, whenever dohc stopped after the rename", async () => {

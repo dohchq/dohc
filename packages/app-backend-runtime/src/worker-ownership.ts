@@ -15,6 +15,8 @@ import {
 import { mkdir, readdir, rm } from "node:fs/promises";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+// Tests load this file directly in Node, which needs the .ts name.
+import { sqliteFilePath } from "./sqlite-path.ts";
 
 export interface WorkerOwnership {
   root: string;
@@ -123,7 +125,7 @@ function lock(path: string, create: boolean): WorkerLease {
   for (const candidate of [path, `${path}-journal`, `${path}-wal`, `${path}-shm`])
     regular(candidate, true);
   if (!create) regular(path);
-  const db = new DatabaseSync(path, { allowExtension: false });
+  const db = new DatabaseSync(sqliteFilePath(path), { allowExtension: false });
   try {
     db.exec("PRAGMA busy_timeout=0; PRAGMA synchronous=FULL;");
     if (create)
@@ -217,8 +219,17 @@ export async function acquireSupervisorOwnership(directory: string): Promise<Sup
     standing();
     const dir = child(root, path);
     manifest(root, dir);
-    const orphan = lock(join(dir, LOCK), false);
-    orphan.close();
+    try {
+      lock(join(dir, LOCK), false).close();
+    } catch (error) {
+      // A creation that stopped before the lock leaves only the manifest. No
+      // child can lease a folder without its lock, so nothing uses this one.
+      if (
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        (await readdir(dir)).some((name) => name !== MANIFEST)
+      )
+        throw error;
+    }
     // Only old-session children can race startup cleanup; their session check now fails.
     await rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
   }
