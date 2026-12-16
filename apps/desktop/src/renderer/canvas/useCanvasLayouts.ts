@@ -366,7 +366,7 @@ export function useCanvasLayouts(
       return;
     }
     publish({ ...record, layout });
-    checkpoint(canvas);
+    void checkpoint(canvas);
     if (paused.current.has(canvas)) {
       setRecoveries((all) =>
         all.map((r) => (r.active && r.draft.id === canvas ? { ...r, draft: layout } : r)),
@@ -398,7 +398,7 @@ export function useCanvasLayouts(
         if (protectApps(queued, merged)) throw new LayoutConflict();
         written.current.set(canvas, saved);
         publish({ ...saved, layout: merged });
-        if (merged !== saved.layout) checkpoint(canvas);
+        if (merged !== saved.layout) void checkpoint(canvas);
       }
       clearCopy(canvas);
     };
