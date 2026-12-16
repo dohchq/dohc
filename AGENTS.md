@@ -2,6 +2,12 @@
 
 dohc is a local-first desktop and phone app in early alpha. People and their agents use files, pages, records, conversations and small web apps together.
 
+## Before adding a feature
+
+First ask what a person or their agent can already do with dohc. If the proposed feature adds needless complexity, push back and show the simpler way to do the job. If the agent is missing a capability, propose the smallest one that lets it finish the job. Apply the same test to a freeform builder as to a fixed workflow.
+
+For example, let an agent find canvases it can access and link to their work. The agent can use those links to build a project dashboard. People should still be able to follow the links and use the dashboard without running an agent.
+
 ## Desktop canvas
 
 The desktop direction is one private home with many canvases. Someone starting with a blank canvas should be able to do useful work immediately, without an account, an agent or a setup wizard. Use the [canvas vocabulary](CONTEXT.md#desktop-canvas) for this experience.
