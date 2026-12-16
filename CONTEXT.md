@@ -10,7 +10,8 @@ Canonical names for the UI, docs, and code. Use the canonical term rather than i
 | **Self-hosted server** | User-operated dohc sync and sharing server. | self-hosted Drive |
 | **Server connection / Server account** | Device connection or identity scoped to one server. | Drive connection (self-hosted), global account |
 | **Page** | A Markdown file (`.md`) shown in the workspace UI (drops `.md` in display names). | document, doc (in UI) |
-| **Sketch** | An Excalidraw file (`.excalidraw`). | drawing, whiteboard, canvas (in UI) |
+| **Canvas** | The desktop surface where people arrange apps, files, and other widgets together. | Sketch |
+| **Sketch** | An Excalidraw file (`.excalidraw`). | drawing, whiteboard, canvas |
 | **Lossy note** | Markdown note the editor cannot round-trip without altering; opens read-only. | reader-built note, unsupported note |
 | **Collection / Record / Field / View** | Structured workspace view of typed records with named layouts (table, board, calendar). Two kinds: a Document Collection (Markdown records, `collection.yaml`) or a Data Collection (records in a Dataset, `dataset.json`). | database, table, row, column, dashboard |
 | **Relation** | Typed field referencing records by ID (survives renames). Distinct from a body prose link. | link, backlink |
