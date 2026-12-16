@@ -3,6 +3,7 @@ import { sameFields } from "../../sameFields";
 import type { SignIn } from "../../server/account";
 import type { Model } from "../../server/api";
 import {
+  keep,
   views,
   type ReadProblem,
   type View,
@@ -43,6 +44,7 @@ const unavailable: Inventory = {
 };
 const fresh = <T>(state: ViewState<T>) =>
   state.stale || state.fromCache || state.problem ? null : state.value;
+const listings: View<unknown>[] = [views.files, views.chats];
 
 function markers(files: readonly WorkspaceFile[]) {
   return files.flatMap(({ path, objectId }) => {
@@ -109,17 +111,12 @@ export function connectedCanvases(
     const groups = fresh(chats);
     const ready = !problem && fresh(files) && groups;
     const rows = ready ? listed().map((entry) => bind(data, entry, groups)) : [];
-    const canvases =
-      rows.length === previous.canvases.length &&
-      rows.every((row, i) => sameFields(row, previous.canvases[i]!))
-        ? previous.canvases
-        : rows;
     const next: Inventory = {
       status: problem ? "error" : ready ? "ready" : "loading",
       workspaceId: data.workspaceId,
       instance: data.instance,
       problem,
-      canvases,
+      canvases: keep(previous.canvases, rows, (row) => row.id, sameFields),
     };
     if (!sameFields(previous, next)) previous = next;
     return previous;
@@ -130,9 +127,8 @@ export function connectedCanvases(
     const watching = new Map<string, () => void>();
     function listingChanged() {
       if (!data || !current()) return notify();
-      // A restored listing can be current with respect to the feed for ever.
-      // Confirm it once with this sign-in before binding anything to a Room.
-      for (const view of [views.files, views.chats] as View<unknown>[]) {
+      // A restored listing can match the feed forever. Confirm it once with this sign-in.
+      for (const view of listings) {
         const state = data.state(view);
         if (state.fromCache && !state.loading && !state.problem) data.retry(view);
       }
@@ -146,22 +142,16 @@ export function connectedCanvases(
         if (!watching.has(view.id)) watching.set(view.id, data.subscribe(view, notify));
       notify();
     }
-    const files = data.subscribe(views.files, listingChanged);
-    const chats = data.subscribe(views.chats, listingChanged);
-    const feed = data.subscribeFeed(notify);
+    const stops = listings.map((view) => data.subscribe(view, listingChanged));
+    stops.push(data.subscribeFeed(notify));
     listingChanged();
-    return () => {
-      files();
-      chats();
-      feed();
-      for (const stop of watching.values()) stop();
-    };
+    return () => [...stops, ...watching.values()].forEach((stop) => stop());
   }
 
   async function refresh() {
     if (!data || !current()) return;
     if (data.feed().problem) data.retryFeed();
-    await Promise.all([data.refresh(views.files), data.refresh(views.chats)]);
+    await Promise.all(listings.map((view) => data.refresh(view)));
     if (!current()) return;
     await Promise.all(
       listed()

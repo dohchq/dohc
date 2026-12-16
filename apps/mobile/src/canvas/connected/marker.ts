@@ -14,25 +14,36 @@ type Marker = Model<typeof Marker>;
 
 // The relay admits four visits per caller. Leave two for the listings and Room,
 // including when a feed reset refreshes every observed marker together.
-const queues = new WeakMap<ServerClient, Promise<void>[]>();
-function limited<T>(client: ServerClient, signal: AbortSignal, read: () => Promise<T>) {
-  const queue = queues.get(client) ?? [Promise.resolve(), Promise.resolve()];
+const queues = new WeakMap<ServerClient, { active: number; waiting: (() => void)[] }>();
+async function limited<T>(client: ServerClient, signal: AbortSignal, read: () => Promise<T>) {
+  const queue = queues.get(client) ?? { active: 0, waiting: new Array<() => void>() };
   queues.set(client, queue);
-  const result = queue.shift()!.then(() => {
+  if (queue.active < 2) queue.active++;
+  else await new Promise<void>((resume) => queue.waiting.push(resume));
+  try {
     if (signal.aborted) throw new ServerError("cancelled");
-    return read();
-  });
-  queue.push(
-    result.then(
-      () => undefined,
-      () => undefined,
-    ),
-  );
-  return result;
+    return await read();
+  } finally {
+    const next = queue.waiting.shift();
+    if (next) next();
+    else queue.active--;
+  }
 }
 
 export function canvasView(id: string, objectId: string): View<Marker> {
   const path = marker(id);
+  function decode(result: unknown): Marker | null {
+    const answer = parse(PHONE_READS.readText, result);
+    if (!answer) return null;
+    // The relay deliberately gives absent and hidden paths the same answer.
+    if (!answer.ok) return { status: answer.refusal ? "invalid" : "missing" };
+    if (answer.path !== path) return { status: "invalid" };
+    try {
+      const layout = parse(Layout, JSON.parse(answer.text));
+      if (layout?.id === id) return { status: "ready", layout };
+    } catch {}
+    return { status: "invalid" };
+  }
   return {
     id: `canvas:${id}:${objectId}`,
     ownerOnly: true,
@@ -44,25 +55,7 @@ export function canvasView(id: string, objectId: string): View<Marker> {
       before && JSON.stringify(before) === JSON.stringify(next) ? before : next,
     read: (client, workspaceId, signal) =>
       limited(client, signal, () =>
-        operation<Marker>(
-          client,
-          workspaceId,
-          "readText",
-          { path },
-          (result) => {
-            const answer = parse(PHONE_READS.readText, result);
-            if (!answer) return null;
-            // The relay deliberately gives absent and hidden paths the same answer.
-            if (!answer.ok) return { status: answer.refusal ? "invalid" : "missing" };
-            if (answer.path !== path) return { status: "invalid" };
-            try {
-              const layout = parse(Layout, JSON.parse(answer.text));
-              if (layout?.id === id) return { status: "ready", layout };
-            } catch {}
-            return { status: "invalid" };
-          },
-          signal,
-        ),
+        operation(client, workspaceId, "readText", { path }, decode, signal),
       ),
   };
 }

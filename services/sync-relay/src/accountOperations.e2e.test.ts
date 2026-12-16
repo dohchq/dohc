@@ -35,7 +35,9 @@ import { newCanvas } from "../../../apps/desktop/src/renderer/canvas/canvasStore
 import { createGroup } from "../../../apps/desktop/src/workspaces/groupCreate";
 import { connectedCanvases } from "../../../apps/mobile/src/canvas/connected/model";
 import { listWorkspaces } from "../../../apps/mobile/src/server/api";
+import { createCacheRows } from "../../../apps/mobile/src/server/cacheRows";
 import { createServerClient } from "../../../apps/mobile/src/server/client";
+import { keptDisk } from "../../../apps/mobile/src/server/testKeptDisk";
 import {
   createReadCache,
   createWorkspaceData,
@@ -421,19 +423,23 @@ it.skipIf(engine.missing)(
     expect(await listWorkspaces(client)).toMatchObject([
       { workspaceId, role: "owner", showOnPhone: true, canOpen: true },
     ]);
+    const disk = keptDisk().cache;
     function phone() {
+      const rows = createCacheRows(disk.launch());
       const data = createWorkspaceData({
         workspaceId,
         signIn,
-        cache: createReadCache(),
+        cache: createReadCache(rows),
         holdMs: 1000,
       });
       const model = connectedCanvases(data, signIn);
       const unsubscribe = model.subscribe(() => {});
       data.resume();
       const close = async () => {
+        if (!data.isOpen()) return;
         unsubscribe();
         data.stop();
+        await rows.flush();
       };
       cleanup.push(close);
       return { ...model, close };
@@ -458,7 +464,13 @@ it.skipIf(engine.missing)(
       .poll(() => first.snapshot().canvases, { timeout: DEADLINE_MS })
       .toEqual([{ ...ready, layout: edited }]);
     await first.close();
+    disk.crash();
+    expect(disk.sql("SELECT view_id FROM view_rows ORDER BY view_id")).toEqual([
+      { view_id: "chats" },
+      { view_id: "files" },
+    ]);
     const restarted = phone();
+    expect(restarted.snapshot().canvases).toEqual([]);
     await expect
       .poll(() => restarted.snapshot().canvases, { timeout: DEADLINE_MS })
       .toEqual([{ ...ready, layout: edited }]);

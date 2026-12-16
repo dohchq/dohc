@@ -129,7 +129,7 @@ export interface View<T> {
  * the same order. A read that changed nothing then shows the same value, and one that changed an item shows the rest
  * as they were.
  */
-function keep<T>(
+export function keep<T>(
   previous: readonly T[],
   next: readonly T[],
   key: (item: T) => string,
@@ -1141,13 +1141,8 @@ export function createWorkspaceData(options: {
       const state: ViewState<unknown> = hasGone
         ? { value: null, loading: false, problem: "refused", failures: 1 }
         : { value: null, loading: restoring, problem: null, failures: 0 };
-      found = {
-        view,
-        state,
-        listeners: new Set(),
-        stale: false,
-        reads: requestGenerations(view.liveOnly ? everything.signal : undefined),
-      };
+      const reads = requestGenerations(view.liveOnly ? everything.signal : undefined);
+      found = { view, state, listeners: new Set(), stale: false, reads };
       entries.set(view.id, found);
     }
     return found;
@@ -1645,7 +1640,8 @@ export function createWorkspaceData(options: {
     retryFeed() {
       if (hasGone) return options.reopen?.();
       stopFeed();
-      startFeed(options.probes);
+      // An explicit retry must answer even when the workspace is idle.
+      startFeed(true);
     },
     suspect() {
       if (live()) wentOffline(responses, true);
@@ -1672,9 +1668,9 @@ export function createWorkspaceData(options: {
       stopFeed();
     },
     stop() {
-      setFeed({ ...feedState, reach: "answering", drops: feedState.drops + 1 });
       stopped = true;
       running = false;
+      setFeed({ ...feedState, reach: "answering", drops: feedState.drops + 1 });
       leaveLane();
       stopFeed();
       everything.abort();

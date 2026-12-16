@@ -6,6 +6,7 @@ import {
   cacheScope,
   createReadCache,
   createWorkspaceData,
+  FEED_FAILURES_SHOWN,
   views,
 } from "../../server/workspaceData";
 import { FEED_HOLD_MS } from "../../server/workspaceReads";
@@ -59,8 +60,8 @@ function fixture() {
   server.on("POST", prefix + "listFiles", files());
   server.on("POST", prefix + "groupsFull", chats(group));
   server.on("POST", prefix + "readText", read(layout));
-  function open(role: "owner" | "member" = "owner") {
-    const data = createWorkspaceData({ signIn, workspaceId: "home", role, cache });
+  function open(role: "owner" | "member" = "owner", sleep?: () => Promise<void>) {
+    const data = createWorkspaceData({ signIn, workspaceId: "home", role, cache, sleep });
     const model = connectedCanvases(data, signIn);
     const close = model.subscribe(() => {});
     return { data, model, close, rows: () => model.snapshot().canvases };
@@ -149,7 +150,10 @@ it("never reads a joined home or exposes an old sign-in, stopped store or cached
       .map((entry) => entry.view.id)
       .sort(),
   ).toEqual(["chats", "files"]);
+  const observed = vi.fn();
+  first.data.subscribeFeed(() => observed(first.model.snapshot().status));
   first.data.stop();
+  expect(observed).toHaveBeenLastCalledWith("unavailable");
   expect(first.rows()).toEqual([]);
   const held = deferred<Answer>();
   server.on("POST", prefix + "groupsFull", () => held.promise);
@@ -196,6 +200,31 @@ const feedPath = (cursor: number) => prefix + `changes?since=0.${cursor}.0&hold=
 const change = (cursor: number, changed: object): Answer => ({
   status: 200,
   body: { ok: true, cursor: `0.${cursor}.0`, changed },
+});
+
+it("recovers on retry without waiting for a change in an idle home", async () => {
+  const { open, server } = fixture();
+  let waits = 0;
+  const held = deferred<void>();
+  const { model, data, rows } = open("owner", async () => {
+    if (++waits === FEED_FAILURES_SHOWN) await held.promise;
+  });
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  server.on("GET", feedPath(1), { status: 503 });
+  data.resume();
+  await expect.poll(() => model.snapshot().status).toBe("error");
+  server.on("GET", feedPath(1), () => deferred<Answer>().promise);
+  server.on("GET", prefix + "changes?since=0.1.0&hold=0", change(1, {}));
+  await model.refresh();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  expect(
+    server
+      .paths()
+      .filter((path) => path.startsWith("GET "))
+      .slice(-2),
+  ).toEqual(["GET " + prefix + "changes?since=0.1.0&hold=0", "GET " + feedPath(1)]);
+  data.stop();
+  held.resolve();
 });
 
 it("withholds a changing marker until the last feed read while a sibling Room stays usable", async () => {
@@ -288,10 +317,12 @@ it("bounds marker reads on initial load and feed replacement, isolating a busy m
   );
   let active = 0,
     peak = 0;
+  const held = deferred<void>();
   server.on("POST", prefix + "readText", async ({ body }) => {
     const path = (body as { path: string }).path;
     const item = list.find((f) => marker(f.id) === path)!;
     peak = Math.max(++active, peak);
+    if (item === list[0]) await held.promise;
     await new Promise<void>((resolve) => setImmediate(resolve));
     active--;
     if (item === list[0]) return { status: 429 };
@@ -300,7 +331,9 @@ it("bounds marker reads on initial load and feed replacement, isolating a busy m
   const { rows, data } = open();
   const ready = () => rows().filter((row) => row.status === "ready").length;
   await expect.poll(ready).toBe(6);
-  expect(rows()[0]?.status).toBe("error");
+  expect(rows()[0]?.status).toBe("loading");
+  held.resolve();
+  await expect.poll(() => rows()[0]?.status).toBe("error");
   server.on("GET", feedPath(1), {
     status: 200,
     body: { ok: true, cursor: "0.2.0", replace: true },

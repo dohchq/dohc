@@ -148,14 +148,13 @@ function chatGroup(group: GroupAnswer): ChatGroup | null {
   const unread = threads.filter((thread) => thread.unreadCount > 0);
   // A thread names its lane, or none, as an older server's does.
   const posts = threads.filter((thread) => thread.lane === "posts");
+  const archived = group.kind === "agent" && group.archived === true;
   return {
     id: group.id,
     ...(channelWireId ? { channelWireId } : {}),
     // The default agent's chat is always stored as "My agent"; the desktop says whose it was.
     name:
-      group.kind === "agent" && group.archived && channelWireId === AGENT_CHANNEL_WIRE_ID
-        ? workspaceWords.yourAgent
-        : group.name,
+      archived && channelWireId === AGENT_CHANNEL_WIRE_ID ? workspaceWords.yourAgent : group.name,
     ...(group.archived ? { archived: true as const } : {}),
     kind: group.kind,
     ...(type ? { type } : {}),
