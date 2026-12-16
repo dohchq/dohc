@@ -194,7 +194,10 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await expect(list(page)).toContainText("Two pear trees");
     await page.locator("#cv-reset").click();
     await expect(page.locator("#cv-reset")).toHaveText("100%");
-    await page.locator('[data-cv-kind="app"] .cv-grip').focus();
+    // Focusing the grip can pan the stage. Measure the form once the grip is on screen.
+    const grip = page.locator('[data-cv-kind="app"] .cv-grip');
+    await grip.focus();
+    await expect(grip).toBeInViewport();
     await click("button:not([type=submit])");
     await send("Sage", "Mint seeds");
     await expect(list(page)).toContainText("Mint seeds");
