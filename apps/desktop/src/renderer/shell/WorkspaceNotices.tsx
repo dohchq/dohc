@@ -95,6 +95,8 @@ export interface WorkspaceNoticesHandle {
   syncFailureNotice: ReturnType<typeof useSyncFailureNotice>;
   // Opens Notices, as the bell does.
   openNotices: () => void;
+  // Opens Privacy settings (either the host's surface or the inline dialog).
+  openPrivacy: () => void;
   // Files in this workspace whose save failed.
   failedSaves: number;
   // Hand each workspace settings read here, so an ignored setting files its notice.
@@ -871,6 +873,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       desktopUpdate,
       syncFailureNotice,
       openNotices: requestOpen,
+      openPrivacy,
       failedSaves,
       onWorkspaceSettingsRead,
       retryHeldCapture,
@@ -896,6 +899,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       sharesRevision,
       desktopUpdate,
       syncFailureNotice,
+      openPrivacy,
       failedSaves,
       onWorkspaceSettingsRead,
       retryHeldCapture,

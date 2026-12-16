@@ -12,6 +12,7 @@ export function CanvasHomeFilesModal(props: {
   workspaceId: string;
   files: readonly WorkspaceFileEntry[];
   revision: number;
+  initialQuery?: string;
   onOpenFile: (path: string) => void;
   onRefreshFiles: () => void;
   onClose: () => void;
@@ -22,7 +23,7 @@ export function CanvasHomeFilesModal(props: {
     load: () => bridge().listWorkspaceFiles({ workspaceId: props.workspaceId }),
   });
   const liveFiles = listed.value?.files ?? props.files;
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(props.initialQuery ?? "");
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
   const [busy, setBusy] = useState(false);

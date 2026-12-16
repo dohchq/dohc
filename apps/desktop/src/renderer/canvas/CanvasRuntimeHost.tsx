@@ -70,6 +70,7 @@ const SYNC_ACTIVE_POLL_MS = 3_000;
 const SYNC_IDLE_POLL_MS = 15_000;
 const NO_PROPOSALS = [] as const;
 const NO_FILES: readonly WorkspaceFileEntry[] = [];
+const NO_FOLDERS: readonly string[] = [];
 
 function sameFiles(
   a: readonly WorkspaceFileEntry[] | null,
@@ -83,10 +84,20 @@ function sameFiles(
   return true;
 }
 
+function sameStrings(a: readonly string[] | null, b: readonly string[] | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export interface CanvasDeskCallbacks {
   files: readonly WorkspaceFileEntry[];
+  folders?: readonly string[];
   hasActiveCanvas: boolean;
-  refreshFiles: () => void;
+  refreshFiles: () => Promise<unknown> | void;
   openCanvasSettings: () => void;
   placeFileOnCanvas: (path: string) => void;
   importFiles: () => void;
@@ -104,7 +115,7 @@ export interface CanvasRuntimeHandle {
   update: DesktopUpdate;
   openSyncSheet: (tab?: CanvasSyncTab) => void;
   openHomeHistory: (moment?: SelectedHistoryMoment) => void;
-  openHomeFiles: () => void;
+  openHomeFiles: (initialQuery?: string) => void;
   openHomeFile: (path: string) => void;
   openSharePath: (path: string) => void;
   openConflicts: () => void;
@@ -131,6 +142,7 @@ export function CanvasRuntimeHost(props: {
   onEngineStoreRebuilt?: () => void;
   onWorkspaceStateChanged?: () => void;
   initialFiles?: readonly WorkspaceFileEntry[];
+  initialFolders?: readonly string[];
   children: (runtime: CanvasRuntimeHandle) => ReactNode;
 }) {
   const { workspace, ready } = props;
@@ -143,10 +155,11 @@ export function CanvasRuntimeHost(props: {
   const [sharingFocus, setSharingFocus] = useState<SharingFocus | null>(null);
   const [historyModal, setHistoryModal] = useState<SelectedHistoryMoment | "timeline" | null>(null);
   const [homeFileModal, setHomeFileModal] = useState<string | null>(null);
-  const [homeFilesOpen, setHomeFilesOpen] = useState(false);
+  const [homeFilesModal, setHomeFilesModal] = useState<{ query: string } | null>(null);
   const [fileRevision, setFileRevision] = useState(0);
   const [hasActiveCanvas, setHasActiveCanvas] = useState(false);
   const [deskFiles, setDeskFiles] = useState<readonly WorkspaceFileEntry[] | null>(null);
+  const [deskFolders, setDeskFolders] = useState<readonly string[] | null>(null);
   const [bellSlot, setBellSlot] = useState<HTMLSpanElement | null>(null);
   const [engineRebuild, setEngineRebuild] = useState<
     | { phase: "confirm"; refusal: EngineStoreRefusal }
@@ -163,6 +176,8 @@ export function CanvasRuntimeHost(props: {
     setHasActiveCanvas((prev) => (prev === active ? prev : active));
     const nextFiles = desk?.files ?? null;
     setDeskFiles((prev) => (sameFiles(prev, nextFiles) ? prev : nextFiles));
+    const nextFolders = desk?.folders ?? null;
+    setDeskFolders((prev) => (sameStrings(prev, nextFolders) ? prev : nextFolders));
   }, []);
 
   const syncQuery = useWorkspaceQuery(session, {
@@ -217,7 +232,7 @@ export function CanvasRuntimeHost(props: {
     if (!workspaceStopped) return;
     stopDialogs();
     deskRef.current?.closeSheets?.();
-    setHomeFilesOpen(false);
+    setHomeFilesModal(null);
     setHomeFileModal(null);
     setHistoryModal(null);
   }, [workspaceStopped, stopDialogs]);
@@ -318,7 +333,7 @@ export function CanvasRuntimeHost(props: {
   }, []);
 
   const refreshFilesForHooks = useCallback((): Promise<ListWorkspaceFilesResult> => {
-    deskRef.current?.refreshFiles();
+    void deskRef.current?.refreshFiles();
     return new Promise<ListWorkspaceFilesResult>((resolve, reject) => {
       filesWaitersRef.current.push({ resolve, reject });
       void filesQuery.retry();
@@ -347,12 +362,12 @@ export function CanvasRuntimeHost(props: {
   }, []);
   const openHomeFile = useCallback((path: string) => {
     if (stoppedRef.current) return;
-    setHomeFilesOpen(false);
+    setHomeFilesModal(null);
     setHomeFileModal(path);
   }, []);
-  const openHomeFiles = useCallback(() => {
+  const openHomeFiles = useCallback((initialQuery = "") => {
     if (stoppedRef.current) return;
-    setHomeFilesOpen(true);
+    setHomeFilesModal({ query: initialQuery });
   }, []);
 
   const openRebuildEngineStore = useCallback(() => {
@@ -456,6 +471,29 @@ export function CanvasRuntimeHost(props: {
         openHomeFile(target.path);
         return Promise.resolve(null);
       }
+      if (target.to === "collection") {
+        openHomeFile(target.path ? `${target.path}/collection.yaml` : "collection.yaml");
+        return Promise.resolve(null);
+      }
+      if (target.to === "folder") {
+        openHomeFiles(target.path);
+        return Promise.resolve(null);
+      }
+      if (target.to === "automation-controls") {
+        if (target.sharedFile) {
+          openHomeFile(target.sharedFile);
+          return Promise.resolve(
+            "dohc cannot open automation controls from the canvas yet; opened its file instead.",
+          );
+        }
+        return Promise.resolve("dohc cannot open automation controls from the canvas yet.");
+      }
+      if (target.to === "privacy-settings") {
+        if (noticesRef.current?.openPrivacy) {
+          noticesRef.current.openPrivacy();
+          return Promise.resolve(null);
+        }
+      }
       if (target.to === "chat") {
         if (deskRef.current?.openChat) {
           deskRef.current.openChat({
@@ -498,7 +536,15 @@ export function CanvasRuntimeHost(props: {
       }
       return Promise.resolve("dohc cannot open this from the canvas.");
     },
-    [openHomeFile, openHomeHistory, openConflicts, openSyncSheet, openConnectServer, setDialog],
+    [
+      openHomeFile,
+      openHomeFiles,
+      openHomeHistory,
+      openConflicts,
+      openSyncSheet,
+      openConnectServer,
+      setDialog,
+    ],
   );
 
   return (
@@ -540,12 +586,14 @@ export function CanvasRuntimeHost(props: {
             onSwitchWorkspace={props.onSwitchWorkspace}
             ready={ready}
             initialFiles={props.initialFiles}
+            initialFolders={props.initialFolders}
             notices={notices}
             syncStatus={syncStatus}
             refreshSyncStatus={refreshSyncStatus}
             versionEpoch={versionEpoch}
             hasActiveCanvas={hasActiveCanvas}
             deskFiles={deskFiles}
+            deskFolders={deskFolders}
             folderMissing={folderMissing}
             storeUpdateRefusal={storeUpdateRefusal}
             workspaceStopped={workspaceStopped}
@@ -561,8 +609,8 @@ export function CanvasRuntimeHost(props: {
             setHistoryModal={setHistoryModal}
             homeFileModal={homeFileModal}
             setHomeFileModal={setHomeFileModal}
-            homeFilesOpen={homeFilesOpen}
-            setHomeFilesOpen={setHomeFilesOpen}
+            homeFilesModal={homeFilesModal}
+            setHomeFilesModal={setHomeFilesModal}
             fileRevision={fileRevision}
             setFileRevision={setFileRevision}
             proposals={proposals}
@@ -602,12 +650,14 @@ function RuntimeInner(props: {
   onSwitchWorkspace?: (workspace: Workspace, target?: NoticeTarget) => void;
   ready: boolean;
   initialFiles?: readonly WorkspaceFileEntry[];
+  initialFolders?: readonly string[];
   notices: WorkspaceNoticesHandle;
   syncStatus: SyncStatusResult | null;
   refreshSyncStatus: () => void;
   versionEpoch: number;
   hasActiveCanvas: boolean;
   deskFiles: readonly WorkspaceFileEntry[] | null;
+  deskFolders: readonly string[] | null;
   folderMissing: boolean;
   storeUpdateRefusal: NonNullable<SyncStatusResult["engineStoreRefused"]> | null;
   workspaceStopped: boolean;
@@ -623,8 +673,8 @@ function RuntimeInner(props: {
   setHistoryModal: (modal: SelectedHistoryMoment | "timeline" | null) => void;
   homeFileModal: string | null;
   setHomeFileModal: (path: string | null) => void;
-  homeFilesOpen: boolean;
-  setHomeFilesOpen: (open: boolean) => void;
+  homeFilesModal: { query: string } | null;
+  setHomeFilesModal: (next: { query: string } | null) => void;
   fileRevision: number;
   setFileRevision: (updater: (n: number) => number) => void;
   proposals: readonly import("../../ipc/bridgeContract").ShareProposalRow[];
@@ -637,7 +687,7 @@ function RuntimeInner(props: {
   openSignInAgain: () => void;
   openConflicts: () => void;
   openHomeHistory: (moment?: SelectedHistoryMoment) => void;
-  openHomeFiles: () => void;
+  openHomeFiles: (initialQuery?: string) => void;
   openHomeFile: (path: string) => void;
   openRebuildEngineStore: () => void;
   openNoticeTarget: (target: NoticeTarget, signal: AbortSignal) => RowOpen;
@@ -767,7 +817,7 @@ function RuntimeInner(props: {
     advanceCollectionWriteLineage(workspaceId);
     advanceReopenKey(workspaceId);
     props.setFileRevision((n) => n + 1);
-    props.deskRef.current?.refreshFiles();
+    void props.deskRef.current?.refreshFiles();
     props.onWorkspaceStateChanged?.();
     refreshSyncStatus();
   }, [
@@ -911,8 +961,8 @@ function RuntimeInner(props: {
           props.setHomeFileModal(null);
           return;
         }
-        if (props.homeFilesOpen) {
-          props.setHomeFilesOpen(false);
+        if (props.homeFilesModal) {
+          props.setHomeFilesModal(null);
           return;
         }
         if (bridge().platform === "darwin") {
@@ -950,8 +1000,8 @@ function RuntimeInner(props: {
     props.setHomeFileModal,
     props.historyModal,
     props.setHistoryModal,
-    props.homeFilesOpen,
-    props.setHomeFilesOpen,
+    props.homeFilesModal,
+    props.setHomeFilesModal,
   ]);
 
   const report: Report = useCallback(
@@ -1111,6 +1161,15 @@ function RuntimeInner(props: {
     ],
   );
 
+  const activeNoticeControllers = useRef(new Set<AbortController>());
+  useEffect(
+    () => () => {
+      for (const controller of activeNoticeControllers.current) controller.abort();
+      activeNoticeControllers.current.clear();
+    },
+    [workspaceId],
+  );
+
   const runtime = useMemo<CanvasRuntimeHandle>(
     () => ({
       notices,
@@ -1129,7 +1188,23 @@ function RuntimeInner(props: {
       openRebuildEngineStore: props.openRebuildEngineStore,
       openNoticeTarget: (target) => {
         const controller = new AbortController();
-        void props.openNoticeTarget(target, controller.signal);
+        activeNoticeControllers.current.add(controller);
+        void Promise.resolve(props.openNoticeTarget(target, controller.signal))
+          .then(
+            (refusal) => {
+              if (refusal && !controller.signal.aborted) {
+                notices.showWarning(refusal);
+              }
+            },
+            (error: unknown) => {
+              if (!controller.signal.aborted) {
+                notices.reportError("dohc could not open this notice.", error);
+              }
+            },
+          )
+          .finally(() => {
+            activeNoticeControllers.current.delete(controller);
+          });
       },
       openToEditFor,
       registerDesk: props.registerDesk,
@@ -1156,6 +1231,7 @@ function RuntimeInner(props: {
   );
 
   const allFiles = props.deskFiles ?? props.initialFiles ?? NO_FILES;
+  const allFolders = props.deskFolders ?? props.initialFolders ?? NO_FOLDERS;
 
   return (
     <>
@@ -1179,14 +1255,16 @@ function RuntimeInner(props: {
         <WorkspaceFolderMissingCover workspace={workspace} onManageWorkspaces={manageWorkspaces} />
       ) : null}
 
-      {!props.workspaceStopped && props.homeFilesOpen ? (
+      {!props.workspaceStopped && props.homeFilesModal ? (
         <CanvasHomeFilesModal
+          key={`${workspaceId}:${props.homeFilesModal.query}`}
           workspaceId={workspaceId}
           files={allFiles}
           revision={props.fileRevision}
+          initialQuery={props.homeFilesModal.query}
           onOpenFile={props.openHomeFile}
-          onRefreshFiles={() => props.deskRef.current?.refreshFiles()}
-          onClose={() => props.setHomeFilesOpen(false)}
+          onRefreshFiles={() => void props.deskRef.current?.refreshFiles()}
+          onClose={() => props.setHomeFilesModal(null)}
         />
       ) : null}
 
@@ -1196,6 +1274,7 @@ function RuntimeInner(props: {
           workspaceId={workspaceId}
           path={props.homeFileModal}
           files={allFiles}
+          folders={allFolders}
           revision={props.fileRevision}
           versionEpoch={props.versionEpoch}
           mountContentEpoch={notices.shareMounts.mountContentEpoch}
@@ -1391,7 +1470,7 @@ function RuntimeInner(props: {
                 onMounted: (mounted) => {
                   closeDialog("openShare");
                   void notices.shareMounts.reloadShareMounts();
-                  props.deskRef.current?.refreshFiles();
+                  void props.deskRef.current?.refreshFiles();
                   const added = addedShareNotice(mounted, () => {
                     void notices.openShareToEdit({ shareId: mounted.shareId, path: null });
                   });

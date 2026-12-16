@@ -8,6 +8,8 @@ import type {
   WorkspaceActivatedMessage,
   WorkspaceSummary,
 } from "../ipc/bridgeContract";
+import type { NoticeTarget } from "../notices/noticeTarget";
+import type { NewRecordOptions } from "./CollectionPage";
 import { confirmExternalOpen } from "./ExternalLinkConfirm";
 import type { PathAllows } from "./shell/pathAllows";
 import type { RefreshCauses } from "./refreshCauses";
@@ -17,6 +19,17 @@ const mocks = vi.hoisted(() => ({
   settleDrafts: vi.fn(async () => true),
   closeHidden: vi.fn(async () => () => undefined),
   writeAccess: vi.fn<(workspaceId: string, refusal: string | null) => void>(),
+  collectionProps: null as null | {
+    collectionPath: string;
+    readOnly?: boolean;
+    receivedShare?: boolean;
+    writeRefusal?: string;
+    onNewRecord?: (
+      collectionPath: string,
+      created?: (record: { path: string; recordId: string }) => void,
+      options?: NewRecordOptions,
+    ) => void;
+  },
 }));
 
 vi.mock("./FileInspector", () => ({
@@ -33,6 +46,27 @@ vi.mock("./shell/lazyViews", () => ({
   LazyTransactionalCollection: (props: { datasetPath: string }) => (
     <div data-testid="collection" data-path={props.datasetPath} />
   ),
+  LazyCollectionPage: (props: {
+    collectionPath: string;
+    readOnly?: boolean;
+    receivedShare?: boolean;
+    writeRefusal?: string;
+    onNewRecord?: (
+      collectionPath: string,
+      created?: (record: { path: string; recordId: string }) => void,
+      options?: NewRecordOptions,
+    ) => void;
+  }) => {
+    mocks.collectionProps = props;
+    return (
+      <div
+        data-testid="doc-collection"
+        data-path={props.collectionPath}
+        data-readonly={String(props.readOnly)}
+        data-received={String(props.receivedShare)}
+      />
+    );
+  },
 }));
 vi.mock("./workbench/NoticeCenter", () => ({
   NoticeCenter: (props: { workspaceErrors?: readonly { id: string; message: string }[] }) => (
@@ -156,7 +190,12 @@ const called = (name: string) => fake(name).mock.calls;
 
 function show(
   workspace: WorkspaceSummary,
-  activation?: { id: number; file?: string; message?: WorkspaceActivatedMessage },
+  activation?: {
+    id: number;
+    file?: string;
+    message?: WorkspaceActivatedMessage;
+    target?: NoticeTarget;
+  },
   onActivationHandled?: (id: number) => void,
 ) {
   return (
@@ -173,6 +212,7 @@ const inspector = () => screen.getByTestId("inspector");
 
 beforeEach(() => {
   fakes.clear();
+  mocks.collectionProps = null;
   versionListeners.clear();
   cloudListeners.clear();
   files = ["Notes.md", "Plan/Board.excalidraw"];
@@ -461,4 +501,86 @@ it("installs ExternalLinkConfirm in SharedWorkspaceView", async () => {
   fireEvent.click(screen.getByTestId("external-link-confirm-cancel"));
   await pending;
   expect(decision).toBe(false);
+});
+
+it("renders document Collections in SharedWorkspaceView with readOnly policy and canonical record creation", async () => {
+  files = ["Notes.md", "tasks/collection.yaml"];
+  fake("createCollectionRecord").mockResolvedValue({
+    path: "tasks/Ship it.md",
+    recordId: "rec_share_42",
+    delivery: "accepted",
+  });
+  const view = render(show(VIEW_SHARE));
+  fireEvent.click(await screen.findByRole("button", { name: "tasks/collection.yaml" }));
+
+  const docCollection = await screen.findByTestId("doc-collection");
+  expect(docCollection.dataset.path).toBe("tasks");
+  expect(docCollection.dataset.readonly).toBe("true");
+  expect(docCollection.dataset.received).toBe("true");
+
+  // Toggle View schema switches to FileInspector, then back to Collection view.
+  fireEvent.click(screen.getByRole("button", { name: "View schema" }));
+  expect(inspector().dataset.path).toBe("tasks/collection.yaml");
+  fireEvent.click(screen.getByRole("button", { name: "Collection view" }));
+  expect(await screen.findByTestId("doc-collection")).toBeTruthy();
+
+  // Edit share renders writable Collection and creates records through bridge().createCollectionRecord.
+  view.rerender(show({ ...withShare({ access: "edit" }), workspaceId: "share-edit-col" }));
+  fireEvent.click(await screen.findByRole("button", { name: "tasks/collection.yaml" }));
+  await waitFor(() => expect(screen.getByTestId("doc-collection").dataset.readonly).toBe("false"));
+  const created = vi.fn();
+  await act(async () => {
+    await mocks.collectionProps?.onNewRecord?.("tasks", created, {
+      title: "Ship it",
+      open: false,
+    });
+  });
+  expect(called("createCollectionRecord")).toEqual([
+    [
+      {
+        workspaceId: "share-edit-col",
+        collectionPath: "tasks",
+        name: "Ship it",
+        recordId: undefined,
+      },
+    ],
+  ]);
+  expect(created).toHaveBeenCalledWith(expect.objectContaining({ recordId: "rec_share_42" }));
+});
+
+it("handles NoticeTarget activations including automation-controls sharedFile and unsupported targets", async () => {
+  files = ["Notes.md", "tasks/collection.yaml", "tasks/automations.yaml"];
+  const handled = vi.fn();
+  const view = render(
+    show(
+      VIEW_SHARE,
+      {
+        id: 10,
+        target: {
+          to: "automation-controls",
+          automation: "triage",
+          sharedFile: "tasks/automations.yaml",
+        },
+      },
+      handled,
+    ),
+  );
+  await screen.findByRole("button", { name: "Notes.md" });
+  expect(handled).toHaveBeenCalledWith(10);
+  expect(inspector().dataset.path).toBe("tasks/automations.yaml");
+  expect(screen.getByTestId("notices").textContent).toContain(
+    "dohc cannot open automation controls from this shared view yet; opened its file instead.",
+  );
+
+  view.rerender(show(VIEW_SHARE, { id: 11, target: { to: "collection", path: "tasks" } }, handled));
+  await waitFor(() => expect(screen.getByTestId("doc-collection").dataset.path).toBe("tasks"));
+  expect(handled).toHaveBeenCalledWith(11);
+
+  view.rerender(show(VIEW_SHARE, { id: 12, target: { to: "history" } }, handled));
+  await waitFor(() =>
+    expect(screen.getByTestId("notices").textContent).toContain(
+      "dohc cannot open this from this shared view yet.",
+    ),
+  );
+  expect(handled).toHaveBeenCalledWith(12);
 });

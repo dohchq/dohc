@@ -187,6 +187,12 @@ test("@canvas-cutover received View and Edit shares open in isolated SharedWorks
     await writeWorkspaceFiles(ownerTemp, [
       { path: "notes/shared.md", contents: "# Shared note\n\nOwner draft.\n" },
       { path: "notes/plan.txt", contents: "Initial plan line.\n" },
+      {
+        path: "tasks/collection.yaml",
+        contents:
+          "name: Tasks\nfields:\n  Name:\n    type: text\n  Status:\n    type: select\n    options:\n      - Todo\n      - Doing\nviews:\n  - name: Board\n    kind: board\n    groupBy: Status\n",
+      },
+      { path: "tasks/Kickoff.md", contents: "---\nName: Kickoff\nStatus: Todo\n---\n# Kickoff\n" },
     ]);
     relay = await spawnSyncRelay({
       dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite"),
@@ -246,7 +252,7 @@ test("@canvas-cutover received View and Edit shares open in isolated SharedWorks
         (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.createRelayShare({
           workspaceId,
           recipientEmail,
-          paths: ["notes/shared.md", "notes/plan.txt"],
+          paths: ["notes/shared.md", "notes/plan.txt", "tasks"],
           access: "edit",
         }),
       { workspaceId: OWNER_WS, recipientEmail: `${RECIPIENT}@dohc.test` },
@@ -393,9 +399,13 @@ test("@canvas-cutover received View and Edit shares open in isolated SharedWorks
     await mounter.close();
     mounter = await launchDesktopApp({ workspace: mountHomeTemp });
     await openWorkspaceFromFirstRun(mounter.page, mountHomeTemp);
-    const mountedFile = `shared-with-me/${mounted.mount.label}/notes/shared.md`;
-    const fileModal = await openHomeFile(mounter.page, mountedFile);
-    await expect(fileModal.getByText("Owner draft.")).toBeVisible({ timeout: 15_000 });
+    const mountedCollection = `shared-with-me/${mounted.mount.label}/tasks/collection.yaml`;
+    const fileModal = await openHomeFile(mounter.page, mountedCollection);
+    await expect(fileModal.getByText("Kickoff")).toBeVisible({ timeout: 20_000 });
+    await expect(fileModal.getByTestId("collection-new-record")).toHaveCount(0);
+    await expect(mounter.page.getByText(/could not read this Collection's buttons/iu)).toHaveCount(
+      0,
+    );
     const openToEdit = fileModal.getByRole("button", { name: "Open to edit", exact: true });
     await expect(openToEdit).toBeVisible({ timeout: 15_000 });
     await openToEdit.click();
@@ -408,10 +418,15 @@ test("@canvas-cutover received View and Edit shares open in isolated SharedWorks
       { timeout: 60_000 },
     );
     await expect(mounter.page.locator(".cv-shell")).toHaveCount(0);
-    await expect(
-      mounter.page.getByTestId("inspector").or(mounter.page.getByText("Owner draft.")).first(),
-    ).toBeVisible({
-      timeout: 15_000,
+    // Edit share renders the document Collection view directly and allows creating a record.
+    await expect(mounter.page.getByTestId("collection-page").getByText("Kickoff")).toBeVisible({
+      timeout: 20_000,
+    });
+    const shareNewRecord = mounter.page.getByTestId("collection-new-record");
+    await expect(shareNewRecord).toBeVisible({ timeout: 15_000 });
+    await shareNewRecord.click();
+    await expect(mounter.page.getByTestId("collection-record-panel")).toBeVisible({
+      timeout: 20_000,
     });
   } finally {
     await relay?.stop();

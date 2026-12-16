@@ -139,6 +139,20 @@ function TestDesk(props: {
       <button type="button" data-testid="trigger-rebuild" onClick={runtime.openRebuildEngineStore}>
         Rebuild
       </button>
+      <button
+        type="button"
+        data-testid="trigger-unsupported-target"
+        onClick={() => runtime.openNoticeTarget({ to: "automation", automation: "nightly" })}
+      >
+        Unsupported target
+      </button>
+      <button
+        type="button"
+        data-testid="trigger-collection-target"
+        onClick={() => runtime.openNoticeTarget({ to: "collection", path: "tasks" })}
+      >
+        Collection target
+      </button>
     </div>
   );
 }
@@ -439,5 +453,17 @@ describe("CanvasRuntimeHost", () => {
     fireEvent.click(screen.getByTestId("external-link-confirm-open"));
     await pending;
     expect(allowed).toBe(true);
+  });
+
+  it("surfaces a warning notice when cross-workspace openNoticeTarget is unsupported and opens collection targets", async () => {
+    setupBridge();
+    renderHost();
+
+    fireEvent.click(screen.getByTestId("trigger-unsupported-target"));
+    expect(await screen.findByText("dohc cannot open this from the canvas.")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("trigger-collection-target"));
+    const modal = await screen.findByTestId("canvas-file-modal");
+    expect(modal.textContent).toContain("tasks/collection.yaml");
   });
 });

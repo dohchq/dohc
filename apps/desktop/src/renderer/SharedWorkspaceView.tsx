@@ -28,8 +28,13 @@ import {
   advanceCollectionWriteLineage,
   setCollectionFieldWriteAccess,
   settlePreviousWorkspace,
+  useCollectionWriteLineage,
   useCollectionWritesBlockingAdmission,
 } from "./collections/recordFieldWrites";
+import {
+  documentCollectionFolder,
+  useCreateCollectionRecord,
+} from "./collections/useCreateCollectionRecord";
 import { advanceReopenKey, useReopenKey, watchLiveSessions } from "./documentVersionKey";
 import { forwardEditHistory } from "./editHistory";
 import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
@@ -42,7 +47,7 @@ import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNo
 import { shareUnjournalableNotice } from "./shareUnjournalableNotice";
 import { useAccessSavedNotice } from "./shell/accessSavedNotice";
 import { errorDetails, shellNoticeFields } from "./shell/copyDetails";
-import { LazyTransactionalCollection } from "./shell/lazyViews";
+import { LazyCollectionPage, LazyTransactionalCollection } from "./shell/lazyViews";
 import { useCrashReport } from "./shell/useCrashReport";
 import { useDocumentSaveNotices } from "./shell/useDocumentSaveNotices";
 import { useKeptTyping } from "./shell/useKeptTyping";
@@ -67,8 +72,13 @@ export type SharedWorkspaceViewProps = {
   workspaces: WorkspaceSummary[];
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
   onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
-  // A file or chat message deep link to handle once. A new id handles it again.
-  activation?: { id: number; file?: string; message?: WorkspaceActivatedMessage };
+  // A file, chat message, or notice target deep link to handle once. A new id handles it again.
+  activation?: {
+    id: number;
+    file?: string;
+    message?: WorkspaceActivatedMessage;
+    target?: NoticeTarget;
+  };
   onActivationHandled?: (id: number) => void;
 };
 
@@ -630,11 +640,17 @@ function View(props: SharedWorkspaceViewProps) {
   );
 
   const [selected, setSelected] = useState<string | null>(null);
+  const [showCollectionSchema, setShowCollectionSchema] = useState(false);
+  const [collectionViews, setCollectionViews] = useState<Record<string, string | null>>({});
+  const selectFile = useCallback((path: string) => {
+    setSelected(path);
+    setShowCollectionSchema(false);
+  }, []);
   useDocumentSaveNotices({
     workspaceId,
     report: reportShellFailure,
     clear: clearIdentity,
-    open: setSelected,
+    open: selectFile,
   });
   const showUnavailableChat = useCallback(() => {
     showWarningNotice("dohc cannot open chat messages from this shared view yet.");
@@ -649,18 +665,56 @@ function View(props: SharedWorkspaceViewProps) {
   const activationId = props.activation?.id;
   const activationFile = props.activation?.file;
   const activationMessage = props.activation?.message;
+  const activationTarget = props.activation?.target;
   const onActivationHandled = props.onActivationHandled;
   const handledActivationRef = useRef<number | null>(null);
   useEffect(() => {
     if (activationId === undefined || handledActivationRef.current === activationId) return;
     handledActivationRef.current = activationId;
     if (activationFile) {
-      setSelected(activationFile);
+      selectFile(activationFile);
     } else if (activationMessage) {
       showUnavailableChat();
+    } else if (activationTarget) {
+      if (activationTarget.to === "file") {
+        selectFile(activationTarget.path);
+      } else if (activationTarget.to === "collection") {
+        selectFile(
+          activationTarget.path ? `${activationTarget.path}/collection.yaml` : "collection.yaml",
+        );
+      } else if (activationTarget.to === "folder") {
+        setFilter(activationTarget.path);
+      } else if (activationTarget.to === "automation-controls") {
+        if (activationTarget.sharedFile) {
+          selectFile(activationTarget.sharedFile);
+          showWarningNotice(
+            "dohc cannot open automation controls from this shared view yet; opened its file instead.",
+          );
+        } else {
+          showWarningNotice("dohc cannot open automation controls from this shared view yet.");
+        }
+      } else if (
+        activationTarget.to === "chat" ||
+        activationTarget.to === "chat-channel" ||
+        activationTarget.to === "chats-invitation" ||
+        activationTarget.to === "direct"
+      ) {
+        showUnavailableChat();
+      } else {
+        showWarningNotice("dohc cannot open this from this shared view yet.");
+      }
     }
     onActivationHandled?.(activationId);
-  }, [activationId, activationFile, activationMessage, onActivationHandled, showUnavailableChat]);
+  }, [
+    activationId,
+    activationFile,
+    activationMessage,
+    activationTarget,
+    onActivationHandled,
+    selectFile,
+    showUnavailableChat,
+    showWarningNotice,
+  ]);
   const [filter, setFilter] = useState("");
   const allFiles = useMemo(
     () => [...(files.value?.files ?? [])].sort((a, b) => a.path.localeCompare(b.path)),
@@ -681,6 +735,8 @@ function View(props: SharedWorkspaceViewProps) {
   const allows = selected
     ? pathAllows({ shareView: true, shareViewWritable: writable }, selected)
     : null;
+  const collectionFolder = selected ? documentCollectionFolder(selected) : null;
+  const collectionLineage = useCollectionWriteLineage(workspaceId);
   const listed = datasets.value?.kind === "list" ? datasets.value.datasets : [];
   const dataset =
     selected && isDatasetDescriptor(selected)
@@ -692,6 +748,18 @@ function View(props: SharedWorkspaceViewProps) {
       reportShellError(fallback, error, retry ?? null, undefined, identity),
     [reportShellError],
   );
+  const createCollectionRecord = useCreateCollectionRecord({
+    workspaceId,
+    files: allFiles,
+    folders: files.value?.folders,
+    onOpenPath: selectFile,
+    onRefreshFiles: reloadFiles,
+    report,
+    isShareView: true,
+    shareViewWritable: writable,
+    shareWriteRefusal: refusal,
+    checkShareAccess,
+  });
 
   const status = ended
     ? membership
@@ -850,7 +918,7 @@ function View(props: SharedWorkspaceViewProps) {
                         <button
                           type="button"
                           aria-current={file.path === selected || undefined}
-                          onClick={() => setSelected(file.path)}
+                          onClick={() => selectFile(file.path)}
                           className={`block w-full truncate px-3 py-1 text-left text-[13px] ${file.path === selected ? "bg-selected text-ink" : "text-muted hover:bg-hover"}`}
                         >
                           {file.path}
@@ -877,11 +945,66 @@ function View(props: SharedWorkspaceViewProps) {
                         onError={report}
                         onSettled={clearIdentity}
                         onNotice={(message, undo) => void showSuccessNotice(message, undo)}
-                        onOpenFile={setSelected}
+                        onOpenFile={selectFile}
                         onOpenScheduleSettings={NOOP}
                         onFormCreated={() => void reloadFiles()}
                       />
                     </Suspense>
+                  ) : collectionFolder !== null ? (
+                    <>
+                      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-3 py-1.5 text-[12px] text-muted">
+                        <span className="truncate">{selected}</span>
+                        <SecondaryButton
+                          size="row"
+                          onClick={() => setShowCollectionSchema((current) => !current)}
+                        >
+                          {showCollectionSchema ? "Collection view" : "View schema"}
+                        </SecondaryButton>
+                      </div>
+                      {!showCollectionSchema ? (
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                          <Suspense fallback={null}>
+                            <LazyCollectionPage
+                              key={`${workspaceId}:${collectionFolder}:${collectionLineage}:${version + reopenKey}`}
+                              workspaceId={workspaceId}
+                              collectionPath={collectionFolder}
+                              readOnly={!allows.editable}
+                              receivedShare={allows.received}
+                              accessEnded={ended}
+                              writeRefusal={refusal}
+                              activeViewName={collectionViews[collectionFolder] ?? null}
+                              onActiveViewChange={(viewName) =>
+                                setCollectionViews((current) => ({
+                                  ...current,
+                                  [collectionFolder]: viewName,
+                                }))
+                              }
+                              onNewRecord={createCollectionRecord}
+                              onOpenRecord={selectFile}
+                              onOpenFile={selectFile}
+                              onOpenScheduleSettings={NOOP}
+                              onError={report}
+                              onNotice={(message, undo) => void showSuccessNotice(message, undo)}
+                              automationFocus={null}
+                              onAutomationFocused={NOOP}
+                            />
+                          </Suspense>
+                        </div>
+                      ) : (
+                        <FileInspector
+                          key={`${workspaceId}:${selected}`}
+                          workspaceId={workspaceId}
+                          path={selected}
+                          allows={allows}
+                          refreshCauses={causes}
+                          accessEnded={ended}
+                          autoFocus={false}
+                          onOpenPath={selectFile}
+                          onButtonError={report}
+                          onButtonNotice={showSuccessNotice}
+                        />
+                      )}
+                    </>
                   ) : (
                     <FileInspector
                       key={`${workspaceId}:${selected}`}
@@ -891,7 +1014,7 @@ function View(props: SharedWorkspaceViewProps) {
                       refreshCauses={causes}
                       accessEnded={ended}
                       autoFocus={false}
-                      onOpenPath={setSelected}
+                      onOpenPath={selectFile}
                       onButtonError={report}
                       onButtonNotice={showSuccessNotice}
                     />

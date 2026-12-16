@@ -258,6 +258,7 @@ function Home(props: Props) {
       onEngineStoreRebuilt={reloadHome}
       onWorkspaceStateChanged={reloadHome}
       initialFiles={opened?.files.files}
+      initialFolders={opened?.files.folders}
     >
       {(runtime) => (
         <HomeContent
@@ -289,6 +290,25 @@ function HomeContent(
     engineStoreRefusalRecovery(runtime.syncStatus.engineStoreRefused) === "rebuild"
       ? runtime.syncStatus.engineStoreRefused
       : null;
+  const lastReportedHomeErrorRef = useRef<unknown>(null);
+  useEffect(() => {
+    if (!opened || !homeError) {
+      if (lastReportedHomeErrorRef.current !== null) {
+        lastReportedHomeErrorRef.current = null;
+        notices.clearIdentity("canvas-home-refresh");
+      }
+      return;
+    }
+    if (lastReportedHomeErrorRef.current === homeError) return;
+    lastReportedHomeErrorRef.current = homeError;
+    notices.reportError(
+      "dohc could not refresh canvases.",
+      homeError,
+      () => void retryHome(),
+      undefined,
+      "canvas-home-refresh",
+    );
+  }, [opened, homeError, notices.reportError, notices.clearIdentity, retryHome]);
   useCanvasListChanges(props.workspace.workspaceId, Boolean(opened), {
     reportError: notices.reportError,
     clearIdentity: notices.clearIdentity,
@@ -333,7 +353,7 @@ function HomeContent(
             >
               Move and rebuild…
             </button>
-            <button type="button" className="cv-btn" onClick={runtime.openHomeFiles}>
+            <button type="button" className="cv-btn" onClick={() => runtime.openHomeFiles()}>
               Browse files
             </button>
             <button type="button" className="cv-btn" onClick={runtime.manageWorkspaces}>
@@ -969,8 +989,9 @@ function Desk({
   useEffect(() => {
     registerDesk({
       files,
+      folders,
       hasActiveCanvas: Boolean(current),
-      refreshFiles: () => void deskCallbackRef.current.refresh(),
+      refreshFiles: () => deskCallbackRef.current.refresh(),
       openCanvasSettings: () => deskCallbackRef.current.show("settings"),
       placeFileOnCanvas: (path) => deskCallbackRef.current.ctx?.open({ kind: "file", path }),
       importFiles: () => {
@@ -988,18 +1009,14 @@ function Desk({
       openChat: (target) => deskCallbackRef.current.openChatTarget(target),
     });
     return () => registerDesk(null);
-  }, [registerDesk, openHomeFiles, files, current]);
+  }, [registerDesk, openHomeFiles, files, folders, current]);
 
   useEffect(() => {
     if (runtime.workspaceStopped || !activation || handledActivationRef.current === activation.id)
       return;
     handledActivationRef.current = activation.id;
     if (activation.file) {
-      if (deskCallbackRef.current.ctx) {
-        deskCallbackRef.current.ctx.open({ kind: "file", path: activation.file });
-      } else {
-        runtime.openHomeFile(activation.file);
-      }
+      runtime.openHomeFile(activation.file);
     } else if (activation.message) {
       deskCallbackRef.current.openChatTarget({
         channelId: activation.message.channelId,
