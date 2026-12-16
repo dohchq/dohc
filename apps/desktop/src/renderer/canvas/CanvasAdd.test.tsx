@@ -444,6 +444,20 @@ it("searches across folders, previews files and jumps to a canvas from the same 
   expect(jump).toHaveBeenCalledWith("canvas-shop");
 });
 
+it("keeps Add to canvas and its search open during and after a sidebar import", async () => {
+  const work = deferred<ImportWorkspaceFilesResult>();
+  api.importWorkspaceFiles.mockReturnValueOnce(work.promise);
+  const { ctx, close } = picker();
+  close.mockImplementation(cleanup);
+  await screen.findByText("Place order");
+  fireEvent.change(screen.getByLabelText("Search library"), { target: { value: "flyer" } });
+  fireEvent.click(screen.getByRole("button", { name: "Import files" }));
+  expect(screen.getByDisplayValue("flyer")).toBeTruthy();
+  work.resolve({ imported: [folder + "/receipt.xls"], skipped: 0 });
+  await waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
+  expect(screen.getByDisplayValue("flyer")).toBeTruthy();
+});
+
 it("copies from the device to the original canvas even after the sheet closes", async () => {
   const work = deferred<ImportWorkspaceFilesResult>();
   api.importWorkspaceFiles.mockReturnValueOnce(work.promise);
