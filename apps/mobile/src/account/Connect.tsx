@@ -2,7 +2,8 @@ import { accountWords } from "@dohc/interface-words/account";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { StatusBar } from "expo-status-bar";
 import { ScanQrCode } from "../icons";
-import { useEffect, useRef, useState } from "react";
+import Svg, { Circle, Defs, Pattern, Rect } from "react-native-svg";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   BackHandler,
@@ -25,11 +26,10 @@ import { Button } from "./Button";
 import { ProblemLine } from "./ProblemLine";
 import { ScanSheet } from "./ScanSheet";
 import { haptics } from "../haptics";
-import { RipplePressable } from "../RipplePressable";
-import { pressOpacity, ripple, TOUCH } from "../touch";
+import { TOUCH } from "../touch";
 
 type Phase =
-  | { readonly kind: "form" }
+  | { readonly kind: "form"; readonly scannedHost?: string }
   | { readonly kind: "starting" }
   | {
       readonly kind: "code";
@@ -47,6 +47,28 @@ const ADDRESS_PROBLEM = {
   invalid: accountWords.enterAddressLike,
 } as const;
 
+const Brand = memo(function Brand() {
+  const theme = useTheme();
+  return (
+    <View style={styles.brand}>
+      <DohcMark size={32} color={theme.ink} />
+      <Text style={[styles.wordmark, { color: theme.ink }]} allowFontScaling={false}>
+        dohc
+      </Text>
+      <View style={styles.dots} pointerEvents="none" aria-hidden>
+        <Svg width="100%" height={40}>
+          <Defs>
+            <Pattern id="dots" width={12} height={12} patternUnits="userSpaceOnUse">
+              <Circle cx={2} cy={2} r={1.1} fill={theme.outline} />
+            </Pattern>
+          </Defs>
+          <Rect width="100%" height="100%" fill="url(#dots)" />
+        </Svg>
+      </View>
+    </View>
+  );
+});
+
 export function Connect() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -63,6 +85,7 @@ export function Connect() {
   const [outcome, setOutcome] = useState<string | null>(
     last?.ended && last.origin ? accountWords.sessionEnded(serverName(last.origin)) : null,
   );
+  const [focused, setFocused] = useState(false);
   const field = useRef<TextInputInstance>(null);
   // The scanner's sheet. Each opening is a new session, so it asks for the camera again and forgets earlier scans.
   const [scan, setScan] = useState({ open: false, session: 0 });
@@ -81,15 +104,16 @@ export function Connect() {
     return () => sub.remove();
   }, [account, phase.kind]);
 
-  async function connect(value = address) {
+  async function connect() {
     if (blocked) return;
-    const checked = check(value);
+    const checked = check(address);
     if ("problem" in checked) {
       setAddressProblem(ADDRESS_PROBLEM[checked.problem]);
       field.current?.focus();
       return;
     }
     const { origin } = checked;
+    field.current?.blur();
     setAddress(origin);
     setAddressProblem(null);
     setOutcome(null);
@@ -122,13 +146,13 @@ export function Connect() {
     }
   }
 
-  // A scanned address only fills the field, as typing it does. The person still chooses Connect server, so a code
-  // someone swapped onto a poster or into a message can't open a server's sign-in page by itself. Focus isn't moved:
-  // as on the desktop, it belongs back on the control that opened the sheet, and Connect server follows it.
+  // A scan only fills the address. The person confirms the destination before any request.
   function scanFound(origin: string) {
     setScan((current) => ({ ...current, open: false }));
+    setPhase({ kind: "form", scannedHost: serverName(origin) });
     setAddress(origin);
     setAddressProblem(null);
+    setOutcome(null);
   }
 
   function cancel() {
@@ -137,6 +161,7 @@ export function Connect() {
   }
 
   const busy = phase.kind === "starting";
+  const borderColor = addressProblem ? theme.danger : focused ? theme.accent : theme.line;
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
       <StatusBar style="auto" />
@@ -150,10 +175,10 @@ export function Connect() {
           automaticallyAdjustKeyboardInsets
           contentContainerStyle={[
             styles.content,
-            { paddingTop: insets.top + 48, paddingBottom: insets.bottom + 24 },
+            { paddingTop: insets.top + 32, paddingBottom: insets.bottom + 24 },
           ]}
         >
-          <DohcMark size={40} color={theme.ink} />
+          <Brand />
           {deleteFailed ? (
             <ProblemLine
               text={accountWords.signOutDeleteFailed}
@@ -211,18 +236,36 @@ export function Connect() {
                   onRetry={() => void account.retryForget()}
                 />
               ) : null}
+              {!blocked ? (
+                <View style={styles.intro}>
+                  <Text
+                    accessibilityRole="header"
+                    dynamicTypeRamp="title1"
+                    style={[styles.heading, { color: theme.ink }]}
+                  >
+                    {accountWords.connectPhone}
+                  </Text>
+                  <Text style={[styles.body, { color: theme.muted }]}>
+                    {accountWords.sameServer}
+                  </Text>
+                </View>
+              ) : null}
               <Text style={[styles.label, { color: theme.muted }]}>
                 {accountWords.serverAddress}
               </Text>
-              <View style={styles.addressRow}>
+              <View style={styles.address}>
                 <TextInput
                   ref={field}
                   value={address}
                   onChangeText={(text) => {
                     setAddress(text);
                     setAddressProblem(null);
+                    setOutcome(null);
+                    if (phase.kind === "form" && phase.scannedHost) setPhase({ kind: "form" });
                   }}
+                  onFocus={() => setFocused(true)}
                   onBlur={() => {
+                    setFocused(false);
                     if (busy || !address.trim()) return;
                     const checked = check(address);
                     setAddressProblem(
@@ -230,7 +273,7 @@ export function Connect() {
                     );
                   }}
                   onSubmitEditing={() => void connect()}
-                  editable={!busy}
+                  editable={!busy && !blocked}
                   placeholder={accountWords.serverAddressExample}
                   placeholderTextColor={theme.subtle}
                   autoCapitalize="none"
@@ -243,30 +286,17 @@ export function Connect() {
                   style={[
                     styles.input,
                     {
-                      color: busy ? theme.muted : theme.ink,
+                      color: busy || blocked ? theme.muted : theme.ink,
                       backgroundColor: theme.field,
-                      borderColor: addressProblem ? theme.danger : "transparent",
+                      borderColor,
                     },
                   ]}
                 />
-                <RipplePressable
-                  radius={10}
-                  accessibilityRole="button"
-                  accessibilityLabel={accountWords.scanCode}
-                  accessibilityState={{ disabled: busy }}
-                  disabled={busy}
-                  onPress={() =>
-                    setScan((current) => ({ open: true, session: current.session + 1 }))
-                  }
-                  android_ripple={ripple(theme)}
-                  style={({ pressed }) => [
-                    styles.scan,
-                    { backgroundColor: theme.field, opacity: busy ? 0.4 : 1 },
-                    pressOpacity(pressed, 0.7),
-                  ]}
-                >
-                  <ScanQrCode size={22} color={theme.ink} strokeWidth={1.9} />
-                </RipplePressable>
+                {phase.kind === "form" && phase.scannedHost ? (
+                  <Text style={[styles.body, { color: theme.ink }]} aria-live="polite">
+                    {accountWords.checkServer(phase.scannedHost)}
+                  </Text>
+                ) : null}
               </View>
               {addressProblem ? (
                 <Text
@@ -287,6 +317,25 @@ export function Connect() {
                 disabled={blocked}
                 onPress={() => void connect()}
               />
+              {!blocked ? (
+                <>
+                  <View style={[styles.scan, { borderColor: theme.line, opacity: busy ? 0.5 : 1 }]}>
+                    <Button
+                      quiet
+                      label={accountWords.scanCode}
+                      icon={<ScanQrCode size={21} color={theme.ink} strokeWidth={1.9} />}
+                      disabled={busy}
+                      onPress={() => {
+                        field.current?.blur();
+                        setScan((current) => ({ open: true, session: current.session + 1 }));
+                      }}
+                    />
+                  </View>
+                  <Text style={[styles.hint, { color: theme.muted }]}>
+                    {accountWords.scanOnComputer}
+                  </Text>
+                </>
+              ) : null}
             </View>
           )}
         </ScrollView>
@@ -320,29 +369,28 @@ async function closeApproval(): Promise<void> {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { paddingHorizontal: 24, gap: 32 },
+  content: { paddingHorizontal: 24, gap: 32, width: "100%", maxWidth: 480, alignSelf: "center" },
+  brand: { flexDirection: "row", alignItems: "center", gap: 6 },
+  dots: { flex: 1, marginLeft: 18, opacity: 0.6 },
+  wordmark: { fontSize: 29, fontWeight: "800", letterSpacing: -1.25 },
+  intro: { gap: 8, marginBottom: 12 },
+  heading: { fontSize: 30, fontWeight: "700", letterSpacing: -0.8 },
   block: { gap: 12 },
   label: { fontSize: 15 },
-  addressRow: { flexDirection: "row", gap: 8 },
+  address: { gap: 8 },
   input: {
-    flex: 1,
+    paddingVertical: 12,
     minHeight: TOUCH,
     borderRadius: 10,
     borderWidth: 1,
     paddingHorizontal: 12,
     fontSize: 17,
   },
-  scan: {
-    width: TOUCH,
-    minHeight: TOUCH,
-    borderRadius: 10,
-    overflow: "hidden",
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  scan: { marginTop: 8, borderRadius: 12, borderWidth: 1 },
   title: { fontSize: 20, fontWeight: "600" },
   body: { fontSize: 17, lineHeight: 22 },
-  note: { fontSize: 15, lineHeight: 20 },
+  note: { flexShrink: 1, fontSize: 15, lineHeight: 20 },
+  hint: { fontSize: 15, lineHeight: 20, textAlign: "center", paddingHorizontal: 10 },
   code: {
     fontSize: 32,
     fontWeight: "600",
