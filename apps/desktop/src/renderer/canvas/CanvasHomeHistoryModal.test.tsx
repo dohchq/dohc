@@ -7,6 +7,7 @@ import { CanvasHomeHistoryModal } from "./CanvasHomeHistoryModal";
 const mocks = vi.hoisted(() => ({
   undoRun: vi.fn(async () => undefined),
   refresh: vi.fn(async () => undefined),
+  activityListener: null as null | ((event: { workspaceId?: string }) => void),
   diffProps: {
     current: null as null | {
       tabPath?: string;
@@ -70,7 +71,16 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.diffReadCount.current = 0;
   mocks.diffProps.current = null;
-  vi.stubGlobal("dohcDesktop", { platform: "win32" });
+  mocks.activityListener = null;
+  vi.stubGlobal("dohcDesktop", {
+    platform: "win32",
+    onWorkspaceActivity: (listener: (event: { workspaceId?: string }) => void) => {
+      mocks.activityListener = listener;
+      return () => {
+        if (mocks.activityListener === listener) mocks.activityListener = null;
+      };
+    },
+  });
 });
 
 afterEach(() => {
@@ -143,5 +153,32 @@ describe("CanvasHomeHistoryModal", () => {
     );
     expect(mocks.refresh).toHaveBeenCalledTimes(1);
     expect(mocks.diffReadCount.current).toBe(1);
+  });
+
+  it("refreshes home history when workspace activity settles for this workspace", async () => {
+    render(
+      <CanvasHomeHistoryModal
+        workspaceId="ws-1"
+        beginLineageOperation={async () => () => undefined}
+        onRestored={vi.fn()}
+        onOpenFile={vi.fn()}
+        onStopAndRestore={vi.fn()}
+        onError={vi.fn()}
+        onSettled={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      mocks.activityListener?.({ workspaceId: "ws-other" });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      mocks.activityListener?.({ workspaceId: "ws-1" });
+    });
+    await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(2));
   });
 });

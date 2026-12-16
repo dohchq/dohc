@@ -236,7 +236,30 @@ function View(props: SharedWorkspaceViewProps) {
   const datasets = useWorkspaceQuery(session, {
     key: "datasets",
     manual: true,
-    load: () => bridge().dataset({ workspaceId, action: "list", limit: 50 }),
+    load: async (signal) => {
+      const collected: Extract<
+        Awaited<ReturnType<ReturnType<typeof bridge>["dataset"]>>,
+        { kind: "list" }
+      >["datasets"] = [];
+      let after: string | undefined;
+      const seen = new Set<string>();
+      for (;;) {
+        const page = await bridge().dataset({
+          workspaceId,
+          action: "list",
+          limit: 50,
+          ...(after ? { after } : {}),
+        });
+        signal.throwIfAborted();
+        if (page.kind !== "list") return page;
+        collected.push(...page.datasets);
+        const next = page.nextCursor ?? undefined;
+        if (!next || seen.has(next)) break;
+        seen.add(next);
+        after = next;
+      }
+      return { kind: "list" as const, datasets: collected, nextCursor: null };
+    },
   });
   const reloadFiles = files.retry;
   const reloadDatasets = datasets.retry;
@@ -641,6 +664,7 @@ function View(props: SharedWorkspaceViewProps) {
 
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const [selectedTables, setSelectedTables] = useState<Record<string, string>>({});
   const [showCollectionSchema, setShowCollectionSchema] = useState(false);
   const [collectionViews, setCollectionViews] = useState<Record<string, string | null>>({});
   const selectFile = useCallback((path: string) => {
@@ -742,7 +766,11 @@ function View(props: SharedWorkspaceViewProps) {
     selected && isDatasetDescriptor(selected)
       ? listed.find((entry) => entry.datasetPath === selected)
       : undefined;
-  const table = dataset?.tables[0];
+  const table =
+    dataset && selected
+      ? (dataset.tables.find((entry) => entry.tableId === selectedTables[selected]) ??
+        dataset.tables[0])
+      : undefined;
   const report = useCallback(
     (fallback: string, error: unknown, retry?: (() => void) | null, identity?: string) =>
       reportShellError(fallback, error, retry ?? null, undefined, identity),
@@ -935,21 +963,53 @@ function View(props: SharedWorkspaceViewProps) {
                   {!selected || !allows ? (
                     <p className="m-auto text-[13px] text-muted">Choose a file to open it.</p>
                   ) : dataset && table ? (
-                    <Suspense fallback={null}>
-                      <LazyTransactionalCollection
-                        key={`${workspaceId}:${selected}`}
-                        workspaceId={workspaceId}
-                        datasetPath={selected}
-                        tableId={table.tableId}
-                        role={membership && view.role === "admin" ? "admin" : "member"}
-                        onError={report}
-                        onSettled={clearIdentity}
-                        onNotice={(message, undo) => void showSuccessNotice(message, undo)}
-                        onOpenFile={selectFile}
-                        onOpenScheduleSettings={NOOP}
-                        onFormCreated={() => void reloadFiles()}
-                      />
-                    </Suspense>
+                    <>
+                      {dataset.tables.length > 1 ? (
+                        <div
+                          role="tablist"
+                          aria-label="Tables"
+                          className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-3 py-1.5 text-[12px]"
+                        >
+                          {dataset.tables.map((entry) => {
+                            const active = entry.tableId === table.tableId;
+                            return (
+                              <button
+                                key={entry.tableId}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                onClick={() =>
+                                  setSelectedTables((current) => ({
+                                    ...current,
+                                    [selected]: entry.tableId,
+                                  }))
+                                }
+                                className={`rounded px-2 py-0.5 transition-colors ${active ? "bg-selected font-medium text-ink" : "text-muted hover:bg-hover hover:text-ink"}`}
+                              >
+                                {entry.name || entry.tableId}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                        <Suspense fallback={null}>
+                          <LazyTransactionalCollection
+                            key={`${workspaceId}:${selected}:${table.tableId}`}
+                            workspaceId={workspaceId}
+                            datasetPath={selected}
+                            tableId={table.tableId}
+                            role={membership && view.role === "admin" ? "admin" : "member"}
+                            onError={report}
+                            onSettled={clearIdentity}
+                            onNotice={(message, undo) => void showSuccessNotice(message, undo)}
+                            onOpenFile={selectFile}
+                            onOpenScheduleSettings={NOOP}
+                            onFormCreated={() => void reloadFiles()}
+                          />
+                        </Suspense>
+                      </div>
+                    </>
                   ) : collectionFolder !== null ? (
                     <>
                       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-3 py-1.5 text-[12px] text-muted">

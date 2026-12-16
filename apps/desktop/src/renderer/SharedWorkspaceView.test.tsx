@@ -43,8 +43,8 @@ vi.mock("./FileInspector", () => ({
   ),
 }));
 vi.mock("./shell/lazyViews", () => ({
-  LazyTransactionalCollection: (props: { datasetPath: string }) => (
-    <div data-testid="collection" data-path={props.datasetPath} />
+  LazyTransactionalCollection: (props: { datasetPath: string; tableId: string }) => (
+    <div data-testid="collection" data-path={props.datasetPath} data-table={props.tableId} />
   ),
   LazyCollectionPage: (props: {
     collectionPath: string;
@@ -591,4 +591,47 @@ it("opens root-level collection.yaml as a regular file in FileInspector", async 
   fireEvent.click(await screen.findByRole("button", { name: "collection.yaml" }));
   expect(inspector().dataset.path).toBe("collection.yaml");
   expect(screen.queryByTestId("doc-collection")).toBeNull();
+});
+
+it("follows dataset pagination and switches tables in multi-table shared datasets", async () => {
+  files = ["shop/dataset.json", "Notes.md"];
+  fake("dataset")
+    .mockResolvedValueOnce({
+      kind: "list",
+      datasets: [
+        {
+          datasetId: "ds-1",
+          datasetPath: "other/dataset.json",
+          tables: [{ tableId: "t1", name: "Other" }],
+        },
+      ],
+      nextCursor: "cursor-page-2",
+    })
+    .mockResolvedValueOnce({
+      kind: "list",
+      datasets: [
+        {
+          datasetId: "ds-2",
+          datasetPath: "shop/dataset.json",
+          tables: [
+            { tableId: "items", name: "Items" },
+            { tableId: "orders", name: "Orders" },
+          ],
+        },
+      ],
+      nextCursor: null,
+    });
+
+  render(show(VIEW_SHARE));
+  fireEvent.click(await screen.findByRole("button", { name: "shop/dataset.json" }));
+  const view = await screen.findByTestId("collection");
+  expect(view.dataset.path).toBe("shop/dataset.json");
+  expect(view.dataset.table).toBe("items");
+  expect(called("dataset")).toEqual([
+    [{ workspaceId: ID, action: "list", limit: 50 }],
+    [{ workspaceId: ID, action: "list", limit: 50, after: "cursor-page-2" }],
+  ]);
+
+  fireEvent.click(screen.getByRole("tab", { name: "Orders" }));
+  expect(screen.getByTestId("collection").dataset.table).toBe("orders");
 });

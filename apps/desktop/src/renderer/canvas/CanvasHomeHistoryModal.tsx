@@ -11,6 +11,7 @@ import { EngineHistoryView } from "../workbench/EngineHistory";
 import { EngineMomentDiffPage, type ActiveUndoHandler } from "../workbench/EngineMomentDiffPage";
 import { HistoryHiddenState } from "../workbench/HistoryPolicyStates";
 import { momentDiffTabPath } from "../workbench/workbenchState";
+import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 
 export type SelectedHistoryMoment = {
   momentId: string;
@@ -64,6 +65,20 @@ export function CanvasHomeHistoryModal(props: {
 
   useEffect(() => {
     refresh();
+  }, [workspaceId, refresh]);
+
+  useEffect(() => {
+    const coalescer = createActivityCoalescer(() => {
+      refresh();
+    });
+    const stop = bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId && event.workspaceId !== workspaceId) return;
+      coalescer.schedule();
+    });
+    return () => {
+      coalescer.cancel();
+      stop();
+    };
   }, [workspaceId, refresh]);
 
   useEffect(() => {
@@ -233,12 +248,18 @@ export function CanvasHomeHistoryModal(props: {
               dohc could not read History.
             </RetryRow>
           </div>
+        ) : history.readState === "updating" ? (
+          <div className="flex flex-1 items-center justify-center p-6" role="status">
+            <RetryRow testId="canvas-history-updating" onRetry={refresh}>
+              History is updating…
+            </RetryRow>
+          </div>
         ) : (
           <div
             className="flex flex-1 items-center justify-center p-6 text-sm text-muted"
             role="status"
           >
-            {history.readState === "updating" ? "History is updating…" : "Loading history…"}
+            Loading history…
           </div>
         )}
       </div>
