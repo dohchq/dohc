@@ -1,20 +1,35 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { settingsWithAgent } from "../../testing/agentSettings";
+import { settingsWithAgent, testAgent } from "../../testing/agentSettings";
+import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
+import type { CanvasContext } from "./types";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel, message, thread } from "../workbench/ChatsView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { CanvasRoom, EarlierChats } from "./CanvasRoom";
+import { CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
 
-function room(id: string) {
+const nova = {
+  settings: settingsWithAgent({
+    name: "Nova",
+    launch: { tool: "claude", executable: "/bin/claude" },
+  }),
+  source: "stored" as const,
+};
+const empty = { settings: DEFAULT_USER_SETTINGS, source: "default" as const };
+function start(id: string, settings: CanvasContext["settings"]) {
+  initializeRoomAgent("home", channel({ id, type: "chat" }), settings, vi.fn());
+}
+
+function room(id: string, settings: CanvasContext["settings"] = nova, focusComposer?: () => void) {
   return (
     <WorkspaceSessionProvider workspaceId="home">
       <ReactionStoreProvider workspaceId="home">
         <PendingSendsProvider workspaceId="home">
           <CanvasRoom
+            focusComposer={focusComposer}
             ctx={{
               workspaceId: "home",
               title: id,
@@ -24,13 +39,7 @@ function room(id: string) {
               revision: 0,
               files: [{ kind: "file", path: "Notes.md" }],
               folders: [],
-              settings: {
-                settings: settingsWithAgent({
-                  name: "Nova",
-                  launch: { tool: "claude", executable: "/bin/claude" },
-                }),
-                source: "stored",
-              },
+              settings,
               report: vi.fn(),
               notice: vi.fn(),
               openSettings: vi.fn(),
@@ -58,14 +67,146 @@ beforeEach(() => {
   bridgeMock.listChatMessages.mockResolvedValue({ messages: [] });
 });
 
-it("keeps unsent text, agent and model in their room and takes no agent by default", async () => {
+it("starts a new Room with the chosen agent, sends only on Enter, and never follows a replacement", async () => {
+  const configured = {
+    ...nova,
+    settings: {
+      ...nova.settings,
+      agents: { first: testAgent({ name: "Jules" }), ...nova.settings.agents },
+    },
+  };
+  start("Shop", configured);
+  const focus = vi.fn();
+  const view = render(room("Shop", configured, focus));
+  await screen.findByText(/Ask Jules/);
+  expect(document.activeElement).toBe(input());
+  expect(focus).toHaveBeenCalledOnce();
+  expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
+  bridgeMock.startChannelThread.mockResolvedValueOnce({
+    thread: thread(),
+    message: message({ body: "Take stock" }),
+  });
+  write("Take stock");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() =>
+    expect(bridgeMock.startChannelThread).toHaveBeenCalledWith(
+      expect.objectContaining({ targetAgentId: "first", body: "Take stock" }),
+    ),
+  );
+  view.rerender(
+    room("Shop", {
+      ...nova,
+      settings: { ...nova.settings, agents: { first: testAgent({ name: "Someone else" }) } },
+    }),
+  );
+  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
+});
+
+it("keeps typing through setup, including a delayed settings read, without changing an explicit choice", async () => {
+  start("Shop", null);
+  const view = render(room("Shop", null));
+  write("Design my flyer");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
+  view.rerender(room("Shop", empty));
+  expect(screen.getByRole("button", { name: "Set up an agent" })).toBeTruthy();
+  view.rerender(room("Shop"));
+  await screen.findByText(/Ask Nova/);
+  expect(input().value).toBe("Design my flyer");
+  start("Fair", empty);
+  view.rerender(room("Fair", empty));
+  await choose(/^Room agent/, "room-agents", "No agent");
+  view.rerender(room("Shop"));
+  view.rerender(room("Fair"));
+  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
+});
+
+it("remembers first setup in hidden Rooms through reordering and a change of tool", () => {
+  const memory = crypto.randomUUID();
+  const first = { ...nova, settings: settingsWithAgent({ name: "Nova", memory }) };
+  const reordered = {
+    ...nova,
+    settings: {
+      ...nova.settings,
+      agents: {
+        jules: testAgent({ name: "Jules" }),
+        default: testAgent({
+          name: "Nova",
+          memory,
+          launch: { tool: "codex", executable: "/bin/codex" },
+        }),
+      },
+    },
+  };
+  start("Shop", empty);
+  const view = render(room("Shop", empty));
+  write("Draft for Nova");
+  view.rerender(room("Fair", empty));
+  for (const settings of [first, reordered])
+    initializeRoomAgent(
+      "home",
+      channel({ id: "Shop", type: "chat" }),
+      settings,
+      vi.fn(),
+      "awaiting setup",
+    );
+  view.rerender(room("Shop", reordered));
+  expect(input().value).toBe("Draft for Nova");
+  expect(screen.getByRole("button", { name: "Room agent, Nova" })).toBeTruthy();
+  start("New", reordered);
+  view.rerender(room("New", reordered));
+  expect(screen.getByRole("button", { name: "Room agent, Jules" })).toBeTruthy();
+});
+
+it("keeps local conversations local after the first local message", async () => {
+  start("Shop", empty);
+  const view = render(room("Shop", empty));
+  await screen.findByText(/Send a message/);
+  bridgeMock.startChannelThread.mockResolvedValueOnce({
+    thread: thread(),
+    message: message({ body: "One idea" }),
+  });
+  write("One idea");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(bridgeMock.startChannelThread).toHaveBeenCalledOnce());
+  expect(bridgeMock.startChannelThread.mock.calls[0]?.[0]).not.toHaveProperty("targetAgentId");
+  view.rerender(room("Shop"));
+  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
+});
+
+it("does not substitute another agent for a disabled, unavailable or broken first choice", () => {
+  const settings = {
+    ...nova,
+    settings: {
+      ...nova.settings,
+      agents: { first: testAgent({ enabled: false }), ...nova.settings.agents },
+    },
+  };
+  start("Shop", settings);
+  const view = render(room("Shop", settings));
+  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
+  const remote = testAgent({ launch: undefined, thread: { tool: "t3-code", id: "other" } });
+  const linked = {
+    ...nova,
+    settings: { ...nova.settings, agents: { first: remote, ...nova.settings.agents } },
+  };
+  start("Fair", linked);
+  view.rerender(room("Fair", linked));
+  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
+  const broken = { ...nova, agentProblems: [{ id: "first", position: 0, problem: "Invalid" }] };
+  start("Plans", broken);
+  view.rerender(room("Plans", broken));
+  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
+});
+
+it("preserves an existing Room's initial No agent, unsent text, agent and model", async () => {
   const view = render(room("Shop"));
-  await screen.findByText(/Write a note/);
+  await screen.findByText(/Send a message or choose/);
   await choose(/^Room agent/, "room-agents", "Nova");
   await choose(/^Model for Nova/, "model-picker", "Opus");
   write("Check stock");
   view.rerender(room("Fair"));
-  await screen.findByText(/Write a note/);
+  await screen.findByText(/Send a message or choose/);
   expect(input().value).toBe("");
   expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
   await choose(/^Room agent/, "room-agents", "Nova");
@@ -100,7 +241,7 @@ it("offers one Add menu for copies, workspace files, polls and keyboard mentions
   const importing = vi.fn(async () => ({ imported: ["Shop/picture.jpg"], skipped: 0 }));
   vi.stubGlobal("dohcDesktop", { ...bridgeMock, importWorkspaceFiles: importing });
   render(room("Shop"));
-  await screen.findByText(/Write a note/);
+  await screen.findByText(/Send a message or choose/);
   const add = async () => {
     fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
     return within(await screen.findByTestId("canvas-attachment-menu"));
@@ -135,7 +276,7 @@ it("attaches a file to the draft where it was dropped even if the copy finishes 
     getDroppedFilePaths: () => ["/desk/clip.mp4"],
   });
   const view = render(room("Shop"));
-  await screen.findByText(/Write a note/);
+  await screen.findByText(/Send a message or choose/);
   fireEvent.drop(input(), { dataTransfer: { files: [new File(["clip"], "clip.mp4")] } });
   expect(importing).toHaveBeenCalledWith({
     workspaceId: "home",

@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { hasBlockingModal } from "../modalFocus";
 import { groupRows, usePendingSaved, usePendingSends } from "./pendingSends";
 import { PendingSendRows } from "./PendingSendRows";
 import type {
@@ -119,6 +128,9 @@ export function ChatLane(props: {
   notice?: ReactNode;
   selectedAgent?: Agent;
   room?: {
+    focusComposer?: () => void;
+    resolving?: boolean;
+    onLocalPost?: () => void;
     title: string;
     canvasTitles?: ReadonlyMap<string, string>;
     picker: ReactNode;
@@ -171,6 +183,12 @@ export function ChatLane(props: {
   const token = useRef(0);
   const listRef = useRef<ChatMessageListHandle | null>(null);
   const composerHandle = useRef<MentionComposerHandle>(null);
+  const focusComposer = props.room?.focusComposer;
+  useLayoutEffect(() => {
+    if (!focusComposer) return;
+    if (!hasBlockingModal()) composerHandle.current?.focus({ preventScroll: true });
+    focusComposer();
+  }, [focusComposer]);
   // The model control shows beside the agent picker, for an agent dohc starts.
   const targetAgentId = props.room && !agentDm ? props.selectedAgent?.id : undefined;
   const modelTool = targetAgentId ? agentModelTool(props.selectedAgent) : null;
@@ -256,6 +274,7 @@ export function ChatLane(props: {
 
   const pending = usePendingSends();
   const conversation = `group:${channelId}`;
+  const onLocalPost = props.room?.onLocalPost;
   const send = useCallback(() => {
     const body = text.get().trim();
     if (body.length === 0 || props.locked) return;
@@ -274,10 +293,22 @@ export function ChatLane(props: {
         ? { to: "chat", thread: threadId, channel: channelId }
         : { to: "chat-channel", channel: channelId },
     });
+    onLocalPost?.();
     text.set("");
     setPoll(null);
     listRef.current?.scrollToEnd();
-  }, [channelId, conversation, pending, poll, props.locked, setPoll, text, threadId, routing]);
+  }, [
+    channelId,
+    conversation,
+    pending,
+    poll,
+    props.locked,
+    setPoll,
+    text,
+    threadId,
+    routing,
+    onLocalPost,
+  ]);
   usePendingSaved((saved) => {
     const rootId = saved.conversation.startsWith("reply:") ? saved.conversation.slice(6) : null;
     if (saved.conversation !== conversation && !messages.some((each) => each.id === rootId)) return;
@@ -844,7 +875,9 @@ export function ChatLane(props: {
           props.room
             ? props.selectedAgent
               ? `Ask ${props.selectedAgent.name} to work on ${place}`
-              : "Write a note or choose an agent to get started"
+              : props.room.resolving
+                ? "Checking your agent…"
+                : "Send a message or choose an agent"
             : agentDm
               ? "No messages yet."
               : `No messages in #${props.channel.name} yet.`
@@ -941,7 +974,9 @@ export function ChatLane(props: {
                           ? `Message ${props.agentName ?? "your agent"}`
                           : `Message #${props.channel.name}`
                     }
-                    sendDisabled={Boolean(props.room && (loading || failed))}
+                    sendDisabled={Boolean(
+                      props.room && (loading || failed || props.room.resolving),
+                    )}
                     sendLabel="Send message"
                     candidates={props.mentionCandidates}
                     fileCandidates={props.fileCandidates}

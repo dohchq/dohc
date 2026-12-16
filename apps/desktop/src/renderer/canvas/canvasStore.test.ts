@@ -128,6 +128,22 @@ it("resumes a lost reply after room creation and refuses a later room substituti
     openCanvas(home, plan.id, [{ ...recovered.channel, id: "another" }]),
   ).rejects.toThrow();
 });
+it("adds the planned Room only to an unfinished empty marker", async () => {
+  const pending = newCanvas("Keep my name");
+  vi.spyOn(desk, "createChatChannel").mockRejectedValueOnce(Error("interrupted"));
+  await expect(createCanvas(home, pending)).rejects.toThrow("interrupted");
+  const room = {
+    id: crypto.randomUUID(),
+    reference: "room" as const,
+    bounds: { x: 0, y: 0, width: 434, height: 460 },
+    z: 1,
+  };
+  const retry = { ...pending, cards: [room] };
+  const saved = await createCanvas(home, retry);
+  expect(saved.layout.cards).toEqual([room]);
+  await saveCanvas(home, { ...saved.layout, cards: [] }, saved.hash);
+  expect((await createCanvas(home, retry)).layout.cards).toEqual([]);
+});
 it("refuses to overwrite a concurrent layout and never treats a missing reference as an executable path", async () => {
   const first = await createCanvas(home, newCanvas("Shop"));
   await saveCanvas(home, { ...first.layout, title: "New title" }, first.hash);

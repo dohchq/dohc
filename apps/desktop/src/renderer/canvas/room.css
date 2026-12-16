@@ -1,4 +1,27 @@
-.cv-card[data-cv-kind="room"] .cv-heading svg {color:var(--cv-accent)}
+.cv-card[data-cv-kind="room"] {
+  & .cv-heading svg {color:var(--cv-accent)}
+  & .cv-body {
+    background-image: linear-gradient(160deg, color-mix(in srgb, var(--cv-accent) 5%, transparent), transparent 50%);
+  }
+}
+
+.cv-room-setup {
+  display: flex;
+  justify-content: center;
+  & button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    color: var(--cv-accent);
+    font-size: 13px;
+    font-weight: 570;
+    border-radius: 9px;
+    cursor: pointer;
+    &:hover {background: var(--cv-hover)}
+    &:focus-visible {outline: 2px solid currentColor}
+  }
+}
 
 .cv-room {
   display: flex;
@@ -48,7 +71,7 @@
   & form:has([data-composer-actions]) {
     margin: 7px 12px 12px;
     border-radius: 15px;
-    background: color-mix(in srgb, var(--cv-ink) 4%, var(--cv-card));
+    background: color-mix(in srgb, var(--cv-ink) 3%, var(--cv-card));
     border-color: var(--cv-line);
     box-shadow: none;
     max-height: max(154px, 78cqh);
@@ -57,12 +80,13 @@
     scrollbar-width: thin;
 
     &:focus-within {
+      background: var(--cv-card);
       border-color: color-mix(in srgb, var(--cv-accent) 55%, var(--cv-line));
       box-shadow: 0 0 0 2px color-mix(in srgb, var(--cv-accent) 9%, transparent);
     }
 
     & > textarea {
-      min-height: 52px;
+      min-height: 60px;
       max-height: clamp(60px, 32cqh, 240px);
       font-size: 14px;
       line-height: 21px;
@@ -115,7 +139,9 @@
     max-width: 40%;
     color: var(--cv-ink);
     &[data-selected="true"] {
-      background: var(--cv-hover);
+      background: color-mix(in srgb, var(--cv-accent) 10%, var(--cv-card));
+      font-weight: 600;
+      &:hover {background: color-mix(in srgb, var(--cv-accent) 16%, var(--cv-card))}
     }
   }
 
@@ -161,24 +187,25 @@
       gap: 3px;
     }
   }
+  @container room (height < 300px) {
+    & span:has(> .cv-room-mark) {display:none}
+    & form:has([data-composer-actions]) {margin: 4px 7px 7px}
+    & form:has([data-composer-actions]) > textarea {min-height: 36px}
+  }
 }
 
 .cv-room-mark {
+  --cv-reply: light-dark(#ec863e, #ffb274);
   position: absolute;
   left: 50%;
-  top: 8px;
-  transform: translateX(-50%) rotate(-6deg);
-  display: grid;
-  width: 54px;
-  height: 54px;
-  place-items: center;
-  border-radius: 17px;
-  border: 1px solid var(--cv-line);
-  color: transparent;
-  background: var(--cv-glass) center/38px no-repeat url("../../../../site/public/mailbox.png");
-  image-rendering: pixelated;
-  box-shadow: 0 7px 15px -8px light-dark(#4c30054d, #000a);
+  top: 4px;
+  transform: translateX(-50%);
+  width: 72px;
+  height: 56px;
+  color: var(--cv-accent);
 }
+.cv-room span:has(> .cv-room-mark) {mask-image:none;height:64px}
+.cv-room span:has(> .cv-room-mark) + span {color: var(--cv-ink); font-size:16px; font-weight:560; letter-spacing:-.02em}
 
 .cv-earlier {
   display: grid;

@@ -24,6 +24,25 @@ export function viewport(rect: Pick<DOMRect, "width" | "height">) {
   };
 }
 
+// The first widget starts in the middle. Let a second share the view
+// without moving either the original widget or a manually chosen camera.
+export function beside(
+  first: Bounds,
+  next: Bounds,
+  area: Pick<Bounds, "width" | "height">,
+): Bounds | null {
+  const gap = 20;
+  if (
+    first.width + gap + next.width > area.width ||
+    Math.max(first.height, next.height) > area.height
+  )
+    return null;
+  const x = first.x + first.width + gap;
+  const y = Math.round(first.y + (first.height - next.height) / 2);
+  if (x > 1_000_000 || Math.abs(y) > 1_000_000) return null;
+  return { ...next, x, y };
+}
+
 export function fitCamera(
   rect: DOMRect,
   placements: readonly Pick<Placement, "bounds">[],

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { DOCUMENT_END } from "./helpers/keys";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { testAgent } from "../src/testing/agentSettings";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
@@ -53,10 +54,13 @@ test("@verification-smoke an editor change reaches disk and survives restart", a
   }
 });
 
+const launchCanvas = (workspace: Awaited<ReturnType<typeof createTempWorkspace>>) =>
+  launchDesktopApp({ workspace, env: { DOHC_CANVAS_PREVIEW: "1" } });
+
 test("@verification-smoke the canvas preview opens a local folder and remembers its file card", async () => {
   test.setTimeout(120_000);
   const workspace = await createTempWorkspace();
-  const launch = () => launchDesktopApp({ workspace, env: { DOHC_CANVAS_PREVIEW: "1" } });
+  const launch = () => launchCanvas(workspace);
   let desktop: Awaited<ReturnType<typeof launch>> | null = null;
   try {
     await writeWorkspaceFiles(workspace, [
@@ -67,14 +71,23 @@ test("@verification-smoke the canvas preview opens a local folder and remembers 
     await expect(page.locator(".cv-top")).toHaveCSS("app-region", "drag");
     await page.getByRole("button", { name: "Open an existing folder" }).click();
     await page.getByRole("button", { name: "New canvas" }).click();
+    const composer = page.getByTestId("chats-lane-composer");
+    await expect(composer).toBeFocused();
+    await expect(page.getByRole("button", { name: "Set up an agent", exact: true })).toBeVisible();
+    await page.keyboard.type("Plan my display");
+    await page.getByRole("button", { name: "Canvas menu" }).click();
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
     await page.getByLabel("Canvas name").fill("Print fair");
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await page.getByLabel("Search library").fill("proof.md");
     await page.getByRole("button", { name: /^Add proof\.md, file/ }).click();
     const editor = page.getByTestId("markdown-editor");
     await expect(editor).toContainText("Original.");
-    await page.getByRole("button", { name: "Widget settings" }).click();
+    await page
+      .locator('[data-cv-kind="file"]')
+      .getByRole("button", { name: "Widget settings" })
+      .click();
     await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
     const notice = page.getByTestId("workspace-shell-notice");
     await expect(notice).toContainText("Removed from canvas.");
@@ -89,9 +102,69 @@ test("@verification-smoke the canvas preview opens a local folder and remembers 
     desktop = null;
     desktop = await launch();
     await expect(desktop.page.getByRole("button", { name: "Canvases" })).toHaveText("Print fair");
+    await expect(desktop.page.getByTestId("chats-lane-composer")).toHaveValue("Plan my display");
     await expect(desktop.page.getByTestId("markdown-editor")).toContainText(
       "Original. Saved from canvas.",
     );
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@verification-smoke New canvas starts a focused Room and keeps each conversation separate", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  const launch = () => launchCanvas(workspace);
+  let desktop: Awaited<ReturnType<typeof launch>> | null = null;
+  try {
+    await writeFile(
+      join(workspace.homeDir, "dohc-settings.json"),
+      JSON.stringify({
+        version: 2,
+        agents: { nova: testAgent({ name: "Nova" }), default: testAgent({ name: "Other" }) },
+      }),
+    );
+    desktop = await launch();
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Open an existing folder").click();
+    await button("New canvas").click();
+    const input = page.getByTestId("chats-lane-composer");
+    await expect(input).toBeFocused();
+    await expect(button("Room agent, Nova")).toBeVisible();
+    await expect(page.locator(".cv-card")).toHaveCount(1);
+    await page.keyboard.type("Design a flyer");
+    await expect(input).toHaveValue("Design a flyer");
+    await button("Room agent, Nova").click();
+    await page.getByRole("menuitemradio", { name: "No agent", exact: true }).click();
+    await button("Zoom out").click();
+    await expect(page.locator("#cv-reset")).toHaveText("83%");
+    await button("New canvas").click();
+    await expect(button("Canvases")).toHaveText("Canvas 2");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("");
+    await expect(button("Room agent, Nova")).toBeVisible();
+    await button("Canvas").click();
+    await expect(button("Room agent, No agent")).toBeVisible();
+    await expect(input).toHaveValue("Design a flyer");
+    await expect(page.locator("#cv-reset")).toHaveText("83%");
+    await button("Widget settings").click();
+    await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
+    await expect(input).toHaveCount(0);
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await desktop.close();
+    desktop = null;
+    desktop = await launch();
+    const reopened = desktop.page;
+    await expect(reopened.locator(".cv-welcome")).toBeVisible();
+    await expect(reopened.locator("#cv-reset")).toHaveText("83%");
+    await reopened.getByRole("button", { name: "Add", exact: true }).click();
+    await reopened.getByRole("button", { name: /Room.*Canvas chat/ }).click();
+    const restored = reopened.getByTestId("chats-lane-composer");
+    await expect(restored).toBeFocused();
+    await expect(restored).toHaveValue("Design a flyer");
+    await expect(reopened.getByRole("button", { name: "Room agent, No agent" })).toBeVisible();
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
