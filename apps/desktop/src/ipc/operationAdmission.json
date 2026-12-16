@@ -38,6 +38,7 @@
   "desktop:export-document-file": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "exactRendererWorkspaceReferences.capture/withReference" }, "capability": "document.file.export" },
   "desktop:import-workspace-files": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "exactRendererWorkspaceReferences.capture/withReference + withRendererWorkspaceOperation + withStaleSensitiveWorkspaceOperation" }, "capability": "file.import" },
   "desktop:read-workspace-text": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.text.read" },
+  "desktop:read-document-preview": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.read" },
   "desktop:write-workspace-text": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "workspaceFileMutationOwner.runAdmittedMutation + withStaleSensitiveWorkspaceOperation" }, "capability": "file.text.write" },
   "desktop:write-workspace-asset": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "workspaceFileMutationOwner.runAdmittedMutation + withStaleSensitiveWorkspaceOperation" }, "capability": "file.asset.write" },
   "desktop:pick-image-files": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "exactRendererWorkspaceReferences.capture/withReference" }, "capability": "file.image.pick" },

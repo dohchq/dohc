@@ -1,0 +1,155 @@
+import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { File, FolderOpen, Headphones, Video } from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { bridge } from "../bridge";
+import { assetUrl } from "../editor/imageSrc";
+import { FileInspector } from "../FileInspector";
+import { ImageView } from "../ImageView";
+import { basenameOf, extensionOf } from "../path";
+import { NO_REFRESH_CAUSES } from "../refreshCauses";
+import { useRequestSequence } from "../useRequestSequence";
+import { chatFileLook } from "../workbench/chatFileLook";
+import { DocumentPreview } from "./DocumentPreview";
+import type { CanvasContext } from "./types";
+
+type Props = { ctx: CanvasContext; path: string; revision: number; sticky?: boolean };
+
+export function CanvasFile({ ctx, path, revision, sticky }: Props) {
+  const { workspaceId, files } = ctx;
+  const kind = fileKindForPath(path).displayKind;
+  const causes = useMemo(() => ({ ...NO_REFRESH_CAUSES, history: revision }), [revision]);
+  const pages = useMemo(
+    () =>
+      kind === "markdown"
+        ? files.filter((file) => fileKindForPath(file.path).displayKind === "markdown")
+        : undefined,
+    [files, kind],
+  );
+  if (/\.(docx?|xlsx?|pdf)$/i.test(path))
+    return <DocumentPreview workspaceId={workspaceId} path={path} revision={revision} />;
+  if (kind === "audio" || chatFileLook(path) === "video") {
+    const url = assetUrl(workspaceId, path) + "?v=" + revision;
+    return <Player key={url} ctx={ctx} path={path} url={url} audio={kind === "audio"} />;
+  }
+  if (/\.(avif|bmp)$/i.test(path))
+    return <ImageView path={path} url={assetUrl(workspaceId, path) + "?v=" + revision} />;
+  if (kind === "binary") return <FileDetails ctx={ctx} path={path} />;
+  return (
+    <FileInspector
+      workspaceId={workspaceId}
+      path={path}
+      appLookup="unknown"
+      autoFocus={false}
+      recordBody={sticky}
+      onButtonError={ctx.report}
+      onButtonNotice={ctx.notice}
+      knownMarkdownFiles={pages}
+      refreshCauses={causes}
+      onOpenPath={(path) => ctx.open({ kind: "file", path })}
+    />
+  );
+}
+
+function FileDetails({ ctx, path, retry }: Pick<Props, "ctx" | "path"> & { retry?: () => void }) {
+  const name = basenameOf(path);
+  const suffix = name.lastIndexOf(".") > 0 ? extensionOf(name) : "";
+  const Icon = retry ? (chatFileLook(path) === "video" ? Video : Headphones) : File;
+  const requests = useRequestSequence([ctx.workspaceId, path]);
+  function reveal() {
+    const token = requests.next();
+    void bridge()
+      .revealExplorerPath({ workspaceId: ctx.workspaceId, path })
+      .catch((error) => {
+        if (requests.isCurrent(token))
+          ctx.report("Could not show this file in its folder.", error, reveal);
+      });
+  }
+  return (
+    <div className="cv-empty overflow-auto px-4 py-3">
+      <Icon size={26} strokeWidth={1.6} aria-hidden />
+      <strong className="max-w-full font-medium text-ink wrap-anywhere">{name}</strong>
+      <span className="max-w-full wrap-anywhere">
+        {suffix ? suffix.toUpperCase() + " file" : "File"}
+      </span>
+      {retry && <span role="alert">Could not play this file.</span>}
+      <div className="flex flex-wrap justify-center">
+        {retry && (
+          <button type="button" className="cv-btn" onClick={retry}>
+            Try again
+          </button>
+        )}
+        <button type="button" className="cv-btn" onClick={reveal}>
+          <FolderOpen size={15} aria-hidden /> Show in folder
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Player({
+  ctx,
+  path,
+  url,
+  audio,
+}: Pick<Props, "ctx" | "path"> & { url: string; audio: boolean }) {
+  const [failed, fail] = useState(false);
+  const [retry, retrying] = useState(0);
+  const element = useRef<HTMLMediaElement | null>(null);
+  useLayoutEffect(() => {
+    const player = element.current;
+    if (!player || failed) return;
+    const release = () => {
+      if (!player.hasAttribute("src")) return;
+      player.pause();
+      player.removeAttribute("src");
+      player.load();
+    };
+    const sync = () => {
+      if (document.hidden || player.closest("[hidden],[inert]")) release();
+      else if (!player.hasAttribute("src")) player.src = url + "&r=" + retry;
+    };
+    const visibility = new MutationObserver(sync);
+    for (let node = player.parentElement; node; node = node.parentElement)
+      visibility.observe(node, { attributeFilter: ["hidden", "inert"] });
+    document.addEventListener("visibilitychange", sync);
+    sync();
+    return () => {
+      visibility.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+      release();
+    };
+  }, [url, failed, retry]);
+
+  if (failed)
+    return (
+      <FileDetails
+        ctx={ctx}
+        path={path}
+        retry={() => {
+          retrying((n) => n + 1);
+          fail(false);
+        }}
+      />
+    );
+  const name = basenameOf(path);
+  const attributes = {
+    controls: true,
+    preload: "metadata",
+    "aria-label": name,
+    ref: (node: HTMLMediaElement | null) => {
+      element.current = node;
+    },
+    onError: () => {
+      if (element.current?.hasAttribute("src")) fail(true);
+    },
+  };
+  if (!audio)
+    return <video {...attributes} playsInline className="h-full min-h-0 w-full object-contain" />;
+  return (
+    <div className="cv-empty overflow-auto p-4">
+      <Headphones size={25} strokeWidth={1.6} aria-hidden />
+      <span className="max-w-full wrap-anywhere">{name}</span>
+      <audio {...attributes} className="w-full max-w-sm shrink-0" />
+    </div>
+  );
+}

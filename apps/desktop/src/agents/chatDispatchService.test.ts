@@ -33,6 +33,7 @@ type RunnerSettings = {
 import type { PostNoticeInput } from "../notices/noticeStore";
 import { createOwedRunNotices, type OwedRunNotices } from "./owedRunNotices";
 import { createAgentMemory } from "./agentMemory";
+import { createRunModels, type RunModels } from "./runModels";
 import { EngineClientError, EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { createTestScratch } from "../workspaces/testTemp";
 import {
@@ -154,6 +155,8 @@ interface Fixture {
   // What built the service, so a test can start another one on the same engine.
   serviceOptions: ChatDispatchServiceOptions;
   runner: RunnerSettings;
+  // The models picked on this computer for messages, which the service reads.
+  runModels: RunModels;
   spawnCalls: SpawnCall[];
   killCalls: Array<{ pid: number; signal: NodeJS.Signals }>;
   postedWorkspaces: string[];
@@ -493,6 +496,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
   };
   const now = { value: 1_000_000 };
   let nextSelfTestId = 0;
+  const runModels = createRunModels(() => join(stateRoot, "agent-run-models.json"));
   const runner: RunnerSettings = {
     command: "claude -p",
     enabled: true,
@@ -559,6 +563,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     },
     listOpenWorkspaces: () => [],
     listSyncWorkspaces: () => options.pumpWorkspaces ?? (options.pumpWorkspace ? [workspace] : []),
+    roomWorkspace: () => ({}),
     chatStoreFor: () => {
       if (options.chatStoreClosed?.closed) throw new Error("This workspace is closed.");
       storeResolves.chat += 1;
@@ -583,6 +588,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
       ...(options.agents ?? []),
     ],
     agentMemory: createAgentMemory(() => join(stateRoot, "agent-memory.json")),
+    runModelFor: runModels.modelFor,
     agentToolVersion: async () =>
       options.claudeVersion === undefined ? "2.1.317" : options.claudeVersion,
     stateDir: () => stateRoot,
@@ -679,6 +685,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     service,
     serviceOptions,
     runner,
+    runModels,
     spawnCalls,
     killCalls,
     postedWorkspaces,
@@ -1048,6 +1055,86 @@ describe("chatDispatchService", () => {
       await vi.waitFor(() => expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(false));
     }
 
+    const shopFolder = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+    const fairFolder = "canvas-5a56f444-6ddc-44bd-be7b-930ce120e2f8";
+    async function askGroup(fixture: Fixture, name: string, folderPath: string) {
+      const room = await fixture.chat.createChannel({
+        workspaceId: WORKSPACE_ID,
+        kind: "channel",
+        type: "chat",
+        name,
+        folderPath,
+      });
+      return fixture.chat.startChannelThread({
+        workspaceId: WORKSPACE_ID,
+        channelId: room.id,
+        lane: "chat",
+        body: "@Nova Plan this",
+        authorActorKey: null,
+        authorUserId: "user_local",
+        author: { kind: "human", displayName: "Sam" },
+        wakeAgentIds: ["default"],
+      });
+    }
+
+    it("resumes workspace memory for mentions in a synced Group without a share roster", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      const first = await answer(fixture, "Plan the trip.");
+      const [, sessionId] = sessionFlags(first.call);
+      await end(fixture, first.call, 0);
+      fixture.serviceOptions.roomWorkspace = () => ({
+        remote: { serverUrl: "https://relay.test", ownerUserId: "owner" },
+      });
+      await askGroup(fixture, "Trip", "Trip");
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.spawnCalls).toHaveLength(2);
+      expect(sessionFlags(fixture.spawnCalls[1]!)).toEqual(["--resume", sessionId]);
+    });
+
+    it("keeps a room's agent session apart from another room and ignores a queued model for the old tool", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      const second = await askGroup(fixture, "Fair", fairFolder);
+      await fixture.runModels.remember(
+        WORKSPACE_ID,
+        second.message.id,
+        { tool: "claude", id: "opus" },
+        "default",
+      );
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.spawnCalls).toHaveLength(1);
+      expect(
+        await fixture.service.dispatchStateForThread(WORKSPACE_ID, second.thread.id),
+      ).toMatchObject({
+        liveRunId: null,
+        waiting: { roomFolder: shopFolder, triggerMessageIds: [second.message.id] },
+      });
+      fixture.runner.profile = { tool: "codex", executable: resolve("test-codex.exe") };
+      const run = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      await linkAgentReply(fixture, first.thread.id, run.run.runId);
+      fixture.spawnCalls[0]!.process.emitExit(0);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(2));
+      expect(fixture.spawnCalls[1]!.args.join(" ")).not.toContain("opus");
+      expect(fixture.spawnCalls[1]!.args).not.toContain("resume");
+      expect(fixture.spawnCalls[1]!.command).toContain("codex");
+    });
+
+    it("refuses a queued room request when access is no longer private", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      fixture.serviceOptions.roomWorkspace = () => ({
+        remote: { serverUrl: "https://relay.test", ownerUserId: "owner" },
+      });
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.spawnCalls).toHaveLength(0);
+      expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
+    });
+
     it("continues one session per workspace across chats, one run at a time", async () => {
       const fixture = await memoryFixture();
       await activate(fixture);
@@ -1105,6 +1192,67 @@ describe("chatDispatchService", () => {
       void fixture.service.runnerSelfTest(WORKSPACE_ID, "default");
       await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(4));
       expect(sessionFlags(fixture.spawnCalls[3]!)).toEqual(["--no-session-persistence"]);
+    });
+
+    it("runs a message with the model picked for it, and keeps the session", async () => {
+      const fixture = await createFixture({
+        runner: {
+          command: "",
+          profile: {
+            tool: "claude",
+            executable: resolve("test-claude.exe"),
+            arguments: ["--model", "sonnet", "--verbose"],
+          },
+          memory: MEMORY_ID,
+        },
+      });
+      await activate(fixture);
+      const models = (call: SpawnCall) =>
+        call.args.filter((arg, at) => arg.startsWith("--model") || call.args[at - 1] === "--model");
+      const first = await createAgentThread(fixture, {
+        body: "Plan the trip.",
+        authorUserId: "user_local",
+      });
+      await fixture.runModels.remember(
+        WORKSPACE_ID,
+        first.messageId,
+        { tool: "claude", id: "opus" },
+        "default",
+      );
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      const picked = fixture.spawnCalls[0]!;
+      expect(models(picked)).toEqual(["--model=opus"]);
+      expect(picked.args).toContain("--verbose");
+      const [flag, sessionId] = sessionFlags(picked);
+      expect(flag).toBe("--session-id");
+      const run = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      await linkAgentReply(fixture, first.threadId, run.run.runId);
+      await end(fixture, picked, 0);
+
+      // A pick in another workspace or for a different agent woken by the
+      // same message leaves this agent on its own model and session.
+      const second = await createAgentThread(fixture, {
+        body: "Pack the bags.",
+        authorUserId: "user_local",
+      });
+      await fixture.runModels.remember(
+        "workspace-other",
+        second.messageId,
+        { tool: "claude", id: "haiku" },
+        "default",
+      );
+      await fixture.runModels.remember(
+        WORKSPACE_ID,
+        second.messageId,
+        { tool: "claude", id: "haiku" },
+        "other-agent",
+      );
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(2));
+      const plain = fixture.spawnCalls[1]!;
+      expect(models(plain)).toEqual(["--model", "sonnet"]);
+      expect(sessionFlags(plain)).toEqual(["--resume", sessionId]);
     });
 
     it("resumes the thread Codex named in its first run", async () => {

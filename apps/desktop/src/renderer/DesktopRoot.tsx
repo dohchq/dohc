@@ -17,6 +17,9 @@ import { applyLookSettings, differsOnlyInLook } from "./theme";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { DevPanel } from "./DevPanel";
 import { DesktopWorkspaceShell, type Workspace } from "./DesktopWorkspaceShell";
+import { ServerLinkDialog } from "./CloudLogin";
+import { Overlay, dialogPanel } from "./Overlay";
+import { ShareHandoffSurface } from "./ShareHandoffSurface";
 import { passArrival, takeArrival } from "./IslandArrival";
 import { Titlebar, workspaceName } from "./Titlebar";
 import { ChevronDown, ChevronRight, CircleAlert, LockKeyhole } from "lucide-react";
@@ -48,6 +51,10 @@ import { ReactionStoreProvider } from "./workbench/reactionStore";
 import { PendingSendsProvider } from "./workbench/pendingSends";
 import { useAccountDeletion } from "./shell/useAccountDeletion";
 import { useOldWindowState } from "./shell/oldWindowState";
+
+const CanvasShell = lazy(() =>
+  import("./canvas/CanvasShell").then((module) => ({ default: module.CanvasShell })),
+);
 
 // Development only, and its own chunk: the app's bundle does not carry it.
 const LazyStatesPage = lazy(() =>
@@ -389,13 +396,13 @@ export function DesktopRoot() {
   // The look applies to the document directly. The shell keeps the copy it
   // has when nothing else changed, so a save that only restyles the window,
   // such as the accent or the editor font, does not render it again. Its
-  // look settings may then be older; saves send only what they change. Its
-  // zoom level is current, so the palette can say when a zoom step did nothing.
+  // theme and zoom remain current for the appearance controls and palette.
   const acceptUserSettings = useCallback((result: DesktopUserSettingsSnapshot) => {
     applyLookSettings(result.settings);
     setUserSettings((current) =>
       current !== null &&
       differsOnlyInLook(current, result) &&
+      current.settings.appearance.themeMode === result.settings.appearance.themeMode &&
       current.settings.appearance.zoomLevel === result.settings.appearance.zoomLevel
         ? current
         : result,
@@ -648,13 +655,61 @@ export function DesktopRoot() {
       </WorkspacePathOpenFailures.Provider>
     );
   }
+  const canvas =
+    bridge().canvasPreview &&
+    (workspace
+      ? workspace.mode === "local-first" &&
+        !workspace.sync &&
+        !workspace.shareView &&
+        !oldWindow &&
+        !openOnSwitch
+      : workspaces.length === 0);
+  function openWorkspace(next: Workspace, island?: true) {
+    setArrival(island ? next.workspaceId : null);
+    setWorkspaces((known) =>
+      known.some((entry) => entry.workspaceId === next.workspaceId) ? known : [...known, next],
+    );
+    setWorkspace(next);
+  }
   // The reaction owner stays mounted across first run and every workspace
   // switch, so a return finds its writes still in order.
   return (
     <WorkspacePathOpenFailures.Provider value={pathOpenFailures}>
       <ReactionStoreProvider workspaceId={workspace?.workspaceId ?? null}>
         <PendingSendsProvider workspaceId={workspace?.workspaceId ?? null}>
-          {!workspace ? (
+          {canvas ? (
+            <Suspense fallback={null}>
+              {workspace ? (
+                <CanvasShell
+                  workspace={workspace}
+                  workspaces={workspaces}
+                  settings={userSettings}
+                  accountDeletion={accountDeletion.deletion}
+                  refreshWorkspaceRegistry={refreshWorkspaceRegistry}
+                />
+              ) : (
+                <CanvasShell onWorkspaceReady={openWorkspace} />
+              )}
+              {/* A link must leave the current guest and its unsent inputs mounted. */}
+              <ServerLinkDialog
+                serverUrl={connectServerUrl}
+                onShown={connectServerShown}
+                defer={shareHandoffStatus.status !== "idle"}
+              >
+                {shareHandoffStatus.status !== "idle" ? (
+                  <Overlay onClose={dismissShareHandoff} panelProps={dialogPanel("Open a share")}>
+                    <ShareHandoffSurface
+                      status={shareHandoffStatus}
+                      onBack={dismissShareHandoff}
+                      onOpened={dismissShareHandoff}
+                      ownWorkspace={!!workspace}
+                      onWorkspaceReady={openWorkspace}
+                    />
+                  </Overlay>
+                ) : null}
+              </ServerLinkDialog>
+            </Suspense>
+          ) : !workspace ? (
             <>
               <WorkspaceManager
                 workspaces={workspaces}
@@ -667,15 +722,7 @@ export function DesktopRoot() {
                 connectServerUrl={connectServerUrl}
                 onConnectServerShown={connectServerShown}
                 onForgot={refreshWorkspaceRegistry}
-                onOpenWorkspace={(next, island) => {
-                  setArrival(island ? next.workspaceId : null);
-                  setWorkspaces((known) =>
-                    known.some((entry) => entry.workspaceId === next.workspaceId)
-                      ? known
-                      : [...known, next],
-                  );
-                  setWorkspace(next);
-                }}
+                onOpenWorkspace={openWorkspace}
               />
               <DevPanel />
             </>

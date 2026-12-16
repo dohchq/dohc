@@ -26,6 +26,7 @@ type RunnerThreadStore = Pick<
 
 interface RunnerThreadContextInput {
   store: RunnerThreadStore;
+  source?: Awaited<ReturnType<RunnerThreadStore["getThread"]>>;
   dispatchStore: AwaitableAgentDispatchStore;
   workspaceId: WorkspaceId;
   threadId: ChatThreadId;
@@ -68,7 +69,8 @@ function messageForMarkdown(
 
 export async function buildRunnerThreadContext(input: RunnerThreadContextInput): Promise<string> {
   const { workspaceId, threadId } = input;
-  const { thread, channel, messageCount } = await input.store.getThread({ workspaceId, threadId });
+  const { thread, channel, messageCount } =
+    input.source ?? (await input.store.getThread({ workspaceId, threadId }));
   // The engine cuts a page at a byte budget, so long messages take more than one.
   const read = async (after: number | null, limit: number): Promise<ChatMessage[]> => {
     const read: ChatMessage[] = [];

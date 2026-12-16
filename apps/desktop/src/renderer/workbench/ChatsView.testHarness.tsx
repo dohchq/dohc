@@ -121,6 +121,7 @@ export const fileThread: FileChatThreadRecord = {
 };
 
 export const bridgeMock = {
+  getDroppedFilePaths: vi.fn(),
   detectAgentTools: vi.fn(),
   listChatChannels: vi.fn(),
   listChatUnread: vi.fn(),

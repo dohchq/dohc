@@ -1,6 +1,18 @@
 # dohc
 
-dohc is a local-first desktop and phone app in early alpha. People and agents work on files, pages, Collections, chats, and web apps in one workspace folder.
+dohc is a local-first desktop and phone app in early alpha. People and their agents use files, pages, records, conversations and small web apps together.
+
+## Desktop canvas
+
+The desktop direction is one private home with many canvases. Someone starting with a blank canvas should be able to do useful work immediately, without an account, an agent or a setup wizard. Use the [canvas vocabulary](CONTEXT.md#desktop-canvas) for this experience.
+
+- Build for reuse. A seller can place the same stock list on Shop and Print fair. A sale at the fair updates both views, while each canvas keeps its own conversation. Keep the shop logic in the [sample app](examples/stock-orders/README.md).
+- A widget points to its source. Keep view settings per placement. Removing a widget or settling a canvas preserves the source. Create reusable lists and apps in the home’s Library, outside individual canvas folders. Keep existing sources in place. Placing a widget grants no access.
+- Keep the original dohc mark, edge-to-edge dotted surface and optional Focus mode. Put canvas tabs and New canvas at the bottom. Use the floating **+** for the visual Library, including Room. Put widget actions in **…**. Reserve sticky paper for notes.
+- Check the [desktop entry point](apps/desktop/src/renderer/DesktopRoot.tsx) before editing. The [canvas shell](apps/desktop/src/renderer/canvas/CanvasShell.tsx) runs in the private local preview. The regular desktop, synced workspaces and received shares still use the existing shell. Preserve their entry points.
+- The [canvas smoke test](apps/desktop/e2e/verification-smoke.spec.ts) shows how to launch with `DOHC_CANVAS_PREVIEW=1` in an isolated profile. For a fixed Windows preview, add `--shell canvas` to `pnpm qa:preview`. Verify changes with existing work and, for creation flows, from an empty home. Check switching and reopening where state matters.
+
+Design sync for ordinary files as well as the canvas layout. Self-hosting and dohc Drive should offer the same capabilities. Drive handles server operations. Connecting a home, inviting someone to a canvas and publishing an app are separate decisions. Verify support on the target surface before describing it as available.
 
 ## Design for handoff
 
@@ -31,6 +43,7 @@ Get human approval before breaking a boundary or invariant.
 
 ## Make a change
 
+- For parallel work, start each independent change in its own worktree from a commit containing its dependencies. Check the entry point before editing. Hand off the commit, the user action you verified and any remaining gap so another thread can continue.
 - Replace obsolete internal contracts, updating callers, tests, and docs together. Remove dead paths and fallbacks. Shipped engine migrations are append-only.
 - Follow the [verification guide](docs/engineering/verify-agent-work.md) for setup, desktop QA, and PRs. Isolate your worktree, build, profile, and disposable workspace. Stop only processes you started. Never run fork PR code on maintainer hosts.
 - Show a failing check before fixing a bug and a pass afterward. Test observable behavior. Wait for conditions instead of sleeping.

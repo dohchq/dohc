@@ -1,4 +1,5 @@
 import { signalChatWrite } from "./chatWriteSignals";
+import { isCanvasFolder } from "../canvasFolder";
 import { SharedFileReadOnlyError } from "@dohc/workspace-contracts/relay";
 import type {
   ChatMessage,
@@ -18,6 +19,7 @@ import { normalizeChatMessageBody } from "@dohc/workspace-contracts/chat-message
 import {
   agentIdForChannelWireId,
   GENERAL_CHANNEL_WIRE_ID,
+  isWorkspaceGroup,
 } from "@dohc/security-contract/chat-wire-ids";
 import { assertJoinedChannelWritable, joinedSharedChannelForWireId } from "./sharedChannels";
 import { shareViewIsPresent } from "./shareViewMarker";
@@ -33,7 +35,14 @@ import {
 import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import { CHAT_SESSION_HELD } from "../ipc/errorWords";
 import { AutomationChatSessionWait } from "@dohc/automation-executor/automation-chat";
-import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatFileLinkScope";
+import { launchProfile, type ProfileTool } from "../agents/agentToolCatalog";
+import type { Agent } from "../settings/userSettings";
+import {
+  assertPrivateRoom,
+  chatFileLinkScope,
+  hasChatFileLink,
+  refuseChatFileLinks,
+} from "./chatFileLinkScope";
 import type {
   AnswerOutcome,
   AnswerStages,
@@ -71,7 +80,7 @@ import {
 // agents it names, except the agents they run, and the agent dohc starts that
 // it answers.
 export type ChatWriter =
-  | { via: "renderer" }
+  | { via: "renderer"; targetAgentId?: string; modelTool?: ProfileTool }
   | {
       via: "cli";
       actor: "human" | "agent";
@@ -119,6 +128,7 @@ type ChatWorkspace = Pick<
 // undefined until a joined channel makes the lookup necessary.
 interface Admission {
   target: ChatRelayIdentityTarget;
+  roomId?: string;
   channelWireId: string | null | undefined;
   // In a joined workspace, whether the target is in a Group or on a file. A
   // thread's place, a channel's kind and its wire id never change, so
@@ -157,6 +167,7 @@ interface ChatMessageInput {
   // Runs between admission and the final check, so a slow file lookup cannot
   // carry a stale grant or session into the write.
   resolveAttachments(): Promise<ChatAttachments>;
+  rememberAgentModel?(agentId: string): Promise<void>;
   // The automation executor names its message and the key a retry replays.
   messageId?: string;
   idempotencyKey?: string;
@@ -178,6 +189,7 @@ export interface ChatHostBinding {
   sessionKey?: string | null;
   work?: ChatWorkReport;
   resolveAttachments?(): Promise<ChatAttachments>;
+  rememberAgentModel?(agentId: string): Promise<void>;
   onSaved?(saved: ChatSavedNotice): void;
 }
 
@@ -213,6 +225,7 @@ export function createChatWrites(dependencies: {
   agentDisplayName(agentId: string): Promise<string>;
   // The agents a person's message wakes, from its body, its DM's agent and
   // the agent it answers.
+  readRoomAgents?(): Promise<Agent[]>;
   agentIdsToWake(
     body: string,
     dmAgentId: string | null,
@@ -520,6 +533,7 @@ export function createChatWrites(dependencies: {
       throw new Error(SESSION_CHANGED);
     }
     signal?.throwIfAborted();
+    if (admission.roomId) assertPrivateRoom(findWorkspace(place.workspaceId), admission.roomId);
     return write();
   }
 
@@ -589,7 +603,7 @@ export function createChatWrites(dependencies: {
   async function prepareMessage(
     place: ChatWritePlace,
     target: ChatRelayIdentityTarget,
-    input: ChatMessageInput & { parentMessageId?: string; title?: string },
+    input: ChatMessageInput & { parentMessageId?: string; title?: string; lane?: ChatThreadLane },
   ) {
     const body = normalizeChatMessageBody(input.body);
     // Before admission, whose identity checks refuse a signed-out write to
@@ -624,11 +638,12 @@ export function createChatWrites(dependencies: {
       ...(input.title ? [input.title] : []),
     ]);
     const actor = await actorFor(input.writer);
+    const dmAgentId = input.writer.via === "renderer" ? await dmAgentIdOf(place, admission) : null;
     const wakeAgentIds =
       input.writer.via === "renderer"
         ? await agentIdsToWake(
             userText,
-            await dmAgentIdOf(place, admission),
+            dmAgentId,
             "threadId" in target
               ? await answeredAgentIdOf(place, target.threadId, input.parentMessageId)
               : null,
@@ -637,6 +652,44 @@ export function createChatWrites(dependencies: {
           ? [input.writer.agentId]
           : [];
     const attachments = await input.resolveAttachments();
+    const writer = input.writer;
+    let picked = dmAgentId;
+    if (writer.via === "renderer" && writer.targetAgentId) {
+      const { store, workspaceId } = place;
+      const wireId = admission.channelWireId ?? null;
+      const { channel, thread } =
+        "threadId" in target
+          ? await store.getThread({ workspaceId, threadId: target.threadId })
+          : {
+              channel: (await store.listChannels({ workspaceId })).find(
+                (entry) => entry.id === target.channelId,
+              ),
+              thread: input,
+            };
+      if (
+        !isWorkspaceGroup(wireId, channel?.kind) ||
+        channel?.type !== "chat" ||
+        !isCanvasFolder(channel.folderPath) ||
+        thread.lane !== "chat"
+      )
+        throw new Error("Choose an agent in a room.");
+      assertPrivateRoom(findWorkspace(workspaceId), wireId);
+      admission.roomId = wireId;
+      const agent = (await dependencies.readRoomAgents?.())?.find(
+        ({ id }) => id === writer.targetAgentId,
+      );
+      if (!agent?.enabled || !agent.launch)
+        throw new Error("Choose an enabled local agent in this room.");
+      if (writer.modelTool && launchProfile(agent.launch)?.tool !== writer.modelTool)
+        throw new Error("The agent changed tools. Choose a model for its current tool.");
+      picked = agent.id;
+      if (!wakeAgentIds.includes(agent.id)) wakeAgentIds.push(agent.id);
+    }
+    // Mentions and replies can wake other agents. Only the intended agent gets the model.
+    if (input.rememberAgentModel) {
+      if (!picked) throw new Error("Choose a model in an agent chat.");
+      await input.rememberAgentModel(picked);
+    }
     const authorActorKey = deriveChatActorKey({
       credentials: admission.actorCredentials,
       installationId: admission.installationId,
@@ -1048,6 +1101,7 @@ export function createChatWrites(dependencies: {
       options: command.options,
       optionDetails: command.optionDetails,
       work: bound.work,
+      rememberAgentModel: bound.rememberAgentModel,
       resolveAttachments: bound.resolveAttachments ?? (async () => []),
       messageId: command.messageId,
       idempotencyKey: command.idempotencyKey,

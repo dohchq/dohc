@@ -287,7 +287,7 @@ export const openCodeDriver: AgentToolDriver = {
     const editFolder = run.readOnly ? "" : await openCodeEditFolder(run.rootPath, scrubbed);
     const env = { ...scrubbed, ...openCodeRunEnvironment(run, editFolder) };
     return {
-      args: agentProfileArguments(run.profile, [], run.readOnly, run.shell, run.memory),
+      args: agentProfileArguments(run.profile, [], run.readOnly, run.shell, run.memory, run.model),
       env,
       ...(run.readOnly
         ? {

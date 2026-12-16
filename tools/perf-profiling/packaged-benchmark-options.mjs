@@ -5,6 +5,7 @@ import { DEFAULT_LIMITS } from "./packaged-collection-automations.mjs";
 
 export const SCENARIOS = [
   "full",
+  "canvas-smoke",
   "startup",
   "switches",
   "small-switch",

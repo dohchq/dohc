@@ -232,8 +232,8 @@ export function useDraftHasTarget(files: readonly ComposerFile[], target?: Curre
       files.some((file) => {
         if (!("reference" in file)) return false;
         const open = links?.view(file.reference)?.open;
-        return target.kind === "app"
-          ? open?.to === "app" && open.path === target.path
+        return target.kind === "app" || target.kind === "file"
+          ? open?.to === target.kind && open.path === target.path
           : open?.to === "data" &&
               open.datasetId === target.expectedDatasetId &&
               open.tableId === target.tableId &&

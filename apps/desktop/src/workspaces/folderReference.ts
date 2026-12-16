@@ -36,6 +36,10 @@ export async function makeFolderReference(
     (isSharedWithMePath(path) || !validateUserReadPath(path, { platform: process.platform }).ok)
   )
     throw new Error("Choose a folder in the owning workspace.");
+  if (target.kind === "file") {
+    const reference = await missingAsNull(() => host.make({ kind: "file", path }));
+    return reference ? { kind: "file" as const, reference } : null;
+  }
   const child = (name: string) => (path ? `${path}/${name}` : name);
   const infer =
     target.kind === "path" && target.recordId === undefined && target.tableId === undefined;

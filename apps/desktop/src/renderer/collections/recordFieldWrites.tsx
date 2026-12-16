@@ -979,6 +979,34 @@ function unsavedValueText(value: unknown): string {
       );
 }
 
+// Opening another workspace revokes the session its queued document edits still need.
+export async function settlePreviousWorkspace(workspaceId: string, cancelled: () => boolean) {
+  const settled = await settleCollectionFieldWrites(workspaceId, {
+    stallMs: COLLECTION_WRITE_STALL_MS,
+  });
+  if (cancelled()) return;
+  if (settled.stalled) {
+    // Retain unapplied input for retry. Applied writes still need confirmation from the engine.
+    abandonPendingCollectionFieldWrites(
+      "dohc could not finish saving this change. Try again, or discard the unsaved change.",
+      workspaceId,
+    );
+  }
+  if (!settled.stalled && !settled.failed) return;
+  const failures = collectionWriteFailures().filter(
+    (failure) => failure.workspaceId !== workspaceId,
+  ).length;
+  return {
+    message:
+      failures === 0
+        ? "dohc has not confirmed this save yet. Keep dohc open until saving finishes."
+        : failures === 1
+          ? "A Collection change in another workspace has not saved. Try again or discard it to continue."
+          : "Collection changes in another workspace have not saved. Try again or discard them to continue.",
+    blockedOnCollectionWrites: true as const,
+  };
+}
+
 /** Admission waits for work owned by other workspaces, including retained input. */
 export function useCollectionWritesBlockingAdmission(workspaceId: string): boolean {
   return useSyncExternalStore(subscribe, () => {

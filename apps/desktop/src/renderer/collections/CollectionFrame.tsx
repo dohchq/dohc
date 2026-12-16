@@ -154,6 +154,7 @@ export interface CollectionFrameProps extends Omit<HTMLAttributes<HTMLElement>, 
   count?: string;
   /** What the page says beside the name: a failed read with its Retry, paused writes, a failed write. */
   status?: ReactNode;
+  showTabs?: boolean;
   tabs: readonly CollectionFrameTab[];
   activeTabId: string;
   onSelectTab: (id: string) => void;
@@ -191,6 +192,7 @@ export function CollectionFrame({
   onSetIcon,
   count,
   status,
+  showTabs = true,
   tabs,
   activeTabId,
   onSelectTab,
@@ -344,20 +346,24 @@ export function CollectionFrame({
         Each part draws the hairline under itself, so the line is whole on one row and on two.
       */}
       <div data-view-tools="" className="flex shrink-0 flex-wrap items-stretch pt-2">
-        <div className="flex min-w-48 flex-[999_1_0%] items-center gap-1 border-b border-line pl-3">
-          <ViewTabs
-            tabs={tabs}
-            activeId={activeTabId}
-            onSelect={onSelectTab}
-            onPoint={onTabPointed}
-            disabled={tabsDisabled}
-            views={views}
-          />
-          <span className="flex-1" />
-          {viewField && viewField.options.length > 0 ? (
-            <ViewFieldControl field={viewField} disabled={tabsDisabled} />
-          ) : null}
-        </div>
+        {(showTabs || viewField) && (
+          <div className="flex min-w-48 flex-[999_1_0%] items-center gap-1 border-b border-line pl-3">
+            {showTabs && (
+              <ViewTabs
+                tabs={tabs}
+                activeId={activeTabId}
+                onSelect={onSelectTab}
+                onPoint={onTabPointed}
+                disabled={tabsDisabled}
+                views={views}
+              />
+            )}
+            {showTabs && <span className="flex-1" />}
+            {viewField && viewField.options.length > 0 ? (
+              <ViewFieldControl field={viewField} disabled={tabsDisabled} />
+            ) : null}
+          </div>
+        )}
         <div className="flex grow flex-wrap items-center justify-end gap-1 border-b border-line py-1 pl-2 pr-3">
           {actions
             ?.filter((action) => !action.atTitle)
@@ -663,8 +669,7 @@ function ViewFieldControl({
   useEffect(() => {
     if (held) setOpen(false);
   }, [held]);
-  const chosen =
-    field.options.find((option) => option.id === field.value)?.name ?? "Choose a field";
+  const chosen = field.options.find((option) => option.id === field.value)?.name;
   return (
     <Menu
       label={field.label}
@@ -682,13 +687,13 @@ function ViewFieldControl({
         <GhostButton
           {...trigger}
           size="toolbar"
-          aria-label={`${field.prefix} ${chosen}`}
+          aria-label={chosen ? `${field.prefix} ${chosen}` : field.label}
           title={field.label}
           disabled={held}
           className="shrink-0"
         >
-          <span className="text-subtle">{field.prefix}</span>
-          <span className="max-w-32 truncate">{chosen}</span>
+          {chosen && <span className="text-subtle">{field.prefix}</span>}
+          <span className="max-w-32 truncate">{chosen ?? "Choose a field"}</span>
           <ChevronDown size={12} strokeWidth={1.9} aria-hidden />
         </GhostButton>
       )}

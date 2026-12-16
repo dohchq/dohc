@@ -13,11 +13,15 @@ import {
   supportsAgentProfile,
   type AgentLaunchProfile,
   type ProfileToolCard,
+  type ProfileTool,
 } from "./agentToolCatalog";
 import { NOTICE_BODY_MAX_CHARS, NOTICE_TITLE_MAX_CHARS } from "@dohc/workspace-contracts/relay";
 import { cutText } from "@dohc/workspace-contracts/names";
 import type { PostNoticeInput } from "../notices/noticeStore";
 import type { OwedRunNotices } from "./owedRunNotices";
+import { assertPrivateRoom, type RoomWorkspace } from "../workspaces/chatFileLinkScope";
+import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
+import { isCanvasFolder } from "../canvasFolder";
 import { agentMemoryId, type AgentMemory, type MemoryTurn } from "./agentMemory";
 import { randomBytes, randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
@@ -275,11 +279,19 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   listOpenWorkspaces(): ChatDispatchWorkspace[];
   listSyncWorkspaces(): ChatDispatchWorkspace[];
   chatStoreFor(workspace: ChatDispatchWorkspace): LinkedChatStore;
+  roomWorkspace?(workspaceId: string): RoomWorkspace | null;
   dispatchStoreFor(workspace: ChatDispatchWorkspace): AwaitableAgentDispatchStore;
   // The person's agents, in the order the settings file lists them.
   readDispatchAgents(): Promise<Agent[]>;
   readRunLogKeepDays?(): Promise<AgentRunLogsSettings["keepDays"]>;
   agentMemory?: AgentMemory;
+  // The model the person picked on this computer for the message that starts a run (runModels.ts).
+  runModelFor?(
+    workspaceId: string,
+    messageId: string,
+    agentId: string,
+    tool: ProfileTool,
+  ): Promise<string | undefined>;
   queueSync(workspace: ChatDispatchWorkspace): void | boolean | Promise<void | boolean>;
   prepareRunWorkspace?(workspace: ChatDispatchWorkspace): Promise<void | (() => Promise<void>)>;
   // The thread names the chat target, so a shared-channel push can cover the
@@ -348,11 +360,12 @@ interface ChatDispatchThreadState {
   postPending?: boolean;
   paused: boolean;
   pausedOtherThreadIds?: string[];
-  waiting?: { agentId: string; name: string; triggerMessageIds: string[] };
+  waiting?: { agentId: string; name: string; triggerMessageIds: string[]; roomFolder?: string };
   failedRun?: ChatDispatchFailedRun;
 }
 
 interface LiveRun {
+  roomFolder?: string;
   workspace: ChatDispatchWorkspace;
   claim: AgentDispatchClaim;
   agentName: string;
@@ -1348,9 +1361,29 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       // start a run at depth 0. A run an automation started gets the reply
       // tool and can't write.
       const dohcTools: RunDohcTools = claim.chainDepth === 0 ? "all" : "reply";
+      const store = options.chatStoreFor(workspace);
+      const { workspaceId } = workspace;
+      const source = await store.getThread({ workspaceId, threadId: claim.run.threadId });
+      let roomId: string | undefined;
+      if (
+        source.thread.lane === "chat" &&
+        source.channel?.kind === "channel" &&
+        source.channel.type === "chat" &&
+        isCanvasFolder(source.channel.folderPath)
+      ) {
+        const wire = await store.getChannelWireId({ workspaceId, channelId: source.channel.id });
+        if (!isWorkspaceGroup(wire, source.channel.kind))
+          throw new Error("Cannot verify this room.");
+        roomId = wire;
+      }
+      const checkRoom = () => {
+        if (roomId) assertPrivateRoom(options.roomWorkspace?.(workspaceId) ?? null, roomId);
+      };
+      checkRoom();
       const markdown = await buildRunnerThreadContext({
         dispatchStore: dispatch,
-        store: options.chatStoreFor(workspace),
+        source,
+        store,
         workspaceId: workspace.workspaceId,
         threadId: claim.run.threadId,
         askingMessageId: claim.run.triggerMessageId,
@@ -1363,17 +1396,31 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       if (stopped) {
         throw new Error("dohc is quitting before the runner can start.");
       }
-      // A chat run continues the agent's thread in this workspace. An automation's run starts fresh.
+      // A room has its own session. An automation starts fresh.
       const memory =
         profile && dohcTools === "all" && options.agentMemory
           ? await options.agentMemory.take({
               workspaceId: workspace.workspaceId,
               agentId: agent.id,
-              memoryId: agentMemoryId(agent.memory, profile, workspace.rootPath),
+              roomId,
+              memoryId: agentMemoryId(
+                roomId ? `${profile.tool}:${agent.memory ?? ""}` : agent.memory,
+                profile,
+                workspace.rootPath,
+              ),
               triggerMessageId: claim.run.triggerMessageId,
             })
           : null;
       if (memory) unstarted = { agentId: agent.id, sessionId: memory.sessionId };
+      // A person's own command takes no model from dohc. The session stays the same with another model.
+      const model = profile
+        ? await options.runModelFor?.(
+            workspace.workspaceId,
+            claim.run.triggerMessageId,
+            agent.id,
+            profile.tool,
+          )
+        : undefined;
       const child = await spawnConfiguredRunner({
         rootPath: workspace.rootPath,
         threadId: claim.run.threadId,
@@ -1385,6 +1432,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         dohcTools,
         shell: agent.allowShell === true,
         ...(memory ? { memory } : {}),
+        ...(model === undefined ? {} : { model }),
         prompt: buildRunnerPrompt(
           markdown,
           claim.run.threadId,
@@ -1398,6 +1446,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         assertMayStart: () => {
           if (stopped) throw new Error("dohc is quitting before the runner can start.");
           assertMayStart();
+          checkRoom();
         },
       });
       unstarted = null;
@@ -1407,6 +1456,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       let memoryEnd: Promise<void> | null = null;
       const tool = profile ? profileTool(profile.tool) : null;
       const live: LiveRun = {
+        roomFolder: roomId ? source.channel?.folderPath : undefined,
         workspace,
         claim,
         agentName: agent.name,
@@ -2041,18 +2091,14 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     const running =
       live && lane.has(live.claim.run.threadId) && !live.finalized ? live.claim.run : null;
     const queued = pending.filter((pending) => lane.has(pending.threadId));
-    // A request to the agent at work waits while that run holds the
+    // Every request waits while one agent holds the
     // workspace, which a stopped or timed-out run does until its process
     // exits and its end is saved. A pause holds the request instead, so it
     // isn't waiting on the agent.
     const busy = paused ? undefined : live;
     // The conversation and the earlier posts its chat shows.
     const shown = new Set([...lane, ...postThreadIds]);
-    const asked = busy
-      ? pending.filter(
-          (each) => shown.has(each.threadId) && each.agentId === busy.claim.run.agentId,
-        )
-      : [];
+    const asked = busy ? pending.filter((each) => shown.has(each.threadId)) : [];
     const pendingThreadIds = new Set(pending.map((each) => each.threadId));
     const pendingPostThreadIds = postThreadIds.filter((id) => pendingThreadIds.has(id));
     const otherPauseIds = [...new Set([...laneThreadIds, ...pendingPostThreadIds])].filter(
@@ -2088,6 +2134,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
               agentId: busy.claim.run.agentId,
               name: busy.agentName,
               triggerMessageIds: waiting,
+              ...(busy.roomFolder && !running ? { roomFolder: busy.roomFolder } : {}),
             },
           }
         : {}),

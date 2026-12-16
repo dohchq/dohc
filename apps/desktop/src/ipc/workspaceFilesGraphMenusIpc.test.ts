@@ -16,6 +16,7 @@ import { createWorkspaceFileMutationOwner } from "../workspaces/workspaceFileMut
 import { createRendererWorkspaceOperationRunner } from "../window/rendererWorkspaceOperation";
 import { createExactRendererWorkspaceReferenceOwner } from "../window/exactRendererWorkspaceReference";
 import { readWorkspaceText } from "../workspaces/workspaceAssets";
+import { createOwnedWorkspaceFileReader } from "../workspaces/ownedWorkspaceFileReader";
 import { listFiles } from "../workspaces/workspaceFiles";
 import { workspaceWriteRefusal, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
 import { createTestScratch } from "../workspaces/testTemp";
@@ -186,6 +187,8 @@ async function harness(history?: OperationHistory) {
     workspaceFileMutations: mutations,
     listOwnedWorkspaceFilesFor: listing,
     readOwnedWorkspaceTextFor: readText,
+    readOwnedWorkspaceAssetFor: (workspace, path) =>
+      createOwnedWorkspaceFileReader({ workspace, files: shareFiles }).readAsset(path),
     lookupOwnedWorkspaceFilesFor: lookup,
     assertWritableWorkspace: assertWritable,
     shareViewFiles: shareFiles,
@@ -259,6 +262,7 @@ async function harness(history?: OperationHistory) {
   };
   return {
     workspace,
+    shareFiles,
     registered,
     lookup,
     listings,
@@ -298,6 +302,30 @@ async function harness(history?: OperationHistory) {
 }
 
 describe("registered workspace file handlers", () => {
+  it("reads the current owner's PDF and never falls back to a stale shared copy", async () => {
+    const h = await harness();
+    await writeFile(join(h.workspace.rootPath, "Floor.pdf"), "%PDF-local");
+    const read = () =>
+      h.invoke(workspaceFileOperations.readDocumentPreview.channel, {
+        workspaceId: h.workspace.workspaceId,
+        relativePath: "Floor.pdf",
+        requestId: crypto.randomUUID(),
+      });
+    const pdf = (content: string) => ({ kind: "pdf", bytes: new TextEncoder().encode(content) });
+    await expect(read()).resolves.toEqual(pdf("%PDF-local"));
+    h.workspace.shareView = {} as Workspace["shareView"];
+    h.shareFiles.read = async () => ({
+      kind: "asset",
+      bytes: Buffer.from("%PDF-owner"),
+      mediaType: "application/pdf",
+    });
+    await expect(read()).resolves.toEqual(pdf("%PDF-owner"));
+    h.shareFiles.read = async () => {
+      throw new Error("Share revoked");
+    };
+    await expect(read()).rejects.toThrow("Share revoked");
+  });
+
   it.each(["share view", "untrusted sender"])(
     "refuses an operation read from a %s before calling the engine",
     async (caller) => {
@@ -345,6 +373,7 @@ describe("registered workspace file handlers", () => {
       workspaceFileOperations.exportDocumentFile.channel,
       workspaceFileOperations.importWorkspaceFiles.channel,
       workspaceFileOperations.readWorkspaceText.channel,
+      workspaceFileOperations.readDocumentPreview.channel,
       workspaceFileOperations.writeWorkspaceText.channel,
       workspaceFileOperations.writeWorkspaceAsset.channel,
       workspaceFileOperations.pickImageFiles.channel,
@@ -376,6 +405,11 @@ describe("registered workspace file handlers", () => {
       "readWorkspaceText",
       { relativePath: "notes.md" },
       "File read stopped because this window changed workspaces.",
+    ],
+    [
+      "readDocumentPreview",
+      { requestId: crypto.randomUUID(), relativePath: "layout.pdf" },
+      "Preview stopped because this window changed workspaces.",
     ],
     [
       "openFileExternally",

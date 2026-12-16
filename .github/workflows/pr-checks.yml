@@ -280,7 +280,12 @@ jobs:
               - 'packages/**'
               - 'services/sync-relay/**'
               - 'services/sqlite-worker/**'
-              # The renderer's build imports this.
+              # The renderer imports these shared illustrations and the React resolver.
+              - 'apps/site/public/day.png'
+              - 'apps/site/public/night.png'
+              - 'apps/site/public/library.png'
+              - 'apps/site/public/folder.png'
+              - 'apps/site/public/mailbox.png'
               - 'tools/single-react.ts'
               # The engine.
               - 'crates/**'
@@ -960,6 +965,12 @@ jobs:
             --package-commit '${{ github.sha }}' `
             --output .agent-artifacts/release-package-smoke `
             --label candidate --runs 1 --idle-seconds 1 --keystrokes 5 --switches 1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node tools/perf-profiling/packaged-benchmark.mjs `
+            --binary apps/desktop/release/win-unpacked/dohc.exe `
+            --package-commit '${{ github.sha }}' `
+            --output .agent-artifacts/canvas-package-smoke `
+            --label candidate --runs 1 --scenario canvas-smoke --keystrokes 5
 
   verification:
     name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'PR verification' || 'Manual verification' }}

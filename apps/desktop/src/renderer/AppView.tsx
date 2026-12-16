@@ -1,6 +1,7 @@
 import { AppWindow, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppViewVisitor } from "../ipc/bridgeContract";
+import { KEEPABLE_COLLECTIONS_REFUSALS, readCollectionsRefusal } from "../ipc/errorWords";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { KEYBOARD_NAV_ATTRIBUTE } from "./keyboardNavigation";
@@ -70,7 +71,7 @@ type ViewState =
       liveReload: boolean;
       visitors: boolean;
     }
-  | { status: "failed"; message: string };
+  | { status: "failed"; message: string; canKeep?: boolean };
 
 export type AppView = ReturnType<typeof useAppView>;
 
@@ -87,6 +88,7 @@ export function useAppView(options: {
   visible: boolean;
   focused: boolean;
   focusRequest: number;
+  canvasPlacementId?: string;
   approvals: number;
   holdFocus: boolean;
   notices?: AppViewNotices | undefined;
@@ -194,7 +196,11 @@ export function useAppView(options: {
         versionId,
         viewId,
         colorScheme: readColorScheme(),
-        inEditorTab: latest.current.onOpenCollection !== undefined,
+        inEditorTab:
+          !latest.current.canvasPlacementId && latest.current.onOpenCollection !== undefined,
+        ...(latest.current.canvasPlacementId && {
+          canvasPlacementId: latest.current.canvasPlacementId,
+        }),
         ...(visitorRef.current && { visitor: visitorRef.current }),
       });
       if (!current()) return;
@@ -221,6 +227,14 @@ export function useAppView(options: {
       });
     } catch (error) {
       if (!current()) return;
+      const refusal = latest.current.canvasPlacementId && readCollectionsRefusal(error);
+      if (refusal) {
+        if (!KEEPABLE_COLLECTIONS_REFUSALS.includes(refusal.kind))
+          return fail(refusal.words, error);
+        notices?.clear(failureId);
+        setState({ status: "failed", message: refusal.words, canKeep: true });
+        return;
+      }
       fail(ipcErrorMessage(error, "").includes(APP_LIMIT) ? APP_LIMIT : APP_OPEN_FAILED, error);
     }
   }, [fail, failureId, sessionId, viewId]);
@@ -550,6 +564,7 @@ export function useAppView(options: {
   );
 
   return {
+    viewId,
     state,
     loading,
     painted,
@@ -655,6 +670,7 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
         key={state.launch}
         ref={view.attach}
         data-testid="app-view-webview"
+        data-cv-view={view.viewId}
         src={state.url}
         partition={state.partition}
         className={`min-h-0 flex-1 bg-bg ${view.painted ? "" : "opacity-0"}`}

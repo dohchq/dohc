@@ -1,6 +1,7 @@
 import { useRequestSequence } from "./useRequestSequence";
 import { Cloud, ExternalLink, Loader2, X } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Overlay, dialogPanel } from "./Overlay";
 import type { CloudStatusResult } from "../ipc/bridgeContract";
 import { canonicalCloudOrigin, DRIVE_SERVER_ORIGIN } from "../workspaces/cloudConfiguration";
 import { bridge } from "./bridge";
@@ -21,6 +22,41 @@ import {
   SecondaryButton,
 } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
+
+// A link can arrive while someone is signing in. Keep the address they
+// are editing and let an existing share or join flow finish first.
+export function ServerLinkDialog({
+  serverUrl,
+  onShown,
+  defer,
+  notices,
+  children,
+}: {
+  serverUrl?: string | null;
+  onShown?: () => void;
+  defer: boolean;
+  notices?: Pick<ReturnType<typeof useConnectionNotices>, "reporter">;
+  children?: ReactNode;
+}) {
+  const [connectingTo, setConnectingTo] = useState<string | null>(null);
+  useEffect(() => {
+    if (!serverUrl || defer) return;
+    onShown?.();
+    setConnectingTo((open) => open ?? serverUrl);
+  }, [serverUrl, onShown, defer]);
+  if (connectingTo === null) return children ?? null;
+  const close = () => setConnectingTo(null);
+  return (
+    <Overlay key="connect" onClose={close} panelProps={dialogPanel("Sync and sharing")}>
+      <CloudLogin
+        initialServerUrl={connectingTo}
+        onClose={close}
+        onConnected={close}
+        onConnectionError={notices?.reporter((url) => setConnectingTo(url ?? ""))}
+      />
+    </Overlay>
+  );
+}
 
 const SETUP_GUIDE_URL = "https://github.com/dohchq/dohc/blob/main/docs/how-to/self-host.md";
 const DRIVE_INVITE_URL = "https://dohc.computer/#drive";

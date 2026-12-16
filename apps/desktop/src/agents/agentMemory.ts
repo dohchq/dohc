@@ -8,6 +8,7 @@ import { profileTool, ToolSessionId, type ProfileTool } from "./agentToolCatalog
 const Memory = z.object({
   workspaceId: z.string(),
   agentId: z.string(),
+  roomId: z.string().optional(),
   memoryId: z.string(),
   sessionId: ToolSessionId,
   given: z.array(z.string()),
@@ -49,6 +50,7 @@ export interface AgentMemory {
     workspaceId: string;
     agentId: string;
     memoryId: string;
+    roomId?: string;
     triggerMessageId: string;
   }): Promise<MemoryTurn | null>;
   /**
@@ -119,8 +121,11 @@ export function createAgentMemory(
     });
     return next;
   };
-  const others = (memories: Memory[], workspaceId: string, agentId: string) =>
-    memories.filter((each) => each.workspaceId !== workspaceId || each.agentId !== agentId);
+  const others = (memories: Memory[], workspaceId: string, agentId: string, roomId?: string) =>
+    memories.filter(
+      (each) =>
+        each.workspaceId !== workspaceId || each.agentId !== agentId || each.roomId !== roomId,
+    );
   const withSession = (
     workspaceId: string,
     agentId: string,
@@ -135,31 +140,32 @@ export function createAgentMemory(
           each.sessionId === sessionId,
       );
       return [
-        found ? [...others(memories, workspaceId, agentId), ...replace(found)] : null,
+        found ? [...others(memories, workspaceId, agentId, found.roomId), ...replace(found)] : null,
         undefined,
       ];
     });
   return {
-    take: ({ workspaceId, agentId, memoryId, triggerMessageId }) =>
+    take: ({ workspaceId, agentId, memoryId, roomId, triggerMessageId }) =>
       change((memories) => {
         const found = memories.find(
           (each) =>
             each.workspaceId === workspaceId &&
             each.agentId === agentId &&
-            each.memoryId === memoryId,
+            each.memoryId === memoryId &&
+            each.roomId === roomId,
         );
         if (found?.given.includes(triggerMessageId)) return [null, null];
         const memory =
           found && (found.busy === undefined || found.busy === instance)
             ? found
-            : { workspaceId, agentId, memoryId, sessionId: randomUUID(), given: [] };
+            : { workspaceId, agentId, memoryId, roomId, sessionId: randomUUID(), given: [] };
         const next = {
           ...memory,
           given: [...memory.given, triggerMessageId],
           busy: instance,
         };
         return [
-          [...others(memories, workspaceId, agentId), next],
+          [...others(memories, workspaceId, agentId, roomId), next],
           {
             sessionId: memory.sessionId,
             resume: memory.adopted === true || memory.given.length > 0,
@@ -182,7 +188,8 @@ export function createAgentMemory(
           (each) =>
             each.workspaceId === workspaceId &&
             each.agentId === agentId &&
-            each.memoryId === memoryId,
+            each.memoryId === memoryId &&
+            each.roomId === undefined,
         );
         return [
           null,
@@ -206,8 +213,16 @@ export function createAgentMemory(
       ]),
     choose: ({ workspaceId, agentId, memoryId, sessionId, agents, beforeWrite }) =>
       change((memories) => {
+        if (
+          sessionId &&
+          memories.some((each) => each.roomId !== undefined && each.sessionId === sessionId)
+        )
+          throw new Error("This conversation belongs to a room.");
         const mine = memories.find(
-          (each) => each.workspaceId === workspaceId && each.agentId === agentId,
+          (each) =>
+            each.workspaceId === workspaceId &&
+            each.agentId === agentId &&
+            each.roomId === undefined,
         );
         if (mine?.busy === instance)
           throw new Error("This agent is working in this workspace. Try again when it finishes.");

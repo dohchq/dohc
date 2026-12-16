@@ -119,7 +119,7 @@ export function titleBarOverlayOptions(theme: "light" | "dark"): {
   return {
     height: TITLEBAR_HEIGHT_PX,
     // Matches the Titlebar strip surface (panel, the chrome), not the page bg.
-    color: palette[theme].panel,
+    color: process.env.DOHC_CANVAS_PREVIEW === "1" ? "#00000000" : palette[theme].panel,
     symbolColor: palette[theme].ink,
   };
 }

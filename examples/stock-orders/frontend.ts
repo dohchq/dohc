@@ -1,44 +1,110 @@
 import { connect } from "./client.ts";
+import { shirt } from "./shirt.ts";
 import "./frontend.css";
-const api = connect(),
-  root = document.getElementById("root")!;
-root.innerHTML = `<main><p class="notice">Example store — use synthetic details and a sample receipt. Do not send money.</p><h1>Club stock orders</h1><form><label>Your name<input name="customer" required maxlength="150"></label><div id="items" class="cards"></div><label>Receipt (optional)<input name="receipt" type="file" accept="image/png,image/jpeg,application/pdf"></label><p>Prices and stock are checked together when you order.</p><button disabled>Place order</button></form><p id="status" role="status"></p><button id="discard" type="button" hidden>Discard pending order</button><button id="another" type="button" hidden>Place another order</button></main>`;
+const api = connect(() => {
+  void refreshStock().catch((error: Error) => {
+    stockError.textContent = error.message;
+  });
+});
+const root = document.getElementById("root")!;
+root.innerHTML = `<main>
+  <h1>Club orders</h1>
+  <form>
+    <label>Your name<input name="customer" placeholder="Customer name" required maxlength="150"></label>
+    <div id="items" class="cards"></div>
+    <label>Receipt (optional)<input name="receipt" type="file" accept="image/png,image/jpeg,application/pdf"></label>
+    <p>Sample orders only. Use a made-up name and sample receipt. No payments.</p>
+    <button type="submit" disabled>Place order</button>
+  </form>
+  <p id="status" role="status"></p>
+  <button id="discard" type="button" hidden>Discard pending order</button>
+  <button id="another" type="button" hidden>Place another order</button>
+</main>`;
 const form = root.querySelector("form")!,
-  button = root.querySelector("button")!,
+  button = form.querySelector<HTMLButtonElement>('button[type="submit"]')!,
   status = root.querySelector<HTMLElement>("#status")!;
 const discard = root.querySelector<HTMLButtonElement>("#discard")!,
   another = root.querySelector<HTMLButtonElement>("#another")!;
+const cards = root.querySelector("#items")!;
+const stockError = document.createElement("div");
+stockError.setAttribute("role", "alert");
+cards.after(stockError);
 let ready = false,
   busy = false,
   discardConfirmed = false,
   attempt: { key: string; input: any; token?: string; file?: File; fileId?: string } | null = null;
 function freeze() {
-  for (const input of form.querySelectorAll("input")) input.disabled = busy || !!attempt;
+  for (const input of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
+    "input, #items button",
+  ))
+    input.disabled = busy || !!attempt;
   button.disabled = busy || !ready;
   discard.disabled = busy;
   another.disabled = busy;
 }
-async function load() {
-  try {
+let reading: Promise<void> | undefined;
+let changedWhileReading = false;
+function refreshStock() {
+  if (reading) {
+    changedWhileReading = true;
+    return reading;
+  }
+  reading = readStock().finally(() => {
+    reading = undefined;
+  });
+  return reading;
+}
+async function readStock() {
+  do {
+    changedWhileReading = false;
     const items = await api.invoke("listItems");
-    const cards = root.querySelector("#items")!;
-    cards.replaceChildren();
+    stockError.textContent = "";
+    const existing = new Map(
+      [...cards.querySelectorAll("input")].map((input) => [input.name, input]),
+    );
     for (const item of items) {
-      const label = document.createElement("label"),
-        name = document.createElement("strong"),
-        detail = document.createElement("span"),
-        quantity = document.createElement("input");
+      const quantity = existing.get(item.id) ?? document.createElement("input");
+      if (!quantity.parentElement) {
+        const row = document.createElement("div");
+        quantity.type = "number";
+        quantity.name = item.id;
+        quantity.min = "0";
+        quantity.max = "1000";
+        quantity.defaultValue = "0";
+        quantity.disabled = busy || !!attempt;
+        const down = document.createElement("button");
+        const up = document.createElement("button");
+        down.type = up.type = "button";
+        down.disabled = up.disabled = quantity.disabled;
+        down.textContent = "−";
+        up.textContent = "+";
+        down.onclick = () => quantity.stepDown();
+        up.onclick = () => quantity.stepUp();
+        row.append(
+          shirt(),
+          document.createElement("strong"),
+          document.createElement("small"),
+          down,
+          quantity,
+          up,
+        );
+        cards.append(row);
+      }
+      existing.delete(item.id);
+      const name = quantity.parentElement!.querySelector("strong")!;
+      const detail = quantity.parentElement!.querySelector("small")!;
+      quantity.previousElementSibling!.setAttribute("aria-label", `Remove one ${item.name}`);
+      quantity.nextElementSibling!.setAttribute("aria-label", `Add one ${item.name}`);
       name.textContent = item.name;
       detail.textContent = `${item.remaining} available · ${(item.priceCents / 100).toFixed(2)} each`;
-      quantity.type = "number";
-      quantity.name = item.id;
-      quantity.min = "0";
-      quantity.max = "1000";
-      quantity.value = "0";
       quantity.setAttribute("aria-label", `Quantity: ${item.name}`);
-      label.append(name, detail, quantity);
-      cards.append(label);
     }
+    for (const quantity of existing.values()) quantity.parentElement!.remove();
+  } while (changedWhileReading);
+}
+async function load() {
+  try {
+    await refreshStock();
     const saved = (await api.attempt({ action: "get" })).attempt;
     if (saved) {
       attempt = { key: saved.idempotencyKey, input: saved.input, token: saved.token };
@@ -101,8 +167,11 @@ form.addEventListener("submit", async (event) => {
       const saved = (
         await api.attempt({ action: "save", idempotencyKey: attempt.key, input: attempt.input })
       ).attempt;
-      if (!saved) throw new Error("The order could not be saved for retry.");
-      if (saved.idempotencyKey !== attempt.key) {
+      if (!saved?.token) throw new Error("The order could not be saved for retry.");
+      if (
+        saved.idempotencyKey !== attempt.key ||
+        identity(saved.input) !== identity(attempt.input)
+      ) {
         ready = false;
         throw new Error("Another order was already saved. Reload to review it before retrying.");
       }
@@ -113,6 +182,11 @@ form.addEventListener("submit", async (event) => {
     form.hidden = true;
     another.hidden = false;
     discard.hidden = true;
+    try {
+      if (attempt.token) await clearSaved(attempt.token);
+    } catch (error) {
+      status.textContent += ` ${(error as Error).message}`;
+    }
   } catch (error) {
     status.textContent = (error as Error).message;
     button.textContent = "Retry same order";
@@ -128,6 +202,10 @@ const identity = (input: any) =>
     input.items.map((item: { itemId: string; quantity: number }) => [item.itemId, item.quantity]),
     input.receiptFileId ?? null,
   ]);
+async function clearSaved(token: string) {
+  const cleared = await api.attempt({ action: "clear", token });
+  if (cleared.attempt !== null) throw new Error("The saved order was not cleared. Try again.");
+}
 async function resetOrder() {
   if (busy || !attempt) return;
   busy = true;
@@ -141,8 +219,7 @@ async function resetOrder() {
         (attempt.token && saved.token !== attempt.token)
       )
         throw new Error("The saved order changed. Reload to review it before clearing it.");
-      const cleared = await api.attempt({ action: "clear", token: saved.token });
-      if (cleared.attempt !== null) throw new Error("The saved order was not cleared. Try again.");
+      await clearSaved(saved.token);
     }
     attempt = null;
     ready = false;

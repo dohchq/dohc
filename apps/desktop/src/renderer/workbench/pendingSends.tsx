@@ -1,3 +1,4 @@
+import type { AgentModel } from "../../agents/agentToolCatalog";
 import { chatWords } from "@dohc/interface-words/notices";
 import {
   createContext,
@@ -31,6 +32,9 @@ export interface PendingSendInput {
   body: string;
   options?: string[];
   fileReferences?: ChatFileReferenceInput[];
+  // The model picked when the person pressed Send. Waiting or Try again keeps it.
+  targetAgentId?: string;
+  agentModel?: AgentModel;
   target: NoticeTarget;
 }
 
@@ -175,6 +179,8 @@ function createStore(workspaceId: string) {
       body: row.body,
       ...(row.options ? { needsDecision: true, options: row.options } : {}),
       ...(row.fileReferences?.length ? { fileReferences: row.fileReferences } : {}),
+      ...(row.targetAgentId ? { targetAgentId: row.targetAgentId } : {}),
+      ...(row.agentModel ? { agentModel: row.agentModel } : {}),
     };
     return row.start
       ? bridge().startChannelThread({ ...common, ...row.start, threadId: row.newThreadId })

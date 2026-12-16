@@ -3,6 +3,7 @@ import { CHANNELS } from "./channels";
 import { peekVersionMismatchError } from "./errorWords";
 import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./bridgeContract";
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
+import { documentPreviews } from "../workspaces/documentPreviews";
 import { basename, isAbsolute } from "node:path";
 import { validateUserReadPath } from "@dohc/workspace-core";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
@@ -62,6 +63,7 @@ export function createWorkspaceFilesIpc<
   Operation extends {
     workspace: Workspace;
     session: { generation: number };
+    signal?: AbortSignal;
     assertCurrent(): void;
   },
 >(dependencies: {
@@ -94,6 +96,7 @@ export function createWorkspaceFilesIpc<
     paths: readonly string[],
   ): Promise<WorkspacePathListing>;
   readOwnedWorkspaceTextFor(workspace: Workspace, path: string): Promise<ReadWorkspaceTextResult>;
+  readOwnedWorkspaceAssetFor(workspace: Workspace, path: string): Promise<{ bytes: Buffer }>;
   assertWritableWorkspace(workspace: Workspace): void;
   shareViewFiles: Pick<ShareViewFiles, "list" | "read" | "change">;
   listWorkspaces(): Pick<RegistryEntry, "workspaceId" | "rootPath" | "shareView">[];
@@ -125,6 +128,7 @@ export function createWorkspaceFilesIpc<
     notifyRenderer,
     withVersionLock,
   } = dependencies;
+  const previews = documentPreviews<Sender>();
   // Native dialogs cannot be driven by Playwright, so every dialog-backed IPC
   // gets one seam of the same shape: a DOHC_TEST_* env var holding a JSON array
   // of absolute paths, honored only in an unpackaged test build. Shared so the
@@ -520,6 +524,14 @@ export function createWorkspaceFilesIpc<
       }
       return ReadWorkspaceTextResult.parse(await read());
     },
+
+    readDocumentPreview: (input, { event, operation }) =>
+      previews(event.sender, input, operation.signal, async (path) => {
+        operation.assertCurrent();
+        const read = await dependencies.readOwnedWorkspaceAssetFor(operation.workspace, path);
+        operation.assertCurrent();
+        return read.bytes;
+      }),
 
     writeWorkspaceText: (input, { event }) => workspaceFileMutations.writeText(event, input),
     writeWorkspaceAsset: (input, { event }) => workspaceFileMutations.writeAsset(event, input),

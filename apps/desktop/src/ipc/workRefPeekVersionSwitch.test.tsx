@@ -189,6 +189,9 @@ async function createRealHostHarness() {
     listOwnedWorkspaceFilesFor: async () => listing,
     lookupOwnedWorkspaceFilesFor: async () => listing,
     readOwnedWorkspaceTextFor: (ws, relativePath) => readWorkspaceText(ws.rootPath, relativePath),
+    readOwnedWorkspaceAssetFor: async () => {
+      throw new Error("Unexpected preview");
+    },
     assertWritableWorkspace: () => undefined,
     shareViewFiles: {} as never,
     listWorkspaces: () => [workspace],

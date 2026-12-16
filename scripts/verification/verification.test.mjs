@@ -625,6 +625,13 @@ test("gate selection follows workflow inputs, including shared and gate implemen
     together: false,
     windows: false,
   });
+  for (const image of ["library", "mailbox", "day", "night", "folder"]) {
+    assert.equal(
+      selectedGates(["apps/site/public/" + image + ".png"], workflow).windows,
+      true,
+      image,
+    );
+  }
   assert.deepEqual(localGates(["apps/desktop/src/main.ts"], workflow), {
     rust: false,
     js: true,

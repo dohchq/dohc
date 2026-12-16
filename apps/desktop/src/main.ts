@@ -984,6 +984,7 @@ import {
 } from "./agents/chatDispatchService";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
+import { createRunModels } from "./agents/runModels";
 import { agentToolDriver } from "./agents/agentToolDriver";
 import { launchProfile, profileTool } from "./agents/agentToolCatalog";
 import {
@@ -1331,6 +1332,7 @@ const {
   readOwnedWorkspaceText,
   readOwnedWorkspaceTextFor,
   readOwnedWorkspaceAsset,
+  readOwnedWorkspaceAssetFor,
   listOwnedWorkspaceFilesFor,
   lookupOwnedWorkspaceFilesFor,
   ownedWorkspaceReadsFor,
@@ -5275,6 +5277,8 @@ const chatDispatchNotices = createChatDispatchNotices((event) => {
 // Each Claude Code, Codex, or OpenCode agent's thread in each workspace. Dispatch and
 // Settings share one, so a change waits for a write in progress.
 const agentMemory = createAgentMemory(() => join(stateDir(), "agent-memory.json"));
+// The model a person picked for each message they sent an agent from this computer.
+const runModels = createRunModels(() => join(stateDir(), "agent-run-models.json"));
 const toolThreadStores = { env: process.env };
 // Each saved Claude Code, Codex, or OpenCode agent and the id its thread here
 // is kept under. Any other memory record holds no thread.
@@ -5296,6 +5300,7 @@ async function toolThreadAgent(agentId: string, rootPath: string) {
 }
 
 const chatDispatchService = createChatDispatchService({
+  roomWorkspace: findWorkspace,
   // An agent runs in the workspace folder, where its CLI may follow the
   // folder's own settings, so it starts only where app commands may run.
   assertMayStartAgent: (workspace) => workspaceTrust.assertTrusted(workspace),
@@ -5323,6 +5328,7 @@ const chatDispatchService = createChatDispatchService({
     listAgents((await readCachedUserSettingsFile(stateDir())).settings),
   readRunLogKeepDays: async () => runLogKeepDays(await readCachedUserSettingsFile(stateDir())),
   agentMemory,
+  runModelFor: runModels.modelFor,
   agentToolVersion: (tool, executable) => toolVersion(tool, executable, resourcesBasePath()),
   stateDir,
   appRoot: desktopPackageRootInDev,
@@ -8415,6 +8421,7 @@ async function pushShareViewChat(workspaceId: string): Promise<unknown> {
 }
 
 const chatWrites = createChatWrites({
+  readRoomAgents: async () => listAgents((await readCachedUserSettingsFile(stateDir())).settings),
   findWorkspace,
   warmCredentials: warmCredentialCache,
   currentCredentials: () => cachedCredentials,
@@ -11319,6 +11326,7 @@ function registerIpcHandlers(): AgentDoors {
     workspaceFileMutations,
     listOwnedWorkspaceFilesFor,
     readOwnedWorkspaceTextFor,
+    readOwnedWorkspaceAssetFor,
     assertWritableWorkspace,
     shareViewFiles,
     listWorkspaces,
@@ -13679,6 +13687,7 @@ function registerIpcHandlers(): AgentDoors {
     goToWorkspaceWindow: (_input, { event }) => oldWindows.goTo(event.sender),
   });
 
+  const indexingImports = new Map<string, Promise<unknown>>();
   registerOperations(operationBoundary, workLinkOperations, {
     makeMessageLink: async ({ workspaceId, messageId }, { operation }) => {
       const entry = findWorkspace(workspaceId);
@@ -13705,27 +13714,42 @@ function registerIpcHandlers(): AgentDoors {
     makeWorkReference: async ({ workspaceId, target }, { operation }) => {
       if (shareViewIsPresent(operation.workspace.shareView))
         throw new Error("Make links in the owning workspace.");
-      const made = await makeFolderReference(target, {
-        make: async (input) => {
-          const result = await withEngineAdapter(operation.workspace, (adapter) =>
-            adapter.makeWorkReference({ workspaceId, target: input, signal: operation.signal }),
-          );
-          if (!result) throw new Error("The workspace engine is not running.");
-          return result.reference;
-        },
-        describe: async (datasetPath, expectedDatasetId) => {
-          const result = await agentDataset(
-            operation,
-            { action: "describe", workspaceId, datasetPath, expectedDatasetId },
-            null,
-          );
-          return result.kind === "description" ? result.dataset : null;
-        },
-      });
-      if (!made)
-        throw new Error(
-          "This workspace could not find the open app or Collection. Reopen it and try again.",
-        );
+      const make = () =>
+        makeFolderReference(target, {
+          make: async (input) => {
+            const result = await withEngineAdapter(operation.workspace, (adapter) =>
+              adapter.makeWorkReference({ workspaceId, target: input, signal: operation.signal }),
+            );
+            if (!result) throw new Error("The workspace engine is not running.");
+            return result.reference;
+          },
+          describe: async (datasetPath, expectedDatasetId) => {
+            const result = await agentDataset(
+              operation,
+              { action: "describe", workspaceId, datasetPath, expectedDatasetId },
+              null,
+            );
+            return result.kind === "description" ? result.dataset : null;
+          },
+        });
+      let made = await make();
+      // Import can return before the watcher sees the new files. Share one scan
+      // across a drop and mint references only for files the engine captured.
+      if (!made && target.kind === "file") {
+        const { workspace } = operation;
+        let indexing = indexingImports.get(workspace.rootPath);
+        if (!indexing) {
+          indexing = withEngineAdapter(workspace, async (adapter) => {
+            await adapter.reconcileCapture();
+            await adapter.flushCapture();
+          }).finally(() => indexingImports.delete(workspace.rootPath));
+          indexingImports.set(workspace.rootPath, indexing);
+        }
+        await indexing;
+        operation.signal.throwIfAborted();
+        made = await make();
+      }
+      if (!made) throw new Error("This item could not be found. Reopen it and try again.");
       return made.reference;
     },
   });
@@ -13890,6 +13914,7 @@ function registerIpcHandlers(): AgentDoors {
     },
     agentWaitsForTrust: (workspaceId, messageId) =>
       chatDispatchService.waitsForTrust(workspaceId, messageId),
+    rememberRunModel: runModels.remember,
     liveThreadIdForWorkspace: (workspaceId) =>
       withWorkspaceAttachment({ workspaceId }, (lease) => {
         const run = workspaceActivity.agentRun(lease.state.activity);

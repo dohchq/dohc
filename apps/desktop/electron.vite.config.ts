@@ -57,6 +57,7 @@ export const mainBuildEntries = {
   app: "src/main.ts",
   "workspace-database-worker": "src/workspaces/workspaceDatabaseThread.ts",
   "document-projection-worker": "src/workspaces/documentProjectionThread.ts",
+  "document-preview": "src/workspaces/documentPreviewProcess.ts",
   "workspace-files-worker": "src/workspaces/workspaceFilesThread.ts",
   "collection-history-worker": "src/workspaces/localDatasetHistoryThread.ts",
 };
@@ -143,6 +144,55 @@ function excalidrawFonts(): Plugin {
   };
 }
 
+// Only PDF.js's parser, static fonts, character maps and JavaScript image
+// decoders. The viewer and scripting sandbox never enter the app.
+function documentAssets(): Plugin {
+  const require = createRequire(import.meta.url);
+  const source = dirname(require.resolve("pdfjs-dist/package.json"));
+  const files = new Map([["pdf.worker.min.mjs", join(source, "build/pdf.worker.min.mjs")]]);
+  return {
+    name: "document-assets",
+    async configResolved() {
+      for (const folder of ["standard_fonts", "cmaps", "wasm"]) {
+        for (const name of await readdir(join(source, folder))) {
+          if (folder === "wasm" && !/^(?:jbig2|openjpeg)_nowasm_fallback\.js$|^LICENSE/.test(name))
+            continue;
+          files.set(name, join(source, folder, name));
+        }
+      }
+      for (const dependency of ["pdfjs-dist", "word-extractor", "yauzl", "@e965/xlsx"]) {
+        const dir =
+          dependency === "@e965/xlsx"
+            ? dirname(require.resolve(dependency))
+            : dirname(require.resolve(dependency + "/package.json"));
+        files.set("LICENSE_" + dependency.split("/").at(-1), join(dir, "LICENSE"));
+      }
+    },
+    configureServer(server) {
+      server.middlewares.use("/document-pdf", (request, response, next) => {
+        const name = new URL(request.url ?? "/", "http://renderer").pathname.slice(1);
+        const path = files.get(name);
+        if (!path) return next();
+        readFile(path).then((bytes) => {
+          response.setHeader(
+            "Content-Type",
+            name.endsWith("js") ? "text/javascript" : "application/octet-stream",
+          );
+          response.end(bytes);
+        }, next);
+      });
+    },
+    async generateBundle() {
+      for (const [name, path] of files)
+        this.emitFile({
+          type: "asset",
+          fileName: "document-pdf/" + name,
+          source: await readFile(path),
+        });
+    },
+  };
+}
+
 function effectFree(surface: "preload" | "renderer"): Plugin {
   return {
     name: `effect-free-${surface}`,
@@ -217,7 +267,14 @@ export default defineConfig(({ mode }) => {
     },
     renderer: {
       root: "src/renderer",
-      plugins: [effectFree("renderer"), react(), tailwindcss(), excalidrawFonts(), singleReact()],
+      plugins: [
+        effectFree("renderer"),
+        react(),
+        tailwindcss(),
+        excalidrawFonts(),
+        documentAssets(),
+        singleReact(),
+      ],
       resolve: { alias: rendererAlias },
       build: {
         target: electronRendererTarget,

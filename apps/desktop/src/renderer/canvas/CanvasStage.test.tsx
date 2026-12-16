@@ -1,0 +1,400 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createRef, useState, type ReactNode } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { AppViewEvent } from "../../ipc/bridgeContract";
+import { Overlay, dialogPanel } from "../Overlay";
+import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
+import { fitCamera, world } from "./stageGeometry";
+import type { Placement } from "./types";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const initial = { x: 80, y: -60, zoom: 0.5 };
+const stock = { x: -80, y: 180, width: 500, height: 300 };
+const placements: Placement[] = [
+  { id: "stock", source: { kind: "app", path: "inventory" }, z: 1, bounds: stock },
+  { id: "room", source: { kind: "room" }, z: 2, bounds: { ...stock, x: 300 } },
+];
+
+function setup(overlay?: ReactNode, wheelZoom = true) {
+  const ref = createRef<CanvasStageHandle>();
+  const camera = { current: initial };
+  const zoomLabel = { current: document.createElement("button") };
+  const rendered = vi.fn();
+  const move = vi.fn();
+  const onCamera = vi.fn();
+  const onDropFiles = vi.fn();
+  const onFocus = vi.fn();
+  function Surface() {
+    const [activeId, focus] = useState("room");
+    const [inFocus, setFocus] = useState(true);
+    const [expandedId, expand] = useState<string | null>(null);
+    return (
+      <CanvasStage
+        ref={ref}
+        wheelZoom={wheelZoom}
+        placements={placements
+          .map((p) => (p.id === activeId ? { ...p, z: 5 } : p))
+          .sort((a, b) => a.z - b.z)}
+        camera={camera.current}
+        zoomLabel={zoomLabel}
+        activeId={activeId}
+        expandedId={expandedId}
+        onFocus={(id) => {
+          onFocus(id);
+          focus(id);
+        }}
+        onMove={move}
+        onExitFocus={inFocus ? () => setFocus(false) : undefined}
+        onCamera={(next) => {
+          onCamera(next);
+          camera.current = next;
+        }}
+        onExpand={(id) => expand(expandedId === id ? null : id)}
+        onDropFiles={onDropFiles}
+        dropLabel="Copy into Fair"
+        onRemove={vi.fn()}
+        renderTitle={(p) => p.id}
+        renderBody={(p) => {
+          rendered(p.id);
+          return p.id === "room" ? (
+            <>
+              <textarea data-canvas-room />
+              {inFocus && <button onClick={() => setFocus(false)}>Exit focus</button>}
+              {overlay}
+            </>
+          ) : (
+            <webview data-cv-view="guest" src="about:blank" partition="test" />
+          );
+        }}
+      />
+    );
+  }
+  const { container, unmount } = render(<Surface />);
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
+  const app = screen.getByRole("article", { name: "stock" });
+  const grip = screen.getByRole("group", { name: "stock" });
+  const input = screen.getByRole("textbox");
+  return {
+    ref,
+    stage,
+    app,
+    grip,
+    input,
+    container,
+    move,
+    onCamera,
+    onDropFiles,
+    onFocus,
+    rendered,
+    camera,
+    zoomLabel,
+    unmount,
+  };
+}
+
+const press = { pointerId: 3, button: 0, clientX: 130, clientY: 200 };
+const next = { ...press, clientX: 180, clientY: 164 };
+
+it("frames all widgets on arrival and preserves a chosen world point across window sizes", () => {
+  const { stage, ref, camera, app } = setup();
+  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
+  const guest = app.querySelector("webview");
+  const resize = (width: number, height: number) => {
+    stage.getBoundingClientRect = () => new DOMRect(0, 0, width, height);
+  };
+  resize(1920, 1080);
+  act(() => ref.current!.restore(null));
+  expect(ref.current!.center()).toEqual({ x: 360, y: 330 });
+  expect(camera.current.zoom).toBe(1);
+  expect(plane.style.transform).toBe("translate(600px, 201px) scale(1)");
+
+  resize(700, 600);
+  act(() => ref.current!.restore(null));
+  expect(camera.current.zoom).toBeCloseTo(652 / 880);
+  const center = { x: -41, y: 185 };
+  act(() => ref.current!.restore({ center, zoom: 1.5 }));
+  expect(ref.current!.center()).toEqual(center);
+  expect(camera.current.zoom).toBe(1.5);
+  expect(app.querySelector("webview")).toBe(guest);
+});
+
+it("keeps widget dialogs outside the clipped canvas and its pointer gestures", () => {
+  const { stage } = setup(<Overlay panelProps={dialogPanel("File details")}>Details</Overlay>);
+  const dialog = screen.getByRole("dialog", { name: "File details" });
+  expect(stage.contains(dialog)).toBe(false);
+  fireEvent.pointerDown(dialog, press);
+  expect(stage.hasAttribute("data-cv-dragging")).toBe(false);
+});
+
+it("composes wheel inputs immediately, paints once per frame, and keeps the last position on exit", () => {
+  vi.useFakeTimers();
+  const { stage, ref, rendered, camera, zoomLabel, unmount } = setup(undefined, false);
+  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
+  const before = plane.style.transform;
+  rendered.mockClear();
+  fireEvent.wheel(stage, { deltaY: 12 });
+  fireEvent.wheel(stage, { deltaX: 20 });
+  fireEvent.wheel(stage, { ...press, ctrlKey: true, deltaY: -120 });
+  const c = camera.current;
+  expect(world(c, { x: 90, y: 180 })).toEqual({ x: expect.closeTo(60), y: expect.closeTo(504) });
+  expect(ref.current!.center()).toEqual(world(c, { x: 450, y: 341 }));
+  expect(plane.style.transform).toBe(before);
+  act(() => {
+    vi.advanceTimersToNextFrame();
+  });
+  expect(plane.style.transform).toBe(`translate(${c.x}px, ${c.y}px) scale(${c.zoom})`);
+  expect(zoomLabel.current.textContent).toBe(`${Math.round(c.zoom * 100)}%`);
+  expect(rendered).not.toHaveBeenCalled();
+  act(() => ref.current!.reset());
+  fireEvent.keyDown(stage, { key: "ArrowRight" });
+  const saved = camera.current;
+  expect(saved.zoom).toBeCloseTo(1);
+  expect(saved.x).toBeCloseTo(450 - world(c, { x: 450, y: 341 }).x - 48);
+  unmount();
+  act(() => {
+    vi.advanceTimersToNextFrame();
+  });
+  expect(camera.current).toEqual(saved);
+  expect(zoomLabel.current.textContent).toBe(`${Math.round(c.zoom * 100)}%`);
+});
+
+it("brings a tabbed-to grip back within reach after panning away", () => {
+  const { grip, onCamera } = setup();
+  grip.getBoundingClientRect = () => new DOMRect(950, 800, 200, 21);
+  act(() => grip.focus());
+  const c = onCamera.mock.lastCall?.[0];
+  expect(c).toBeDefined();
+  expect(c.zoom).toBe(initial.zoom);
+  expect(1150 + c.x - initial.x).toBeLessThan(940);
+  expect(821 + c.y - initial.y).toBeLessThan(646);
+});
+
+it("recenters an already active widget even when the layout and focus stay unchanged", () => {
+  vi.useFakeTimers();
+  const { stage, ref, camera, zoomLabel } = setup();
+  fireEvent.wheel(stage, { deltaY: 120 });
+  act(() => ref.current!.reset());
+  const nextCamera = { x: 100, y: 40, zoom: 1 };
+  act(() => ref.current!.centerOn({ x: 100, y: 151, width: 500, height: 300 }));
+  expect(ref.current!.center()).toEqual({ x: 350, y: 301 });
+  expect(camera.current).toEqual(nextCamera);
+  act(() => {
+    vi.advanceTimersToNextFrame();
+  });
+  expect(stage.querySelector<HTMLElement>(".cv-plane")!.style.transform).toBe(
+    "translate(100px, 40px) scale(1)",
+  );
+  expect(zoomLabel.current.textContent).toBe("100%");
+});
+
+it("fits a tall room above the dock when reopening it in a smaller window", () => {
+  const { ref, camera } = setup();
+  const bounds = { x: 503, y: 301, width: 434, height: 610 };
+  act(() => ref.current!.zoomBy(3));
+  act(() => ref.current!.centerOn(bounds));
+  const { y, zoom } = camera.current;
+  expect(y + bounds.y * zoom).toBeGreaterThan(56);
+  expect(y + (bounds.y + bounds.height) * zoom).toBeLessThan(700 - 74);
+  expect(zoom).toBeCloseTo(538 / 610);
+});
+
+it("raises without reparenting the guest, previews in world units, and saves only on release", () => {
+  const { app, grip, input, move, stage, onFocus } = setup();
+  const view = app.querySelector("webview")!;
+  const saved = app.style.transform;
+  fireEvent.change(input, { target: { value: "draft" } });
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, next);
+  expect(app.style.transform).toBe("translate(20px, 108px)");
+  expect(move).not.toHaveBeenCalled();
+  expect(app.style.zIndex).toBe("5");
+  expect(onFocus).toHaveBeenCalledOnce();
+  expect(stage.querySelector("article")).toBe(app);
+  fireEvent.pointerUp(stage, next);
+  expect(move).toHaveBeenCalledTimes(1);
+  expect(move).toHaveBeenCalledWith("stock", { ...stock, x: 20, y: 108 });
+  expect(app.style.transform).toBe(saved);
+  fireEvent.doubleClick(grip);
+  expect(input.closest("[inert]")).toBeTruthy();
+  expect(app.querySelector("webview")).toBe(view);
+  fireEvent.keyDown(grip, { key: "Escape" });
+  expect(screen.getByRole("textbox")).toBe(input);
+  expect((input as HTMLTextAreaElement).value).toBe("draft");
+  expect(app.querySelector("webview")).toBe(view);
+});
+
+it("holds the opposite corner when clamped and discards interrupted moves", () => {
+  const { app, grip, move, stage } = setup();
+  const corner = app.querySelector("[data-cv-edge=nw]")!;
+  fireEvent.pointerDown(corner, press);
+  fireEvent.pointerUp(stage, { ...press, clientX: 600, clientY: 600 });
+  expect(move).toHaveBeenCalledWith("stock", { x: 180, y: 320, width: 240, height: 160 });
+  for (const interrupt of [
+    () => fireEvent.pointerCancel(stage, next),
+    () => fireEvent.keyDown(grip, { key: "Escape" }),
+    () => fireEvent.blur(window),
+    () => fireEvent.lostPointerCapture(grip, next),
+  ]) {
+    fireEvent.pointerDown(grip, press);
+    fireEvent.pointerMove(stage, next);
+    expect(stage.hasAttribute("data-cv-dragging")).toBe(true);
+    interrupt();
+    expect(stage.hasAttribute("data-cv-dragging")).toBe(false);
+    fireEvent.pointerUp(stage, next);
+  }
+  expect(move).toHaveBeenCalledOnce();
+});
+
+it("pans the paper while preserving body scroll and text input, with keyboard control from the grip", () => {
+  const { grip, stage, input, move, onCamera } = setup();
+  fireEvent.wheel(input, { deltaY: 30 });
+  fireEvent.keyDown(input, { key: "ArrowLeft" });
+  fireEvent.pointerDown(stage, press);
+  fireEvent.pointerUp(stage, press);
+  expect(move).not.toHaveBeenCalled();
+  expect(onCamera).not.toHaveBeenCalled();
+  fireEvent.wheel(stage, { deltaX: 5, deltaY: -20 });
+  expect(onCamera).toHaveBeenLastCalledWith({ ...initial, x: 75, y: -40 });
+  fireEvent.pointerDown(input, { ...press, button: 1 });
+  fireEvent.pointerUp(stage, { ...next, button: 1 });
+  expect(onCamera).toHaveBeenLastCalledWith({ ...initial, x: 125, y: -76 });
+  fireEvent.keyDown(grip, { key: "ArrowLeft", shiftKey: true });
+  expect(move).toHaveBeenCalledWith("stock", { ...stock, x: -81 });
+  fireEvent.keyDown(grip, { key: "ArrowDown", altKey: true });
+  expect(move).toHaveBeenCalledWith("stock", { ...stock, height: 308 });
+});
+
+it("zooms with a plain wheel at the pointer and leaves scrolling inside widgets alone", () => {
+  const { stage, input, camera, grip } = setup();
+  const at = { x: 90, y: 180 };
+  fireEvent.wheel(stage, { ...press, deltaY: -100 });
+  const zoomed = camera.current;
+  expect(zoomed.zoom).toBeGreaterThan(initial.zoom);
+  expect(world(zoomed, at).y).toBeCloseTo(world(initial, at).y);
+  fireEvent.wheel(input, { ...press, deltaY: 100 });
+  expect(camera.current).toBe(zoomed);
+  fireEvent.wheel(grip, { ...press, deltaY: 100 });
+  expect(camera.current.zoom).toBeCloseTo(initial.zoom);
+  fireEvent.wheel(stage, { ...press, shiftKey: true, deltaY: 12 });
+  expect(camera.current.x).toBeCloseTo(initial.x - 12);
+});
+
+it("pans with Space over a widget, releases on blur and leaves text and buttons alone", () => {
+  const { stage, input, grip, camera, move } = setup();
+  const space = { key: " ", code: "Space" };
+  expect(fireEvent.keyDown(input, space)).toBe(true);
+  expect(fireEvent.keyDown(grip, space)).toBe(false);
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerUp(stage, next);
+  expect(move).not.toHaveBeenCalled();
+  expect(camera.current).toEqual({ ...initial, x: 130, y: -96 });
+  fireEvent.blur(window);
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerUp(stage, next);
+  expect(move).toHaveBeenCalledOnce();
+  fireEvent.keyDown(grip, { key: "@", code: "Digit2", shiftKey: true });
+  expect(camera.current.zoom).toBeGreaterThan(1);
+  fireEvent.keyDown(stage, { key: "!", code: "Digit1", shiftKey: true });
+  expect(camera.current).toEqual(fitCamera(stage.getBoundingClientRect(), placements));
+});
+
+it("opens widget settings from the header and restores its size without replacing the guest", () => {
+  const { app, move } = setup();
+  const guest = app.querySelector("webview");
+  fireEvent.click(app.querySelector("button[aria-label='Widget settings']")!);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Reset size", hidden: true }));
+  expect(move).toHaveBeenCalledWith("stock", { ...stock, width: 540, height: 560 });
+  expect(app.querySelector("webview")).toBe(guest);
+});
+
+it("keeps the wheel pivot and the center under reset, and fits all widgets between controls", () => {
+  const { input, ref, onCamera } = setup();
+  const pivot = { x: 90, y: 180 };
+  fireEvent.wheel(input, { ...press, ctrlKey: true, deltaY: -120 });
+  const zoomed = onCamera.mock.lastCall![0];
+  expect(zoomed.zoom).toBeGreaterThan(initial.zoom);
+  expect(world(zoomed, pivot).x).toBeCloseTo(world(initial, pivot).x);
+  expect(world(zoomed, pivot).y).toBeCloseTo(world(initial, pivot).y);
+  const center = ref.current!.center();
+  act(() => ref.current!.reset());
+  expect(ref.current!.center().x).toBeCloseTo(center.x);
+  expect(onCamera.mock.lastCall![0].zoom).toBeCloseTo(1);
+  act(() => ref.current!.fit());
+  const camera = onCamera.mock.lastCall![0];
+  expect(ref.current!.center()).toEqual({ x: expect.closeTo(360), y: expect.closeTo(330) });
+  for (const { bounds: b } of placements) {
+    expect(camera.x + b.x * camera.zoom).toBeGreaterThanOrEqual(23.99);
+    expect(camera.y + b.y * camera.zoom).toBeGreaterThan(56);
+    expect(camera.x + (b.x + b.width) * camera.zoom).toBeLessThanOrEqual(876.01);
+    expect(camera.y + (b.y + b.height) * camera.zoom).toBeLessThan(626);
+  }
+});
+
+it("drops copies in world coordinates and leaves chat and app drops alone", () => {
+  const { app, input, stage, onDropFiles } = setup();
+  const files = [new File(["bytes"], "notes.txt")];
+  const send = (type: string, to: Element) =>
+    fireEvent(
+      to,
+      Object.assign(new MouseEvent(type, { ...press, bubbles: true, cancelable: true }), {
+        dataTransfer: { types: ["Files"], files },
+      }),
+    );
+  send("dragover", stage);
+  expect(screen.getByText("Copy into Fair")).toBeTruthy();
+  send("drop", input);
+  send("drop", app.querySelector("webview")!);
+  expect(onDropFiles).not.toHaveBeenCalled();
+  send("drop", stage);
+  expect(screen.queryByText("Copy into Fair")).toBeNull();
+  expect(onDropFiles).toHaveBeenCalledWith(files, { x: 20, y: 480 });
+});
+
+it("accepts gestures only from the mounted guest in the active canvas and hands off from native to DOM input", () => {
+  let emit!: (event: AppViewEvent) => void;
+  vi.stubGlobal("dohcDesktop", {
+    onAppViewEvent: (fn: typeof emit) => {
+      emit = fn;
+    },
+  });
+  const { stage, container, onCamera, grip, app } = setup();
+  const event = {
+    kind: "canvas-input",
+    phase: "zoom",
+    placementId: "stock",
+    viewId: "guest",
+    x: 130,
+    y: 200,
+    delta: -100,
+  } as const;
+  act(() => emit({ ...event, viewId: "old" }));
+  act(() => emit({ ...event, placementId: "room" }));
+  container.setAttribute("inert", "");
+  act(() => emit(event));
+  container.removeAttribute("inert");
+  expect(onCamera).not.toHaveBeenCalled();
+  act(() => emit({ ...event, phase: "start" }));
+  fireEvent.pointerMove(stage, { ...next, buttons: 4 });
+  fireEvent.pointerUp(stage, { ...next, button: 1 });
+  expect(onCamera).toHaveBeenLastCalledWith({ ...initial, x: 130, y: -96 });
+  act(() => emit(event));
+  expect(onCamera.mock.lastCall![0].zoom).toBeGreaterThan(initial.zoom);
+
+  const cancel = { ...event, phase: "cancel" } as const;
+  fireEvent.doubleClick(grip);
+  act(() => emit(cancel));
+  expect(app.hasAttribute("data-cv-expanded")).toBe(false);
+  act(() => emit({ ...event, phase: "start" }));
+  act(() => emit(cancel));
+  act(() => emit({ ...cancel, viewId: "old" }));
+  expect(screen.getByText("Exit focus")).toBeTruthy();
+  act(() => emit(cancel));
+  expect(screen.queryByText("Exit focus")).toBeNull();
+});

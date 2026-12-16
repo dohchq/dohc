@@ -58,6 +58,8 @@ export function useConnectionNotices() {
     reportShellError,
     reportOpenFolderFailure,
     showSuccessNotice,
+    showWarningNotice,
+    privacySettingsAction,
     showReportsNotice,
     retryShellError,
     runShellErrorAction,
@@ -126,6 +128,8 @@ export function useConnectionNotices() {
     reportFailure: reportShellFailure,
     reportOpenFolderFailure,
     showSuccess: showSuccessNotice,
+    showWarning: showWarningNotice,
+    privacySettingsAction,
     showReportsNotice,
     reportsNotice,
     notices,
@@ -146,7 +150,14 @@ const NOOP = () => undefined;
  * reaches a toast and a Notices row, with Try again.
  */
 export function StandaloneNotices(props: { children: ReactNode }) {
-  const own = useConnectionNotices();
+  return <NoticeSurface owner={useConnectionNotices()}>{props.children}</NoticeSurface>;
+}
+
+export function NoticeSurface(props: {
+  owner: ReturnType<typeof useConnectionNotices>;
+  children: ReactNode;
+}) {
+  const own = props.owner;
   return (
     <ShellErrorReporter.Provider value={own.reportFailure}>
       <ShellNoticeClear.Provider value={own.clearIdentity}>

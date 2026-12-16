@@ -196,12 +196,13 @@ describe("deleting the server account from Settings", () => {
   });
 });
 
-describe("a workspace switch while a delete is pending", () => {
+describe.each([false, true])("switch during deletion (preview %s)", (canvasPreview) => {
   function renderRoot(deleteAccount: () => Promise<DeleteResult>) {
     const { bridge, disconnect } = deletionBridge(deleteAccount);
-    let registry: Workspace[] = [WORKSPACE, OTHER_WORKSPACE];
+    let registry: Workspace[] = [{ ...WORKSPACE, sync: "on" }, OTHER_WORKSPACE];
     const activated = new Set<(workspace: Workspace) => void>();
     const root = Object.assign(bridge, {
+      canvasPreview,
       windowRole: "workspace" as const,
       getWorkspaceRegistry: vi.fn(async () => ({ workspaces: registry })),
       listNotices: vi.fn(async () => ({ account: null, notices: [] })),
@@ -249,17 +250,22 @@ describe("a workspace switch while a delete is pending", () => {
     await sendDelete(bridge);
     const shellA = screen.getByTestId("workspace-shell");
     act(() => bridge.emitMenuCommand("open-workspace"));
-    await waitFor(() => {
-      const shell = screen.getByTestId("workspace-shell");
-      expect(shell).not.toBe(shellA);
-      expect(shell.dataset.ready).toBe("true");
+    if (canvasPreview) await screen.findByRole("button", { name: "Canvases" });
+    else
+      await waitFor(() => {
+        const shell = screen.getByTestId("workspace-shell");
+        expect(shell).not.toBe(shellA);
+        expect(shell.dataset.ready).toBe("true");
+      });
+    expect(bridge.openWorkspace).toHaveBeenLastCalledWith({
+      workspaceId: OTHER_WORKSPACE.workspaceId,
     });
     expect(bridge.attachWorkspaceFolder).toHaveBeenCalledTimes(1);
     expect(shellA.isConnected).toBe(false);
     expect(screen.getByTestId("server-account-delete-confirm").textContent).toBe("Deleting…");
   }
 
-  it("reports a failure in the workspace switched to, whose Try again opens a new review", async () => {
+  it("reports a failure on switching from a synced workspace to a private home and retries the review", async () => {
     const answer = deferred<DeleteResult>();
     const { bridge } = renderRoot(() => answer.promise);
     await switchWhileDeleting(bridge);

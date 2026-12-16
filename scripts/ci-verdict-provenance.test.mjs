@@ -436,6 +436,8 @@ test("the Windows package job runs the release's packaged smoke and receives no 
   // The smoke opens the unpacked app that the step before it packs.
   assert.match(job.steps.at(-2).run, /electron-builder --publish never --x64 --dir$/u);
   assert.match(opened.run, /--binary apps\/desktop\/release\/win-unpacked\/dohc\.exe/u);
+  assert.match(opened.run, /--switches 1\b/u);
+  assert.match(opened.run, /--scenario canvas-smoke\b/u);
   assert.doesNotMatch(JSON.stringify(job), /secrets\.|github\.token/u);
   assert.equal(job.environment, undefined);
 });

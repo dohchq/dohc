@@ -162,7 +162,7 @@ import {
 } from "./MentionComposer";
 import { createTextDraft, TextDraftValue, useTextDraft, type TextDraft } from "./textDraft";
 import { channelFileCandidates, channelFileFolder } from "./chatFileMentionScope";
-import { addChatFiles } from "./chatAttachments";
+import { createChatFileAdder } from "./chatAttachments";
 import { openPollChoices, pollChoicesToSend, type ComposerPollDraft } from "./chatPoll";
 import { NEW_CONVERSATION, useAgentOffer } from "./AgentOffer";
 import { useChatThreadView } from "./chatThreadView";
@@ -200,11 +200,7 @@ import { publishAboutConversation, type AboutConversationEntry } from "./aboutCo
 import { ShareRowMark } from "./shareRowMark";
 import type { InvitationLists } from "./invitationOutcome";
 import type { PresenceTransport } from "../collab/presenceChannel";
-import {
-  CHAT_FILE_REFERENCES_MAX,
-  type ActorPresentation,
-  type PresenceScopeInput,
-} from "../../ipc/bridgeContract";
+import { type ActorPresentation, type PresenceScopeInput } from "../../ipc/bridgeContract";
 import {
   CHAT_AGENT_PRESENCE_TOPIC,
   resolveAgentPresenceActivity,
@@ -2773,26 +2769,12 @@ export function ChatsView(props: {
   reportError.current = props.onError;
   const addMessageFiles = useMemo<AddMessageFiles | undefined>(() => {
     if (channelFolder === null) return undefined;
-    const add: AddMessageFiles = async (link, files) => {
-      try {
-        const added = await addChatFiles(bridge(), workspaceId, channelFolder, files);
-        const unlinked = link(added.paths);
-        if (unlinked > 0)
-          reportError.current(
-            `A message links at most ${CHAT_FILE_REFERENCES_MAX} files. dohc saved ${unlinked} more in ${channelFolder === "" ? "the workspace folder" : channelFolder} without linking them.`,
-          );
-        if (added.stoppedAt) reportError.current(`dohc could not add ${added.stoppedAt}.`);
-        else if (added.left > 0)
-          reportError.current(
-            `dohc could not add ${added.left} ${added.left === 1 ? "file" : "files"}.`,
-          );
-      } catch (error) {
-        reportError.current(ipcErrorMessage(error, "dohc could not add the files."), error, () => {
-          void add(link, files);
-        });
-      }
-    };
-    return add;
+    return createChatFileAdder({
+      api: bridge,
+      workspaceId,
+      folder: channelFolder,
+      report: (...args) => reportError.current(...args),
+    });
   }, [channelFolder, workspaceId]);
   const presence = usePresence({
     enabled: collaboration !== null && presenceTopic !== "" && scopeResolved,

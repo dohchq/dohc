@@ -1,3 +1,4 @@
+import type { AgentModel } from "../agents/agentToolCatalog";
 import type { createChatLinksReader } from "../workspaces/chatLinks";
 import { createJoinedGroup, type JoinedGroupInput } from "../workspaces/joinedGroupCreate";
 import { agentColorsForPresentation } from "../settings/userSettingsStore";
@@ -270,6 +271,13 @@ export function registerChatsIpcHandlers<
   pullJoinedWorkspace(workspaceId: string): Promise<unknown>;
   // Whether the person's message asks an agent that Restricted Mode holds.
   agentWaitsForTrust(workspaceId: string, messageId: string): Promise<boolean>;
+  // Keeps the model picked for the run a message starts, on this computer only.
+  rememberRunModel(
+    workspaceId: string,
+    messageId: string,
+    model: AgentModel,
+    agentId: string,
+  ): Promise<void>;
   liveThreadIdForWorkspace(workspaceId: string): string | null;
 }) {
   const {
@@ -295,6 +303,7 @@ export function registerChatsIpcHandlers<
     ensureGroupFolder,
     automationCollectionOf,
     agentWaitsForTrust,
+    rememberRunModel,
     liveThreadIdForWorkspace,
     createJoinedWorkspaceGroup,
     createOwnedWorkspaceGroup,
@@ -590,15 +599,29 @@ export function registerChatsIpcHandlers<
     }
   }
 
+  function pickedModel(
+    workspaceId: string,
+    { messageId, agentModel }: { messageId?: string; agentModel?: AgentModel },
+  ) {
+    if (agentModel === undefined) return;
+    if (!messageId) throw new Error("A message sent with a model needs its id.");
+    return (agentId: string) => rememberRunModel(workspaceId, messageId, agentModel, agentId);
+  }
+
   const sendChatMessage: ChatHandler<"sendChatMessage"> = (input, { event }) =>
     sendOnce(event, input.workspaceId, async (operation, onSaved) => {
       // A share view resolves a scope instead of a capture so reads still work.
       // chatWrites refuses every received share before persistence.
       const scope = await requireChatScope(input.workspaceId);
       const host = chatWrites.host(chatWritePlace(scope), {
-        writer: RENDERER,
+        writer: {
+          via: "renderer",
+          targetAgentId: input.targetAgentId,
+          modelTool: input.agentModel?.tool,
+        },
         ...(input.sessionKey === undefined ? {} : { sessionKey: input.sessionKey }),
         resolveAttachments: () => resolveChatFileReferences(scope, input.fileReferences),
+        rememberAgentModel: pickedModel(scope.workspace.workspaceId, input),
         onSaved,
       });
       const reply = {
@@ -1252,9 +1275,14 @@ export function registerChatsIpcHandlers<
       const scope = await requireChatScope(input.workspaceId);
       const { workspace, store } = scope;
       const host = chatWrites.host(chatWritePlace(scope), {
-        writer: RENDERER,
+        writer: {
+          via: "renderer",
+          targetAgentId: input.targetAgentId,
+          modelTool: input.agentModel?.tool,
+        },
         ...(input.sessionKey === undefined ? {} : { sessionKey: input.sessionKey }),
         resolveAttachments: () => resolveChatFileReferences(scope, input.fileReferences),
+        rememberAgentModel: pickedModel(scope.workspace.workspaceId, input),
         onSaved,
       });
       // No title, ever, on this path: the thread displays its first-message

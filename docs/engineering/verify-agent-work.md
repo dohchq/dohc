@@ -62,7 +62,7 @@ To test the native folder picker, run `pnpm qa:debug -- --native-dialogs` and as
 To let a person try one commit on Windows beside their installed dohc:
 
 1. Commit the change, and check out that commit with no other changes.
-2. Run `pnpm qa:preview --commit <full SHA> --base <target-ref> --pr <number>`.
+2. Run `pnpm qa:preview --commit <full SHA> --base <target-ref> --pr <number>`. For the private canvas preview, append `--shell canvas`. The packaged check and launcher use the same shell.
 3. Send the person the `Try it` text the command prints.
 
 The command builds and packages the app, runs the Windows smoke on it, and copies it to `~/dohc-previews/<id>`. The package is unsigned.

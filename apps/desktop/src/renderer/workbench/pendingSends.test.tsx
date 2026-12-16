@@ -143,7 +143,10 @@ describe("pending sends", () => {
     bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));
     const reference = "R".repeat(43);
     const body = `Check the shift\n@[work:${reference}]`;
-    const row = send("thread:a", body);
+    const row = send("thread:a", body, {
+      targetAgentId: "nova",
+      agentModel: { tool: "claude", id: "opus" },
+    });
     const pendingText = () => screen.getByTestId("t-pending-row").textContent;
     expect(pendingText()).toContain("Check the shift");
     expect(pendingText()).not.toContain(reference);
@@ -161,8 +164,18 @@ describe("pending sends", () => {
     act(() => store.retry(row.id));
     await waitFor(() => expect(store.rows()).toEqual([]));
     expect(bridgeMock.sendChatMessage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ messageId: row.id, body }),
+      expect.objectContaining({
+        messageId: row.id,
+        body,
+        targetAgentId: "nova",
+        agentModel: { tool: "claude", id: "opus" },
+      }),
     );
+    // The model picked at Send goes with every attempt.
+    expect(bridgeMock.sendChatMessage.mock.calls.map(([payload]) => payload.agentModel)).toEqual([
+      { tool: "claude", id: "opus" },
+      { tool: "claude", id: "opus" },
+    ]);
   });
 
   it("holds a send main refused as held, and resends it at the next settled ready", async () => {

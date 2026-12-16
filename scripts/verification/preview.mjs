@@ -17,15 +17,19 @@ export const CRITICAL_FILES = {
 export const TRY_IT_COMMAND =
   '@echo off\r\n"%~dp0app\\resources\\app-compiler\\node.exe" "%~dp0launch.mjs"\r\nif errorlevel 1 pause\r\n';
 const usage =
-  "Usage: pnpm qa:preview --commit <full SHA> --base <ref> [--pr <number>] [--output <new folder>]";
+  "Usage: pnpm qa:preview --commit <full SHA> --base <ref> [--pr <number>] [--shell desktop|canvas] [--output <new folder>]";
 
 export function parseArgs(argv) {
   const options = {};
   for (let index = 0; index < argv.length; index += 2) {
     const [flag, value] = [argv[index], argv[index + 1]];
-    const key = { "--commit": "commit", "--base": "base", "--pr": "pr", "--output": "output" }[
-      flag
-    ];
+    const key = {
+      "--shell": "shell",
+      "--commit": "commit",
+      "--base": "base",
+      "--pr": "pr",
+      "--output": "output",
+    }[flag];
     if (!key) throw new Error(`Unknown option: ${flag}\n${usage}`);
     if (options[key] !== undefined) throw new Error(`Duplicate option: ${flag}`);
     if (!value || value.startsWith("--")) throw new Error(`Missing value: ${flag}`);
@@ -36,9 +40,13 @@ export function parseArgs(argv) {
   if (!options.base) throw new Error(`--base is required.\n${usage}`);
   if (options.pr !== undefined && !/^[1-9]\d*$/u.test(options.pr))
     throw new Error("--pr must be a pull request number.");
-  const id = `${options.pr ? `pr-${options.pr}-` : ""}${options.commit.slice(0, 12)}`;
+  if (options.shell && !["desktop", "canvas"].includes(options.shell))
+    throw new Error("--shell must be desktop or canvas.");
+  const scenario = options.shell === "canvas" ? "canvas-smoke" : "full";
+  const id = `${options.pr ? `pr-${options.pr}-` : ""}${options.commit.slice(0, 12)}${options.shell === "canvas" ? "-canvas" : ""}`;
   return {
     ...options,
+    scenario,
     pr: options.pr ? Number(options.pr) : null,
     id,
     output: resolve(options.output ?? join(homedir(), "dohc-previews", id)),
@@ -83,9 +91,12 @@ export function engineBuildEnvironment(source) {
 }
 
 // The smoke must have finished against these exact package files.
-export function checkSmoke(result, critical) {
+export function checkSmoke(result, critical, scenario = "full") {
   const problems = [];
   if (result?.status !== "complete") problems.push(`status is ${result?.status ?? "missing"}`);
+  if (result?.settings?.scenario !== scenario) problems.push(`expected ${scenario}`);
+  if (result?.runs?.length !== 1 || result.runs[0]?.restartHasSavedInput !== true)
+    problems.push("missing saved edit after restart");
   for (const [field, name] of [
     ["binarySha256", "executable"],
     ["asarSha256", "asar"],
@@ -273,8 +284,7 @@ async function main(options) {
     manifest.smoke = { status: "running" };
     save();
 
-    // The release workflow's Windows packaged smoke: edit, persist and
-    // restart in a fresh profile, with its own no-update feed.
+    // Exercise the same shell Try it opens, with a separate profile and no-update feed.
     const smokeOutput = join(evidence, "smoke");
     const smokeArgs = [
       join(repoRoot, "tools/perf-profiling/packaged-benchmark.mjs"),
@@ -288,15 +298,15 @@ async function main(options) {
       "candidate",
       "--runs",
       "1",
-      "--idle-seconds",
-      "1",
+      "--scenario",
+      options.scenario,
+      ...(options.scenario === "full" ? ["--idle-seconds", "1", "--switches", "1"] : []),
       "--keystrokes",
       "5",
-      "--switches",
-      "1",
     ];
     manifest.smoke = {
       status: "failed",
+      scenario: options.scenario,
       command: ["node", ...smokeArgs].join(" "),
       result: "evidence/smoke/result.json",
     };
@@ -311,7 +321,11 @@ async function main(options) {
       if (existsSync(resultPath)) manifest.smoke.resultSha256 = await fileSha256(resultPath);
       save();
     }
-    checkSmoke(JSON.parse(readFileSync(join(smokeOutput, "result.json"), "utf8")), critical);
+    checkSmoke(
+      JSON.parse(readFileSync(join(smokeOutput, "result.json"), "utf8")),
+      critical,
+      options.scenario,
+    );
     const smoked = await hashTree(packageDir);
     if (smoked.sha256 !== copied.sha256) throw new Error("The package changed during its smoke.");
     Object.assign(manifest.smoke, { status: "passed", packageTreeSha256: smoked.sha256 });

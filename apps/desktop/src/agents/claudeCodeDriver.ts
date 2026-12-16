@@ -109,6 +109,7 @@ export const claudeCodeDriver: AgentToolDriver = {
         run.readOnly,
         run.shell,
         run.memory,
+        run.model,
       ),
       env: run.env,
     };

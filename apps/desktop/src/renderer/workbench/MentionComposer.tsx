@@ -80,7 +80,9 @@ import {
 import { isComposingKey, isOptionReturn, isSendKey } from "../ui/keys";
 import { dragCarriesFiles } from "../editor/imagePaste";
 import { useToastsAbove } from "./toastClearance";
+import type { TextDraft } from "./textDraft";
 import { ComposerFiles } from "./ComposerFiles";
+import { chatFileLook, chatFolderWords } from "./chatFileLook";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 
 // What a control outside the composer can ask of it. Neither sends.
@@ -93,10 +95,15 @@ export interface MentionComposerHandle {
   mention(candidateId: string): void;
 }
 
-export type AddMessageFiles = (
+export type AddMessageFiles = ((
   link: (paths: readonly string[]) => number,
   files?: readonly File[],
-) => Promise<void>;
+) => Promise<void>) & {
+  // The workspace folder copies go into, "" for the top one. With it the box
+  // shows Attach files and says where a copy goes before it copies anything.
+  readonly into?: string;
+  readonly destination?: string;
+};
 
 export interface FileMentionCandidate {
   path: string;
@@ -228,6 +235,7 @@ export function MentionComposer(props: {
   fileCandidates?: readonly FileMentionCandidate[];
   loadFileHeadings?: (path: string) => Promise<readonly WorkspaceHeadingRecord[]>;
   onAddFiles?: AddMessageFiles;
+  backgroundDraft?: TextDraft;
   onChange: (value: string) => void;
   onSend: () => void;
   onRosterPick?: (pick: AgentRosterPick | null) => void;
@@ -237,6 +245,7 @@ export function MentionComposer(props: {
   agentOffer?: AgentAddressedOffer | null;
   // Bars on a stream composer's top edge, such as Replying to.
   above?: ReactNode;
+  agentPicker?: ReactNode;
   // Where a chat's box sits: under a stream, in a thread's panel, or in a
   // narrow pane. Each keeps its own margins.
   inset?: "stream" | "thread" | "narrow";
@@ -313,8 +322,7 @@ export function MentionComposer(props: {
   const [linking, setLinking] = useState(false);
   const adding = addingFiles + Number(linking);
   const workRequest = useRef(0);
-  const workScope =
-    currentTabReference && "scope" in currentTabReference ? currentTabReference.scope : null;
+  const workScope = available && "scope" in available ? available.scope : null;
   useLayoutEffect(() => {
     setLinking(false);
     return () => {
@@ -322,6 +330,7 @@ export function MentionComposer(props: {
     };
   }, [workScope, props.composerId, props.sending, props.disabled]);
   const [dropping, setDropping] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
   const addRequest = useRef(0);
   const latest = useRef(props);
   latest.current = props;
@@ -618,6 +627,10 @@ export function MentionComposer(props: {
 
   const chooseFile = useCallback(
     (candidate: FileMentionCandidate) => {
+      if (props.backgroundDraft && !props.loadFileHeadings) {
+        completeFile({ path: candidate.path });
+        return;
+      }
       const request = ++fileRequest.current;
       setHighlight(0);
       setFileStage({ path: candidate.path, label: candidate.label, headings: [], loading: true });
@@ -651,7 +664,7 @@ export function MentionComposer(props: {
           });
         });
     },
-    [props.loadFileHeadings],
+    [props.loadFileHeadings, props.backgroundDraft, completeFile],
   );
 
   // Removing a poll keeps its choices, and opening one brings them back, or
@@ -830,16 +843,28 @@ export function MentionComposer(props: {
   );
 
   const linkFiles = (request: number) => (paths: readonly string[]) => {
-    if (request !== addRequest.current) return 0;
-    const { value, onChange } = latest.current;
+    const closed = request !== addRequest.current;
+    if (closed && !props.backgroundDraft) return 0;
+    const value = props.backgroundDraft?.get() ?? latest.current.value;
+    const onChange = props.backgroundDraft?.set ?? latest.current.onChange;
     const room = CHAT_FILE_REFERENCES_MAX - extractChatFileReferences(value).length;
     const linked = paths.slice(0, Math.max(0, room));
     if (linked.length === 0) return paths.length;
     const current = splitComposerDraft(value);
     const added = linked.map((path) => ({ text: formatChatFileReferenceToken({ path }) }));
-    textareaRef.current?.focus();
+    if (!closed) textareaRef.current?.focus();
     onChange(joinComposerDraft(current.text, [...current.files, ...added]));
     return paths.length - linked.length;
+  };
+
+  const removeFile = (index: number) => {
+    props.onChange(
+      joinComposerDraft(
+        text,
+        draft.files.filter((_, at) => at !== index),
+      ),
+    );
+    textareaRef.current?.focus();
   };
 
   const addFiles = (files?: readonly File[]) => {
@@ -883,9 +908,29 @@ export function MentionComposer(props: {
         onFocusQuestion={() => textareaRef.current?.focus()}
       />
     ) : null;
-  // A chat's "+": add files, attach a page, or start or remove a poll.
+  // Where a chat's copies go, when the box knows: then Attach files sits on
+  // the bar and says so before the picker opens, and a drop says so on hover.
+  const attachInto = props.onAddFiles?.into;
+  const destination =
+    props.onAddFiles?.destination ??
+    (attachInto === undefined ? null : chatFolderWords(attachInto));
+  const room = props.backgroundDraft !== undefined;
+  const combine = room && destination !== null;
   const addItems: MenuItem[] = [
-    ...(props.onAddFiles
+    ...(room && !props.noMentions && props.candidates.length
+      ? [
+          {
+            id: "mention-agent",
+            label: "Mention an agent",
+            icon: <AtSign size={14} aria-hidden />,
+            onSelect: () => {
+              textareaRef.current?.focus();
+              insertAtCaret("@");
+            },
+          },
+        ]
+      : []),
+    ...(props.onAddFiles && destination === null
       ? [
           {
             id: "add-files",
@@ -900,7 +945,7 @@ export function MentionComposer(props: {
       ? [
           {
             id: "file",
-            label: "Attach a page",
+            label: props.backgroundDraft ? "Link a file" : "Attach a page",
             icon: <FileText size={14} aria-hidden />,
             testId: `${props.testIdPrefix}-attach-page`,
             onSelect: () => {
@@ -1157,6 +1202,21 @@ export function MentionComposer(props: {
         </ul>
       ) : null}
 
+      {dropping && destination !== null ? (
+        <div
+          aria-hidden
+          data-testid={`${props.testIdPrefix}-drop-hint`}
+          className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-0.5 rounded-[inherit] bg-bg/90 px-4 text-center"
+        >
+          <span className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+            <Paperclip size={14} aria-hidden className="text-accent" />
+            Drop to save a copy in {destination}
+          </span>
+          <span className="text-[12px] text-muted">
+            Anyone who can open that folder can see it.
+          </span>
+        </div>
+      ) : null}
       {draft.files.length > 0 ? (
         <ComposerFiles
           testIdPrefix={props.testIdPrefix}
@@ -1165,17 +1225,16 @@ export function MentionComposer(props: {
             props.fileCandidates?.find((candidate) => candidate.path === path)?.readPath ?? path
           }
           disabled={locked}
-          onRemove={(index) =>
-            props.onChange(
-              joinComposerDraft(
-                text,
-                draft.files.filter((_, at) => at !== index),
-              ),
-            )
-          }
+          onRemove={removeFile}
           className="px-3 pt-2.5"
         />
       ) : null}
+      {props.backgroundDraft &&
+        draft.files.some((file) => "path" in file && chatFileLook(file.path) === "video") && (
+          <p className="px-3 pt-1 text-xs text-muted">
+            A video attaches as a file. Some agents can’t watch it.
+          </p>
+        )}
       <label className="sr-only" htmlFor={props.composerId}>
         Message
       </label>
@@ -1249,14 +1308,20 @@ export function MentionComposer(props: {
           className="flex items-center gap-1.5 px-3 pt-1 text-[12px] text-muted"
         >
           <LoaderCircle size={12} aria-hidden className="animate-spin" />
-          {linking ? "Adding link…" : "Adding files"}
+          {linking
+            ? "Adding link…"
+            : destination !== null
+              ? `Saving copies in ${destination}…`
+              : "Adding files"}
         </div>
       ) : null}
       {pollBlock}
-      <div className="flex items-center gap-0.5 px-2 pb-2 pt-1">
-        {addItems.length ? (
+      <div data-composer-actions className="flex items-center gap-0.5 px-2 pb-2 pt-1">
+        {room ? null : props.agentPicker}
+        {addItems.length && !combine ? (
           <Menu
             label="Add"
+            topLayer
             open={addOpen}
             onOpenChange={setAddOpen}
             width={176}
@@ -1277,7 +1342,57 @@ export function MentionComposer(props: {
             )}
           />
         ) : null}
-        {props.noMentions ? null : (
+        {destination !== null ? (
+          <Menu
+            label={combine ? "Add to message" : "Attach files"}
+            menuTestId="canvas-attachment-menu"
+            topLayer
+            open={attachOpen}
+            onOpenChange={setAttachOpen}
+            width={248}
+            align="start"
+            items={[
+              {
+                id: "choose",
+                label: combine ? "Attach files…" : "Choose files…",
+                icon: <Paperclip size={14} aria-hidden />,
+                description: `Saves a copy in ${destination}`,
+                testId: `${props.testIdPrefix}-attach-choose`,
+                onSelect: () => addFiles(),
+              },
+              ...(combine ? addItems : []),
+            ]}
+            trigger={(trigger) => (
+              <button
+                {...trigger}
+                type="button"
+                data-testid={`${props.testIdPrefix}-attach`}
+                aria-label={combine ? "Add to message" : "Attach files"}
+                aria-description={`Saves a copy in ${destination}`}
+                title={combine ? "Add to message" : "Attach files"}
+                data-room-add={combine || undefined}
+                disabled={locked || adding > 0}
+                className={BAR_BUTTON}
+              >
+                {combine ? (
+                  <Plus size={17} strokeWidth={1.9} aria-hidden />
+                ) : (
+                  <Paperclip size={16} strokeWidth={1.9} aria-hidden />
+                )}
+              </button>
+            )}
+          >
+            <p
+              data-testid={`${props.testIdPrefix}-attach-note`}
+              className="border-t border-line px-2 pb-1 pt-1.5 text-[12px] leading-[17px] text-muted"
+            >
+              Anyone who can open {destination} can see the copy. You can also drop or paste files
+              here.
+            </p>
+          </Menu>
+        ) : null}
+        {room ? props.agentPicker : null}
+        {props.noMentions || room ? null : (
           <button
             type="button"
             aria-label="Mention"

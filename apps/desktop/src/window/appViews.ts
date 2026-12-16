@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   app,
   BrowserWindow,
+  screen,
   session,
   type Input,
   type IpcMainInvokeEvent,
@@ -33,6 +34,7 @@ import {
   type LocalAppLaunchSession,
 } from "../workspaces/localAppLaunch";
 import type { AppAskAgentAnswer } from "../workspaces/appAskAgent";
+import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
 
 type ColorScheme = "light" | "dark";
 export const LIVE_RELOAD_UNAVAILABLE =
@@ -146,6 +148,7 @@ export function appViewShortcut(
     "type" | "key" | "code" | "control" | "shift" | "alt" | "meta" | "isComposing"
   >,
   platform: string = process.platform,
+  canvas = false,
 ): Omit<Shortcut, "viewId" | "kind"> | null {
   if (input.type !== "keyDown" || input.isComposing) return null;
   if (["BrowserBack", "BrowserForward"].includes(input.key))
@@ -165,18 +168,20 @@ export function appViewShortcut(
     altKey: input.alt,
     metaKey: input.meta,
   };
-  const shell = (
-    [
-      "quick-open",
-      "command-palette",
-      "open-home",
-      "close-tab",
-      "reopen-closed-tab",
-      "toggle-sidebar",
-      "next-tab",
-      "previous-tab",
-    ] as const
-  ).some((id) => matchesShortcut(key, id, platform));
+  const shell = canvas
+    ? matchesShortcut(key, "command-palette", platform)
+    : (
+        [
+          "quick-open",
+          "command-palette",
+          "open-home",
+          "close-tab",
+          "reopen-closed-tab",
+          "toggle-sidebar",
+          "next-tab",
+          "previous-tab",
+        ] as const
+      ).some((id) => matchesShortcut(key, id, platform));
   const bare = !input.control && !input.meta && !input.alt && !input.shift;
   const primary =
     !input.alt &&
@@ -217,6 +222,7 @@ interface Entry {
   workspaceId: string;
   appRoot: string;
   viewId: string;
+  canvasPlacementId?: string;
   publicationId: string;
   partition: string;
   colorScheme: ColorScheme;
@@ -241,6 +247,29 @@ const issuedByOwner = new Map<number, Map<string, Entry>>();
 // The entry will-attach-webview admitted. Electron creates its guest in the same tick, before anything else runs.
 let admitted: Entry | undefined;
 const installedOwners = new WeakSet<WebContents>();
+
+// Electron's native mouse hook omits the wheel delta. Keep this listener and
+// its binding in an isolated world, out of the app's JavaScript environment.
+const wheelWorld = "dohc-canvas-wheel";
+const wheelBinding = "__dohcCanvasWheel";
+async function listenForCanvasZoom(guest: WebContents, sessionId?: string) {
+  const send = (method: string, params = {}) =>
+    guest.debugger.sendCommand(method, params, sessionId);
+  await send("Page.enable");
+  await send("Runtime.enable");
+  await send("Runtime.addBinding", { name: wheelBinding, executionContextName: wheelWorld });
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    worldName: wheelWorld,
+    runImmediately: true,
+    source: `addEventListener("wheel", event => {
+      if (!event.isTrusted || !(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1;
+      ${wheelBinding}([event.screenX, event.screenY, event.deltaY * unit].join(","));
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, { capture: true, passive: false });`,
+  });
+}
 
 export function hardenAppSession(
   isolated: Electron.Session,
@@ -510,6 +539,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           waitForDebuggerOnStart: true,
           flatten: true,
         });
+        if (entry.canvasPlacementId) await listenForCanvasZoom(guest).catch(() => {});
       }
       await guest.debugger.sendCommand("Emulation.setEmulatedMedia", media(entry));
       await Promise.all(
@@ -569,14 +599,56 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           ? entry.lastPress
           : undefined;
     };
-    guest.on("before-mouse-event", (_event, mouse) => press(mouse));
+    const placementId = entry.canvasPlacementId;
+    const canvasInput = (
+      phase: Extract<AppViewEvent, { kind: "canvas-input" }>["phase"],
+      delta = 0,
+      mouse?: Pick<Electron.MouseInputEvent, "globalX" | "globalY">,
+    ) => {
+      if (!placementId || entry.closed || !entry.launch?.isAlive()) return;
+      const host = BrowserWindow.fromWebContents(entry.owner);
+      if (!host?.isFocused()) return;
+      // The app may be in a child frame, transformed by the camera. Use the host's
+      // coordinate system so crossing a guest edge during a pan doesn't jump.
+      const point =
+        mouse?.globalX !== undefined && mouse.globalY !== undefined
+          ? { x: mouse.globalX, y: mouse.globalY }
+          : screen.getCursorScreenPoint();
+      const origin = host.getContentBounds();
+      const scale = entry.owner.getZoomFactor();
+      emit(entry, {
+        kind: "canvas-input",
+        placementId,
+        viewId: entry.viewId,
+        phase,
+        delta,
+        x: (point.x - origin.x) / scale,
+        y: (point.y - origin.y) / scale,
+      });
+    };
+    guest.on("before-mouse-event", (event, mouse) => {
+      if (placementId && mouse.button === "middle") {
+        const phase = { mouseDown: "start", mouseMove: "move", mouseUp: "end" } as const;
+        if (mouse.type === "mouseDown" || mouse.type === "mouseMove" || mouse.type === "mouseUp") {
+          event.preventDefault();
+          if (mouse.type === "mouseDown") entry.lastPress = entry.lastAskPress = undefined;
+          canvasInput(phase[mouse.type], 0, mouse);
+          return;
+        }
+      }
+      if (placementId && mouse.type === "mouseDown") canvasInput("focus", 0, mouse);
+      press(mouse);
+    });
     guest.on("input-event", (_event, input) => {
       if (input.type === "touchEnd" || input.type === "gestureTap") press(input);
     });
     guest.on("before-input-event", (event, input) => {
-      const shortcut = appViewShortcut(input);
+      if (placementId && input.type === "keyDown" && !input.isComposing && input.key === "Escape")
+        canvasInput("cancel");
+      const shortcut = appViewShortcut(input, process.platform, !!placementId);
       if (shortcut) {
         event.preventDefault();
+        if (placementId && input.key === "F6") return canvasInput("heading");
         emit(entry, { kind: "shortcut", viewId: entry.viewId, ...shortcut });
       }
       // dohc's shortcuts, a modifier key alone and Escape aren't a press in the app.
@@ -593,7 +665,30 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     // A child frame starts once it has the theme, or once sending it fails.
     guest.debugger.on(
       "message",
-      (_event, method: string, params: { sessionId?: string; targetInfo?: { type?: string } }) => {
+      (
+        _event,
+        method: string,
+        params: {
+          sessionId?: string;
+          targetInfo?: { type?: string };
+          name?: string;
+          payload?: string;
+        },
+        sender?: string,
+      ) => {
+        if (method === "Runtime.bindingCalled" && placementId && params.name === wheelBinding) {
+          if (
+            (sender && !entry.frames.has(sender)) ||
+            !params.payload ||
+            params.payload.length > 96
+          )
+            return;
+          const values = params.payload.split(",").map(Number);
+          if (values.length !== 3 || !values.every(Number.isFinite)) return;
+          const [globalX, globalY, delta] = values;
+          canvasInput("zoom", delta, { globalX, globalY });
+          return;
+        }
         const sessionId = params.sessionId;
         if (!sessionId) return;
         if (method === "Target.detachedFromTarget") {
@@ -605,7 +700,10 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         if (frame) entry.frames.add(sessionId);
         void (
           frame
-            ? guest.debugger.sendCommand("Emulation.setEmulatedMedia", media(entry), sessionId)
+            ? Promise.all([
+                guest.debugger.sendCommand("Emulation.setEmulatedMedia", media(entry), sessionId),
+                placementId && listenForCanvasZoom(guest, sessionId),
+              ])
             : Promise.resolve()
         )
           .catch(() => {})
@@ -764,6 +862,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         workspaceId: input.workspaceId,
         appRoot: input.appRoot,
         viewId: input.viewId,
+        canvasPlacementId: input.canvasPlacementId,
         publicationId: "",
         partition: "",
         colorScheme: input.colorScheme,
@@ -800,7 +899,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         // A press comes after this open's operation ends, when its workspace can no longer be read. Main checks
         // this one is still attached before it writes.
         const workspace = operation.workspace;
-        entry.editorTab = active.versionId === "main" && input.inEditorTab === true;
+        const main = active.versionId === "main";
+        entry.editorTab = main && !entry.canvasPlacementId && input.inEditorTab === true;
         // Only where live reload runs: no one else's data or sign-ins reach this computer to test against.
         const visitors = liveReloadable(entry, workspace) && active.signIn === true;
         const visitor = visitors ? input.visitor : undefined;
@@ -822,17 +922,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
             },
           }),
           // A visitor gets none of the owner's own actions.
-          ...(entry.editorTab &&
+          ...(main &&
+            (entry.editorTab || entry.canvasPlacementId) &&
             !visitor && {
-              workSummary: true,
-              beginOpenAccess: () =>
-                focusedPress()
-                  ? () => {
-                      entry.lastPress = undefined;
-                      emit(entry, { kind: "app-open-access", viewId: entry.viewId });
-                      return true;
-                    }
-                  : undefined,
               beginOpenCollection: () => {
                 if (!focusedPress()) return;
                 const press = entry.lastPress;
@@ -856,6 +948,18 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
                   return true;
                 };
               },
+            }),
+          ...(entry.editorTab &&
+            !visitor && {
+              workSummary: true,
+              beginOpenAccess: () =>
+                focusedPress()
+                  ? () => {
+                      entry.lastPress = undefined;
+                      emit(entry, { kind: "app-open-access", viewId: entry.viewId });
+                      return true;
+                    }
+                  : undefined,
               ...(active.agent &&
                 dependencies.askAgent && {
                   beginAskAgent: () => {
@@ -913,6 +1017,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         await close(entry);
         if (error instanceof LocalAppNeedsApprovalError)
           return { kind: "unapproved", viewId: input.viewId };
+        if (error instanceof CollectionsRefusalError) throw error;
         if (
           error instanceof Error &&
           error.message === "Close another app before opening this one."

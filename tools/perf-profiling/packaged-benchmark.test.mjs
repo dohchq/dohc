@@ -295,6 +295,14 @@ test("strict release CLI rejects typos, duplicates, missing provenance and ambig
   assert.throws(() => parseOptions([...required, "--scenario", "go-to"]), /at least 4243/);
 });
 
+test("canvas smoke verifies functionality and cannot supply performance comparisons", async () => {
+  const settings = parseOptions([...required, "--scenario", "canvas-smoke", "--runs", "1"]);
+  const summary = await summarize({ settings, runs: [{ freshStartup: {}, restartStartup: {} }] });
+  assert.equal(summary.diagnostic, true);
+  assert.equal(summary.freshEditableObservedMs.count, 0);
+  assert.equal(summary.restartEditableObservedMs.count, 0);
+});
+
 test("evidence directory is exclusive even for concurrent starts", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "dohc-release-cli-"));
   t.after(() => rm(root, { recursive: true, force: true }));

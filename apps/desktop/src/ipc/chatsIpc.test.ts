@@ -1,3 +1,5 @@
+import { testAgent } from "../testing/agentSettings";
+import type { AgentModel } from "../agents/agentToolCatalog";
 import { createChatLinksReader } from "../workspaces/chatLinks";
 import { requestDeclaredTool } from "@dohc/mcp/tools";
 import { executeCli } from "@dohc/cli";
@@ -121,7 +123,11 @@ function fixture(
   }
   const storeMethods = {
     createThread: vi.fn<DesktopLinkedChatStore["createThread"]>(async () => thread),
-    getThread: vi.fn(async () => ({ thread })),
+    getThread: vi.fn<DesktopLinkedChatStore["getThread"]>(async () => ({
+      thread,
+      channel: null,
+      messageCount: 1,
+    })),
     listMessagesPage: vi.fn(async () => ({ messages: [] })),
     sendMessage: vi.fn<DesktopLinkedChatStore["sendMessage"]>(
       async ({ automation: _automation, authorActorKey, ...input }) => ({
@@ -353,6 +359,14 @@ function fixture(
     async (_workspace: RegistryEntry, _folderPath: string): Promise<void> => undefined,
   );
   const agentWaitsForTrust = vi.fn(async (_workspaceId: string, _messageId: string) => false);
+  const rememberRunModel = vi.fn(
+    async (
+      _workspaceId: string,
+      _messageId: string,
+      _model: AgentModel,
+      _agentId: string,
+    ): Promise<void> => undefined,
+  );
   const desktopChatBookmarks = {
     materializeChatBookmark: vi.fn(
       async (_workspace: RegistryEntry, _capture: WorkspaceEngineCapture, saved: ChatBookmark) => ({
@@ -382,8 +396,19 @@ function fixture(
     token: "token",
   };
   const chatWrites = createChatWrites({
+    readRoomAgents: async () => [
+      { id: "nova", ...testAgent({ launch: { tool: "claude", executable: "/bin/claude" } }) },
+    ],
     findWorkspace: () => ({
       ...workspace,
+      shareRoster: {
+        grants: [],
+        links: [],
+        formerGrants: [],
+        endedGrants: [],
+        version: 1,
+        listedAtMs: 1,
+      },
       remote: { serverUrl: "https://cloud.test", ownerUserId: "verified-owner" },
     }),
     currentPathOf: async () => null,
@@ -467,6 +492,7 @@ function fixture(
     automationCollectionOf: () => () => null,
     ensureGroupFolder,
     agentWaitsForTrust,
+    rememberRunModel,
     liveThreadIdForWorkspace: liveThreadIdForWorkspace ?? (() => null),
     createJoinedWorkspaceGroup,
     createOwnedWorkspaceGroup,
@@ -507,6 +533,7 @@ function fixture(
     desktopChatBookmarks,
     notifyRenderer,
     agentWaitsForTrust,
+    rememberRunModel,
     pushShareViewChat,
     createJoinedWorkspaceGroup,
     createOwnedWorkspaceGroup,
@@ -746,6 +773,86 @@ describe("registered chat writes", () => {
     });
     expect(test.projectChatBookmarks).toHaveBeenCalledWith("workspace");
     expect(test.scanChatDispatch).toHaveBeenCalledWith("workspace");
+  });
+
+  it("only sends the selected agent to local routing, for both room entry points", async () => {
+    const test = fixture();
+    const channel = await test.storeMethods.createChannel({
+      workspaceId: "workspace",
+      name: "Shop",
+      type: "chat",
+      folderPath: "canvas-a001a995-86fb-43bc-acf1-9e58b6054c8e",
+    });
+    test.storeMethods.listChannels.mockResolvedValue([
+      { ...channel, threadCount: 1, unreadCount: 0 },
+    ]);
+    const ask = {
+      workspaceId: "workspace",
+      body: "Hello",
+      targetAgentId: "nova",
+      agentModel: { tool: "claude", id: "opus" },
+      messageId: "message-00000000-0000-4000-8000-000000000001",
+    };
+    await test.invoke(chatOperations.startChannelThread.channel, {
+      ...ask,
+      channelId: "channel",
+      lane: "chat",
+    });
+    const first = test.storeMethods.startChannelThread.mock.calls[0]![0];
+    expect(first.wakeAgentIds).toEqual(["nova"]);
+    expect(first).not.toHaveProperty("targetAgentId");
+    expect(first).not.toHaveProperty("agentModel");
+    const existing = await test.storeMethods.getThread({
+      workspaceId: "workspace",
+      threadId: "thread",
+    });
+    test.storeMethods.getThread.mockResolvedValue({
+      ...existing,
+      channel,
+      thread: { ...existing.thread, lane: "chat" },
+    });
+    await test.invoke(chatOperations.sendChatMessage.channel, {
+      ...ask,
+      threadId: "thread",
+      messageId: "message-00000000-0000-4000-8000-000000000002",
+    });
+    expect(test.storeMethods.sendMessage.mock.calls[0]![0].wakeAgentIds).toEqual(["nova"]);
+    expect(test.rememberRunModel.mock.calls.map((args) => args[3])).toEqual(["nova", "nova"]);
+  });
+
+  it("keeps a picked model on this computer, before the message, and out of the chat", async () => {
+    const test = fixture();
+    const messageId = "message-00000000-0000-4000-8000-000000000001";
+    const send = () =>
+      test.invoke(chatOperations.sendChatMessage.channel, {
+        workspaceId: "workspace",
+        threadId: "thread",
+        messageId,
+        body: "Hello",
+        agentModel: { tool: "claude", id: "opus" },
+      });
+    await expect(send()).rejects.toThrow("agent chat");
+    expect(test.storeMethods.sendMessage).not.toHaveBeenCalled();
+    expect(test.rememberRunModel).not.toHaveBeenCalled();
+    test.storeMethods.getChannelWireId.mockResolvedValue("channel_wire_agent_v1_nova");
+    await send();
+    expect(test.rememberRunModel.mock.calls).toEqual([
+      ["workspace", messageId, { tool: "claude", id: "opus" }, "nova"],
+    ]);
+    const [remembered] = test.rememberRunModel.mock.invocationCallOrder;
+    const [sent] = test.storeMethods.sendMessage.mock.invocationCallOrder;
+    expect(remembered).toBeLessThan(sent!);
+    expect(test.storeMethods.sendMessage.mock.calls[0]![0]).not.toHaveProperty("agentModel");
+    await expect(
+      test.invoke(chatOperations.sendChatMessage.channel, {
+        workspaceId: "workspace",
+        threadId: "thread",
+        messageId: "message-00000000-0000-4000-8000-000000000002",
+        body: "Hello",
+        agentModel: { tool: "claude", id: "--dangerously-skip-permissions" },
+      }),
+    ).rejects.toThrow();
+    expect(test.rememberRunModel).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -1,0 +1,85 @@
+import { Ellipsis } from "lucide-react";
+import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
+import { Menu, type MenuEntry } from "../ui/Menu";
+import type { CollectionTableView } from "../collectionTableViews";
+
+type ViewKind = CollectionTableView["kind"];
+type Views = {
+  kinds: readonly ViewKind[];
+  current: ViewKind;
+  disabled: boolean;
+  select: (kind: ViewKind) => void;
+};
+
+const layouts = { table: "Table", board: "Board", calendar: "Calendar" };
+const ViewContext = createContext<((views: Views | null) => void) | null>(null);
+
+// The mounted table owns the eligible layouts and knows when an edit blocks switching.
+export function WidgetViews(props: Views) {
+  const publish = useContext(ViewContext);
+  useLayoutEffect(() => {
+    if (!publish) return;
+    publish(props);
+    return () => publish(null);
+  }, [publish, props]);
+  return null;
+}
+
+export function WidgetFrame({
+  title,
+  expand,
+  actions,
+  children,
+}: {
+  title: ReactNode;
+  expand: ReactNode;
+  actions: MenuEntry[];
+  children: ReactNode;
+}) {
+  const [views, setViews] = useState<Views | null>(null);
+  const [open, setOpen] = useState(false);
+  const items: MenuEntry[] = [];
+  if (views && (views.kinds.length > 1 || !views.kinds.includes(views.current))) {
+    items.push({ section: "View as" });
+    for (const kind of views.kinds) {
+      items.push({
+        id: kind,
+        label: layouts[kind],
+        checked: kind === views.current,
+        disabled: views.disabled,
+        onSelect: () => views.select(kind),
+      });
+    }
+    items.push("separator");
+  }
+  return (
+    <>
+      <div className="cv-head">
+        {title}
+        {expand}
+        <Menu
+          label="Widget settings"
+          topLayer
+          width={220}
+          open={open}
+          onOpenChange={setOpen}
+          items={[...items, ...actions]}
+          trigger={(trigger) => (
+            <button
+              {...trigger}
+              type="button"
+              className="cv-settings"
+              aria-label="Widget settings"
+              title="Widget settings"
+            >
+              <Ellipsis size={17} />
+            </button>
+          )}
+        />
+      </div>
+      <div className="cv-body">
+        <ViewContext.Provider value={setViews}>{children}</ViewContext.Provider>
+      </div>
+    </>
+  );
+}

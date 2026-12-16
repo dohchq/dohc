@@ -1,10 +1,12 @@
 import { WorkRef } from "./workReferences";
-import { FileText, X } from "lucide-react";
+import { Play, X } from "lucide-react";
 import { useState } from "react";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { assetUrl } from "../editor/imageSrc";
-import { basenameOf } from "../path";
+import { basenameOf, dirnameOf } from "../path";
+import { KindGlyph } from "../ui/KindGlyph";
 import { useShownWorkspaceId } from "../workspace/workspaceSession";
+import { chatFileLook } from "./chatFileLook";
 import type { ComposerFile as AddedFile } from "@dohc/workspace-contracts/chat-draft";
 
 export function ComposerFiles(props: {
@@ -61,6 +63,9 @@ export function ComposerFiles(props: {
   );
 }
 
+const REMOVE =
+  "absolute right-1 top-1 flex size-[18px] items-center justify-center rounded-full bg-ink/75 text-bg opacity-80 transition-opacity duration-75 hover:bg-ink hover:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 disabled:hidden";
+
 function ComposerFile(props: {
   testIdPrefix: string;
   path: string;
@@ -70,17 +75,19 @@ function ComposerFile(props: {
 }) {
   const [failed, setFailed] = useState<string | null>(null);
   const name = basenameOf(props.path);
-  const picture =
-    props.src !== null &&
-    failed !== props.src &&
-    fileKindForPath(props.path).displayKind === "image";
+  const look = chatFileLook(props.path);
+  const picture = props.src !== null && failed !== props.src && look === "image";
+  const folder = dirnameOf(props.path);
+  const detail = `${look === "video" ? "Video" : fileKindForPath(props.path).name}${folder ? ` · ${folder}` : ""}`;
+  const removeIcon = <X size={12} strokeWidth={2.6} aria-hidden />;
   return (
     <li
       title={props.path}
       data-testid={`${props.testIdPrefix}-added-file`}
       data-path={props.path}
+      data-look={look}
       className={`group relative flex h-14 shrink-0 overflow-hidden rounded-lg border border-line bg-panel-2 ${
-        picture ? "w-14" : "max-w-48 items-center gap-2 pl-2.5 pr-7"
+        picture ? "w-14" : "w-52 max-w-full items-center gap-2.5 pl-2 pr-7"
       }`}
     >
       {picture ? (
@@ -94,21 +101,32 @@ function ComposerFile(props: {
         />
       ) : (
         <>
-          <FileText size={16} aria-hidden className="shrink-0 text-muted" />
-          <span className="min-w-0 truncate text-[12px] font-medium text-ink">{name}</span>
+          {look === "video" ? (
+            <span className="grid size-10 shrink-0 place-items-center rounded-md bg-ink text-bg">
+              <Play size={15} aria-hidden fill="currentColor" strokeWidth={0} />
+            </span>
+          ) : (
+            <span className="grid size-10 shrink-0 place-items-center rounded-md border border-line bg-bg text-muted">
+              <KindGlyph kind={fileKindForPath(props.path)} size={16} />
+            </span>
+          )}
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="truncate text-[12px] font-medium leading-4 text-ink">{name}</span>
+            <span className="truncate text-[11px] leading-[14px] text-muted">{detail}</span>
+          </span>
         </>
       )}
       <button
         type="button"
         data-testid={`${props.testIdPrefix}-added-file-remove`}
         aria-label={`Remove ${name}`}
-        title="Remove"
+        title="Remove from message and keep the workspace copy"
         disabled={props.disabled}
         onMouseDown={(event) => event.preventDefault()}
         onClick={props.onRemove}
-        className="absolute right-1 top-1 flex size-[18px] items-center justify-center rounded-full bg-ink text-bg opacity-0 transition-opacity duration-75 group-hover:opacity-100 focus-visible:opacity-100 disabled:hidden"
+        className={REMOVE}
       >
-        <X size={12} strokeWidth={2.6} aria-hidden />
+        {removeIcon}
       </button>
     </li>
   );

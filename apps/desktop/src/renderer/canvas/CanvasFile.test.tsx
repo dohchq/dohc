@@ -1,0 +1,118 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CanvasFile } from "./CanvasFile";
+import type { CanvasContext } from "./types";
+
+vi.mock("../FileInspector", () => ({
+  FileInspector: ({
+    path,
+    onOpenPath,
+    refreshCauses,
+  }: {
+    path: string;
+    onOpenPath: (path: string) => void;
+    refreshCauses: { history: number };
+  }) => (
+    <button onClick={() => onOpenPath("More.md")}>
+      {path} {refreshCauses.history}
+    </button>
+  ),
+}));
+vi.mock("./DocumentPreview", () => ({
+  DocumentPreview: ({ path }: { path: string }) => <article>{path}</article>,
+}));
+
+function context(): CanvasContext {
+  return {
+    workspaceId: "private",
+    channel: {} as CanvasContext["channel"],
+    folder: "Fair",
+    title: "Fair",
+    files: [],
+    folders: [],
+    settings: null,
+    revision: 0,
+    open: vi.fn(),
+    report: vi.fn(),
+    notice: vi.fn(),
+    refresh: vi.fn(),
+    openSettings: vi.fn(),
+  };
+}
+
+beforeEach(() => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it.each(["docx", "DOC", "xls", "xlsx", "pdf"])("opens %s in the document reader", (extension) => {
+  const path = "file." + extension;
+  render(<CanvasFile ctx={context()} path={path} revision={1} />);
+  expect(screen.getByRole("article").textContent).toBe(path);
+});
+
+it.each(["md", "html", "csv", "png", "txt"])(
+  "keeps the inspector's navigation for %s",
+  (extension) => {
+    const ctx = context();
+    const path = "Note." + extension;
+    render(<CanvasFile ctx={ctx} path={path} revision={3} />);
+    fireEvent.click(screen.getByRole("button", { name: path + " 3" }));
+    expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path: "More.md" });
+  },
+);
+
+it.each([
+  ["Clip #2.webm", "video"],
+  ["Night.MP4", "video"],
+  ["Music.wav", "audio"],
+])(
+  "uses the authorized media path for %s and drops the source when hidden or closed",
+  async (name, tag) => {
+    const ctx = context();
+    const view = render(
+      <div>
+        <CanvasFile ctx={ctx} path={"Files/" + name} revision={2} />
+      </div>,
+    );
+    const player = screen.getByLabelText(name);
+    expect(player.tagName.toLowerCase()).toBe(tag);
+    expect(player.hasAttribute("controls")).toBe(true);
+    const url = "dohc-file://private/Files/" + encodeURIComponent(name) + "?v=2&r=0";
+    expect(player.getAttribute("src")).toBe(url);
+    const container = view.container.firstElementChild!;
+    container.setAttribute("inert", "");
+    await waitFor(() => expect(player.hasAttribute("src")).toBe(false));
+    container.removeAttribute("inert");
+    await waitFor(() => expect(player.getAttribute("src")).toBe(url));
+    view.unmount();
+    expect(player.hasAttribute("src")).toBe(false);
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(2);
+    expect(HTMLMediaElement.prototype.load).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("retries a failed video with a fresh source", () => {
+  render(<CanvasFile ctx={context()} path="Clip.mov" revision={0} />);
+  fireEvent.error(screen.getByLabelText("Clip.mov"));
+  expect(screen.getByRole("alert").textContent).toContain("Could not play");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(screen.getByLabelText("Clip.mov").getAttribute("src")).toContain("?v=0&r=1");
+});
+
+it("locates the original opaque file through the admitted workspace operation", () => {
+  const revealExplorerPath = vi.fn(async () => {});
+  vi.stubGlobal("dohcDesktop", { revealExplorerPath });
+  const path = "Files.v2/Maps/site.abc";
+  render(<CanvasFile ctx={context()} path={path} revision={0} />);
+  expect(screen.getByText("site.abc")).toBeTruthy();
+  expect(screen.getByText("ABC file")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Show in folder" }));
+  expect(revealExplorerPath).toHaveBeenCalledWith({ workspaceId: "private", path });
+});

@@ -61,6 +61,7 @@ export async function summarize(data, readLog = async () => "") {
     engineSha256: data.engineSha256,
     diagnostic: Boolean(
       profiledSettings(data.settings ?? {}) ||
+      data.settings?.scenario === "canvas-smoke" ||
       (data.settings?.scenario === "document-size" && data.settings?.documentMode !== "gate"),
     ),
     startupEvidence,
