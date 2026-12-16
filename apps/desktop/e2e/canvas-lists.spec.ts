@@ -99,7 +99,6 @@ test("canvas lists share edits across canvases and keep the source after removal
   try {
     desktop = await launch(workspace);
     let { page } = desktop;
-    await page.getByLabel("Folder name").fill("Studio");
     await button(page, "Create folder").click();
     const firstTab = await createCanvas(page);
     const board = await createList(page, "Board", "Orders");

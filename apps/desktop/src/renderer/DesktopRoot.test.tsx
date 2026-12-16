@@ -223,12 +223,39 @@ afterEach(() => {
 });
 
 describe("DesktopRoot routing and links", () => {
+  it("creates the suggested folder directly and ignores a discarded location change", async () => {
+    setup().replace([]);
+    const suggestion = deferred<string>();
+    Object.assign(window.dohcDesktop!, {
+      suggestWorkspaceFolderName: async ({ rootPath }: { rootPath: string }) =>
+        rootPath === "/other" ? suggestion.promise : "Personal 2",
+      pickWorkspaceRoot: async () => "/other",
+      createLocalWorkspace: async ({ rootPath }: { rootPath: string }) => workspace(rootPath),
+    });
+    render(<DesktopRoot />);
+    const saved = "/home/sam/dohc/Personal 2";
+    await screen.findByTitle(saved);
+    expect(screen.queryByLabelText("Folder name")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Change/ }));
+    const name = screen.getByLabelText("Folder name");
+    expect(document.activeElement).toBe(name);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Change/ })));
+    fireEvent.change(name, { target: { value: "Scratch" } });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await act(async () => suggestion.resolve("Other"));
+    expect(screen.getByTitle(saved)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Create folder" }));
+    expect((await screen.findByTestId("active-workspace")).textContent).toBe(saved);
+  });
+
   it.each(["Folder name", "App draft"])(
     "keeps %s while opening and dismissing links",
     async (label) => {
       const h = setup();
       if (label === "Folder name") h.replace([]);
       render(<DesktopRoot />);
+      if (label === "Folder name")
+        fireEvent.click(await screen.findByRole("button", { name: /Change/ }));
       const draft = await screen.findByLabelText(label);
       fireEvent.change(draft, { target: { value: "Jill" } });
       await act(async () => h.connect("https://example.invalid"));
@@ -252,7 +279,7 @@ describe("DesktopRoot routing and links", () => {
     render(<DesktopRoot />);
     const share = await screen.findByRole("dialog", { name: "Open a share" });
     const address = await within(share).findByLabelText("Server address");
-    const folder = await screen.findByLabelText("Folder name");
+    const folder = await screen.findByTitle("/home/sam/dohc/Personal");
     expect(share.contains(document.activeElement)).toBe(true);
     fireEvent.change(address, { target: { value: "https://typed.invalid" } });
     await act(async () => h.connect("https://pending.invalid"));
@@ -270,7 +297,7 @@ describe("DesktopRoot routing and links", () => {
     expect(next.contains(document.activeElement)).toBe(true);
     fireEvent.click(within(next).getByRole("button", { name: "Back" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByDisplayValue("Personal")).toBe(folder);
+    expect(screen.getByTitle("/home/sam/dohc/Personal")).toBe(folder);
   });
 
   it("routes owned synced homes to CanvasShell", async () => {

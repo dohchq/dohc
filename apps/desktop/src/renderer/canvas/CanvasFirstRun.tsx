@@ -242,6 +242,7 @@ export function CanvasFirstRun(props: {
       <ShellNoticeClear.Provider value={connectionNotices.clearIdentity}>
         <NewWorkspaceCard
           canvasHome
+          onOpenExisting={openExisting}
           onWorkspaceReady={props.onWorkspaceReady}
           onOpenShare={() => setRoute("share")}
           onJoinSynced={() => setRoute("join")}

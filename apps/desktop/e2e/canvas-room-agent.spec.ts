@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { writeFile, readFile, readdir, realpath } from "node:fs/promises";
-import { join, resolve, relative } from "node:path";
+import { basename, join, resolve, relative } from "node:path";
 import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { launchDesktopApp, desktopRoot } from "./helpers/desktopApp";
@@ -64,7 +64,10 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await writeFile(join(workspace.homeDir, USER_SETTINGS_FILE), JSON.stringify(settings));
     desktop = await launch();
     const { page } = desktop;
+    await page.getByRole("button", { name: /Change/ }).click();
     await page.getByLabel("Folder name").fill("Garden");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByRole("button", { name: /Change/ })).toContainText("Garden");
     await page.getByRole("button", { name: "Create folder" }).click();
     await expect(page.getByRole("button", { name: "New canvas", exact: true })).toBeVisible();
     const root = await page.evaluate(async () => {
@@ -76,6 +79,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
       const { workspaces } = await api.getWorkspaceRegistry();
       return workspaces[0]!.rootPath;
     });
+    expect(basename(root)).toBe("Garden");
     expect(relative(await realpath(workspace.baseDir), await realpath(root))).not.toMatch(
       /^(?:\.\.|[a-z]:)/i,
     );
