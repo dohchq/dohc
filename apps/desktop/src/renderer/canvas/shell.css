@@ -259,6 +259,7 @@
 
 .cv-first-run {
   --cv-paper:light-dark(#eeeae3,#191918);
+  --cv-accent:light-dark(#a24218,#ffb16b);
   --cv-card:light-dark(#fffcf7,#272624);
   --cv-ink:light-dark(#2e261f,#fcf9f3);
   --cv-muted:light-dark(#70665c,#bdbab4);
@@ -295,7 +296,7 @@
     font-size:13px;line-height:1.45;padding:6px 4px;color:var(--cv-muted);
     &>span:not(.cv-folder-art) {flex:1;min-width:0;overflow-wrap:anywhere}
     & b {font-size:15px;font-weight:600;color:var(--cv-ink);margin-bottom:3px}
-    & strong {font-weight:600;color:light-dark(#a24218,#ffb16b)}
+    & strong {font-weight:600;color:var(--cv-accent)}
   }
   & .cv-location:has(.cv-folder-art) {
     padding:13px 14px;gap:12px;border:1px solid var(--cv-line);border-radius:13px;

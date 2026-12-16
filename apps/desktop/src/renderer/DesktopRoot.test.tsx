@@ -223,6 +223,28 @@ afterEach(() => {
 });
 
 describe("DesktopRoot routing and links", () => {
+  it("recovers a missing default and saves only a valid folder name before creation", async () => {
+    setup().replace([]);
+    Object.assign(window.dohcDesktop!, {
+      getDefaultWorkspaceRoot: vi
+        .fn(async () => "/home/sam/dohc")
+        .mockRejectedValueOnce(new Error("Unavailable")),
+    });
+    render(<DesktopRoot />);
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await screen.findByTitle("/home/sam/dohc/Personal");
+    fireEvent.click(screen.getByRole("button", { name: /Change/ }));
+    const name = screen.getByLabelText("Folder name");
+    const save = screen.getByRole("button", { name: "Save changes" });
+    fireEvent.change(name, { target: { value: "not/a/folder" } });
+    fireEvent.click(save);
+    expect(screen.getByRole("alert").textContent).toContain("without slashes");
+    fireEvent.change(name, { target: { value: "  Garden  " } });
+    fireEvent.click(save);
+    expect(screen.getByTitle("/home/sam/dohc/Garden")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Change/ }));
+  });
+
   it("creates the suggested folder directly and ignores a discarded location change", async () => {
     setup().replace([]);
     const suggestion = deferred<string>();

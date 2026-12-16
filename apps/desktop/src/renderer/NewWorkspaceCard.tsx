@@ -91,7 +91,6 @@ export function NewWorkspaceCard(props: {
   }
 
   function suggestDefaultRoot() {
-    setError(null);
     const request = rootRequests.next();
     void bridge()
       .getDefaultWorkspaceRoot()
@@ -122,7 +121,7 @@ export function NewWorkspaceCard(props: {
 
   async function chooseFolder() {
     const request = rootRequests.next();
-    setPlacing(true);
+    if (props.canvasHome) setPlacing(true);
     let picked: string | null = null;
     try {
       picked = await bridge().pickWorkspaceRoot();
@@ -165,9 +164,11 @@ export function NewWorkspaceCard(props: {
     }
     setCreating(true);
     setError(null);
+    const request = rootRequests.current();
     const rootPath = `${root}/${folderName.trim()}`;
     try {
-      props.onWorkspaceReady(await bridge().createLocalWorkspace({ rootPath, kind: "personal" }));
+      const workspace = await bridge().createLocalWorkspace({ rootPath, kind: "personal" });
+      if (!props.canvasHome || rootRequests.isCurrent(request)) props.onWorkspaceReady(workspace);
     } catch (cause) {
       if (!isCloudSyncFolderCancelled(cause)) setError(ipcErrorMessage(cause));
       setCreating(false);
@@ -204,7 +205,14 @@ export function NewWorkspaceCard(props: {
       <p role="alert">
         {nameError || error}
         {!root && !placing && (
-          <button type="button" className="cv-btn" onClick={suggestDefaultRoot}>
+          <button
+            type="button"
+            className="cv-btn"
+            onClick={() => {
+              setError(null);
+              suggestDefaultRoot();
+            }}
+          >
             Try again
           </button>
         )}
@@ -293,7 +301,7 @@ export function NewWorkspaceCard(props: {
                     <span title={path ?? undefined}>
                       <b className="block truncate">{folderName}</b>
                       {path ? (
-                        <PathLine path={path} className="cv-destination" />
+                        <PathLine path={path} />
                       ) : error ? (
                         "Choose a folder"
                       ) : (
