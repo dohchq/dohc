@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { appendFile, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { DESKTOP_CLOSE_GRACE_MS } from "../../../scripts/verification/desktop-close-policy.mjs";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
@@ -234,6 +235,21 @@ window.addEventListener("message",event=>{
       await publishDialog().getByRole("button", { name: "Close", exact: true }).click();
       await expect(publishDialog()).toBeHidden();
     };
+    const quitOwner = async () => {
+      // An open canvas app prompts on quit, even when its form is empty.
+      await expect(widget("app").getByTestId("app-view-webview")).toHaveCount(1);
+      const owner = desktop!;
+      const child = owner.app.process();
+      await owner.app.evaluate(({ app }) => app.quit());
+      const warning = page.getByTestId("recovery-close-warning");
+      await expect(warning.getByTestId("recovery-change-row")).toContainText(
+        "Save any unfinished forms",
+      );
+      await warning.getByRole("button", { name: "Quit anyway" }).click();
+      await expect.poll(() => child.exitCode, { timeout: DESKTOP_CLOSE_GRACE_MS }).toBe(0);
+      await owner.close();
+      desktop = null;
+    };
     const openPublish = async () => {
       await page.getByRole("button", { name: "Fit to canvas" }).click();
       await widget("app").getByRole("button", { name: "Widget settings" }).click();
@@ -417,8 +433,7 @@ window.addEventListener("message",event=>{
     });
 
     await test.step("A submission while the owner's computer is off arrives once on reopening", async () => {
-      await desktop!.close();
-      desktop = null;
+      await quitOwner();
       loseAck = false;
       const name = `Offline ${tag}`;
       await (await submitAs(appUrl, name)).close();
@@ -435,8 +450,8 @@ window.addEventListener("message",event=>{
       await expect(dialog.getByLabel("Server address")).toBeVisible();
       await expect(dialog.getByRole("button", { name: "Connect to dohc Drive" })).toBeVisible();
       await page.screenshot({ path: info.outputPath("sign-in.png") });
-      await desktop.close();
-      desktop = null;
+      await closePanel();
+      await quitOwner();
       await signIn(OWNER);
       desktop = await launch();
       page = desktop.page;
@@ -512,6 +527,7 @@ window.addEventListener("message",event=>{
     expectNothingPrivateIn("desktop writes", writes.join("\n"));
     expect(shared.failures).toEqual([]);
     expect(desktop!.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+    await quitOwner();
   } catch (error) {
     if (relay)
       await info.attach("relay logs", {
