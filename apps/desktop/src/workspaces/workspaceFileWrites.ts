@@ -93,6 +93,7 @@ export async function writeWorkspaceFilesAs<
     capture: Pick<WorkspaceEngineCapture, "writeAuthoredFile">;
     requestId?: string;
     check?: (path: string) => void;
+    expectedVersionId?: string;
   },
 ): Promise<CliResultByVerb["fileWrite"]> {
   const written: string[] = [];
@@ -134,6 +135,7 @@ export async function writeWorkspaceFilesAs<
           {
             createOnly: file.createOnly,
             expectedContentHash: file.expectedSha256,
+            expectedVersionId: options.expectedVersionId,
             signal: operation.signal,
             requestId: `fileWrite:${requestId}:${index}`,
             correlationId: `fileWrite:${requestId}`,

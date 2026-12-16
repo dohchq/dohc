@@ -1024,7 +1024,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             assertPrivateRoom(owner, wireId);
           };
         }),
-      writeFiles: (files, origin, requestId, check) =>
+      writeFiles: (files, origin, requestId, guard) =>
         withAttachment(async (operation) => {
           if (sharedViewOf(workspace.workspaceId))
             throw new Error("This workspace is read-only. Write in the owning workspace.");
@@ -1034,9 +1034,9 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               "dohc could not start the engine for this workspace. Restart dohc to try again.",
             );
           return writeWorkspaceFilesAs(operation, files, agentWriteAuthor(origin), {
+            ...guard,
             capture: current,
             requestId,
-            check,
           });
         }),
       duplicateFile: (path, origin, requestId) =>

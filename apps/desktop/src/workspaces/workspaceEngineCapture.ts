@@ -645,6 +645,7 @@ export interface WorkspaceEngineCapture {
       requestId?: string;
       momentId?: string;
       versionId?: string;
+      expectedVersionId?: string;
       correlationId?: string;
       beforeWrite?: (resolvedAbsolutePath: string) => Promise<void>;
     },
@@ -9018,6 +9019,15 @@ export function createWorkspaceEngineCapture(
         const engine = await engineStore();
         await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
         const versionId = writeOptions.versionId ?? (await activeVersionIdOf(engine));
+        // A version switch ahead of this write can leave the content hash unchanged.
+        if (
+          writeOptions.expectedVersionId !== undefined &&
+          versionId !== writeOptions.expectedVersionId
+        ) {
+          throw new Error(
+            "The workspace version changed. Switch back to the original version and try again.",
+          );
+        }
         const metadata: ActorNeutralWriteMetadata = {
           origin: localFileOrApi(author),
           summary: `${writeOptions.createOnly ? "Created" : "Updated"} ${pathBasename(path)}`,

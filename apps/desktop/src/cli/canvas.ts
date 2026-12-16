@@ -162,9 +162,12 @@ export async function roomCanvas(
       ],
       editOrigin(context.writer),
       randomUUID(),
-      (target) => {
-        check();
-        if (target !== path) throw new Error("The layout path changed. Reopen the canvas.");
+      {
+        expectedVersionId: "main",
+        check(target) {
+          check();
+          if (target !== path) throw new Error("The layout path changed. Reopen the canvas.");
+        },
       },
     );
     if (saved.ok) {

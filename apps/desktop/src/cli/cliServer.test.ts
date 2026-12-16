@@ -945,15 +945,16 @@ describe("CLI socket server", () => {
       }),
     };
     const written: unknown[] = [];
-    context.writeFiles = async (files, origin, _id, check) => {
+    context.writeFiles = async (files, origin, _id, guard) => {
       const file = files[0]!;
+      expect(guard?.expectedVersionId).toBe("main");
       expect(file.path).toBe(path);
       expect(file.expectedSha256).toBe(
         createHash("sha256")
           .update(await readFile(target))
           .digest("hex"),
       );
-      check?.(file.path);
+      guard?.check(file.path);
       written.push(origin);
       if (written.length === 1) {
         await writeFile(target, JSON.stringify({ ...layout, title: "Renamed" }));
@@ -1011,7 +1012,7 @@ describe("CLI socket server", () => {
     const writeAuthoredFile = vi.fn(async (): Promise<never> => {
       throw Error("Unexpected marker write");
     });
-    context.writeFiles = (files, origin, requestId, check) =>
+    context.writeFiles = (files, origin, requestId, guard) =>
       writeWorkspaceFilesAs(
         {
           workspace: { rootPath: workspaceRoot, attachmentId: Symbol() },
@@ -1021,7 +1022,7 @@ describe("CLI socket server", () => {
         },
         files,
         agentWriteAuthor(origin),
-        { capture: { writeAuthoredFile }, requestId, check },
+        { capture: { writeAuthoredFile }, requestId, ...guard },
       );
     await symlink(
       join(workspaceRoot, folder),

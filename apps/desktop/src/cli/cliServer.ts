@@ -703,7 +703,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
     files: CliFileWrite[],
     origin: LiveDocumentEditOrigin,
     requestId: string,
-    check?: (path: string) => void,
+    guard?: { check: (path: string) => void; expectedVersionId?: string },
   ): Promise<CliResultByVerb["fileWrite"]>;
   historyOperation?(input: {
     operationId: string;
@@ -3675,7 +3675,7 @@ async function dispatchWorkspace(
           request.args.files,
           editOrigin(context.writer, request.args.agent),
           request.args.requestId,
-          context.inRoomRun ? keepCanvasLayout : undefined,
+          context.inRoomRun ? { check: keepCanvasLayout } : undefined,
         );
         if (result.written?.length) await notifyWrite(options, context);
         return result;

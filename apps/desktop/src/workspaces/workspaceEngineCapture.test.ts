@@ -53,6 +53,7 @@ import { deferred } from "../testing/deferred";
 import { createTestScratch } from "./testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
+import { writeWorkspaceFilesAs } from "./workspaceFileWrites";
 
 vi.mock("node:timers/promises", { spy: true });
 vi.mock("node:fs/promises", { spy: true });
@@ -1274,6 +1275,52 @@ describe("createDefaultDiskWriter replaces a file whole", () => {
 });
 
 describe("workspaceEngineCapture agent attribution", () => {
+  it("refuses a queued Main placement when the new version has an identical layout", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const path = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f/canvas.dohc.json";
+    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    const author = { kind: "agent", agentId: "room", onBehalfOf: "local" } as const;
+    try {
+      const target = join(root, path);
+      const layout = '{"cards":[]}';
+      await engine.writeAuthoredFile(target, layout, author);
+      const { activeVersionId } = await engine.listVersions();
+      expect(activeVersionId).toBe("main");
+      const switching = engine.createVersion("Draft");
+      const placement = writeWorkspaceFilesAs(
+        {
+          workspace: { rootPath: root, attachmentId: WORKSPACE_ATTACHMENT_ID },
+          state: {},
+          signal: new AbortController().signal,
+          assertCurrent() {},
+        },
+        [
+          {
+            path,
+            expectedSha256: sha256Utf8(layout),
+            contentBase64: Buffer.from("changed").toString("base64"),
+          },
+        ],
+        author,
+        { capture: engine, expectedVersionId: activeVersionId },
+      );
+      const draft = (await switching).activeVersionId;
+      expect(draft).not.toBe("main");
+      expect(await placement).toMatchObject({
+        ok: false,
+        written: [],
+        reason: expect.stringContaining("version changed"),
+      });
+      expect(await readFile(target, "utf8")).toBe(layout);
+      const edits = async (versionId: string) =>
+        (await engine.listMoments({ versionId })).moments.filter((m) => m.path === path);
+      expect(await edits(draft)).toHaveLength(0);
+      expect(await edits("main")).toHaveLength(1);
+    } finally {
+      await engine.stop();
+    }
+  });
+
   it("returns stable object and moment ids from authored text and binary retries", async () => {
     const root = await createTestScratch("dohc-engine-capture-");
     const engine = liveCapture(root, new VersionedLoopbackEngine());
