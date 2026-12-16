@@ -116,7 +116,7 @@ export interface CanvasRuntimeHandle {
   statusBar: ReactNode;
   update: DesktopUpdate;
   openSyncSettings: () => void;
-  syncSettings?: { content: ReactNode; close: () => void };
+  syncSettings?: { content: ReactNode; close: () => void; covered: boolean };
   openHomeHistory: (moment?: SelectedHistoryMoment) => void;
   openHomeFiles: (initialQuery?: string) => void;
   openHomeFile: (path: string) => void;
@@ -1325,7 +1325,14 @@ function RuntimeInner(props: {
       >
         {props.children(
           embedded
-            ? { ...runtime, syncSettings: { content: syncSheet, close: closeSync } }
+            ? {
+                ...runtime,
+                syncSettings: {
+                  content: syncSheet,
+                  close: closeSync,
+                  covered: Object.keys(dialog).some((kind) => kind !== "settings"),
+                },
+              }
             : runtime,
         )}
       </div>

@@ -476,8 +476,9 @@ function Desk({
     records.find((r) => r.layout.id === prefs.current && !prefs.settled.includes(r.layout.id)) ??
     records.find((r) => !prefs.settled.includes(r.layout.id));
   const id = current?.layout.id;
-  // The runtime keeps Sync open when a workspace refresh remounts the desk.
-  const [sheet, setSheet] = useState<Sheet | null>(runtime.syncSettings ? "settings" : null);
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  // A remounted overlay takes focus. Wait for sign-in or review to close before restoring Sync.
+  if (!sheet && runtime.syncSettings && !runtime.syncSettings.covered) setSheet("settings");
   const [settingsPage, setSettingsPage] = useState<"agents" | "publish" | "earlier" | null>(null);
   const [sheetOwner, setSheetOwner] = useState<string>();
   if (sheetOwner !== id && typeof sheet === "string" && sheet !== "settings" && sheet !== "earlier")
@@ -1158,7 +1159,7 @@ function Desk({
   const sectionTitle = settingsTitle();
   const inSettings = sheet === "settings" && sectionTitle !== null;
   function backToSettings() {
-    runtime.syncSettings?.close();
+    deskCallbackRef.current.closeSync?.();
     setSettingsPage(null);
   }
   function openChatTarget(target: {
@@ -1346,7 +1347,15 @@ function Desk({
     void refresh();
     void lookup.retry();
   }, [runtime.versionEpoch, refreshLayouts, refresh, lookup.retry]);
-  const deskCallbacks = { refresh, ctx, show, close, openChatTarget, retryDeletion };
+  const deskCallbacks = {
+    refresh,
+    ctx,
+    show,
+    close,
+    openChatTarget,
+    retryDeletion,
+    closeSync: runtime.syncSettings?.close,
+  };
   const deskCallbackRef = useRef(deskCallbacks);
   deskCallbackRef.current = deskCallbacks;
   const { registerDesk, openHomeFiles } = runtime;
