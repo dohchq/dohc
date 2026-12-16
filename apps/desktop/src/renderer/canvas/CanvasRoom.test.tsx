@@ -82,6 +82,10 @@ it("starts a new Room with the chosen agent, sends only on Enter, and never foll
   expect(document.activeElement).toBe(input());
   expect(focus).toHaveBeenCalledOnce();
   expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
+  bridgeMock.startChannelThread.mockResolvedValueOnce({
+    thread: thread(),
+    message: message({ body: "Take stock" }),
+  });
   write("Take stock");
   fireEvent.keyDown(input(), { key: "Enter" });
   await waitFor(() =>
@@ -121,6 +125,10 @@ it("keeps local conversations local after the first local message", async () => 
   start("Shop", empty);
   const view = render(room("Shop", empty));
   await screen.findByText(/Send a message/);
+  bridgeMock.startChannelThread.mockResolvedValueOnce({
+    thread: thread(),
+    message: message({ body: "One idea" }),
+  });
   write("One idea");
   fireEvent.keyDown(input(), { key: "Enter" });
   await waitFor(() => expect(bridgeMock.startChannelThread).toHaveBeenCalledOnce());
@@ -129,7 +137,7 @@ it("keeps local conversations local after the first local message", async () => 
   expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
 });
 
-it("does not substitute another agent for a disabled first choice", () => {
+it("does not substitute another agent for a disabled, unavailable or broken first choice", () => {
   const settings = {
     ...nova,
     settings: {
@@ -138,7 +146,19 @@ it("does not substitute another agent for a disabled first choice", () => {
     },
   };
   start("Shop", settings);
-  render(room("Shop", settings));
+  const view = render(room("Shop", settings));
+  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
+  const remote = testAgent({ launch: undefined, thread: { tool: "t3-code", id: "other" } });
+  const linked = {
+    ...nova,
+    settings: { ...nova.settings, agents: { first: remote, ...nova.settings.agents } },
+  };
+  start("Fair", linked);
+  view.rerender(room("Fair", linked));
+  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
+  const broken = { ...nova, agentProblems: [{ id: "first", position: 0, problem: "Invalid" }] };
+  start("Plans", broken);
+  view.rerender(room("Plans", broken));
   expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
 });
 

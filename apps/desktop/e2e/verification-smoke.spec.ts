@@ -139,7 +139,7 @@ test("@verification-smoke New canvas starts a focused Room and keeps each conver
     await button("Room agent, Nova").click();
     await page.getByRole("menuitemradio", { name: "No agent", exact: true }).click();
     await button("Zoom out").click();
-    const zoom = await page.locator("#cv-reset").textContent();
+    await expect(page.locator("#cv-reset")).toHaveText("83%");
     await button("New canvas").click();
     await expect(button("Canvases")).toHaveText("Canvas 2");
     await expect(input).toBeFocused();
@@ -148,7 +148,7 @@ test("@verification-smoke New canvas starts a focused Room and keeps each conver
     await button("Canvas").click();
     await expect(button("Room agent, No agent")).toBeVisible();
     await expect(input).toHaveValue("Design a flyer");
-    await expect(page.locator("#cv-reset")).toHaveText(zoom!);
+    await expect(page.locator("#cv-reset")).toHaveText("83%");
     await button("Widget settings").click();
     await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
     await expect(input).toHaveCount(0);
@@ -158,6 +158,7 @@ test("@verification-smoke New canvas starts a focused Room and keeps each conver
     desktop = await launch();
     const reopened = desktop.page;
     await expect(reopened.locator(".cv-welcome")).toBeVisible();
+    await expect(reopened.locator("#cv-reset")).toHaveText("83%");
     await reopened.getByRole("button", { name: "Add", exact: true }).click();
     await reopened.getByRole("button", { name: /Room.*Canvas chat/ }).click();
     const restored = reopened.getByTestId("chats-lane-composer");
