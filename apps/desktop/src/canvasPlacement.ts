@@ -69,7 +69,14 @@ function position(
   return candidates.reduce((best, b) => (b.y < best.y ? b : best));
 }
 
-export function placeCards(layout: Layout, items: Item[], center: Point, size: Size, at?: Point) {
+export function placeCards(
+  layout: Layout,
+  items: Item[],
+  center: Point,
+  size: Size,
+  at?: Point,
+  match: "view" | "reference" = "view",
+) {
   const cards = [...layout.cards];
   let focus: Layout["cards"][number] | undefined;
   let z = nextZ(cards);
@@ -78,8 +85,8 @@ export function placeCards(layout: Layout, items: Item[], center: Point, size: S
     const present = cards.find(
       (c) =>
         c.reference === reference &&
-        (c.view?.kind ?? "table") === (view?.kind ?? "table") &&
-        c.view?.field === view?.field,
+        (match === "reference" ||
+          ((c.view?.kind ?? "table") === (view?.kind ?? "table") && c.view?.field === view?.field)),
     );
     if (present) {
       focus = present;

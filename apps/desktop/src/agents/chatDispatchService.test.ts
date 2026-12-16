@@ -1134,6 +1134,9 @@ describe("chatDispatchService", () => {
       expect(prompt).toContain("dohc_read_canvas");
       expect(prompt).toContain("dohc_place_widget");
       expect(prompt).toContain("verifyFrontend");
+      expect(prompt).toContain("createForm requires a link-eligible create operation");
+      expect(prompt).toContain("For owner-only writes, use dohc_create_app");
+      expect(prompt).not.toContain("owner for private use");
       expect(prompt).toContain("Review and open app");
       expect(prompt).not.toContain("Don't ask the person to approve anything");
     });

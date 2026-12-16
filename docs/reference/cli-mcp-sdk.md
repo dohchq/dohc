@@ -416,7 +416,7 @@ Returns `{ ok: true, operationId, undo, path, trashed, trashPath?, withoutHistor
 
 Inspect the canvas that started this private Room run. Returns the title, folder for attachments and work references. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.
 
-Changes the workspace, so a shared view does not offer it.
+Only the local agent running in the owning home's private Room can inspect this canvas.
 
 No arguments.
 

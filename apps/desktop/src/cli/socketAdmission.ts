@@ -568,9 +568,12 @@ async function openForCaller(
     slot,
     personId: options.localPersonId(),
   });
-  const context = connected
-    ? { ...opened, writer, connected }
-    : { ...opened, writer, inRoomRun: !!slot?.run.room };
+  const context = {
+    ...opened,
+    writer,
+    ...(connected && { connected }),
+    inRoomRun: !!slot?.run.room,
+  };
   return run === undefined ? context : { ...context, run };
 }
 

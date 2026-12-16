@@ -616,6 +616,8 @@ export async function mcpToolNames(shareAccess?: ShareAccess): Promise<string[]>
 // Why a shared view does not offer a tool that reads. A declared tool carries
 // its own as mcp.notShared. Every other tool it does not offer changes the workspace.
 const NOT_SHARED_READS: Record<string, string> = {
+  dohc_read_canvas:
+    "Only the local agent running in the owning home's private Room can inspect this canvas.",
   dohc_wait_for_messages:
     "The agent inbox belongs to the owning workspace. Shared profiles do not offer this read.",
   dohc_read_operation:

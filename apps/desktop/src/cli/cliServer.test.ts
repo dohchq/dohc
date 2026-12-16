@@ -980,7 +980,14 @@ describe("CLI socket server", () => {
     await expect(
       invokeAny("canvasPlace", { ...reader, reference: "B".repeat(43) }),
     ).rejects.toThrow(/available app or list/);
+    const tool = vi.fn();
+    serverOptions.onToolInvoked = tool;
     const placed = await placeWidget(mcp, { reference });
+    expect
+      .soft(tool)
+      .toHaveBeenCalledWith(
+        expect.objectContaining({ capabilityId: "canvas.widget.place", outcome: "ok" }),
+      );
     expect(placed).toMatchObject({
       title: "Renamed",
       status: "placed",
@@ -1037,12 +1044,48 @@ describe("CLI socket server", () => {
       ).resolves.toMatchObject({ ok: false, reason: expect.stringContaining("canvas place") });
     }
     expect(writeAuthoredFile).not.toHaveBeenCalled();
+    const fileOp = { ...reader, requestId: "room-file" };
+    context.movePath = context.deletePath = async () => ({
+      ok: false,
+      reason: "Reached file operation",
+    });
+    const blocked = { ok: false, reason: expect.stringContaining("canvas place") };
+    await expect
+      .soft(invokeAny("fileMove", { ...fileOp, fromPath: path, toPath: "moved.json" }))
+      .resolves.toMatchObject(blocked);
+    await expect
+      .soft(
+        invokeAny("fileMove", {
+          ...fileOp,
+          fromPath: "moved.json",
+          toPath: "Shortcut/canvas.dohc.json",
+          overwrite: true,
+        }),
+      )
+      .resolves.toMatchObject(blocked);
+    for (const target of [path, folder]) {
+      await expect
+        .soft(invokeAny("fileDelete", { ...fileOp, path: target }))
+        .resolves.toMatchObject(blocked);
+    }
     context.appPublication = async () => {
       throw Error("Unexpected approval");
     };
     await expect(
       invokeAny("appPublication", {
         ...reader,
+        request: {
+          action: "approve",
+          workspaceId,
+          approvalId: id,
+          candidateDigest: "a".repeat(64),
+        },
+      }),
+    ).rejects.toThrow(/owner to review/);
+    await expect(
+      invokeAny("appPublication", {
+        ...reader,
+        agentId: "terminal",
         request: {
           action: "approve",
           workspaceId,

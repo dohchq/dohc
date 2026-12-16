@@ -237,7 +237,7 @@ function Room({ ctx, scope, focusComposer }: RoomProps & { scope: string }) {
   const links = useWorkReferenceLinks(workspaceId, {
     open(target) {
       const source = widgetSource(target);
-      if (source) ctx.open(source);
+      if (source) ctx.open(source, undefined, "reference");
       else {
         report("This link can't open as a widget. Choose an app, file or list.");
         return false;

@@ -585,8 +585,9 @@ function Desk({
     const { bounds: b } = last;
     const area = viewport({ width: window.innerWidth, height: window.innerHeight });
     const center = stage.current.center();
-    const halfW = area.width / (2 * camera.zoom),
-      halfH = area.height / (2 * camera.zoom);
+    const { zoom } = cameraFor(id);
+    const halfW = area.width / (2 * zoom),
+      halfH = area.height / (2 * zoom);
     if (
       b.x >= center.x - halfW &&
       b.x + b.width <= center.x + halfW &&
@@ -696,7 +697,7 @@ function Desk({
   function context(record: CanvasRecord): CanvasContext {
     const { layout, channel } = record;
     const canvas = layout.id;
-    const open = async (input: Source | Source[], at?: Point) => {
+    const open = async (input: Source | Source[], at?: Point, match?: "reference") => {
       const pending = Array.isArray(input) ? input : [input];
       const camera = cameraFor(canvas);
       const area = viewport({ width: window.innerWidth, height: window.innerHeight });
@@ -720,7 +721,7 @@ function Desk({
             report(
               "Couldn’t add " + shortName(source) + " to " + layout.title + ".",
               result.reason,
-              () => void open(source, at),
+              () => void open(source, at, match),
             );
             continue;
           }
@@ -729,7 +730,7 @@ function Desk({
         }
       }
       edit(canvas, (now) => {
-        const placed = placeCards(now, items, center, size, at);
+        const placed = placeCards(now, items, center, size, at, match);
         for (const added of placed.layout.cards.slice(now.cards.length))
           placedHere.current.add(added.id);
         const focus = placed.focus;

@@ -64,6 +64,30 @@ it("keeps placing files beyond the first screen without reusing coordinates", ()
   expect(new Set(layout.cards.map(({ bounds: b }) => b.x + "," + b.y)).size).toBe(batch.length);
 });
 
+it.each(["board", "calendar"] as const)(
+  "reuses a %s for a Room reference without changing the view",
+  (kind) => {
+    const source = {
+      kind: "table" as const,
+      path: "requests/dataset.json",
+      datasetId: "garden",
+      tableId: "requests",
+    };
+    const reference = "x".repeat(43);
+    const view = { kind, field: crypto.randomUUID() };
+    const { layout } = placeCards(
+      newCanvas("Garden"),
+      [{ source: { ...source, view }, reference }],
+      center,
+      size,
+    );
+    const again = placeCards(layout, [{ source, reference }], center, size, undefined, "reference");
+    expect(again.layout).toBe(layout);
+    expect(again.focus?.view).toEqual(view);
+    expect(placeCards(layout, [{ source, reference }], center, size).layout.cards).toHaveLength(2);
+  },
+);
+
 it("keeps a room unique and lets independent views reuse records", () => {
   const room = { source: { kind: "room" as const }, reference: "room" };
   const table = {

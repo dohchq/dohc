@@ -11,7 +11,19 @@ import type { CliServerOptions, CliWorkspaceContext } from "./cliServer";
 import { CliCommandError } from "./socketAdmission";
 import { editOrigin } from "./socketWriter";
 
-export const roomRequired = "Ask a local agent in a private canvas Room to do this.";
+const roomRequired = "Ask a local agent in a private canvas Room to do this.";
+
+export function keepCanvasLayout(path: string) {
+  const name = path.toLowerCase();
+  const folder = name.split("/")[0]!;
+  if (
+    isCanvasFolder(folder) &&
+    (name === folder || name === marker(folder.slice("canvas-".length)))
+  )
+    throw new Error(
+      "Use canvas place to add an app or list. Leave the canvas folder and layout file in place.",
+    );
+}
 
 export async function roomCanvas(
   context: CliWorkspaceContext,
@@ -45,20 +57,20 @@ export async function roomCanvas(
     (await store.getChannelWireId({ workspaceId, channelId: channel.id })) !== room.wireId
   )
     throw new CliCommandError("This Room changed. Open the canvas and ask again.");
-  const verify = await context.checkRoom(room.wireId);
-  function check() {
-    const slot = current();
-    if (
-      !slot?.secret ||
-      slot.run.agentRunId !== active?.agentRunId ||
-      slot.run.room?.wireId !== room?.wireId
-    )
-      throw new CliCommandError("This Room run ended. Ask again in the Room.");
-    verify();
-  }
   const id = room.folder.slice("canvas-".length);
   const path = marker(id);
   for (let attempt = 0; attempt < 3; attempt++) {
+    const verify = await context.checkRoom(room.wireId);
+    const check = () => {
+      const slot = current();
+      if (
+        !slot?.secret ||
+        slot.run.agentRunId !== active.agentRunId ||
+        slot.run.room?.wireId !== room.wireId
+      )
+        throw new CliCommandError("This Room run ended. Ask again in the Room.");
+      verify();
+    };
     check();
     let hash: string;
     let layout: Layout;
@@ -131,7 +143,7 @@ export async function roomCanvas(
       )
         at.y = b.y + b.height + 24;
     }
-    const placed = placeCards(layout, [{ source, reference }], at, size, at);
+    const placed = placeCards(layout, [{ source, reference }], at, size, at, "reference");
     const receipt = {
       title,
       widgetId: placed.focus!.id,

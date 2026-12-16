@@ -49,8 +49,8 @@ import {
 } from "../usage/cliUsage";
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { makeFolderReference, missingAsNull } from "../workspaces/folderReference";
-import { roomCanvas } from "./canvas";
-import { isCanvasFolder } from "../canvasFolder";
+import { keepCanvasLayout, roomCanvas } from "./canvas";
+import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkTargetInput } from "@dohc/workspace-engine-client/daemon";
 import { SHARED_AUTOMATION_HISTORY_REASON } from "@dohc/workspace-contracts/automation-controls";
@@ -3171,7 +3171,7 @@ async function dispatchWorkspace(
         context.inRoomRun
       )
         throw new CliCommandError(
-          "Place the app on the canvas for its owner to review. You can verify the frontend without granting access.",
+          "A Room agent is working in this home. Place the app on the canvas for its owner to review or try again after the run ends.",
         );
       if (context.writer.agent.depth > 0)
         throw new CliCommandError("Automations cannot use app publication.");
@@ -3197,7 +3197,7 @@ async function dispatchWorkspace(
         ["setGrant", "setDefaults", "approve", "approveMigration"].includes(action)
       )
         throw new CliCommandError(
-          "Keep the prepared changes for the owner to review. Use the list's current approved operations.",
+          "A Room agent is working in this home. Use the list's approved operations or try again after the run ends.",
         );
       if (
         !context.dataset ||
@@ -3675,18 +3675,7 @@ async function dispatchWorkspace(
           request.args.files,
           editOrigin(context.writer, request.args.agent),
           request.args.requestId,
-          context.inRoomRun
-            ? (path) => {
-                const folder = path.split("/")[0]!;
-                if (
-                  isCanvasFolder(folder) &&
-                  path.toLowerCase() === folder.toLowerCase() + "/canvas.dohc.json"
-                )
-                  throw new Error(
-                    "Use canvas place to add an app or list. Leave the layout file to dohc.",
-                  );
-              }
-            : undefined,
+          context.inRoomRun ? keepCanvasLayout : undefined,
         );
         if (result.written?.length) await notifyWrite(options, context);
         return result;
@@ -3770,6 +3759,17 @@ async function dispatchWorkspace(
         };
       try {
         const origin = editOrigin(context.writer, request.args.agent);
+        if (context.inRoomRun) {
+          const paths =
+            request.verb === "fileMove"
+              ? [request.args.fromPath, request.args.toPath]
+              : [request.args.path];
+          for (const path of paths) {
+            const admitted = await admitPath(context.rootPath, path);
+            keepCanvasLayout(admitted.path);
+            keepCanvasLayout(admitted.physical);
+          }
+        }
         if (request.verb === "fileMove") {
           const result = await context.movePath(
             {

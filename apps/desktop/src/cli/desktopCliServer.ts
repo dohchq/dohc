@@ -7,6 +7,7 @@ import {
   undoWorkspaceHistoryOperation,
 } from "../workspaces/workspaceHistoryOperations";
 import { assertPrivateRoom, isLocalRoomHome } from "../workspaces/chatFileLinkScope";
+import { CliCommandError } from "./socketAdmission";
 import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
 import {
   addInboxItem,
@@ -1013,13 +1014,13 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             !dependencies.assertTrusted ||
             (await current.listVersions()).activeVersionId !== "main"
           )
-            throw new Error("Open the owning home on Main and ask again.");
+            throw new CliCommandError("Open the owning home on Main and ask again.");
           const trusted = await dependencies.assertTrusted(operation.workspace);
           return () => {
             publicationAttachment.throwIfAborted();
             trusted();
             const owner = findWorkspace(workspace.workspaceId);
-            if (!isLocalRoomHome(owner)) throw new Error("Choose a private local home.");
+            if (!isLocalRoomHome(owner)) throw new CliCommandError("Choose a private local home.");
             assertPrivateRoom(owner, wireId);
           };
         }),
