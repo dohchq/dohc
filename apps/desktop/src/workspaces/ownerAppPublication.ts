@@ -433,9 +433,10 @@ export async function prepareOwnerAppPublication(
 export async function prepareLocalAppPublication(
   input: Pick<OwnerPublicationSelection, "workspaceId" | "appRoot"> & { versionId: string },
   dependencies: AppPublicationPreparationDependencies,
+  publicRoot?: string,
 ): Promise<PreparedAppSources> {
   const allowed = dependencies.sharedPath ?? localAllowed;
-  return prepareAppSources(input, input.versionId, allowed, dependencies, true);
+  return prepareAppSources(input, input.versionId, allowed, dependencies, true, publicRoot);
 }
 
 /** Selects the files local preparation would capture, without compiling them. Its sourceRevision matches an unchanged approval's. */
@@ -672,6 +673,7 @@ async function prepareAppSources(
   allowed: (path: string) => boolean,
   dependencies: AppPublicationPreparationDependencies,
   requireManifest = false,
+  publicRoot?: string,
 ): Promise<PreparedAppSources> {
   const { adapter, signal, assertCurrent } = dependencies;
   const readVersion = dependencies.sharedPath ? "main" : versionId;
@@ -701,12 +703,33 @@ async function prepareAppSources(
     const prefix = likelySecretPrefix(decoder.decode(file.bytes));
     return prefix ? [{ path: file.path, prefix }] : [];
   });
+  // A form from a private home uses the same capture and review. Compile once
+  // at its public path, without the manifest that addresses the private list.
+  const rooted = (path: string) => {
+    if (!publicRoot) return path;
+    if (!path.startsWith(input.appRoot + "/"))
+      throw new Error(
+        `${path} is outside ${input.appRoot}. Move it into the app folder before publishing.`,
+      );
+    return publicRoot + path.slice(input.appRoot.length);
+  };
+  const inputs = publicRoot
+    ? selected.files
+        .filter((file) => file.path !== input.appRoot + "/app.publish.json")
+        .map((file) => ({ ...file, path: rooted(file.path) }))
+    : selected.files;
+  const entryPath = rooted(declared.entryPath);
+  const packageMap = publicRoot
+    ? Object.fromEntries(
+        Object.entries(declared.packageMap ?? {}).map(([name, path]) => [name, rooted(path)]),
+      )
+    : declared.packageMap;
   const compileApp = async () => {
     const built = await dependencies.compile(
       {
-        entryPath: declared.entryPath,
-        inputs: selected.files,
-        packageMap: declared.packageMap,
+        entryPath,
+        inputs,
+        packageMap,
         bounds: {
           ...inputBounds,
           maxOutputBytes: APP_PUBLICATION_LIMITS.maxBundleBytes,
@@ -825,20 +848,22 @@ async function prepareAppSources(
   const candidate = parseAppPublicationCandidate(
     {
       versionId,
-      appRoot: input.appRoot,
-      entryPath: declared.entryPath,
-      packageMap: declared.packageMap,
-      sourceRevision: selected.metadata.sourceDigest,
+      appRoot: publicRoot ?? input.appRoot,
+      entryPath,
+      packageMap,
+      sourceRevision: publicRoot ? built.sourceDigest : selected.metadata.sourceDigest,
       sourceDigest: built.sourceDigest,
       dependencyLockDigest: built.dependencyLockDigest,
       bundleDigest: built.bundleDigest,
       buildDigest: built.buildDigest,
       compilerIdentity: built.compiler,
-      inputs: selected.metadata.files.map(({ path, sha256, byteLength }) => ({
-        path,
-        sha256,
-        byteLength,
-      })),
+      inputs: publicRoot
+        ? inputs.map(({ path, sha256, bytes }) => ({ path, sha256, byteLength: bytes.byteLength }))
+        : selected.metadata.files.map(({ path, sha256, byteLength }) => ({
+            path,
+            sha256,
+            byteLength,
+          })),
       dependencies: built.dependencyLock.map((file) => file.path),
       files: built.files.map(({ bytes: _, ...file }) => file),
       capabilities,

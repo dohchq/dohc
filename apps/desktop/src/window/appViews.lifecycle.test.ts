@@ -139,7 +139,13 @@ function fixture(
       },
     },
     appViewOperations,
-    { appView: manager.appView, setAppWorkSummary: async () => {} },
+    {
+      appView: manager.appView,
+      setAppWorkSummary: async () => {},
+      publishIntake: async () => {
+        throw new Error("Unexpected publication");
+      },
+    },
   );
   installAppViewEmbedder(owner as unknown as WebContents);
   cleanups.push(() => manager.closeOwner(owner.id));

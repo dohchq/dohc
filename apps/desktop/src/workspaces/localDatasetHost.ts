@@ -16,7 +16,9 @@ import {
   type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
 import {
+  datasetRevisionsPreserveAccess,
   parseDatasetDefinition,
+  parseDatasetRevision,
   type DatasetDefinition,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
@@ -121,6 +123,20 @@ import {
 } from "./collectionsHolder";
 import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { DatasetPermissionsPage } from "@dohc/cli/dataset";
+import {
+  assertIntakeSuccessor,
+  createIntakeStore,
+  INTAKE_LIMITS,
+  INTAKE_TABLE,
+  intakeAppId,
+  intakeColumns,
+  intakeInput,
+  intakeOperationId,
+  intakePrincipal,
+  intakeRetryKey,
+  parseIntakeRecord,
+  type IntakeRecord,
+} from "./localIntakes";
 
 type SourceAdapter = Pick<VersionedLiveAdapter, "captureSourceMetadata" | "hydrateCapturedSources">;
 type OwnerContext = { readonly owner: true };
@@ -152,11 +168,14 @@ export interface LocalDatasetAgent {
   readonly approvalAgent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent;
 }
 type AgentContext = { readonly agent: LocalDatasetAgent };
+/** One delivery of a published link's accepted response, sealed by the host. */
+type IntakeContext = { readonly intake: string; readonly assertCurrent: () => void };
 type LocalContext =
   | OwnerContext
   | LocalDatasetAppContext
   | LocalDatasetAutomationContext
-  | AgentContext;
+  | AgentContext
+  | IntakeContext;
 type Resources = Pick<
   DatasetHostOptions<LocalContext>,
   "operationResources" | "accountCreation" | "accountMigration" | "accountCheckpointStage"
@@ -336,6 +355,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     digest(JSON.stringify(["dohc-dataset-automation-v1", workspaceId, automationId]));
   const automationContexts = new WeakSet<LocalDatasetAutomationContext>();
   const agentContexts = new WeakSet<AgentContext>();
+  const intakeContexts = new WeakSet<IntakeContext>();
   // The owner, or the owner's agent: both reach every file the owner can.
   const ownerAuthority = (context: LocalContext) =>
     context === owner || agentContexts.has(context as AgentContext);
@@ -532,7 +552,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         metadata TEXT NOT NULL,created_at_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,
         attached_revision INTEGER,storage_bytes INTEGER NOT NULL CHECK(storage_bytes>0),
         PRIMARY KEY(workspace_id,dataset_id,file_id),UNIQUE(workspace_id,dataset_id,key)) STRICT;
-      CREATE TABLE IF NOT EXISTS local_dataset_recovery_files(import_id TEXT NOT NULL,workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,file_id TEXT NOT NULL,key TEXT NOT NULL,metadata TEXT NOT NULL,created_at_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,attached_revision INTEGER NOT NULL,storage_bytes INTEGER NOT NULL,PRIMARY KEY(import_id,file_id)) STRICT;`);
+      CREATE TABLE IF NOT EXISTS local_dataset_recovery_files(import_id TEXT NOT NULL,workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,file_id TEXT NOT NULL,key TEXT NOT NULL,metadata TEXT NOT NULL,created_at_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,attached_revision INTEGER NOT NULL,storage_bytes INTEGER NOT NULL,PRIMARY KEY(import_id,file_id)) STRICT;
+      ${INTAKE_TABLE};`);
       db.prepare("INSERT OR IGNORE INTO local_dataset_identity VALUES(1,?)").run(workspaceId);
       if (
         db.prepare("SELECT workspace_id FROM local_dataset_identity WHERE singleton=1").get()!
@@ -568,6 +589,24 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     });
     for (const table of ["local_dataset_files", "local_dataset_recovery_files"])
       await moveInlineDatasetFiles(db, table, blobs, (work) => transaction(work));
+    const intakes = createIntakeStore(db, workspaceId);
+    const intakeFor = (datasetId: string) =>
+      intakes.list().find((entry) => entry.local.datasetId === datasetId);
+    function changeRefusal(datasetId: string) {
+      const record = intakeFor(datasetId);
+      if (!record) return null;
+      return record.phase === "draining"
+        ? `Wait for submissions from ${record.appRoot} to arrive.`
+        : `End the link for ${record.appRoot} in Settings → Published apps and wait for all submissions to arrive.`;
+    }
+    function assertCanChange(datasetId: string) {
+      const refusal = changeRefusal(datasetId);
+      if (refusal)
+        throw new JournalError(
+          "conflict",
+          `${refusal} If this list is archived, restore it first.`,
+        );
+    }
     const changeListeners = new Set<(datasetId: string | null) => void>();
     const serverRevisions = new Map<string, number>();
     const notifyChange = (datasetId: string | null, revision?: number) => {
@@ -600,6 +639,21 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     const rawJournal = createDatasetJournal({ db, transaction, readTransaction });
     const journal: typeof rawJournal = {
       ...rawJournal,
+      transitionCheckpoint(input) {
+        // An accepted submission can still be on the server. Keep the exact same
+        // access that delivery and its durable retry receipt require, including after End link.
+        const record = intakeFor(input.expected.datasetId);
+        if (record) {
+          const current = resolveCompatibleDatasetRevision(db, input.expected, record.local);
+          const next = parseDatasetRevision(JSON.parse(input.definitionJson));
+          if (
+            !datasetRevisionsPreserveAccess(current, next) ||
+            rawJournal.head(input.expected, input.authorize).source !== input.source
+          )
+            assertCanChange(input.expected.datasetId);
+        }
+        return rawJournal.transitionCheckpoint(input);
+      },
       commitOperation(input) {
         const result = rawJournal.commitOperation(input);
         if (result.kind === "committed") {
@@ -798,6 +852,33 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           ? (context as LocalDatasetAutomationContext)
           : null;
         const agent = agentContexts.has(context as AgentContext) ? (context as AgentContext) : null;
+        if (intakeContexts.has(context as IntakeContext)) {
+          // A link's visitor with only the link's create, never the owner. Read again for every check, commit too.
+          const { intake, assertCurrent: current } = context as IntakeContext;
+          current();
+          const record = intakes.get(intake),
+            appId = intakeAppId(intake);
+          if (
+            !record ||
+            request.workspaceId !== workspaceId ||
+            request.datasetId !== record.local.datasetId ||
+            request.access.kind !== "app" ||
+            request.access.appId !== appId
+          )
+            throw new Error("This link's responses cannot reach this list.");
+          const operationId = intakeOperationId(record);
+          return {
+            caller: { kind: "link", principalId: intake, grantId: intake },
+            principalKey: intakePrincipal(workspaceId, intake),
+            appId,
+            authorityToken: `intake:${intake}:${operationId}`,
+            operationCeiling: { operationIds: [operationId] },
+            authorizeOperation(datasetId, requested) {
+              if (datasetId !== record.local.datasetId || requested !== operationId)
+                throw new Error("This link's responses cannot reach this list.");
+            },
+          };
+        }
         if (context !== owner && automation === null && agent === null)
           return (previews.datasets.owns(context) ? previews.datasets : apps).resolveAuthority(
             context as LocalDatasetAppContext,
@@ -851,6 +932,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         return resources?.accountCheckpointStage?.(context, allocation);
       },
       deleteResources(_context, key) {
+        assertCanChange(key.datasetId);
         const affectedMultiIds: string[] = [];
         const multiRows = db
           .prepare(
@@ -1291,6 +1373,13 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         ),
       ).then(changed);
     };
+    // A link delivers only to a list this computer keeps, never one moving or moved to a server.
+    const intakeHere = (datasetId: string) => {
+      if (options.collectionsServer?.() || transfers.status(datasetId) !== null)
+        throw new Error(
+          "This list is on a server now, so a link published from this computer can't add to it.",
+        );
+    };
     // After a change to which rules a dataset runs, or whether it runs.
     const changed = <T>(value: T): T => {
       if (!closed) {
@@ -1528,9 +1617,10 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         signal?: AbortSignal;
       }) {
         return tracked(() =>
-          trackDatasetOperation(input.datasetId, () =>
-            transfers.transfer({ ...input, signal: signal(input.signal) }),
-          ),
+          trackDatasetOperation(input.datasetId, () => {
+            assertCanChange(input.datasetId);
+            return transfers.transfer({ ...input, signal: signal(input.signal) });
+          }),
         ).then(changed);
       },
       withExclusiveDatasets<T>(
@@ -1883,6 +1973,129 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         pressed(pressId: string) {
           assertCurrent();
           return host.automationClaims.pressed(workspaceId, pressId);
+        },
+      },
+      /** For main's link publishing only: each published link and where its accepted responses go. */
+      intakes: {
+        changeRefusal,
+        list(): IntakeRecord[] {
+          assertCurrent();
+          return intakes.list();
+        },
+        /** Saves a link the owner confirmed, and lets it create on its list through the link's own app access. */
+        save(value: IntakeRecord): void {
+          assertCurrent();
+          const record = parseIntakeRecord(value),
+            { datasetId } = record.local,
+            appId = intakeAppId(record.deploymentId);
+          const previous = intakes.get(record.deploymentId);
+          const put = () => charge(null, intakes.put(record));
+          if (previous) {
+            assertIntakeSuccessor(previous, record);
+            // Ending a link only records that it ended. The list may have changed, moved or been archived since.
+            if (record.phase === "draining") return transaction(put);
+          } else {
+            const count = intakes.count();
+            if (count >= INTAKE_LIMITS.links)
+              throw new Error(
+                `A home can keep at most ${INTAKE_LIMITS.links} published links. This one has ${count}. End a link to publish another.`,
+              );
+            if (
+              db
+                .prepare("SELECT 1 FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?")
+                .get(workspaceId, record.deploymentId)
+            )
+              throw new Error("This link id is already in use. Publish the app again.");
+          }
+          intakeHere(datasetId);
+          assertDatasetWritable(datasetId);
+          intakeColumns(
+            resolveCompatibleDatasetRevision(db, { workspaceId, datasetId }, record.local),
+            record.local,
+            record.fields,
+          );
+          const bound = db
+            .prepare(
+              "SELECT binding_json FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+            )
+            .get(workspaceId, datasetId, appId)?.binding_json;
+          // An unchanged binding keeps its token, so a delivery under way still commits.
+          if (bound === JSON.stringify(record.local)) transaction(put);
+          else
+            host.setBindings(
+              owner,
+              { workspaceId, operations: [{ datasetId, appId, binding: record.local }] },
+              put,
+            );
+        },
+        /** Forgets an ended link and its app access. The list and the records it delivered stay. */
+        remove(deploymentId: string): void {
+          assertCurrent();
+          const record = intakes.get(deploymentId);
+          if (!record) return;
+          if (record.phase === "live") throw new Error("End this link before removing it.");
+          const { datasetId } = record.local,
+            appId = intakeAppId(deploymentId);
+          const drop = () => charge(null, -intakes.delete(deploymentId));
+          // A deleted list took the binding with it.
+          if (
+            db
+              .prepare(
+                "SELECT 1 FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+              )
+              .get(workspaceId, datasetId, appId)
+          )
+            host.setBindings(
+              owner,
+              { workspaceId, operations: [{ datasetId, appId, binding: null }] },
+              drop,
+            );
+          else transaction(drop);
+        },
+        /**
+         * Adds one accepted response to the link's list, once: a retry with the
+         * same row returns the first result. `assertCurrent` checks the account
+         * and home again inside the commit.
+         */
+        deliver(input: {
+          deploymentId: string;
+          rowId: string;
+          values: Record<string, string | null>;
+          signal: AbortSignal;
+          assertCurrent(): void;
+        }): Promise<void> {
+          return tracked(async () => {
+            input.assertCurrent();
+            const record = intakes.get(input.deploymentId);
+            if (!record) throw new Error("This link is no longer saved on this computer.");
+            const { datasetId, revision, revisionSha256 } = record.local;
+            await trackDatasetOperation(datasetId, async () => {
+              intakeHere(datasetId);
+              const pinned = resolveCompatibleDatasetRevision(
+                db,
+                { workspaceId, datasetId },
+                record.local,
+              );
+              intakeColumns(pinned, record.local, record.fields);
+              const body = intakeInput(record, input.values);
+              const context: IntakeContext = Object.freeze({
+                intake: record.deploymentId,
+                assertCurrent: input.assertCurrent,
+              });
+              intakeContexts.add(context);
+              await host.invoke(context, {
+                workspaceId,
+                datasetId,
+                revision,
+                revisionSha256,
+                operationId: intakeOperationId(record),
+                input: body,
+                idempotencyKey: intakeRetryKey(record.deploymentId, input.rowId),
+                access: { kind: "app", appId: intakeAppId(record.deploymentId) },
+                signal: signal(input.signal),
+              });
+            });
+          });
         },
       },
       notifyExternalDatasetChanged(datasetId: string, revision?: number): void {

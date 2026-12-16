@@ -13,7 +13,7 @@ import {
   type PathShareSelector,
 } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
-import type { WorkspaceOwnerCheck } from "./storage/workspaces";
+import type { WorkspaceOwnerCheck, Workspaces } from "./storage/workspaces";
 import type { AgentAccessCheck, AgentConnectionRow } from "./storage/agentConnections";
 
 // One authority for a link route, from either credential share-web sends:
@@ -166,7 +166,7 @@ export function createLinkAuthorityResolver(input: {
     | "members"
     | "memberReach"
   > &
-    WorkspaceOwnerCheck;
+    WorkspaceOwnerCheck & { readonly workspaces: Pick<Workspaces, "intake"> };
   /** The account behind a member's or the owner's cookie. A fenced account is already refused. */
   resolveActor: ResolveActor;
   /** share-web's origin, which a member's request names. */
@@ -313,7 +313,11 @@ export function createLinkAuthorityResolver(input: {
     workspaceId: string,
     expected?: Pick<LinkAuthority, "effectiveSelector">,
   ): LinkAuthority => {
-    if (storage.members.roleOf(workspaceId, userId)?.role !== "owner")
+    // An intake's owner reads its records through its Collection, never as files.
+    if (
+      storage.members.roleOf(workspaceId, userId)?.role !== "owner" ||
+      storage.workspaces.intake(workspaceId)
+    )
       throw invalidLinkCapability();
     const files = fileSideOf({
       kind: "workspace",

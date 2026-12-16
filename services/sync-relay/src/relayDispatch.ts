@@ -1,3 +1,4 @@
+import type { BinaryLike } from "node:crypto";
 import type {
   AccountSession,
   ResolveAccountSession,
@@ -5,6 +6,7 @@ import type {
 } from "@dohc/workspace-auth/session";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import { notFound, relayError } from "./errors";
+import { intakeAllows, intakeWorkspaceOf } from "./intakeScope";
 import { parseRoute, type SyncRelayRoute } from "./relayRoute";
 import { RELAY_ROUTES, relayRouteDeclaration, type CallerTier } from "./relayRoutes";
 import { SYNC_RELAY_REQUEST_LOG } from "./requestLog";
@@ -59,6 +61,8 @@ export interface RelayCallers {
   /** The only owner check in dispatch. */
   owns(workspaceId: string, userId: string): boolean;
   grantedWorkspaceShare(shareId: string, userId: string): boolean;
+  /** The intake workspace the request reaches, or null. */
+  intakeWorkspace(request: Request, route: SyncRelayRoute): string | null;
   readonly issuesLinks: boolean;
 }
 
@@ -67,11 +71,13 @@ export function createRelayCallers({
   resolveActor,
   resolveDesktopSession,
   issuesLinks,
+  linkKey,
 }: {
   storage: SyncRelayStorage;
   resolveActor: ResolveActor;
   resolveDesktopSession: ResolveAccountSession | undefined;
   issuesLinks: boolean;
+  linkKey?: BinaryLike;
 }): RelayCallers {
   const owns = (workspaceId: string, userId: string) =>
     storage.workspaces.isOwnedBy(workspaceId, userId);
@@ -120,6 +126,7 @@ export function createRelayCallers({
           : null;
       return !!selector && "kind" in selector && selector.kind === "workspace";
     },
+    intakeWorkspace: (request, route) => intakeWorkspaceOf(storage, linkKey, request, route),
     issuesLinks,
   };
 }
@@ -142,18 +149,34 @@ export function createRelayDispatch(
       | ((request: Request, route: SyncRelayRoute, caller: unknown) => Promise<Response> | Response)
       | undefined;
     if (!handler) throw notFound();
+    // An intake workspace serves only its own routes, checked once the tier has
+    // authenticated. A handler authenticates its own callers.
+    const closedToIntake = () => {
+      if (!intakeAllows(route) && callers.intakeWorkspace(request, route) !== null)
+        throw notFound();
+    };
     const declaration = relayRouteDeclaration(route);
-    if (declaration.tier === "handler") return await handler(request, route, undefined);
+    if (declaration.tier === "handler") {
+      closedToIntake();
+      return await handler(request, route, undefined);
+    }
     const { workspaceId } = route as { workspaceId: string };
     if (declaration.tier === "desktop-owner") {
-      return await handler(request, route, await callers.desktopOwner(request, workspaceId));
+      const owner = await callers.desktopOwner(request, workspaceId);
+      closedToIntake();
+      return await handler(request, route, owner);
     }
     if (declaration.tier === "bearer") {
       const actor = await callers.bearer(request, workspaceId);
       if (actor.workspaceId !== workspaceId) throw notFound();
+      // On an intake, only its owner signs in to the routes it serves.
+      const intake = callers.intakeWorkspace(request, route);
+      if (intake !== null && (!intakeAllows(route) || !callers.owns(intake, actor.userId)))
+        throw notFound();
       return await handler(request, route, actor);
     }
     const actor = await callers.signedIn(request, route);
+    closedToIntake();
     if (declaration.issuesLink && request.method === "POST" && !callers.issuesLinks) {
       throw notFound();
     }

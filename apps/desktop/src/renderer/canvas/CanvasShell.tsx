@@ -71,6 +71,7 @@ import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./Canv
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile } from "./CanvasFile";
 import { CanvasHistory } from "./CanvasHistory";
+import { CanvasPublish, useIntakeDelivery } from "./CanvasPublish";
 import {
   canvasFolder,
   createCanvas,
@@ -106,6 +107,7 @@ type Sheet =
   | "style"
   | "records"
   | "connections"
+  | "publish"
   | "file"
   | "limit";
 const Preferences = z.object({
@@ -315,6 +317,9 @@ function Desk({
   const [archive, setArchive] = useState(false);
   const [filter, setFilter] = useState("");
   const [recordsFor, setRecordsFor] = useState<string>();
+  const [publishRoot, setPublishRoot] = useState<string>();
+  const delivery = useIntakeDelivery(workspace);
+  if (!delivery && sheet === "publish") setSheet(null);
   const [file, setFile] = useState("");
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
   const [creating, setCreating] = useState(false);
@@ -508,6 +513,7 @@ function Desk({
   function close() {
     navigateOnCreate.current = false;
     setQuick(undefined);
+    setPublishRoot(undefined);
     setRecordsFor(undefined);
     setSheet(null);
     setMenu(false);
@@ -525,6 +531,10 @@ function Desk({
   function show(next: Sheet) {
     close();
     setSheet(next);
+  }
+  function showPublish(path: string) {
+    show("publish");
+    setPublishRoot(path);
   }
   const toolbar = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -901,6 +911,7 @@ function Desk({
               }
               onExpand={(key) => setExpanded((old) => (old === key ? null : key))}
               onRemove={remove}
+              onPublish={delivery ? showPublish : undefined}
               onShowRecords={(key) => {
                 show("records");
                 setRecordsFor(key);
@@ -1384,6 +1395,11 @@ function Desk({
           />
         </Panel>
       )}
+      {sheet === "publish" && delivery && (
+        <Panel title={publishRoot ? "Publish app" : "Published apps"} close={close}>
+          <CanvasPublish workspaceId={workspaceId} appRoot={publishRoot} receive={delivery.retry} />
+        </Panel>
+      )}
       {sheet === "settings" && (
         <Panel title="Settings" close={close}>
           <div className="cv-prefs">
@@ -1430,6 +1446,15 @@ function Desk({
               <button className="cv-row" onClick={() => show("agents")}>
                 <Settings2 size={16} />
                 Agents
+              </button>
+            )}
+            {delivery && (
+              <button className="cv-row" onClick={() => show("publish")}>
+                <AppWindow size={16} />
+                Published apps
+                {delivery.value?.items.some((item) => item.problem) && (
+                  <small>Check delivery</small>
+                )}
               </button>
             )}
             <button className="cv-row" onClick={() => show("earlier")}>

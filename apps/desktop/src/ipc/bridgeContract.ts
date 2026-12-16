@@ -4700,7 +4700,50 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
 ]);
 export type AppViewEvent = z.infer<typeof AppViewEvent>;
 // A window opens, themes and closes apps only in the workspace open in it.
+const intakeHome = { workspaceId: WORKSPACE_ID };
+const intakeDigest = z.string().regex(/^[a-f0-9]{64}$/);
+const intakeReview = z.strictObject({
+  appRoot: SAFE_RELATIVE_PATH,
+  listName: z.string(),
+  action: z.string(),
+  fields: z.array(z.strictObject({ fieldId: z.string(), name: z.string(), required: z.boolean() })),
+  files: z.array(z.string()),
+});
+export const IntakeRequest = z.discriminatedUnion("action", [
+  z.strictObject({ ...intakeHome, action: z.literal("list") }),
+  z.strictObject({ ...intakeHome, action: z.literal("receive") }),
+  z.strictObject({ ...intakeHome, action: z.literal("review"), appRoot: SAFE_RELATIVE_PATH }),
+  z.strictObject({ ...intakeHome, action: z.literal("publish"), digest: intakeDigest }),
+  z.strictObject({ ...intakeHome, action: z.literal("link"), deploymentId: z.uuid() }),
+  z.strictObject({ ...intakeHome, action: z.literal("end"), deploymentId: z.uuid() }),
+]);
+export type IntakeRequest = z.infer<typeof IntakeRequest>;
+export const IntakeResult = z.strictObject({
+  account: z.strictObject({ serverUrl: z.string(), email: z.string() }).nullable(),
+  items: z.array(
+    intakeReview.extend({
+      deploymentId: z.uuid(),
+      serverUrl: z.string(),
+      accountMatches: z.boolean(),
+      phase: z.enum(["starting", "live", "draining"]),
+      problem: z.string().optional(),
+    }),
+  ),
+  review: intakeReview.extend({ digest: intakeDigest }).optional(),
+  link: z.strictObject({ url: z.string().url(), publicationId: intakeDigest }).optional(),
+});
+export type IntakeResult = z.infer<typeof IntakeResult>;
+
 export const appViewOperations = {
+  publishIntake: {
+    capabilityId: "app.intake.publish",
+    channel: "desktop:publish-intake",
+    payload: IntakeRequest,
+    result: IntakeResult,
+    guard: "active-workspace",
+    scope: "workspace",
+    inactiveMessage: "Open the original home to manage this published app.",
+  },
   appView: {
     capabilityId: "app.view",
     channel: "desktop:app-view",

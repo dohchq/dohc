@@ -49,6 +49,16 @@ export function collectionFilePresent(
 }
 
 function readPresence(storage: StorageContext, workspaceId: string, datasetId: string): boolean {
+  // An intake has no files: its pinned revision, once active, stands in for dataset.json.
+  if (
+    storage.db
+      .prepare(`SELECT 1 FROM sync_relay_intake_scopes i JOIN dohc_dataset_catalog c
+      ON c.workspace_id=i.workspace_id AND c.dataset_id=i.dataset_id
+      AND json_extract(c.revision_json,'$.revisionSha256')=i.revision_sha256
+      WHERE i.workspace_id=? AND i.dataset_id=?`)
+      .get(workspaceId, datasetId)
+  )
+    return true;
   const paths = collectionFilePaths(storage, workspaceId, datasetId);
   // The capability check already refuses a Collection this server doesn't keep.
   // A file at the approved path that names no Collection still counts, as it always has.

@@ -25,6 +25,7 @@
   "app.create",
   "app.detect",
   "app.frontend.verify",
+  "app.intake.publish",
   "app.island.update",
   "app.link.create",
   "app.local.check",

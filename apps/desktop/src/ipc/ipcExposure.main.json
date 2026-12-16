@@ -25,6 +25,7 @@
     "desktop:personal-agents",
     "desktop:app-preview",
     "desktop:visual-preview",
+    "desktop:publish-intake",
     "desktop:app-view",
     "desktop:app-view-event",
     "desktop:set-app-work-summary",
