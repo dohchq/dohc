@@ -5,10 +5,12 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { replayThroughShadow } from "./replay.ts";
 
-it("replays changed records in a 153-character workspace folder", () => {
+it("replays changed records in a 300-character workspace folder", () => {
   const parent = mkdtempSync(join(tmpdir(), "dohc-replay-"));
-  const workspaceRoot = join(parent, "w".repeat(153 - parent.length - 1));
-  expect(workspaceRoot).toHaveLength(153);
+  let workspaceRoot = parent;
+  while (workspaceRoot.length < 300)
+    workspaceRoot = join(workspaceRoot, "w".repeat(Math.min(100, 300 - workspaceRoot.length - 1)));
+  expect(workspaceRoot).toHaveLength(300);
   const directory = join(
     workspaceRoot,
     ".dohc",

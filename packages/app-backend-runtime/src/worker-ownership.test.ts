@@ -114,6 +114,21 @@ it("never deletes a directory whose ownership manifest is unknown", async () => 
   );
   expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
 });
+it("removes a worker folder whose creation stopped before its lock, and only that", async () => {
+  const root = await fixture(),
+    owner = owned(await acquireSupervisorOwnership(root)),
+    stopped = await owner.createDirectory(),
+    used = await owner.createDirectory();
+  owner.close();
+  // What a Windows folder too deep for the lock left: the manifest alone.
+  for (const path of [stopped, used]) await rm(join(path, ".dohc-worker-lock.sqlite"));
+  await writeFile(join(used, "app.sqlite"), "keep");
+  await expect(acquireSupervisorOwnership(root)).rejects.toThrow("ENOENT");
+  expect(await readFile(join(used, "app.sqlite"), "utf8")).toBe("keep");
+  await rm(used, { recursive: true });
+  owned(await acquireSupervisorOwnership(root));
+  expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
+});
 it.skipIf(process.platform === "win32").each(["session record", "lock", "worker's owner record"])(
   "refuses a %s another user could change, and removes nothing",
   async (kind) => {

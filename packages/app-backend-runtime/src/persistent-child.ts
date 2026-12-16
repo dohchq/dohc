@@ -42,6 +42,7 @@ import {
 } from "./persistent-protocol.js";
 import { assertReplayableSchema, authorizeMigration, verifyDatasetSchema } from "./migration.js";
 import { replayThroughShadow } from "./replay.js";
+import { sqliteFilePath } from "./sqlite-path.js";
 import { createMigrationPreviewReport } from "./migration-preview-report.js";
 import { acquireWorkerLease } from "./worker-ownership.js";
 import { createSearchSidecar, searchSpec } from "./search-sidecar.js";
@@ -345,7 +346,7 @@ function initialize(input: OpenRequest): DatasetCursor {
     closeSync(openSync(path, "wx", 0o600));
   }
   progress("opening the records");
-  db = new DatabaseSync(path, databaseOptions);
+  db = new DatabaseSync(sqliteFilePath(path), databaseOptions);
   // Disposable worker projection: the host journal holds authoritative durability, and snapshots checkpoint before copying.
   db.exec(
     `PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA hard_heap_limit=${SQLITE_HARD_HEAP_LIMIT_BYTES}; PRAGMA busy_timeout=0; PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;`,
@@ -754,8 +755,8 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       succeeded = false;
     try {
       closeSync(openSync(copyPath, "wx", 0o600));
-      db.prepare("VACUUM INTO ?").run(copyPath);
-      copy = new DatabaseSync(copyPath, databaseOptions);
+      db.prepare("VACUUM INTO ?").run(sqliteFilePath(copyPath));
+      copy = new DatabaseSync(sqliteFilePath(copyPath), databaseOptions);
       // Pure conversion helpers exist only in the disposable migration copy, never in app execution or the saved schema.
       copy.function("dohc_migration_number", { deterministic: true }, (value, group, decimal) =>
         typeof value === "string" && typeof group === "string" && typeof decimal === "string"
@@ -815,7 +816,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       progress("saving the changed records");
       closeSync(openSync(command.input.path, "wx", 0o600));
       outputReserved = true;
-      copy.prepare("VACUUM INTO ?").run(command.input.path);
+      copy.prepare("VACUUM INTO ?").run(sqliteFilePath(command.input.path));
       succeeded = true;
       return { path: command.input.path, cursor: { ...cursor }, ...(report ? { report } : {}) };
     } finally {

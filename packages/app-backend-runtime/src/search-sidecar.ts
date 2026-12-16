@@ -1,5 +1,6 @@
 import { closeSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { sqliteFilePath } from "./sqlite-path.js";
 import { DatabaseSync } from "node:sqlite";
 import { AppBackendLimitError, appBackendLimit } from "@dohc/security-contract/app-backend";
 import { decodeChangeset } from "./dataset-change-facts.js";
@@ -254,7 +255,7 @@ export function createSearchSidecar(input: {
   function build(app: DatabaseSync, table: number): void {
     if (!index) {
       closeSync(openSync(path, "wx", 0o600));
-      index = new DatabaseSync(path, { allowExtension: false });
+      index = new DatabaseSync(sqliteFilePath(path), { allowExtension: false });
       const pageSize = Number(index.prepare("PRAGMA page_size").get()!.page_size);
       index.exec(
         `PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=${Math.floor((2 * input.databaseBytes) / pageSize)};`,
@@ -347,7 +348,10 @@ export function createSearchSidecar(input: {
       !queue.length && at?.revision === cursor.revision && at.digest === cursor.digest;
     if (current && built()) return;
     // The app connection reads the last commit, which a read-only operation leaves as the cursor's records.
-    const app = new DatabaseSync(input.appPath, { readOnly: true, allowExtension: false });
+    const app = new DatabaseSync(sqliteFilePath(input.appPath), {
+      readOnly: true,
+      allowExtension: false,
+    });
     try {
       app.exec("PRAGMA trusted_schema=OFF; BEGIN");
       budget(databaseBytes(app) + queued, () => {

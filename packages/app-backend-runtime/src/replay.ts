@@ -1,5 +1,6 @@
 import { closeSync, openSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { sqliteFilePath } from "./sqlite-path.js";
 import { DatabaseSync, constants } from "node:sqlite";
 import { databaseBytes, HEARTBEAT_ROWS, reject, unbudgeted } from "./persistent-protocol.js";
 import type { CpuBudgets } from "./persistent-protocol.js";
@@ -121,7 +122,7 @@ export function replayThroughShadow(
     rebuilding = "rebuilding the dataset from the replay copy";
   try {
     steps.progress(staging);
-    shadow = new DatabaseSync(path, {
+    shadow = new DatabaseSync(sqliteFilePath(path), {
       allowExtension: false,
       enableForeignKeyConstraints: false,
       enableDoubleQuotedStringLiterals: false,
