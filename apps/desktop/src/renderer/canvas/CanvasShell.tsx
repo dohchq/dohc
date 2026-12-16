@@ -362,15 +362,11 @@ function Desk({
     key: references.join(","),
     load: () => resolveCards(workspaceId, references),
   });
-  const sources = useRef(new Map<string, Source>([["room", { kind: "room" }]]));
-  useEffect(() => {
-    if (lookup.value) {
-      for (const ref of references) {
-        const source = lookup.value.get(ref);
-        if (source) sources.current.set(ref, source);
-        else sources.current.delete(ref);
-      }
-    }
+  const sources = useRef(new Map<string, Source>());
+  useLayoutEffect(() => {
+    // Keep mounted guests across transient lookup failures. A successful
+    // answer replaces the entire cache, including unavailable references.
+    if (lookup.value) sources.current = new Map(lookup.value);
   }, [lookup.value]);
   const unresolved = !!lookup.value && lookup.value.size < references.length;
   useEffect(() => {
@@ -378,8 +374,8 @@ function Desk({
     const timer = setTimeout(() => void lookup.retry(), 1000);
     return () => clearTimeout(timer);
   }, [unresolved, lookup.retry, files]);
-  const sourceFor = (ref: string) =>
-    ref === "room" ? sources.current.get(ref) : (lookup.value ?? sources.current).get(ref);
+  const sourceFor = (ref: string): Source | undefined =>
+    ref === "room" ? { kind: "room" } : (lookup.value ?? sources.current).get(ref);
   useEffect(() => {
     if (lookup.error)
       report(

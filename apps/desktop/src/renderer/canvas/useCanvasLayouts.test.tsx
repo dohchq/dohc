@@ -3,6 +3,8 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { deferred } from "../../testing/deferred";
+import { draftFilesForTests } from "../orphanedDraftFiles.testHarness";
+import { clearStoredDrafts, loadDraftFiles } from "../orphanedDraftStorage";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { canvasFolder, newCanvas, type CanvasRecord, type Layout } from "./canvasStore";
@@ -10,6 +12,7 @@ import { useCanvasLayouts } from "./useCanvasLayouts";
 
 afterEach(() => {
   cleanup();
+  clearStoredDrafts();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
@@ -28,7 +31,10 @@ function fixture() {
   } as CanvasRecord["channel"];
   const marker = folderPath + "/canvas.dohc.json";
   const key = "home:recovery:" + id;
+  const store = draftFilesForTests();
   const desk = {
+    ...store.calls,
+    platform: "win32",
     disk: layout as Layout,
     async listChatChannels() {
       return { channels: [channel] };
@@ -45,14 +51,16 @@ function fixture() {
   };
   vi.stubGlobal("dohcDesktop", desk);
   const report = vi.fn();
-  const open = () =>
+  const open = (running: { key: string }[] = [], missing = false) =>
     renderHook(
       () =>
         useCanvasLayouts(
           "home",
           "home",
-          [{ layout: desk.disk, hash: JSON.stringify(desk.disk), channel }],
+          missing ? [] : [{ layout: desk.disk, hash: JSON.stringify(desk.disk), channel }],
           report,
+          missing ? [id] : [],
+          running,
         ),
       {
         wrapper: ({ children }: { children: ReactNode }) => (
@@ -66,7 +74,7 @@ function fixture() {
     z: 1,
     bounds: { x: 0, y: 0, width: 400, height: 350 },
   };
-  return { desk, report, id, marker, key, open, card, layout };
+  return { desk, report, id, marker, key, open, card, layout, store };
 }
 
 it("adopts a live placement, rejects a room substitution and recovers on a broad refresh without echo writes", async () => {
@@ -114,7 +122,8 @@ it("reconciles an event during a write and never rolls back the new save with a 
 });
 
 it("captures the newest edit before a crash, merges independent changes on restore and retires the copy", async () => {
-  const { desk, key, id, card, open } = fixture();
+  const { desk, store, id, card, open } = fixture();
+  await loadDraftFiles();
   const gate = deferred<void>();
   vi.spyOn(desk, "writeWorkspaceText").mockImplementationOnce(async () => {
     await gate.promise;
@@ -125,27 +134,28 @@ it("captures the newest edit before a crash, merges independent changes on resto
     first.result.current.edit(id, (l) => ({ ...l, title: "First" }));
     first.result.current.edit(id, (l) => ({ ...l, title: "Final" }));
   });
-  const captured = localStorage.getItem(
-    Object.keys(localStorage).find((k) => k.startsWith(key)) ?? key,
-  );
-  first.unmount();
-  await act(async () => gate.resolve());
-  expect(captured).toContain("Final");
+  try {
+    await waitFor(() => expect(store.rows()).toMatchObject([{ draft: { title: "Final" } }]));
+  } finally {
+    first.unmount();
+    await act(async () => gate.resolve());
+  }
+  localStorage.clear();
+  clearStoredDrafts();
+  await loadDraftFiles();
   desk.disk = { ...desk.disk, cards: [card] };
   const { result } = open();
   act(() => result.current.resolveDraft(result.current.recoveries[0]!, "restore"));
   await waitFor(() => expect(result.current.saving).toBe(0));
   expect(desk.disk).toMatchObject({ title: "Final", cards: [card] });
-  expect(Object.keys(localStorage).filter((k) => k.startsWith(key))).toEqual([]);
+  await waitFor(() => expect(store.files.size).toBe(0));
 });
 
 it("keeps exit blocked when disk and recovery storage fail, then drains on retry", async () => {
-  const { desk, id, open } = fixture();
+  const { desk, store, id, open } = fixture();
   const { result } = open();
   const writes = vi.spyOn(desk, "writeWorkspaceText").mockRejectedValue(Error("disk full"));
-  const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-    throw Error("quota");
-  });
+  store.fail(Error("quota"));
   try {
     act(() => result.current.edit(id, (l) => ({ ...l, title: "In memory" })));
     await waitFor(() => expect(result.current.saving).toBe(0));
@@ -153,12 +163,13 @@ it("keeps exit blocked when disk and recovery storage fail, then drains on retry
     expect(hasPendingEditorDrafts()).toBe(true);
   } finally {
     writes.mockRestore();
-    storage.mockRestore();
+    store.fail(null);
     await act(async () => {
       await settlePendingEditorDrafts();
     });
   }
   expect(hasPendingEditorDrafts()).toBe(false);
+  expect(store.rows()).toMatchObject([{ draft: { title: "In memory" } }]);
 });
 
 it("does not overwrite a conflicting title when a queued edit races an independent merge", async () => {
@@ -188,4 +199,74 @@ it("does not overwrite a conflicting title when a queued edit races an independe
   await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
   act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
   expect(result.current.records[0]!.layout.title).toBe("Third");
+});
+
+it("keeps legacy drafts separate from other homes and rooms and forgets only a reviewed copy", async () => {
+  const { key, layout, store, open, marker } = fixture();
+  const abandoned = { ...layout, title: "Abandoned" };
+  localStorage.setItem(key, JSON.stringify(abandoned));
+  const copy = {
+    workspaceId: "home",
+    version: "canvas-layout-1",
+    path: marker,
+    base: layout,
+    draft: { ...layout, title: "Newer" },
+  };
+  store.set(crypto.randomUUID(), JSON.stringify({ ...copy, workspaceId: "other" }));
+  store.set(
+    crypto.randomUUID(),
+    JSON.stringify({ ...copy, draft: { ...abandoned, roomId: "other" } }),
+  );
+  store.set(crypto.randomUUID(), JSON.stringify({ ...copy, draft: layout }));
+  await loadDraftFiles();
+  const { result } = open();
+  expect(result.current.recoveries).toMatchObject([{ draft: abandoned }]);
+  const newer = JSON.stringify(copy.draft);
+  localStorage.setItem(key, newer);
+  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
+  expect(localStorage.getItem(key)).toBe(newer);
+  expect(store.files.size).toBe(3);
+});
+
+it("waits for confirmation before an external removal can unmount a running app", async () => {
+  const { desk, id, card, open, marker } = fixture();
+  const app = { ...card, reference: "a".repeat(43) };
+  desk.disk = { ...desk.disk, cards: [app] };
+  const { result } = open([{ key: id + "/" + app.id }]);
+  desk.disk = { ...desk.disk, cards: [] };
+  act(() => result.current.refreshLayouts([marker]));
+  await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
+  expect(result.current.records[0]!.layout.cards).toEqual([app]);
+  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
+  expect(result.current.records[0]!.layout.cards).toEqual([]);
+});
+
+it("does not promise a recovery copy while a blocked device write is still pending", async () => {
+  const { desk, id, store, report, open } = fixture();
+  vi.spyOn(desk, "writeWorkspaceText").mockRejectedValue(Error("disk full"));
+  const release = store.hold();
+  const { result } = open();
+  try {
+    act(() => result.current.edit(id, (l) => ({ ...l, title: "Orders" })));
+    await waitFor(() => expect(result.current.saving).toBe(0));
+    expect(hasPendingEditorDrafts()).toBe(true);
+    expect(report).not.toHaveBeenCalled();
+  } finally {
+    release();
+  }
+  await waitFor(() => expect(report.mock.calls[0]?.[0]).toContain("A draft is available"));
+  expect(hasPendingEditorDrafts()).toBe(false);
+});
+
+it("rediscovers a repaired canvas without restarting and never rewrites a missing marker", async () => {
+  const { desk, layout, id, marker, open } = fixture();
+  const read = vi.spyOn(desk, "readWorkspaceText").mockRejectedValueOnce(Error("missing"));
+  const write = vi.spyOn(desk, "writeWorkspaceText");
+  const { result } = open([], true);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  expect(result.current.unavailable).toEqual([id]);
+  act(() => result.current.refreshLayouts(["notes.md", marker.toUpperCase().replace("/", "\\")]));
+  await waitFor(() => expect(result.current.records[0]?.layout).toEqual(layout));
+  expect(result.current.unavailable).toEqual([]);
+  expect(write).not.toHaveBeenCalled();
 });

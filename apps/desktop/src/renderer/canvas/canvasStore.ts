@@ -40,9 +40,9 @@ export const Layout = z.strictObject({
 export type Layout = z.infer<typeof Layout>;
 export type CanvasRecord = { layout: Layout; hash: string; channel: ChatChannelRecord };
 export const canvasFolder = (id: string) => "canvas-" + id;
-const marker = (id: string) => canvasFolder(id) + "/canvas.dohc.json";
+export const marker = (id: string) => canvasFolder(id) + "/canvas.dohc.json";
 export function markerId(path: string) {
-  const name = bridge().platform === "win32" ? path.toLowerCase() : path;
+  const name = bridge().platform === "win32" ? path.toLowerCase().replaceAll("\\", "/") : path;
   const folder = name.split("/")[0]!;
   return isCanvasFolder(folder) && name === folder + "/canvas.dohc.json"
     ? folder.slice("canvas-".length)
@@ -68,10 +68,16 @@ async function readLayout(workspaceId: string, id: string) {
     workspaceId,
     relativePath: marker(z.uuid().parse(id)),
   });
-  if (result.truncated) throw Error("This canvas is too large to open.");
-  const layout = Layout.parse(JSON.parse(result.text));
-  if (layout.id !== id) throw Error("The layout belongs to a different canvas.");
-  return { layout, hash: result.contentHash };
+  try {
+    if (result.truncated) throw Error("This canvas is too large to open.");
+    const layout = Layout.parse(JSON.parse(result.text));
+    if (layout.id !== id) throw Error("The layout belongs to a different canvas.");
+    return { layout, hash: result.contentHash };
+  } catch (cause) {
+    throw new OccupiedFolder("This folder contains a different or unreadable canvas layout.", {
+      cause,
+    });
+  }
 }
 
 export class OccupiedFolder extends Error {}

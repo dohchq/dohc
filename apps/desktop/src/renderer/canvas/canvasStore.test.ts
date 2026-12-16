@@ -147,6 +147,16 @@ it("retries a temporary marker read failure without abandoning the original room
   desk.files.delete(key);
   expect((await loadHome(home)).unavailable).toContain(plan.id);
 });
+it("leaves a damaged unfinished marker intact and permits a fresh creation", async () => {
+  const plan = newCanvas("Orders");
+  const folder = "canvas-" + plan.id;
+  desk.folders.add(folder);
+  const path = folder + "/canvas.dohc.json";
+  desk.files.set(path, "{");
+  await expect(createCanvas(home, plan)).rejects.toBeInstanceOf(OccupiedFolder);
+  expect(desk.files.get(path)).toBe("{");
+  expect(desk.channels.some((c) => c.folderPath === folder)).toBe(false);
+});
 it("rejects a foreign Room as an occupied folder on retry", async () => {
   const plan = newCanvas("Order");
   const first = await createCanvas(home, plan);
