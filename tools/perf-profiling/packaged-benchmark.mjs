@@ -839,7 +839,7 @@ try {
     launchStages.pageObservedMs = performance.now() - started;
     if (canvasSmoke) page.setDefaultTimeout(30000);
     const readiness = canvasSmoke
-      ? page.getByRole("button", { name: "Canvases", exact: true }).waitFor()
+      ? page.getByRole("button", { name: "Workspace menu", exact: true }).waitFor()
       : page.evaluate(observeStartupReadiness, startupTarget);
     // Window ownership verification and renderer observation run concurrently.
     // The launch failure path owns shutdown if either rejects.
@@ -949,11 +949,14 @@ try {
       view.locator('[data-current-canvas] [data-cv-kind="file"] .tiptap[contenteditable="true"]');
     const current = (view) =>
       view.locator("[data-current-canvas]").getAttribute("data-current-canvas");
-    const switcher = page.getByRole("button", { name: "Canvases", exact: true });
     async function create(title) {
-      await switcher.click();
-      await page.locator(".cv-pop").getByRole("button", { name: "New canvas" }).click();
-      await switcher.filter({ hasText: title }).waitFor();
+      if (await page.locator("[data-current-canvas]").count()) {
+        await page.getByRole("button", { name: "Workspace menu" }).click();
+        await page.getByRole("menuitem", { name: "New canvas" }).click();
+      } else {
+        await page.getByRole("button", { name: "New canvas" }).click();
+      }
+      await page.getByRole("region", { name: title, exact: true }).locator(".cv-stage").waitFor();
       await page.locator("[data-current-canvas] [data-canvas-room] textarea:focus").waitFor();
       const id = await current(page);
       if (!id) throw Error(`Missing canvas ID for ${title}`);
@@ -981,8 +984,10 @@ try {
       if ((await sha256(file)) !== savedSha256) throw Error(`small.md changed after ${phase}`);
       await view.screenshot({ path: join(runDir, `${phase}.png`) });
     }
-    await switcher.click();
-    await page.locator(".cv-option").getByRole("button", { name: "Canvas", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "Open canvases" })
+      .getByRole("button", { name: "Canvas", exact: true })
+      .click();
     await confirm(page, "reopen");
     data.canvasSmoke = { notes, other, file, edited, savedSha256 };
     await shutdown(runDir, fresh);

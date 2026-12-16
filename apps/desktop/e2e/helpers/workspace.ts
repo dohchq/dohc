@@ -324,8 +324,8 @@ export async function openWorkspaceFromFirstRun(
 export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
   const sheet = page.getByTestId("canvas-sync-sheet");
   if (!(await sheet.isVisible())) {
-    await page.getByRole("button", { name: "Canvas menu", exact: true }).click();
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace menu", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
     await page.getByTestId("canvas-settings-sync").click();
   }
   await expect(sheet).toBeVisible();
@@ -335,7 +335,7 @@ export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
 export async function openHomeFilesModal(page: Page): Promise<Locator> {
   const modal = page.getByTestId("canvas-home-files-modal");
   if (!(await modal.isVisible())) {
-    await page.getByRole("button", { name: "Canvas menu", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace menu", exact: true }).click();
     await page.getByTestId("canvas-menu-home-files").click();
   }
   await expect(modal).toBeVisible();
@@ -380,7 +380,7 @@ export async function createHomeNote(page: Page, title: string, body: string): P
 export async function openHomeHistory(page: Page): Promise<Locator> {
   const modal = page.getByTestId("canvas-home-history-modal");
   if (!(await modal.isVisible())) {
-    await page.getByRole("button", { name: "Canvas menu", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace menu", exact: true }).click();
     await page.getByTestId("canvas-menu-home-history").click();
   }
   await expect(modal).toBeVisible();
@@ -640,4 +640,19 @@ export async function openGraphView(page: Page): Promise<Locator> {
 
 export async function expectVisibleContent(page: Page, text: string | RegExp): Promise<void> {
   await expect(page.getByText(text).first()).toBeVisible();
+}
+
+export async function createCanvas(page: Page) {
+  const current = page.locator("[data-current-canvas]");
+  const before = (await current.count()) ? await current.getAttribute("data-current-canvas") : null;
+  if (before && !(await page.getByRole("navigation", { name: "Open canvases" }).count())) {
+    await page.getByRole("button", { name: "Workspace menu" }).click();
+    await page.getByRole("menuitem", { name: "New canvas", exact: true }).click();
+  } else {
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+  }
+  await expect(
+    page.locator(`[data-current-canvas]:not([data-current-canvas="${before}"]) .cv-stage`),
+  ).toBeVisible();
+  return (await current.getAttribute("aria-label"))!;
 }

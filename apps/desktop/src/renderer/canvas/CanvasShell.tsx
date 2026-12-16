@@ -17,7 +17,8 @@ import {
   ChevronDown,
   ChevronLeft,
   Cloud,
-  Ellipsis,
+  Copy,
+  Menu as MenuIcon,
   Files,
   FolderOpen,
   History,
@@ -56,11 +57,12 @@ import type {
 import type { NoticeTarget } from "../../notices/noticeTarget";
 import { z } from "zod";
 import { bridge } from "../bridge";
-import type { MenuItem } from "../ui/Menu";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
+import { Menu, type MenuEntry } from "../ui/Menu";
+import { useDismiss } from "../ui/useDismiss";
 import { dialogPanel, Overlay } from "../Overlay";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import type { PageEditor } from "../MarkdownView";
@@ -133,14 +135,13 @@ type FirstRunProps = {
   onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
 };
 type Sheet =
-  | { rename: string }
+  | { action: "rename" | "style"; canvas: string }
   | "settings"
   | "agents"
   | "earlier"
   | "add"
   | "find"
   | "history"
-  | "style"
   | "records"
   | "connections"
   | "publish"
@@ -165,14 +166,27 @@ type Confirmation = { title: string; detail: string; label: string; accept: () =
 const toggle = (ids: string[], id: string) =>
   ids.includes(id) ? ids.filter((i) => i !== id) : [id, ...ids];
 const blankCamera = { x: 0, y: 0, zoom: 1 };
-function starterLayout(records: CanvasRecord[], pending: Layout | null) {
-  if (pending?.cards.length) return pending;
+function starterLayout(records: CanvasRecord[], source?: Layout) {
   const used = new Set(records.map(({ layout }) => layout.title.toLowerCase()));
-  let title = "Canvas";
-  for (let n = 2; used.has(title.toLowerCase()); n++) title = "Canvas " + n;
+  let title = "";
+  for (let n = 1; ; n++) {
+    const suffix = (source ? " copy" : "") + (n === 1 ? "" : " " + n);
+    title =
+      (source?.title ?? "Canvas")
+        .slice(0, 64 - suffix.length)
+        .toWellFormed()
+        .trimEnd() + suffix;
+    if (!used.has(title.toLowerCase())) break;
+  }
+  if (source)
+    return {
+      ...newCanvas("Canvas"),
+      title,
+      cards: source.cards.map((card) => ({ ...card, id: crypto.randomUUID() })),
+    };
   const area = viewport({ width: window.innerWidth, height: window.innerHeight });
   return placeCards(
-    pending ?? { ...newCanvas(title), autoTitle: "available" },
+    { ...newCanvas(title), autoTitle: "available" },
     [{ source: { kind: "room" }, reference: "room" }],
     { x: 0, y: 0 },
     area,
@@ -448,9 +462,9 @@ function Desk({
   const [list, setList] = useState(false);
   const [menu, setMenu] = useState(false);
   const [archive, setArchive] = useState<"Settled" | "Deleted" | null>(null);
-  const renaming =
-    sheet && typeof sheet === "object" && records.find((r) => r.layout.id === sheet.rename);
-  if (sheet && typeof sheet === "object" && !renaming) setSheet(null);
+  const targeted = sheet && typeof sheet === "object" ? sheet : null;
+  const targetLayout = targeted && records.find((r) => r.layout.id === targeted.canvas)?.layout;
+  if (targeted && !targetLayout) setSheet(null);
   const [filter, setFilter] = useState("");
   const [recordsFor, setRecordsFor] = useState<string>();
   const [publishRoot, setPublishRoot] = useState<string>();
@@ -692,14 +706,19 @@ function Desk({
     show("publish");
     setPublishRoot(path);
   }
-  const toolbar = useRef<HTMLDivElement>(null);
+  const picker = useRef<HTMLDivElement>(null);
+  const pickerButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (list)
+      (picker.current?.querySelector("input") ?? picker.current)?.focus({ preventScroll: true });
+  }, [list, archive]);
+  useDismiss({
+    open: list,
+    container: picker,
+    trigger: pickerButton,
+    onClose: () => setList(false),
+  });
   useEffect(() => {
-    const outside = (e: PointerEvent) => {
-      if (!toolbar.current?.contains(e.target as Node)) {
-        setList(false);
-        setMenu(false);
-      }
-    };
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || sheet || confirm || document.querySelector('[aria-modal="true"]'))
         return;
@@ -723,10 +742,8 @@ function Desk({
         }
       }
     };
-    document.addEventListener("pointerdown", outside, true);
     window.addEventListener("keydown", key);
     return () => {
-      document.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("keydown", key);
     };
   }, [sheet, confirm, id, list, menu, expanded]);
@@ -783,12 +800,12 @@ function Desk({
     setExpanded(null);
     close();
   }
-  async function create() {
+  async function create(source?: Layout) {
     if (inFlight.current || !live.current) return;
     inFlight.current = true;
     setCreating(true);
     navigateOnCreate.current = true;
-    const plan = starterLayout(allRecords, creatingPlan.current);
+    const plan = creatingPlan.current ?? starterLayout(allRecords, source);
     creatingPlan.current = plan;
     const key = localKey + ":pending";
     try {
@@ -796,11 +813,13 @@ function Desk({
       const result = await createCanvas(workspaceId, plan);
       if (!live.current) return;
       const room = result.layout.cards.find((card) => card.reference === "room");
-      if (room) initializeRoomAgent(workspaceId, result.channel, latestSettings.current, report);
+      initializeRoomAgent(workspaceId, result.channel, latestSettings.current, report);
       localStorage.removeItem(key);
       creatingPlan.current = null;
       setPendingPlan(undefined);
       insert(result);
+      const style = source && prefs.styles?.[source.id];
+      if (style) setPrefs((p) => ({ ...p, styles: { ...p.styles, [plan.id]: style } }));
       if (navigateOnCreate.current) {
         select(plan.id);
         if (room) {
@@ -817,8 +836,9 @@ function Desk({
         localStorage.removeItem(key);
         report("Couldn’t use this folder. Try New canvas again.", cause);
       } else {
+        setPendingPlan(plan);
         report("Couldn’t create " + plan.title + ".", cause, () => {
-          if (creatingPlan.current === plan) void create();
+          if (creatingPlan.current === plan) void create(source);
         });
       }
     } finally {
@@ -840,7 +860,10 @@ function Desk({
         setExpanded(null);
       }
       close();
-      notice("Canvas settled.", () => select(canvas));
+      notice("Canvas settled.", () => {
+        if (id === canvas) select(canvas);
+        else setPrefs((p) => ({ ...p, settled: p.settled.filter((i) => i !== canvas) }));
+      });
     };
     const count = running.filter((v) => v.canvas === canvas).length;
     if (count || runFor(record))
@@ -884,7 +907,7 @@ function Desk({
     setConfirm({
       title: `Delete “${record.layout.title}”?`,
       detail:
-        "This moves the canvas to Deleted on all synced devices. Open apps will close. Save unfinished forms first. Files, lists, apps and the Room stay in your home. Restore it from Canvases → Deleted.",
+        "This moves the canvas to Deleted on all synced devices. Open apps will close. Save unfinished forms first. Files, lists, apps and the Room stay in your home. You can restore it from Deleted canvases.",
       label: "Delete",
       accept: () => void changeDeletion(record, true),
     });
@@ -897,7 +920,7 @@ function Desk({
   function pin(canvas: string) {
     setPrefs((p) => ({ ...p, pinned: toggle(p.pinned, canvas) }));
   }
-  function canvasActions(record: CanvasRecord): MenuItem[] {
+  function canvasActions(record: CanvasRecord): MenuEntry[] {
     const canvas = record.layout.id;
     const pinned = prefs.pinned.includes(canvas);
     return [
@@ -914,8 +937,23 @@ function Desk({
         id: "rename",
         label: "Rename",
         icon: <PenLine size={15} />,
-        onSelect: () => show({ rename: canvas }),
+        onSelect: () => show({ action: "rename", canvas }),
       },
+      {
+        id: "duplicate",
+        label: "Duplicate layout",
+        description: "Keep widgets linked to their sources and start a new Room.",
+        icon: <Copy size={15} />,
+        disabled: creating || !!pendingPlan,
+        onSelect: () => void create(record.layout),
+      },
+      {
+        id: "style",
+        label: "Canvas style",
+        icon: <Palette size={15} />,
+        onSelect: () => show({ action: "style", canvas }),
+      },
+      "separator",
       {
         id: "settle",
         label: "Settle canvas",
@@ -953,7 +991,10 @@ function Desk({
         Number(b.pinned) - Number(a.pinned) ||
         (positions.get(a.id) ?? -1) - (positions.get(b.id) ?? -1),
     );
-  const group = ordered.filter((tab) => tab.archive === archive);
+  const tabs = ordered.filter((tab) => !tab.archive);
+  const multiple = tabs.length > 1;
+  const createLabel = pendingPlan ? "Resume creating " + pendingPlan.title : "New canvas";
+  const group = archive ? ordered.filter((tab) => tab.archive === archive) : tabs;
   const filtered = group.filter((tab) =>
     tab.title.toLowerCase().includes(filter.trim().toLowerCase()),
   );
@@ -1102,6 +1143,166 @@ function Desk({
     },
     [records],
   );
+  const listTitle =
+    archive === "Settled" && !settledCount
+      ? "Unavailable canvases"
+      : (archive ?? "All") + " canvases";
+  const canvasList = list && (
+    <div className="cv-pop cv-glass" ref={picker} tabIndex={-1} role="group" aria-label={listTitle}>
+      <div className="cv-list-heading">
+        {archive && multiple && (
+          <button
+            className="cv-icon"
+            aria-label="Back to open canvases"
+            onClick={() => openGroup(null)}
+          >
+            <ChevronLeft size={15} />
+          </button>
+        )}
+        {listTitle}
+      </div>
+      {(group.length > 6 || filter) && (
+        <input
+          type="search"
+          aria-label="Filter canvases"
+          placeholder="Find a canvas"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+      )}
+      <section>
+        {filtered.map(({ record: r, pinned }) => {
+          const { layout } = r;
+          if (layout.deleted)
+            return (
+              <div key={layout.id} className="cv-option">
+                <button
+                  className="cv-row"
+                  aria-label={`Restore ${layout.title}`}
+                  onClick={() => void changeDeletion(r, false)}
+                >
+                  <RotateCcw size={15} />
+                  <span>{layout.title}</span>
+                  <small>Restore</small>
+                </button>
+              </div>
+            );
+          return (
+            <div key={layout.id} className="cv-option" data-active={layout.id === id}>
+              <button className="cv-row" onClick={() => select(layout.id)}>
+                {pinned ? <Pin size={14} /> : <span className="cv-disc" />}
+                <span>{layout.title}</span>
+                {runFor(r) && <small>Running</small>}
+                {id === layout.id && <Check size={14} />}
+              </button>
+              {archive ? (
+                <button
+                  className="cv-icon"
+                  aria-label={`Delete ${layout.title}`}
+                  onClick={() => confirmDelete(r)}
+                >
+                  <Trash2 size={14} />
+                </button>
+              ) : (
+                <button
+                  className="cv-icon"
+                  aria-label={pinned ? "Unpin" : "Pin"}
+                  onClick={() => pin(layout.id)}
+                >
+                  {pinned ? <PinOff size={14} /> : <Pin size={14} />}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </section>
+      {!archive && settledCount > 0 && (
+        <button className="cv-row" onClick={() => openGroup("Settled")}>
+          <Archive size={15} />
+          Settled <small>{settledCount}</small>
+        </button>
+      )}
+      {!archive && deleted.length > 0 && (
+        <button className="cv-row" onClick={() => openGroup("Deleted")}>
+          <Trash2 size={15} />
+          Deleted <small>{deleted.length}</small>
+        </button>
+      )}
+      {unavailableIds.length > 0 && (
+        <div>
+          <p>
+            Can’t open {unavailableIds.length} {unavailableIds.length === 1 ? "canvas" : "canvases"}
+            . Check that each folder contains its original canvas.dohc.json and belongs to the same
+            Room. If you moved a folder, put it back under its original name.
+          </p>
+          {unavailableIds.map((value) => (
+            <p className="select-text break-all" key={value}>
+              {canvasFolder(value)}
+            </p>
+          ))}
+          <button className="cv-btn" onClick={() => refreshLayouts()}>
+            Try again
+          </button>
+        </div>
+      )}
+    </div>
+  );
+  const workspaceActions: MenuEntry[] = [
+    {
+      id: "new",
+      label: createLabel,
+      icon: <Plus size={15} />,
+      disabled: creating,
+      onSelect: () => void create(),
+    },
+    ...(!multiple && (settledCount || unavailableIds.length)
+      ? [
+          {
+            id: "settled",
+            label: settledCount ? "Settled canvases" : "Unavailable canvases",
+            icon: <Archive size={15} />,
+            onSelect: () => openGroup("Settled"),
+          },
+        ]
+      : []),
+    ...(!multiple && deleted.length
+      ? [
+          {
+            id: "deleted",
+            label: "Deleted canvases",
+            icon: <Trash2 size={15} />,
+            onSelect: () => openGroup("Deleted"),
+          },
+        ]
+      : []),
+    "separator",
+    {
+      id: "files",
+      label: "Home files",
+      icon: <Files size={15} />,
+      testId: "canvas-menu-home-files",
+      onSelect: () => runtime.openHomeFiles(),
+    },
+    {
+      id: "history",
+      label: "Home history",
+      icon: <History size={15} />,
+      testId: "canvas-menu-home-history",
+      onSelect: () => runtime.openHomeHistory(),
+    },
+    {
+      id: "settings",
+      label: "Settings",
+      icon: <Settings2 size={15} />,
+      onSelect: () => show("settings"),
+    },
+  ];
+  if (current && !multiple)
+    workspaceActions.push(
+      "separator",
+      { section: current.layout.title },
+      ...canvasActions(current),
+    );
   const lastVersionEpochRef = useRef(runtime.versionEpoch);
   useEffect(() => {
     if (lastVersionEpochRef.current === runtime.versionEpoch) return;
@@ -1229,6 +1430,8 @@ function Desk({
             key={canvas}
             hidden={!visible}
             data-paper={prefs.styles?.[canvas] ?? "Paper"}
+            role="region"
+            aria-label={record.layout.title}
             data-current-canvas={visible ? canvas : undefined}
           >
             <CanvasStage
@@ -1410,7 +1613,7 @@ function Desk({
           </p>
           <button className="cv-primary" disabled={creating} onClick={() => void create()}>
             <Plus size={16} />
-            New canvas
+            {createLabel}
           </button>
           {files.some((entry) => !entry.path.endsWith("/canvas.dohc.json")) && (
             <button
@@ -1432,30 +1635,31 @@ function Desk({
           )}
         </div>
       )}
-      <div className="cv-top" ref={toolbar}>
+      <div className="cv-top">
         <div className="cv-bar">
-          <span className="cv-brand">
-            <DohcMark size={23} title="" />
-            dohc
-          </span>
-          <span className="cv-slash" aria-hidden>
-            /
-          </span>
-          <button
-            className="cv-switch"
-            onClick={() => {
-              setList(!list);
-              setArchive(null);
-              setMenu(false);
-              setFilter("");
-            }}
-            aria-expanded={list}
-            aria-label="Canvases"
-          >
-            <span>{current?.layout.title ?? "Canvases"}</span>
-            <ChevronDown size={13} />
-          </button>
+          <Menu
+            label="Workspace menu"
+            topLayer
+            align="start"
+            width={245}
+            open={menu}
+            onOpenChange={setMenu}
+            items={workspaceActions}
+            trigger={(trigger) => (
+              <button {...trigger} className="cv-brand" aria-label="Workspace menu">
+                <DohcMark size={23} title="" />
+                dohc
+                <ChevronDown size={14} />
+              </button>
+            )}
+          />
+          {!multiple && current && (
+            <span className="cv-single-title" title={current.layout.title}>
+              {current.layout.title}
+            </span>
+          )}
         </div>
+        {!multiple && canvasList}
         <span className="cv-saving" role="status">
           {creating ? "Creating…" : saving ? "Saving…" : ""}
           {recovery && later === review && (
@@ -1488,7 +1692,7 @@ function Desk({
                 className="cv-icon"
                 title="Canvas style"
                 aria-label="Canvas style"
-                onClick={() => show("style")}
+                onClick={() => show({ action: "style", canvas: id })}
               >
                 <Palette size={17} />
               </button>
@@ -1502,160 +1706,7 @@ function Desk({
               </button>
             </>
           )}
-          <button
-            className="cv-icon"
-            title="Canvas menu"
-            aria-label="Canvas menu"
-            aria-expanded={menu}
-            onClick={() => {
-              setMenu(!menu);
-              setList(false);
-            }}
-          >
-            <Ellipsis size={18} />
-          </button>
         </div>
-        {list && (
-          <div className="cv-pop cv-glass">
-            {archive ? (
-              <button className="cv-row" onClick={() => openGroup(null)}>
-                <ChevronLeft size={15} />
-                {archive}
-              </button>
-            ) : (
-              <button className="cv-row" disabled={creating} onClick={() => void create()}>
-                <Plus size={16} />
-                New canvas
-              </button>
-            )}
-            {(group.length > 6 || filter) && (
-              <input
-                type="search"
-                aria-label="Filter canvases"
-                placeholder="Find a canvas"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-              />
-            )}
-            <section>
-              {filtered.map(({ record: r, pinned }) => {
-                const { layout } = r;
-                if (layout.deleted)
-                  return (
-                    <div key={layout.id} className="cv-option">
-                      <button
-                        className="cv-row"
-                        aria-label={`Restore ${layout.title}`}
-                        onClick={() => void changeDeletion(r, false)}
-                      >
-                        <RotateCcw size={15} />
-                        <span>{layout.title}</span>
-                        <small>Restore</small>
-                      </button>
-                    </div>
-                  );
-                return (
-                  <div key={layout.id} className="cv-option" data-active={layout.id === id}>
-                    <button className="cv-row" onClick={() => select(layout.id)}>
-                      {pinned ? <Pin size={14} /> : <span className="cv-disc" />}
-                      <span>{layout.title}</span>
-                      {runFor(r) && <small>Running</small>}
-                      {id === layout.id && <Check size={14} />}
-                    </button>
-                    {archive ? (
-                      <button
-                        className="cv-icon"
-                        aria-label={`Delete ${layout.title}`}
-                        onClick={() => confirmDelete(r)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    ) : (
-                      <button
-                        className="cv-icon"
-                        aria-label={pinned ? "Unpin" : "Pin"}
-                        onClick={() => pin(layout.id)}
-                      >
-                        {pinned ? <PinOff size={14} /> : <Pin size={14} />}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </section>
-            {!archive && settledCount > 0 && (
-              <button className="cv-row" onClick={() => openGroup("Settled")}>
-                <Archive size={15} />
-                Settled <small>{settledCount}</small>
-              </button>
-            )}
-            {!archive && deleted.length > 0 && (
-              <button className="cv-row" onClick={() => openGroup("Deleted")}>
-                <Trash2 size={15} />
-                Deleted <small>{deleted.length}</small>
-              </button>
-            )}
-            {unavailableIds.length > 0 && (
-              <div>
-                <p>
-                  Can’t open {unavailableIds.length}{" "}
-                  {unavailableIds.length === 1 ? "canvas" : "canvases"}. Check that each folder
-                  contains its original canvas.dohc.json and belongs to the same Room. If you moved
-                  a folder, put it back under its original name.
-                </p>
-                {unavailableIds.map((value) => (
-                  <p className="select-text break-all" key={value}>
-                    {canvasFolder(value)}
-                  </p>
-                ))}
-                <button className="cv-btn" onClick={() => refreshLayouts()}>
-                  Try again
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-        {menu && (
-          <div className="cv-pop cv-menu cv-glass">
-            {current &&
-              canvasActions(current).map((action) => (
-                <button
-                  key={action.id}
-                  className={action.danger ? "cv-row cv-danger" : "cv-row"}
-                  onClick={action.onSelect}
-                >
-                  {action.icon}
-                  {action.label}
-                </button>
-              ))}
-            <button
-              className="cv-row"
-              data-testid="canvas-menu-home-files"
-              onClick={() => {
-                close();
-                runtime.openHomeFiles();
-              }}
-            >
-              <Files size={15} />
-              Home files
-            </button>
-            <button
-              className="cv-row"
-              data-testid="canvas-menu-home-history"
-              onClick={() => {
-                close();
-                runtime.openHomeHistory();
-              }}
-            >
-              <History size={15} />
-              Home history
-            </button>
-            <button className="cv-row" onClick={() => show("settings")}>
-              <Settings2 size={16} />
-              Settings
-            </button>
-          </div>
-        )}
       </div>
       {ctx && id && (
         <CanvasFooter
@@ -1665,9 +1716,25 @@ function Desk({
           expanded={!!expanded}
           focusMode={focusMode}
           toggleFocus={() => setFocusMode((v) => !v)}
-          tabs={ordered.filter((tab) => !tab.archive)}
+          tabs={tabs}
           moveCanvas={moveCanvas}
-          create={create}
+          picker={
+            <>
+              <button
+                className="cv-icon cv-all"
+                aria-label="All canvases"
+                title="All canvases"
+                ref={pickerButton}
+                aria-expanded={list}
+                onClick={() => (list ? setList(false) : openGroup(null))}
+              >
+                <MenuIcon size={17} />
+              </button>
+              {canvasList}
+            </>
+          }
+          create={() => void create()}
+          createLabel={createLabel}
           creating={creating}
           add={(section) => {
             show("add");
@@ -1710,12 +1777,15 @@ function Desk({
       )}
       {!runtime.workspaceStopped && (
         <>
-          {sheet === "style" && id && (
+          {targeted?.action === "style" && targetLayout && (
             <Panel title="Canvas style" close={close}>
               <CanvasStyle
-                current={prefs.styles?.[id] ?? "Paper"}
+                current={prefs.styles?.[targetLayout.id] ?? "Paper"}
                 change={(style) => {
-                  setPrefs((before) => ({ ...before, styles: { ...before.styles, [id]: style } }));
+                  setPrefs((before) => ({
+                    ...before,
+                    styles: { ...before.styles, [targetLayout.id]: style },
+                  }));
                   close();
                 }}
               />
@@ -1748,7 +1818,7 @@ function Desk({
               />
             </Panel>
           )}
-          {renaming && (
+          {targeted?.action === "rename" && targetLayout && (
             <Panel title="Rename canvas" close={close}>
               <form
                 className="cv-form"
@@ -1756,7 +1826,7 @@ function Desk({
                   e.preventDefault();
                   const title = String(new FormData(e.currentTarget).get("title")).trim();
                   if (!title) return;
-                  edit(renaming.layout.id, (v) => ({ ...v, title, autoTitle: undefined }));
+                  edit(targetLayout.id, (v) => ({ ...v, title, autoTitle: undefined }));
                   close();
                 }}
               >
@@ -1767,7 +1837,7 @@ function Desk({
                   maxLength={64}
                   aria-label="Canvas name"
                   placeholder="Canvas name"
-                  defaultValue={renaming.layout.title}
+                  defaultValue={targetLayout.title}
                 />
                 <button className="cv-primary">Save</button>
               </form>

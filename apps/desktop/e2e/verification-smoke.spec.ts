@@ -28,8 +28,8 @@ test("@verification-smoke the canvas desktop opens a local folder and remembers 
     await expect(composer).toBeFocused();
     await expect(page.getByRole("button", { name: "Set up an agent", exact: true })).toBeVisible();
     await page.keyboard.type("Plan my display");
-    await page.getByRole("button", { name: "Canvas menu" }).click();
-    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace menu" }).click();
+    await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
     await page.getByLabel("Canvas name").fill("Print fair");
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await page.getByRole("button", { name: "Add", exact: true }).click();
@@ -60,7 +60,7 @@ test("@verification-smoke the canvas desktop opens a local folder and remembers 
     await desktop.close();
     desktop = null;
     desktop = await launch();
-    await expect(desktop.page.getByRole("button", { name: "Canvases" })).toHaveText("Print fair");
+    await expect(desktop.page.locator("[data-current-canvas]")).toHaveAccessibleName("Print fair");
     await expect(desktop.page.getByTestId("chats-lane-composer")).toHaveValue("Plan my display");
     await expect(desktop.page.getByTestId("markdown-editor")).toContainText(
       "Original. Saved from canvas.",
@@ -99,8 +99,9 @@ test("@verification-smoke New canvas starts a focused Room and keeps each conver
     await page.getByRole("menuitemradio", { name: "No agent", exact: true }).click();
     await button("Zoom out").click();
     await expect(page.locator("#cv-reset")).toHaveText("83%");
-    await button("New canvas").click();
-    await expect(button("Canvases")).toHaveText("Canvas 2");
+    await button("Workspace menu").click();
+    await page.getByRole("menuitem", { name: "New canvas" }).click();
+    await expect(page.locator(".cv-tabs [aria-current=page]")).toHaveText("Canvas 2");
     await expect(input).toBeFocused();
     await expect(input).toHaveValue("");
     await expect(button("Room agent, Nova")).toBeVisible();
@@ -113,6 +114,9 @@ test("@verification-smoke New canvas starts a focused Room and keeps each conver
     await expect(button("Canvas")).toBeFocused();
     await page.keyboard.press("Alt+ArrowLeft");
     await expect(tabs).toHaveText(["Canvas", "Canvas 2"]);
+    await button("All canvases").click();
+    await expect(page.locator(".cv-option .cv-row")).toHaveText(["Canvas", "Canvas 2"]);
+    await page.keyboard.press("Escape");
     await button("Canvas").click();
     await expect(button("Room agent, No agent")).toBeVisible();
     await expect(input).toHaveValue("Design a flyer");
@@ -152,6 +156,79 @@ test("@artifact-proof a failing run keeps its desktop evidence", async () => {
     await expect(desktop.page.getByTestId("first-run-open-share")).toBeVisible();
     await desktop.page.evaluate(() => console.log("verification-artifact-sentinel"));
     expect("intentional artifact probe").toBe("failure required");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@verification-smoke canvas tabs manage the chosen layout without switching away", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "proof.md", contents: "# Shared note\n" }]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+    const tabs = page.getByRole("navigation", { name: "Open canvases" });
+    const active = tabs.locator('[aria-current="page"]');
+    await button("Open an existing folder").click();
+    await button("New canvas").click();
+    await expect(button("Add")).toBeVisible();
+    await expect(tabs).toHaveCount(0);
+    await expect(page.locator(".cv-top").getByRole("button", { name: "Canvases" })).toHaveCount(0);
+    await button("Add").click();
+    await page.getByLabel("Search library").fill("proof.md");
+    await page.getByRole("button", { name: /^Add proof\.md, file/ }).click();
+    await expect(page.getByTestId("markdown-editor")).toContainText("Shared note");
+    const draft = page.getByTestId("chats-lane-composer");
+    await draft.fill("Keep this here");
+    await button("Workspace menu").click();
+    await item("Duplicate layout").click();
+    await expect(active).toHaveText("Canvas copy");
+    await expect(draft).toHaveValue("");
+    await expect(page.getByTestId("markdown-editor")).toContainText("Shared note");
+    await button("New canvas").click();
+    await expect(active).toHaveText("Canvas 2");
+    const original = tabs.getByRole("button", { name: "Canvas", exact: true });
+    await original.click({ button: "right" });
+    await item("Rename").click();
+    await page.getByLabel("Canvas name").fill("Studio");
+    await button("Save").click();
+    await expect(active).toHaveText("Canvas 2");
+    const studio = tabs.getByRole("button", { name: "Studio" });
+    await studio.press("Shift+F10");
+    await item("Pin").click();
+    await expect(tabs.getByRole("button").first()).toHaveText("Studio");
+    await studio.click({ button: "right" });
+    await item("Canvas style").click();
+    await button("Mint").click();
+    await expect(studio.locator("i")).toHaveAttribute("data-swatch", "Mint");
+    await expect(active).toHaveText("Canvas 2");
+    for (const name of ["Studio", "Canvas copy"]) {
+      await tabs.getByRole("button", { name, exact: true }).click({ button: "right" });
+      await item("Settle canvas").click();
+      await expect(page.locator("[data-current-canvas]")).toHaveAccessibleName("Canvas 2");
+    }
+    await expect(tabs).toHaveCount(0);
+    await button("Workspace menu").click();
+    await item("Settled canvases").click();
+    await page.locator(".cv-option").getByRole("button", { name: "Studio", exact: true }).click();
+    await expect(active).toHaveText("Studio");
+    await expect(draft).toHaveValue("Keep this here");
+    await button("All canvases").click();
+    await page.locator(".cv-option").getByRole("button", { name: "Canvas 2" }).click();
+    await expect(active).toHaveText("Canvas 2");
+    await active.click({ button: "right" });
+    await item("Rename").click();
+    await page.getByLabel("Canvas name").fill("Shop\t2026");
+    await button("Save").click();
+    await active.click({ button: "right" });
+    await item("Duplicate layout").click();
+    await expect(active).toHaveText("Shop 2026 copy");
+    await expect(button("New canvas")).toBeEnabled();
+    expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
