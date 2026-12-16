@@ -4,7 +4,7 @@ import { join, resolve, relative } from "node:path";
 import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { launchDesktopApp, desktopRoot } from "./helpers/desktopApp";
-import { cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
+import { createCanvas, cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
 
 const first =
   "Build an editable Requests form headed “Ask the garden team” and a private Requests list. Use required Name and Request text fields, without defaults or uniqueness. Keep the list read owner-only. Use createForm and bind the form only to records.create, a link-eligible create operation for those two fields. Verify the frontend and put both on this canvas. Leave approval and publication to me.";
@@ -14,14 +14,7 @@ const currentRoom = (page: Page) => page.locator("[data-current-canvas] [data-ca
 const composer = (page: Page) => currentRoom(page).getByTestId("chats-lane-composer");
 
 async function ask(page: Page, name: string, prompt: string) {
-  const current = page.locator("[data-current-canvas]");
-  const previous = (await current.count())
-    ? await current.getAttribute("data-current-canvas")
-    : null;
-  await page.getByRole("button", { name: "New canvas", exact: true }).click();
-  await expect(
-    page.locator('[data-current-canvas]:not([data-current-canvas="' + previous + '"]) .cv-stage'),
-  ).toBeVisible();
+  await createCanvas(page);
   const box = composer(page);
   await expect(box).toBeFocused();
   const agent = currentRoom(page).getByRole("button", { name: "Room agent, Nova", exact: true });
@@ -86,7 +79,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     expect(relative(await realpath(workspace.baseDir), await realpath(root))).not.toMatch(
       /^(?:\.\.|[a-z]:)/i,
     );
-    const active = (p: Page) => p.locator(".cv-tabs [aria-current=page] span");
+    const active = (p: Page) => p.locator(".cv-single-title, .cv-tabs [aria-current=page] span");
     await ask(page, "Nova", first);
     const box = composer(page);
     await box.fill("Hold this thought");

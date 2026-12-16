@@ -246,8 +246,8 @@ describe("switch during deletion", () => {
   }
 
   async function openCanvasSyncSettings() {
-    fireEvent.click(await screen.findByRole("button", { name: "Canvas menu" }));
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Workspace menu" }));
+    fireEvent.click(screen.getByText("Settings"));
     fireEvent.click(screen.getByTestId("canvas-settings-sync"));
     return screen.findByTestId("settings-row-account");
   }
@@ -267,7 +267,7 @@ describe("switch during deletion", () => {
       expect(shell).not.toBe(shellA);
       expect(shell.dataset.ready).toBe("true");
     });
-    await screen.findByRole("button", { name: "Canvases" });
+    await screen.findByRole("button", { name: "Workspace menu" });
     expect(bridge.openWorkspace).toHaveBeenLastCalledWith({
       workspaceId: OTHER_WORKSPACE.workspaceId,
     });

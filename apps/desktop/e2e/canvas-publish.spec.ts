@@ -18,6 +18,7 @@ import {
 } from "./helpers/sharedDatasetBrowser";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
+  createCanvas,
   activeWorkspace,
   cleanupDesktopWorkspace,
   createTempWorkspace,
@@ -199,20 +200,6 @@ window.addEventListener("message",event=>{
     };
 
     // --- Canvas helpers --------------------------------------------------
-    const tabs = () => page.getByRole("navigation", { name: "Open canvases" }).getByRole("button");
-    /** Makes a canvas whether the shell names it first or creates it straight away. */
-    const newCanvas = async (title: string) => {
-      const before = await tabs().allTextContents();
-      await page.getByRole("button", { name: "New canvas", exact: true }).first().click();
-      const name = page.getByLabel("Canvas name");
-      await expect(name.or(tabs().nth(before.length))).toBeVisible();
-      if (await name.isVisible()) {
-        await name.fill(title);
-        await page.getByRole("button", { name: "Create", exact: true }).click();
-      }
-      await expect(tabs()).toHaveCount(before.length + 1);
-      return (await tabs().allTextContents()).find((name) => !before.includes(name))!;
-    };
     const showCanvas = async (name: string) => {
       const tab = page
         .getByRole("navigation", { name: "Open canvases" })
@@ -322,7 +309,7 @@ window.addEventListener("message",event=>{
 
     const { shop, fair, roomId } =
       await test.step("Place the same list on Shop and Print fair, with the app, a file and Room on Shop", async () => {
-        const shop = await newCanvas("Shop");
+        const shop = await createCanvas(page);
         await addFromLibrary(LIST, /^Add Requests .+, table/);
         await addFromLibrary(APP, new RegExp(`^Add .+, app, ${APP}$`));
         await addFromLibrary("plans.md", /^Add plans\.md, file/);
@@ -337,7 +324,7 @@ window.addEventListener("message",event=>{
         privateIds.push(layout.id, layout.roomId, layout.channelName);
         await runDohcCli(workspace, ["chat", "post", layout.channelName, "--", canaries.room]);
         await expect(widget("table")).toContainText(canaries.row);
-        const fair = await newCanvas("Print fair");
+        const fair = await createCanvas(page);
         await addFromLibrary(LIST, /^Add Requests .+, table/);
         await expect(widget("table")).toContainText(canaries.row);
         await expect(widget("app")).toHaveCount(0);
@@ -455,7 +442,9 @@ window.addEventListener("message",event=>{
       desktop = await launch();
       page = desktop.page;
       await waitForCliEndpoint(workspace.homeDir);
-      await expect(tabs()).toHaveCount(2);
+      await expect(
+        page.getByRole("navigation", { name: "Open canvases" }).getByRole("button"),
+      ).toHaveCount(2);
       await expect
         .poll(() => writes.filter((write) => write.includes('"expectedVersion"')).length)
         .toBeGreaterThanOrEqual(3);

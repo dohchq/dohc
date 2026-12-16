@@ -10,6 +10,7 @@ import {
   newRecordPanel,
 } from "./helpers/dataCollection";
 import {
+  createCanvas,
   activeWorkspace,
   cleanupDesktopWorkspace,
   createTempWorkspace,
@@ -21,22 +22,9 @@ import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 const launch = (workspace: TempWorkspace) => launchDesktopApp({ workspace });
 const button = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
-const tabs = (page: Page) =>
-  page.getByRole("navigation", { name: "Open canvases" }).getByRole("button");
 const widget = (page: Page, name: string) => page.getByRole("article", { name, exact: true });
 type View = "Table" | "Board" | "Calendar";
 
-async function newCanvas(page: Page, index: number) {
-  await button(page, "New canvas").click();
-  const name = page.getByLabel("Canvas name");
-  await name.or(tabs(page).nth(index)).waitFor();
-  if (await name.isVisible()) {
-    await name.fill(index === 0 ? "Shop" : "Print fair");
-    await button(page, "Create").click();
-  }
-  await expect(tabs(page)).toHaveCount(index + 1);
-  return (await tabs(page).and(page.locator('[aria-current="page"]')).innerText()).trim();
-}
 const tab = (page: Page, name: string) =>
   button(page.getByRole("navigation", { name: "Open canvases" }), name);
 
@@ -113,7 +101,7 @@ test("canvas lists share edits across canvases and keep the source after removal
     let { page } = desktop;
     await page.getByLabel("Folder name").fill("Studio");
     await button(page, "Create home").click();
-    const firstTab = await newCanvas(page, 0);
+    const firstTab = await createCanvas(page);
     const board = await createList(page, "Board", "Orders");
     await addCard(board, "New record in Doing", "Blue print");
     const root = await page.evaluate(
@@ -140,7 +128,7 @@ test("canvas lists share edits across canvases and keep the source after removal
     await expect(orders).toHaveCount(1);
     await addCard(orders, "New record", "Green print");
     await expect(orders.locator(".rbc-event")).toContainText("Green print");
-    const secondTab = await newCanvas(page, 1);
+    const secondTab = await createCanvas(page);
     const table = await place(page, "Table", "Orders");
     const names = await fieldCells(table, "Name");
     await expect(names).toHaveCount(2);
@@ -190,7 +178,7 @@ test("canvas lists add Status to a calendar and reuse a CLI list in an attached 
     desktop = await launch(workspace);
     const { page } = desktop;
     await button(page, "Open an existing folder").click();
-    await newCanvas(page, 0);
+    await createCanvas(page);
     const calendar = await createList(page, "Calendar", "Deliveries", true);
     await expect(calendar.locator(".rbc-month-view")).toBeVisible();
     await settings(calendar, "Fields and names");
@@ -232,7 +220,7 @@ test("canvas lists add Status to a calendar and reuse a CLI list in an attached 
       }),
       "--as-agent",
     ]);
-    await newCanvas(page, 1);
+    await createCanvas(page);
     const supplies = await place(page, "Table", "Supplies");
     await createRecord(supplies, "Paper");
     await page.keyboard.press("Escape");

@@ -197,7 +197,6 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
     ).channel;
   }
   if (layout.roomId) return { layout, hash, channel };
-  // A pending creation from the naming dialog can have an empty first marker.
   const cards = layout.cards.length ? layout.cards : plan.cards;
   const finished = { ...layout, cards, roomId: identity(channel) };
   return { layout: finished, channel, hash: await saveCanvas(workspaceId, finished, hash) };

@@ -6,6 +6,7 @@ import {
   FileUp,
   MessageCircle,
   Plus,
+  Pin,
   ScanEye,
   StickyNote,
   Table2,
@@ -13,7 +14,7 @@ import {
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
 import { isContextMenuKey } from "../ui/keys";
-import { Menu, type MenuItem } from "../ui/Menu";
+import { Menu, type MenuEntry } from "../ui/Menu";
 import { importCanvasFiles } from "./canvasImport";
 import type { CanvasContext } from "./types";
 
@@ -70,6 +71,8 @@ export function CanvasFooter({
   ctx,
   id,
   tabs,
+  picker,
+  createLabel,
   moveCanvas,
   select,
   create,
@@ -85,7 +88,9 @@ export function CanvasFooter({
   ctx: CanvasContext;
   id: string;
   expanded: boolean;
-  tabs: { id: string; title: string; style?: Style; pinned: boolean; actions: () => MenuItem[] }[];
+  picker: ReactNode;
+  createLabel: string;
+  tabs: { id: string; title: string; style?: Style; pinned: boolean; actions: () => MenuEntry[] }[];
   moveCanvas: (from: string, to: string) => void;
   select: (id: string) => void;
   create: () => void;
@@ -94,6 +99,7 @@ export function CanvasFooter({
   children: ReactNode;
 }) {
   const current = useRef<HTMLButtonElement>(null);
+  const currentIndex = tabs.findIndex((tab) => tab.id === id);
   const plus = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [menu, setMenu] = useState<{
@@ -110,16 +116,17 @@ export function CanvasFooter({
     setDragging(undefined);
     setOver(undefined);
   }
+  useLayoutEffect(() => {
+    current.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    setOpen(false);
+    setMenu(undefined);
+  }, [id, currentIndex, ctx.title, tabs.length, focusMode]);
   const moved = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     moved.current?.focus();
     moved.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     moved.current = null;
   }, [tabs]);
-  useLayoutEffect(() => {
-    current.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    setOpen(false);
-  }, [id, tabs.length, focusMode]);
   const actions = [
     { label: "Sticky note", icon: StickyNote, run: () => void createSticky(ctx) },
     { label: "Room", icon: MessageCircle, run: () => ctx.open({ kind: "room" }) },
@@ -127,9 +134,11 @@ export function CanvasFooter({
     { label: "Table", icon: Table2, run: () => add("Table") },
     { label: "From device", icon: FileUp, run: () => void importCanvasFiles(ctx) },
   ];
-  return (
-    <footer className="cv-footer">
+  function renderStrip() {
+    if (tabs.length < 2) return null;
+    return (
       <div className="cv-strip">
+        {picker}
         <nav className="cv-tabs" aria-label="Open canvases">
           {tabs.map((tab, index) => {
             const canDrop = source !== index && tabs[source]?.pinned === tab.pinned;
@@ -168,6 +177,7 @@ export function CanvasFooter({
                 onContextMenu={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
+                  event.currentTarget.focus({ preventScroll: true });
                   setMenu({
                     id: tab.id,
                     at: { x: event.clientX, y: event.clientY },
@@ -195,6 +205,7 @@ export function CanvasFooter({
               >
                 <i aria-hidden data-swatch={tab.style} />
                 <span>{tab.title}</span>
+                {tab.pinned && <Pin size={12} aria-hidden />}
                 {focusMode && tab.id === id && <ChevronDown className="cv-more-tabs" size={13} />}
               </button>
             );
@@ -206,7 +217,7 @@ export function CanvasFooter({
             label={target.title}
             open
             topLayer
-            width={180}
+            width={245}
             at={menu.at}
             fromKeyboard={menu.keyboard}
             onOpenChange={() => setMenu(undefined)}
@@ -215,14 +226,19 @@ export function CanvasFooter({
         )}
         <button
           className="cv-icon cv-new"
-          aria-label="New canvas"
+          aria-label={createLabel}
           disabled={creating}
-          title="New canvas"
+          title={createLabel}
           onClick={create}
         >
           <Plus size={16} />
         </button>
       </div>
+    );
+  }
+  return (
+    <footer className="cv-footer">
+      {renderStrip()}
       <div className="cv-actions">
         <nav className="cv-dock" aria-label="Canvas tools">
           <div className="cv-zoom">

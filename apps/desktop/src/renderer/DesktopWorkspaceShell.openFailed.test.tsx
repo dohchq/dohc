@@ -57,7 +57,7 @@ function renderRoot(registry: Workspace[], openFailure: Error) {
 }
 
 async function openedNext(bridge: ReturnType<typeof renderRoot>) {
-  await screen.findByRole("button", { name: "Canvases" });
+  await screen.findByRole("button", { name: "Workspace menu" });
   expect(collectionChangesAdmitted(OTHER_WORKSPACE.workspaceId)).toBe(true);
   expect(bridge.openWorkspace).toHaveBeenLastCalledWith({
     workspaceId: OTHER_WORKSPACE.workspaceId,
@@ -111,7 +111,7 @@ describe("workspace open failure", () => {
 
     fireEvent.click(within(recovery).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(bridge.openWorkspace).toHaveBeenCalledTimes(2));
-    await screen.findByRole("button", { name: "Canvases" });
+    await screen.findByRole("button", { name: "Workspace menu" });
     expect(bridge.forgetWorkspace).not.toHaveBeenCalled();
   });
 });
