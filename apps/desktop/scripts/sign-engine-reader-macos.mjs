@@ -41,11 +41,16 @@ export default async function signEngineReaderMacOS(
   );
   const config = await requireEngineReader(resources, "darwin", arch);
   if (!config) throw new Error("No reader runtime for the macOS signing architecture.");
-  const base = dirname(dirname(config.node));
-  const oldRoot = dirname(config.node);
+  const oldRoot = dirname(config.bundle);
+  const base = dirname(oldRoot);
+  const compilerNode = resolve(config.node);
+  const compilerDir = dirname(compilerNode);
+  const compilerManifestPath = join(compilerDir, "manifest.json");
   const manifest = JSON.parse(await readFile(config.manifest, "utf8"));
+  const compilerManifest = JSON.parse(await readFile(compilerManifestPath, "utf8"));
   await setMode(base, 0o755);
   await setMode(oldRoot, 0o755);
+  await setMode(compilerDir, 0o755);
   async function signNode(node) {
     // Detach any staging hard link before changing permissions or signing bytes.
     const temporaryNode = join(dirname(node), `.node-signing-${process.pid}`);
@@ -75,8 +80,9 @@ export default async function signEngineReaderMacOS(
     }
     await operations.run("/usr/bin/codesign", ["--verify", "--strict", node]);
   }
-  await signNode(config.node);
-  manifest.runtime.sha256 = hash(await readFile(config.node));
+  await signNode(compilerNode);
+  const signedHash = hash(await readFile(compilerNode));
+  manifest.runtime.sha256 = signedHash;
   const { sources, buildSha256, ...built } = manifest;
   manifest.buildSha256 = hash(JSON.stringify(built));
   const temporaryManifest = join(oldRoot, `.manifest-signing-${process.pid}.json`);
@@ -86,7 +92,6 @@ export default async function signEngineReaderMacOS(
   });
   await rename(temporaryManifest, config.manifest);
   await setMode(config.manifest, 0o644);
-  await setMode(config.node, 0o755);
   const root = join(base, manifest.buildSha256);
   if (root !== oldRoot) await rename(oldRoot, root);
   const selection = join(base, "selection.json");
@@ -100,33 +105,23 @@ export default async function signEngineReaderMacOS(
   await setMode(root, 0o755);
   await setMode(base, 0o755);
 
-  const compilerNode = resolve(resources, "app-compiler/node");
-  const compilerManifestPath = join(resources, "app-compiler/manifest.json");
-  const compilerManifest = JSON.parse(await readFile(compilerManifestPath, "utf8"));
-  await signNode(compilerNode);
   // files.node identifies the signed app copy; nodeVersion and nodeSha256 retain the verified upstream identity.
-  compilerManifest.files.node = hash(await readFile(compilerNode));
-  const temporaryCompilerManifest = join(
-    resources,
-    "app-compiler",
-    `.manifest-signing-${process.pid}.json`,
-  );
+  compilerManifest.files.node = signedHash;
+  const temporaryCompilerManifest = join(compilerDir, `.manifest-signing-${process.pid}.json`);
   await writeFile(temporaryCompilerManifest, JSON.stringify(compilerManifest, null, 2) + "\n", {
+    mode: 0o644,
     flag: "wx",
   });
   await rename(temporaryCompilerManifest, compilerManifestPath);
+  await setMode(compilerManifestPath, 0o644);
+  await setMode(compilerNode, 0o755);
+  await setMode(compilerDir, 0o755);
 
-  // Keep both signed Nodes unchanged through the outer signing pass.
-  const readerNode = resolve(root, "node");
+  // Keep the signed shared Node unchanged through the outer signing pass.
   await operations.signApp({
     ...options,
-    ignore: (file) =>
-      resolve(file) === readerNode ||
-      resolve(file) === compilerNode ||
-      Boolean(options.ignore?.(file)),
+    ignore: (file) => resolve(file) === compilerNode || Boolean(options.ignore?.(file)),
   });
-  if (hash(await readFile(readerNode)) !== manifest.runtime.sha256)
-    throw new Error("Signing changed the pinned reader runtime.");
-  if (hash(await readFile(compilerNode)) !== compilerManifest.files.node)
-    throw new Error("Signing changed the pinned app compiler runtime.");
+  if (hash(await readFile(compilerNode)) !== signedHash)
+    throw new Error("Signing changed the pinned reader and app compiler runtime.");
 }

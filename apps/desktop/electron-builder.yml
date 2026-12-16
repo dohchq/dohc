@@ -51,6 +51,7 @@ extraResources:
     to: engine-reader
     filter:
       - "**/*"
+      - "!**/node"
   - from: resources/app-backend-runtime
     to: app-backend-runtime
     filter:

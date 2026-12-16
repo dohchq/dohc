@@ -33,7 +33,7 @@ function artifacts(t) {
   }
   fixture.write(node, "node");
   fixture.write(`${reader}/selection.json`, "selection");
-  for (const name of ["node", "reader.cjs", "manifest.json"])
+  for (const name of ["reader.cjs", "manifest.json"])
     fixture.write(`${reader}/generation/${name}`, name);
   for (const name of ["agentProbeOwner.exe", "agentProbeRelay.mjs", "manifest.json"])
     fixture.write(`${probe}/${name}`, name);
@@ -70,7 +70,7 @@ for (const [platform, arch] of [
     const prepared = fingerprint();
     for (const path of [
       `${reader}/selection.json`,
-      ...["node", "reader.cjs", "manifest.json"].map((name) => `${reader}/generation/${name}`),
+      ...["reader.cjs", "manifest.json"].map((name) => `${reader}/generation/${name}`),
     ]) {
       write(path, "drift");
       assert.notEqual(fingerprint(), prepared, `${path} changed`);

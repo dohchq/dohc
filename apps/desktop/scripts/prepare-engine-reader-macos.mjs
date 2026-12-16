@@ -4,12 +4,16 @@ import { requireEngineReader } from "./stage-engine-reader.mjs";
 
 /** afterPack owns only the app copy, including unsigned development packages. */
 export default async function prepareEngineReaderMacOS(context, { chmod: setMode = chmod } = {}) {
-  if (context.electronPlatformName !== "darwin") return;
-  const resources = join(
-    context.appOutDir,
-    `${context.packager.appInfo.productFilename}.app`,
-    "Contents/Resources",
-  );
+  const platform = context.electronPlatformName;
+  if (platform !== "darwin" && platform !== "linux") return;
+  const resources =
+    platform === "darwin"
+      ? join(
+          context.appOutDir,
+          `${context.packager.appInfo.productFilename}.app`,
+          "Contents/Resources",
+        )
+      : join(context.appOutDir, "resources");
   const arch =
     context.arch === undefined
       ? process.arch
@@ -18,10 +22,15 @@ export default async function prepareEngineReaderMacOS(context, { chmod: setMode
         : context.arch === 3
           ? "arm64"
           : "unsupported";
-  const config = await requireEngineReader(resources, "darwin", arch);
-  if (!config) throw new Error("No reader runtime for the macOS packaging architecture.");
-  const root = dirname(config.node),
-    base = dirname(root);
+  const config = await requireEngineReader(resources, platform, arch);
+  if (!config) {
+    if (platform === "darwin")
+      throw new Error("No reader runtime for the macOS packaging architecture.");
+    return;
+  }
+  const root = dirname(config.bundle),
+    base = dirname(root),
+    compilerDir = dirname(config.node);
   const { generation } = JSON.parse(await readFile(join(base, "selection.json"), "utf8"));
   await setMode(base, 0o755);
   for (const entry of await readdir(base)) {
@@ -31,6 +40,7 @@ export default async function prepareEngineReaderMacOS(context, { chmod: setMode
   await setMode(join(base, "selection.json"), 0o644);
   await setMode(config.manifest, 0o644);
   await setMode(config.bundle, 0o644);
+  await setMode(compilerDir, 0o755);
   await setMode(config.node, 0o755);
   await setMode(root, 0o755);
   await setMode(base, 0o755);

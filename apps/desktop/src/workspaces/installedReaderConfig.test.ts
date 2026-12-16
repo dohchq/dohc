@@ -19,13 +19,14 @@ afterEach(() => {
 describe("installed reader paths", () => {
   it.each([
     ["darwin", "arm64"],
+    ["linux", "x64"],
     ["win32", "x64"],
   ] as const)("passes the selected %s-%s closure to the engine", (platform, arch) => {
     const generation = "a".repeat(64),
       resources = fixture({ generation });
     const root = resolve(resources, "engine-reader", generation);
     expect(JSON.parse(installedReaderConfig(resources, platform, arch)!)).toEqual({
-      node: platform === "win32" ? resolve(resources, "app-compiler/node.exe") : join(root, "node"),
+      node: resolve(resources, "app-compiler", platform === "win32" ? "node.exe" : "node"),
       bundle: join(root, "reader.cjs"),
       manifest: join(root, "manifest.json"),
     });

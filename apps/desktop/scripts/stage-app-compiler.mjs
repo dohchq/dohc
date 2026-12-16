@@ -315,6 +315,7 @@ export async function stageAppCompiler(options = {}) {
         createRequire(join(reactDomRoot, "package.json")).resolve("scheduler/package.json"),
       );
       await writeFile(join(staging, pinned.file), node, { mode: 0o755 });
+      await chmod(join(staging, pinned.file), 0o755);
       for (const file of ["package.json", "lib/main.js", "LICENSE.md"])
         await cp(join(esbuildRoot, file), join(staging, "node_modules/esbuild", file));
       const binary = platform === "win32" ? "esbuild.exe" : "bin/esbuild";
@@ -384,13 +385,18 @@ export async function stageAppCompiler(options = {}) {
         null,
         2,
       ),
+      { mode: 0o644 },
     );
+    await chmod(staging, 0o755);
     await requireAppCompiler(staging, platform, arch);
     const current = await readFile(join(destination, "manifest.json"), "utf8").catch((error) => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
     if (current === (await readFile(join(staging, "manifest.json"), "utf8"))) {
+      await chmod(destination, 0o755);
+      await chmod(join(destination, "manifest.json"), 0o644);
+      if (pinned) await chmod(join(destination, pinned.file), 0o755);
       await requireAppCompiler(destination, platform, arch);
       return { supported: true, destination, changed: false };
     }
