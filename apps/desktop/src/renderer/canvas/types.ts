@@ -4,17 +4,8 @@ import type {
   WorkspaceFileEntry,
 } from "../../ipc/bridgeContract";
 
-import type { CollectionTableView } from "../collectionTableViews";
-export type CanvasView = Pick<CollectionTableView, "kind"> &
-  Partial<Pick<CollectionTableView, "search" | "filters" | "sort">> & { field?: string };
-export type Source =
-  | { kind: "app"; path: string }
-  | { kind: "table"; path: string; datasetId: string; tableId: string; view?: CanvasView }
-  | { kind: "file"; path: string; sticky?: boolean }
-  | { kind: "room" };
-
-export type Point = { x: number; y: number };
-export type Bounds = Point & { width: number; height: number };
+import type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
+export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 export type Camera = Point & { zoom: number };
 export type Placement = { id: string; source: Source; bounds: Bounds; z: number };
 export type Report = (message: string, cause?: unknown, retry?: (() => void) | null) => void;

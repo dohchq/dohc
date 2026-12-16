@@ -1,46 +1,12 @@
 import { z } from "zod";
-import { WorkReference } from "@dohc/workspace-contracts/links";
+import { Layout, canvasFolder, marker, print, widgetSource } from "../../canvasLayout";
+export { Layout, canvasFolder, marker } from "../../canvasLayout";
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
 import { isCanvasFolder } from "../../canvasFolder";
 import { bridge } from "../bridge";
-import { CollectionTableView } from "../collectionTableViews";
 import type { Source } from "./types";
 
-const coordinate = z.number().min(-1_000_000).max(1_000_000);
-const Card = z.strictObject({
-  sticky: z.literal(true).optional(),
-  view: CollectionTableView.pick({ kind: true, search: true, filters: true, sort: true })
-    .partial({ search: true, filters: true, sort: true })
-    .extend({ field: z.string().uuid().optional() })
-    .optional(),
-  id: z.uuid(),
-  reference: z.union([z.literal("room"), WorkReference]),
-  z: z.int().nonnegative(),
-  bounds: z.strictObject({
-    x: coordinate,
-    y: coordinate,
-    width: z.number().min(240).max(8000),
-    height: z.number().min(160).max(8000),
-  }),
-});
-export const Layout = z.strictObject({
-  version: z.literal(1),
-  id: z.uuid(),
-  title: z.string().trim().min(1).max(64),
-  channelName: z.string().min(1).max(80),
-  roomId: z.string().min(1).max(256).nullable(),
-  cards: z
-    .array(Card)
-    .refine(
-      (cards) =>
-        new Set(cards.map((c) => c.id)).size === cards.length &&
-        cards.filter((c) => c.reference === "room").length <= 1,
-    ),
-});
-export type Layout = z.infer<typeof Layout>;
 export type CanvasRecord = { layout: Layout; hash: string; channel: ChatChannelRecord };
-export const canvasFolder = (id: string) => "canvas-" + id;
-export const marker = (id: string) => canvasFolder(id) + "/canvas.dohc.json";
 export function markerId(path: string) {
   const name = bridge().platform === "win32" ? path.toLowerCase().replaceAll("\\", "/") : path;
   const folder = name.split("/")[0]!;
@@ -49,7 +15,6 @@ export function markerId(path: string) {
     : undefined;
 }
 const identity = (channel: ChatChannelRecord) => channel.wireId ?? channel.id;
-const print = (layout: Layout) => JSON.stringify(Layout.parse(layout), null, 2) + "\n";
 
 export function newCanvas(title: string): Layout {
   const id = crypto.randomUUID();
@@ -288,15 +253,8 @@ export async function resolveCards(workspaceId: string, references: string[]) {
       references: references.slice(i, i + 64),
     });
     for (const { reference, open } of links) {
-      if (open?.to === "file" || open?.to === "app")
-        sources.set(reference, { kind: open.to, path: open.path });
-      if (open?.to === "data" && !open.recordId)
-        sources.set(reference, {
-          kind: "table",
-          path: open.datasetPath,
-          tableId: open.tableId,
-          datasetId: open.datasetId,
-        });
+      const source = widgetSource(open);
+      if (source) sources.set(reference, source);
     }
   }
   return sources;

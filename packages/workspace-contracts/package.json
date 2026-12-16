@@ -13,6 +13,7 @@
     "./actor-identity": "./src/actorIdentity.ts",
     "./access": "./src/access.ts",
     "./held-changes": "./src/heldChanges.ts",
+    "./canvas": "./src/canvas.ts",
     "./links": "./src/links.ts",
     "./retrieval": "./src/retrieval.ts",
     "./outside-changes": "./src/outsideChanges.ts",
