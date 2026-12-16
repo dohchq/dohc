@@ -337,7 +337,9 @@ export function AddAgentSheet(props: {
     if (!onSetup && HAS_SETUP.has(choice)) {
       if (choice !== "link" && problem) {
         setShownError(true);
-        document.getElementById("agent-add-name")?.focus();
+        const field = document.getElementById("agent-add-name");
+        field?.focus();
+        field?.scrollIntoView?.({ block: "center" });
         return;
       }
       turn("setup");
