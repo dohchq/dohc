@@ -100,64 +100,10 @@ importers:
 
   apps/desktop:
     dependencies:
-      '@dohc/app-backend-runtime':
-        specifier: workspace:*
-        version: link:../../packages/app-backend-runtime
-      '@dohc/app-browser':
-        specifier: workspace:*
-        version: link:../../packages/app-browser
-      '@dohc/automation-executor':
-        specifier: workspace:*
-        version: link:../../packages/automation-executor
-      '@dohc/cli':
-        specifier: workspace:*
-        version: link:../../packages/cli
-      '@dohc/live-session-contract':
-        specifier: workspace:*
-        version: link:../../packages/live-session-contract
-      '@dohc/security-contract':
-        specifier: workspace:*
-        version: link:../../packages/security-contract
-      '@dohc/service-http':
-        specifier: workspace:*
-        version: link:../../packages/service-http
-      '@dohc/sqlite-worker':
-        specifier: workspace:*
-        version: link:../../services/sqlite-worker
-      '@dohc/sync-relay':
-        specifier: workspace:*
-        version: link:../../services/sync-relay
-      '@dohc/workspace-contracts':
-        specifier: workspace:*
-        version: link:../../packages/workspace-contracts
-      '@dohc/workspace-core':
-        specifier: workspace:*
-        version: link:../../packages/workspace-core
-      '@dohc/workspace-engine-client':
-        specifier: workspace:*
-        version: link:../../packages/workspace-engine-client
-      '@dohc/workspace-fs':
-        specifier: workspace:*
-        version: link:../../packages/workspace-fs
-      '@dohc/workspace-operations':
-        specifier: workspace:*
-        version: link:../../packages/workspace-operations
-      '@dohc/ydoc-projection':
-        specifier: workspace:*
-        version: link:../../packages/ydoc-projection
-      '@legendapp/list':
-        specifier: 3.3.11
-        version: 3.3.11(patch_hash=ab6f0e9cddd0e8a6ac3c43e22ef95252c9942947f55a50e1d74caa7c9d69035b)(react-dom@19.2.8(react@19.2.8))(react-native@0.88.1(patch_hash=78165664ba8d89514b8c5f54fc596290b6f3acd34bc0bc08cb9722c28625cd85)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.8)(supports-color@8.1.1))(react@19.2.8)
-      '@lezer/highlight':
-        specifier: ^1.2.3
-        version: 1.2.3
       '@tiptap/core':
         specifier: 3.30.5
         version: 3.30.5(@tiptap/pm@3.30.5)
       '@tiptap/extension-table':
-        specifier: 3.30.5
-        version: 3.30.5(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))(@tiptap/pm@3.30.5)
-      '@tiptap/extensions':
         specifier: 3.30.5
         version: 3.30.5(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))(@tiptap/pm@3.30.5)
       '@tiptap/pm':
@@ -172,27 +118,15 @@ importers:
       acorn:
         specifier: ^8.18.0
         version: 8.18.0
-      effect:
-        specifier: 4.0.0
-        version: 4.0.0
       electron-updater:
         specifier: ^6.8.9
         version: 6.8.9(patch_hash=2ffc3c459ff957eceaa2fab7cd2d965a5841c6725f003550e9a7a35c639d201b)(supports-color@8.1.1)
-      esbuild:
-        specifier: 0.28.1
-        version: 0.28.1
       parse5:
         specifier: 8.0.1
         version: 8.0.1
-      tailwindcss:
-        specifier: 4.3.3
-        version: 4.3.3
       ws:
         specifier: 8.21.3
         version: 8.21.3
-      y-protocols:
-        specifier: ^1.0.7
-        version: 1.0.7(yjs@13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb))
       yjs:
         specifier: 13.6.30
         version: 13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb)
@@ -227,12 +161,24 @@ importers:
       '@codemirror/view':
         specifier: ^6.43.8
         version: 6.43.8
+      '@dohc/app-backend-runtime':
+        specifier: workspace:*
+        version: link:../../packages/app-backend-runtime
+      '@dohc/app-browser':
+        specifier: workspace:*
+        version: link:../../packages/app-browser
       '@dohc/app-kit':
         specifier: workspace:*
         version: link:../../packages/app-kit
+      '@dohc/automation-executor':
+        specifier: workspace:*
+        version: link:../../packages/automation-executor
       '@dohc/brand':
         specifier: workspace:*
         version: link:../../packages/brand
+      '@dohc/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
       '@dohc/collection-views':
         specifier: workspace:*
         version: link:../../packages/collection-views
@@ -242,9 +188,42 @@ importers:
       '@dohc/interface-words':
         specifier: workspace:*
         version: link:../../packages/interface-words
+      '@dohc/live-session-contract':
+        specifier: workspace:*
+        version: link:../../packages/live-session-contract
       '@dohc/mcp':
         specifier: workspace:*
         version: link:../../packages/mcp
+      '@dohc/security-contract':
+        specifier: workspace:*
+        version: link:../../packages/security-contract
+      '@dohc/service-http':
+        specifier: workspace:*
+        version: link:../../packages/service-http
+      '@dohc/sqlite-worker':
+        specifier: workspace:*
+        version: link:../../services/sqlite-worker
+      '@dohc/sync-relay':
+        specifier: workspace:*
+        version: link:../../services/sync-relay
+      '@dohc/workspace-contracts':
+        specifier: workspace:*
+        version: link:../../packages/workspace-contracts
+      '@dohc/workspace-core':
+        specifier: workspace:*
+        version: link:../../packages/workspace-core
+      '@dohc/workspace-engine-client':
+        specifier: workspace:*
+        version: link:../../packages/workspace-engine-client
+      '@dohc/workspace-fs':
+        specifier: workspace:*
+        version: link:../../packages/workspace-fs
+      '@dohc/workspace-operations':
+        specifier: workspace:*
+        version: link:../../packages/workspace-operations
+      '@dohc/ydoc-projection':
+        specifier: workspace:*
+        version: link:../../packages/ydoc-projection
       '@e965/xlsx':
         specifier: 0.20.3
         version: 0.20.3
@@ -263,6 +242,12 @@ importers:
       '@fontsource/ibm-plex-mono':
         specifier: ^5.3.0
         version: 5.3.0
+      '@legendapp/list':
+        specifier: 3.3.11
+        version: 3.3.11(patch_hash=ab6f0e9cddd0e8a6ac3c43e22ef95252c9942947f55a50e1d74caa7c9d69035b)(react-dom@19.2.8(react@19.2.8))(react-native@0.88.1(patch_hash=78165664ba8d89514b8c5f54fc596290b6f3acd34bc0bc08cb9722c28625cd85)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.8)(supports-color@8.1.1))(react@19.2.8)
+      '@lezer/highlight':
+        specifier: ^1.2.3
+        version: 1.2.3
       '@playwright/test':
         specifier: ^1.62.1
         version: 1.62.1
@@ -282,6 +267,9 @@ importers:
         specifier: ^14.6.3
         version: 14.6.3(@testing-library/dom@10.4.1)
       '@tiptap/extension-list':
+        specifier: 3.30.5
+        version: 3.30.5(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))(@tiptap/pm@3.30.5)
+      '@tiptap/extensions':
         specifier: 3.30.5
         version: 3.30.5(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))(@tiptap/pm@3.30.5)
       '@tiptap/markdown':
@@ -323,6 +311,9 @@ importers:
       decode-named-character-reference:
         specifier: ^1.3.0
         version: 1.3.0
+      effect:
+        specifier: 4.0.0
+        version: 4.0.0
       electron:
         specifier: 43.3.0
         version: 43.3.0(supports-color@8.1.1)
@@ -332,6 +323,9 @@ importers:
       electron-vite:
         specifier: ^5.0.0
         version: 5.0.0(supports-color@8.1.1)(vite@7.3.6(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.11)(yaml@2.9.0))
+      esbuild:
+        specifier: 0.28.1
+        version: 0.28.1
       hast-util-to-jsx-runtime:
         specifier: ^2.3.6
         version: 2.3.6(supports-color@8.1.1)
@@ -404,6 +398,9 @@ importers:
       smol-toml:
         specifier: ^1.7.1
         version: 1.7.1
+      tailwindcss:
+        specifier: 4.3.3
+        version: 4.3.3
       toqr:
         specifier: 0.1.1
         version: 0.1.1
@@ -422,6 +419,9 @@ importers:
       word-extractor:
         specifier: 1.0.4
         version: 1.0.4
+      y-protocols:
+        specifier: ^1.0.7
+        version: 1.0.7(yjs@13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb))
       yauzl:
         specifier: 3.4.0
         version: 3.4.0
@@ -659,13 +659,16 @@ importers:
       '@dohc/security-contract':
         specifier: workspace:*
         version: link:../security-contract
+      '@jitl/quickjs-wasmfile-release-sync':
+        specifier: 0.32.0
+        version: 0.32.0
       acorn:
         specifier: ^8.18.0
         version: 8.18.0
       esbuild:
         specifier: 0.28.1
         version: 0.28.1
-      quickjs-emscripten:
+      quickjs-emscripten-core:
         specifier: 0.32.0
         version: 0.32.0
       zod:
@@ -2791,15 +2794,6 @@ packages:
 
   '@jitl/quickjs-ffi-types@0.32.0':
     resolution: {integrity: sha512-v9T+GQpmk43VDJ7d72sf0Nexhk+ArvtUihW27dy7lqAl0zBObFKtSBBIm5RBjwIhE8VwsPPm9PNuvPvNqLWUEg==}
-
-  '@jitl/quickjs-wasmfile-debug-asyncify@0.32.0':
-    resolution: {integrity: sha512-EX8zbXwGqCgAE764M+qvkHtyXDi/FUoMBea0JnES7vCM3P7a2+EOZOjGv85wtZ2sJhI1oJ+nekmqpOODFDY+hw==}
-
-  '@jitl/quickjs-wasmfile-debug-sync@0.32.0':
-    resolution: {integrity: sha512-LeYWrPGC1uNCTBWvibo3ZLJj0CSVNYUXvJpXMCmuQ5Sap2cCACc3uvGvYV4homHHBAzfw5akoTqMMS4YFRtw+Q==}
-
-  '@jitl/quickjs-wasmfile-release-asyncify@0.32.0':
-    resolution: {integrity: sha512-3oSwPfja12ICz4aIblB58cuY8JlEq5Txt8Cut4VLo+LH47QN+mzCnSgnbB03hWzg1LBcc+VyyI9UOag7a1NF+Q==}
 
   '@jitl/quickjs-wasmfile-release-sync@0.32.0':
     resolution: {integrity: sha512-BKNDI/TPBfGlLNGYpLrhcDGXmIk4xHm4MRAisOBnOzpXVn9HZWsfmMAc9WMBrAHjvvds6HOikKeaOBKdPdpVrg==}
@@ -8636,10 +8630,6 @@ packages:
   quickjs-emscripten-core@0.32.0:
     resolution: {integrity: sha512-QFnPfjFey8EqknSrSxe1hZrf1/8z7/6s1QzGOmKo6++02r7QRRX7ZoyNaZh7JuVjWsVW87KnQrbZqnHkOAzUyg==}
 
-  quickjs-emscripten@0.32.0:
-    resolution: {integrity: sha512-So0Sqw869y/S2oE3Nuc0uT3Dhqgvsj8FSrwBdsuTosVsG8ME5/OcudU1GxsrIFdFABgy17GHnTVO9TYV/bLQcA==}
-    engines: {node: '>=16.0.0'}
-
   range-parser@1.2.1:
     resolution: {integrity: sha512-Hrgsx+orqoygnmhFbKaHE6c296J+HTAQXoxEF6gNupROmmGJRoyzfG3ccAveqCBrwr/2yxQ5BVd/GTl5agOwSg==}
     engines: {node: '>= 0.6'}
@@ -11633,18 +11623,6 @@ snapshots:
       chalk: 4.1.2
 
   '@jitl/quickjs-ffi-types@0.32.0': {}
-
-  '@jitl/quickjs-wasmfile-debug-asyncify@0.32.0':
-    dependencies:
-      '@jitl/quickjs-ffi-types': 0.32.0
-
-  '@jitl/quickjs-wasmfile-debug-sync@0.32.0':
-    dependencies:
-      '@jitl/quickjs-ffi-types': 0.32.0
-
-  '@jitl/quickjs-wasmfile-release-asyncify@0.32.0':
-    dependencies:
-      '@jitl/quickjs-ffi-types': 0.32.0
 
   '@jitl/quickjs-wasmfile-release-sync@0.32.0':
     dependencies:
@@ -18367,14 +18345,6 @@ snapshots:
   quickjs-emscripten-core@0.32.0:
     dependencies:
       '@jitl/quickjs-ffi-types': 0.32.0
-
-  quickjs-emscripten@0.32.0:
-    dependencies:
-      '@jitl/quickjs-wasmfile-debug-asyncify': 0.32.0
-      '@jitl/quickjs-wasmfile-debug-sync': 0.32.0
-      '@jitl/quickjs-wasmfile-release-asyncify': 0.32.0
-      '@jitl/quickjs-wasmfile-release-sync': 0.32.0
-      quickjs-emscripten-core: 0.32.0
 
   range-parser@1.2.1: {}
 

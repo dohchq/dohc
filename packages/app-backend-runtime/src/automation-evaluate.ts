@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { newQuickJSWASMModuleFromVariant, newVariant, RELEASE_SYNC } from "quickjs-emscripten";
-import type { QuickJSWASMModule } from "quickjs-emscripten";
+import { newQuickJSWASMModuleFromVariant, newVariant } from "quickjs-emscripten-core";
+import type { QuickJSWASMModule } from "quickjs-emscripten-core";
+import RELEASE_SYNC from "@jitl/quickjs-wasmfile-release-sync";
 import { en } from "zod/locales";
 import * as z from "zod/mini";
 import { automationGuest } from "./automation-guest.js";
@@ -129,9 +129,7 @@ let compiled: Promise<WebAssembly.Module> | undefined;
  */
 export async function newQuickJS(): Promise<QuickJSWASMModule> {
   compiled ??= (async () => {
-    const wasmPath = createRequire(
-      fileURLToPath(import.meta.resolve("quickjs-emscripten")),
-    ).resolve("@jitl/quickjs-wasmfile-release-sync/wasm");
+    const wasmPath = fileURLToPath(import.meta.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"));
     return WebAssembly.compile(await readFile(wasmPath));
   })();
   return newQuickJSWASMModuleFromVariant(

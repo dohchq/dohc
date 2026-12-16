@@ -14,41 +14,12 @@ import { EXCALIDRAW_ASSET_FOLDER } from "./src/renderer/excalidrawFonts";
 const electronMainTarget = "node24.18";
 const electronRendererTarget = "chrome150";
 
-export const mainBundledWorkspaceDeps = [
-  "@dohc/app-backend-runtime",
-  "@dohc/app-browser",
-  "@dohc/automation-executor",
-  "@dohc/cli",
-  "@dohc/excalidraw-scene",
-  "@dohc/interface-words",
-  "@dohc/live-session-contract",
-  "@dohc/security-contract",
-  "@dohc/service-http",
-  "@dohc/sync-relay",
-  "@dohc/workspace-core",
-  "@dohc/workspace-contracts",
-  "@dohc/workspace-engine-client",
-  "@dohc/workspace-fs",
-  "@dohc/workspace-operations",
-  "@dohc/ydoc-projection",
-  "@dohc/sqlite-worker",
-];
-
-export const preloadBundledRuntimeDeps = [
-  // Sandboxed preloads cannot resolve app/workspace packages at runtime.
-  "@dohc/cli",
-  "@dohc/live-session-contract",
-  "@dohc/workspace-contracts",
-  "@dohc/workspace-core",
-  // The bridge contract reads the share access levels from the one place both
-  // sides define them, and a value import from a sandboxed preload has to be
-  // bundled like any other. Left external, the built preload carried a bare
-  // `require("@dohc/security-contract/share-selector")`, Electron refused the
-  // whole script, and every window came up with no bridge at all — which is
-  // every desktop e2e, silently, for as long as the import has existed.
-  "@dohc/security-contract",
-  "zod",
-];
+// Runtime dependencies that stay in package.json dependencies for packaging
+// metadata or main externalization, but must be bundled into main or the
+// sandboxed preload. Workspace packages and build-time libraries live in
+// devDependencies and are bundled automatically by externalizeDepsPlugin.
+export const mainBundledRuntimeDeps = ["electron-updater"];
+export const preloadBundledRuntimeDeps = ["zod"];
 
 // Electron starts dist/main/main.js, the small entry module that counts the
 // launch and then imports the app's main module, dist/main/app.js.
@@ -229,14 +200,13 @@ export default defineConfig(({ mode }) => {
   return {
     main: {
       define: { __DOHC_REPORTING__: JSON.stringify(reportingBuild()) },
-      // Workspace packages ship raw TS — they must be bundled, not
-      // externalized, or Node ESM fails on their extensionless imports.
-      // Bundle Effect's schema runtime to remove unused code and separate
-      // module loads at startup. Bundle the updater's dynamic import for the
-      // same reason, while preserving when update initialization runs.
+      // Workspace packages, Effect, and build-time tools live in devDependencies
+      // so externalizeDepsPlugin bundles them automatically. electron-updater
+      // stays in dependencies for electron-builder's updater metadata, while
+      // main bundles its dynamic import here.
       plugins: [
         externalizeDepsPlugin({
-          exclude: [...mainBundledWorkspaceDeps, "effect", "electron-updater"],
+          exclude: mainBundledRuntimeDeps,
         }),
       ],
       build: {

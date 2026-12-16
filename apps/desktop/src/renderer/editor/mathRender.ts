@@ -19,7 +19,9 @@ let katexPromise: Promise<KatexModule> | null = null;
 
 function loadKatex(): Promise<KatexModule> {
   if (!katexPromise) {
-    katexPromise = import("katex").then((mod) => (mod.default ?? mod) as unknown as KatexModule);
+    katexPromise = Promise.all([import("katex"), import("katex/dist/katex.min.css")]).then(
+      ([mod]) => (mod.default ?? mod) as unknown as KatexModule,
+    );
   }
   return katexPromise;
 }

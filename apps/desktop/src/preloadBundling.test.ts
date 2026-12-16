@@ -1,28 +1,33 @@
 import { build } from "esbuild";
-import { dirname, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import desktopConfig, { preloadBundledRuntimeDeps } from "../electron.vite.config";
 
 const desktopRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-function packageRootOf(specifier: string): string {
-  const parts = specifier.split("/");
-  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
-}
-
-it("bundles every package reached by the preload's local runtime import graph", async () => {
+it("bundles every dependency reached by the sandboxed preload and rejects Node built-ins", async () => {
+  const pkg = JSON.parse(readFileSync(join(desktopRoot, "package.json"), "utf8")) as {
+    dependencies?: Record<string, string>;
+  };
+  const bundledRuntime = new Set(preloadBundledRuntimeDeps);
+  const externalRuntimeDeps = Object.keys(pkg.dependencies ?? {}).filter(
+    (packageName) => !bundledRuntime.has(packageName),
+  );
   const config = await desktopConfig({ command: "build", mode: "production" });
   const library = config.preload?.build?.lib;
   if (!library) throw new Error("The preload must have a configured build entry");
 
-  // Follow local imports through the bundler, which erases type-only imports.
-  // Leaving packages external exposes the runtime package boundary in its output.
+  // Mirror externalizeDepsPlugin: leave electron, Node built-ins, and
+  // non-excluded runtime dependencies external while traversing bundled
+  // workspace packages so transitive leaks are caught too.
   const { metafile } = await build({
     absWorkingDir: desktopRoot,
     entryPoints: typeof library.entry === "string" ? [library.entry] : library.entry,
     bundle: true,
-    packages: "external",
+    external: ["electron", ...externalRuntimeDeps],
     platform: "node",
     format: "cjs",
     outdir: "preload-graph",
@@ -30,19 +35,18 @@ it("bundles every package reached by the preload's local runtime import graph", 
     metafile: true,
     logLevel: "silent",
   });
-  const allowed = new Set(["electron", ...preloadBundledRuntimeDeps]);
-  const missing = [
+  const externals = [
     ...new Set(
       Object.values(metafile.outputs)
         .flatMap((output) => output.imports)
         .filter((dependency) => dependency.external)
-        .map((dependency) => packageRootOf(dependency.path))
-        .filter((packageName) => !allowed.has(packageName)),
+        .map((dependency) => dependency.path),
     ),
   ].sort();
-
+  const forbiddenBuiltins = externals.filter((specifier) => isBuiltin(specifier));
+  expect(forbiddenBuiltins, "Sandboxed preloads cannot require Node built-ins").toEqual([]);
   expect(
-    missing,
-    "Sandboxed preloads cannot resolve these packages; add them to preloadBundledRuntimeDeps",
+    externals.filter((specifier) => specifier !== "electron"),
+    "Sandboxed preloads can only externalize electron; add runtime dependencies to preloadBundledRuntimeDeps",
   ).toEqual([]);
 });

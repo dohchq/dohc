@@ -51,9 +51,7 @@ try {
       entryPoints: {
         recovery: fileURLToPath(new URL("../src/recovery.ts", import.meta.url)),
         "recovery-export": fileURLToPath(new URL("../src/recovery-export.ts", import.meta.url)),
-        "recovery-import": fileURLToPath(new URL("../src/recovery-import.ts", import.meta.url)),
         "recovery-install": fileURLToPath(new URL("../src/recovery-install.ts", import.meta.url)),
-        "replica-host": fileURLToPath(new URL("../src/replica-host.ts", import.meta.url)),
         replica: fileURLToPath(new URL("../src/replica.ts", import.meta.url)),
         "sqlite-path": fileURLToPath(new URL("../src/sqlite-path.ts", import.meta.url)),
         "dataset-history": fileURLToPath(new URL("../src/dataset-history.ts", import.meta.url)),
@@ -83,7 +81,8 @@ try {
       // Keep one error constructor across independently bundled runtime entries.
       external: [
         "@dohc/app-backend-runtime/dataset-error",
-        "quickjs-emscripten",
+        "quickjs-emscripten-core",
+        "@jitl/quickjs-wasmfile-release-sync",
         "@dohc/app-backend-runtime/child",
         "@dohc/app-backend-runtime/persistent-child",
         "@dohc/app-backend-runtime/automation-worker",

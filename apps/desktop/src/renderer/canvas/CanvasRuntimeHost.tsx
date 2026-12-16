@@ -295,9 +295,6 @@ export function CanvasRuntimeHost(props: {
   });
   const proposals = proposalsQuery.value?.proposals ?? NO_PROPOSALS;
   const reloadProposals = proposalsQuery.retry;
-  useEffect(() => {
-    if (ready) void reloadProposals();
-  }, [ready, reloadProposals]);
 
   // Imperative file listing query for useShareAfterSetup without adding a raw bridge read.
   const filesWaitersRef = useRef<

@@ -3170,10 +3170,10 @@ mark.dohc-highlight,
   width: 220px;
 }
 
-/* TeX math (KaTeX). The `.katex` typesetting itself comes from the bundled
- * katex.min.css; these rules only theme the dohc wrappers, the source-edit
- * field, and the empty/error states so math reads correctly in both themes.
- * KaTeX renders with `currentColor`, so math inherits --dohc-ink for free. */
+/* TeX math (KaTeX). The `.katex` typesetting itself comes from katex.min.css,
+ * loaded lazily by loadKatex(); these rules only theme the dohc wrappers, the
+ * source-edit field, and the empty/error states so math reads correctly in both
+ * themes. KaTeX renders with `currentColor`, so math inherits --dohc-ink for free. */
 :root {
   --dohc-math-error-color: var(--dohc-danger);
 }

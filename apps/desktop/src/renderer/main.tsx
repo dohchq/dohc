@@ -13,7 +13,6 @@ import "@fontsource-variable/inter/opsz.css";
 import "@fontsource-variable/inter/opsz-italic.css";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
-import "katex/dist/katex.min.css";
 import "./styles.css";
 
 // Imports evaluate first, so this marks the end of bundle evaluation. The packaged benchmark reads it.

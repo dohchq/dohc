@@ -1,5 +1,5 @@
 import { parentPort } from "node:worker_threads";
-import type { QuickJSWASMModule } from "quickjs-emscripten";
+import type { QuickJSWASMModule } from "quickjs-emscripten-core";
 import { answerItems, evaluateItem, jsonDepth, newQuickJS } from "./automation-evaluate.js";
 import {
   AUTOMATION_LIMITS,
