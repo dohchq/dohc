@@ -17,7 +17,9 @@ import { applyLookSettings, differsOnlyInLook } from "./theme";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { DevPanel } from "./DevPanel";
 import { DesktopWorkspaceShell, type Workspace } from "./DesktopWorkspaceShell";
-import { NewWorkspaceCard } from "./NewWorkspaceCard";
+import { CloudLogin } from "./CloudLogin";
+import { Overlay, dialogPanel } from "./Overlay";
+import { ShareHandoffSurface } from "./ShareHandoffSurface";
 import { passArrival, takeArrival } from "./IslandArrival";
 import { Titlebar, workspaceName } from "./Titlebar";
 import { ChevronDown, ChevronRight, CircleAlert, LockKeyhole } from "lucide-react";
@@ -653,26 +655,62 @@ export function DesktopRoot() {
       </WorkspacePathOpenFailures.Provider>
     );
   }
+  const canvas =
+    bridge().canvasPreview &&
+    (workspace
+      ? workspace.mode === "local-first" &&
+        !workspace.sync &&
+        !workspace.shareView &&
+        !oldWindow &&
+        !openOnSwitch
+      : workspaces.length === 0);
+  function openWorkspace(next: Workspace, island?: true) {
+    setArrival(island ? next.workspaceId : null);
+    setWorkspaces((known) =>
+      known.some((entry) => entry.workspaceId === next.workspaceId) ? known : [...known, next],
+    );
+    setWorkspace(next);
+  }
   // The reaction owner stays mounted across first run and every workspace
   // switch, so a return finds its writes still in order.
   return (
     <WorkspacePathOpenFailures.Provider value={pathOpenFailures}>
       <ReactionStoreProvider workspaceId={workspace?.workspaceId ?? null}>
         <PendingSendsProvider workspaceId={workspace?.workspaceId ?? null}>
-          {bridge().canvasPreview &&
-          !workspace &&
-          !workspaces.length &&
-          !connectServerUrl &&
-          shareHandoffStatus.status === "idle" ? (
-            <NewWorkspaceCard
-              canvasHome
-              islandOffered={false}
-              islandFirst={false}
-              onWorkspaceReady={(next) => {
-                setWorkspaces([next]);
-                setWorkspace(next);
-              }}
-            />
+          {canvas ? (
+            <Suspense fallback={null}>
+              {workspace ? (
+                <CanvasShell
+                  workspace={workspace}
+                  workspaces={workspaces}
+                  settings={userSettings}
+                  accountDeletion={accountDeletion.deletion}
+                  refreshWorkspaceRegistry={refreshWorkspaceRegistry}
+                />
+              ) : (
+                <CanvasShell onWorkspaceReady={openWorkspace} />
+              )}
+              {/* A link must leave the current guest and its unsent inputs mounted. */}
+              {connectServerUrl ? (
+                <Overlay onClose={connectServerShown} panelProps={dialogPanel("Sync and sharing")}>
+                  <CloudLogin
+                    initialServerUrl={connectServerUrl}
+                    onClose={connectServerShown}
+                    onConnected={connectServerShown}
+                  />
+                </Overlay>
+              ) : shareHandoffStatus.status !== "idle" ? (
+                <Overlay onClose={dismissShareHandoff} panelProps={dialogPanel("Open a share")}>
+                  <ShareHandoffSurface
+                    status={shareHandoffStatus}
+                    onBack={dismissShareHandoff}
+                    onOpened={dismissShareHandoff}
+                    ownWorkspace={!!workspace}
+                    onWorkspaceReady={openWorkspace}
+                  />
+                </Overlay>
+              ) : null}
+            </Suspense>
           ) : !workspace ? (
             <>
               <WorkspaceManager
@@ -686,15 +724,7 @@ export function DesktopRoot() {
                 connectServerUrl={connectServerUrl}
                 onConnectServerShown={connectServerShown}
                 onForgot={refreshWorkspaceRegistry}
-                onOpenWorkspace={(next, island) => {
-                  setArrival(island ? next.workspaceId : null);
-                  setWorkspaces((known) =>
-                    known.some((entry) => entry.workspaceId === next.workspaceId)
-                      ? known
-                      : [...known, next],
-                  );
-                  setWorkspace(next);
-                }}
+                onOpenWorkspace={openWorkspace}
               />
               <DevPanel />
             </>
@@ -702,23 +732,6 @@ export function DesktopRoot() {
             <StandaloneNotices>
               <UpdatingAccess key={workspace.workspaceId} workspace={workspace} />
             </StandaloneNotices>
-          ) : bridge().canvasPreview &&
-            workspace.mode === "local-first" &&
-            !workspace.sync &&
-            !workspace.shareView &&
-            !oldWindow &&
-            !openOnSwitch &&
-            !connectServerUrl &&
-            shareHandoffStatus.status === "idle" ? (
-            <Suspense fallback={null}>
-              <CanvasShell
-                workspace={workspace}
-                workspaces={workspaces}
-                settings={userSettings}
-                accountDeletion={accountDeletion.deletion}
-                refreshWorkspaceRegistry={refreshWorkspaceRegistry}
-              />
-            </Suspense>
           ) : (
             <>
               <DesktopWorkspaceShell

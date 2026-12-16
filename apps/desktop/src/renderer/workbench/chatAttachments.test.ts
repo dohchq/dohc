@@ -94,9 +94,8 @@ describe("createChatFileAdder", () => {
     return { add, api, report, video };
   }
 
-  it("says where copies go, links an MP4 from disk, and reports what it left unlinked", async () => {
+  it("links an MP4 from disk, and reports what it left unlinked", async () => {
     const { add, report, video } = adder();
-    expect(add.into).toBe("team");
 
     const link = vi.fn(() => 1);
     await add(link, [video]);

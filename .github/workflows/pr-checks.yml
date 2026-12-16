@@ -280,7 +280,12 @@ jobs:
               - 'packages/**'
               - 'services/sync-relay/**'
               - 'services/sqlite-worker/**'
-              # The renderer's build imports this.
+              # The renderer imports these shared illustrations and the React resolver.
+              - 'apps/site/public/day.png'
+              - 'apps/site/public/night.png'
+              - 'apps/site/public/library.png'
+              - 'apps/site/public/folder.png'
+              - 'apps/site/public/mailbox.png'
               - 'tools/single-react.ts'
               # The engine.
               - 'crates/**'

@@ -64,6 +64,7 @@ test("@verification-smoke the canvas preview opens a local folder and remembers 
     ]);
     desktop = await launch();
     const { page } = desktop;
+    await expect(page.locator(".cv-top")).toHaveCSS("app-region", "drag");
     await page.getByRole("button", { name: "Open an existing folder" }).click();
     await page.getByRole("button", { name: "New canvas" }).click();
     await page.getByLabel("Canvas name").fill("Print fair");
@@ -73,6 +74,11 @@ test("@verification-smoke the canvas preview opens a local folder and remembers 
     await page.getByRole("button", { name: /^Add proof\.md, file/ }).click();
     const editor = page.getByTestId("markdown-editor");
     await expect(editor).toContainText("Original.");
+    await page.getByRole("button", { name: "Widget settings" }).click();
+    await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
+    const notice = page.getByTestId("workspace-shell-notice");
+    await expect(notice).toContainText("Removed from canvas.");
+    await notice.getByRole("button", { name: "Undo" }).click();
     await editor.click();
     await page.keyboard.press(DOCUMENT_END);
     await page.keyboard.type(" Saved from canvas.");

@@ -43,7 +43,7 @@ import { z } from "zod";
 import { bridge } from "../bridge";
 import { readLocal, useCanvasLayouts } from "./useCanvasLayouts";
 import { dialogPanel, Overlay } from "../Overlay";
-import { openExistingFolder } from "../NewWorkspaceCard";
+import { NewWorkspaceCard, openExistingFolder } from "../NewWorkspaceCard";
 import { basenameOf } from "../path";
 import { NoticeSurface, useConnectionNotices } from "../shell/connectionNotices";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
@@ -149,7 +149,19 @@ function Panel({
   );
 }
 
-export function CanvasShell(props: Props) {
+export function CanvasShell(
+  props: Props | { onWorkspaceReady: (workspace: WorkspaceSummary) => void },
+) {
+  if ("onWorkspaceReady" in props) {
+    return (
+      <NewWorkspaceCard
+        canvasHome
+        islandOffered={false}
+        islandFirst={false}
+        onWorkspaceReady={props.onWorkspaceReady}
+      />
+    );
+  }
   return (
     <WorkspaceSessionProvider workspaceId={props.workspace.workspaceId}>
       <Home key={props.workspace.workspaceId} {...props} />
@@ -216,7 +228,7 @@ function Home(props: Props) {
       <main className="cv-shell" data-platform={bridge().platform}>
         {!opened && <div className="cv-top" />}
         {opened ? (
-          <Desk {...props} initial={opened} />
+          <Desk {...props} initial={opened} notice={showSuccess} />
         ) : home.error || blocked ? (
           <WorkspaceOpenFailure
             workspace={props.workspace}
@@ -242,17 +254,13 @@ function Desk({
   settings,
   workspaces,
   initial,
-}: Props & { initial: Awaited<ReturnType<typeof loadHome>> }) {
+  notice,
+}: Props & { initial: Awaited<ReturnType<typeof loadHome>>; notice: CanvasContext["notice"] }) {
   const { workspaceId } = workspace;
   const session = useWorkspaceSession();
   const errors = useContext(ShellErrorReporter);
   const report = useCallback<Report>(
     (message, cause, retry) => errors?.({ message, cause, retry }),
-    [errors],
-  );
-  const notice = useCallback<CanvasContext["notice"]>(
-    (message, undo) =>
-      errors?.({ message, ...(undo ? { action: { label: "Undo", run: undo, ends: true } } : {}) }),
     [errors],
   );
   const localKey = "dohc:canvas:" + workspaceId;

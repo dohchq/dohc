@@ -162,7 +162,7 @@ import {
 } from "./MentionComposer";
 import { createTextDraft, TextDraftValue, useTextDraft, type TextDraft } from "./textDraft";
 import { channelFileCandidates, channelFileFolder } from "./chatFileMentionScope";
-import { addChatFiles, chatFilesProblems } from "./chatAttachments";
+import { createChatFileAdder } from "./chatAttachments";
 import { openPollChoices, pollChoicesToSend, type ComposerPollDraft } from "./chatPoll";
 import { NEW_CONVERSATION, useAgentOffer } from "./AgentOffer";
 import { useChatThreadView } from "./chatThreadView";
@@ -2769,19 +2769,12 @@ export function ChatsView(props: {
   reportError.current = props.onError;
   const addMessageFiles = useMemo<AddMessageFiles | undefined>(() => {
     if (channelFolder === null) return undefined;
-    const add: AddMessageFiles = async (link, files) => {
-      try {
-        const added = await addChatFiles(bridge(), workspaceId, channelFolder, files);
-        const unlinked = link(added.paths);
-        for (const problem of chatFilesProblems(added, unlinked, channelFolder))
-          reportError.current(problem);
-      } catch (error) {
-        reportError.current(ipcErrorMessage(error, "dohc could not add the files."), error, () => {
-          void add(link, files);
-        });
-      }
-    };
-    return add;
+    return createChatFileAdder({
+      api: bridge,
+      workspaceId,
+      folder: channelFolder,
+      report: (...args) => reportError.current(...args),
+    });
   }, [channelFolder, workspaceId]);
   const presence = usePresence({
     enabled: collaboration !== null && presenceTopic !== "" && scopeResolved,

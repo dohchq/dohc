@@ -23,12 +23,12 @@ const refused = (channel: string, message: string) =>
 
 // The real DesktopRoot over a registry that Remove from list changes, as
 // main's forget does.
-function renderRoot(registry: Workspace[], openFailure: Error) {
+function renderRoot(registry: Workspace[], openFailure: Error, canvasPreview = true) {
   let listed = registry;
   const bridge = makeBridge(Promise.resolve(null));
   bridge.openWorkspace.mockRejectedValueOnce(openFailure);
   const root = Object.assign(bridge, {
-    canvasPreview: true,
+    canvasPreview,
     windowRole: "workspace" as const,
     getWorkspaceRegistry: vi.fn(async () => ({ workspaces: listed })),
     forgetWorkspace: vi.fn(async ({ workspaceId }: { workspaceId: string }) => {
@@ -58,19 +58,23 @@ function renderRoot(registry: Workspace[], openFailure: Error) {
 }
 
 async function openedNext(bridge: ReturnType<typeof renderRoot>) {
-  await screen.findByRole("button", { name: "Canvases" });
-  expect(collectionChangesAdmitted(OTHER_WORKSPACE.workspaceId)).toBe(true);
+  if (bridge.canvasPreview) {
+    await screen.findByRole("button", { name: "Canvases" });
+    expect(collectionChangesAdmitted(OTHER_WORKSPACE.workspaceId)).toBe(true);
+  } else
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
   expect(bridge.openWorkspace).toHaveBeenLastCalledWith({
     workspaceId: OTHER_WORKSPACE.workspaceId,
   });
   expect(screen.queryByTestId("workspace-open-failed")).toBeNull();
 }
 
-describe("a listed workspace dohc can't open", () => {
+describe.each([false, true])("workspace open failure (preview %s)", (canvasPreview) => {
   it("offers Remove from list when the folder can never be a workspace, then opens the next workspace", async () => {
     const bridge = renderRoot(
       [WORKSPACE, OTHER_WORKSPACE],
       refused("desktop:open-workspace", INSIDE_SETTINGS),
+      canvasPreview,
     );
 
     const recovery = await screen.findByTestId("workspace-open-failed");
@@ -99,6 +103,7 @@ describe("a listed workspace dohc can't open", () => {
       new Error(
         "Error invoking remote method 'desktop:open-workspace': Error [ENOENT]: ENOENT: no such file or directory, stat '/home/sam/dohc/personal'",
       ),
+      canvasPreview,
     );
 
     const recovery = await screen.findByTestId("workspace-open-failed");
@@ -106,13 +111,17 @@ describe("a listed workspace dohc can't open", () => {
     expect(within(recovery).getByTestId("workspace-open-failed-folder").textContent).toBe(
       WORKSPACE.rootPath,
     );
-    expect(within(recovery).getByRole("button", { name: "Open another workspace" })).toBeTruthy();
+    if (canvasPreview)
+      expect(within(recovery).getByRole("button", { name: "Open another workspace" })).toBeTruthy();
+    else expect(recovery.textContent).toContain("Choose another workspace from the title bar.");
     expect(within(recovery).queryByRole("button", { name: "Remove from list" })).toBeNull();
     expect(within(recovery).getByRole("button", { name: "Copy details" })).toBeTruthy();
 
     fireEvent.click(within(recovery).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(bridge.openWorkspace).toHaveBeenCalledTimes(2));
-    await screen.findByRole("button", { name: "Canvases" });
+    if (canvasPreview) await screen.findByRole("button", { name: "Canvases" });
+    else
+      await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
     expect(bridge.forgetWorkspace).not.toHaveBeenCalled();
   });
 });

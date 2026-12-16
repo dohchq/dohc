@@ -213,6 +213,7 @@ function Room({ ctx, scope }: { ctx: CanvasContext; scope: string }) {
   const add = useMemo(
     () =>
       Object.assign(createChatFileAdder({ api: bridge, workspaceId, folder, report }), {
+        into: folder,
         destination: `the “${ctx.title}” folder`,
       }),
     [workspaceId, folder, report, ctx.title],

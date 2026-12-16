@@ -21,24 +21,11 @@ vi.mock("./dev/StatesPage", () => ({
 
 const shellReactions = vi.hoisted(() => ({ current: null as ReactionStore | null }));
 
-vi.mock("./NewWorkspaceCard", () => ({
-  NewWorkspaceCard: () => <div data-testid="first-run" />,
+vi.mock("./canvas/CanvasShell", () => ({
+  CanvasShell: ({ workspace }: { workspace?: Workspace }) => (
+    <input aria-label={workspace ? "App draft" : "Folder name"} />
+  ),
 }));
-
-vi.mock("./canvas/CanvasShell", async () => {
-  const { useReactions } = await import("./workbench/reactionStore");
-  return {
-    CanvasShell: ({ workspace, workspaces }: { workspace: Workspace; workspaces: Workspace[] }) => {
-      shellReactions.current = useReactions();
-      return (
-        <div data-testid="workspace-shell">
-          <span data-testid="active-workspace">{workspace.workspaceId}</span>
-          <span data-testid="workspace-count">{workspaces.length}</span>
-        </div>
-      );
-    },
-  };
-});
 
 vi.mock("./WorkspaceManager", () => ({
   WorkspaceManager: (props: {
@@ -169,7 +156,10 @@ function workspace(workspaceId: string): Workspace {
 }
 
 describe("workspace summary changes", () => {
-  function setup() {
+  function setup(canvasPreview = false) {
+    let connect: (() => void) | undefined;
+    let handoff: ((status: ShareHandoffStatus) => void) | undefined;
+    let url: string | null = null;
     let registry = { workspaces: [workspace("a"), workspace("b")] };
     let emit: ((event: WorkspaceActivityEvent) => void) | undefined;
     const getWorkspaceRegistry = vi.fn(async () => registry);
@@ -186,19 +176,62 @@ describe("workspace summary changes", () => {
         return () => undefined;
       }),
       onWorkspaceActivated: vi.fn(() => () => undefined),
-      takeConnectServerRequest: vi.fn(async () => null),
-      onConnectServerRequest: vi.fn(() => () => undefined),
-      onShareHandoffStatus: vi.fn(() => () => undefined),
+      canvasPreview,
+      takeConnectServerRequest: async () => url,
+      onConnectServerRequest: (take: () => void) => {
+        connect = take;
+        return () => undefined;
+      },
+      onShareHandoffStatus: (take: typeof handoff) => {
+        handoff = take;
+        return () => undefined;
+      },
+      dismissShareHandoff: vi.fn(async () => undefined),
       getShareHandoffStatus: vi.fn(async () => ({ status: "idle" })),
     });
     return {
       getWorkspaceRegistry,
+      connect: (server: string) => {
+        url = server;
+        connect?.();
+      },
+      handoff: () => handoff?.({ status: "waiting-for-sign-in", statusId: "incoming" }),
       emit: (event: WorkspaceActivityEvent) => emit?.(event),
       replace: (next: Workspace[]) => {
         registry = { workspaces: next };
       },
     };
   }
+
+  it.each(["Folder name", "App draft"])(
+    "keeps %s while opening and dismissing links",
+    async (label) => {
+      const h = setup(true);
+      if (label === "Folder name") h.replace([]);
+      render(<DesktopRoot />);
+      const draft = await screen.findByLabelText(label);
+      fireEvent.change(draft, { target: { value: "Jill" } });
+      await act(async () => h.connect("https://example.invalid"));
+      const login = await screen.findByRole("dialog", { name: "Sync and sharing" });
+      expect(await within(login).findByDisplayValue("https://example.invalid")).toBeTruthy();
+      expect(draft.isConnected).toBe(true);
+      fireEvent.click(within(login).getByRole("button", { name: "Close" }));
+      expect(login.isConnected).toBe(false);
+      act(() => h.handoff());
+      const share = await screen.findByTestId("share-handoff-surface");
+      expect(draft.isConnected).toBe(true);
+      fireEvent.click(within(share).getByRole("button", { name: "Back" }));
+      expect(share.isConnected).toBe(false);
+      expect(screen.getByDisplayValue("Jill")).toBe(draft);
+    },
+  );
+
+  it("keeps a synced workspace on the regular desktop even in the preview", async () => {
+    const h = setup(true);
+    h.replace([{ ...workspace("a"), sync: "on" }]);
+    render(<DesktopRoot />);
+    await screen.findByTestId("workspace-shell");
+  });
 
   // The engine closed the copy: the shell would read it, so it is not
   // mounted until the summary says the access is current again.

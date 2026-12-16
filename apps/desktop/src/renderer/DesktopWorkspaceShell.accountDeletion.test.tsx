@@ -196,13 +196,13 @@ describe("deleting the server account from Settings", () => {
   });
 });
 
-describe("a workspace switch while a delete is pending", () => {
+describe.each([false, true])("switch during deletion (preview %s)", (canvasPreview) => {
   function renderRoot(deleteAccount: () => Promise<DeleteResult>) {
     const { bridge, disconnect } = deletionBridge(deleteAccount);
     let registry: Workspace[] = [{ ...WORKSPACE, sync: "on" }, OTHER_WORKSPACE];
     const activated = new Set<(workspace: Workspace) => void>();
     const root = Object.assign(bridge, {
-      canvasPreview: true,
+      canvasPreview,
       windowRole: "workspace" as const,
       getWorkspaceRegistry: vi.fn(async () => ({ workspaces: registry })),
       listNotices: vi.fn(async () => ({ account: null, notices: [] })),
@@ -250,7 +250,13 @@ describe("a workspace switch while a delete is pending", () => {
     await sendDelete(bridge);
     const shellA = screen.getByTestId("workspace-shell");
     act(() => bridge.emitMenuCommand("open-workspace"));
-    await screen.findByRole("button", { name: "Canvases" });
+    if (canvasPreview) await screen.findByRole("button", { name: "Canvases" });
+    else
+      await waitFor(() => {
+        const shell = screen.getByTestId("workspace-shell");
+        expect(shell).not.toBe(shellA);
+        expect(shell.dataset.ready).toBe("true");
+      });
     expect(bridge.openWorkspace).toHaveBeenLastCalledWith({
       workspaceId: OTHER_WORKSPACE.workspaceId,
     });

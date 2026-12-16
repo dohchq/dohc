@@ -176,7 +176,7 @@ export function ChatLane(props: {
   const modelTool = targetAgentId ? agentModelTool(props.selectedAgent) : null;
   const [pickedModel, pickModel] = usePickedModel(
     workspaceId,
-    chatAgentId ?? targetAgentId,
+    targetAgentId,
     modelTool,
     props.room ? channelId : undefined,
   );

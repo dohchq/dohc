@@ -132,5 +132,5 @@ export function createChatFileAdder(input: {
       });
     }
   };
-  return Object.assign(add, { into: folder });
+  return add;
 }

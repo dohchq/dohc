@@ -161,6 +161,7 @@ export function NewWorkspaceCard(props: {
         <div className="cv-top" />
         <div className="cv-empty cv-start">
           <form
+            noValidate
             className="cv-panel cv-first"
             onSubmit={(event) => {
               event.preventDefault();
