@@ -2,7 +2,7 @@
 
 ## Desktop canvas
 
-Use these names in the canvas preview. The [workspace terms](#workspace-and-services) below still apply to file formats, service contracts and the existing workspace UI.
+Use these names on the desktop canvas. The [workspace terms](#workspace-and-services) below still apply to file formats, service contracts, mobile, web and isolated shared views.
 
 | Term | Meaning |
 | --- | --- |
@@ -20,7 +20,7 @@ Use these names in the canvas preview. The [workspace terms](#workspace-and-serv
 | Term | Meaning | Avoid |
 | --- | --- | --- |
 | **Workspace** | One folder on disk managed by dohc (files, pages, Collections, chats, apps, shares, history). | calling dohc itself a workspace |
-| **Files** | Workspace files and folders. On a canvas, open **+ → Files**. In the existing workspace UI, use the left sidebar. | Explorer (in UI), file browser |
+| **Files** | Workspace files and folders. On a canvas, open **+ → Files**. In a shared view, use the file list. | Explorer (in UI), file browser |
 | **dohc Drive** | Optional managed sync and sharing service. | dohc Cloud |
 | **Self-hosted server** | User-operated dohc sync and sharing server. | self-hosted Drive |
 | **Server connection / Server account** | Device connection or identity scoped to one server. | Drive connection (self-hosted), global account |

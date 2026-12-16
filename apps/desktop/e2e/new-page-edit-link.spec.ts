@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import { settingsNavPin } from "../src/testPins";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { textFileTrackedByEngine } from "./helpers/engineDb";
 import {
@@ -18,13 +17,14 @@ import {
   startSharedDatasetBrowser,
 } from "./helpers/sharedDatasetBrowser";
 import {
+  closeHomeFile,
+  createHomeNote,
   createTempWorkspace,
-  explorerRow,
+  openCanvasSyncSettings,
+  openHomeFile,
   openWorkspaceFromFirstRun,
-  revealExplorerPath,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
-  openSettings,
 } from "./helpers/workspace";
 
 // On a self-hosted server, an owner shares notes by Edit link. Two notes are
@@ -46,15 +46,7 @@ type Api = DohcDesktopBridge;
 const editor = (page: Page) => page.getByTestId("markdown-editor");
 
 async function typeNewPage(page: Page, title: string, body: string): Promise<string> {
-  await page.keyboard.press("ControlOrMeta+n");
-  await expect(page.getByLabel("Page title")).toBeFocused();
-  await page.keyboard.type(title);
-  await page.keyboard.press("Enter");
-  await page.keyboard.type(body);
-  const path = `${title}.md`;
-  await expect(explorerRow(page, path)).toBeVisible({ timeout: 15_000 });
-  await expect(editor(page)).toContainText(body);
-  return path;
+  return createHomeNote(page, title, body);
 }
 
 test("@new-page-edit-link a note made with New page goes live through an Edit link on a self-hosted server, closed or open, and the link holder's edit reaches the owner", async ({
@@ -101,8 +93,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
     owner = await launchDesktopApp({ workspace: temp, env: stack.trustEnv });
     const page = owner.page;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, temp);
-    await openSettings(page);
-    await page.getByTestId(settingsNavPin("cloud")).click();
+    await openCanvasSyncSettings(page);
     await page.getByTestId("settings-cloud-connect").click();
     await expect(page.getByTestId("cloud-sync-panel")).toBeVisible();
     const approvalPage = await approvalContext.newPage();
@@ -245,8 +236,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
     await expect
       .poll(() => textFileTrackedByEngine(temp.rootPath, written), { timeout: 30_000 })
       .toBe(true);
-    await revealExplorerPath(page, written);
-    await explorerRow(page, written).click();
+    await openHomeFile(page, written);
     await expect(page.getByTestId("markdown-edit-toggle")).toHaveCount(0, { timeout: 30_000 });
     await expect(editor(page)).toBeVisible();
     await editor(page).getByText("Written by the app.").click();
@@ -255,7 +245,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
     await expect
       .poll(async () => await ownerFile(written), { timeout: 30_000 })
       .toContain(writtenBody);
-    await page.keyboard.press("ControlOrMeta+w");
+    await closeHomeFile(page);
     await expect(editor(page)).toHaveCount(0);
     await shareAndEdit(
       "control, a file written and captured before it opened",
@@ -266,7 +256,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
 
     const closedBody = "Typed, closed, then shared.";
     const closed = await typeNewPage(page, "Closed page", closedBody);
-    await page.keyboard.press("ControlOrMeta+w");
+    await closeHomeFile(page);
     await expect(editor(page)).toHaveCount(0);
     await expect
       .poll(async () => await ownerFile(closed), { timeout: 30_000 })
@@ -283,7 +273,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
       openBody,
       false,
       async () => {
-        await page.keyboard.press("ControlOrMeta+w");
+        await closeHomeFile(page);
         await expect(editor(page)).toHaveCount(0);
       },
     );

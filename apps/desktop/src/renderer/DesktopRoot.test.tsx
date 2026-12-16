@@ -1,42 +1,107 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ShareHandoffStatus, WorkspaceActivityEvent } from "../ipc/bridgeContract";
+import type {
+  ShareHandoffStatus,
+  WorkspaceActivatedMessage,
+  WorkspaceActivityEvent,
+  WorkspaceSummary as Workspace,
+} from "../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
 import { ipcWireError } from "../ipc/errorWords";
 import { RegistryReadError } from "../workspaces/registryReadFailure";
 import { DesktopRoot } from "./DesktopRoot";
-import type { Workspace } from "./DesktopWorkspaceShell";
 import type { ReactionStore } from "./workbench/reactionStore";
 import { deferred, type Deferred } from "../testing/deferred";
-import type { NoticeTarget } from "../notices/noticeTarget";
-const shellRenders = vi.hoisted(() => ({ count: 0 }));
-const shellCommits = vi.hoisted(() => ({
-  onCommit: null as ((workspace: Workspace) => void) | null,
-}));
-
-vi.mock("./dev/StatesPage", () => ({
-  StatesPage: () => <div data-testid="states-page" />,
-}));
 
 const shellReactions = vi.hoisted(() => ({ current: null as ReactionStore | null }));
 
 vi.mock("./canvas/CanvasShell", async () => {
   const { NewWorkspaceCard } = await import("./NewWorkspaceCard");
-  return {
-    CanvasShell: ({ workspace }: { workspace?: Workspace }) =>
-      workspace ? (
+  const { useReactions } = await import("./workbench/reactionStore");
+  function ActiveCanvasMock(props: {
+    workspace: Workspace;
+    workspaces?: Workspace[];
+    activation?: { id: number; file?: string; message?: WorkspaceActivatedMessage };
+    onActivationHandled?: (id: number) => void;
+  }) {
+    shellReactions.current = useReactions();
+    return (
+      <div data-testid="canvas-shell">
+        <span data-testid="active-workspace">{props.workspace.workspaceId}</span>
+        <span data-testid="workspace-count">{props.workspaces?.length ?? 0}</span>
+        <span data-testid="activation-json">{JSON.stringify(props.activation ?? null)}</span>
+        {props.activation ? (
+          <button
+            type="button"
+            data-testid="handle-activation"
+            onClick={() => props.onActivationHandled?.(props.activation!.id)}
+          >
+            Handle activation
+          </button>
+        ) : null}
         <input aria-label="App draft" />
-      ) : (
-        <NewWorkspaceCard
-          canvasHome
-          islandOffered={false}
-          islandFirst={false}
-          onWorkspaceReady={() => undefined}
+      </div>
+    );
+  }
+  return {
+    CanvasShell: (props: {
+      workspace?: Workspace;
+      workspaces?: Workspace[];
+      activation?: { id: number; file?: string; message?: WorkspaceActivatedMessage };
+      onActivationHandled?: (id: number) => void;
+      onWorkspaceReady?: (workspace: Workspace) => void;
+    }) => {
+      if (!props.workspace) {
+        return (
+          <div data-testid="first-run">
+            <NewWorkspaceCard
+              canvasHome
+              islandOffered={false}
+              islandFirst={false}
+              onWorkspaceReady={(next) => props.onWorkspaceReady?.(next)}
+            />
+            <button
+              type="button"
+              onClick={() =>
+                props.onWorkspaceReady?.({
+                  workspaceId: "a",
+                  rootPath: "/tmp/a",
+                  kind: "personal",
+                  mode: "local-first",
+                })
+              }
+            >
+              Open a
+            </button>
+          </div>
+        );
+      }
+      return (
+        <ActiveCanvasMock
+          workspace={props.workspace}
+          workspaces={props.workspaces}
+          activation={props.activation}
+          onActivationHandled={props.onActivationHandled}
         />
-      ),
+      );
+    },
   };
 });
+
+vi.mock("./SharedWorkspaceView", () => ({
+  SharedWorkspaceView: (props: {
+    workspace: Workspace;
+    workspaces: Workspace[];
+    activation?: { id: number; file?: string };
+  }) => (
+    <div data-testid="shared-workspace-view">
+      <span data-testid="active-workspace">{props.workspace.workspaceId}</span>
+      <span data-testid="workspace-count">{props.workspaces.length}</span>
+      <span data-testid="activation-json">{JSON.stringify(props.activation ?? null)}</span>
+    </div>
+  ),
+}));
 
 vi.mock("./WorkspaceManager", () => ({
   WorkspaceManager: (props: {
@@ -45,15 +110,8 @@ vi.mock("./WorkspaceManager", () => ({
     onOpenWorkspace: (workspace: Workspace) => void;
     onDismissShareHandoff: () => void;
     onShareHandoffOpened: () => void;
-    connectServerUrl?: string | null;
-    onConnectServerShown?: () => void;
   }) => (
-    <div data-testid="first-run">
-      {props.connectServerUrl ? (
-        <button type="button" data-testid="connect-server" onClick={props.onConnectServerShown}>
-          {props.connectServerUrl}
-        </button>
-      ) : null}
+    <div data-testid="workspace-manager">
       {props.workspaces.map((workspace) => (
         <button
           key={workspace.workspaceId}
@@ -66,84 +124,9 @@ vi.mock("./WorkspaceManager", () => ({
       {props.handoffStatus.status !== "idle" ? (
         <span data-testid="handoff-active">{props.handoffStatus.status}</span>
       ) : null}
-      <button type="button" onClick={props.onDismissShareHandoff}>
-        Dismiss handoff
-      </button>
-      <button type="button" onClick={props.onShareHandoffOpened}>
-        Complete handoff
-      </button>
     </div>
   ),
 }));
-
-vi.mock("./DesktopWorkspaceShell", async () => {
-  const { useLayoutEffect } = await import("react");
-  const { useReactions } = await import("./workbench/reactionStore");
-  return {
-    DesktopWorkspaceShell: (props: {
-      workspace: Workspace;
-      workspaces: Workspace[];
-      handoffStatus: ShareHandoffStatus;
-      onDismissShareHandoff: () => void;
-      onShareHandoffOpened: () => void;
-      onSwitchWorkspace: (workspace: Workspace, open?: NoticeTarget) => void;
-      openOnReady?: NoticeTarget;
-      oldWindow?: { openElsewhere: boolean } | null;
-      userSettings: { settings: typeof DEFAULT_USER_SETTINGS } | null;
-    }) => {
-      shellRenders.count += 1;
-      shellReactions.current = useReactions();
-      useLayoutEffect(() => {
-        shellCommits.onCommit?.(props.workspace);
-      }, [props.workspace]);
-      return (
-        <div data-testid="workspace-shell">
-          <span data-testid="active-workspace">{props.workspace.workspaceId}</span>
-          <span data-testid="share-summary">
-            {JSON.stringify(props.workspace.shareView ?? null)}
-          </span>
-          <span data-testid="workspace-count">{props.workspaces.length}</span>
-          <span data-testid="open-on-ready">{JSON.stringify(props.openOnReady ?? null)}</span>
-          <span data-testid="old-window">{JSON.stringify(props.oldWindow ?? null)}</span>
-          <span data-testid="shell-zoom">{props.userSettings?.settings.appearance.zoomLevel}</span>
-          {props.workspaces.map((next) => (
-            <span key={next.workspaceId}>
-              <button type="button" onClick={() => props.onSwitchWorkspace(next)}>
-                {`Switch to ${next.workspaceId}`}
-              </button>
-              <button
-                type="button"
-                onClick={() => props.onSwitchWorkspace(next, { to: "file", path: "trip/day-1.md" })}
-              >
-                {`Open a notice in ${next.workspaceId}`}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  props.onSwitchWorkspace(next, {
-                    to: "automation-controls",
-                    automation: "collection:tasks#stamp",
-                  })
-                }
-              >
-                {`Open an automation in ${next.workspaceId}`}
-              </button>
-            </span>
-          ))}
-          {props.handoffStatus.status !== "idle" ? (
-            <span data-testid="handoff-active">{props.handoffStatus.status}</span>
-          ) : null}
-          <button type="button" onClick={props.onDismissShareHandoff}>
-            Dismiss handoff
-          </button>
-          <button type="button" onClick={props.onShareHandoffOpened}>
-            Complete handoff
-          </button>
-        </div>
-      );
-    },
-  };
-});
 
 function windowBridge() {
   return {
@@ -154,6 +137,8 @@ function windowBridge() {
     readOldWindowState: vi.fn(async () => null),
     onOldWindowStateChanged: vi.fn(() => () => undefined),
     onMenuCommand: vi.fn(() => () => undefined),
+    getUpdateState: () => new Promise(() => {}),
+    onUpdateState: () => () => {},
   };
 }
 
@@ -166,60 +151,84 @@ function workspace(workspaceId: string): Workspace {
   };
 }
 
-describe("workspace summary changes", () => {
-  function setup(canvasPreview = false, initialShare: ShareHandoffStatus = { status: "idle" }) {
-    let connect: (() => void) | undefined;
-    let handoff: ((status: ShareHandoffStatus) => void) | undefined;
-    let url: string | null = null;
-    let registry = { workspaces: [workspace("a"), workspace("b")] };
-    let emit: ((event: WorkspaceActivityEvent) => void) | undefined;
-    const getWorkspaceRegistry = vi.fn(async () => registry);
-    vi.stubGlobal("dohcDesktop", {
-      ...windowBridge(),
-      getWorkspaceRegistry,
-      cloudStatus: vi.fn(async () => ({ connected: false })),
-      onCloudSessionChanged: vi.fn(() => () => undefined),
-      getUserSettings: vi.fn(async () => ({ settings: DEFAULT_USER_SETTINGS, source: "default" })),
-      onAgentColorChanged: vi.fn(() => () => undefined),
-      onUserSettingsChanged: vi.fn(() => () => undefined),
-      onWorkspaceActivity: vi.fn((listener: typeof emit) => {
-        emit = listener;
-        return () => undefined;
-      }),
-      onWorkspaceActivated: vi.fn(() => () => undefined),
-      canvasPreview,
-      getDefaultWorkspaceRoot: async () => "/home/sam/dohc",
-      suggestWorkspaceFolderName: async () => "Personal",
-      takeConnectServerRequest: async () => url,
-      onConnectServerRequest: (take: () => void) => {
-        connect = take;
-        return () => undefined;
-      },
-      onShareHandoffStatus: (take: typeof handoff) => {
-        handoff = take;
-        return () => undefined;
-      },
-      dismissShareHandoff: vi.fn(async () => undefined),
-      getShareHandoffStatus: vi.fn(async () => initialShare),
-    });
-    return {
-      getWorkspaceRegistry,
-      connect: (server: string) => {
-        url = server;
-        connect?.();
-      },
-      handoff: () => handoff?.({ status: "waiting-for-sign-in", statusId: "incoming" }),
-      emit: (event: WorkspaceActivityEvent) => emit?.(event),
-      replace: (next: Workspace[]) => {
-        registry = { workspaces: next };
-      },
-    };
-  }
+function setup(initialShare: ShareHandoffStatus = { status: "idle" }) {
+  let connect: (() => void) | undefined;
+  let handoff: ((status: ShareHandoffStatus) => void) | undefined;
+  let url: string | null = null;
+  let registry = { workspaces: [workspace("a"), workspace("b")] };
+  let emit: ((event: WorkspaceActivityEvent) => void) | undefined;
+  let activate:
+    | ((next: Workspace, file?: string, message?: WorkspaceActivatedMessage) => void)
+    | undefined;
+  const getWorkspaceRegistry = vi.fn(async () => registry);
+  const openWorkspaceManager = vi.fn(async () => undefined);
+  vi.stubGlobal("dohcDesktop", {
+    windowRole: "workspace",
+    ...windowBridge(),
+    getWorkspaceRegistry,
+    openWorkspaceManager,
+    cloudStatus: vi.fn(async () => ({ connected: false })),
+    onCloudSessionChanged: vi.fn(() => () => undefined),
+    getUserSettings: vi.fn(async () => ({ settings: DEFAULT_USER_SETTINGS, source: "default" })),
+    onAgentColorChanged: vi.fn(() => () => undefined),
+    onUserSettingsChanged: vi.fn(() => () => undefined),
+    onWorkspaceActivity: vi.fn((listener: typeof emit) => {
+      emit = listener;
+      return () => undefined;
+    }),
+    onWorkspaceActivated: vi.fn((listener: typeof activate) => {
+      activate = listener;
+      return () => undefined;
+    }),
+    getDefaultWorkspaceRoot: async () => "/home/sam/dohc",
+    suggestWorkspaceFolderName: async () => "Personal",
+    takeConnectServerRequest: async () => url,
+    onConnectServerRequest: (take: () => void) => {
+      connect = take;
+      return () => undefined;
+    },
+    onShareHandoffStatus: (take: typeof handoff) => {
+      handoff = take;
+      return () => undefined;
+    },
+    dismissShareHandoff: vi.fn(async () => undefined),
+    getShareHandoffStatus: vi.fn(async () => initialShare),
+  });
+  return {
+    getWorkspaceRegistry,
+    openWorkspaceManager,
+    connect: (server: string) => {
+      url = server;
+      connect?.();
+    },
+    handoff: () => handoff?.({ status: "waiting-for-sign-in", statusId: "incoming" }),
+    emit: (event: WorkspaceActivityEvent) => emit?.(event),
+    activate: (next: Workspace, file?: string, message?: WorkspaceActivatedMessage) =>
+      activate?.(next, file, message),
+    replace: (next: Workspace[]) => {
+      registry = { workspaces: next };
+    },
+  };
+}
 
+beforeEach(() => {
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    callback(0);
+    return 1;
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+describe("DesktopRoot routing and links", () => {
   it.each(["Folder name", "App draft"])(
     "keeps %s while opening and dismissing links",
     async (label) => {
-      const h = setup(true);
+      const h = setup();
       if (label === "Folder name") h.replace([]);
       render(<DesktopRoot />);
       const draft = await screen.findByLabelText(label);
@@ -240,7 +249,7 @@ describe("workspace summary changes", () => {
   );
 
   it("keeps focus on a share opened at first run and preserves the active address when links overlap", async () => {
-    const h = setup(true, { status: "waiting-for-sign-in", statusId: "incoming" });
+    const h = setup({ status: "waiting-for-sign-in", statusId: "incoming" });
     h.replace([]);
     render(<DesktopRoot />);
     const share = await screen.findByRole("dialog", { name: "Open a share" });
@@ -266,28 +275,87 @@ describe("workspace summary changes", () => {
     expect(screen.getByDisplayValue("Personal")).toBe(folder);
   });
 
-  it("keeps a synced workspace on the regular desktop even in the preview", async () => {
-    const h = setup(true);
+  it("routes owned synced homes to CanvasShell", async () => {
+    const h = setup();
     h.replace([{ ...workspace("a"), sync: "on" }]);
     render(<DesktopRoot />);
-    await screen.findByTestId("workspace-shell");
+    await screen.findByTestId("canvas-shell");
+    expect(screen.queryByTestId("shared-workspace-view")).toBeNull();
   });
 
-  // The engine closed the copy: the shell would read it, so it is not
-  // mounted until the summary says the access is current again.
-  // A rebuild that stopped says why beside its text, which copies, and Try
-  // again asks main to start it again.
+  it("routes received shares to SharedWorkspaceView and never CanvasShell", async () => {
+    const h = setup();
+    h.replace([
+      {
+        ...workspace("shared-1"),
+        shareView: {
+          shareId: "share-1",
+          granterEmail: "owner@example.com",
+          subjectName: "Notes",
+          access: "view",
+        },
+      },
+    ]);
+    render(<DesktopRoot />);
+    await screen.findByTestId("shared-workspace-view");
+    expect(screen.queryByTestId("canvas-shell")).toBeNull();
+  });
+
+  it("refuses unsupported non-local-first workspace modes explicitly", async () => {
+    const h = setup();
+    h.replace([{ ...workspace("legacy-cloud"), mode: "cloud-only" }]);
+    render(<DesktopRoot />);
+    const refused = await screen.findByTestId("workspace-unsupported-mode");
+    expect(refused.textContent).toContain("cloud-only");
+    expect(screen.queryByTestId("canvas-shell")).toBeNull();
+    fireEvent.click(within(refused).getByRole("button", { name: "Open another workspace" }));
+    expect(h.openWorkspaceManager).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes oldWindow state to OldWindowScreen without mounting CanvasShell", async () => {
+    setup();
+    vi.stubGlobal("dohcDesktop", {
+      ...(globalThis as unknown as { dohcDesktop: object }).dohcDesktop,
+      readOldWindowState: vi.fn(async () => ({ workspaceId: "a", openElsewhere: true })),
+    });
+    render(<DesktopRoot />);
+    const cover = await screen.findByTestId("workspace-old-window");
+    expect(cover.textContent).toContain("This workspace is open in another window.");
+    expect(screen.queryByTestId("canvas-shell")).toBeNull();
+  });
+
+  it("forwards file and message activations monotonically to CanvasShell", async () => {
+    const h = setup();
+    render(<DesktopRoot />);
+    await screen.findByTestId("canvas-shell");
+    await act(async () => h.activate(workspace("a"), "notes/plan.md"));
+    expect(JSON.parse(screen.getByTestId("activation-json").textContent!)).toEqual({
+      id: 1,
+      file: "notes/plan.md",
+    });
+    await act(async () =>
+      h.activate(workspace("b"), undefined, {
+        channelId: "ch-1",
+        threadId: "th-1",
+        messageId: "msg-1",
+      }),
+    );
+    expect(screen.getByTestId("active-workspace").textContent).toBe("b");
+    expect(JSON.parse(screen.getByTestId("activation-json").textContent!)).toEqual({
+      id: 2,
+      message: { channelId: "ch-1", threadId: "th-1", messageId: "msg-1" },
+    });
+  });
+
   it("says why an update of access stopped and starts it again", async () => {
     const h = setup();
     const retryShareViewRebuild = vi.fn(async () => undefined);
     vi.stubGlobal("dohcDesktop", {
       ...(globalThis as unknown as { dohcDesktop: object }).dohcDesktop,
       retryShareViewRebuild,
-      getUpdateState: () => new Promise(() => {}),
-      onUpdateState: () => () => {},
     });
     render(<DesktopRoot />);
-    await screen.findByTestId("workspace-shell");
+    await screen.findByTestId("canvas-shell");
     const detail = "dohc could not update access: the disk is full.";
     const toastsWith = (text: string) =>
       screen
@@ -307,15 +375,11 @@ describe("workspace summary changes", () => {
     const panel = screen.getByTestId("workspace-updating-access");
     expect(within(panel).getByText(detail)).toBeTruthy();
     expect(within(panel).getByRole("button", { name: "Details" })).toBeTruthy();
-    // Nothing is updating now, so the label doesn't say it is.
     expect(within(panel).getByText("Access update stopped")).toBeTruthy();
     expect(within(panel).queryByText("Updating access")).toBeNull();
-    // A stopped update opens nothing on its own, so the line doesn't promise it.
     expect(screen.getByTestId("workspace-updating-access-line").textContent).toBe(
       "Your access to this workspace changed.",
     );
-    // This state shows the failure with Try again, so it files a Notices row
-    // with Try again and no toast.
     const toggle = await screen.findByTestId("notice-center-toggle");
     expect(toastsWith(detail)).toHaveLength(0);
     fireEvent.click(toggle);
@@ -327,22 +391,7 @@ describe("workspace summary changes", () => {
       expect(retryShareViewRebuild).toHaveBeenCalledExactlyOnceWith({ workspaceId: "a" }),
     );
   });
-});
 
-beforeEach(() => {
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    callback(0);
-    return 1;
-  });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-  vi.clearAllMocks();
-});
-
-describe("DesktopRoot", () => {
   it("subscribes before the snapshot and does not let an older deferred snapshot beat a newer event", async () => {
     const snapshot = deferred<ShareHandoffStatus>();
     const calls: string[] = [];
@@ -361,6 +410,8 @@ describe("DesktopRoot", () => {
       onUserSettingsChanged: vi.fn(() => () => undefined),
       onWorkspaceActivity: vi.fn(() => () => undefined),
       onWorkspaceActivated: vi.fn(() => () => undefined),
+      getDefaultWorkspaceRoot: async () => "/home/sam/dohc",
+      suggestWorkspaceFolderName: async () => "Personal",
       takeConnectServerRequest: vi.fn(async () => null),
       onConnectServerRequest: vi.fn(() => () => undefined),
       onShareHandoffStatus: vi.fn((callback: (status: ShareHandoffStatus) => void) => {
@@ -383,48 +434,8 @@ describe("DesktopRoot", () => {
       snapshot.resolve({ status: "failed-refused", statusId: "status-old" });
     });
 
-    expect((await screen.findByTestId("handoff-active")).textContent).toBe("redeeming");
-  });
-
-  it("renders the states page at its address only with the dev-tools grant", async () => {
-    const stub = (devTools: boolean) => ({
-      windowRole: "workspace",
-      devTools,
-      ...windowBridge(),
-      getWorkspaceRegistry: vi.fn(async () => ({ workspaces: [] })),
-      cloudStatus: vi.fn(async () => ({ connected: false })),
-      onCloudSessionChanged: vi.fn(() => () => undefined),
-      getUserSettings: vi.fn(async () => ({
-        settings: DEFAULT_USER_SETTINGS,
-        source: "default" as const,
-      })),
-      onAgentColorChanged: vi.fn(() => () => undefined),
-      onUserSettingsChanged: vi.fn(() => () => undefined),
-      onWorkspaceActivity: vi.fn(() => () => undefined),
-      onWorkspaceActivated: vi.fn(() => () => undefined),
-      takeConnectServerRequest: vi.fn(async () => null),
-      onConnectServerRequest: vi.fn(() => () => undefined),
-      onShareHandoffStatus: vi.fn(() => () => undefined),
-      getShareHandoffStatus: vi.fn(async () => ({ status: "idle" as const })),
-      dismissShareHandoff: vi.fn(async () => undefined),
-    });
-    window.location.hash = "#/dev/states";
-    try {
-      vi.stubGlobal("dohcDesktop", stub(false));
-      const withoutGrant = render(<DesktopRoot />);
-      expect(await screen.findByTestId("first-run")).toBeTruthy();
-      expect(screen.queryByTestId("states-page")).toBeNull();
-      withoutGrant.unmount();
-
-      vi.stubGlobal("dohcDesktop", stub(true));
-      // Await cold transforms before the DOM wait for the granted page starts.
-      await import("./dev/StatesPage");
-      render(<DesktopRoot />);
-      expect(await screen.findByTestId("states-page")).toBeTruthy();
-      expect(screen.queryByTestId("first-run")).toBeNull();
-    } finally {
-      window.location.hash = "";
-    }
+    const surface = await screen.findByTestId("share-handoff-surface");
+    expect(surface.textContent).toContain("Opening share");
   });
 
   it("does not let a delayed registry load clobber an activated workspace", async () => {
@@ -466,30 +477,6 @@ describe("DesktopRoot", () => {
 });
 
 describe("registry read failure", () => {
-  it("tells the person to update dohc when a newer dohc wrote the registry", async () => {
-    const file = "C:dohcdohc-workspaces.json";
-    const refusal = new RegistryReadError(
-      `Workspace registry version 2 is newer than supported (${file}); refusing to overwrite it.`,
-      file,
-      true,
-    );
-    registryBridge(async () => {
-      throw new Error(
-        `Error invoking remote method 'desktop:get-workspace-registry': ${String(ipcWireError(refusal))}`,
-      );
-    });
-    render(<DesktopRoot />);
-
-    expect(
-      await screen.findByText(
-        "Your files are untouched. A newer version of dohc wrote this workspace list. Update dohc to open it.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText(refusal.message)).toBeTruthy();
-    expect(document.body.textContent).not.toContain("Fix or move");
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-  });
-
   function registryBridge(getWorkspaceRegistry: () => Promise<{ workspaces: Workspace[] }>) {
     let emit: ((event: WorkspaceActivityEvent) => void) | undefined;
     vi.stubGlobal("dohcDesktop", {
@@ -514,12 +501,34 @@ describe("registry read failure", () => {
       onShareHandoffStatus: vi.fn(() => () => undefined),
       getShareHandoffStatus: vi.fn(async () => ({ status: "idle" as const })),
       dismissShareHandoff: vi.fn(async () => undefined),
-      getUpdateState: () => new Promise(() => {}),
-      onUpdateState: () => () => {},
       ...windowBridge(),
     });
     return { emit: (event: WorkspaceActivityEvent) => emit?.(event) };
   }
+
+  it("tells the person to update dohc when a newer dohc wrote the registry", async () => {
+    const file = "C:dohcdohc-workspaces.json";
+    const refusal = new RegistryReadError(
+      `Workspace registry version 2 is newer than supported (${file}); refusing to overwrite it.`,
+      file,
+      true,
+    );
+    registryBridge(async () => {
+      throw new Error(
+        `Error invoking remote method 'desktop:get-workspace-registry': ${String(ipcWireError(refusal))}`,
+      );
+    });
+    render(<DesktopRoot />);
+
+    expect(
+      await screen.findByText(
+        "Your files are untouched. A newer version of dohc wrote this workspace list. Update dohc to open it.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(refusal.message)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("Fix or move");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
 
   it("reads the workspace list again from its error screen", async () => {
     const unreadable = new Error("dohc could not read dohc-workspaces.json.");
@@ -541,7 +550,7 @@ describe("registry read failure", () => {
     expect(screen.getByText("dohc could not read its workspace list")).toBeTruthy();
 
     fireEvent.click(errorScreen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByTestId("workspace-shell")).toBeTruthy();
+    expect(await screen.findByTestId("canvas-shell")).toBeTruthy();
     expect(screen.getByTestId("active-workspace").textContent).toBe("a");
     expect(getWorkspaceRegistry).toHaveBeenCalledTimes(3);
   });
@@ -574,6 +583,8 @@ describe("reaction writes across first run", () => {
         return () => undefined;
       }),
       onWorkspaceActivated: vi.fn(() => () => undefined),
+      getDefaultWorkspaceRoot: async () => "/home/sam/dohc",
+      suggestWorkspaceFolderName: async () => "Personal",
       takeConnectServerRequest: vi.fn(async () => null),
       onConnectServerRequest: vi.fn(() => () => undefined),
       onShareHandoffStatus: vi.fn(() => () => undefined),
@@ -602,11 +613,11 @@ describe("reaction writes across first run", () => {
       registry = { workspaces: [workspace("a")] };
       await act(async () => emitActivity?.({}));
       fireEvent.click(await screen.findByRole("button", { name: "Open a" }));
-      await screen.findByTestId("workspace-shell");
+      await screen.findByTestId("canvas-shell");
       return shellReactions.current!;
     };
     render(<DesktopRoot />);
-    await screen.findByTestId("workspace-shell");
+    await screen.findByTestId("canvas-shell");
     const first = shellReactions.current!;
     toggle(first, "added");
 
@@ -628,5 +639,23 @@ describe("reaction writes across first run", () => {
 
     await toFirstRun();
     expect(await reopen()).not.toBe(first);
+  });
+
+  it("clears handled activations so switching A -> B -> A does not replay stale deep links", async () => {
+    const h = setup();
+    render(<DesktopRoot />);
+    await screen.findByTestId("canvas-shell");
+
+    act(() => h.activate(workspace("a"), "notes/deep.md"));
+    expect(screen.getByTestId("activation-json").textContent).toContain("notes/deep.md");
+    fireEvent.click(screen.getByTestId("handle-activation"));
+    expect(screen.getByTestId("activation-json").textContent).toBe("null");
+
+    // Switching to B and back to A without a deep link must not replay notes/deep.md.
+    act(() => h.activate(workspace("b")));
+    expect(screen.getByTestId("active-workspace").textContent).toBe("b");
+    act(() => h.activate(workspace("a")));
+    expect(screen.getByTestId("active-workspace").textContent).toBe("a");
+    expect(screen.getByTestId("activation-json").textContent).toBe("null");
   });
 });

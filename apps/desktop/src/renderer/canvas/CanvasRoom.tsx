@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   SquareTerminal,
   Asterisk,
@@ -226,13 +226,26 @@ function RoomAgent(props: {
   );
 }
 
-type RoomProps = { ctx: CanvasContext; focusComposer?: () => void };
+type RoomProps = {
+  ctx: CanvasContext;
+  focusComposer?: () => void;
+  focusMessageId?: string;
+  focusThreadId?: string;
+  onFocusLanded?: (messageId: string) => void;
+};
 export function CanvasRoom(props: RoomProps) {
   const scope = roomScope(props.ctx.workspaceId, props.ctx.channel);
   return <Room key={scope} {...props} scope={scope} />;
 }
 
-function Room({ ctx, scope, focusComposer }: RoomProps & { scope: string }) {
+function Room({
+  ctx,
+  scope,
+  focusComposer,
+  focusMessageId,
+  focusThreadId,
+  onFocusLanded,
+}: RoomProps & { scope: string }) {
   const { channel, workspaceId, folder, report, settings } = ctx;
   const links = useWorkReferenceLinks(workspaceId, {
     open(target) {
@@ -366,6 +379,9 @@ function Room({ ctx, scope, focusComposer }: RoomProps & { scope: string }) {
           onError={report}
           onNotice={ctx.notice}
           onOpenAgentSettings={ctx.openSettings}
+          focusMessageId={focusMessageId}
+          focusThreadId={focusThreadId}
+          onFocusLanded={onFocusLanded}
           onAgentWaitsForTrust={(workspaceId) =>
             void bridge()
               .requestWorkspaceTrust({ workspaceId, automatic: true })
@@ -381,16 +397,32 @@ type EarlierProps = {
   workspaceId: string;
   report: Report;
   canvasTitles?: ReadonlyMap<string, string>;
+  initialSource?: string;
+  initialThread?: string;
+  initialMessage?: string;
 };
 
 export function EarlierChats(props: EarlierProps) {
-  return <History key={props.workspaceId} {...props} />;
+  return (
+    <History
+      key={`${props.workspaceId}:${props.initialSource ?? ""}:${props.initialThread ?? ""}:${props.initialMessage ?? ""}`}
+      {...props}
+    />
+  );
 }
 
-function History({ workspaceId, canvasTitles, report }: EarlierProps) {
+function History({
+  workspaceId,
+  canvasTitles,
+  report,
+  initialSource = "",
+  initialThread = "",
+  initialMessage,
+}: EarlierProps) {
   const session = useWorkspaceSession();
-  const [source, setSource] = useState("");
-  const [thread, setThread] = useState("");
+  const [source, setSource] = useState(initialSource);
+  const [thread, setThread] = useState(initialThread);
+  const transcriptRef = useRef<HTMLDivElement>(null);
   const listed = useWorkspaceQuery(session, {
     key: "earlier:" + workspaceId,
     load: () => bridge().listChatChannels({ workspaceId, localOnly: true }),
@@ -416,7 +448,7 @@ function History({ workspaceId, canvasTitles, report }: EarlierProps) {
     manual: !threadId,
     load: async () => {
       const { messages } = await bridge().listChatMessages({ workspaceId, threadId });
-      return messages
+      const transcript = messages
         .map((message) =>
           [
             `${message.authorDisplayName} · ${new Date(message.createdAtMs).toLocaleString()}`,
@@ -424,8 +456,28 @@ function History({ workspaceId, canvasTitles, report }: EarlierProps) {
           ].join("\n"),
         )
         .join("\n\n");
+      return { messages, transcript };
     },
   });
+  const targetMessage =
+    initialMessage &&
+    threadId === (initialSource.startsWith("file:") ? initialSource.slice(5) : initialThread)
+      ? initialMessage
+      : undefined;
+  const targetFound =
+    targetMessage !== undefined &&
+    Boolean(history.value?.messages.some((message) => message.id === targetMessage));
+  const targetMissing =
+    targetMessage !== undefined && history.value !== undefined && !history.pending && !targetFound;
+  useEffect(() => {
+    if (!targetMessage || !targetFound || !transcriptRef.current) return;
+    const row = Array.from(
+      transcriptRef.current.querySelectorAll<HTMLElement>("[data-message-id]"),
+    ).find((el) => el.dataset.messageId === targetMessage);
+    if (!row) return;
+    row.scrollIntoView?.({ block: "center" });
+    row.focus?.();
+  }, [targetMessage, targetFound]);
   const failure = [listed, threads, history].find((query) => query.error);
   const cause = failure?.error;
   const retry = failure?.retry;
@@ -474,13 +526,44 @@ function History({ workspaceId, canvasTitles, report }: EarlierProps) {
           ))}
         </select>
       )}
+      {targetMissing ? (
+        <p role="status" data-testid="earlier-chats-message-missing" className="text-xs text-muted">
+          This message is no longer in this conversation.
+        </p>
+      ) : null}
       {history.value && (
         <>
           <div className="flex items-center justify-between">
             <span>Read only</span>
-            <CopyButton getText={() => history.value ?? null} label="Copy transcript" />
+            <CopyButton getText={() => history.value?.transcript ?? null} label="Copy transcript" />
           </div>
-          <pre tabIndex={0}>{history.value}</pre>
+          <div
+            ref={transcriptRef}
+            tabIndex={0}
+            className="flex flex-col gap-3 overflow-auto whitespace-pre-wrap font-mono text-xs"
+          >
+            {history.value.messages.map((message) => {
+              const highlighted = targetMessage === message.id;
+              return (
+                <article
+                  key={message.id}
+                  data-message-id={message.id}
+                  data-highlighted={highlighted ? "true" : undefined}
+                  tabIndex={highlighted ? -1 : undefined}
+                  className={
+                    highlighted
+                      ? "rounded border border-accent bg-accent-soft px-2.5 py-2"
+                      : undefined
+                  }
+                >
+                  <div>
+                    {message.authorDisplayName} · {new Date(message.createdAtMs).toLocaleString()}
+                  </div>
+                  <div>{message.deletedAtMs === undefined ? message.body : "Message deleted"}</div>
+                </article>
+              );
+            })}
+          </div>
         </>
       )}
       {failure ? (

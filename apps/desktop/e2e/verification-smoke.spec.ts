@@ -7,60 +7,13 @@ import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  explorerRow,
-  openWorkspaceFromFirstRun,
-  waitForWorkspaceFile,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
-test("@verification-smoke an editor change reaches disk and survives restart", async () => {
+test("@verification-smoke the canvas desktop opens a local folder and remembers its file card", async () => {
   test.setTimeout(120_000);
   const workspace = await createTempWorkspace();
-  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  try {
-    await writeWorkspaceFiles(workspace, [
-      { path: "proof.md", contents: "# Verification\n\nOriginal paragraph.\n" },
-    ]);
-    desktop = await launchDesktopApp({ workspace });
-    const opened = await openWorkspaceFromFirstRun(desktop.page, workspace);
-    await waitForWorkspaceFile(desktop.page, opened.workspaceId, "proof.md");
-    await explorerRow(desktop.page, "proof.md").click();
-    const editor = desktop.page.getByTestId("markdown-editor");
-    await expect(editor).toContainText("Original paragraph.");
-    await editor.click();
-    await desktop.page.keyboard.press(DOCUMENT_END);
-    await desktop.page.keyboard.type(" Durable verification edit.");
-    await expect(desktop.page.getByTestId("markdown-save-state")).toHaveAttribute(
-      "data-state",
-      "saved",
-    );
-    await expect
-      .poll(() => readFile(join(workspace.rootPath, "proof.md"), "utf8"))
-      .toMatch(/Durable verification edit\.\n$/);
-    await desktop.close();
-    desktop = null;
-    desktop = await launchDesktopApp({ workspace });
-    await openWorkspaceFromFirstRun(desktop.page, workspace);
-    await waitForWorkspaceFile(desktop.page, opened.workspaceId, "proof.md");
-    await explorerRow(desktop.page, "proof.md").click();
-    await expect(desktop.page.getByTestId("markdown-editor")).toContainText(
-      "Durable verification edit.",
-    );
-    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
-    await desktop.close();
-    desktop = null;
-  } finally {
-    await cleanupDesktopWorkspace(desktop, workspace);
-  }
-});
-
-const launchCanvas = (workspace: Awaited<ReturnType<typeof createTempWorkspace>>) =>
-  launchDesktopApp({ workspace, env: { DOHC_CANVAS_PREVIEW: "1" } });
-
-test("@verification-smoke the canvas preview opens a local folder and remembers its file card", async () => {
-  test.setTimeout(120_000);
-  const workspace = await createTempWorkspace();
-  const launch = () => launchCanvas(workspace);
+  const launch = () => launchDesktopApp({ workspace });
   let desktop: Awaited<ReturnType<typeof launch>> | null = null;
   try {
     await writeWorkspaceFiles(workspace, [
@@ -115,7 +68,7 @@ test("@verification-smoke the canvas preview opens a local folder and remembers 
 test("@verification-smoke New canvas starts a focused Room and keeps each conversation separate", async () => {
   test.setTimeout(120_000);
   const workspace = await createTempWorkspace();
-  const launch = () => launchCanvas(workspace);
+  const launch = () => launchDesktopApp({ workspace });
   let desktop: Awaited<ReturnType<typeof launch>> | null = null;
   try {
     await writeFile(

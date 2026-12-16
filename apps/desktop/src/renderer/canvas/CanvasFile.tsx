@@ -6,7 +6,7 @@ import { assetUrl } from "../editor/imageSrc";
 import { FileInspector } from "../FileInspector";
 import { ImageView } from "../ImageView";
 import { basenameOf, extensionOf } from "../path";
-import { NO_REFRESH_CAUSES } from "../refreshCauses";
+import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { useRequestSequence } from "../useRequestSequence";
 import { chatFileLook } from "../workbench/chatFileLook";
 import { DocumentPreview } from "./DocumentPreview";
@@ -17,7 +17,13 @@ type Props = { ctx: CanvasContext; path: string; revision: number; sticky?: bool
 export function CanvasFile({ ctx, path, revision, sticky }: Props) {
   const { workspaceId, files } = ctx;
   const kind = fileKindForPath(path).displayKind;
-  const causes = useMemo(() => ({ ...NO_REFRESH_CAUSES, history: revision }), [revision]);
+  const mount = ctx.mountContentEpoch ?? 0;
+  const version = ctx.versionEpoch ?? 0;
+  const causes = useMemo<RefreshCauses>(
+    () => ({ ...NO_REFRESH_CAUSES, version, history: revision, mount }),
+    [version, revision, mount],
+  );
+  const onOpenToEdit = ctx.openToEditFor?.(path);
   const pages = useMemo(
     () =>
       kind === "markdown"
@@ -46,6 +52,8 @@ export function CanvasFile({ ctx, path, revision, sticky }: Props) {
       knownMarkdownFiles={pages}
       refreshCauses={causes}
       onOpenPath={(path) => ctx.open({ kind: "file", path })}
+      {...(ctx.sharePath ? { onSharePath: ctx.sharePath } : {})}
+      {...(onOpenToEdit ? { onOpenToEdit } : {})}
     />
   );
 }

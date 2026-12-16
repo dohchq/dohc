@@ -196,13 +196,12 @@ describe("deleting the server account from Settings", () => {
   });
 });
 
-describe.each([false, true])("switch during deletion (preview %s)", (canvasPreview) => {
+describe("switch during deletion", () => {
   function renderRoot(deleteAccount: () => Promise<DeleteResult>) {
     const { bridge, disconnect } = deletionBridge(deleteAccount);
     let registry: Workspace[] = [{ ...WORKSPACE, sync: "on" }, OTHER_WORKSPACE];
     const activated = new Set<(workspace: Workspace) => void>();
     const root = Object.assign(bridge, {
-      canvasPreview,
       windowRole: "workspace" as const,
       getWorkspaceRegistry: vi.fn(async () => ({ workspaces: registry })),
       listNotices: vi.fn(async () => ({ account: null, notices: [] })),
@@ -246,17 +245,29 @@ describe.each([false, true])("switch during deletion (preview %s)", (canvasPrevi
     };
   }
 
+  async function openCanvasSyncSettings() {
+    fireEvent.click(await screen.findByRole("button", { name: "Canvas menu" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByTestId("canvas-settings-sync"));
+    return screen.findByTestId("settings-row-account");
+  }
+
   async function switchWhileDeleting(bridge: ReturnType<typeof renderRoot>["bridge"]) {
-    await sendDelete(bridge);
+    chooseDeleteAccount(await openCanvasSyncSettings());
+    await screen.findByTestId("server-account-delete-scope");
+    fireEvent.change(screen.getByTestId("server-account-delete-password"), {
+      target: { value: "correct horse" },
+    });
+    fireEvent.click(screen.getByTestId("server-account-delete-confirm"));
+    await waitFor(() => expect(bridge.deleteServerAccount).toHaveBeenCalledTimes(1));
     const shellA = screen.getByTestId("workspace-shell");
     act(() => bridge.emitMenuCommand("open-workspace"));
-    if (canvasPreview) await screen.findByRole("button", { name: "Canvases" });
-    else
-      await waitFor(() => {
-        const shell = screen.getByTestId("workspace-shell");
-        expect(shell).not.toBe(shellA);
-        expect(shell.dataset.ready).toBe("true");
-      });
+    await waitFor(() => {
+      const shell = screen.getByTestId("workspace-shell");
+      expect(shell).not.toBe(shellA);
+      expect(shell.dataset.ready).toBe("true");
+    });
+    await screen.findByRole("button", { name: "Canvases" });
     expect(bridge.openWorkspace).toHaveBeenLastCalledWith({
       workspaceId: OTHER_WORKSPACE.workspaceId,
     });

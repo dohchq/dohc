@@ -22,9 +22,9 @@ cargo install cargo-nextest --locked --version 0.9.143
 ## Prove the change
 
 - While you edit, run the smallest unit or integration test that covers the change.
-- `pnpm qa:smoke` starts the desktop, edits a note, checks it on disk, and restarts.
+- `pnpm qa:smoke` starts the desktop canvas, creates a canvas, edits a note, checks it on disk, and restarts.
 - `pnpm qa:e2e -- --grep <test-name>` runs one desktop flow.
-- `pnpm qa:e2e -- --grep @two-client` runs two desktops that edit offline, resolve the conflict, and restart.
+- `pnpm qa:e2e -- --grep "@two-computer-conflict|@two-computer-drag|@canvas-cutover"` runs the two-computer sync/conflict proofs and canvas cutover checks.
 - `pnpm test:together` runs the shared-editing tests. See [Editing together](#editing-together).
 
 Results, logs, screenshots, and Playwright traces go to `.agent-artifacts/verification/<run>`. Read the failing assertion with its log. Traces can hold document text and credentials, so keep them private.
@@ -62,7 +62,7 @@ To test the native folder picker, run `pnpm qa:debug -- --native-dialogs` and as
 To let a person try one commit on Windows beside their installed dohc:
 
 1. Commit the change, and check out that commit with no other changes.
-2. Run `pnpm qa:preview --commit <full SHA> --base <target-ref> --pr <number>`. For the private canvas preview, append `--shell canvas`. The packaged check and launcher use the same shell.
+2. Run `pnpm qa:preview --commit <full SHA> --base <target-ref> --pr <number>`. The packaged smoke and `Try it.cmd` launcher run the default desktop.
 3. Send the person the `Try it` text the command prints.
 
 The command builds and packages the app, runs the Windows smoke on it, and copies it to `~/dohc-previews/<id>`. The package is unsigned.

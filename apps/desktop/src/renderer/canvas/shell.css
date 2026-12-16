@@ -128,7 +128,7 @@
 .cv-launch {position:relative}
 .cv-more-tabs {display:none}
 [data-cv-focus] {
-  & .cv-top:not(:hover,:has(:focus-visible,.cv-pop)) > :is(.cv-bar,.cv-tools) {opacity:0}
+  & .cv-top:not(:hover,:has(:focus-visible,.cv-pop,[aria-expanded=true])) > :is(.cv-bar,.cv-tools) {opacity:0}
   & .cv-strip:not(:hover,:has(:focus-visible)) {
     padding:4px;
     & .cv-btn[aria-current] {background:transparent}
@@ -149,7 +149,6 @@
   border-radius:13px;color:var(--dohc-ink);background:var(--dohc-panel);
   box-shadow:0 1px 3px #0002;
 }
-body:has(.cv-shell) :is([data-dohc-toasts],[data-focus-surface=notices]) {bottom:120px}
 .cv-quick {
   position:fixed;inset:auto 19px 70px auto;margin:0;overflow:visible;
   color:var(--cv-ink);padding:6px;min-width:172px;

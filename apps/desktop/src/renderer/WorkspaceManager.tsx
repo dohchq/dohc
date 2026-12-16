@@ -11,11 +11,14 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DesktopUserSettingsResult, ShareHandoffStatus } from "../ipc/bridgeContract";
+import type {
+  DesktopUserSettingsResult,
+  ShareHandoffStatus,
+  WorkspaceSummary as Workspace,
+} from "../ipc/bridgeContract";
 import type { NoticeTarget } from "../notices/noticeTarget";
 import type { PrivacySettings } from "../settings/userSettings";
 import { bridge } from "./bridge";
-import type { Workspace } from "./DesktopWorkspaceShell";
 import { ServerLinkDialog } from "./CloudLogin";
 import { JoinSyncedWorkspace } from "./JoinSyncedWorkspace";
 import { displayPath, NewWorkspaceCard, openExistingFolder } from "./NewWorkspaceCard";
@@ -445,21 +448,6 @@ export function WorkspaceManager(props: {
   const hasWorkspaces = props.workspaces.length > 0;
   const workspaces = useMemo(() => byRecency(props.workspaces), [props.workspaces]);
   const [listWidth, setListWidth] = useState(readListWidth);
-  // Offered only where local apps run; null until the answer arrives. A
-  // failed read leaves it out.
-  const [islandOffered, setIslandOffered] = useState<boolean | null>(null);
-  // On by default only for someone with no workspace yet, settled once.
-  const [islandFirst] = useState(props.workspaces.length === 0);
-  useEffect(() => {
-    let current = true;
-    void bridge()
-      .workshopIslandOffered({})
-      .then((offered) => current && setIslandOffered(offered))
-      .catch(() => current && setIslandOffered(false));
-    return () => {
-      current = false;
-    };
-  }, []);
   const asideRef = useRef<HTMLElement | null>(null);
   const dragLeft = useRef<number | null>(null);
   const resize = useCommitOnRelease((width: number) => {
@@ -689,8 +677,8 @@ export function WorkspaceManager(props: {
           </div>
           <NewWorkspaceCard
             onWorkspaceReady={onWorkspaceReady}
-            islandOffered={islandOffered}
-            islandFirst={islandFirst}
+            islandOffered={false}
+            islandFirst={false}
           />
         </div>
         <div className="flex w-full min-w-0 flex-col border-t border-line pt-5 @min-[42rem]:border-t-0 @min-[42rem]:pt-0">

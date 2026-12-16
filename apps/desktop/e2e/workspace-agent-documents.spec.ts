@@ -14,8 +14,8 @@ import { ydocUpdateAuthors } from "./helpers/engineDb";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  explorerRow,
   openAboutPanel,
+  openHomeFile,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
@@ -47,12 +47,7 @@ async function agentCli<Verb extends CliVerb>(
 }
 
 async function openDocument(page: Page, path: string): Promise<void> {
-  const segments = path.split("/");
-  for (let index = 0; index < segments.length - 1; index += 1) {
-    const folder = explorerRow(page, segments.slice(0, index + 1).join("/"));
-    if ((await folder.getAttribute("aria-expanded")) !== "true") await folder.click();
-  }
-  await explorerRow(page, path).click();
+  await openHomeFile(page, path);
   // The engine session is live once the local editor's Edit toggle is gone.
   await expect(page.getByTestId("markdown-edit-toggle")).toHaveCount(0, { timeout: 15_000 });
   await expect(page.getByTestId("markdown-editor")).toBeVisible();

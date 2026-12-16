@@ -227,7 +227,6 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(memberOperations, invoke),
   ...operationBridge(directMessageOperations, invoke),
   platform: process.platform,
-  canvasPreview: process.env.DOHC_CANVAS_PREVIEW === "1",
   devTools: devToolsGranted(process.argv),
   isAlpha: isAlphaBuildFromArgv(process.argv),
   ...machineProfileFromArgv(process.argv),

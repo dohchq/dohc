@@ -13,8 +13,12 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { bridge } from "./bridge";
 import { CloudLogin } from "./CloudLogin";
 import { SHARE_ACCESS_WORDS } from "./shareAccess";
-import type { MountShareResult, RelayShareReceivedRow, ShareAccess } from "../ipc/bridgeContract";
-import type { Workspace } from "./DesktopWorkspaceShell";
+import type {
+  MountShareResult,
+  RelayShareReceivedRow,
+  ShareAccess,
+  WorkspaceSummary as Workspace,
+} from "../ipc/bridgeContract";
 import { parseShareCode } from "../workspaces/syncCode";
 import type { ConnectionNoticeHost } from "./shell/connectionNotices";
 import { ShellErrorReporter, type ReportShellFailure } from "./shell/useShellError";

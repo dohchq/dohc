@@ -81,7 +81,6 @@ test("the preview's environment separates the installed app's data and agent con
       HOMEDRIVE: "C:",
       HOMEPATH: "\\Users\\me",
       DOHC_TEST_HOME: "x",
-      DOHC_CANVAS_PREVIEW: "1",
       dohc_update_url: "https://example.com",
       CLAUDE_CONFIG_DIR: "c",
       CODEX_HOME: "c",
@@ -100,10 +99,6 @@ test("the preview's environment separates the installed app's data and agent con
     LOCALAPPDATA: paths.localAppData,
     DOHC_UPDATE_URL: "http://127.0.0.1:9",
   });
-  assert.equal(
-    previewEnvironment({}, paths, "http://127.0.0.1:9", "canvas-smoke").DOHC_CANVAS_PREVIEW,
-    "1",
-  );
   for (const path of [
     paths.home,
     paths.appData,
@@ -158,11 +153,10 @@ test("packaging never sees a signing identity, telemetry key or build override",
   );
 });
 
-test("a fixed preview uses the regular desktop unless the caller asks for a canvas", () => {
+test("a fixed preview uses the default canvas smoke and rejects removed shell flags", () => {
   const args = ["--commit", sha, "--base", "main"];
-  assert.equal(parseArgs(args).scenario, "full");
-  assert.equal(parseArgs([...args, "--shell", "canvas"]).scenario, "canvas-smoke");
-  assert.throws(() => parseArgs([...args, "--shell", "other"]), /--shell/u);
+  assert.equal(parseArgs(args).scenario, "canvas-smoke");
+  assert.throws(() => parseArgs([...args, "--shell", "canvas"]), /Unknown option: --shell/u);
 });
 
 test("a smoke passes only when it completed against the package's own files", () => {
@@ -172,12 +166,14 @@ test("a smoke passes only when it completed against the package's own files", ()
     binarySha256: "e",
     asarSha256: "a",
     engineSha256: "n",
-    settings: { scenario: "full" },
+    settings: { scenario: "canvas-smoke" },
     runs: [{ restartHasSavedInput: true }],
   };
   checkSmoke(result, critical);
-  checkSmoke({ ...result, settings: { scenario: "canvas-smoke" } }, critical, "canvas-smoke");
-  assert.throws(() => checkSmoke(result, critical, "canvas-smoke"), /canvas-smoke/u);
+  assert.throws(
+    () => checkSmoke({ ...result, settings: { scenario: "full" } }, critical),
+    /canvas-smoke/u,
+  );
   assert.throws(() => checkSmoke({ ...result, runs: [{}] }, critical), /restart/u);
   assert.throws(() => checkSmoke({ ...result, status: "failed" }, critical), /status is failed/u);
   assert.throws(() => checkSmoke({ ...result, engineSha256: "other" }, critical), /engineSha256/u);

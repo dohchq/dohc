@@ -10251,9 +10251,6 @@ export interface DohcDesktopBridge
   // manager window; "workspace" is an ordinary window. Read from the load
   // URL by the preload, never from the renderer.
   windowRole: "workspace" | "manager";
-  // The isolated canvas preview covers local homes while sync onboarding and
-  // document recovery still need the regular desktop.
-  canvasPreview: boolean;
   // Constant: main's own dev-tools decision (DOHC_DEV_TOOLS=1 in an
   // unpackaged build), handed to the preload at window creation. The
   // renderer shows the debug panel on it; every dev channel is separately

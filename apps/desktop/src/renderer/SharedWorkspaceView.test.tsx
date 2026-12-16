@@ -1,0 +1,382 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type {
+  RefreshSharedViewPayload,
+  RefreshSharedViewResult,
+  VersionRoundMessage,
+  WorkspaceActivatedMessage,
+  WorkspaceSummary,
+} from "../ipc/bridgeContract";
+import type { PathAllows } from "./shell/pathAllows";
+import type { RefreshCauses } from "./refreshCauses";
+import { SharedWorkspaceView } from "./SharedWorkspaceView";
+
+const mocks = vi.hoisted(() => ({
+  settleDrafts: vi.fn(async () => true),
+  closeHidden: vi.fn(async () => () => undefined),
+  writeAccess: vi.fn<(workspaceId: string, refusal: string | null) => void>(),
+}));
+
+vi.mock("./FileInspector", () => ({
+  FileInspector: (props: { path: string; allows?: PathAllows; refreshCauses?: RefreshCauses }) => (
+    <div
+      data-testid="inspector"
+      data-path={props.path}
+      data-editable={String(props.allows?.editable)}
+      data-share={props.refreshCauses?.share}
+    />
+  ),
+}));
+vi.mock("./shell/lazyViews", () => ({
+  LazyTransactionalCollection: (props: { datasetPath: string }) => (
+    <div data-testid="collection" data-path={props.datasetPath} />
+  ),
+}));
+vi.mock("./workbench/NoticeCenter", () => ({
+  NoticeCenter: (props: { workspaceErrors?: readonly { id: string; message: string }[] }) => (
+    <ul data-testid="notices">
+      {props.workspaceErrors?.map((error) => (
+        <li key={error.id}>{error.message}</li>
+      ))}
+    </ul>
+  ),
+}));
+vi.mock("./UpdateButton", () => ({
+  useDesktopUpdate: () => ({ run: async () => undefined }),
+  useUpdateFailureNotices: () => undefined,
+  TitlebarUpdateButton: () => null,
+}));
+vi.mock("./Titlebar", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./Titlebar")>()),
+  Titlebar: () => <header />,
+}));
+vi.mock("./shell/useCrashReport", () => ({
+  useCrashReport: () => ({
+    crashReport: null,
+    onDismissCrashReport: () => undefined,
+    onReadCrashReport: () => undefined,
+  }),
+}));
+vi.mock("./shell/useKeptTyping", () => ({
+  useKeptTyping: () => ({
+    keptTyping: [],
+    settled: true,
+    failure: null,
+    retry: () => undefined,
+    dismiss: async () => undefined,
+  }),
+}));
+vi.mock("./orphanedDrafts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./orphanedDrafts")>()),
+  loadLiveDraftRecovery: async () => undefined,
+}));
+vi.mock("./pendingEditorDrafts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./pendingEditorDrafts")>()),
+  settlePendingEditorDrafts: mocks.settleDrafts,
+}));
+vi.mock("./collab/engineDocLease", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./collab/engineDocLease")>()),
+  closeHiddenEngineDocs: mocks.closeHidden,
+}));
+vi.mock("./collections/recordFieldWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./collections/recordFieldWrites")>();
+  mocks.writeAccess.mockImplementation(actual.setCollectionFieldWriteAccess);
+  return { ...actual, setCollectionFieldWriteAccess: mocks.writeAccess };
+});
+
+const ID = "share-workspace";
+const VIEW_SHARE: WorkspaceSummary = {
+  workspaceId: ID,
+  rootPath: "C:/shares/plan",
+  kind: "shared",
+  mode: "local-first",
+  shareView: {
+    shareId: "share-1",
+    recipientUserId: "user-2",
+    granterEmail: "granter@dohc.test",
+    sharerName: "Grace",
+    access: "view",
+  },
+};
+const withShare = (shareView: Partial<NonNullable<WorkspaceSummary["shareView"]>>) => ({
+  ...VIEW_SHARE,
+  shareView: { ...VIEW_SHARE.shareView!, ...shareView },
+});
+const NO_EDIT = "This share does not have Edit access.";
+
+const fakes = new Map<string, ReturnType<typeof vi.fn>>();
+const versionListeners = new Set<(message: VersionRoundMessage) => void>();
+let files = ["Notes.md", "Plan/Board.excalidraw"];
+let refreshResult = (_payload: RefreshSharedViewPayload): RefreshSharedViewResult => ({
+  ok: true,
+  status: "unchanged",
+  changedPaths: 0,
+  excludedPaths: [],
+  unjournalablePaths: [],
+  refusedOps: 0,
+  refusedDetail: null,
+});
+const known: Record<string, (...args: never[]) => unknown> = {
+  openWorkspace: async () => ({}),
+  listWorkspaceFiles: async () => ({
+    files: files.map((path) => ({ path })),
+    visibility: { status: "ready", rules: [] },
+  }),
+  dataset: async () => ({ kind: "list", datasets: [], nextCursor: null }),
+  cloudStatus: async () => ({ connected: false }),
+  checkSharedViewAccess: async () => ({ status: "unverified" }),
+  refreshSharedView: async (payload: RefreshSharedViewPayload) => refreshResult(payload),
+  onVersionRound: (listener: (message: VersionRoundMessage) => void) => {
+    versionListeners.add(listener);
+    return () => versionListeners.delete(listener);
+  },
+};
+function fake(name: string) {
+  let fn = fakes.get(name);
+  if (!fn) {
+    fn = vi.fn(
+      known[name] ?? (name.startsWith("on") ? () => () => undefined : async () => undefined),
+    );
+    fakes.set(name, fn);
+  }
+  return fn;
+}
+const called = (name: string) => fake(name).mock.calls;
+
+function show(
+  workspace: WorkspaceSummary,
+  activation?: { id: number; file?: string; message?: WorkspaceActivatedMessage },
+  onActivationHandled?: (id: number) => void,
+) {
+  return (
+    <SharedWorkspaceView
+      workspace={workspace}
+      workspaces={[workspace]}
+      refreshWorkspaceRegistry={async () => [workspace]}
+      {...(activation ? { activation } : {})}
+      {...(onActivationHandled ? { onActivationHandled } : {})}
+    />
+  );
+}
+const inspector = () => screen.getByTestId("inspector");
+
+beforeEach(() => {
+  fakes.clear();
+  versionListeners.clear();
+  files = ["Notes.md", "Plan/Board.excalidraw"];
+  mocks.settleDrafts.mockResolvedValue(true);
+  mocks.writeAccess.mockClear();
+  window.dohcDesktop = new Proxy(
+    {},
+    { get: (_target, name: string) => (name === "platform" ? "win32" : fake(name)) },
+  ) as typeof window.dohcDesktop;
+});
+afterEach(() => {
+  cleanup();
+  delete window.dohcDesktop;
+});
+
+it("opens a View share read-only, refuses Collection writes and creates nothing", async () => {
+  render(show(VIEW_SHARE));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  expect(inspector().dataset.editable).toBe("false");
+  const banner = screen.getByTestId("shared-view-banner");
+  expect(banner.dataset.access).toBe("view");
+  expect(banner.textContent).toContain(
+    "Shared view from Grace (granter@dohc.test), read-only. Ask granter@dohc.test for changes.",
+  );
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, NO_EDIT);
+  expect(called("openWorkspace")).toEqual([[{ workspaceId: ID }]]);
+  for (const name of [
+    "requestWorkspaceTrust",
+    "createWorkspaceFolder",
+    "createWorkspaceFile",
+    "createChatChannel",
+  ])
+    expect(called(name)).toEqual([]);
+});
+
+it("lets an Edit share write and takes writes back as the share narrows, ends or breaks", async () => {
+  const view = render(show(withShare({ access: "edit" })));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  expect(inspector().dataset.editable).toBe("true");
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
+
+  view.rerender(show(withShare({ access: "view" })));
+  expect(inspector().dataset.editable).toBe("false");
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(
+    ID,
+    "Your access to this share changed. Ask for Edit access, then return to this window.",
+  );
+
+  view.rerender(show(withShare({ access: "edit", ended: true })));
+  expect(inspector().dataset.editable).toBe("false");
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, "Your access to this share ended.");
+
+  view.rerender(show(withShare({ access: "edit", damaged: true, recipientUserId: undefined })));
+  expect(inspector().dataset.editable).toBe("false");
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(
+    ID,
+    expect.stringContaining("This share must be reopened."),
+  );
+});
+
+it("takes writes back as soon as an access check reads a lower level", async () => {
+  fake("checkSharedViewAccess").mockResolvedValue({ status: "current", access: "comment" });
+  render(show(withShare({ access: "edit" })));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
+  expect(screen.getByTestId("shared-view-banner").dataset.access).toBe("comment");
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, expect.stringContaining("changed"));
+});
+
+it("saves open edits before a version round, and refuses when they cannot be saved", async () => {
+  render(show(VIEW_SHARE));
+  await screen.findByRole("button", { name: "Notes.md" });
+  const hear = (message: VersionRoundMessage) =>
+    act(() => {
+      for (const listener of versionListeners) listener(message);
+    });
+  const lists = called("listWorkspaceFiles").length;
+  hear({ kind: "begin", roundId: 1, workspaceId: ID });
+  await waitFor(() =>
+    expect(called("answerVersionRound")).toContainEqual([{ roundId: 1, ready: true }]),
+  );
+  expect(mocks.settleDrafts).toHaveBeenCalledOnce();
+  expect(mocks.closeHidden).toHaveBeenCalledWith(ID);
+  hear({ kind: "end", roundId: 1, changed: true, activeVersionId: "main" });
+  await waitFor(() => expect(called("listWorkspaceFiles").length).toBeGreaterThan(lists));
+
+  mocks.settleDrafts.mockResolvedValueOnce(false);
+  hear({ kind: "begin", roundId: 2, workspaceId: ID });
+  await waitFor(() =>
+    expect(called("answerVersionRound")).toContainEqual([
+      {
+        roundId: 2,
+        ready: false,
+        reason: "Open edits could not be saved before changing versions.",
+      },
+    ]),
+  );
+});
+
+it("lists the files again and rereads the open file after a Refresh that changed files", async () => {
+  refreshResult = (payload) => ({
+    ok: true,
+    status: payload.trigger === "manual" ? "updated" : "unchanged",
+    changedPaths: payload.trigger === "manual" ? 1 : 0,
+    excludedPaths: [],
+    unjournalablePaths: [],
+    refusedOps: 0,
+    refusedDetail: null,
+  });
+  render(show(VIEW_SHARE));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  expect(inspector().dataset.share).toBe("0");
+  files = [...files, "Added.md"];
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(await screen.findByRole("button", { name: "Added.md" })).toBeTruthy();
+  expect(called("refreshSharedView")).toContainEqual([{ workspaceId: ID, trigger: "manual" }]);
+  await waitFor(() => expect(inspector().dataset.share).toBe("1"));
+});
+
+it("selects the file an activation names", async () => {
+  const handled = vi.fn();
+  const view = render(show(VIEW_SHARE, { id: 1, file: "Plan/Board.excalidraw" }, handled));
+  await screen.findByRole("button", { name: "Notes.md" });
+  expect(inspector().dataset.path).toBe("Plan/Board.excalidraw");
+  expect(handled).toHaveBeenCalledWith(1);
+  fireEvent.click(screen.getByRole("button", { name: "Notes.md" }));
+  view.rerender(show(VIEW_SHARE, { id: 2, file: "Plan/Board.excalidraw" }, handled));
+  await waitFor(() => expect(inspector().dataset.path).toBe("Plan/Board.excalidraw"));
+  expect(handled).toHaveBeenCalledWith(2);
+});
+
+it("scopes cloudStatus to workspaceId for joined workspaces and enforces joinedBySignedInAccount", async () => {
+  const joined = withShare({
+    access: "edit",
+    membership: true,
+  });
+  let resolveCloud!: (value: unknown) => void;
+  fake("cloudStatus").mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveCloud = resolve;
+      }),
+  );
+  const view = render(show(joined));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+
+  // While membership account verification is pending, writing stays fail-closed.
+  expect(called("cloudStatus")).toEqual([[{ workspaceId: ID }]]);
+  expect(inspector().dataset.editable).toBe("false");
+
+  // Invited account signed in -> editing enabled.
+  await act(async () => {
+    resolveCloud({
+      connected: true,
+      email: "member@dohc.test",
+      joinedBySignedInAccount: true,
+    });
+  });
+  await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
+
+  // Another account signed in -> writes revoked and account mismatch shown.
+  fake("cloudStatus").mockResolvedValueOnce({
+    connected: true,
+    email: "other@dohc.test",
+    joinedBySignedInAccount: false,
+  });
+  view.rerender(
+    show({
+      ...joined,
+      workspaceId: "share-workspace-other",
+    }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  await waitFor(() =>
+    expect(screen.getByTestId("shared-view-banner").textContent).toContain("other@dohc.test"),
+  );
+  expect(inspector().dataset.editable).toBe("false");
+  expect(called("cloudStatus")).toContainEqual([{ workspaceId: "share-workspace-other" }]);
+});
+
+it("surfaces skippedOutsideShare and morePending when sending share changes", async () => {
+  fake("submitShareChanges").mockResolvedValue({
+    ok: true,
+    submitted: 0,
+    capturedLocalChanges: 0,
+    skippedOutsideShare: 2,
+    morePending: true,
+  });
+  render(show(withShare({ access: "edit" })));
+  await screen.findByRole("button", { name: "Notes.md" });
+  fireEvent.click(screen.getByTestId("shared-view-send-changes"));
+
+  const skipped = await screen.findByTestId("share-changes-skipped");
+  expect(skipped.textContent).toContain(
+    "2 files were not sent because they are outside this share.",
+  );
+  expect(skipped.textContent).toContain("More changes are waiting.");
+  const noticesText = screen.getByTestId("notices").textContent ?? "";
+  expect(noticesText).toContain("2 files were not sent");
+  expect(noticesText).not.toContain("No pending changes to send");
+});
+
+it("reports an explicit notice when a chat message activation targets a shared view", async () => {
+  const handled = vi.fn();
+  render(
+    show(
+      VIEW_SHARE,
+      { id: 7, message: { channelId: "chan-1", threadId: "thread-1", messageId: "msg-1" } },
+      handled,
+    ),
+  );
+  await screen.findByRole("button", { name: "Notes.md" });
+  expect(handled).toHaveBeenCalledWith(7);
+  expect(screen.getByTestId("notices").textContent).toContain(
+    "dohc cannot open chat messages from this shared view yet.",
+  );
+});

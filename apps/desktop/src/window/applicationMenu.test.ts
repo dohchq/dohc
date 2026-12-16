@@ -51,25 +51,15 @@ describe("application menu template", () => {
 
   it("clicking a custom item sends its MenuCommand to the clicked window", () => {
     const { template, sendCommand } = build();
-    const newFile = items(template, "File").find((i) => i.label === "New page");
+    const openWorkspace = items(template, "File").find((i) => i.label === "Open workspace folder…");
     const fakeWindow = { id: 1 };
-    (newFile?.click as (a: unknown, b: unknown) => void)(undefined, fakeWindow);
-    expect(sendCommand).toHaveBeenCalledWith(fakeWindow, "new-file");
+    (openWorkspace?.click as (a: unknown, b: unknown) => void)(undefined, fakeWindow);
+    expect(sendCommand).toHaveBeenCalledWith(fakeWindow, "open-workspace");
   });
 
   it("renderer-owned accelerators are displayed but not registered", () => {
     const { template } = build();
-    for (const [menu, label, accelerator] of [
-      ["File", "New page", "CommandOrControl+N"],
-      ["File", "Close tab", "CommandOrControl+W"],
-      ["File", "Reopen closed tab", "CommandOrControl+Shift+T"],
-      ["View", "Command palette", "CommandOrControl+Shift+P"],
-      ["View", "Go to", "CommandOrControl+P"],
-      ["View", "Split right", "CommandOrControl+\\"],
-      ["View", "Show or hide sidebar", "CommandOrControl+B"],
-      ["View", "Show or hide About", "CommandOrControl+Alt+B"],
-      ["Go", "Settings", "CommandOrControl+,"],
-    ] as const) {
+    for (const [menu, label, accelerator] of [["Go", "Settings", "CommandOrControl+,"]] as const) {
       const item = items(template, menu).find((i) => i.label === label);
       expect(item?.accelerator, label).toBe(accelerator);
       expect(item?.registerAccelerator, label).toBe(false);
@@ -138,7 +128,7 @@ describe("application menu template", () => {
     expect(settings?.accelerator).toBe("CommandOrControl+,");
   });
 
-  it("disables each File create its workspace does not offer, with its shortcut still shown", () => {
+  it("disables Import files when the workspace does not offer writes", () => {
     const template = buildMenuTemplate({
       isDev: false,
       platform: "win32",
@@ -146,16 +136,11 @@ describe("application menu template", () => {
       editHistory: vi.fn(),
       stepZoom: vi.fn(),
       showAbout: vi.fn(),
-      createOffers: { write: true, folder: false, collection: false },
+      createOffers: { write: false, folder: false, collection: false },
     });
     const file = items(template, "File");
-    const enabled = (label: string) => file.find((entry) => entry.label === label)?.enabled;
-    expect(
-      ["New page", "New folder", "New Collection", "Import files", "Export workspace as ZIP"].map(
-        enabled,
-      ),
-    ).toEqual([true, false, false, true, true]);
-    expect(file.find((entry) => entry.label === "New page")?.accelerator).toBeDefined();
+    expect(file.find((entry) => entry.label === "Import files")?.enabled).toBe(false);
+    expect(file.find((entry) => entry.label === "Open workspace folder…")?.enabled).toBe(true);
   });
 
   it("without a workspace, enables only what a window without one answers", () => {

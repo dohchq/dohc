@@ -180,39 +180,28 @@ export function firstDesktopLaunchCommand(userDataDir, options = {}) {
   );
 }
 
-export function desktopProofTags({ platform = process.platform } = {}) {
-  const gallery = platform === "win32";
+export function desktopProofTags() {
   const restart = [
     "@restart-durability-idle-external",
     "@restart-durability-overlapping-typing",
     "@restart-durability-capture-before-reopen",
     "@restart-durability-person-agent",
   ];
+  const tags = [
+    "@verification-smoke",
+    "@canvas-cutover",
+    ...restart,
+    "@self-host-onboarding",
+    "@share-link-agent-sign-in",
+    "@live-owner-open",
+    "@new-page-edit-link",
+    "@new-note-format",
+    "@two-computer-drag",
+    "@two-computer-conflict",
+  ];
   return {
-    selected: [
-      "@verification-smoke",
-      ...restart,
-      "@self-host-onboarding",
-      "@share-link-agent-sign-in",
-      "@live-owner-open",
-      "@new-page-edit-link",
-      "@new-note-format",
-      "@two-computer-drag",
-      "@two-computer-conflict",
-      ...(gallery ? ["@states-page"] : []),
-    ],
-    required: [
-      "@verification-smoke",
-      ...restart,
-      "@self-host-onboarding",
-      "@share-link-agent-sign-in",
-      "@live-owner-open",
-      "@new-page-edit-link",
-      "@new-note-format",
-      "@two-computer-drag",
-      "@two-computer-conflict",
-      ...(gallery ? ["@states-baselines"] : []),
-    ],
+    selected: tags,
+    required: tags,
   };
 }
 
@@ -1060,10 +1049,6 @@ export async function verify(args) {
             throw new Error(
               "Account browser verification did not complete without failures or skips.",
             );
-          if (process.platform !== "win32") {
-            report.statesPage = `not run: the states page compares pixels on win32 only, and this host is ${process.platform}`;
-            save();
-          }
         }
         async function desktopProofs() {
           // Desktop specs that open a browser page use the same pinned browser as the PR gate's account proof.

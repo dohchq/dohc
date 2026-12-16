@@ -1,8 +1,7 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
-import { activityPin } from "../src/testPins";
 import { DOCUMENT_END } from "./helpers/keys";
 import { test, expect, type Page } from "@playwright/test";
-import { readFile, readdir, rm } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
@@ -18,6 +17,9 @@ import {
   createTempWorkspace,
   explorerRow,
   openHistoryView,
+  openHomeFile,
+  openHomeFilesModal,
+  openHomeHistory,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
@@ -34,12 +36,38 @@ import {
 // in ./helpers/engineDb — shared with workspace-collab-decoupling.spec so the
 // load-bearing "no double-journal" scaffolding can never drift.
 
-async function openEngineDoc(page: import("@playwright/test").Page, path: string): Promise<void> {
-  const segments = path.split("/");
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    await explorerRow(page, segments.slice(0, i + 1).join("/")).click();
+async function openEngineDoc(
+  page: import("@playwright/test").Page,
+  path: string,
+  { persistOnCanvas = false }: { persistOnCanvas?: boolean } = {},
+): Promise<void> {
+  if (persistOnCanvas) {
+    const addButton = page.getByRole("button", { name: "Add", exact: true });
+    if (!(await addButton.isVisible())) {
+      await page.getByRole("button", { name: "New canvas", exact: true }).click();
+      const nameInput = page.getByLabel("Canvas name");
+      const appeared = await Promise.race([
+        nameInput.waitFor({ state: "visible", timeout: 15_000 }).then(() => "dialog" as const),
+        addButton.waitFor({ state: "visible", timeout: 15_000 }).then(() => "canvas" as const),
+      ]);
+      if (appeared === "dialog") {
+        await nameInput.fill("Proof");
+        await page.getByRole("button", { name: "Create", exact: true }).click();
+      }
+      await expect(addButton).toBeVisible({ timeout: 15_000 });
+    }
+    await addButton.click();
+    await page.getByLabel("Search library").fill(path);
+    const basename = path.slice(path.lastIndexOf("/") + 1);
+    await page
+      .getByRole("button", {
+        name: new RegExp(`^Add ${basename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}, file`),
+      })
+      .first()
+      .click();
+  } else {
+    await openHomeFile(page, path);
   }
-  await explorerRow(page, path).click();
   // Engine mode has no read/source Edit gate — the WYSIWYG editor is the whole
   // surface. Wait for it to take over (the local-editor Edit toggle disappears
   // once the engine session is live) so a keystroke can never land on the brief
@@ -106,14 +134,13 @@ async function restoreRestartTyping(
       { timeout: 30_000 },
     );
     await toast.getByTestId("workspace-shell-error-action").click();
-    await expect(page.getByTestId(activityPin("history"))).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("engine-moment-diff-page")).toHaveAttribute(
       "data-moment-id",
       recoveryId,
     );
     await expect(page.getByTestId("engine-diff-source")).toHaveText("Text kept");
   } else {
-    await openHistoryView(page);
+    await openHomeHistory(page);
     await page
       .locator(`[data-testid="engine-moment-open"][data-moment-id="${recoveryId}"]`)
       .click();
@@ -155,11 +182,19 @@ async function restoreRestartTyping(
     )
     .toEqual({ captureRecoveries: [], mergeRemovals: [] });
   await expect(recoveryToast(page)).toHaveCount(0);
-  await page.getByTestId("notice-center-toggle").click();
-  await expect(
-    page.locator("[data-notice-row]").filter({ hasText: "Text kept in History" }),
-  ).toHaveCount(0);
-  await page.getByTestId("notice-center-toggle").click();
+  const historyModal = page.getByTestId("canvas-home-history-modal");
+  if (await historyModal.isVisible()) {
+    await historyModal.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(historyModal).toHaveCount(0);
+  }
+  const toggle = page.getByTestId("notice-center-toggle");
+  if (await toggle.isVisible()) {
+    await toggle.click();
+    await expect(
+      page.locator("[data-notice-row]").filter({ hasText: "Text kept in History" }),
+    ).toHaveCount(0);
+    await toggle.click();
+  }
 }
 
 test("moves a to-do with its children and keeps the selection for the next edit", async () => {
@@ -363,7 +398,7 @@ test("@restart-durability-idle-external an external edit to an idle open documen
     desktop = await launchDesktopApp({ workspace: temp });
     const workspace = await openWorkspaceFromFirstRun(desktop.page, temp);
     await waitForWorkspaceFile(desktop.page, workspace.workspaceId, "notes/rich.md");
-    await openEngineDoc(desktop.page, "notes/rich.md");
+    await openEngineDoc(desktop.page, "notes/rich.md", { persistOnCanvas: true });
     await writeWorkspaceFiles(temp, [
       { path: "notes/rich.md", contents: "# Rich\n\nWritten outside dohc.\n" },
     ]);
@@ -401,10 +436,15 @@ const restartTypingFixture = {
 };
 const holdAutomaticSettle = { DOHC_TEST_YDOC_SETTLE_DEBOUNCE_MS: "600000" };
 
-async function overlapTypingWithOutsideWrite(page: Page, temp: TempWorkspace, workspaceId: string) {
+async function overlapTypingWithOutsideWrite(
+  page: Page,
+  temp: TempWorkspace,
+  workspaceId: string,
+  persistOnCanvas: boolean,
+) {
   const { path, base, human, external } = restartTypingFixture;
   await waitForWorkspaceFile(page, workspaceId, path);
-  await openEngineDoc(page, path);
+  await openEngineDoc(page, path, { persistOnCanvas });
   const editor = page.getByTestId("markdown-editor");
   const saveState = page.getByTestId("markdown-save-state");
   await expect(editor).toContainText("Base paragraph.");
@@ -440,7 +480,7 @@ test("@restart-durability-overlapping-typing overlapping typing on an externally
     desktop = await launchDesktopApp({ workspace: temp, env: holdAutomaticSettle });
     const { page } = desktop;
     const workspace = await openWorkspaceFromFirstRun(page, temp);
-    await overlapTypingWithOutsideWrite(page, temp, workspace.workspaceId);
+    await overlapTypingWithOutsideWrite(page, temp, workspace.workspaceId, true);
     expect(await readFile(join(temp.rootPath, path), "utf8")).toContain(external);
     await expect(page.getByTestId("markdown-editor")).toContainText(human);
     await quitDesktop(desktop);
@@ -461,7 +501,12 @@ test("@restart-durability-overlapping-typing overlapping typing on an externally
       `Base paragraph.${human}`,
     ]);
     await waitForWorkspaceFile(desktop.page, workspace.workspaceId, recovered!);
-    await expect(explorerRow(desktop.page, recovered!)).toBeVisible();
+    const filesModal = await openHomeFilesModal(desktop.page);
+    await expect(
+      filesModal.locator(`[data-testid="home-file-row"][data-path="${recovered!}"]`),
+    ).toBeVisible();
+    await filesModal.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(filesModal).toHaveCount(0);
     expect(momentTextsForPath(temp.rootPath, recovered!)).toEqual([copy]);
     await restoreRestartTyping(
       desktop,
@@ -472,7 +517,7 @@ test("@restart-durability-overlapping-typing overlapping typing on an externally
       external,
       "notice",
     );
-    await openHistoryView(desktop.page);
+    await openHomeHistory(desktop.page);
     const recoveredRow = desktop.page
       .locator(`[data-testid="engine-moment-open"][data-moment-path="${recovered!}"]`)
       .first();
@@ -496,13 +541,11 @@ test("@restart-durability-capture-before-reopen kept typing survives capture bef
     desktop = await launchDesktopApp({ workspace: temp, env: holdAutomaticSettle });
     const { page } = desktop;
     const workspace = await openWorkspaceFromFirstRun(page, temp);
-    await overlapTypingWithOutsideWrite(page, temp, workspace.workspaceId);
+    await overlapTypingWithOutsideWrite(page, temp, workspace.workspaceId, false);
     expect(await readFile(join(temp.rootPath, path), "utf8")).toContain(external);
     await expect(page.getByTestId("markdown-editor")).toContainText(human);
     await quitDesktop(desktop);
-    // Workbench state lives in the workspace, independently of the Electron profile.
-    // Remove only this test's reopen intent so capture has no renderer lease.
-    await rm(join(temp.rootPath, ".dohc", "local", "ui-state.json"), { force: true });
+    // Open with no persisted canvas card so capture has no renderer lease before reopen.
     desktop = await launchDesktopApp({
       workspace: { ...temp, baseDir: join(temp.baseDir, "fresh-profile") },
     });
@@ -541,6 +584,10 @@ test("@restart-durability-capture-before-reopen kept typing survives capture bef
       "# Rich",
       `Base paragraph.${human}`,
     ]);
+    await desktop.page
+      .getByTestId("canvas-file-modal")
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
     await restoreRestartTyping(
       desktop,
       temp.rootPath,

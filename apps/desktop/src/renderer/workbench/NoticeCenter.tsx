@@ -794,8 +794,9 @@ function automationStopsCopy(stops: readonly AutomationStopNotice[]): {
 export const AUTOMATION_HOLDS_UNREADABLE =
   "dohc cannot read .dohc/local/automations/reach.json, which records the automation steps you allowed. Reset holds to allow each step again, or open the folder to fix the file.";
 
-// Corner hosts need room above the bell; rail hosts use the bottom-right corner.
-export type NoticeHostPlacement = "rail" | "corner";
+// Corner hosts need room above the bell; rail hosts use the bottom-right corner;
+// top hosts put the bell in the top toolbar and drop toasts/panel cleanly below it.
+export type NoticeHostPlacement = "rail" | "corner" | "top";
 
 function inToastLayer(portal: boolean, stack: ReactElement): ReactNode {
   return portal ? createPortal(stack, document.body) : stack;
@@ -812,6 +813,8 @@ const TOAST_STACK_CLASS: Record<NoticeHostPlacement, string> = {
   // The corner toggle is 36px tall on an 8px inset; 56px clears it with a gap.
   corner:
     "fixed bottom-[max(3.5rem,calc(var(--dohc-composer-room,0px)+0.75rem))] right-3 z-60 flex flex-col items-end gap-2",
+  // Clears the 61px bottom-right floating Add/zoom bar while staying clear of the top-right canvas menu.
+  top: "fixed bottom-[max(5rem,calc(var(--dohc-composer-room,0px)+5rem))] right-5 z-60 flex flex-col items-end gap-2",
 };
 
 const HEADER_ACTION_CLASS = `shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`;
@@ -819,6 +822,7 @@ const HEADER_ACTION_CLASS = `shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-
 const PANEL_POSITION_CLASS: Record<NoticeHostPlacement, string> = {
   rail: "bottom-14 left-3 w-[min(360px,calc(100vw-24px))]",
   corner: "bottom-14 right-3 w-[min(360px,calc(100vw-24px))]",
+  top: "top-20 right-5 w-[min(360px,calc(100vw-24px))]",
 };
 
 // A toast's worded actions sit in a row under its text, as on its row in

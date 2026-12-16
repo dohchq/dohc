@@ -11,16 +11,15 @@ import {
   WorkspaceRegistryResult,
   type DesktopUserSettingsResult as DesktopUserSettingsSnapshot,
   type ShareHandoffStatus as ShareHandoffStatusSnapshot,
+  type WorkspaceActivatedMessage,
+  type WorkspaceSummary as Workspace,
 } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { applyLookSettings, differsOnlyInLook } from "./theme";
 import { WorkspaceManager } from "./WorkspaceManager";
-import { DevPanel } from "./DevPanel";
-import { DesktopWorkspaceShell, type Workspace } from "./DesktopWorkspaceShell";
 import { ServerLinkDialog } from "./CloudLogin";
 import { Overlay, dialogPanel } from "./Overlay";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
-import { passArrival, takeArrival } from "./IslandArrival";
 import { Titlebar, workspaceName } from "./Titlebar";
 import { ChevronDown, ChevronRight, CircleAlert, LockKeyhole } from "lucide-react";
 import { PrimaryButton, SecondaryButton } from "./ui/controls";
@@ -45,20 +44,17 @@ import {
   useHeldWorkspacePathOpenFailures,
   WorkspacePathOpenFailures,
 } from "./shell/workspacePathOpenFailures";
-import type { NoticeTarget } from "../notices/noticeTarget";
-import { useStatesPageOpen } from "./dev/statesRoute";
 import { ReactionStoreProvider } from "./workbench/reactionStore";
 import { PendingSendsProvider } from "./workbench/pendingSends";
 import { useAccountDeletion } from "./shell/useAccountDeletion";
 import { useOldWindowState } from "./shell/oldWindowState";
+import { OldWindowScreen, UnsupportedWorkspaceModeScreen } from "./canvas/CanvasStoppedCover";
 
 const CanvasShell = lazy(() =>
   import("./canvas/CanvasShell").then((module) => ({ default: module.CanvasShell })),
 );
-
-// Development only, and its own chunk: the app's bundle does not carry it.
-const LazyStatesPage = lazy(() =>
-  import("./dev/StatesPage").then((module) => ({ default: module.StatesPage })),
+const SharedWorkspaceView = lazy(() =>
+  import("./SharedWorkspaceView").then((module) => ({ default: module.SharedWorkspaceView })),
 );
 
 const NOOP = () => undefined;
@@ -320,7 +316,6 @@ export function DesktopRoot() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const isManagerWindow = bridge().windowRole === "manager";
-  const statesPageOpen = useStatesPageOpen(bridge().devTools);
   const [userSettings, setUserSettings] = useState<DesktopUserSettingsSnapshot | null>(null);
   const [shareHandoffStatus, setShareHandoffStatus] = useState<ShareHandoffStatusSnapshot>({
     status: "idle",
@@ -337,11 +332,12 @@ export function DesktopRoot() {
   const { oldWindow, recheck: recheckOldWindow } = useOldWindowState(
     isManagerWindow ? null : (workspace?.workspaceId ?? null),
   );
-  // The workspace Create and play made, until another one opens.
-  const [arrival, setArrival] = useState(takeArrival);
-  const [openOnSwitch, setOpenOnSwitch] = useState<{
+  const activationSeq = useRef(0);
+  const [activation, setActivation] = useState<{
+    id: number;
     workspaceId: string;
-    open: NoticeTarget;
+    file?: string;
+    message?: WorkspaceActivatedMessage;
   } | null>(null);
 
   const refreshWorkspaceRegistry = useCallback(async (): Promise<Workspace[]> => {
@@ -547,11 +543,21 @@ export function DesktopRoot() {
   }, [refreshWorkspaceRegistry, recheckOldWindow]);
 
   useEffect(() => {
-    return bridge().onWorkspaceActivated((next) => {
+    return bridge().onWorkspaceActivated((next, file, message) => {
       setWorkspaces((known) =>
         known.some((entry) => entry.workspaceId === next.workspaceId) ? known : [...known, next],
       );
-      setOpenOnSwitch(null);
+      if (file !== undefined || message !== undefined) {
+        const id = ++activationSeq.current;
+        setActivation({
+          id,
+          workspaceId: next.workspaceId,
+          ...(file !== undefined ? { file } : {}),
+          ...(message !== undefined ? { message } : {}),
+        });
+      } else {
+        setActivation(null);
+      }
       setWorkspace(next);
     });
   }, []);
@@ -576,13 +582,6 @@ export function DesktopRoot() {
     }
   }, [loaded]);
 
-  if (statesPageOpen) {
-    return (
-      <Suspense fallback={null}>
-        <LazyStatesPage />
-      </Suspense>
-    );
-  }
   if (!loaded) return null;
   if (loadError) {
     const loadDetailsText = errorDetails([
@@ -645,126 +644,122 @@ export function DesktopRoot() {
           onDismissShareHandoff={dismissShareHandoff}
           onShareHandoffOpened={dismissShareHandoff}
           onForgot={refreshWorkspaceRegistry}
-          onOpenWorkspace={(next, island) => {
-            if (island) passArrival(next.workspaceId);
-            return bridge()
+          onOpenWorkspace={(next) =>
+            bridge()
               .openWorkspaceWindow({ workspaceId: next.workspaceId })
-              .then(() => bridge().closeThisWindow());
-          }}
+              .then(() => bridge().closeThisWindow())
+          }
         />
       </WorkspacePathOpenFailures.Provider>
     );
   }
-  const canvas =
-    bridge().canvasPreview &&
-    (workspace
-      ? workspace.mode === "local-first" &&
-        !workspace.sync &&
-        !workspace.shareView &&
-        !oldWindow &&
-        !openOnSwitch
-      : workspaces.length === 0);
-  function openWorkspace(next: Workspace, island?: true) {
-    setArrival(island ? next.workspaceId : null);
+  function openWorkspace(next: Workspace, message?: WorkspaceActivatedMessage) {
     setWorkspaces((known) =>
       known.some((entry) => entry.workspaceId === next.workspaceId) ? known : [...known, next],
     );
+    if (message !== undefined) {
+      const id = ++activationSeq.current;
+      setActivation({ id, workspaceId: next.workspaceId, message });
+    } else {
+      setActivation(null);
+    }
     setWorkspace(next);
   }
+  const handleActivationHandled = (id: number) => {
+    setActivation((current) => (current?.id === id ? null : current));
+  };
+  const activeActivation =
+    workspace && activation?.workspaceId === workspace.workspaceId
+      ? {
+          id: activation.id,
+          ...(activation.file !== undefined ? { file: activation.file } : {}),
+          ...(activation.message !== undefined ? { message: activation.message } : {}),
+        }
+      : undefined;
+  const linksOverlay = (
+    /* A link must leave the current guest and its unsent inputs mounted. */
+    <ServerLinkDialog
+      serverUrl={connectServerUrl}
+      onShown={connectServerShown}
+      defer={shareHandoffStatus.status !== "idle"}
+    >
+      {shareHandoffStatus.status !== "idle" ? (
+        <Overlay onClose={dismissShareHandoff} panelProps={dialogPanel("Open a share")}>
+          <ShareHandoffSurface
+            status={shareHandoffStatus}
+            onBack={dismissShareHandoff}
+            onOpened={dismissShareHandoff}
+            ownWorkspace={workspaces.some((candidate) => candidate.shareView === undefined)}
+            onWorkspaceReady={openWorkspace}
+          />
+        </Overlay>
+      ) : null}
+    </ServerLinkDialog>
+  );
   // The reaction owner stays mounted across first run and every workspace
   // switch, so a return finds its writes still in order.
   return (
     <WorkspacePathOpenFailures.Provider value={pathOpenFailures}>
       <ReactionStoreProvider workspaceId={workspace?.workspaceId ?? null}>
         <PendingSendsProvider workspaceId={workspace?.workspaceId ?? null}>
-          {canvas ? (
+          {!workspace ? (
             <Suspense fallback={null}>
-              {workspace ? (
-                <CanvasShell
-                  workspace={workspace}
-                  workspaces={workspaces}
-                  settings={userSettings}
-                  accountDeletion={accountDeletion.deletion}
-                  refreshWorkspaceRegistry={refreshWorkspaceRegistry}
-                />
-              ) : (
-                <CanvasShell onWorkspaceReady={openWorkspace} />
-              )}
-              {/* A link must leave the current guest and its unsent inputs mounted. */}
-              <ServerLinkDialog
-                serverUrl={connectServerUrl}
-                onShown={connectServerShown}
-                defer={shareHandoffStatus.status !== "idle"}
-              >
-                {shareHandoffStatus.status !== "idle" ? (
-                  <Overlay onClose={dismissShareHandoff} panelProps={dialogPanel("Open a share")}>
-                    <ShareHandoffSurface
-                      status={shareHandoffStatus}
-                      onBack={dismissShareHandoff}
-                      onOpened={dismissShareHandoff}
-                      ownWorkspace={!!workspace}
-                      onWorkspaceReady={openWorkspace}
-                    />
-                  </Overlay>
-                ) : null}
-              </ServerLinkDialog>
-            </Suspense>
-          ) : !workspace ? (
-            <>
-              <WorkspaceManager
-                workspaces={workspaces}
-                current={null}
+              <CanvasShell
+                onWorkspaceReady={openWorkspace}
                 userSettings={userSettings}
                 onUserSettingsChange={acceptUserSettings}
-                handoffStatus={shareHandoffStatus}
-                onDismissShareHandoff={dismissShareHandoff}
-                onShareHandoffOpened={dismissShareHandoff}
-                connectServerUrl={connectServerUrl}
-                onConnectServerShown={connectServerShown}
-                onForgot={refreshWorkspaceRegistry}
-                onOpenWorkspace={openWorkspace}
               />
-              <DevPanel />
-            </>
+              {linksOverlay}
+            </Suspense>
+          ) : oldWindow ? (
+            <StandaloneNotices>
+              <div className="relative">
+                <RegistryErrorTitlebar />
+                <OldWindowScreen workspace={workspace} oldWindow={oldWindow} />
+              </div>
+            </StandaloneNotices>
           ) : workspace.shareView?.updatingAccess ? (
             <StandaloneNotices>
               <UpdatingAccess key={workspace.workspaceId} workspace={workspace} />
             </StandaloneNotices>
-          ) : (
-            <>
-              <DesktopWorkspaceShell
+          ) : workspace.shareView ? (
+            <Suspense fallback={null}>
+              <SharedWorkspaceView
                 workspace={workspace}
                 workspaces={workspaces}
-                userSettings={userSettings}
-                handoffStatus={shareHandoffStatus}
-                onDismissShareHandoff={dismissShareHandoff}
-                onShareHandoffOpened={dismissShareHandoff}
-                connectServerUrl={connectServerUrl}
-                onConnectServerShown={connectServerShown}
                 refreshWorkspaceRegistry={refreshWorkspaceRegistry}
-                onManageWorkspaces={() => bridge().openWorkspaceManager()}
-                sentNotices={sentNotices}
-                accountDeletion={accountDeletion.deletion}
-                oldWindow={oldWindow}
-                {...(openOnSwitch?.workspaceId === workspace.workspaceId
-                  ? { openOnReady: openOnSwitch.open }
-                  : {})}
-                arrival={arrival === workspace.workspaceId}
-                onSwitchWorkspace={(next, open) => {
-                  // File ▸ Open Workspace… can hand us a workspace the registry list
-                  // didn't know yet — keep the switcher list complete.
-                  setWorkspaces((known) =>
-                    known.some((entry) => entry.workspaceId === next.workspaceId)
-                      ? known
-                      : [...known, next],
-                  );
-                  setOpenOnSwitch(open ? { workspaceId: next.workspaceId, open } : null);
-                  setArrival(null);
-                  setWorkspace(next);
-                }}
+                onSwitchWorkspace={openWorkspace}
+                activation={activeActivation}
+                onActivationHandled={handleActivationHandled}
               />
-              <DevPanel workspaceId={workspace.workspaceId} />
-            </>
+              {linksOverlay}
+            </Suspense>
+          ) : workspace.mode !== "local-first" ? (
+            <StandaloneNotices>
+              <div className="relative">
+                <RegistryErrorTitlebar />
+                <UnsupportedWorkspaceModeScreen
+                  workspace={workspace}
+                  onManageWorkspaces={() => void bridge().openWorkspaceManager()}
+                />
+              </div>
+            </StandaloneNotices>
+          ) : (
+            <Suspense fallback={null}>
+              <CanvasShell
+                workspace={workspace}
+                workspaces={workspaces}
+                settings={userSettings}
+                onUserSettingsChange={acceptUserSettings}
+                accountDeletion={accountDeletion.deletion}
+                sentNotices={sentNotices}
+                refreshWorkspaceRegistry={refreshWorkspaceRegistry}
+                onSwitchWorkspace={openWorkspace}
+                activation={activeActivation}
+                onActivationHandled={handleActivationHandled}
+              />
+              {linksOverlay}
+            </Suspense>
           )}
           {accountDeletion.dialog}
         </PendingSendsProvider>
