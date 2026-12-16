@@ -1427,7 +1427,10 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
           ok: false as const,
           reason: "Send a body, or nothingToReport to end an automation's run with no message.",
         });
-      return text(await replyToChat(ctx, { ...args, body }, agentName(), reported(model)));
+      const canvasTitle = typeof args.canvasTitle === "string" ? args.canvasTitle : undefined;
+      return text(
+        await replyToChat(ctx, { ...args, body, canvasTitle }, agentName(), reported(model)),
+      );
     },
   );
 
