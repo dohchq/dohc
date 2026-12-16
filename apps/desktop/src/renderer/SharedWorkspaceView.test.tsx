@@ -584,3 +584,11 @@ it("handles NoticeTarget activations including automation-controls sharedFile an
   );
   expect(handled).toHaveBeenCalledWith(12);
 });
+
+it("opens root-level collection.yaml as a regular file in FileInspector", async () => {
+  files = ["collection.yaml", "Notes.md"];
+  render(show(VIEW_SHARE));
+  fireEvent.click(await screen.findByRole("button", { name: "collection.yaml" }));
+  expect(inspector().dataset.path).toBe("collection.yaml");
+  expect(screen.queryByTestId("doc-collection")).toBeNull();
+});

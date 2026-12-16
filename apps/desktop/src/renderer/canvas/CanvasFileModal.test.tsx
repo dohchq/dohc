@@ -21,6 +21,11 @@ const mocks = vi.hoisted(() => ({
       ) => void),
 }));
 
+vi.mock("../FileInspector", () => ({
+  FileInspector: (props: { path: string }) => (
+    <div data-testid="mock-file-inspector" data-path={props.path} />
+  ),
+}));
 vi.mock("../shell/lazyViews", async () => {
   const { useEffect } = await import("react");
   return {
@@ -336,5 +341,25 @@ describe("CanvasFileModal", () => {
       name: "Alpha 2",
       recordId: undefined,
     });
+  });
+
+  it("opens root-level collection.yaml in FileInspector rather than LazyCollectionPage", async () => {
+    vi.stubGlobal("dohcDesktop", { platform: "win32" });
+    render(
+      <CanvasFileModal
+        workspaceId="ws-root-yaml"
+        path="collection.yaml"
+        files={[{ path: "collection.yaml", kind: "file" }]}
+        revision={0}
+        versionEpoch={0}
+        mountContentEpoch={0}
+        report={vi.fn()}
+        notice={vi.fn()}
+        onOpenPath={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId("mock-file-inspector")).toBeTruthy();
+    expect(screen.queryByTestId("mock-collection-page")).toBeNull();
   });
 });

@@ -640,6 +640,7 @@ function View(props: SharedWorkspaceViewProps) {
   );
 
   const [selected, setSelected] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
   const [showCollectionSchema, setShowCollectionSchema] = useState(false);
   const [collectionViews, setCollectionViews] = useState<Record<string, string | null>>({});
   const selectFile = useCallback((path: string) => {
@@ -715,7 +716,6 @@ function View(props: SharedWorkspaceViewProps) {
     showUnavailableChat,
     showWarningNotice,
   ]);
-  const [filter, setFilter] = useState("");
   const allFiles = useMemo(
     () => [...(files.value?.files ?? [])].sort((a, b) => a.path.localeCompare(b.path)),
     [files.value],
