@@ -27,8 +27,6 @@ export function intakeAllows(route: SyncRelayRoute): boolean {
     case "link-blob":
     case "link-discussion":
     case "link-discussion-activity":
-    case "link-chat-channels":
-    case "link-chat-messages":
     case "link-app-publication":
       return true;
     case "owner-app-publication":
@@ -82,15 +80,16 @@ export function isIntakeRevision(pin: IntakePin, revision: DatasetRevision): boo
   // Never the host's cached verdict: this revision isn't approved yet.
   if (!hasGeneratedDatasetRevision(revision)) return false;
   const { tables, operations } = revision.definition;
-  const text = new Set(
-    tables.flatMap((table) => table.fields.filter((f) => f.type === "text").map((f) => f.fieldId)),
-  );
+  const [table] = tables;
+  if (!table || tables.length !== 1) return false;
+  const text = new Set(table.fields.filter((f) => f.type === "text").map((f) => f.fieldId));
   const [create, ...others] = [...operations].sort(
     (a, b) => Number(a.access === "owner") - Number(b.access === "owner"),
   );
   return (
     create?.kind === "create" &&
     create.access === "link" &&
+    create.tableId === table.tableId &&
     create.fieldIds.length > 0 &&
     create.fieldIds.every((fieldId) => text.has(fieldId)) &&
     others.every((op) => op.access === "owner" && (op.kind === "read" || op.kind === "delete"))

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import {
   describeDatasetRevision,
@@ -37,7 +37,7 @@ const definition: DatasetDefinition = {
   tables: [
     {
       tableId: id(2),
-      name: "Requests",
+      name: "Private customer segment",
       sqlName: "requests",
       primaryKey: "id",
       fields: [
@@ -111,8 +111,9 @@ const appRoot = "clients/acme/intake-form";
 const manifestPath = `${appRoot}/app.publish.json`;
 
 /** A home with an approved Requests list and the form dohc generates for its Name and Request. */
-function fixture() {
-  const local = generateDatasetSources(definition);
+function fixture(source = definition) {
+  const compile = vi.fn(compileClosedApp);
+  const local = generateDatasetSources(source);
   const sources = new Map(Object.entries(local.files));
   const schemaSql = local.files[local.definition.schemaPath]!;
   const operationSource = local.files[local.definition.operationsPath]!;
@@ -140,6 +141,7 @@ function fixture() {
   >;
   return {
     sources,
+    compile,
     revision,
     state,
     editManifest(edit: (manifest: FormManifest) => void) {
@@ -155,7 +157,7 @@ function fixture() {
           adapter: sourceCaptureAdapter(sources, { workspaceId }),
           signal: new AbortController().signal,
           assertCurrent() {},
-          compile: compileClosedApp,
+          compile,
           host,
         },
       ),
@@ -193,6 +195,7 @@ describe("preparing a form to take entries from a link", () => {
     const f = fixture();
     const deploymentId = randomUUID();
     const prepared = await f.prepare(deploymentId);
+    expect(f.compile).toHaveBeenCalledTimes(1);
     expect(Object.keys(prepared).sort()).toEqual([
       "action",
       "candidate",
@@ -265,6 +268,7 @@ describe("preparing a form to take entries from a link", () => {
       "requests",
       "app.publish.json",
       "Private note",
+      "Private customer segment",
       "Priority",
       ...[id(1), id(2), id(3), PRIORITY, NOTE, LIST],
     ])
@@ -396,6 +400,20 @@ describe("preparing a form to take entries from a link", () => {
     );
   });
 
+  it("accepts a public text field called ID without sending the local key name", async () => {
+    const source = structuredClone(definition);
+    const fields = source.tables[0]!.fields;
+    fields[0]!.name = "Private record key";
+    fields[1]!.name = "ID";
+    const { projection } = await fixture(source).prepare(randomUUID());
+    expect(projection.revision.definition.tables[0]!.fields[1]!.name).toBe("ID");
+    expect(JSON.stringify(projection)).not.toContain("Private record key");
+  });
+  it("refuses a hidden default that would prevent a second entry", async () => {
+    const source = structuredClone(definition);
+    Object.assign(source.tables[0]!.fields[4]!, { unique: true, default: "unassigned" });
+    await expect(fixture(source).prepare(randomUUID())).rejects.toThrow(/Private note.*unique/);
+  });
   it.each<[string, (f: ReturnType<typeof fixture>) => void, RegExp]>([
     [
       "a likely secret token",

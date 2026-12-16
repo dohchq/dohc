@@ -16,7 +16,9 @@ import {
   type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
 import {
+  datasetRevisionsPreserveAccess,
   parseDatasetDefinition,
+  parseDatasetRevision,
   type DatasetDefinition,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
@@ -588,6 +590,16 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     for (const table of ["local_dataset_files", "local_dataset_recovery_files"])
       await moveInlineDatasetFiles(db, table, blobs, (work) => transaction(work));
     const intakes = createIntakeStore(db, workspaceId);
+    const intakeFor = (datasetId: string) =>
+      intakes.list().find((entry) => entry.local.datasetId === datasetId);
+    function assertCanChange(datasetId: string) {
+      const record = intakeFor(datasetId);
+      if (record)
+        throw new JournalError(
+          "conflict",
+          `Before changing this list, restore it if archived, end the link for ${record.appRoot} in Published apps and finish receiving submissions.`,
+        );
+    }
     const changeListeners = new Set<(datasetId: string | null) => void>();
     const serverRevisions = new Map<string, number>();
     const notifyChange = (datasetId: string | null, revision?: number) => {
@@ -620,6 +632,21 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     const rawJournal = createDatasetJournal({ db, transaction, readTransaction });
     const journal: typeof rawJournal = {
       ...rawJournal,
+      transitionCheckpoint(input) {
+        // An accepted submission can still be on the server. Keep the exact same
+        // access that delivery and its durable retry receipt require, including after End link.
+        const record = intakeFor(input.expected.datasetId);
+        if (record) {
+          const current = resolveCompatibleDatasetRevision(db, input.expected, record.local);
+          const next = parseDatasetRevision(JSON.parse(input.definitionJson));
+          if (
+            !datasetRevisionsPreserveAccess(current, next) ||
+            rawJournal.head(input.expected, input.authorize).source !== input.source
+          )
+            assertCanChange(input.expected.datasetId);
+        }
+        return rawJournal.transitionCheckpoint(input);
+      },
       commitOperation(input) {
         const result = rawJournal.commitOperation(input);
         if (result.kind === "committed") {
@@ -898,6 +925,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         return resources?.accountCheckpointStage?.(context, allocation);
       },
       deleteResources(_context, key) {
+        assertCanChange(key.datasetId);
         const affectedMultiIds: string[] = [];
         const multiRows = db
           .prepare(
@@ -1582,9 +1610,10 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         signal?: AbortSignal;
       }) {
         return tracked(() =>
-          trackDatasetOperation(input.datasetId, () =>
-            transfers.transfer({ ...input, signal: signal(input.signal) }),
-          ),
+          trackDatasetOperation(input.datasetId, () => {
+            assertCanChange(input.datasetId);
+            return transfers.transfer({ ...input, signal: signal(input.signal) });
+          }),
         ).then(changed);
       },
       withExclusiveDatasets<T>(
@@ -1941,6 +1970,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       },
       /** For main's link publishing only: each published link and where its accepted responses go. */
       intakes: {
+        assertCanChange,
         list(): IntakeRecord[] {
           assertCurrent();
           return intakes.list();
@@ -1973,8 +2003,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           intakeHere(datasetId);
           assertDatasetWritable(datasetId);
           intakeColumns(
-            record,
             resolveCompatibleDatasetRevision(db, { workspaceId, datasetId }, record.local),
+            record.local,
+            record.fields,
           );
           const bound = db
             .prepare(
@@ -2038,7 +2069,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                 { workspaceId, datasetId },
                 record.local,
               );
-              const body = intakeInput(record, intakeColumns(record, pinned), input.values);
+              intakeColumns(pinned, record.local, record.fields);
+              const body = intakeInput(record, input.values);
               const context: IntakeContext = Object.freeze({
                 intake: record.deploymentId,
                 assertCurrent: input.assertCurrent,

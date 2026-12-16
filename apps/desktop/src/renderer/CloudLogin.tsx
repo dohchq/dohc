@@ -117,6 +117,7 @@ export function CloudLogin(
     // gates): drop this panel's own frame so cards never stack elevation, drop
     // the dohc Drive note, and leave focus to the host.
     embedded?: boolean;
+    showDrive?: boolean;
     // The host already titles the step (a step title, a section header): drop
     // this panel's own heading so the name is not said twice.
     untitled?: boolean;
@@ -507,7 +508,7 @@ export function CloudLogin(
               </button>
             </div>
           </form>
-          {props.embedded || props.initialServerUrl ? null : (
+          {(props.embedded && !props.showDrive) || props.initialServerUrl ? null : (
             <div data-testid="cloud-drive" className="mt-4 border-t border-line pt-3">
               <p className="m-0 flex items-center gap-1.5 text-[12px] font-semibold text-ink">
                 dohc Drive

@@ -39,6 +39,7 @@ test("@canvas-publish an owner publishes a form from the canvas, an outsider sub
     row: `Private row ${tag}`,
     file: `Private file ${tag}`,
     room: `Private conversation ${tag}`,
+    table: `Requests ${tag}`,
   };
   const privateIds: string[] = [];
   const token = `test:${OWNER}`;
@@ -79,12 +80,14 @@ test("@canvas-publish an owner publishes a form from the canvas, an outsider sub
       },
     });
     proxy.routeRelayTo(relay.baseUrl);
-    await seedCloudCredentials(workspace, {
-      serverUrl: proxy.origin,
-      relayUrl: proxy.origin,
-      userId: OWNER,
-      token,
-    });
+    const signIn = (userId: string) =>
+      seedCloudCredentials(workspace, {
+        serverUrl: proxy.origin,
+        relayUrl: proxy.origin,
+        userId,
+        token: "test:" + userId,
+      });
+    await signIn(OWNER);
     await writeWorkspaceFiles(workspace, [
       { path: PRIVATE_FILE, contents: `# Plans\n\n${canaries.file}\n` },
     ]);
@@ -121,6 +124,7 @@ test("@canvas-publish an owner publishes a form from the canvas, an outsider sub
             { name: "Request", type: "text", required: false, unique: false },
           ],
         });
+        definition.tables[0]!.name = canaries.table;
         expect(await cli("dataset", "create", { definition })).toMatchObject({ kind: "approved" });
         const datasetPath = `${LIST}/dataset.json`;
         const { dataset } = await cli<{
@@ -180,7 +184,11 @@ window.addEventListener("message",event=>{
           approvalId: prepared.approvalId,
           candidateDigest: prepared.candidateDigest,
         });
-        return { pinned, readOperationId: op("records.list").operationId };
+        return {
+          pinned,
+          tableId: dataset.tables[0]!.tableId,
+          readOperationId: op("records.list").operationId,
+        };
       });
 
     /** How many of the owner's records hold `text`, read through the list's own read action. */
@@ -301,10 +309,10 @@ window.addEventListener("message",event=>{
     const listShows = async (table: Locator, text: string) =>
       expect(table).toContainText(text, { timeout: 30_000 });
 
-    const { shop, fair } =
+    const { shop, fair, roomId } =
       await test.step("Place the same list on Shop and Print fair, with the app, a file and Room on Shop", async () => {
         const shop = await newCanvas("Shop");
-        await addFromLibrary(LIST, /^Add Requests, table/);
+        await addFromLibrary(LIST, /^Add Requests .+, table/);
         await addFromLibrary(APP, new RegExp(`^Add .+, app, ${APP}$`));
         await addFromLibrary("plans.md", /^Add plans\.md, file/);
         if (!(await page.locator('article[data-cv-kind="room"]:visible').count()))
@@ -319,11 +327,11 @@ window.addEventListener("message",event=>{
         await runDohcCli(workspace, ["chat", "post", layout.channelName, "--", canaries.room]);
         await expect(widget("table")).toContainText(canaries.row);
         const fair = await newCanvas("Print fair");
-        await addFromLibrary(LIST, /^Add Requests, table/);
+        await addFromLibrary(LIST, /^Add Requests .+, table/);
         await expect(widget("table")).toContainText(canaries.row);
         await expect(widget("app")).toHaveCount(0);
         await showCanvas(shop);
-        return { shop, fair };
+        return { shop, fair, roomId: layout.roomId as string };
       });
 
     await test.step("Closing the review publishes nothing", async () => {
@@ -360,9 +368,9 @@ window.addEventListener("message",event=>{
       const home = registry.workspaces.find((entry) => entry.workspaceId === workspaceId);
       expect(home?.remote).toBeUndefined();
       expect(home?.pausedRemote).toBeUndefined();
-      expect(() => assertPrivateRoom(home ?? null, "room")).not.toThrow();
+      expect(() => assertPrivateRoom(home ?? null, roomId)).not.toThrow();
       expect(() =>
-        assertPrivateRoom({ remote: { ownerUserId: OWNER, serverUrl: proxy.origin } }, "room"),
+        assertPrivateRoom({ remote: { ownerUserId: OWNER, serverUrl: proxy.origin } }, roomId),
       ).toThrow();
       await expect(dialog.getByRole("button", { name: "End link", exact: true })).toBeVisible();
       await closePanel();
@@ -375,12 +383,26 @@ window.addEventListener("message",event=>{
       await listShows(widget("table"), name);
       await showCanvas(fair);
       await listShows(widget("table"), name);
+      await page.screenshot({ path: info.outputPath("fair.png") });
       await showCanvas(shop);
       await expect.poll(() => ownerCount(name), { timeout: 30_000 }).toBe(1);
 
       await formOf(guest).getByRole("button", { name: "Check list access" }).click();
       await expect(formOf(guest).getByText("List is private")).toBeVisible();
+      await guest.screenshot({ path: info.outputPath("submitted.png") });
       await expect.poll(() => missedAck).toBe(true);
+      const before = await readdir(join(workspace.rootPath, LIST), { recursive: true });
+      await expect(
+        cli("dataset", "prepareSchemaChange", {
+          ...seeded.pinned,
+          change: {
+            kind: "addField",
+            tableId: seeded.tableId,
+            field: { name: "Status", type: "text", required: false, unique: false },
+          },
+        }),
+      ).rejects.toThrow(/Published apps/);
+      expect(await readdir(join(workspace.rootPath, LIST), { recursive: true })).toEqual(before);
       await guest.close();
       const outsiderRead = await relayJson(
         relay!.baseUrl,
@@ -404,6 +426,22 @@ window.addEventListener("message",event=>{
       loseAck = false;
       const name = `Offline ${tag}`;
       await (await submitAs(appUrl, name)).close();
+      await signIn("another-account");
+      desktop = await launch();
+      page = desktop.page;
+      await waitForCliEndpoint(workspace.homeDir);
+      await showCanvas(shop);
+      const dialog = await openPublish();
+      await expect(dialog.getByText(/current account/)).toBeVisible();
+      await expect(dialog.getByRole("button", { name: /Copy app link|End link/ })).toHaveCount(0);
+      expect(await ownerCount(name)).toBe(0);
+      await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
+      await expect(dialog.getByLabel("Server address")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Connect to dohc Drive" })).toBeVisible();
+      await page.screenshot({ path: info.outputPath("sign-in.png") });
+      await desktop.close();
+      desktop = null;
+      await signIn(OWNER);
       desktop = await launch();
       page = desktop.page;
       await waitForCliEndpoint(workspace.homeDir);
@@ -449,6 +487,9 @@ window.addEventListener("message",event=>{
         await expect(status).not.toHaveText(/^$|^Sending your response/, { timeout: 45_000 });
         await expect(status).not.toHaveText("Response received.");
       }
+      await expect(loaded.getByText("This app session ended. Reopen the share link.")).toBeVisible({
+        timeout: 45_000,
+      });
       await loaded.screenshot({ path: info.outputPath("3-loaded-visitor.png") });
       await loaded.close();
 

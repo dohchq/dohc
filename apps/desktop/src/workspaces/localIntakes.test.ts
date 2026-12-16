@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
+import { createDatasetHandler } from "../ipc/datasetIpc";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -14,6 +15,7 @@ import {
   type LocalDatasetHostOptions,
 } from "./localDatasetHost";
 import { generateDatasetSources } from "./datasetGenerator";
+import { generateFieldMigration } from "./datasetFieldMigration";
 import { STORE_PATH } from "./localDatasetFolders";
 import type { IntakeRecord } from "./localIntakes";
 
@@ -142,7 +144,7 @@ async function fixture(extra: Partial<LocalDatasetHostOptions> = {}) {
         })
       ).result as { rows: Array<{ values: Record<string, string | null> }> }
     ).rows.map((row) => row.values);
-  return { host, workspaceRoot, record, rows };
+  return { host, workspaceRoot, record, rows, adapter, revision };
 }
 const deliver = (
   host: LocalDatasetHost,
@@ -280,6 +282,100 @@ it("ends a link after its list is archived", async () => {
   });
   f.host.intakes.save(ended);
   expect(f.host.intakes.list()).toEqual([ended]);
+  const preview = f.host.deletePreview({ datasetId: id(1) });
+  await expect(
+    f.host.deleteDataset({
+      datasetId: id(1),
+      expected: preview.cursor,
+      reviewToken: preview.reviewToken,
+      acknowledge: true,
+    }),
+  ).rejects.toThrow(/Published apps/);
+  await f.host.restore({ datasetId: id(1) });
+  await deliver(f.host, "row-1", { [id(4)]: "Kept" });
   f.host.intakes.remove(id(50));
   expect(f.host.intakes.list()).toEqual([]);
 });
+
+it("refuses to prepare an optional field before writing any revision files", async () => {
+  const { host, adapter, revision, record } = await fixture();
+  host.intakes.save(record({ registered: true, phase: "live" }));
+  const dataset = createDatasetHandler({
+    flushSourceCapture: async () => ({ heldFiles: [], deferredWrites: [] }),
+    withWorkspaceOperation: async (_caller, _id, work) =>
+      work({
+        workspace: { workspaceId: "w" },
+        signal: new AbortController().signal,
+        scope: "window:1",
+        assertCurrent() {},
+      }),
+    hostForWorkspace: async () => host,
+    collectionPlace: async () => ({ kind: "here" }),
+    withAdapter: async (_workspace, work) => work(adapter),
+    createSources: async () => {
+      throw new Error("Attempted to write revision files");
+    },
+  });
+  await expect(
+    dataset("owner", {
+      action: "prepareSchemaChange",
+      workspaceId: "w",
+      datasetPath: "data/dataset.json",
+      revision: revision.revision,
+      revisionSha256: revision.revisionSha256,
+      change: {
+        kind: "addField",
+        tableId: id(2),
+        field: { name: "Status", type: "text", required: false, unique: false },
+      },
+    }),
+  ).rejects.toThrow(/Published apps/);
+});
+
+it.each(["rename", "add", "type"])(
+  "keeps pending submissions deliverable through a list change (%s)",
+  async (change) => {
+    const f = await fixture();
+    f.host.intakes.save(f.record({ registered: true, phase: "live" }));
+    await deliver(f.host, "first", { [id(4)]: "Ana" });
+    const previous = f.host.approvedArtifacts(id(1));
+    const next = structuredClone(previous.revision.definition);
+    if (change === "add") {
+      next.tables[0]!.fields.push(text(9, "Status"));
+      next.operations[1]!.fieldIds.push(id(9));
+    } else if (change === "type") Object.assign(next.tables[0]!.fields[2]!, { type: "number" });
+    else next.tables[0]!.fields[2]!.name = "Details";
+    const files = new Map(Object.entries(generateDatasetSources(next).files));
+    const { migrationSql } = generateFieldMigration({
+      previous: previous.revision.definition,
+      next,
+      schemaSql: previous.schemaSql,
+      tableId: id(2),
+      field: text(5, "Note"),
+      numberMarks: { group: ",", decimal: "." },
+    });
+    files.set("data/migration.sql", migrationSql);
+    const apply = async () => {
+      const review = await f.host.prepareMigration({
+        datasetId: id(1),
+        descriptorPath: "data/dataset.json",
+        migrationPath: "data/migration.sql",
+        adapter: sourceCaptureAdapter(files),
+      });
+      return f.host.approveMigration({
+        preparationId: review.preparationId,
+        revisionSha256: review.revision.revisionSha256,
+        approvalDigest: review.approvalDigest,
+      });
+    };
+    if (change === "rename") await apply();
+    else await expect(apply()).rejects.toThrow(/Published apps/);
+    f.host.intakes.save(f.record({ registered: true, phase: "draining" }));
+    if (change !== "rename") await expect(apply()).rejects.toThrow(/Published apps/);
+    await deliver(f.host, "first", { [id(4)]: "Ana" });
+    await deliver(f.host, "second", { [id(4)]: "Ben" });
+    expect(await f.rows()).toHaveLength(2);
+    f.host.intakes.remove(id(50));
+    if (change !== "rename") await apply();
+  },
+);

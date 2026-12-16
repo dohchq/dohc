@@ -4,7 +4,6 @@ import {
   type AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
 import {
-  datasetColumnFields,
   type AppDatasetBinding,
   type DatasetDefinition,
   type DatasetRevision,
@@ -15,8 +14,9 @@ import {
 } from "@dohc/security-contract/dataset-artifacts";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
-import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
+import type { ClosedAppBuild } from "./closedAppCompiler";
 import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
+import { intakeColumns } from "./localIntakes";
 import { generateDatasetSources } from "./datasetGenerator";
 import type { LocalDatasetHost } from "./localDatasetHost";
 import {
@@ -75,10 +75,6 @@ export async function prepareIntake(
     throw new Error("dohc needs a new random ID to publish this app. Try again.");
   signal.throwIfAborted();
   assertCurrent();
-  const prefix = `${input.appRoot}/`;
-  const manifestPath = `${prefix}app.publish.json`;
-  const rooted = (path: string) => `${INTAKE_APP_ROOT}/${path.slice(prefix.length)}`;
-
   const readApproved = (datasetId: string) => {
     signal.throwIfAborted();
     const approved = deps.host.approvedArtifacts(datasetId);
@@ -93,7 +89,6 @@ export async function prepareIntake(
   };
 
   const verified = new Map<string, DatasetRevision>();
-  let request: ClosedAppBuildRequest | undefined;
   const prepared = await prepareLocalAppPublication(
     { workspaceId: input.workspaceId, appRoot: input.appRoot, versionId: "main" },
     {
@@ -106,16 +101,9 @@ export async function prepareIntake(
         verified.set(revision.datasetId, revision);
         return revision;
       },
-      async compile(local, compileSignal) {
-        const outside = local.inputs.find((file) => !file.path.startsWith(prefix));
-        if (outside)
-          throw new Error(
-            `${outside.path} is outside ${input.appRoot}. Move it into the app folder before publishing.`,
-          );
-        request = local;
-        return deps.compile(local, compileSignal);
-      },
+      compile: deps.compile,
     },
+    INTAKE_APP_ROOT,
   );
   if (prepared.likelySecrets.length)
     throw new Error(
@@ -127,7 +115,6 @@ export async function prepareIntake(
   const appCandidate = prepared.candidate;
   const [capability, ...others] = appCandidate.capabilities;
   if (
-    !request ||
     !capability ||
     capability.kind !== "dataset" ||
     others.length ||
@@ -144,47 +131,11 @@ export async function prepareIntake(
       "A link app can only add records to one list. Remove its other lists, actions, sign-in, outside services and agent access.",
     );
   const revision = verified.get(capability.datasetId)!;
-  const operation = revision.definition.operations.find(
-    (candidate) => candidate.operationId === capability.operationIds[0],
-  )!;
-  const table = revision.definition.tables.find(
-    (candidate) => candidate.tableId === operation.tableId,
-  )!;
-  const fieldIds = capability.createFields[0]!.fieldIds;
-  if (
-    operation.kind !== "create" ||
-    operation.access !== "link" ||
-    operation.rowStamp ||
-    operation.rowFilter ||
-    capability.createFields[0]!.operationId !== operation.operationId ||
-    !fieldIds.length
-  )
-    throw new Error("Choose a form whose action adds a record from a link without sign-in.");
+  const { operation, selected, fieldIds } = intakeColumns(revision, capability);
   if (input.deploymentId === revision.datasetId)
     throw new Error("dohc needs a new random ID to publish this app. Try again.");
-  const columns = datasetColumnFields(table);
-  const primary = columns.find((field) => field.sqlColumn === table.primaryKey)!;
-  const selected = fieldIds.map((id) => columns.find((field) => field.fieldId === id)!);
-  const unsupported = selected.find(
-    (field) => field.type !== "text" || field.unique || Object.hasOwn(field, "default"),
-  );
-  if (unsupported)
-    throw new Error(
-      `${unsupported.name} can't be filled from a link. A link form fills only text fields with no default that needn't be unique.`,
-    );
-  const missing = columns.find(
-    (field) =>
-      field !== primary &&
-      field.required &&
-      !Object.hasOwn(field, "default") &&
-      !fieldIds.includes(field.fieldId),
-  );
-  if (missing)
-    throw new Error(
-      `Add ${missing.name} to the form. Every record in ${revision.definition.name} needs it.`,
-    );
-  if (primary.type !== "text")
-    throw new Error(`${revision.definition.name} numbers its records, so a link can't add to it.`);
+  let keyName = "ID";
+  for (let n = 2; selected.some((field) => field.name === keyName); n++) keyName = "ID " + n;
 
   // The relay's list holds only the form's fields, under the local field IDs the bundle sends.
   const tableId = derivedId(input.deploymentId, "table");
@@ -199,13 +150,13 @@ export async function prepareIntake(
     tables: [
       {
         tableId,
-        name: table.name,
+        name: "Entries",
         sqlName: "entries",
         primaryKey: "id",
         fields: [
           {
             fieldId: derivedId(input.deploymentId, "id"),
-            name: "ID",
+            name: keyName,
             sqlColumn: "id",
             type: "text",
             required: true,
@@ -250,38 +201,9 @@ export async function prepareIntake(
     operationSource,
   });
 
-  // The manifest names local paths and the local list, so the published build leaves it out.
-  const inputs = request.inputs
-    .filter((file) => file.path !== manifestPath)
-    .map(({ path, bytes, sha256 }) => ({ path: rooted(path), bytes, sha256 }));
-  const packageMap = Object.fromEntries(
-    Object.entries(request.packageMap ?? {}).map(([name, path]) => [name, rooted(path)]),
-  );
-  const built = await deps.compile(
-    { entryPath: rooted(request.entryPath), inputs, packageMap, bounds: request.bounds },
-    signal,
-  );
-  assertCurrent();
-  signal.throwIfAborted();
   const candidate = parseAppPublicationCandidate(
     {
-      versionId: "main",
-      appRoot: INTAKE_APP_ROOT,
-      entryPath: rooted(request.entryPath),
-      packageMap,
-      sourceRevision: built.sourceDigest,
-      sourceDigest: built.sourceDigest,
-      dependencyLockDigest: built.dependencyLockDigest,
-      bundleDigest: built.bundleDigest,
-      buildDigest: built.buildDigest,
-      compilerIdentity: built.compiler,
-      inputs: inputs.map(({ path, bytes, sha256 }) => ({
-        path,
-        sha256,
-        byteLength: bytes.byteLength,
-      })),
-      dependencies: built.dependencyLock.map((file) => file.path),
-      files: built.files.map(({ bytes: _, ...file }) => file),
+      ...appCandidate,
       capabilities: [
         resolveAppDatasetCapability(
           {
@@ -304,7 +226,7 @@ export async function prepareIntake(
   const { name: _name, operations: _operations, alias: _alias, ...local } = capability;
   return {
     candidate,
-    files: built.files.map((file) => ({ ...file, bytes: Uint8Array.from(file.bytes) })),
+    files: prepared.files,
     local,
     listName: revision.definition.name,
     fields: selected.map(({ fieldId, name, required }) => ({ fieldId, name, required })),

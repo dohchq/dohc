@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
+  DATASET_MAX_FIELDS,
   datasetColumnFields,
   parseDatasetBindingReference,
   type AppDatasetBinding,
@@ -11,7 +12,7 @@ import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-aut
 import { APP_PUBLICATION_MAX_FILES } from "@dohc/security-contract/app-publication";
 
 /** Well above a person's links on one home, each a short form. */
-export const INTAKE_LIMITS = { links: 64, fields: 64, recordBytes: 1024 * 1024 };
+export const INTAKE_LIMITS = { links: 64, fields: DATASET_MAX_FIELDS, recordBytes: 1024 * 1024 };
 export const INTAKE_TABLE =
   "CREATE TABLE IF NOT EXISTS local_dataset_intakes(workspace_id TEXT NOT NULL,deployment_id TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(workspace_id,deployment_id)) STRICT";
 const PHASES = ["starting", "live", "draining"] as const;
@@ -144,41 +145,58 @@ export function intakeRetryKey(deploymentId: string, rowId: string): string {
 }
 
 /** Throws unless `pinned` takes this link's responses: one generated, link-visible create over plain text fields. */
-export function intakeColumns(record: IntakeRecord, pinned: DatasetRevision) {
-  const operationId = intakeOperationId(record);
+export function intakeColumns(
+  pinned: DatasetRevision,
+  binding: AppDatasetBinding,
+  reviewed?: IntakeRecord["fields"],
+) {
+  const [operationId] = binding.operationIds;
   const operation = pinned.definition.operations.find((op) => op.operationId === operationId);
   const table = pinned.definition.tables.find((entry) => entry.tableId === operation?.tableId);
-  const columns = table ? datasetColumnFields(table) : [];
-  const primary = columns.find((field) => field.sqlColumn === table?.primaryKey);
-  const byId = new Map(columns.map((field) => [field.fieldId, field]));
+  const create = binding.createFields?.[0];
   if (
+    !table ||
     operation?.kind !== "create" ||
     operation.access !== "link" ||
     operation.rowFilter ||
     operation.rowStamp ||
-    primary?.type !== "text" ||
     !hasGeneratedDatasetRevision(pinned) ||
-    record.fields.some(({ fieldId, required }) => {
-      const local = byId.get(fieldId);
-      return (
-        local?.type !== "text" ||
-        local.unique ||
-        !operation.fieldIds.includes(fieldId) ||
-        (local.required && !required)
-      );
-    }) ||
-    columns.some(
-      (field) =>
-        field.required &&
-        !Object.hasOwn(field, "default") &&
-        field !== primary &&
-        !record.fields.some((entry) => entry.fieldId === field.fieldId),
-    )
+    !create?.fieldIds.length ||
+    create.operationId !== operationId
   )
-    throw new Error(
-      `${record.listName}'s rules no longer take this link's responses. Review the list.`,
-    );
-  return byId;
+    throw new Error("Choose a form whose action adds a record from a link without sign-in.");
+  const columns = datasetColumnFields(table);
+  const primary = columns.find((field) => field.sqlColumn === table.primaryKey);
+  if (primary?.type !== "text")
+    throw new Error(`${pinned.definition.name} numbers its records, so a link can't add to it.`);
+  const selected = create.fieldIds.map((id) => {
+    const field = columns.find((column) => column.fieldId === id);
+    if (
+      !field ||
+      !operation.fieldIds.includes(id) ||
+      (reviewed && field.required && !reviewed.find((entry) => entry.fieldId === id)?.required)
+    )
+      throw new Error(
+        `${pinned.definition.name}'s rules no longer take this link's responses. Review the list.`,
+      );
+    if (field.type !== "text" || field.unique || Object.hasOwn(field, "default"))
+      throw new Error(
+        `${field.name} can't be filled from a link. Choose text fields without defaults or unique values.`,
+      );
+    return field;
+  });
+  for (const field of columns) {
+    if (field === primary || selected.includes(field)) continue;
+    if (field.unique && field.default != null)
+      throw new Error(
+        `${field.name} needs a unique value. Every submission would get the same default.`,
+      );
+    if (field.required && !Object.hasOwn(field, "default"))
+      throw new Error(
+        `Add ${field.name} to the form. Every record in ${pinned.definition.name} needs it.`,
+      );
+  }
+  return { operation, selected, fieldIds: create.fieldIds };
 }
 
 /**
@@ -187,7 +205,6 @@ export function intakeColumns(record: IntakeRecord, pinned: DatasetRevision) {
  */
 export function intakeInput(
   record: IntakeRecord,
-  columns: ReturnType<typeof intakeColumns>,
   values: Record<string, string | null>,
 ): { values: Record<string, string | null> } {
   const parsed = z.record(z.string(), z.string().nullable()).safeParse(values);
@@ -198,8 +215,7 @@ export function intakeInput(
   for (const field of record.fields) {
     const value = parsed.data[field.fieldId] ?? null;
     if (value === null && field.required) throw new Error(`This response has no ${field.name}.`);
-    if (value !== null || Object.hasOwn(columns.get(field.fieldId)!, "default"))
-      result[field.fieldId] = value;
+    if (value !== null) result[field.fieldId] = value;
   }
   return { values: result };
 }

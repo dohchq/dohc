@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { datasetBaseFolder, parseDatasetDefinition } from "@dohc/security-contract/dataset";
+import {
+  datasetBaseFolder,
+  datasetRevisionsPreserveAccess,
+  parseDatasetDefinition,
+} from "@dohc/security-contract/dataset";
 import type { CreationStage, CreationPartial } from "@dohc/cli/creation";
 import { CreatedFileWriteError } from "../workspaces/workspaceFiles";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
@@ -1523,6 +1527,18 @@ export function createDatasetHandler<
               schemaSql: generated.schemaSql,
               operationSource: generated.operationSource,
             });
+            // Avoid writing draft revision files for a change that would stop pending deliveries.
+            // The local host checks again at approval in case a link opens during review.
+            if (!shared && !datasetRevisionsPreserveAccess(approved.revision, expected)) {
+              const place = await dependencies.collectionPlace?.(
+                operation.workspace,
+                input.datasetId,
+                operation.signal,
+              );
+              current();
+              if (place?.kind === "here")
+                (await localHost()).intakes.assertCanChange(input.datasetId);
+            }
             const prepared = await (async () => {
               await onMainLocked(() => writeSources(generated.files));
               current();

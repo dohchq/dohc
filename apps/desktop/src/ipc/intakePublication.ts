@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
@@ -169,7 +170,7 @@ function onRelay(
             candidate: prepared.candidate,
           }),
         );
-      if (hash(row.candidate) !== hash(prepared.candidate))
+      if (!isDeepStrictEqual(row.candidate, prepared.candidate))
         throw new Error("The server returned a different app. Review it again.");
       record.publicationId = row.publicationId;
       host.intakes.save(record);

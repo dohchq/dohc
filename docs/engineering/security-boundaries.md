@@ -260,7 +260,7 @@ Private responses require a dataset with explicitly authorized reads.
 Only the original home window can approve this publication. A local approval,
 placing a widget and signing in each leave the app private. Publishing sends
 the reviewed compiled app and a new empty list definition to the selected
-account's relay. It sends the list and table names, the selected text fields
+account's relay. It sends the list name, the selected text fields
 and their identifiers, and the create action. No home, canvas, Room, source
 folder or existing rows are connected. Review the app code too. Anything it
 bundles can become public.
@@ -276,8 +276,10 @@ the home signed in to the publishing account. If the list can no longer accept
 an entry, the entry stays pending on the server.
 
 End link revokes the grant. The desktop can still collect earlier submissions
-and the server retains their history. Finish delivery before connecting the
-home to sync. A new publication needs a fresh review and gets a new link.
+and the server retains their history. Restore an archived list to resume
+delivery. End the link and finish delivery before changing the list’s rules,
+deleting it permanently or connecting the home to sync. Changing a display
+name keeps the same access. A new publication needs a fresh review and gets a new link.
 
 ### Network access and withdrawal
 

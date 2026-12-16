@@ -8,6 +8,16 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import "./publish.css";
 
+function useSessionRefresh(retry: () => Promise<void>) {
+  useEffect(
+    () =>
+      bridge().onCloudSessionChanged(({ phase }) => {
+        if (phase === "ready") void retry();
+      }),
+    [retry],
+  );
+}
+
 // One receiver for the home. A committed row refreshes every placement through the existing list subscription.
 export function useIntakeDelivery(workspaceId: string) {
   const query = useWorkspaceQuery(useWorkspaceSession(), {
@@ -23,13 +33,7 @@ export function useIntakeDelivery(workspaceId: string) {
     );
     return () => clearTimeout(timer);
   }, [value, error, pending, retry]);
-  useEffect(
-    () =>
-      bridge().onCloudSessionChanged(({ phase }) => {
-        if (phase === "ready") void retry();
-      }),
-    [retry],
-  );
+  useSessionRefresh(retry);
   return query;
 }
 
@@ -74,13 +78,7 @@ export function CanvasPublish({
     },
     [session],
   );
-  useEffect(
-    () =>
-      bridge().onCloudSessionChanged(({ phase }) => {
-        if (phase === "ready") void retry();
-      }),
-    [retry],
-  );
+  useSessionRefresh(retry);
   const draft = review.value?.review;
   const details = active ?? draft;
   async function change(end: boolean) {
@@ -161,138 +159,155 @@ export function CanvasPublish({
         <Globe size={16} />
         {selected}
       </h3>
-      {closed ? (
+      {closed && (
         <p role="status">
           Link ended. Your form and records stay here. Previously accepted submissions will finish
           arriving when this home is online.
         </p>
-      ) : !account ? (
+      )}
+      {!account || (active && !active.accountMatches) ? (
         <>
-          <p>
-            Sign in to dohc Drive or your own server to publish this form. Signing in leaves this
-            home on your computer.
-          </p>
-          <CloudLogin embedded untitled handOffSession onConnected={() => void retry()} />
-        </>
-      ) : active && !active.accountMatches ? (
-        <p>
-          This app was published on {active.serverUrl}. The current account can’t manage its link.
-        </p>
-      ) : (
-        <>
-          <p>
-            {account.email} · {active?.serverUrl ?? account.serverUrl}
-          </p>
-          {active?.phase === "live" ? (
-            <p role="status">
-              <b>Published.</b> The link opens this snapshot. To share your edits, end this link and
-              publish again.
-            </p>
-          ) : (
-            active && (
-              <p>Publishing was interrupted. Review the same draft to finish or end this link.</p>
-            )
-          )}
-          {details && (
-            <>
-              <section>
-                <strong>Anyone with the link</strong>
-                <p>
-                  Can add records to <b>{details.listName}</b> using <code>{details.action}</code>.
-                </p>
-                <ul>
-                  {details.fields.map((field) => (
-                    <li key={field.fieldId}>
-                      {field.name}
-                      {field.required && <small>Required</small>}
-                    </li>
-                  ))}
-                </ul>
-                <p>Visitors can’t read, edit or delete records.</p>
-              </section>
-              <p>
-                The server receives the compiled app, its file names, the list name and the rules
-                for these fields. It keeps submission history, even after delivery. The app can
-                contact other websites.
-              </p>
-              <details>
-                <summary>App files ({details.files.length})</summary>
-                {details.files.map((file) => (
-                  <code key={file}>{file}</code>
-                ))}
-              </details>
-              <p className="cv-publish-private">
-                <LockKeyhole size={15} />
-                Your home stays local. This link shares no canvas, Room, private files or existing
-                records.
-              </p>
-            </>
-          )}
-          {review.pending && <p role="status">Checking the draft…</p>}
-          {review.error && <p role="alert">{reason(review.error)}</p>}
-          {failure && <p role="alert">{failure}</p>}
-          {confirm && (
+          {account && active ? (
             <p>
-              Ending this link stops new visits and submissions, including from open forms. It can’t
-              recall copies or stop other websites. A new link requires publishing again.
+              This app was published on {active.serverUrl}. The current account can’t manage its
+              link. Disconnect to switch accounts. This pauses sync for every home on this computer.
+            </p>
+          ) : active ? (
+            <p>Sign in to the publishing account on {active.serverUrl} to receive submissions.</p>
+          ) : (
+            <p>
+              Sign in to dohc Drive or your own server to publish this form. Signing in leaves this
+              home on your computer.
             </p>
           )}
-          <footer>
-            {confirm ? (
-              <>
-                <button className="cv-btn" disabled={busy} onClick={() => setConfirm(false)}>
-                  Cancel
-                </button>
-                <button className="cv-primary" disabled={busy} onClick={() => void change(true)}>
-                  {busy ? "Ending…" : "Confirm end"}
-                </button>
-              </>
+          <CloudLogin
+            embedded
+            showDrive
+            untitled
+            handOffSession={!account}
+            onConnected={() => void retry()}
+          />
+        </>
+      ) : (
+        !closed && (
+          <>
+            <p>
+              {account.email} · {active?.serverUrl ?? account.serverUrl}
+            </p>
+            {active?.phase === "live" ? (
+              <p role="status">
+                <b>Published.</b> The link opens this snapshot. To share your edits, end this link
+                and publish again.
+              </p>
             ) : (
+              active && (
+                <p>Publishing was interrupted. Review the same draft to finish or end this link.</p>
+              )
+            )}
+            {details && (
               <>
-                {active && (
-                  <button className="cv-btn" disabled={busy} onClick={() => setConfirm(true)}>
-                    End link
-                  </button>
-                )}
-                {active?.phase === "live" ? (
-                  <CopyButton
-                    label="Copy app link"
-                    getText={copy}
-                    primary
-                    sensitive={{
-                      what: "the app link",
-                      again: "Open Published apps to copy it again.",
-                    }}
-                  />
-                ) : review.error || failure ? (
-                  <button
-                    className="cv-btn"
-                    disabled={busy || review.pending}
-                    onClick={() => {
-                      setFailure(undefined);
-                      void review.retry();
-                    }}
-                  >
-                    Review again
-                  </button>
-                ) : (
-                  draft && (
-                    <button
-                      className="cv-primary"
-                      disabled={busy || review.pending}
-                      onClick={() => void change(false)}
-                    >
-                      {busy ? "Publishing…" : "Publish app"}
-                      <ArrowRight size={15} />
-                    </button>
-                  )
-                )}
+                <section>
+                  <strong>Anyone with the link</strong>
+                  <p>
+                    Can add records to <b>{details.listName}</b> using <code>{details.action}</code>
+                    .
+                  </p>
+                  <ul>
+                    {details.fields.map((field) => (
+                      <li key={field.fieldId}>
+                        {field.name}
+                        {field.required && <small>Required</small>}
+                      </li>
+                    ))}
+                  </ul>
+                  <p>Visitors can’t read, edit or delete records.</p>
+                </section>
+                <p>
+                  The server receives the compiled app, its file names, the list name and the rules
+                  for these fields. It keeps submission history, even after you end the link. The
+                  app can contact other websites.
+                </p>
+                <details>
+                  <summary>App files ({details.files.length})</summary>
+                  {details.files.map((file) => (
+                    <code key={file}>{file}</code>
+                  ))}
+                </details>
+                <p className="cv-publish-private">
+                  <LockKeyhole size={15} />
+                  Your home stays local. This link shares no canvas, Room, private files or existing
+                  records.
+                </p>
               </>
             )}
-          </footer>
-        </>
+            {review.pending && <p role="status">Checking the draft…</p>}
+            {review.error && <p role="alert">{reason(review.error)}</p>}
+            {failure && <p role="alert">{failure}</p>}
+            {confirm && (
+              <p>
+                Ending this link stops new visits and submissions, including from open forms. It
+                can’t recall copies or stop other websites. A new link requires publishing again.
+              </p>
+            )}
+            <footer>
+              {confirm ? (
+                <>
+                  <button className="cv-btn" disabled={busy} onClick={() => setConfirm(false)}>
+                    Cancel
+                  </button>
+                  <button className="cv-primary" disabled={busy} onClick={() => void change(true)}>
+                    {busy ? "Ending…" : "Confirm end"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  {active && (
+                    <button className="cv-btn" disabled={busy} onClick={() => setConfirm(true)}>
+                      End link
+                    </button>
+                  )}
+                  {active?.phase === "live" ? (
+                    <CopyButton
+                      label="Copy app link"
+                      getText={copy}
+                      primary
+                      sensitive={{
+                        what: "the app link",
+                        again: "Open Published apps to copy it again.",
+                      }}
+                    />
+                  ) : review.error || failure ? (
+                    <button
+                      className="cv-btn"
+                      disabled={busy || review.pending}
+                      onClick={() => {
+                        setFailure(undefined);
+                        void review.retry();
+                      }}
+                    >
+                      Review again
+                    </button>
+                  ) : (
+                    draft && (
+                      <button
+                        className="cv-primary"
+                        disabled={busy || review.pending}
+                        onClick={() => void change(false)}
+                      >
+                        {busy ? "Publishing…" : "Publish app"}
+                        <ArrowRight size={15} />
+                      </button>
+                    )
+                  )}
+                </>
+              )}
+            </footer>
+          </>
+        )
       )}
-      {active?.problem && <p role="alert">Delivery paused. {active.problem}</p>}
+      {active?.accountMatches && active.problem && (
+        <p role="status">Delivery paused. {active.problem}</p>
+      )}
     </div>
   );
 }

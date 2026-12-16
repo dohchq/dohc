@@ -26,7 +26,13 @@ const scoped = {
 };
 function setup(handler: (input: IntakeRequest) => Promise<IntakeResult>, root?: string) {
   const publishIntake = vi.fn(handler);
-  vi.stubGlobal("dohcDesktop", { publishIntake, onCloudSessionChanged: () => () => {} });
+  vi.stubGlobal("dohcDesktop", {
+    publishIntake,
+    onCloudSessionChanged: () => () => {},
+    cloudStatus: async () => ({ connected: false }),
+    getUpdateState: async () => ({ status: "idle", message: "Up to date" }),
+    onUpdateState: () => () => {},
+  });
   const page = (workspaceId: string) => (
     <WorkspaceSessionProvider workspaceId={workspaceId}>
       <CanvasPublish workspaceId={workspaceId} appRoot={root} receive={async () => {}} />
@@ -34,6 +40,21 @@ function setup(handler: (input: IntakeRequest) => Promise<IntakeResult>, root?: 
   );
   return { ...render(page("home")), page, publishIntake };
 }
+it.each([false, true])(
+  "offers both sign-in paths while signed out, draining=%s",
+  async (draining) => {
+    setup(
+      async () => ({
+        account: null,
+        items: draining ? [{ ...scoped, phase: "draining", accountMatches: false }] : [],
+      }),
+      form.appRoot,
+    );
+    expect(await screen.findByLabelText("Server address")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect to dohc Drive" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Publish app" })).toBeNull();
+  },
+);
 it("reviews locally and sends only the confirmed digest", async () => {
   const digest = "a".repeat(64);
   const { publishIntake } = setup(
@@ -73,9 +94,14 @@ it("drops an old home's late review and offers no action under another account",
     if (input.action === "review") return pending.promise;
     return { account, items: [] };
   }, form.appRoot);
+  vi.stubGlobal("dohcDesktop", {
+    ...window.dohcDesktop,
+    cloudStatus: async () => ({ connected: true, settled: true, ...account }),
+  });
   await screen.findByText(/Checking the draft/);
   rerender(page("other"));
   await screen.findByText(/current account/);
+  expect(await screen.findByRole("button", { name: "Disconnect" })).toBeTruthy();
   await act(async () =>
     pending.resolve({ account, items: [], review: { ...form, digest: "a".repeat(64) } }),
   );
