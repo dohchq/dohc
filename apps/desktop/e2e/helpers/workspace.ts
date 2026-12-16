@@ -337,6 +337,14 @@ export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
   return sheet;
 }
 
+export async function closeCanvasSyncSettings(page: Page): Promise<void> {
+  await page.keyboard.press("Escape");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(settings).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+}
+
 export async function openHomeFilesModal(page: Page): Promise<Locator> {
   const modal = page.getByTestId("canvas-home-files-modal");
   if (!(await modal.isVisible())) {

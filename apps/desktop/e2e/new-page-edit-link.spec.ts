@@ -20,6 +20,7 @@ import {
   closeHomeFile,
   createHomeNote,
   createTempWorkspace,
+  closeCanvasSyncSettings,
   openCanvasSyncSettings,
   openHomeFile,
   openWorkspaceFromFirstRun,
@@ -104,7 +105,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
     const syncSwitch = page.getByRole("switch", { name: "Sync this workspace" });
     await syncSwitch.click();
     await expect(syncSwitch).toHaveAttribute("aria-checked", "true");
-    await page.keyboard.press("Escape");
+    await closeCanvasSyncSettings(page);
     await waitForWorkspaceFile(page, workspaceId, existing);
 
     // The engine replaces the file with two renames, so a read can land between them and find no file.

@@ -15,6 +15,7 @@ import {
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
+  closeCanvasSyncSettings,
   openCanvasSyncSettings,
   openHomeFile,
   openWorkspaceFromFirstRun,
@@ -112,7 +113,7 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
       return await left!.app.evaluate(({ clipboard }) => clipboard.readText());
     });
     expect(syncCode).toContain(stack.relayUrl);
-    await left.page.keyboard.press("Escape");
+    await closeCanvasSyncSettings(left.page);
 
     right = await launchDesktopApp({ workspace: second });
     await right.page.getByTestId("first-run-join-synced").click();

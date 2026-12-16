@@ -115,7 +115,8 @@ export interface CanvasRuntimeHandle {
   workspaceStopped: boolean;
   statusBar: ReactNode;
   update: DesktopUpdate;
-  openSyncSheet: (tab?: CanvasSyncTab) => void;
+  openSyncSettings: () => void;
+  syncSettings?: { content: ReactNode; close: () => void };
   openHomeHistory: (moment?: SelectedHistoryMoment) => void;
   openHomeFiles: (initialQuery?: string) => void;
   openHomeFile: (path: string) => void;
@@ -1196,7 +1197,15 @@ function RuntimeInner(props: {
       workspaceStopped: props.workspaceStopped,
       statusBar,
       update: notices.desktopUpdate,
-      openSyncSheet: props.openSyncSheet,
+      openSyncSettings: () => {
+        props.setSyncSheetTab("sync");
+        setDialog("settings", {
+          section: "cloud",
+          focus: null,
+          agent: null,
+          fromCanvasSettings: true,
+        });
+      },
       openHomeHistory: props.openHomeHistory,
       openHomeFiles: props.openHomeFiles,
       openHomeFile: props.openHomeFile,
@@ -1233,7 +1242,8 @@ function RuntimeInner(props: {
       props.versionEpoch,
       props.workspaceStopped,
       statusBar,
-      props.openSyncSheet,
+      props.setSyncSheetTab,
+      setDialog,
       props.openHomeHistory,
       props.openHomeFiles,
       props.openHomeFile,
@@ -1247,6 +1257,63 @@ function RuntimeInner(props: {
     ],
   );
 
+  const embedded = dialog.settings?.fromCanvasSettings && !props.workspaceStopped && ready;
+  function closeSync() {
+    closeDialog("settings");
+    shareAfterSetup.settle(refreshCloudStatus());
+  }
+  const syncSheet =
+    dialog.settings?.section === "cloud" ? (
+      <CanvasSyncSheet
+        workspaceId={workspaceId}
+        tab={props.syncSheetTab}
+        onTabChange={props.setSyncSheetTab}
+        sharingFocus={props.sharingFocus}
+        onSharingFocused={() => props.setSharingFocus(null)}
+        onShowSharing={(target) => {
+          props.setSharingFocus(target);
+          props.setSyncSheetTab("sharing");
+        }}
+        onSharingOpenTaken={() => props.setSharingFocus(null)}
+        cloud={cloudSettings}
+        agents={props.settings?.settings.agents}
+        accessContext={accessContext}
+        aboutNotices={aboutNotices}
+        conflictCount={syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : null}
+        onReviewConflicts={props.openConflicts}
+        proposals={props.proposals}
+        onReviewChanges={(proposalId) => setDialog("proposalReview", proposalId)}
+        mounts={notices.shareMounts.shareMounts}
+        onMountsChanged={() => void notices.shareMounts.reloadShareMounts()}
+        onUnmount={(path) => notices.shareMounts.unmountShare(path)}
+        shareRemovals={notices.shareRemovalNotices}
+        sharesRevision={notices.sharesRevision}
+        reportError={(fallback, error, retry, identity) =>
+          notices.reportError(fallback, error, retry, undefined, identity)
+        }
+        onOpenMembership={(share: RelayShareReceivedRow) => {
+          setDialog("openShare", {
+            resolvedShare: { shareId: share.shareId, shareCode: share.shareCode, share },
+            level: shareLevel(share),
+            path: null,
+          });
+        }}
+        onShare={openShareTarget}
+        onOpenShare={(opened: OpenedShare) => {
+          setDialog("openShare", {
+            resolvedShare: {
+              shareId: opened.shareId,
+              shareCode: opened.shareCode,
+              share: opened.share,
+            },
+            level: shareLevel(opened.share),
+            path: null,
+          });
+        }}
+        onClose={embedded ? undefined : closeSync}
+      />
+    ) : null;
+
   const allFiles = props.deskFiles ?? props.initialFiles ?? NO_FILES;
   const allFolders = props.deskFolders ?? props.initialFolders ?? NO_FOLDERS;
 
@@ -1256,7 +1323,11 @@ function RuntimeInner(props: {
         inert={props.workspaceStopped || undefined}
         className="relative isolate z-0 h-full w-full"
       >
-        {props.children(runtime)}
+        {props.children(
+          embedded
+            ? { ...runtime, syncSettings: { content: syncSheet, close: closeSync } }
+            : runtime,
+        )}
       </div>
 
       {props.storeUpdateRefusal ? (
@@ -1344,59 +1415,7 @@ function RuntimeInner(props: {
         />
       ) : null}
 
-      {dialog.settings?.section === "cloud" ? (
-        <CanvasSyncSheet
-          workspaceId={workspaceId}
-          tab={props.syncSheetTab}
-          onTabChange={props.setSyncSheetTab}
-          sharingFocus={props.sharingFocus}
-          onSharingFocused={() => props.setSharingFocus(null)}
-          onShowSharing={(target) => {
-            props.setSharingFocus(target);
-            props.setSyncSheetTab("sharing");
-          }}
-          onSharingOpenTaken={() => props.setSharingFocus(null)}
-          cloud={cloudSettings}
-          agents={props.settings?.settings.agents}
-          accessContext={accessContext}
-          aboutNotices={aboutNotices}
-          conflictCount={syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : null}
-          onReviewConflicts={props.openConflicts}
-          proposals={props.proposals}
-          onReviewChanges={(proposalId) => setDialog("proposalReview", proposalId)}
-          mounts={notices.shareMounts.shareMounts}
-          onMountsChanged={() => void notices.shareMounts.reloadShareMounts()}
-          onUnmount={(path) => notices.shareMounts.unmountShare(path)}
-          shareRemovals={notices.shareRemovalNotices}
-          sharesRevision={notices.sharesRevision}
-          reportError={(fallback, error, retry, identity) =>
-            notices.reportError(fallback, error, retry, undefined, identity)
-          }
-          onOpenMembership={(share: RelayShareReceivedRow) => {
-            setDialog("openShare", {
-              resolvedShare: { shareId: share.shareId, shareCode: share.shareCode, share },
-              level: shareLevel(share),
-              path: null,
-            });
-          }}
-          onShare={openShareTarget}
-          onOpenShare={(opened: OpenedShare) => {
-            setDialog("openShare", {
-              resolvedShare: {
-                shareId: opened.shareId,
-                shareCode: opened.shareCode,
-                share: opened.share,
-              },
-              level: shareLevel(opened.share),
-              path: null,
-            });
-          }}
-          onClose={() => {
-            closeDialog("settings");
-            shareAfterSetup.settle(refreshCloudStatus());
-          }}
-        />
-      ) : null}
+      {!embedded && syncSheet}
 
       {dialog.cloud ? (
         <Overlay
