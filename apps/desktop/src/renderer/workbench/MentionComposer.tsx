@@ -87,7 +87,7 @@ import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts
 
 // What a control outside the composer can ask of it. Neither sends.
 export interface MentionComposerHandle {
-  focus(): void;
+  focus(options?: FocusOptions): void;
   // Focuses with the caret after the draft, to carry on writing it.
   focusEnd(): void;
   // Adds @handle for a candidate to the end of the draft, as if picked from
@@ -354,7 +354,7 @@ export function MentionComposer(props: {
   useImperativeHandle(
     props.handle,
     () => ({
-      focus: () => textareaRef.current?.focus(),
+      focus: (options) => textareaRef.current?.focus(options),
       focusEnd,
       mention: (candidateId) => {
         const candidate = props.candidates.find((value) => value.id === candidateId);

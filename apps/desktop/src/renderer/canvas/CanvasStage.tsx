@@ -113,6 +113,10 @@ export function CanvasStage(props: Props) {
       plane.current!.style.transform = expandedId
         ? "none"
         : `translate(${c.x}px, ${c.y}px) scale(${c.zoom})`;
+      plane.current!.style.setProperty(
+        "--cv-handle",
+        Math.min(2.5, Math.max(1, 1 / c.zoom)).toString(),
+      );
       const label = zoomLabel?.current;
       const percent = `${Math.round(c.zoom * 100)}%`;
       if (label && label.textContent !== percent) label.textContent = percent;
@@ -405,6 +409,19 @@ export function CanvasStage(props: Props) {
       return;
     }
     if (
+      event.key === "Enter" &&
+      !event.repeat &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !gesture.current &&
+      target.matches(".cv-grip")
+    ) {
+      const card = target.closest<HTMLElement>(".cv-card");
+      if (card?.dataset.cvId) props.onExpand(card.dataset.cvId);
+      event.preventDefault();
+      return;
+    }
+    if (
       expandedId ||
       gesture.current ||
       event.ctrlKey ||
@@ -428,7 +445,6 @@ export function CanvasStage(props: Props) {
     else if (event.key === "-") zoomBy(1 / 1.2);
     else if (event.key === "0") reset();
     else if (event.key === "1") fit();
-    else if (p && event.key === "Enter") props.onExpand(p.id);
     else return;
     event.preventDefault();
   }
@@ -562,8 +578,8 @@ export function CanvasStage(props: Props) {
                     aria-labelledby={`cv-title-${p.id}`}
                     title={
                       expanded
-                        ? "Double-click to restore"
-                        : "Drag or use arrows to move · Alt + arrows to resize · Double-click to expand"
+                        ? "Double-click or press Enter to restore"
+                        : "Drag or use arrows to move · Alt + arrows to resize · Double-click or press Enter to expand"
                     }
                     onDoubleClick={() => props.onExpand(p.id)}
                   >

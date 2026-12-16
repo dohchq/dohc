@@ -954,14 +954,13 @@ try {
     async function create(title) {
       await switcher.click();
       await page.locator(".cv-pop").getByRole("button", { name: "New canvas" }).click();
-      await page.getByLabel("Canvas name").fill(title);
-      await page.getByRole("button", { name: "Create", exact: true }).click();
       await switcher.filter({ hasText: title }).waitFor();
+      await page.locator("[data-current-canvas] [data-canvas-room] textarea:focus").waitFor();
       const id = await current(page);
       if (!id) throw Error(`Missing canvas ID for ${title}`);
       return id;
     }
-    const notes = await create("Notes");
+    const notes = await create("Canvas");
     await page.locator(".cv-add-button").click();
     await page.locator(".cv-add input").fill("small.md");
     await page.getByRole("button", { name: /^Add small\.md, file/i }).click();
@@ -973,10 +972,9 @@ try {
     await editor(page).filter({ hasText: edited }).waitFor();
     await waitUntil(async () => (await fileTextOrEmpty(file)).includes(edited), 30000);
     const savedSha256 = await sha256(file);
-    const other = await create("Scratch");
-    await page.locator("[data-current-canvas] .cv-welcome").waitFor();
-    if (notes === other || (await editor(page).count()))
-      throw Error("Expected a separate empty canvas");
+    const other = await create("Canvas 2");
+    if (notes === other || (await page.locator("[data-current-canvas] .cv-card").count()) !== 1)
+      throw Error("Expected a separate canvas with just its Room");
 
     async function confirm(view, phase) {
       await editor(view).filter({ hasText: edited }).waitFor();
@@ -985,7 +983,7 @@ try {
       await view.screenshot({ path: join(runDir, `${phase}.png`) });
     }
     await switcher.click();
-    await page.locator(".cv-option").getByRole("button", { name: "Notes", exact: true }).click();
+    await page.locator(".cv-option").getByRole("button", { name: "Canvas", exact: true }).click();
     await confirm(page, "reopen");
     data.canvasSmoke = { notes, other, file, edited, savedSha256 };
     await shutdown(runDir, fresh);

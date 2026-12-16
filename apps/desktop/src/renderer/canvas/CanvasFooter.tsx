@@ -70,6 +70,7 @@ export function CanvasFooter({
   tabs,
   select,
   create,
+  creating,
   add,
   children,
   expanded,
@@ -84,6 +85,7 @@ export function CanvasFooter({
   tabs: { id: string; title: string; style?: Style }[];
   select: (id: string) => void;
   create: () => void;
+  creating: boolean;
   add: (section?: QuickSection) => void;
   children: ReactNode;
 }) {
@@ -125,6 +127,7 @@ export function CanvasFooter({
         <button
           className="cv-icon cv-new"
           aria-label="New canvas"
+          disabled={creating}
           title="New canvas"
           onClick={create}
         >

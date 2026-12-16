@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { Overlay, dialogPanel } from "../Overlay";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
-import { fitCamera, world } from "./stageGeometry";
+import { beside, fitCamera, world } from "./stageGeometry";
 import type { Placement } from "./types";
 
 afterEach(() => {
@@ -101,6 +101,22 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
 
 const press = { pointerId: 3, button: 0, clientX: 130, clientY: 200 };
 const next = { ...press, clientX: 180, clientY: 164 };
+
+it("can share the initial view with another widget without shifting the original", () => {
+  const table = { x: 0, y: 0, width: 748, height: 470 };
+  expect(beside(stock, table, { width: 1300, height: 600 })).toEqual({ ...table, x: 440, y: 95 });
+  expect(beside(stock, table, { width: 1100, height: 600 })).toBeNull();
+});
+
+it("expands and restores from the title with Enter without stealing it from chat", () => {
+  const { grip, app, input } = setup();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(app.hasAttribute("data-cv-expanded")).toBe(false);
+  fireEvent.keyDown(grip, { key: "Enter" });
+  expect(app.hasAttribute("data-cv-expanded")).toBe(true);
+  fireEvent.keyDown(grip, { key: "Enter" });
+  expect(app.hasAttribute("data-cv-expanded")).toBe(false);
+});
 
 it("frames all widgets on arrival and preserves a chosen world point across window sizes", () => {
   const { stage, ref, camera, app } = setup();
