@@ -25,4 +25,8 @@ export interface CanvasContext {
   notice: (message: string, undo?: () => void) => void;
   refresh: () => void;
   openSettings: () => void;
+  sharePath?: (path: string) => void;
+  openToEditFor?: (path: string) => (() => void) | undefined;
+  mountContentEpoch?: number;
+  versionEpoch?: number;
 }

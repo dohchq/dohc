@@ -506,16 +506,12 @@ describe("desktop native menus", () => {
     );
     // A member at View, or anyone while another account is signed in.
     f.offers.a = { write: false, folder: false, collection: false };
-    const creates = () =>
-      ["New page", "New folder", "New Collection", "Import files"].map(
-        (label) => item(f, "File", label).enabled,
-      );
 
     f.setFocused(member);
     f.windows.refreshApplicationMenuOffers();
-    expect(creates()).toEqual([false, false, false, false]);
-    // What reads stays.
-    expect(item(f, "File", "Export workspace as ZIP").enabled).toBe(true);
+    expect(item(f, "File", "Import files").enabled).toBe(false);
+    // What opens another workspace stays enabled.
+    expect(item(f, "File", "Open workspace folder…").enabled).toBe(true);
 
     const built = f.templates.length;
     f.windows.refreshApplicationMenuOffers();
@@ -523,13 +519,13 @@ describe("desktop native menus", () => {
 
     f.setFocused(owned);
     f.windows.refreshApplicationMenuOffers();
-    expect(creates()).toEqual([true, true, true, true]);
+    expect(item(f, "File", "Import files").enabled).toBe(true);
 
-    // A member at Edit: pages and imports, but no folder or Collection.
+    // A member at Edit: imports are allowed again.
     f.offers.a = { write: true, folder: false, collection: false };
     f.setFocused(member);
     f.windows.refreshApplicationMenuOffers();
-    expect(creates()).toEqual([true, false, false, true]);
+    expect(item(f, "File", "Import files").enabled).toBe(true);
   });
 
   it("disables what needs a workspace while the focused window has none open", async () => {
@@ -538,7 +534,7 @@ describe("desktop native menus", () => {
     f.windows.trackWorkspaceWindow(first.native);
     f.setFocused(first);
     f.windows.refreshApplicationMenuOffers();
-    expect(item(f, "File", "New page").enabled).toBe(false);
+    expect(item(f, "File", "Import files").enabled).toBe(false);
     expect(item(f, "File", "Open workspace folder…").enabled).toBe(true);
 
     await f.sessions.open(
@@ -547,7 +543,7 @@ describe("desktop native menus", () => {
       "document",
     );
     f.windows.refreshApplicationMenuOffers();
-    expect(item(f, "File", "New page").enabled).toBe(true);
+    expect(item(f, "File", "Import files").enabled).toBe(true);
   });
 
   it("enables what needs a workspace once the last window without one closes", () => {
@@ -556,11 +552,11 @@ describe("desktop native menus", () => {
     f.windows.trackWorkspaceWindow(only.native);
     f.setFocused(only);
     f.windows.refreshApplicationMenuOffers();
-    expect(item(f, "File", "New page").enabled).toBe(false);
+    expect(item(f, "File", "Import files").enabled).toBe(false);
 
     f.setFocused(undefined);
     only.emit("closed");
-    expect(item(f, "File", "New page").enabled).toBe(true);
+    expect(item(f, "File", "Import files").enabled).toBe(true);
   });
 
   it("keeps isolated test workspaces out of native recents while refreshing its own menu", () => {
@@ -610,7 +606,7 @@ describe("desktop native menus", () => {
     f.windows.refreshApplicationMenu();
     const appMenu = submenu(f.templates.at(-1)![0]!);
     click(appMenu.find((entry) => entry.label === "Settings…")!);
-    click(item(f, "File", "New page"));
+    click(item(f, "File", "Import files"));
     click(item(f, "File", "Close tab"));
     expect(f.dependencies.createMainWindow).toHaveBeenCalledOnce();
     const created = f.all[0]!;
@@ -623,11 +619,11 @@ describe("desktop native menus", () => {
     await vi.waitFor(() => expect(created.webContents.send).toHaveBeenCalledTimes(3));
     expect(created.webContents.send.mock.calls).toEqual([
       [CHANNELS.menuCommand, "settings"],
-      [CHANNELS.menuCommand, "new-file"],
+      [CHANNELS.menuCommand, "import-files"],
       [CHANNELS.menuCommand, "close-tab"],
     ]);
-    click(item(f, "File", "New folder"));
-    expect(created.webContents.send).toHaveBeenLastCalledWith(CHANNELS.menuCommand, "new-folder");
+    click(item(f, "View", "Switch between light and dark"));
+    expect(created.webContents.send).toHaveBeenLastCalledWith(CHANNELS.menuCommand, "toggle-theme");
     expect(created.webContents.send).toHaveBeenCalledTimes(4);
   });
 });

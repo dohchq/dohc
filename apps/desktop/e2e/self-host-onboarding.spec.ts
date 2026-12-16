@@ -1,6 +1,5 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
 import { DOCUMENT_END } from "./helpers/keys";
-import { settingsNavPin } from "../src/testPins";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -16,13 +15,13 @@ import {
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  explorerRow,
+  openCanvasSyncSettings,
+  openHomeFile,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
   chooseJoinFolder,
-  openSettings,
 } from "./helpers/workspace";
 
 test.skip(
@@ -89,8 +88,7 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
     ]);
     left = await launchDesktopApp({ workspace: first });
     const workspace = await openWorkspaceFromFirstRun(left.page, first);
-    await openSettings(left.page);
-    await left.page.getByTestId(settingsNavPin("cloud")).click();
+    await openCanvasSyncSettings(left.page);
     await left.page.getByTestId("settings-cloud-connect").click();
     await expect(left.page.getByTestId("cloud-sync-panel")).toBeVisible();
     ownerBrowser = await browser.newContext();
@@ -132,7 +130,7 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
       .poll(() => readFileIfPresent(join(second.rootPath, "welcome.md")))
       .toContain("Created before connecting.");
 
-    await explorerRow(left.page, "welcome.md").click();
+    await openHomeFile(left.page, "welcome.md");
     await expect(left.page.getByTestId("markdown-editor")).toContainText(
       "Created before connecting.",
     );
@@ -155,7 +153,7 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
     right = await launchDesktopApp({ workspace: second });
     await openWorkspaceFromFirstRun(right.page, second);
     await waitForWorkspaceFile(right.page, workspace.workspaceId, "welcome.md");
-    await explorerRow(right.page, "welcome.md").click();
+    await openHomeFile(right.page, "welcome.md");
     await expect(right.page.getByTestId("markdown-editor")).toContainText(
       "Edited through the connected desktop.",
     );

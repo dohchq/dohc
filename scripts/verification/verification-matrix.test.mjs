@@ -449,10 +449,10 @@ function createVerificationFixtures(directory) {
           return {stdout:''};
         }
         const restartTags=['@restart-durability-idle-external','@restart-durability-overlapping-typing','@restart-durability-capture-before-reopen','@restart-durability-person-agent'];
-        const expected=process.env.FIXTURE_MODE==='e2e'?['--project','fixture']:['--grep',pr?'@verification-smoke|'+restartTags.join('|')+'|@self-host-onboarding|@share-link-agent-sign-in|@live-owner-open|@new-page-edit-link|@new-note-format|@two-computer-drag|@two-computer-conflict'+(fixture.gallery?'|@states-page':''):'@verification-smoke'];
+        const expected=process.env.FIXTURE_MODE==='e2e'?['--project','fixture']:['--grep',pr?'@verification-smoke|@canvas-cutover-home|@canvas-cutover-shares|'+restartTags.join('|')+'|@self-host-onboarding|@share-link-agent-sign-in|@live-owner-open|@new-page-edit-link|@new-note-format|@two-computer-drag|@two-computer-conflict':'@verification-smoke'];
         assert.ok(args.some((arg,index)=>arg===expected[0] && args[index+1]===expected[1]));
         const restartTitles=restartTags.map((tag,index)=>process.env.FIXTURE_FAULT==='restart-missing'||process.env.FIXTURE_FAULT==='restart-one-missing'&&index===3?'unrelated restart spec':tag+' restart proof');
-        const titles=[process.env.FIXTURE_FAULT==='smoke-missing'?'unrelated passing spec':'@verification-smoke persistence',...(pr?restartTitles:[]),...(pr?[process.env.FIXTURE_FAULT==='onboarding-missing'?'@verification-smoke another persistence':'@self-host-onboarding account and sync','@share-link-agent-sign-in agent sign-in',process.env.FIXTURE_FAULT==='owner-open-missing'?'unrelated owner open spec':'@live-owner-open owner open',process.env.FIXTURE_FAULT==='new-page-link-missing'?'unrelated new page spec':'@new-page-edit-link new page','@new-note-format new note','@two-computer-drag drag','@two-computer-conflict conflict']:[]),...(fixture.gallery?[process.env.FIXTURE_FAULT==='gallery-missing'?'@states-page the page stays closed':'@states-page @states-baselines every shared part']:[])];
+        const titles=[process.env.FIXTURE_FAULT==='smoke-missing'?'unrelated passing spec':'@verification-smoke persistence',...(pr?['@canvas-cutover-home cutover home proof','@canvas-cutover-shares cutover shares proof']:[]),...(pr?restartTitles:[]),...(pr?[process.env.FIXTURE_FAULT==='onboarding-missing'?'@verification-smoke another persistence':'@self-host-onboarding account and sync','@share-link-agent-sign-in agent sign-in',process.env.FIXTURE_FAULT==='owner-open-missing'?'unrelated owner open spec':'@live-owner-open owner open',process.env.FIXTURE_FAULT==='new-page-link-missing'?'unrelated new page spec':'@new-page-edit-link new page','@new-note-format new note','@two-computer-drag drag','@two-computer-conflict conflict']:[])];
         const restartSkipped=process.env.FIXTURE_FAULT==='restart-skipped';
         // A cancelled desktop run names its failed test and times the ones that passed.
         const cancelled=process.env.FIXTURE_FAULT==='desktop-cancelled';
@@ -519,8 +519,6 @@ test(
       ["pr", "js", "native-skipped"],
       ["pr", "js", "accounts-cancelled"],
       ["pr", "js", "desktop-cancelled"],
-      // The gallery is required only where it runs, so its missing-proof case exists only there.
-      ...(process.platform === "win32" ? [["pr", "js", "gallery-missing"]] : []),
       // A change to one package selects only the JavaScript gate, which runs that package and its dependents, and only the repository tests that read the source tree.
       ["pr", null, null, "packages/fixture/src/index.ts"],
       ["pr", "js", null, "packages/fixture/src/index.ts", false, true],
@@ -573,8 +571,6 @@ test(
             const preQueueFault = ["pre-typecheck", "pre-clippy"].includes(fault);
             // Desktop smoke and e2e, and the JavaScript gate, prepare the engine and desktop.
             const desktop = mode !== "pr" || js;
-            // Only Windows runs the gallery, where its pixels compare.
-            const gallery = js && process.platform === "win32";
             const previousIncremental = fault === "source" || (full && !job) ? undefined : "1";
             const expectedIncremental = mode === "pr" ? "0" : previousIncremental;
             const root = mkdtempSync(join(tmpdir(), "dohc-verify-build-order-"));
@@ -676,7 +672,6 @@ test(
                       desktop,
                       warm,
                       keepGoing,
-                      gallery,
                       incremental: expectedIncremental,
                       repositoryTests,
                     }),
@@ -781,7 +776,6 @@ test(
                   "owner-open-missing": /did not pass every required proof: .*@live-owner-open/,
                   "new-page-link-missing":
                     /did not pass every required proof: .*@new-page-edit-link/,
-                  "gallery-missing": /did not pass every required proof: .*@states-baselines/,
                   shared: /fixture package test failed/,
                   "native-first": /fixture native proof failed/,
                 };
@@ -1006,15 +1000,10 @@ test(
                   js && repositoryTests === "test:repo:tree",
                 );
                 if (js) {
-                  if (process.platform !== "win32") {
-                    assert.equal(
-                      report.statesPage,
-                      `not run: the states page compares pixels on win32 only, and this host is ${process.platform}`,
-                    );
-                    assert.ok(
-                      report.desktopProofs.some((title) => title.includes("@verification-smoke")),
-                    );
-                  }
+                  assert.equal(report.statesPage, undefined);
+                  assert.ok(
+                    report.desktopProofs.some((title) => title.includes("@verification-smoke")),
+                  );
                   const tests = JSON.parse(readFileSync(report.jsTests, "utf8"));
                   assert.equal(tests.proofs, true);
                   assert.equal(tests.steps.filter((step) => step.name === "proofs").length, 1);

@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceVersionConflict } from "../../ipc/bridgeContract";
 import { ConflictReviewDialog, VersionMergeDialog } from "./WorkspaceVersions";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { beginCollectionLineageOperation } from "../collections/collectionLineageGate";
 import {
   beginCollectionWriteOperation,
@@ -107,13 +108,15 @@ describe.each(["review", "merge"] as const)("%s conflict resolution write bounda
       .mockImplementation(changed);
     const view = render(
       surface === "review" ? (
-        <ConflictReviewDialog
-          workspaceId="ws-1"
-          beginLineageOperation={beginLineageOperation}
-          onWorkspaceStateChanged={changed}
-          onClose={() => {}}
-          onError={onError}
-        />
+        <WorkspaceSessionProvider workspaceId="ws-1">
+          <ConflictReviewDialog
+            workspaceId="ws-1"
+            beginLineageOperation={beginLineageOperation}
+            onWorkspaceStateChanged={changed}
+            onClose={() => {}}
+            onError={onError}
+          />
+        </WorkspaceSessionProvider>
       ) : (
         <VersionMergeDialog
           workspaceId="ws-1"
@@ -186,12 +189,14 @@ describe("ConflictReviewDialog paging", () => {
           : { conflicts: [conflict("c-2")], nextAfterConflictId: null },
     );
     render(
-      <ConflictReviewDialog
-        beginLineageOperation={async () => () => {}}
-        workspaceId="ws-1"
-        onWorkspaceStateChanged={() => {}}
-        onClose={() => {}}
-      />,
+      <WorkspaceSessionProvider workspaceId="ws-1">
+        <ConflictReviewDialog
+          beginLineageOperation={async () => () => {}}
+          workspaceId="ws-1"
+          onWorkspaceStateChanged={() => {}}
+          onClose={() => {}}
+        />
+      </WorkspaceSessionProvider>,
     );
     await settle();
     screen.getByText("More than one file has two copies.", { exact: false });
@@ -218,12 +223,14 @@ describe("ConflictReviewDialog paging", () => {
       },
     );
     render(
-      <ConflictReviewDialog
-        beginLineageOperation={async () => () => {}}
-        workspaceId="ws-1"
-        onWorkspaceStateChanged={() => {}}
-        onClose={() => {}}
-      />,
+      <WorkspaceSessionProvider workspaceId="ws-1">
+        <ConflictReviewDialog
+          beginLineageOperation={async () => () => {}}
+          workspaceId="ws-1"
+          onWorkspaceStateChanged={() => {}}
+          onClose={() => {}}
+        />
+      </WorkspaceSessionProvider>,
     );
     await settle();
     fireEvent.click(screen.getByTestId("conflict-list-show-more"));
@@ -245,12 +252,14 @@ describe("ConflictReviewDialog read failure", () => {
       .mockRejectedValueOnce(new Error("daemon busy"))
       .mockResolvedValue({ conflicts: [conflict("c-1")], nextAfterConflictId: null });
     render(
-      <ConflictReviewDialog
-        beginLineageOperation={async () => () => {}}
-        workspaceId="ws-1"
-        onWorkspaceStateChanged={() => {}}
-        onClose={() => {}}
-      />,
+      <WorkspaceSessionProvider workspaceId="ws-1">
+        <ConflictReviewDialog
+          beginLineageOperation={async () => () => {}}
+          workspaceId="ws-1"
+          onWorkspaceStateChanged={() => {}}
+          onClose={() => {}}
+        />
+      </WorkspaceSessionProvider>,
     );
     await settle();
     expect(screen.queryByTestId("version-conflict")).toBeNull();

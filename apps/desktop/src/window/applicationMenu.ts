@@ -147,19 +147,10 @@ export function buildMenuTemplate(options: {
     },
     { label: "Speech", submenu: [{ role: "startSpeaking" }, { role: "stopSpeaking" }] },
   ];
-  // The standard macOS Window menu, with Safari's tab commands. AppKit
-  // appends the window list.
+  // The standard macOS Window menu. AppKit appends the window list.
   const windowMenu: MenuItemConstructorOptions = {
     role: "windowMenu",
-    submenu: [
-      { role: "minimize" },
-      { role: "zoom" },
-      { type: "separator" },
-      ...command("next-tab"),
-      ...command("previous-tab"),
-      { type: "separator" },
-      { role: "front" },
-    ],
+    submenu: [{ role: "minimize" }, { role: "zoom" }, { type: "separator" }, { role: "front" }],
   };
 
   return [
@@ -167,11 +158,6 @@ export function buildMenuTemplate(options: {
     {
       label: "File",
       submenu: [
-        ...command("new-file", { enabled: offers.write }),
-        ...command("new-folder", { enabled: offers.folder }),
-        ...command("new-collection", { enabled: offers.collection }),
-        ...command("quick-capture", { enabled: offers.write }),
-        { type: "separator" },
         ...command("open-workspace"),
         {
           label: "Open recent",
@@ -186,14 +172,8 @@ export function buildMenuTemplate(options: {
               : [{ label: "No recent workspaces", enabled: false }],
         },
         ...command("import-files", { enabled: offers.write }),
-        ...command("export-workspace"),
         { type: "separator" },
-        // macOS keeps tab switching in the Window menu.
-        ...(isMac ? [] : [...command("next-tab"), ...command("previous-tab")]),
-        ...command("close-tab"),
-        ...command("reopen-closed-tab"),
-        // VS Code convention: CommandOrControl+W closes the tab in the
-        // renderer. The close role uses a separate window shortcut.
+        ...(isMac ? command("close-tab") : []),
         {
           role: "close",
           label: "Close window",
@@ -240,13 +220,6 @@ export function buildMenuTemplate(options: {
     {
       label: "View",
       submenu: [
-        ...command("command-palette"),
-        ...command("quick-open"),
-        ...command("new-editor-group-right"),
-        { type: "separator" },
-        ...command("toggle-sidebar"),
-        ...command("toggle-about"),
-        ...command("show-chats"),
         ...command("toggle-theme"),
         { type: "separator" },
         // Main-owned zoom, not the Electron zoom roles: the zoomIn role only
@@ -285,7 +258,7 @@ export function buildMenuTemplate(options: {
       label: "Help",
       role: "help",
       submenu: isMac
-        ? command("command-palette", { keys: false })
+        ? command("settings", { label: "Settings…", keys: false })
         : [
             ...updates,
             { type: "separator" },

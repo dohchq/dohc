@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
@@ -18,9 +18,10 @@ import { launchDesktopApp } from "./helpers/desktopApp";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  closeHomeFile,
   createTempWorkspace,
+  openHomeFile,
   seedCloudCredentials,
-  showExplorerFiles,
   waitForWorkspaceFile,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
@@ -149,21 +150,13 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
     await chooseJoinFolder(page);
     await page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(page);
-    await showExplorerFiles(page);
     await waitForWorkspaceFile(page, workspaceId, schemaPath);
     await waitForWorkspaceFile(page, workspaceId, apolloPath);
     expect(await readFile(join(temp.rootPath, apolloPath), "utf8")).toContain("Status: Todo");
 
-    // Open the collection in three separately-named layers: the tree row
-    // exposes data-collection once the engine lists the folder as a
-    // collection (the state arrives on the same activity cadence as the
-    // files), then one click routes to the views. A failure names whether
-    // the collection state, the click, or the routing broke.
-    const tasksRow = page.locator('[data-testid="tree-row"][data-path="tasks"]');
-    await expect(tasksRow).toHaveAttribute("data-collection", "true", {
-      timeout: 60_000,
-    });
-    await tasksRow.click();
+    // Open the document Collection through Home files: opening collection.yaml
+    // renders the live Collection board inside CanvasFileModal.
+    await openHomeFile(page, schemaPath);
     await expect(page.getByTestId("collection-page")).toBeVisible({
       timeout: 30_000,
     });
@@ -359,31 +352,8 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
     await chooseJoinFolder(page);
     await page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(page);
-    await showExplorerFiles(page);
     await waitForWorkspaceFile(page, workspaceId, apolloPath);
-
-    const tasksRow = page.locator('[data-testid="tree-row"][data-path="tasks"]');
-    await expect(tasksRow).toHaveAttribute("data-collection", "true", {
-      timeout: 60_000,
-    });
-    await tasksRow.click();
-    await expect(page.getByTestId("collection-page")).toBeVisible({
-      timeout: 30_000,
-    });
-    const todoApollo = page.locator(
-      'section[aria-label="Todo"] [role="listitem"][aria-label="Apollo"]',
-    );
-    const doingApollo = page.locator(
-      'section[aria-label="Doing"] [role="listitem"][aria-label="Apollo"]',
-    );
-    const todoZephyr = page.locator(
-      'section[aria-label="Todo"] [role="listitem"][aria-label="Zephyr"]',
-    );
-    const doingZephyr = page.locator(
-      'section[aria-label="Doing"] [role="listitem"][aria-label="Zephyr"]',
-    );
-    await expect(todoApollo).toBeVisible({ timeout: 30_000 });
-    await expect(todoZephyr).toBeVisible({ timeout: 30_000 });
+    await waitForWorkspaceFile(page, workspaceId, zephyrPath);
 
     const conflictsOnB = async () =>
       await page.evaluate(async (id) => {
@@ -411,15 +381,13 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
         },
         { id: workspaceId, recordPath: path },
       );
-    // B claims its copy: the card opens the record in the panel, whose body
-    // is the record's live document, and closing the record originates the
-    // lineage's base. With `typed`, B edits the record before closing it.
-    const claimOnB = async (card: Locator, path: string, typed?: string) => {
-      await card.click();
-      const record = page.getByTestId("collection-record-panel");
-      await expect(record).toBeVisible({ timeout: 15_000 });
-      const editor = record.getByTestId("markdown-editor");
-      await expect(editor).toHaveAttribute("contenteditable", "true");
+    // B claims its copy: opening the record in the home file modal starts its
+    // live document session, and closing originates the lineage base. With
+    // `typed`, B edits the record before closing it.
+    const claimOnB = async (path: string, typed?: string) => {
+      const fileModal = await openHomeFile(page, path);
+      const editor = fileModal.getByTestId("markdown-editor");
+      await expect(editor).toHaveAttribute("contenteditable", "true", { timeout: 15_000 });
       if (typed !== undefined) {
         await editor.click();
         await page.keyboard.press(DOCUMENT_END);
@@ -428,18 +396,16 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
           .poll(() => readFile(join(temp.rootPath, path), "utf8"), { timeout: 30_000 })
           .toContain(typed);
       }
-      await record.getByRole("button", { name: "Close record" }).click();
-      await expect(record).toHaveCount(0);
+      await closeHomeFile(page);
       await expect
         .poll(() => ydocLineageClaimStatus(temp.rootPath, path), { timeout: 30_000 })
         .toBe("exact");
-      await expect(card).toBeVisible();
       expect(ydocLineageClaimStatus(sourceRoot, path)).toBeNull();
     };
     // Nudge writes outside the collection only wake B's pull.
     let nudge = 0;
 
-    await claimOnB(todoZephyr, zephyrPath);
+    await claimOnB(zephyrPath);
     await writeFile(join(sourceRoot, zephyrPath), recordMd(ZEPHYR_ID, "Zephyr", "Doing"));
     await waitForPathMoments(capture, zephyrPath, 2);
     expect((await deviceARelay.push()).pushed).toBeGreaterThan(0);
@@ -459,11 +425,20 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
     await expect
       .poll(() => readFile(join(temp.rootPath, zephyrPath), "utf8"), { timeout: 30_000 })
       .toContain("Status: Doing");
-    await expect(doingZephyr).toBeVisible({ timeout: 30_000 });
-    await expect(todoZephyr).toHaveCount(0);
+
+    // Verify the live Collection board shows Zephyr moved to Doing and Apollo in Todo.
+    await openHomeFile(page, schemaPath);
+    await expect(page.getByTestId("collection-page")).toBeVisible({ timeout: 30_000 });
+    await expect(
+      page.locator('section[aria-label="Doing"] [role="listitem"][aria-label="Zephyr"]'),
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(
+      page.locator('section[aria-label="Todo"] [role="listitem"][aria-label="Apollo"]'),
+    ).toBeVisible({ timeout: 30_000 });
+    await closeHomeFile(page);
 
     const typedOnB = "Checked on B.";
-    await claimOnB(todoApollo, apolloPath, typedOnB);
+    await claimOnB(apolloPath, typedOnB);
     await writeFile(join(sourceRoot, apolloPath), recordMd(APOLLO_ID, "Apollo", "Doing"));
     await waitForPathMoments(capture, apolloPath, 2);
     expect((await deviceARelay.push()).pushed).toBeGreaterThan(0);
@@ -490,8 +465,6 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
 
     expect(await readFile(join(temp.rootPath, apolloPath), "utf8")).toContain("Status: Todo");
     expect(await statusOnB(apolloPath)).toBe("Todo");
-    await expect(todoApollo).toBeVisible();
-    await expect(doingApollo).toHaveCount(0);
 
     // The third computer saves the record from Todo. That save does not
     // continue A's side, so B holds it behind the open conflict. The card
@@ -595,9 +568,13 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
     await expect
       .poll(() => statusOnB(apolloPath), { timeout: 30_000, intervals: [1000] })
       .toBe("Doing");
-    await expect(doingApollo).toBeVisible({ timeout: 30_000 });
-    await expect(todoApollo).toHaveCount(0);
     expect(await readFile(join(temp.rootPath, apolloPath), "utf8")).toContain("Status: Doing");
+    await openHomeFile(page, schemaPath);
+    await expect(page.getByTestId("collection-page")).toBeVisible({ timeout: 30_000 });
+    await expect(
+      page.locator('section[aria-label="Doing"] [role="listitem"][aria-label="Apollo"]'),
+    ).toBeVisible({ timeout: 30_000 });
+    await closeHomeFile(page);
 
     // The held save then applies against Doing. It started from Todo, so it
     // opens its own conflict, and nothing waits behind that one.

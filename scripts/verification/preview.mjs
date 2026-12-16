@@ -17,14 +17,13 @@ export const CRITICAL_FILES = {
 export const TRY_IT_COMMAND =
   '@echo off\r\n"%~dp0app\\resources\\app-compiler\\node.exe" "%~dp0launch.mjs"\r\nif errorlevel 1 pause\r\n';
 const usage =
-  "Usage: pnpm qa:preview --commit <full SHA> --base <ref> [--pr <number>] [--shell desktop|canvas] [--output <new folder>]";
+  "Usage: pnpm qa:preview --commit <full SHA> --base <ref> [--pr <number>] [--output <new folder>]";
 
 export function parseArgs(argv) {
   const options = {};
   for (let index = 0; index < argv.length; index += 2) {
     const [flag, value] = [argv[index], argv[index + 1]];
     const key = {
-      "--shell": "shell",
       "--commit": "commit",
       "--base": "base",
       "--pr": "pr",
@@ -40,10 +39,8 @@ export function parseArgs(argv) {
   if (!options.base) throw new Error(`--base is required.\n${usage}`);
   if (options.pr !== undefined && !/^[1-9]\d*$/u.test(options.pr))
     throw new Error("--pr must be a pull request number.");
-  if (options.shell && !["desktop", "canvas"].includes(options.shell))
-    throw new Error("--shell must be desktop or canvas.");
-  const scenario = options.shell === "canvas" ? "canvas-smoke" : "full";
-  const id = `${options.pr ? `pr-${options.pr}-` : ""}${options.commit.slice(0, 12)}${options.shell === "canvas" ? "-canvas" : ""}`;
+  const scenario = "canvas-smoke";
+  const id = `${options.pr ? `pr-${options.pr}-` : ""}${options.commit.slice(0, 12)}`;
   return {
     ...options,
     scenario,
@@ -91,7 +88,7 @@ export function engineBuildEnvironment(source) {
 }
 
 // The smoke must have finished against these exact package files.
-export function checkSmoke(result, critical, scenario = "full") {
+export function checkSmoke(result, critical, scenario = "canvas-smoke") {
   const problems = [];
   if (result?.status !== "complete") problems.push(`status is ${result?.status ?? "missing"}`);
   if (result?.settings?.scenario !== scenario) problems.push(`expected ${scenario}`);
@@ -300,7 +297,6 @@ async function main(options) {
       "1",
       "--scenario",
       options.scenario,
-      ...(options.scenario === "full" ? ["--idle-seconds", "1", "--switches", "1"] : []),
       "--keystrokes",
       "5",
     ];

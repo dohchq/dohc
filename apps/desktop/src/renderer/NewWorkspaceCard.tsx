@@ -4,7 +4,7 @@ import { Folder, Pencil, Play } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import islandPreview from "./assets/workshop-island-preview.png";
 import { bridge } from "./bridge";
-import type { Workspace } from "./DesktopWorkspaceShell";
+import type { WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import { FolderSheets } from "./FolderSheets";
 import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
 import { DEFAULT_WORKSPACE_FOLDER_NAME as DEFAULT_FOLDER_NAME } from "../ipc/bridgeContract";
@@ -41,6 +41,8 @@ export function NewWorkspaceCard(props: {
   // Where the switch starts when the island is offered.
   islandFirst: boolean;
   canvasHome?: boolean;
+  onOpenShare?: () => void;
+  onJoinSynced?: () => void;
 }) {
   const [root, setRoot] = useState<string | null>(null);
   const [folderName, setFolderName] = useState(DEFAULT_FOLDER_NAME);
@@ -216,6 +218,32 @@ export function NewWorkspaceCard(props: {
             >
               Open an existing folder
             </button>
+            {props.onOpenShare || props.onJoinSynced ? (
+              <div className="flex flex-wrap justify-center gap-2 pt-1">
+                {props.onOpenShare ? (
+                  <button
+                    type="button"
+                    data-testid="first-run-open-share"
+                    className="cv-btn"
+                    disabled={creating}
+                    onClick={props.onOpenShare}
+                  >
+                    Open a share
+                  </button>
+                ) : null}
+                {props.onJoinSynced ? (
+                  <button
+                    type="button"
+                    data-testid="first-run-join-synced"
+                    className="cv-btn"
+                    disabled={creating}
+                    onClick={props.onJoinSynced}
+                  >
+                    Join a synced workspace
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </form>
         </div>
       </main>

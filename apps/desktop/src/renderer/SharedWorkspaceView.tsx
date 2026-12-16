@@ -1,0 +1,1112 @@
+import { shareSenderLabel } from "@dohc/security-contract/share-labels";
+import { RefreshCw } from "lucide-react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  SHARE_EDITING_NOT_READY_MESSAGE,
+  type CheckSharedViewAccessResult,
+  type RefreshSharedViewPayload,
+  type WorkspaceActivatedMessage,
+  type WorkspaceSummary,
+} from "../ipc/bridgeContract";
+import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
+import { joinedByAnother } from "../ipc/joinedAccountWords";
+import type { NoticeTarget } from "../notices/noticeTarget";
+import { matchesShortcut } from "../shortcuts/shortcutRegistry";
+import { bridge } from "./bridge";
+import { closeHiddenEngineDocs } from "./collab/engineDocLease";
+import { CollectionFieldMarksProvider } from "./collections/collectionFieldMarks";
+import { beginCollectionLineageOperation } from "./collections/collectionLineageGate";
+import {
+  advanceCollectionWriteLineage,
+  setCollectionFieldWriteAccess,
+  settlePreviousWorkspace,
+  useCollectionWriteLineage,
+  useCollectionWritesBlockingAdmission,
+} from "./collections/recordFieldWrites";
+import {
+  documentCollectionFolder,
+  useCreateCollectionRecord,
+} from "./collections/useCreateCollectionRecord";
+import { advanceReopenKey, useReopenKey, watchLiveSessions } from "./documentVersionKey";
+import { forwardEditHistory } from "./editHistory";
+import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
+import { FileInspector } from "./FileInspector";
+import { loadLiveDraftRecovery, useAllOrphanedDrafts } from "./orphanedDrafts";
+import { pathAllows } from "./shell/pathAllows";
+import { settlePendingEditorDrafts } from "./pendingEditorDrafts";
+import { NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
+import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
+import { shareUnjournalableNotice } from "./shareUnjournalableNotice";
+import { useAccessSavedNotice } from "./shell/accessSavedNotice";
+import { errorDetails, shellNoticeFields } from "./shell/copyDetails";
+import { LazyCollectionPage, LazyTransactionalCollection } from "./shell/lazyViews";
+import { useCrashReport } from "./shell/useCrashReport";
+import { useDocumentSaveNotices } from "./shell/useDocumentSaveNotices";
+import { useKeptTyping } from "./shell/useKeptTyping";
+import { type ShareViewRefresh, useShareDirectWrites } from "./shell/useShareDirectWrites";
+import { useSharedViewAccess } from "./shell/useSharedViewAccess";
+import { ShellErrorReporter, ShellNoticeClear, useShellError } from "./shell/useShellError";
+import { useVersionRounds } from "./shell/useVersionRounds";
+import { useWorkLinkOpener } from "./shell/useWorkLinkOpener";
+import { useWorkspacePathOpenFailures } from "./shell/workspacePathOpenFailures";
+import { JoinedWorkspaceMark, Titlebar, workspaceName } from "./Titlebar";
+import { SecondaryButton } from "./ui/controls";
+import { TitlebarUpdateButton, useDesktopUpdate, useUpdateFailureNotices } from "./UpdateButton";
+import { useMenuCommandsWithoutWorkspace } from "./appMenuCommands";
+import { NoticeCenter, type WorkspaceErrorNotice } from "./workbench/NoticeCenter";
+import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "./WorkspaceOpenFailure";
+import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
+import { useWorkspaceSession, WorkspaceSessionProvider } from "./workspace/workspaceSession";
+
+export type SharedWorkspaceViewProps = {
+  // A workspace with `shareView`: a received share or a joined workspace.
+  workspace: WorkspaceSummary;
+  workspaces: WorkspaceSummary[];
+  refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
+  onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
+  // A file, chat message, or notice target deep link to handle once. A new id handles it again.
+  activation?: {
+    id: number;
+    file?: string;
+    message?: WorkspaceActivatedMessage;
+    target?: NoticeTarget;
+  };
+  onActivationHandled?: (id: number) => void;
+};
+
+type Access = "view" | "comment" | "edit";
+type ShareView = NonNullable<WorkspaceSummary["shareView"]>;
+type Trigger = NonNullable<RefreshSharedViewPayload["trigger"]>;
+// A view with no readable marker fails closed, as a damaged one.
+const DAMAGED: ShareView = { granterEmail: null, damaged: true };
+const LEVEL_WORDS: Record<Access, string> = { view: "View", comment: "Comment", edit: "Edit" };
+const COLLISION_ROW = "share-collision-record";
+const NOT_READY_ROW = "share-editing-not-ready";
+const REOPEN =
+  "This share must be reopened. In Manage workspaces, choose Remove from list on its row, then open the share code again. Its folder stays.";
+const NOOP = () => undefined;
+const isDatasetDescriptor = (path: string) =>
+  path === "dataset.json" || path.endsWith("/dataset.json");
+
+export function SharedWorkspaceView(props: SharedWorkspaceViewProps) {
+  return (
+    <WorkspaceSessionProvider workspaceId={props.workspace.workspaceId}>
+      <View key={props.workspace.workspaceId} {...props} />
+    </WorkspaceSessionProvider>
+  );
+}
+
+function View(props: SharedWorkspaceViewProps) {
+  const { workspace } = props;
+  const workspaceId = workspace.workspaceId;
+  const view = workspace.shareView ?? DAMAGED;
+  const session = useWorkspaceSession();
+  const refreshRef = useRef<(trigger?: Trigger) => Promise<ShareViewRefresh>>(async () => "stale");
+  const retrySharedView = useCallback(() => void refreshRef.current(), []);
+  const notices = useShellError(workspaceId, retrySharedView);
+  const { reportShellError, reportShellFailure, showSuccessNotice, showWarningNotice } = notices;
+  const { clearIdentity, clearKind } = notices;
+  // Every answer checks this before it repaints: a later view owns the window.
+  const [admission] = useState(() => ({ superseded: false }));
+  useEffect(() => {
+    admission.superseded = false;
+    return () => void (admission.superseded = true);
+  }, [admission]);
+
+  const otherWrites = useCollectionWritesBlockingAdmission(workspaceId);
+  const open = useWorkspaceQuery(session, {
+    key: "open",
+    load: async (signal) => {
+      const blocked = await settlePreviousWorkspace(workspaceId, () => signal.aborted);
+      signal.throwIfAborted();
+      if (blocked) return blocked;
+      await bridge().openWorkspace({ workspaceId });
+      return { opened: true as const };
+    },
+  });
+  const blocked = open.value && "blockedOnCollectionWrites" in open.value ? open.value : null;
+  const ready = !!open.value && "opened" in open.value;
+  useEffect(() => {
+    if (blocked && !otherWrites && !open.pending && !open.error) void open.retry();
+  }, [blocked, otherWrites, open.pending, open.error, open.retry]);
+
+  // What access checks and pulls learned since this snapshot. A registry refresh replaces it.
+  const [learned, setLearned] = useState<{
+    view: ShareView;
+    ended?: true;
+    needsReopen?: true;
+    access?: Access;
+  }>({ view });
+  const known = learned.view === view ? learned : { view };
+  const ended = !!view.ended || !!known.ended;
+  const damaged = !!view.damaged || !!known.needsReopen;
+  const access = known.access ?? view.access;
+  const membership = view.membership === true;
+  const cloud = useWorkspaceQuery(session, {
+    key: "cloud",
+    manual: true,
+    load: () => bridge().cloudStatus({ workspaceId }),
+  });
+  const reloadCloud = cloud.retry;
+  useEffect(() => {
+    if (ready) void reloadCloud();
+  }, [ready, reloadCloud]);
+  useEffect(
+    () =>
+      bridge().onCloudSessionChanged(() => {
+        if (ready) void reloadCloud();
+      }),
+    [ready, reloadCloud],
+  );
+  useEffect(() => {
+    if (!membership || ended || !cloud.error) return;
+    reportShellError("dohc could not check which account is signed in.", cloud.error, () => {
+      void reloadCloud();
+    });
+  }, [membership, ended, cloud.error, reportShellError, reloadCloud]);
+  const accountUnverified =
+    membership && !ended && (cloud.value === undefined || cloud.pending || cloud.error !== null);
+  const otherAccount =
+    membership &&
+    !ended &&
+    !cloud.pending &&
+    cloud.error === null &&
+    cloud.value?.connected === true &&
+    cloud.value.joinedBySignedInAccount === false;
+  const levelWritable = !damaged && !ended && access === "edit";
+  const editingNotReady = !!view.editingNotReady && !damaged && !ended && !levelWritable;
+  const writable = levelWritable && !otherAccount && !accountUnverified;
+  const hadEdit = useRef(view.access === "edit");
+  if (levelWritable) hadEdit.current = true;
+  const endedRefusal = membership ? "Your membership ended." : "Your access to this share ended.";
+  const changedRefusal = hadEdit.current
+    ? "Your access to this share changed. Ask for Edit access, then return to this window."
+    : "This share does not have Edit access.";
+  const refusal = ended
+    ? endedRefusal
+    : otherAccount && levelWritable
+      ? joinedByAnother(cloud.value?.email ?? null)
+      : accountUnverified && levelWritable
+        ? "Checking which account is signed in…"
+        : damaged
+          ? !view.recipientUserId || known.needsReopen
+            ? REOPEN
+            : "dohc cannot read what this share grants. Open the share again to restore it."
+          : editingNotReady
+            ? SHARE_EDITING_NOT_READY_MESSAGE
+            : changedRefusal;
+  // Before any Collection control can queue a write. A view that unmounts keeps
+  // its refusal: a later view of this workspace sets it again on open.
+  useLayoutEffect(() => {
+    setCollectionFieldWriteAccess(workspaceId, writable ? null : refusal);
+  }, [workspaceId, writable, refusal]);
+  useEffect(() => {
+    if (!editingNotReady) return clearIdentity(NOT_READY_ROW);
+    reportShellFailure({
+      message: SHARE_EDITING_NOT_READY_MESSAGE,
+      retry: () => void refreshRef.current(),
+      kind: "share-editing-not-ready",
+      identity: NOT_READY_ROW,
+      noDismiss: true,
+      repeat: true,
+    });
+  }, [editingNotReady, reportShellFailure, clearIdentity]);
+  useEffect(() => {
+    notices.reportShareCapture(
+      view.shareId ?? "damaged",
+      view.unsavedPaths,
+      view.unconfirmedChanges,
+      view.ended === true,
+    );
+  }, [view, notices.reportShareCapture]);
+
+  const files = useWorkspaceQuery(session, {
+    key: "files",
+    manual: true,
+    load: () => bridge().listWorkspaceFiles({ workspaceId }),
+  });
+  const datasets = useWorkspaceQuery(session, {
+    key: "datasets",
+    manual: true,
+    load: async (signal) => {
+      const collected: Extract<
+        Awaited<ReturnType<ReturnType<typeof bridge>["dataset"]>>,
+        { kind: "list" }
+      >["datasets"] = [];
+      let after: string | undefined;
+      const seen = new Set<string>();
+      for (;;) {
+        const page = await bridge().dataset({
+          workspaceId,
+          action: "list",
+          limit: 50,
+          ...(after ? { after } : {}),
+        });
+        signal.throwIfAborted();
+        if (page.kind !== "list") return page;
+        collected.push(...page.datasets);
+        const next = page.nextCursor ?? undefined;
+        if (!next || seen.has(next)) break;
+        seen.add(next);
+        after = next;
+      }
+      return { kind: "list" as const, datasets: collected, nextCursor: null };
+    },
+  });
+  const reloadFiles = files.retry;
+  const reloadDatasets = datasets.retry;
+  useEffect(() => {
+    if (!ready) return;
+    void reloadFiles();
+    if (!damaged) void reloadDatasets();
+  }, [ready, damaged, reloadFiles, reloadDatasets]);
+  useEffect(() => {
+    if (!ready) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId && event.workspaceId !== workspaceId) return;
+      if (!event.pathSetChanged && !event.paths?.length) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void reloadFiles(), 150);
+    });
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
+  }, [ready, workspaceId, reloadFiles]);
+  const filesFailed = files.error;
+  useEffect(() => {
+    if (filesFailed)
+      reportShellError(
+        "dohc could not read this share's files.",
+        filesFailed,
+        () => void reloadFiles(),
+      );
+  }, [filesFailed, reportShellError, reloadFiles]);
+
+  const [epoch, setEpoch] = useState(0);
+  const [version, setVersion] = useState(0);
+  const [editVerified, setEditVerified] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
+  const [skipped, setSkipped] = useState(
+    hasUnacknowledgedShareSkips(view.skippedOps) ? view.skippedOps : null,
+  );
+  const reloadSkipped = useCallback(async () => {
+    const entry = (await props.refreshWorkspaceRegistry()).find(
+      (candidate) => candidate.workspaceId === workspaceId,
+    );
+    const next = entry?.shareView?.skippedOps;
+    if (!admission.superseded) setSkipped(hasUnacknowledgedShareSkips(next) ? next : null);
+  }, [props.refreshWorkspaceRegistry, workspaceId, admission]);
+
+  const refreshShareView = useCallback(
+    async (trigger: Trigger = "manual"): Promise<ShareViewRefresh> => {
+      if (!ready || admission.superseded || damaged) return "stale";
+      if (ended) return "ended";
+      const background = trigger !== "manual";
+      const retry = () => void refreshRef.current();
+      const repaint = async () => {
+        await reloadFiles();
+        if (!admission.superseded) setEpoch((n) => n + 1);
+      };
+      if (!background) setRefreshing(true);
+      try {
+        const outcome = await bridge().refreshSharedView({ workspaceId, trigger });
+        if (admission.superseded) return "stale";
+        if (outcome.collisionRecordQuarantined)
+          reportShellFailure({
+            tone: "warning",
+            message:
+              "dohc could not read its list of your files that share a path with a shared file. Your files stay separate.",
+          });
+        if (!outcome.ok) {
+          if (outcome.changedPaths > 0) await repaint().catch(NOOP);
+          if (outcome.errorKind === "collision-record") {
+            reportShellFailure({
+              message: outcome.errorMessage,
+              ...(outcome.errorCause ? { details: [["Cause", outcome.errorCause] as const] } : {}),
+              retry,
+              noDismiss: true,
+              kind: "share-collision-record",
+              identity: COLLISION_ROW,
+              repeat: background,
+            });
+            return "stale";
+          }
+          if (outcome.editingNotReady) return "stale";
+          const error = Object.assign(new Error(outcome.errorMessage), {
+            errorKind: outcome.errorKind,
+          });
+          if (background) throw error;
+          reportShellError("dohc could not refresh the shared view.", error, retry);
+          return "stale";
+        }
+        if (outcome.probed)
+          return outcome.levelChanged ? "level-changed" : outcome.held ? "held" : "current";
+        clearIdentity(COLLISION_ROW);
+        if (outcome.status === "ended") {
+          setCollectionFieldWriteAccess(workspaceId, endedRefusal);
+          setLearned((current) => ({ ...current, view, ended: true }));
+        }
+        setExcluded(outcome.status === "ended" ? [] : outcome.unjournalablePaths);
+        // A live session already shows what the pull wrote.
+        if (outcome.shownLive) await reloadFiles();
+        else if (outcome.changedPaths > 0) await repaint();
+        if (!background) await reloadSkipped().catch(NOOP);
+        if (outcome.status === "ended") return "ended";
+        if (outcome.held) return "held";
+        return background && outcome.changedPaths > 0 ? "changed" : "current";
+      } catch (error) {
+        if (background || admission.superseded) throw error;
+        reportShellError("dohc could not refresh the shared view.", error, retry);
+        return "stale";
+      } finally {
+        if (!background && !admission.superseded) setRefreshing(false);
+      }
+    },
+    [ready, admission, damaged, ended, workspaceId, view, endedRefusal, reloadFiles, reloadSkipped],
+  );
+  refreshRef.current = refreshShareView;
+
+  const onVerified = (result: CheckSharedViewAccessResult) => {
+    if (result.status === "current" && result.access === "edit") setEditVerified((n) => n + 1);
+    const lost =
+      result.status === "ended" ||
+      result.status === "needs-reopen" ||
+      (result.access !== undefined && result.access !== "edit");
+    if (lost)
+      setCollectionFieldWriteAccess(
+        workspaceId,
+        result.status === "ended"
+          ? endedRefusal
+          : result.status === "needs-reopen"
+            ? REOPEN
+            : changedRefusal,
+      );
+    setLearned((current) => ({
+      ...(current.view === view ? current : { view }),
+      ...(result.status === "ended" ? { ended: true as const } : {}),
+      ...(result.status === "needs-reopen" ? { needsReopen: true as const } : {}),
+      ...(result.access ? { access: result.access } : {}),
+    }));
+    if (membership && result.levelChanged && result.access) {
+      const by = result.levelChangedBy;
+      const words = by
+        ? `${by} now lets members ${result.access === "view" ? "view only" : result.access}.`
+        : `Members can now ${result.access === "view" ? "view only" : result.access}.`;
+      if (access === "edit" || (access === "comment" && result.access === "view"))
+        showWarningNotice(words, { change: true, identity: "member-level-lowered" });
+      else showSuccessNotice(words);
+    }
+    if (result.status === "ended" || (result.access && result.access !== access))
+      void props.refreshWorkspaceRegistry().catch(NOOP);
+  };
+  const checkShareAccess = useSharedViewAccess({
+    workspaceId,
+    enabled: ready && !damaged && !ended,
+    admission,
+    pull: async (pressBurst) => {
+      const pulled = await refreshRef.current(
+        pressBurst ? "press-burst" : membership ? "held" : "background",
+      );
+      return pulled === "held" || pulled === "level-changed" ? pulled : "other";
+    },
+    followStatedLevel: () => refreshRef.current("manual"),
+    onPersistentFailure: (error) =>
+      reportShellError(
+        "dohc could not refresh the shared view.",
+        error,
+        () => void refreshRef.current(),
+      ),
+    onVerified,
+  });
+
+  const granter = shareSenderLabel(view.sharerName, view.granterEmail);
+  const [shareChangesSubmitting, setShareChangesSubmitting] = useState(false);
+  const [shareChangesSkipped, setShareChangesSkipped] = useState<{
+    outsideShare: number;
+    morePending: boolean;
+  } | null>(null);
+  const sendShareChangesRef = useRef<() => Promise<void>>(async () => undefined);
+  const sendShareChanges = useCallback(async () => {
+    if (admission.superseded) return;
+    if (!writable) {
+      reportShellError(refusal, new Error(refusal));
+      return;
+    }
+    setShareChangesSubmitting(true);
+    try {
+      const result = await bridge().submitShareChanges({ workspaceId });
+      if (admission.superseded) return;
+      if (result.capturedLocalChanges > 0)
+        await reloadFiles().then(() => advanceReopenKey(workspaceId));
+      if (!result.ok) {
+        reportShellError("dohc could not send your changes.", new Error(result.errorMessage));
+        return;
+      }
+      setShareChangesSkipped(
+        result.skippedOutsideShare > 0 || result.morePending
+          ? { outsideShare: result.skippedOutsideShare, morePending: result.morePending }
+          : null,
+      );
+      const skippedText =
+        result.skippedOutsideShare === 1
+          ? "1 file was not sent because it is outside this share."
+          : result.skippedOutsideShare > 1
+            ? `${result.skippedOutsideShare} files were not sent because they are outside this share.`
+            : null;
+      const moreText = result.morePending
+        ? "More changes are waiting. Send again to send the rest."
+        : null;
+      if (result.submitted > 0) {
+        const sentText = `Sent ${result.submitted === 1 ? "1 change" : `${result.submitted} changes`} to ${granter}.`;
+        const extra = [skippedText, moreText].filter((part) => part !== null).join(" ");
+        if (extra) {
+          reportShellFailure({
+            tone: "warning",
+            repeat: true,
+            message: `${sentText} ${extra}`,
+            action: result.morePending
+              ? { label: "Send again", run: () => void sendShareChangesRef.current() }
+              : undefined,
+          });
+        } else {
+          showSuccessNotice(sentText);
+        }
+      } else if (skippedText || moreText) {
+        reportShellFailure({
+          tone: "warning",
+          repeat: true,
+          message: [skippedText, moreText].filter((part) => part !== null).join(" "),
+          action: result.morePending
+            ? { label: "Send again", run: () => void sendShareChangesRef.current() }
+            : undefined,
+        });
+      } else {
+        showSuccessNotice("No pending changes to send.");
+      }
+      void checkShareAccess.pull();
+    } catch (error) {
+      if (admission.superseded) return;
+      void checkShareAccess();
+      reportShellError("dohc could not send your changes.", error);
+    } finally {
+      if (!admission.superseded) setShareChangesSubmitting(false);
+    }
+  }, [
+    admission,
+    writable,
+    refusal,
+    workspaceId,
+    reloadFiles,
+    reportShellError,
+    reportShellFailure,
+    showSuccessNotice,
+    granter,
+    checkShareAccess,
+  ]);
+  sendShareChangesRef.current = sendShareChanges;
+  useShareDirectWrites({
+    workspaceId,
+    sharedView: true,
+    membership,
+    workspaceName: workspaceName(workspace),
+    enabled: levelWritable,
+    otherAccount,
+    ready,
+    ownerName: granter,
+    refreshShareView,
+    checkShareAccess: async () => {
+      if (ended) return "ended";
+      if (access !== "edit") return "changed";
+      const result = await checkShareAccess();
+      if (result.status === "unverified" || result.status === "needs-reopen") return "stale";
+      return result.status === "current" && result.access !== "edit" ? "changed" : result.status;
+    },
+    sendShareChanges,
+    showNotice: notices.showDirectWriteNotice,
+  });
+
+  // A version change from the CLI or the MCP saves open edits first, or refuses.
+  const beginLineageOperation = useCallback(async () => {
+    const release = await beginCollectionLineageOperation(workspaceId, async () => {
+      if (!(await settlePendingEditorDrafts()))
+        throw new Error("Open edits could not be saved before changing versions.");
+    });
+    let resume: () => void;
+    try {
+      resume = await closeHiddenEngineDocs(workspaceId);
+    } catch (error) {
+      release();
+      throw error;
+    }
+    return () => {
+      resume();
+      release();
+    };
+  }, [workspaceId]);
+  const reopenKey = useReopenKey(workspaceId);
+  useEffect(() => watchLiveSessions(workspaceId), [workspaceId]);
+  const onVersionChanged = useCallback(() => {
+    advanceCollectionWriteLineage(workspaceId);
+    advanceReopenKey(workspaceId);
+    setVersion((n) => n + 1);
+    void reloadFiles();
+  }, [workspaceId, reloadFiles]);
+  useVersionRounds(workspaceId, beginLineageOperation, onVersionChanged);
+
+  // Undo with focus on the viewer itself goes to the page it shows.
+  useEffect(() => {
+    const platform = bridge().platform;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.defaultPrevented) return;
+      const command = matchesShortcut(event, "editor-undo", platform)
+        ? "undo"
+        : matchesShortcut(event, "editor-redo", platform)
+          ? "redo"
+          : null;
+      if (command && forwardEditHistory(command, event.target)) event.preventDefault();
+    };
+    const menu = (["undo", "redo"] as const).map((command) => {
+      const listener = (event: Event) => {
+        if (!event.defaultPrevented && forwardEditHistory(command, event.target))
+          event.preventDefault();
+      };
+      window.addEventListener(EDIT_HISTORY_EVENTS[command], listener);
+      return () => window.removeEventListener(EDIT_HISTORY_EVENTS[command], listener);
+    });
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      for (const stop of menu) stop();
+    };
+  }, []);
+
+  // Notices: this window's own, and what this computer keeps for it.
+  useWorkspacePathOpenFailures(workspaceId, reportShellFailure);
+  useAccessSavedNotice(workspaceId, view.accessSaved, reportShellFailure);
+  const update = useDesktopUpdate(reportShellFailure);
+  const clearUpdate = useCallback(() => clearKind("update"), [clearKind]);
+  useUpdateFailureNotices(update, workspaceId, reportShellFailure, clearUpdate, showSuccessNotice);
+  const openManager = useCallback(() => {
+    void bridge()
+      .openWorkspaceManager()
+      .catch((error: unknown) =>
+        reportShellError("dohc could not open the workspace manager.", error, openManager),
+      );
+  }, [reportShellError]);
+  useMenuCommandsWithoutWorkspace(reportShellError, update.run, openManager);
+  const crash = useCrashReport({ reportError: reportShellError, showSuccess: showSuccessNotice });
+  const keptTyping = useKeptTyping({ reportFailure: reportShellFailure, clearIdentity });
+  useEffect(() => {
+    let current = true;
+    const recover = () =>
+      void loadLiveDraftRecovery(workspaceId, () => current && !admission.superseded).catch(
+        (error: unknown) => {
+          if (current) reportShellError("dohc could not read set-aside edits.", error, recover);
+        },
+      );
+    if (ready) recover();
+    const stop = bridge().onLiveDraftRecoveryChanged((event) => {
+      if (event.workspaceId === workspaceId) recover();
+    });
+    return () => {
+      current = false;
+      stop();
+    };
+  }, [ready, workspaceId, admission, reportShellError]);
+  const recoveries = useAllOrphanedDrafts().some((row) => row.workspaceId === workspaceId);
+  const workspaceErrors = useMemo<WorkspaceErrorNotice[]>(
+    () =>
+      notices.shellErrors.map((error) => ({
+        id: error.id,
+        ...(error.tone ? { tone: error.tone } : {}),
+        ...(error.stays ? { stays: true } : {}),
+        message: error.message,
+        ...(error.title ? { title: error.title } : {}),
+        ...(error.lastLine ? { lastLine: error.lastLine } : {}),
+        ...(error.paths ? { paths: error.paths } : {}),
+        ...(error.rows ? { rows: error.rows } : {}),
+        ...(error.lead ? { lead: error.lead } : {}),
+        ...(error.change
+          ? {}
+          : {
+              copy: {
+                report: errorDetails([
+                  ...shellNoticeFields(error),
+                  ["Share id", view.shareId],
+                  ["Platform", bridge().platform],
+                  ["Time", new Date(error.atMs).toISOString()],
+                ]),
+              },
+            }),
+        atMs: error.atMs,
+        canRetry: error.retry !== null,
+        ...(error.retryBusy ? { retryBusy: true } : {}),
+        ...(error.retryStays ? { retryStays: true } : {}),
+        ...(error.action ? { actionLabel: error.action.label } : {}),
+        ...(error.action?.afterRetry ? { actionAfterRetry: true } : {}),
+        seen: error.seen,
+        ...(error.read ? { read: true } : {}),
+        ...(error.noDismiss ? { noDismiss: true } : {}),
+      })),
+    [notices.shellErrors, view.shareId],
+  );
+
+  const [selected, setSelected] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
+  const [selectedTables, setSelectedTables] = useState<Record<string, string>>({});
+  const [showCollectionSchema, setShowCollectionSchema] = useState(false);
+  const [collectionViews, setCollectionViews] = useState<Record<string, string | null>>({});
+  const selectFile = useCallback((path: string) => {
+    setSelected(path);
+    setShowCollectionSchema(false);
+  }, []);
+  useDocumentSaveNotices({
+    workspaceId,
+    report: reportShellFailure,
+    clear: clearIdentity,
+    open: selectFile,
+  });
+  const showUnavailableChat = useCallback(() => {
+    showWarningNotice("dohc cannot open chat messages from this shared view yet.");
+  }, [showWarningNotice]);
+  useWorkLinkOpener({
+    workspaceId,
+    workspaces: props.workspaces,
+    enabled: ready,
+    onOpenMessage: showUnavailableChat,
+    onSwitchWorkspace: props.onSwitchWorkspace,
+  });
+  const activationId = props.activation?.id;
+  const activationFile = props.activation?.file;
+  const activationMessage = props.activation?.message;
+  const activationTarget = props.activation?.target;
+  const onActivationHandled = props.onActivationHandled;
+  const handledActivationRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (activationId === undefined || handledActivationRef.current === activationId) return;
+    handledActivationRef.current = activationId;
+    if (activationFile) {
+      selectFile(activationFile);
+    } else if (activationMessage) {
+      showUnavailableChat();
+    } else if (activationTarget) {
+      if (activationTarget.to === "file") {
+        selectFile(activationTarget.path);
+      } else if (activationTarget.to === "collection") {
+        selectFile(
+          activationTarget.path ? `${activationTarget.path}/collection.yaml` : "collection.yaml",
+        );
+      } else if (activationTarget.to === "folder") {
+        setFilter(activationTarget.path);
+      } else if (activationTarget.to === "automation-controls") {
+        if (activationTarget.sharedFile) {
+          selectFile(activationTarget.sharedFile);
+          showWarningNotice(
+            "dohc cannot open automation controls from this shared view yet; opened its file instead.",
+          );
+        } else {
+          showWarningNotice("dohc cannot open automation controls from this shared view yet.");
+        }
+      } else if (
+        activationTarget.to === "chat" ||
+        activationTarget.to === "chat-channel" ||
+        activationTarget.to === "chats-invitation" ||
+        activationTarget.to === "direct"
+      ) {
+        showUnavailableChat();
+      } else {
+        showWarningNotice("dohc cannot open this from this shared view yet.");
+      }
+    }
+    onActivationHandled?.(activationId);
+  }, [
+    activationId,
+    activationFile,
+    activationMessage,
+    activationTarget,
+    onActivationHandled,
+    selectFile,
+    showUnavailableChat,
+    showWarningNotice,
+  ]);
+  const allFiles = useMemo(
+    () => [...(files.value?.files ?? [])].sort((a, b) => a.path.localeCompare(b.path)),
+    [files.value],
+  );
+  const shown = filter
+    ? allFiles.filter((file) => file.path.toLowerCase().includes(filter.toLowerCase()))
+    : allFiles;
+  const causes = useMemo<RefreshCauses>(
+    () => ({
+      ...NO_REFRESH_CAUSES,
+      version: version + reopenKey,
+      share: epoch,
+      shareEditVerified: editVerified,
+    }),
+    [version, reopenKey, epoch, editVerified],
+  );
+  const allows = selected
+    ? pathAllows({ shareView: true, shareViewWritable: writable }, selected)
+    : null;
+  const collectionFolder = selected ? documentCollectionFolder(selected) : null;
+  const collectionLineage = useCollectionWriteLineage(workspaceId);
+  const listed = datasets.value?.kind === "list" ? datasets.value.datasets : [];
+  const dataset =
+    selected && isDatasetDescriptor(selected)
+      ? listed.find((entry) => entry.datasetPath === selected)
+      : undefined;
+  const table =
+    dataset && selected
+      ? (dataset.tables.find((entry) => entry.tableId === selectedTables[selected]) ??
+        dataset.tables[0])
+      : undefined;
+  const report = useCallback(
+    (fallback: string, error: unknown, retry?: (() => void) | null, identity?: string) =>
+      reportShellError(fallback, error, retry ?? null, undefined, identity),
+    [reportShellError],
+  );
+  const createCollectionRecord = useCreateCollectionRecord({
+    workspaceId,
+    files: allFiles,
+    folders: files.value?.folders,
+    onOpenPath: selectFile,
+    onRefreshFiles: reloadFiles,
+    report,
+    isShareView: true,
+    shareViewWritable: writable,
+    shareWriteRefusal: refusal,
+    checkShareAccess,
+  });
+
+  const status = ended
+    ? membership
+      ? "Your membership ended. This copy stays on this computer."
+      : `This share was ended${view.granterEmail ? ` by ${view.granterEmail}` : ""}. Your copy stays readable but will not update anymore.`
+    : damaged
+      ? refusal
+      : otherAccount
+        ? refusal
+        : editingNotReady
+          ? SHARE_EDITING_NOT_READY_MESSAGE
+          : membership
+            ? ""
+            : writable
+              ? `Shared view from ${granter}. Pages save as you type. Other files need Send changes.`
+              : `Shared view from ${granter}, read-only. Ask ${view.granterEmail ?? "the owner"} for changes.`;
+  const skipLines = skipped ? shareSkipNoticeLines(skipped, view.granterEmail) : [];
+
+  return (
+    <ShellErrorReporter.Provider value={reportShellFailure}>
+      <ShellNoticeClear.Provider value={clearIdentity}>
+        <CollectionFieldMarksProvider workspaceId={workspaceId}>
+          <div
+            className="flex h-screen flex-col bg-bg"
+            data-testid="shared-workspace-view"
+            data-ready={ready ? "true" : "false"}
+          >
+            <div className="app-chrome">
+              <Titlebar
+                workspace={workspace}
+                workspaces={props.workspaces}
+                onManageWorkspaces={openManager}
+                {...(membership && access ? { level: LEVEL_WORDS[access] } : {})}
+                update={<TitlebarUpdateButton update={update} />}
+              />
+            </div>
+            <div
+              data-testid="shared-view-banner"
+              data-ended={ended || undefined}
+              data-access={access ?? "unknown"}
+              className={`flex min-h-8 flex-wrap items-center gap-2 border-b border-line px-3 text-[12px] ${ended || damaged ? "bg-warning/10 text-warning" : "bg-panel text-muted"}`}
+            >
+              {membership ? <JoinedWorkspaceMark /> : null}
+              {view.subjectName ? (
+                <span className="max-w-64 truncate font-medium">{view.subjectName}</span>
+              ) : null}
+              {access && !damaged ? (
+                <span className="rounded bg-panel-2 px-1.5 py-0.5 text-ink">
+                  {LEVEL_WORDS[access]}
+                </span>
+              ) : null}
+              <span className="min-w-0 flex-1 truncate" title={status}>
+                {status}
+              </span>
+              {excluded.length > 0 ? (
+                <span className="text-warning">{shareUnjournalableNotice(excluded)}</span>
+              ) : null}
+              {skipLines.map((line) => (
+                <span key={line.kind} title={line.detail} className="text-warning">
+                  {line.text}
+                </span>
+              ))}
+              {skipped ? (
+                <button
+                  type="button"
+                  className="rounded px-1 hover:text-ink"
+                  onClick={() => {
+                    const seen = skipped;
+                    setSkipped(null);
+                    void bridge()
+                      .dismissShareSkips({ workspaceId, generation: seen.generation })
+                      .then(reloadSkipped)
+                      .catch((error: unknown) => {
+                        setSkipped(seen);
+                        reportShellError("dohc could not dismiss the warning.", error);
+                      });
+                  }}
+                >
+                  Dismiss
+                </button>
+              ) : null}
+              {shareChangesSkipped ? (
+                <span
+                  data-testid="share-changes-skipped"
+                  data-skipped={shareChangesSkipped.outsideShare || undefined}
+                  data-more-pending={shareChangesSkipped.morePending || undefined}
+                  className="min-w-0 truncate text-[12px] text-warning"
+                >
+                  {[
+                    shareChangesSkipped.outsideShare === 0
+                      ? null
+                      : shareChangesSkipped.outsideShare === 1
+                        ? "1 file was not sent because it is outside this share."
+                        : `${shareChangesSkipped.outsideShare} files were not sent because they are outside this share.`,
+                    shareChangesSkipped.morePending
+                      ? "More changes are waiting. Send again to send the rest."
+                      : null,
+                  ]
+                    .filter((line) => line !== null)
+                    .join(" ")}
+                </span>
+              ) : null}
+              {writable && !membership ? (
+                <SecondaryButton
+                  data-testid="shared-view-send-changes"
+                  disabled={!ready || shareChangesSubmitting}
+                  onClick={() => void sendShareChanges()}
+                >
+                  {shareChangesSubmitting ? "Sending…" : "Send changes"}
+                </SecondaryButton>
+              ) : null}
+              {!ended && !damaged ? (
+                <SecondaryButton
+                  disabled={!ready || refreshing}
+                  onClick={() => void refreshShareView()}
+                >
+                  <RefreshCw size={12} aria-hidden className={refreshing ? "animate-spin" : ""} />{" "}
+                  Refresh
+                </SecondaryButton>
+              ) : null}
+              <SecondaryButton onClick={openManager}>Open another workspace</SecondaryButton>
+            </div>
+            {open.error || blocked ? (
+              <WorkspaceOpenFailure
+                workspace={workspace}
+                failure={blocked && !open.error ? blocked : workspaceOpenFailureFor(open.error)}
+                retry={() => void open.retry()}
+                refreshWorkspaceRegistry={props.refreshWorkspaceRegistry}
+                report={reportShellError}
+                privacy={notices.privacySettingsAction}
+                manage={openManager}
+              />
+            ) : !ready ? (
+              <div role="status" className="m-auto text-[13px] text-muted">
+                Opening {workspaceName(workspace)}…
+              </div>
+            ) : (
+              <div className="flex min-h-0 flex-1">
+                <nav
+                  aria-label="Shared files"
+                  className="flex w-64 shrink-0 flex-col border-r border-line"
+                >
+                  {allFiles.length > 15 ? (
+                    <input
+                      type="search"
+                      aria-label="Filter files"
+                      placeholder="Filter files"
+                      value={filter}
+                      onChange={(event) => setFilter(event.target.value)}
+                      className="m-2 rounded border border-line bg-bg px-2 py-1 text-[13px]"
+                    />
+                  ) : null}
+                  <ul className="min-h-0 flex-1 overflow-y-auto py-1">
+                    {shown.map((file) => (
+                      <li key={file.path}>
+                        <button
+                          type="button"
+                          aria-current={file.path === selected || undefined}
+                          onClick={() => selectFile(file.path)}
+                          className={`block w-full truncate px-3 py-1 text-left text-[13px] ${file.path === selected ? "bg-selected text-ink" : "text-muted hover:bg-hover"}`}
+                        >
+                          {file.path}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </nav>
+                <section
+                  data-editor-group-id="shared"
+                  tabIndex={-1}
+                  className="flex min-w-0 flex-1 flex-col"
+                >
+                  {!selected || !allows ? (
+                    <p className="m-auto text-[13px] text-muted">Choose a file to open it.</p>
+                  ) : dataset && table ? (
+                    <>
+                      {dataset.tables.length > 1 ? (
+                        <div
+                          role="tablist"
+                          aria-label="Tables"
+                          className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-3 py-1.5 text-[12px]"
+                        >
+                          {dataset.tables.map((entry) => {
+                            const active = entry.tableId === table.tableId;
+                            return (
+                              <button
+                                key={entry.tableId}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                onClick={() =>
+                                  setSelectedTables((current) => ({
+                                    ...current,
+                                    [selected]: entry.tableId,
+                                  }))
+                                }
+                                className={`rounded px-2 py-0.5 transition-colors ${active ? "bg-selected font-medium text-ink" : "text-muted hover:bg-hover hover:text-ink"}`}
+                              >
+                                {entry.name || entry.tableId}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                        <Suspense fallback={null}>
+                          <LazyTransactionalCollection
+                            key={`${workspaceId}:${selected}:${table.tableId}`}
+                            workspaceId={workspaceId}
+                            datasetPath={selected}
+                            tableId={table.tableId}
+                            role={membership && view.role === "admin" ? "admin" : "member"}
+                            onError={report}
+                            onSettled={clearIdentity}
+                            onNotice={(message, undo) => void showSuccessNotice(message, undo)}
+                            onOpenFile={selectFile}
+                            onOpenScheduleSettings={NOOP}
+                            onFormCreated={() => void reloadFiles()}
+                          />
+                        </Suspense>
+                      </div>
+                    </>
+                  ) : collectionFolder !== null ? (
+                    <>
+                      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-3 py-1.5 text-[12px] text-muted">
+                        <span className="truncate">{selected}</span>
+                        <SecondaryButton
+                          size="row"
+                          onClick={() => setShowCollectionSchema((current) => !current)}
+                        >
+                          {showCollectionSchema ? "Collection view" : "View schema"}
+                        </SecondaryButton>
+                      </div>
+                      {!showCollectionSchema ? (
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                          <Suspense fallback={null}>
+                            <LazyCollectionPage
+                              key={`${workspaceId}:${collectionFolder}:${collectionLineage}:${version + reopenKey}`}
+                              workspaceId={workspaceId}
+                              collectionPath={collectionFolder}
+                              readOnly={!allows.editable}
+                              receivedShare={allows.received}
+                              accessEnded={ended}
+                              writeRefusal={refusal}
+                              activeViewName={collectionViews[collectionFolder] ?? null}
+                              onActiveViewChange={(viewName) =>
+                                setCollectionViews((current) => ({
+                                  ...current,
+                                  [collectionFolder]: viewName,
+                                }))
+                              }
+                              onNewRecord={createCollectionRecord}
+                              onOpenRecord={selectFile}
+                              onOpenFile={selectFile}
+                              onOpenScheduleSettings={NOOP}
+                              onError={report}
+                              onNotice={(message, undo) => void showSuccessNotice(message, undo)}
+                              automationFocus={null}
+                              onAutomationFocused={NOOP}
+                            />
+                          </Suspense>
+                        </div>
+                      ) : (
+                        <FileInspector
+                          key={`${workspaceId}:${selected}`}
+                          workspaceId={workspaceId}
+                          path={selected}
+                          allows={allows}
+                          refreshCauses={causes}
+                          accessEnded={ended}
+                          autoFocus={false}
+                          onOpenPath={selectFile}
+                          onButtonError={report}
+                          onButtonNotice={showSuccessNotice}
+                        />
+                      )}
+                    </>
+                  ) : (
+                    <FileInspector
+                      key={`${workspaceId}:${selected}`}
+                      workspaceId={workspaceId}
+                      path={selected}
+                      allows={allows}
+                      refreshCauses={causes}
+                      accessEnded={ended}
+                      autoFocus={false}
+                      onOpenPath={selectFile}
+                      onButtonError={report}
+                      onButtonNotice={showSuccessNotice}
+                    />
+                  )}
+                </section>
+              </div>
+            )}
+            {workspaceErrors.length > 0 ||
+            recoveries ||
+            crash.crashReport ||
+            keptTyping.keptTyping.length > 0 ? (
+              <div data-testid="shared-view-notices" className="fixed bottom-2 right-3 z-30">
+                <NoticeCenter
+                  workspaceId={workspaceId}
+                  host="corner"
+                  activeAgentRun={null}
+                  onOpenHistory={NOOP}
+                  workspaceErrors={workspaceErrors}
+                  onRetryWorkspaceError={notices.retryShellError}
+                  onWorkspaceErrorAction={notices.runShellErrorAction}
+                  onHideWorkspaceError={notices.hideShellError}
+                  onDismissWorkspaceError={notices.dismissShellError}
+                  {...crash}
+                  keptTyping={keptTyping.keptTyping}
+                  onDismissKeptTyping={keptTyping.dismiss}
+                />
+              </div>
+            ) : null}
+            <ExternalLinkConfirm workspaceId={workspaceId} />
+          </div>
+        </CollectionFieldMarksProvider>
+      </ShellNoticeClear.Provider>
+    </ShellErrorReporter.Provider>
+  );
+}

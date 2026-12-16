@@ -531,7 +531,6 @@ try {
   });
   const feedUrl = `http://127.0.0.1:${feed.address().port}`;
   const env = benchmarkEnvironment(process.env, feedUrl);
-  if (canvasSmoke) env.DOHC_CANVAS_PREVIEW = "1";
   let profileOrdinal = 0;
   // Every process's V8 samples, the renderer timeline and IPC, for --profile-trace and --trace-startup.
   const TRACE_CATEGORIES = [

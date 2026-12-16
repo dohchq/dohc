@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import { editorTabTestId, settingsNavPin } from "../src/testPins";
 import {
   assertDesktopEngineHealthy,
   launchDesktopApp,
@@ -20,11 +19,13 @@ import {
   trustFixtureCa,
 } from "./helpers/selfHostOnboarding";
 import {
+  closeHomeFile,
   createTempWorkspace,
+  openCanvasSyncSettings,
+  openHomeFile,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
-  openSettings,
 } from "./helpers/workspace";
 
 test.skip(
@@ -38,18 +39,13 @@ const TYPED = "Typed after the last link ended.";
 const editor = (page: Page) => page.getByTestId("markdown-editor");
 
 async function openNote(page: Page): Promise<void> {
-  await page.getByTestId("titlebar-quick-open").click();
-  const palette = page.getByTestId("quick-open");
-  await palette.getByLabel("File").fill(PATH);
-  await palette.getByRole("option", { name: PATH, exact: true }).click();
+  await openHomeFile(page, PATH);
   await expect(editor(page)).toBeVisible();
 }
 
 async function closeNote(page: Page): Promise<void> {
-  const tab = page.getByTestId(editorTabTestId(PATH));
-  await tab.hover();
-  await tab.getByRole("button", { name: /^Close / }).click();
-  await expect(tab).toHaveCount(0);
+  await closeHomeFile(page);
+  await expect(editor(page)).toHaveCount(0);
 }
 
 test("@live-owner-open when a note's only share ends, the desktop lets it go, the owner's next edit saves to the file, and sharing it again hosts the note with that edit", async ({
@@ -91,8 +87,7 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
     const workspace =
       await test.step("the owner connects the workspace to the server", async () => {
         const opened = await openWorkspaceFromFirstRun(page, ownerTemp);
-        await openSettings(page);
-        await page.getByTestId(settingsNavPin("cloud")).click();
+        await openCanvasSyncSettings(page);
         await page.getByTestId("settings-cloud-connect").click();
         const approval = await openDesktopApproval(owner, ownerApproval, stack!.relayUrl);
         await createVerifiedAccount(ownerApproval, stack!.account, ownerAccount, approval);

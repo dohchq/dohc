@@ -67,7 +67,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     ...DEFAULT_USER_SETTINGS,
     agents: { default: agent("Nova", "build"), river: agent("River", "change") },
   };
-  const launch = () => launchDesktopApp({ workspace, env: { DOHC_CANVAS_PREVIEW: "1" } });
+  const launch = () => launchDesktopApp({ workspace });
   let desktop: Awaited<ReturnType<typeof launch>> | null = null;
   try {
     await writeFile(join(workspace.homeDir, USER_SETTINGS_FILE), JSON.stringify(settings));

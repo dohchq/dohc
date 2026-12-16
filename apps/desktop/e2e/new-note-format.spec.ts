@@ -6,6 +6,7 @@ import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp"
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  createHomeNote,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
@@ -45,11 +46,7 @@ test("a new note in a synced workspace is format 2 @new-note-format", async () =
       timeout: 60_000,
     });
 
-    await page.keyboard.press("ControlOrMeta+n");
-    await expect(page.getByLabel("Page title")).toBeFocused();
-    await page.keyboard.type("Trip");
-    await page.keyboard.press("Enter");
-    await page.keyboard.type("Pack bags.");
+    await createHomeNote(page, "Trip", "Pack bags.");
     const editor = page.getByTestId("markdown-editor").first();
     await expect(editor).toHaveAttribute("data-note-format", "2", { timeout: 15_000 });
     await expect

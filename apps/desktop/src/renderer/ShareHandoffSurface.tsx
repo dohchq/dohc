@@ -3,10 +3,9 @@ import { useMouseBackButton } from "./useMouseBackButton";
 import { useRequestSequence } from "./useRequestSequence";
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { ShareHandoffStatus } from "../ipc/bridgeContract";
+import type { ShareHandoffStatus, WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { CloudLogin } from "./CloudLogin";
-import type { Workspace } from "./DesktopWorkspaceShell";
 import { ipcErrorMessage } from "./ipcError";
 import { OpenSharedView, shareLevel, type MountedShare } from "./OpenSharedView";
 import type { ConnectionNoticeHost } from "./shell/connectionNotices";
@@ -21,9 +20,9 @@ const NETWORK_COPY = "dohc could not reach the server. Check your connection.";
 const BUSY_COPY = "The server is busy. Wait a few seconds.";
 const MISSING_COPY =
   "dohc could not find this share in your account. The person who shared it may have ended it.";
-// A Group invitation or message request waits in Chats.
-const CHATS_COPY = "Open Chats in one of your own workspaces to find it.";
-const NO_OWN_WORKSPACE_COPY = `${CHATS_COPY} Create a workspace from Manage workspaces first.`;
+// A Group invitation or message request is opened on the web or phone.
+const CHATS_COPY = "Open this invitation in your browser or on your phone to join.";
+const NO_OWN_WORKSPACE_COPY = CHATS_COPY;
 // Why Chats has not shown the invitation. With chats off there is nothing to
 // read again, so `copy` stands alone, without Try again.
 export type HandoffChatsOutcome =

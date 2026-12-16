@@ -47,8 +47,7 @@ test("@canvas-publish an owner publishes a form from the canvas, an outsider sub
   const launch = () =>
     launchDesktopApp({
       workspace,
-      // The canvas is still behind its preview flag. Drop this when it is the default.
-      env: { DOHC_CANVAS_PREVIEW: "1", DOHC_TEST_SYNC_BACKOFF_MS: "250" },
+      env: { DOHC_TEST_SYNC_BACKOFF_MS: "250" },
     });
   let desktop: LaunchedDesktopApp | null = null;
   let relay: SyncRelayHandle | null = null;

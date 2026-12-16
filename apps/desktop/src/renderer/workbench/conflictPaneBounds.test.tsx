@@ -26,7 +26,8 @@ vi.mock("../../workspaces/workspaceTextLimits", async (importOriginal) => {
 
 const { CONFLICT_COMBINED_EDIT_MAX_BYTES, CONFLICT_PREVIEW_MAX_CHARS } =
   await import("./conflictPane");
-const { ConflictReviewDialog } = await import("./WorkspaceVersions");
+const { ConflictReviewDialog } = await import("./ConflictReviewDialog");
+const { WorkspaceSessionProvider } = await import("../workspace/workspaceSession");
 
 // 250,000 lines of 41 characters: over 10 MiB, the top of the range a
 // conflict side can list.
@@ -94,12 +95,14 @@ async function openReview(conflicts: WorkspaceVersionConflict[]) {
     nextAfterConflictId: null,
   });
   render(
-    <ConflictReviewDialog
-      beginLineageOperation={async () => () => {}}
-      workspaceId="ws-1"
-      onWorkspaceStateChanged={() => {}}
-      onClose={() => {}}
-    />,
+    <WorkspaceSessionProvider workspaceId="ws-1">
+      <ConflictReviewDialog
+        beginLineageOperation={async () => () => {}}
+        workspaceId="ws-1"
+        onWorkspaceStateChanged={() => {}}
+        onClose={() => {}}
+      />
+    </WorkspaceSessionProvider>,
   );
   await screen.findAllByTestId("version-conflict");
 }

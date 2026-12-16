@@ -7,7 +7,7 @@ import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { bridge } from "./bridge";
 import { CloudLogin } from "./CloudLogin";
-import type { Workspace } from "./DesktopWorkspaceShell";
+import type { WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import type { ConnectionNoticeHost } from "./shell/connectionNotices";
 import { FieldError, IconButton, PrimaryButton, RetryRow } from "./ui/controls";
 import { FolderChip, Step } from "./ui/Step";

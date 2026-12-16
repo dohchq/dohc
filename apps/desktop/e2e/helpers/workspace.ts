@@ -299,9 +299,7 @@ export async function openWorkspaceFromFirstRun(
   workspace: Pick<TempWorkspace, "rootPath">,
 ): Promise<WorkspaceSummary> {
   const shell = page.getByTestId("workspace-shell");
-  const openFolder = page
-    .getByTestId("workspace-manager")
-    .getByRole("button", { name: "Open folder", exact: true });
+  const openFolder = page.getByRole("button", { name: "Open an existing folder", exact: true });
   let surface: "shell" | "first-run";
   try {
     surface = await Promise.race([
@@ -320,8 +318,73 @@ export async function openWorkspaceFromFirstRun(
     await openFolder.click();
   }
   await waitForWorkspaceReady(page);
-  await showExplorerFiles(page);
   return activeWorkspace(page, workspace.rootPath);
+}
+
+export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
+  const sheet = page.getByTestId("canvas-sync-sheet");
+  if (!(await sheet.isVisible())) {
+    await page.getByRole("button", { name: "Canvas menu", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByTestId("canvas-settings-sync").click();
+  }
+  await expect(sheet).toBeVisible();
+  return sheet;
+}
+
+export async function openHomeFilesModal(page: Page): Promise<Locator> {
+  const modal = page.getByTestId("canvas-home-files-modal");
+  if (!(await modal.isVisible())) {
+    await page.getByRole("button", { name: "Canvas menu", exact: true }).click();
+    await page.getByTestId("canvas-menu-home-files").click();
+  }
+  await expect(modal).toBeVisible();
+  return modal;
+}
+
+export async function openHomeFile(page: Page, path: string): Promise<Locator> {
+  assertSafeRelativePath(path);
+  const modal = await openHomeFilesModal(page);
+  await modal.getByLabel("Filter files").fill(path);
+  const row = modal.locator(`[data-testid="home-file-row"][data-path=${cssString(path)}]`);
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await row.click();
+  const fileModal = page.getByTestId("canvas-file-modal");
+  await expect(fileModal).toBeVisible();
+  return fileModal;
+}
+
+export async function closeHomeFile(page: Page): Promise<void> {
+  const fileModal = page.getByTestId("canvas-file-modal");
+  if ((await fileModal.count()) === 0) return;
+  await fileModal.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(fileModal).toHaveCount(0);
+}
+
+export async function createHomeNote(page: Page, title: string, body: string): Promise<string> {
+  const modal = await openHomeFilesModal(page);
+  await modal.getByTestId("home-new-note").click();
+  await modal.getByLabel("New note name").fill(title);
+  await modal.getByRole("button", { name: "Create", exact: true }).click();
+  const fileModal = page.getByTestId("canvas-file-modal");
+  await expect(fileModal).toBeVisible({ timeout: 15_000 });
+  const editor = fileModal.getByTestId("markdown-editor");
+  await expect(editor).toBeVisible({ timeout: 15_000 });
+  await expect(fileModal.getByTestId("markdown-edit-toggle")).toHaveCount(0, { timeout: 15_000 });
+  await editor.click();
+  await page.keyboard.type(body);
+  await expect(editor).toContainText(body);
+  return title.endsWith(".md") ? title : `${title}.md`;
+}
+
+export async function openHomeHistory(page: Page): Promise<Locator> {
+  const modal = page.getByTestId("canvas-home-history-modal");
+  if (!(await modal.isVisible())) {
+    await page.getByRole("button", { name: "Canvas menu", exact: true }).click();
+    await page.getByTestId("canvas-menu-home-history").click();
+  }
+  await expect(modal).toBeVisible();
+  return modal;
 }
 
 // Most specs drive the file tree, so opening a workspace and

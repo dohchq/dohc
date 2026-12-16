@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Titlebar, workspaceName } from "./Titlebar";
-import type { Workspace } from "./DesktopWorkspaceShell";
+import type { WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 
 const workspace: Workspace = {
   workspaceId: "ws-1",

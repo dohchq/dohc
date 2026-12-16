@@ -1140,6 +1140,8 @@
   "apps/site/src/site-interactions.test.js": 2.39,
   "apps/site/src/worker.test.ts": 0.125,
   "crates/yrs-interop/scripts/canonical.test.ts": 1.117,
+  "desktop:@canvas-cutover-home": 56,
+  "desktop:@canvas-cutover-shares": 82,
   "desktop:@live-owner-open": 37.569,
   "desktop:@new-note-format": 30.317,
   "desktop:@new-page-edit-link": 69.753,

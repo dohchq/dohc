@@ -36,12 +36,13 @@ describe("shortcut menu contract", () => {
   it.each(["win32", "darwin"] as const)(
     "takes a changed registry binding into the %s menu",
     (platform) => {
-      const accelerators = SHORTCUTS["quick-open"].accelerators;
+      const accelerators = SHORTCUTS.settings.accelerators;
       const original = accelerators[0];
-      Reflect.set(accelerators, "0", "CommandOrControl+O");
+      Reflect.set(accelerators, "0", "CommandOrControl+Shift+,");
       try {
-        expect(menu(platform).items.find((item) => item.label === "Go to")!.accelerator).toBe(
-          "CommandOrControl+O",
+        const label = platform === "darwin" ? "Settings…" : "Settings";
+        expect(menu(platform).items.find((item) => item.label === label)!.accelerator).toBe(
+          "CommandOrControl+Shift+,",
         );
       } finally {
         Reflect.set(accelerators, "0", original);
@@ -50,10 +51,10 @@ describe("shortcut menu contract", () => {
   );
 
   it("emits all aliases and leaves native registration only to main and native owners", () => {
-    const row = SHORTCUTS["new-file"];
+    const row = SHORTCUTS.settings;
     const originalOwner = row.owner;
     const originalAccelerators = row.accelerators;
-    Reflect.set(row, "accelerators", ["CommandOrControl+N", "CommandOrControl+Alt+N"]);
+    Reflect.set(row, "accelerators", ["CommandOrControl+,", "CommandOrControl+Alt+,"]);
     try {
       for (const [owner, registerAccelerator] of [
         ["main", undefined],
@@ -63,14 +64,14 @@ describe("shortcut menu contract", () => {
       ] as const) {
         Reflect.set(row, "owner", owner);
         const { items, sendCommand } = menu("win32");
-        const matches = items.filter((item) => item.label?.startsWith("New page"));
+        const matches = items.filter((item) => item.label?.startsWith("Settings"));
         expect(matches.map((item) => item.accelerator)).toEqual(row.accelerators);
         expect(matches.map((item) => item.visible === false)).toEqual([false, true]);
         for (const item of matches) {
           expect(item.registerAccelerator, owner).toBe(registerAccelerator);
           sendCommand.mockClear();
           item.click!(undefined!, undefined!, undefined!);
-          expect(sendCommand).toHaveBeenCalledExactlyOnceWith(undefined, "new-file");
+          expect(sendCommand).toHaveBeenCalledExactlyOnceWith(undefined, "settings");
         }
       }
     } finally {

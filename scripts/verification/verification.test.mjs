@@ -48,7 +48,7 @@ function withFixedCompilerIdentity(action) {
   }
 }
 
-test("desktop proofs require each restart proof, smoke, onboarding, the agent sign-in, the owner open, the New page Edit link, the new note format and the two-computer Collection tests everywhere and the pixel baseline on Windows", () => {
+test("desktop proofs require each restart proof, smoke, onboarding, the agent sign-in, the owner open, the New page Edit link, the new note format and the two-computer conflict test on every platform", () => {
   const restart = [
     "@restart-durability-idle-external",
     "@restart-durability-overlapping-typing",
@@ -57,6 +57,8 @@ test("desktop proofs require each restart proof, smoke, onboarding, the agent si
   ];
   const everywhere = [
     "@verification-smoke",
+    "@canvas-cutover-home",
+    "@canvas-cutover-shares",
     ...restart,
     "@self-host-onboarding",
     "@share-link-agent-sign-in",
@@ -66,11 +68,7 @@ test("desktop proofs require each restart proof, smoke, onboarding, the agent si
     "@two-computer-drag",
     "@two-computer-conflict",
   ];
-  assert.deepEqual(desktopProofTags({ platform: "win32" }), {
-    selected: [...everywhere, "@states-page"],
-    required: [...everywhere, "@states-baselines"],
-  });
-  for (const platform of ["linux", "darwin"]) {
+  for (const platform of ["win32", "linux", "darwin"]) {
     assert.deepEqual(desktopProofTags({ platform }), {
       selected: everywhere,
       required: everywhere,

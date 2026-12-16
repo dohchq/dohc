@@ -23,10 +23,10 @@ import {
 } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  closeHomeFile,
   createTempWorkspace,
-  explorerRow,
+  openHomeFile,
   openWorkspaceFromFirstRun,
-  revealExplorerPath,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
@@ -63,17 +63,17 @@ async function createCopiedLink(dialog: Locator): Promise<void> {
 }
 
 async function openLinkPane(page: Page, path: string): Promise<Locator> {
-  await revealExplorerPath(page, path);
-  await explorerRow(page, path).click({ button: "right" });
-  await page.getByTestId("explorer-menu-item-share").click();
+  const fileModal = await openHomeFile(page, path);
+  await fileModal.getByTestId("file-share").click();
   const dialog = page.getByTestId("share-dialog");
   await expect(dialog).toBeVisible();
   return dialog;
 }
 
-async function closeDialog(dialog: Locator): Promise<void> {
+async function closeDialog(page: Page, dialog: Locator): Promise<void> {
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
   await expect(dialog).toHaveCount(0);
+  await closeHomeFile(page);
 }
 
 // What share-web answers a token the relay refuses for this address:
@@ -182,7 +182,7 @@ test("@share-link-agent-sign-in an agent signs in to a share link, keeps working
     await dialog.getByRole("button", { name: "Link details", exact: true }).click();
     const otherUrl = new URL((await dialog.getByTestId("share-link-url").textContent()) ?? "");
     const otherAddress = `${otherUrl.origin}/mcp/s/${otherUrl.hash.slice(1)}`;
-    await closeDialog(dialog);
+    await closeDialog(page, dialog);
 
     dialog = await openLinkPane(page, PATH);
     await dialog.getByTestId("share-link-create-access").click();
@@ -199,7 +199,7 @@ test("@share-link-agent-sign-in an agent signs in to a share link, keeps working
       return desktop!.app.evaluate(({ clipboard }) => clipboard.readText());
     });
     expect(address).toBe(`${sharedDatasetViewerOrigin}/mcp/s/${secret}`);
-    await closeDialog(dialog);
+    await closeDialog(page, dialog);
 
     const claude = await signInLinkAgent({
       handle,
@@ -276,7 +276,7 @@ test("@share-link-agent-sign-in an agent signs in to a share link, keeps working
     await expect(agents).not.toContainText("Codex");
     await expectInvalidToken(await codex.rpc("tools/list"), address);
     expect((await claude.rpc("tools/list")).status).toBe(200);
-    await closeDialog(dialog);
+    await closeDialog(page, dialog);
 
     const refreshed = await claude.refresh(claude.refreshToken!);
     expect(refreshed.status).toBe(200);
