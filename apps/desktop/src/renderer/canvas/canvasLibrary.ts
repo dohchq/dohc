@@ -6,6 +6,7 @@ import { dirnameOf } from "../path";
 import {
   isGeneratedRecordIdField,
   supportsSort,
+  tableRead,
   type TransactionalField,
 } from "../transactionalCollectionModel";
 import type { Source } from "./types";
@@ -56,9 +57,7 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
       )
         continue;
       for (const table of dataset.tables) {
-        const read = dataset.operations.find(
-          (op) => op.tableId === table.tableId && op.kind === "read" && op.readOnly,
-        );
+        const read = tableRead(dataset.operations, table.tableId);
         if (!read) continue;
         items.push({
           title: table.name,

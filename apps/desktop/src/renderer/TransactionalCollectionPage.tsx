@@ -108,6 +108,7 @@ import type {
 } from "./transactionalCollectionResources";
 import {
   boardGroup,
+  tableRead,
   cannotTake,
   display,
   emptyValue,
@@ -640,7 +641,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const operations = dataset.operations.filter(
     (operation) => operation.tableId === tableId && (!offline || operation.readOnly),
   );
-  const read = operations.find((operation) => operation.kind === "read" && operation.readOnly);
+  const read = tableRead(operations, tableId);
   const create = operations.find((operation) => operation.kind === "create" && !operation.readOnly);
   const remove = operations.find((operation) => operation.kind === "delete" && !operation.readOnly);
   const fields =
@@ -700,8 +701,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   ) {
     shownView = { ...selectedView, dateField: dateFields[0]?.fieldId };
   } else if (placement && selectedView?.kind === "board" && !selectedView.groupBy) {
-    shownView = { ...selectedView, groupBy: boardGroup(groupable) };
+    const groupBy = boardGroup(groupable);
+    if (groupBy) shownView = { ...selectedView, groupBy };
   }
+  // Pin an unambiguous choice so another field won't displace it and + can find this widget again.
+  useLayoutEffect(() => {
+    if (placement && shownView && shownView !== placement.value) placement.change(shownView);
+  }, [placement, shownView]);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState<Query>({ after: null, search: "" });
   function changeQuery(next: Query) {
@@ -2799,7 +2805,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       : shownView?.kind === "calendar" && (shownView.dateField || placement)
         ? {
             label: "Calendar date",
-            prefix: "Date",
+            prefix: placement ? "Show by" : "Date",
             value: shownView.dateField,
             options: dateFields.map((field) => ({ id: field.fieldId, name: field.name })),
             onChange: (dateField) => changeViewField({ dateField }),

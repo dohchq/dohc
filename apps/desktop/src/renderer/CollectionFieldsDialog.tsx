@@ -9,7 +9,7 @@ import {
   parseDateInput,
 } from "@dohc/collection-views/calendar-dates";
 import { fieldChangeRefusalWords } from "../ipc/errorWords";
-import { listDefaults } from "./canvas/canvasNewList";
+import { listDefaults } from "./collections/datasetDefinitionFromDrafts";
 import { isGeneratedRecordIdField } from "./transactionalCollectionModel";
 import { Overlay } from "./Overlay";
 import {
@@ -133,9 +133,12 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
     : [];
   const available = (label: string) =>
     !table?.fields.some((field) => field.name.toLowerCase() === label.toLowerCase());
+  const presets = props.canvas
+    ? (["calendar", "board"] as const).filter((layout) => available(listDefaults[layout].field))
+    : [];
   const [kind, setKind] = useState<DatasetSchemaChange["kind"]>("addField"),
     [name, setName] = useState(
-      props.canvas && props.addType === "date" && available("Date") ? "Date" : "",
+      props.addType === "date" && presets.includes("calendar") ? listDefaults.calendar.field : "",
     );
   const [fieldId, setFieldId] = useState(columns[0]?.fieldId ?? ""),
     [type, setType] = useState<FieldType>(props.addType ?? "text");
@@ -547,7 +550,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             </select>
           </label>
         )}
-        {props.canvas &&
+        {presets.length > 0 &&
           kind === "addField" &&
           !name &&
           !rulesOpen &&
@@ -556,26 +559,24 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           !unique &&
           !hasDefault && (
             <div className="flex gap-2">
-              {(["calendar", "board"] as const).map((layout) => {
+              {presets.map((layout) => {
                 const preset = listDefaults[layout];
                 return (
-                  available(preset.field) && (
-                    <SecondaryButton
-                      key={layout}
-                      type="button"
-                      size="compact"
-                      disabled={pending}
-                      onClick={() => {
-                        setName(preset.field);
-                        setType(layout === "board" ? "select" : "date");
-                        setOptions(preset.options);
-                        setError(null);
-                        controls.current.name?.focus();
-                      }}
-                    >
-                      + {preset.field}
-                    </SecondaryButton>
-                  )
+                  <SecondaryButton
+                    key={layout}
+                    type="button"
+                    size="compact"
+                    disabled={pending}
+                    onClick={() => {
+                      setName(preset.field);
+                      setType(layout === "board" ? "select" : "date");
+                      setOptions(preset.options);
+                      setError(null);
+                      controls.current.name?.focus();
+                    }}
+                  >
+                    + {preset.field}
+                  </SecondaryButton>
                 );
               })}
             </div>

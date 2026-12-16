@@ -11,6 +11,7 @@ import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { Overlay } from "./Overlay";
 import { DangerButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { inputClass } from "./collections/FieldForm";
+import { tableRead } from "./transactionalCollectionModel";
 import {
   CollectionMigrationDataPreview,
   joinList,
@@ -299,10 +300,10 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
   const hasAffectedBoundApps = affectedBoundApps.length > 0;
   const namesOnly = !!props.generatedChange && preservesAccess && noRecordChanges;
   const definition = preparation?.revision.definition;
-  const read = definition?.operations.find(
-    (operation) =>
-      operation.tableId === props.canvasTableId && operation.kind === "read" && operation.readOnly,
-  );
+  const read =
+    definition && props.canvasTableId
+      ? tableRead(definition.operations, props.canvasTableId)
+      : undefined;
   const prior = preparation?.previousRevision.definition.tables.find(
     (table) => table.tableId === props.canvasTableId,
   );

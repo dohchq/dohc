@@ -153,7 +153,16 @@ it("renames the list shown on the canvas and offers an editable Status preset", 
 });
 
 it("warns before approving a field hidden by a canvas list's custom read action", async () => {
-  const { props } = setup({ canvas: true });
+  const prepared = preparation();
+  // A separate read can see Note. The read used by this table still can't.
+  const { operations } = prepared.revision.definition;
+  operations.push({
+    ...operations[0]!,
+    operationId: id(13),
+    name: "summary",
+    fieldIds: [id(3), id(4)],
+  });
+  const { props } = setup({ canvas: true, onPrepare: vi.fn(async () => prepared) });
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
   fireEvent.click(screen.getByRole("button", { name: "Review change" }));
   await screen.findByText(/Note won’t appear in this list/);

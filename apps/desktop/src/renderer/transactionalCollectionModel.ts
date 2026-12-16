@@ -7,6 +7,12 @@ import {
 } from "@dohc/security-contract/dataset";
 
 export type TransactionalField = Omit<DatasetColumnField, "sqlColumn">;
+/** The grid, Library and field review use the same read. A second operation has its own field list. */
+export function tableRead(operations: readonly DatasetOperation[], tableId: string) {
+  return operations.find(
+    (operation) => operation.tableId === tableId && operation.kind === "read" && operation.readOnly,
+  );
+}
 export function isFormCreate(operation: DatasetOperation): boolean {
   return (
     operation.kind === "create" &&

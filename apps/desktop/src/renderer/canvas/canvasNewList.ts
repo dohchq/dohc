@@ -21,13 +21,6 @@ export type ListKind = CanvasView["kind"];
 export type ListDraft = { name: string; first: string; field: string; options: string };
 type TableSource = Extract<Source, { kind: "table" }>;
 
-/** The least a fresh list needs to work in each view: a board groups by a choice, a calendar by a date. */
-export const listDefaults: Record<ListKind, Omit<ListDraft, "name">> = {
-  table: { first: "Name", field: "", options: "" },
-  board: { first: "Name", field: "Status", options: "To do, Doing, Done" },
-  calendar: { first: "Name", field: "Date", options: "" },
-};
-
 export type ListPlan = { kind: ListKind; definition: DatasetDefinition; field?: string };
 
 /**

@@ -22,6 +22,7 @@ import {
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
 import {
+  HELD_COLLECTIONS_REFUSALS,
   KEEPABLE_COLLECTIONS_REFUSALS,
   readCollectionsRefusal,
   USE_THIS_COMPUTER,
@@ -43,7 +44,8 @@ import {
   readTables,
   type LibraryItem,
 } from "./canvasLibrary";
-import { createList, listDefaults, planList, type ListKind, type ListPlan } from "./canvasNewList";
+import { listDefaults } from "../collections/datasetDefinitionFromDrafts";
+import { createList, planList, type ListKind, type ListPlan } from "./canvasNewList";
 import type { CanvasContext, Source } from "./types";
 import "./add.css";
 
@@ -164,6 +166,8 @@ function NewList({
   const [draft, setDraft] = useState({ ...listDefaults[kind], name });
   const [error, setError] = useState<unknown>(null);
   const [retry, setRetry] = useState<ListPlan>();
+  const refusal = readCollectionsRefusal(error);
+  const held = !!refusal && HELD_COLLECTIONS_REFUSALS.includes(refusal.kind);
   const requests = useRequestSequence([ctx.workspaceId, ctx.folder]);
   const taken = (folder: string) => {
     const key = folder.toLowerCase();
@@ -171,7 +175,7 @@ function NewList({
     return ctx.folders.some(matches) || ctx.files.some((file) => matches(file.path));
   };
   async function create() {
-    if (busy) return;
+    if (busy || held) return;
     // An interrupted create may have already written files. Only the identical definition can finish it.
     const plan = retry ?? planList(kind, draft, taken, bridge().platform);
     if ("error" in plan) return setError(plan.error);
@@ -192,7 +196,6 @@ function NewList({
       setBusy(false);
     }
   }
-  const refusal = readCollectionsRefusal(error);
   const field = (key: keyof typeof draft, label: string, placeholder?: string) => (
     <label>
       {label}
@@ -244,7 +247,7 @@ function NewList({
       )}
       <footer>
         <small>Saved in your Library for any canvas</small>
-        <button type="submit" disabled={busy || !!refusal}>
+        <button type="submit" disabled={busy || held}>
           <Plus size={15} />
           {busy ? "Creating…" : retry && error ? "Try again" : "Create"}
         </button>

@@ -13,6 +13,7 @@ import {
   activeWorkspace,
   cleanupDesktopWorkspace,
   createTempWorkspace,
+  seedWorkspaceManifest,
   type TempWorkspace,
 } from "./helpers/workspace";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
@@ -40,19 +41,22 @@ async function newCanvas(page: Page, index: number) {
 const tab = (page: Page, name: string) =>
   button(page.getByRole("navigation", { name: "Open canvases" }), name);
 
-async function library(page: Page, view: View) {
+async function library(page: Page, view: View, unclaimed = false) {
   await button(page, "Add").click();
   const picker = page.getByRole("dialog", { name: "Add to canvas" });
   await button(picker, view).click();
   const keep = button(picker, "Use this computer");
   const fresh = button(picker, "New " + view.toLowerCase());
-  await keep.or(fresh).waitFor();
-  if (await keep.isVisible()) await keep.click();
+  if (unclaimed) {
+    await expect(keep).toBeVisible();
+    await expect(fresh).toBeHidden();
+    await keep.click();
+  }
   await expect(fresh).toBeVisible();
   return picker;
 }
-async function createList(page: Page, view: View, name: string) {
-  const picker = await library(page, view);
+async function createList(page: Page, view: View, name: string, unclaimed = false) {
+  const picker = await library(page, view, unclaimed);
   await button(picker, "New " + view.toLowerCase()).click();
   const input = picker.getByRole("textbox", { name: "Name", exact: true });
   await expect(input).toBeFocused();
@@ -80,11 +84,14 @@ async function settings(
   await expect(item).toBeEnabled();
   await item.click();
 }
-async function approveField(page: Page, name: string) {
+async function reviewField(page: Page, name: string) {
   const fields = page.getByRole("dialog", { name: "Fields and names" });
   await expect(fields.getByLabel("Name", { exact: true })).toHaveValue(name);
   await button(fields, "Review change").click();
-  const review = page.getByRole("dialog", { name: "Review Collection change" });
+  return page.getByRole("dialog", { name: "Review Collection change" });
+}
+async function approveField(page: Page, name: string) {
+  const review = await reviewField(page, name);
   await review.getByLabel("I reviewed this change and its effect on existing data").check();
   await button(review, "Approve change").click();
   await expect(review).toBeHidden();
@@ -125,8 +132,13 @@ test("canvas lists share edits across canvases and keep the source after removal
     await expect(orders.getByRole("list", { name: "Doing" })).toContainText("Blue print");
     await settings(orders, "Calendar", "menuitemradio");
     await button(orders, "Add a date field").click();
+    await button(await reviewField(page, "Date"), "Discard review").click();
+    await button(orders, "Add a date field").click();
     await approveField(page, "Date");
     await expect(orders.locator(".rbc-month-view")).toBeVisible();
+    await place(page, "Calendar", "Orders");
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await expect(orders).toHaveCount(1);
     await addCard(orders, "New record", "Green print");
     await expect(orders.locator(".rbc-event")).toContainText("Green print");
     const secondTab = await newCanvas(page, 1);
@@ -174,11 +186,13 @@ test("canvas lists add Status to a calendar and reuse a CLI list in an attached 
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launch>> | null = null;
   try {
+    // An existing workspace with no recorded holder needs explicit storage consent.
+    await seedWorkspaceManifest(workspace, crypto.randomUUID());
     desktop = await launch(workspace);
     const { page } = desktop;
     await button(page, "Open an existing folder").click();
     await newCanvas(page, 0);
-    const calendar = await createList(page, "Calendar", "Deliveries");
+    const calendar = await createList(page, "Calendar", "Deliveries", true);
     await expect(calendar.locator(".rbc-month-view")).toBeVisible();
     await settings(calendar, "Fields and names");
     await button(page, "+ Status").click();

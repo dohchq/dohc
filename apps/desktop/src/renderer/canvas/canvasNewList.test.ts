@@ -1,6 +1,7 @@
 import { datasetBaseFolder } from "@dohc/security-contract/dataset";
 import { expect, it } from "vitest";
-import { listDefaults, planList, type ListKind } from "./canvasNewList";
+import { listDefaults } from "../collections/datasetDefinitionFromDrafts";
+import { planList, type ListKind } from "./canvasNewList";
 
 const plan = (kind: ListKind, name = "Tasks", taken: string[] = []) =>
   planList(kind, { ...listDefaults[kind], name }, (f) => taken.includes(f), "win32");

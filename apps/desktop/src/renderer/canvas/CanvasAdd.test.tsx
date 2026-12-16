@@ -217,7 +217,9 @@ it("keeps the draft when creation is refused and creates only after the person r
     collectionsRefusalError({ kind: "unclaimed", words: "Choose a computer." }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Use this computer" }));
+  const consent = await screen.findByRole("button", { name: "Use this computer" });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Try again" }).disabled).toBe(true);
+  fireEvent.click(consent);
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(api.keepCollectionsHere).toHaveBeenCalledOnce();
   expect(creates()).toHaveLength(1);
@@ -229,31 +231,39 @@ it("keeps the draft when creation is refused and creates only after the person r
   expect(creates()[1]![0]).toEqual(creates()[0]![0]);
 });
 
-it("retries with the original definition even when the first attempt wrote source files", async () => {
-  const { ctx, close } = emptyHome();
-  fireEvent.click(screen.getByRole("button", { name: "Calendar" }));
-  fireEvent.change(screen.getByLabelText("Search library"), { target: { value: "Trips" } });
-  fireEvent.click(await screen.findByRole("button", { name: "New calendar" }));
-  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value).toBe("Trips");
-  const pending = deferred<never>();
-  api.dataset.mockReturnValueOnce(pending.promise);
-  fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Close" }).disabled).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Board" }).disabled).toBe(true);
-  const definition = created();
-  ctx.files = [{ path: "Trips/schema.sql", kind: "file" }];
-  pending.reject(new Error("Source capture interrupted."));
-  await screen.findByRole("alert");
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  await waitFor(() => expect(close).toHaveBeenCalledOnce());
-  expect(api.dataset).toHaveBeenLastCalledWith({
-    action: "create",
-    workspaceId: "home",
-    definition,
-  });
-  expect(ctx.open).toHaveBeenCalledOnce();
-});
+it.each([
+  new Error("Source capture interrupted."),
+  collectionsRefusalError({ kind: "changed", words: "Storage changed while saving." }),
+])(
+  "retries with the original definition after writing source files and receiving %s",
+  async (error) => {
+    const { ctx, close } = emptyHome();
+    fireEvent.click(screen.getByRole("button", { name: "Calendar" }));
+    fireEvent.change(screen.getByLabelText("Search library"), { target: { value: "Trips" } });
+    fireEvent.click(await screen.findByRole("button", { name: "New calendar" }));
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value).toBe("Trips");
+    const pending = deferred<never>();
+    api.dataset.mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Close" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Board" }).disabled).toBe(true);
+    const definition = created();
+    ctx.files = [{ path: "Trips/schema.sql", kind: "file" }];
+    pending.reject(error);
+    await screen.findByRole("alert");
+    const retry = screen.getByRole<HTMLButtonElement>("button", { name: "Try again" });
+    expect(retry.disabled).toBe(false);
+    fireEvent.click(retry);
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(api.dataset).toHaveBeenLastCalledWith({
+      action: "create",
+      workspaceId: "home",
+      definition,
+    });
+    expect(ctx.open).toHaveBeenCalledOnce();
+  },
+);
 
 it("offers the local table choice on an attached folder and waits for consent", async () => {
   api.dataset.mockRejectedValueOnce(

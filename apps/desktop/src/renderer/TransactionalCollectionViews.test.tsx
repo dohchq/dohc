@@ -464,6 +464,7 @@ it("keeps layout, search and grouping independent for two placements of the same
 it("keeps field management on compact placements and offers an unset Calendar only to editors", async () => {
   const onReviewSchema = vi.fn();
   const onAddDateField = vi.fn();
+  const change = vi.fn();
   const withoutDate = {
     ...dataset,
     tables: [
@@ -490,7 +491,7 @@ it("keeps field management on compact placements and offers an unset Calendar on
         : { ...empty, rows: [{ id: 1, version: 1, values: { name: "Blue", status: "In stock" } }] },
     };
   };
-  const show = (kind: "table" | "calendar", editor: boolean, dated = false) => (
+  const show = (kind: "table" | "calendar", editor: boolean, dated = false, panel = false) => (
     <WidgetFrame title="Stock" expand={null} actions={[]}>
       <TransactionalCollectionPage
         workspaceId="w"
@@ -501,10 +502,12 @@ it("keeps field management on compact placements and offers an unset Calendar on
         owner
         onReviewSchema={editor ? onReviewSchema : undefined}
         onAddDateField={editor ? onAddDateField : undefined}
+        automations={{ open: panel, count: 1, onToggle: vi.fn(), close: vi.fn() }}
+        panel={panel ? () => <div>Automation editor</div> : undefined}
         placementView={{
           compact: true,
           value: { ...board, kind, groupBy: undefined },
-          change: vi.fn(),
+          change,
         }}
       />
     </WidgetFrame>
@@ -519,11 +522,18 @@ it("keeps field management on compact placements and offers an unset Calendar on
   rerender(show("table", true));
   fireEvent.click(screen.getByRole("menuitem", { name: "Fields and names", hidden: true }));
   expect(onReviewSchema).toHaveBeenCalledOnce();
+  rerender(show("table", true, false, true));
+  await screen.findByText("Automation editor");
   rerender(show("calendar", true));
   fireEvent.click(await screen.findByRole("button", { name: "Add a date field" }));
   expect(onAddDateField).toHaveBeenCalledOnce();
+  expect(change).not.toHaveBeenCalled();
   rerender(show("calendar", true, true));
   await screen.findByTestId("calendar");
+  expect(change).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "calendar", dateField: "date" }),
+  );
+  expect(screen.getByRole("button", { name: "Show by Date" }).title).toBe("Calendar date");
 });
 it("offers layout changes to readers without owner view-source controls", async () => {
   const invoke = vi.fn(
