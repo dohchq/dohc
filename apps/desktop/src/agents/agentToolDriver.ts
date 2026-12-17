@@ -17,6 +17,8 @@ export interface ToolRun {
   platform: NodeJS.Platform;
   // A reply-only run: only dohc's reply tool, and none of the agent's own tools that write.
   readOnly: boolean;
+  // An automation-chained run (depth > 0), distinct from an owner self-test.
+  chained?: boolean;
   shell: boolean;
   // Absent for a reply-only run.
   memory?: MemoryTurn;

@@ -160,29 +160,54 @@ function openCodeRunEnvironment(
 // Git can't say.
 const OPENCODE_WORKSPACE_SETTINGS = [".opencode", "opencode.json", "opencode.jsonc"] as const;
 
-// Refuses a run while OpenCode could find any of them, up to the drive's root,
-// since a shared parent workspace could supply one too. OpenCode's installer
-// keeps its own files in the home folder's .opencode, which is the person's,
-// unless the workspace sits inside it.
-function refuseOpenCodeSettings(rootPath: string, agentName: string): void {
+function pathExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+// Finds the outermost enclosing Git checkout or dohc workspace folder above
+// `root` (skipping a dotfiles `.git` at `homedir()`, which is personal).
+// Owner runs still refuse OpenCode settings inside any enclosing cloned repo
+// or parent workspace, while exempting personal folders above them.
+function untrustedAncestorLimit(root: string, home: string): string {
+  let limit = root;
+  for (let folder = dirname(root); ; folder = dirname(folder)) {
+    const isHome = relative(home, folder) === "";
+    if (pathExists(join(folder, ".dohc")) || (!isHome && pathExists(join(folder, ".git")))) {
+      limit = folder;
+    }
+    if (dirname(folder) === folder) return limit;
+  }
+}
+
+// Refuses a run while OpenCode would load project settings from the workspace
+// folder itself or an untrusted ancestor (an enclosing Git checkout or parent
+// dohc workspace). Automation-chained runs walk all ancestors up to the drive
+// root; owner-initiated runs and self-tests stop at the outermost enclosing
+// checkout or workspace so personal opencode.json* in parent directories don't
+// block the run. OpenCode's installer keeps its own files in the home folder's
+// .opencode, which is the person's, unless the workspace sits inside it.
+function refuseOpenCodeSettings(rootPath: string, agentName: string, chained: boolean): void {
   const root = resolve(rootPath);
-  const installed = join(homedir(), ".opencode");
+  const home = resolve(homedir());
+  const installed = join(home, ".opencode");
   const insideInstalled = !relative(installed, root).startsWith("..");
+  const stopAt = chained ? null : untrustedAncestorLimit(root, home);
   for (let folder = root; ; folder = dirname(folder)) {
     for (const name of OPENCODE_WORKSPACE_SETTINGS) {
       const path = join(folder, name);
       // relative() ignores letter case on Windows.
       if (relative(installed, path) === "" && !insideInstalled) continue;
-      try {
-        lstatSync(path);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      }
+      if (!pathExists(path)) continue;
       throw new Error(
         `dohc did not start ${agentName}. OpenCode would load \`${folder === root ? name : path}\` and the plugins it names. Move it to use OpenCode here.`,
       );
     }
-    if (dirname(folder) === folder) return;
+    if ((stopAt !== null && folder === stopAt) || dirname(folder) === folder) return;
   }
 }
 
@@ -282,7 +307,8 @@ function openCodeThreads(
 export const openCodeDriver: AgentToolDriver = {
   // OpenCode gets dohc's MCP server and its rules through its environment.
   async launch(run) {
-    refuseOpenCodeSettings(run.rootPath, run.agentName);
+    const chained = run.chained ?? false;
+    refuseOpenCodeSettings(run.rootPath, run.agentName, chained);
     const scrubbed = withoutRelativeOpenCodeConfig(run.env);
     const editFolder = run.readOnly ? "" : await openCodeEditFolder(run.rootPath, scrubbed);
     const env = { ...scrubbed, ...openCodeRunEnvironment(run, editFolder) };
@@ -314,7 +340,7 @@ export const openCodeDriver: AgentToolDriver = {
         : {}),
       // Again, as close to the start as dohc can: sync may have added one since.
       // OpenCode reads them a moment later, so a narrow gap remains.
-      beforeSpawn: () => refuseOpenCodeSettings(run.rootPath, run.agentName),
+      beforeSpawn: () => refuseOpenCodeSettings(run.rootPath, run.agentName, chained),
     };
   },
 

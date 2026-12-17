@@ -1,3 +1,4 @@
+import { CanvasFolder, CanvasReadInput } from "@dohc/workspace-contracts/canvas";
 import { ChatFileMentionsInput } from "@dohc/workspace-contracts/chat-file-mentions";
 import {
   InboxAddInput,
@@ -112,7 +113,7 @@ type CollectionVerb =
   | "collectionSetFields";
 
 type CliCommandBody =
-  | { verb: "canvasPlace"; reference: string }
+  | { verb: "canvasPlace"; reference: string; canvas?: string }
   | { verb: "link"; target: CliLinkTarget }
   | { [Verb in DeclaredVerb]: { verb: Verb } & DeclaredRequestInput<Verb> }[DeclaredVerb]
   | { verb: "stopSync"; agent?: string }
@@ -2623,9 +2624,16 @@ const DECLARED_PARSERS: {
     command: string,
   ) => DeclaredRequestInput<Verb>;
 } = {
-  canvasRead: (input, command) => {
+  canvasList: (input, command) => {
     noExtraArgs(input.operands, command);
     return {};
+  },
+  canvasRead: (input, command) => {
+    noExtraArgs(input.operands, command);
+    const canvas = lastValue(input, "--canvas");
+    const parsed = CanvasReadInput.safeParse(canvas === undefined ? {} : { canvas });
+    if (!parsed.success) return fail("Give a canvas folder name (canvas-<uuid>).");
+    return parsed.data;
   },
   linksConnections: (input, command) => {
     noExtraArgs(input.operands, command);
@@ -2813,22 +2821,37 @@ function withDeclaredVerbs(
 /** Every command and verb the CLI dispatches. Help reads this table too. */
 export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclaredVerbs({
   canvas: {
-    summary: "Inspect and add widgets in the Room that started this agent run.",
-    notes: ["Only a local agent that a person asked in a private Room can use these commands."],
+    summary: "List, inspect, and add widgets to canvases in this home.",
+    notes: [
+      "A private Room run targets its own canvas. External and owner agents can pass --canvas <folder> or omit it when this home has one canvas.",
+    ],
     verbs: {
       place: {
         verb: "canvasPlace",
         capabilityId: "canvas.widget.place",
         summary: "Place an app or list without granting access.",
         operands: "<reference>",
+        flags: [
+          {
+            name: "--canvas",
+            value: "folder",
+            text: "Target this canvas folder (defaults to the Room canvas or the only canvas).",
+          },
+        ],
         notes: [
           "Use the 43 characters inside the work link from dohc chat link --path <folder>. For a list, supply --table there if needed. Repeating a placement returns the existing widget.",
         ],
-        parse: ({ operands }) => {
-          const [reference, ...extra] = operands;
+        parse: (input) => {
+          const [reference, ...extra] = input.operands;
           noExtraArgs(extra, "canvas place");
           const parsed = WorkReference.safeParse(reference);
           if (!parsed.success) return fail("Give the 43 characters inside the work link.");
+          const rawCanvas = lastValue(input, "--canvas");
+          if (rawCanvas !== undefined) {
+            const parsedCanvas = CanvasFolder.safeParse(rawCanvas);
+            if (!parsedCanvas.success) return fail("Give a canvas folder name (canvas-<uuid>).");
+            return { verb: "canvasPlace", reference: parsed.data, canvas: parsedCanvas.data };
+          }
           return { verb: "canvasPlace", reference: parsed.data };
         },
       },

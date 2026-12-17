@@ -538,7 +538,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
   // End records of self-tests whose runner has exited. stop() waits for them.
   const selfTestEnds = new Set<Promise<void>>();
   const memoryEnds = new Set<Promise<void>>();
-  const budgetBypassThreads = new Set<string>();
+  const budgetResetAtMs = new Map<string, number>();
   const workspaceChains = new Map<string, Promise<void>>();
   const sweptWorkspaces = new Set<string>();
   const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1380,6 +1380,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         command: launchCommand(agent.launch),
         profile,
         dohcTools,
+        chained: claim.chainDepth > 0,
         shell: agent.allowShell === true,
         ...(memory ? { memory } : {}),
         ...(model === undefined ? {} : { model }),
@@ -1495,6 +1496,39 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     }
   }
 
+  // Direct owner messages in a private canvas Room do not trip the runaway
+  // re-dispatch budget (app-originated and automation messages still count).
+  async function isOwnerPrivateRoomMessage(
+    workspace: ChatDispatchWorkspace,
+    threadId: string,
+    triggerMessageId: string,
+  ): Promise<boolean> {
+    try {
+      const store = options.chatStoreFor(workspace);
+      const source = await store.getThread({ workspaceId: workspace.workspaceId, threadId });
+      const channel = roomChannel(source);
+      if (!channel) return false;
+      const wireId = await store.getChannelWireId({
+        workspaceId: workspace.workspaceId,
+        channelId: channel.channelId,
+      });
+      const room = roomOf(channel, wireId);
+      if (!room) return false;
+      assertPrivateRoom(options.roomWorkspace?.(workspace.workspaceId) ?? null, room.wireId);
+      const trigger = await store.getMessage({
+        workspaceId: workspace.workspaceId,
+        messageId: triggerMessageId,
+      });
+      return (
+        trigger.author.kind === "human" &&
+        trigger.origin === undefined &&
+        trigger.automation === undefined
+      );
+    } catch {
+      return false;
+    }
+  }
+
   async function drain(workspace: ChatDispatchWorkspace): Promise<void> {
     if (stopped || paused || workspaceProcessReserved(workspace)) {
       return;
@@ -1568,14 +1602,11 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         throw error;
       }
       if (uncertainClaim) {
-        const bypassKey = threadKey(workspace.workspaceId, uncertainClaim.run.threadId);
-        const bypassBudget = budgetBypassThreads.delete(bypassKey);
         let releaseWorkspace: (() => Promise<void>) | null;
         try {
           releaseWorkspace = (await options.prepareRunWorkspace?.(workspace)) ?? null;
         } catch (error) {
           runReservations.delete(workspace.workspaceId);
-          if (bypassBudget) budgetBypassThreads.add(bypassKey);
           throw error;
         }
         await startClaim(
@@ -1592,15 +1623,22 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       if (pauseStates.get(candidate.threadId)?.paused === true) {
         continue;
       }
-      const bypassKey = threadKey(workspace.workspaceId, candidate.threadId);
-      const bypassBudget = budgetBypassThreads.delete(bypassKey);
+      const key = threadKey(workspace.workspaceId, candidate.threadId);
+      const windowStart = nowMs() - CHAT_DISPATCH_BUDGET_WINDOW_MS;
+      const resetAtMs = budgetResetAtMs.get(key) ?? 0;
+      if (resetAtMs > 0 && resetAtMs <= windowStart) budgetResetAtMs.delete(key);
+      const recentCount = await dispatch.recentDispatchCount({
+        workspaceId: workspace.workspaceId,
+        threadId: candidate.threadId,
+        sinceMs: Math.max(windowStart, resetAtMs),
+      });
       if (
-        !bypassBudget &&
-        (await dispatch.recentDispatchCount({
-          workspaceId: workspace.workspaceId,
-          threadId: candidate.threadId,
-          sinceMs: nowMs() - CHAT_DISPATCH_BUDGET_WINDOW_MS,
-        })) >= CHAT_DISPATCH_BUDGET_MAX
+        recentCount >= CHAT_DISPATCH_BUDGET_MAX &&
+        !(await isOwnerPrivateRoomMessage(
+          workspace,
+          candidate.threadId,
+          candidate.triggerMessageId,
+        ))
       ) {
         await dispatch.setThreadDispatchPaused({
           workspaceId: workspace.workspaceId,
@@ -1631,12 +1669,10 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         releaseWorkspace = (await options.prepareRunWorkspace?.(workspace)) ?? null;
       } catch (error) {
         runReservations.delete(workspace.workspaceId);
-        if (bypassBudget) budgetBypassThreads.add(bypassKey);
         throw error;
       }
       if (stopped || paused) {
         runReservations.delete(workspace.workspaceId);
-        if (bypassBudget) budgetBypassThreads.add(bypassKey);
         await releaseWorkspaceLease(releaseWorkspace);
         return;
       }
@@ -1649,13 +1685,11 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         });
       } catch (error) {
         runReservations.delete(workspace.workspaceId);
-        if (bypassBudget) budgetBypassThreads.add(bypassKey);
         await releaseWorkspaceLease(releaseWorkspace);
         throw error;
       }
       if (!claim) {
         runReservations.delete(workspace.workspaceId);
-        if (bypassBudget) budgetBypassThreads.add(bypassKey);
         await releaseWorkspaceLease(releaseWorkspace);
         continue;
       }
@@ -1934,7 +1968,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       } catch (error) {
         reportError(error);
       }
-      budgetBypassThreads.add(threadKey(workspaceId, threadId));
+      budgetResetAtMs.set(threadKey(workspaceId, threadId), nowMs() + 1);
       await scanAndDrain(workspace);
     });
   }
@@ -2223,6 +2257,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           profile,
           // The self-test checks only that the reply arrives.
           dohcTools: "reply",
+          chained: false,
           prompt,
           runSecret: secret,
           assertMayStart: () => {
@@ -2447,7 +2482,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     selfTests.clear();
     selfTestReservations.clear();
     runReservations.clear();
-    budgetBypassThreads.clear();
+    budgetResetAtMs.clear();
     pendingNoReplyChecks.clear();
     pendingPreRunFailures.clear();
     await Promise.all(quitTerminations);

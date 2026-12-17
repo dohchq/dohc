@@ -408,6 +408,8 @@ export function createChatRunnerProcess(
     profile?: AgentLaunchProfile;
     // The dohc MCP tools a profile's run gets. A custom command uses the CLI.
     dohcTools: RunDohcTools;
+    // True for automation-chained runs (depth > 0); false for owner runs and self-tests.
+    chained?: boolean;
     shell?: boolean;
     memory?: MemoryTurn;
     // Replaces the profile's own model for this run only.
@@ -482,6 +484,7 @@ export function createChatRunnerProcess(
           logPath: input.logPath,
           platform,
           readOnly,
+          chained: input.chained === true,
           shell: input.shell === true,
           memory: readOnly ? undefined : input.memory,
           ...(input.model === undefined ? {} : { model: input.model }),

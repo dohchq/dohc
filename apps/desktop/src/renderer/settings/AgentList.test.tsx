@@ -219,11 +219,12 @@ async function openAdd() {
   await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
   return sheet();
 }
-async function addAgent(id: "codex" | "mcp") {
+async function addAgent(id: "claude" | "codex" | "mcp") {
   await openAdd();
-  if (id === "codex") await within(runsWith("codex")).findByText("Ready");
+  if (id === "claude" || id === "codex") await within(runsWith(id)).findByText("Ready");
   await userEvent.click(runsWith(id));
-  if (id === "codex") await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  if (id === "claude" || id === "codex")
+    await userEvent.click(sheet().getByRole("button", { name: "Next" }));
   await userEvent.click(screen.getByTestId("agent-add-confirm"));
 }
 
@@ -259,7 +260,26 @@ it("moves the Runs with choice by keyboard, skipping missing tools and keeping t
   expect(onSave).not.toHaveBeenCalled();
 });
 
-it("asks before letting a Claude Code agent run any command, and turns it off at once", async () => {
+it("toggles Commands directly with explicit allowShell: false and defaults new Claude/OpenCode agents to allowShell: true", async () => {
+  bridgeMock.detectAgentTools.mockResolvedValue({
+    workingDirectory: "C:\\Work",
+    tools: [
+      {
+        tool: "claude",
+        executable: "C:\\Tools\\claude.exe",
+        version: "2.1.320",
+        auth: "signed-in",
+        probe: "detected",
+      },
+      {
+        tool: "codex",
+        executable: "C:\\Tools\\codex.exe",
+        version: "0.98",
+        auth: "signed-in",
+        probe: "detected",
+      },
+    ],
+  });
   const ada = testAgent({
     name: "Ada",
     launch: { tool: "claude", executable: "C:\\Tools\\claude.exe" },
@@ -271,10 +291,7 @@ it("asks before letting a Claude Code agent run any command, and turns it off at
   await openAgent("Ada");
   expect(commands().getAttribute("aria-checked")).toBe("false");
   await userEvent.click(commands());
-  await userEvent.click(within(screen.getByTestId("allow-shell-dialog")).getByText("Cancel"));
-  expect(onSave).not.toHaveBeenCalled();
-  await userEvent.click(commands());
-  await userEvent.click(screen.getByTestId("allow-shell-confirm"));
+  expect(screen.queryByTestId("allow-shell-dialog")).toBeNull();
   expect(onSave.mock.calls.at(-1)![0].agents.ada).toEqual({ ...ada, allowShell: true });
   rerender({
     settings: {
@@ -284,9 +301,72 @@ it("asks before letting a Claude Code agent run any command, and turns it off at
   });
   await userEvent.click(commands());
   expect(screen.queryByTestId("allow-shell-dialog")).toBeNull();
-  expect(onSave.mock.calls.at(-1)![0].agents.ada).toEqual(ada);
+  expect(onSave.mock.calls.at(-1)![0].agents.ada).toEqual({ ...ada, allowShell: false });
   await openAgent("Codex");
   expect(page().queryByRole("switch", { name: "Let Codex run any command" })).toBeNull();
+
+  // Newly added Claude Code agent defaults to allowShell: true.
+  await userEvent.click(screen.getByTestId("agent-back"));
+  await addAgent("claude");
+  const added = Object.values(onSave.mock.calls.at(-1)![0].agents).find(
+    (entry) => entry.name === "Claude Code",
+  );
+  expect(added?.allowShell).toBe(true);
+});
+
+it("registers an external MCP agent when copying its config with refreshed settings and custom name", async () => {
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  let current = SETTINGS;
+  const onSave = vi.fn(
+    async (next: DesktopUserSettings): Promise<DesktopUserSettingsResult | null> => {
+      current = next;
+      view.rerender({ settings: current });
+      return { settings: current, source: "stored" };
+    },
+  );
+  const view = renderList({
+    settings: current,
+    onSave,
+    config: {
+      command: "dohc-mcp",
+      args: ["--workspace", "C:\\Work"],
+      workspacePath: "C:\\Work",
+      home: "C:\\State",
+    },
+  });
+
+  // Custom-named MCP agent: copy registers once, keeps custom name in summary, Done closes cleanly.
+  await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
+  let form = within(screen.getByTestId("agent-add-sheet"));
+  await userEvent.click(form.getByTestId("agent-runs-with-mcp"));
+  const nameInput = form.getByTestId("agent-add-name");
+  await userEvent.clear(nameInput);
+  await userEvent.type(nameInput, "My Cursor");
+  await userEvent.click(form.getByTestId("agent-add-next"));
+  await userEvent.click(form.getByTestId("agent-add-config-copy"));
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+  expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"--agent-id"'));
+  expect(form.getByTestId("agent-add-summary-name").textContent).toBe("My Cursor");
+  expect(form.getByTestId("agent-add-confirm").textContent).toBe("Done");
+  await userEvent.click(form.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());
+  expect(onSave).toHaveBeenCalledTimes(1);
+
+  // Default-named MCP agent: summary stays "Agent" instead of flipping to "Agent 2".
+  await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
+  form = within(screen.getByTestId("agent-add-sheet"));
+  await userEvent.click(form.getByTestId("agent-runs-with-mcp"));
+  await userEvent.click(form.getByTestId("agent-add-next"));
+  await userEvent.click(form.getByTestId("agent-add-config-copy"));
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+  expect(form.getByTestId("agent-add-summary-name").textContent).toBe("Agent");
+  await userEvent.click(form.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());
+  expect(onSave).toHaveBeenCalledTimes(2);
 });
 
 it("doesn't check an agent added in one workspace after the panel moves to another", async () => {

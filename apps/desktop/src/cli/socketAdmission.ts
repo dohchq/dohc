@@ -533,6 +533,8 @@ async function openForCaller(
     ...(connected && { connected }),
     inRoomRun: !!slot?.run.room,
     ...(chainedRun && { chainedRun: true }),
+    ...(callerSlot && { callerRun: callerSlot.run }),
+    ...(runSecret !== undefined && callerSlot === null && { unmatchedRunSecret: true }),
   };
   return run === undefined ? context : { ...context, run };
 }

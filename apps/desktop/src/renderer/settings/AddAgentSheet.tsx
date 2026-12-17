@@ -70,6 +70,7 @@ export type NewAgent = {
   name: string;
   hue: AgentHue;
   enabled: boolean;
+  allowShell?: boolean;
   launch?: AgentLaunch;
   // The agent's own thread in its tool. dohc forwards to it and never starts it.
   thread?: AgentThread;
@@ -212,7 +213,8 @@ export function AddAgentSheet(props: {
   // Why the last Add added nothing, such as a thread T3 Code would not let dohc message.
   addError?: string | null;
   onClearAddError: (value: null) => void;
-  onAdd: (agent: NewAgent) => void;
+  onAdd: (agent: NewAgent, options?: { keepOpen?: boolean }) => Promise<string | null> | void;
+  onDone: () => void;
   onCancel: () => void;
 }) {
   const tools = PROFILE_TOOLS;
@@ -325,7 +327,12 @@ export function AddAgentSheet(props: {
       : null);
   const error = problem === "Another agent has this name." || shownError ? problem : null;
   const handle = problem ? "" : agentHandle(name.trim());
-  const config = choice === "mcp" ? props.mcpConfig(props.mcpAgentId) : null;
+  const [savedMcp, setSavedMcp] = useState<{ id: string; name: string; config: string } | null>(
+    null,
+  );
+  const displayName = savedMcp?.name ?? name;
+  const displayHandle = savedMcp ? agentHandle(savedMcp.name) : handle;
+  const config = choice === "mcp" ? (savedMcp?.config ?? props.mcpConfig(props.mcpAgentId)) : null;
   const tool = isProfileTool(choice) ? choice : null;
   const state = tool ? props.toolState(tool) : null;
   const link = props.agentLink;
@@ -333,6 +340,10 @@ export function AddAgentSheet(props: {
     link.status === "ready" && link.link !== null ? agentLinkCloudWarning(link.link) : null;
 
   const submit = () => {
+    if (savedMcp) {
+      props.onDone();
+      return;
+    }
     if (choice === null) return;
     if (!onSetup && HAS_SETUP.has(choice)) {
       if (choice !== "link" && problem) {
@@ -361,7 +372,7 @@ export function AddAgentSheet(props: {
         const key = JSON.stringify([destination, trimmed]);
         const requestId = startIds.current.get(key) ?? crypto.randomUUID();
         startIds.current.set(key, requestId);
-        props.onAdd({
+        void props.onAdd({
           t3SignIn,
           name: trimmed,
           hue,
@@ -384,7 +395,7 @@ export function AddAgentSheet(props: {
         return;
       }
       if (!thread) return;
-      props.onAdd({
+      void props.onAdd({
         t3SignIn,
         name: trimmed,
         hue,
@@ -395,12 +406,13 @@ export function AddAgentSheet(props: {
       return;
     }
     if (choice === "mcp") {
-      props.onAdd({ name: trimmed, hue, enabled: false, idBase: "agent" });
+      void props.onAdd({ name: trimmed, hue, enabled: false, idBase: "agent" });
     } else if (tool !== null && state?.status === "ready") {
-      props.onAdd({
+      void props.onAdd({
         name: trimmed,
         hue,
         enabled,
+        ...(tool === "claude" || tool === "opencode" ? { allowShell: true } : {}),
         launch: { tool, executable: state.executable },
         memory,
         ...(toolThread ? { toolThread: toolThread.id } : {}),
@@ -641,6 +653,24 @@ export function AddAgentSheet(props: {
             config={config}
             unavailable={props.mcpUnavailable}
             copyTestId="agent-add-config-copy"
+            getText={async () => {
+              if (savedMcp) return savedMcp.config;
+              if (config === null || props.adding) return null;
+              if (problem) {
+                setShownError(true);
+                return null;
+              }
+              const trimmed = preferredNameFromInput(name);
+              if (!trimmed) return null;
+              const id = await props.onAdd(
+                { name: trimmed, hue, enabled: false, idBase: "agent" },
+                { keepOpen: true },
+              );
+              if (!id) return null;
+              const nextConfig = props.mcpConfig(id) ?? config;
+              setSavedMcp({ id, name: trimmed, config: nextConfig });
+              return nextConfig;
+            }}
           />
         </div>
         {config !== null || link.status === "no-server" ? (
@@ -692,7 +722,7 @@ export function AddAgentSheet(props: {
 
   return (
     <Overlay
-      onClose={props.adding ? undefined : props.onCancel}
+      onClose={props.adding ? undefined : savedMcp ? props.onDone : props.onCancel}
       panelProps={{ className: "agent-add-panel flex max-h-[calc(100%-1rem)] flex-col" }}
     >
       <form
@@ -709,7 +739,7 @@ export function AddAgentSheet(props: {
         className="dohc-elevated dohc-pop-in flex min-h-0 w-[min(556px,calc(100vw-32px))] flex-col overflow-hidden rounded-[21px] border border-line bg-panel"
       >
         <div className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3">
-          {onSetup ? (
+          {onSetup && !savedMcp ? (
             <IconButton
               ref={backRef}
               data-testid="agent-add-back"
@@ -749,7 +779,7 @@ export function AddAgentSheet(props: {
               {choice !== "link" ? (
                 <div data-testid="agent-add-summary" className="flex min-w-0 items-center gap-2.5">
                   <ChatAvatar
-                    name={name}
+                    name={displayName}
                     kind="agent"
                     presentation={presentationFor(hue)}
                     size="row"
@@ -759,10 +789,10 @@ export function AddAgentSheet(props: {
                       data-testid="agent-add-summary-name"
                       className="block truncate text-[13px] font-medium text-ink"
                     >
-                      {name}
+                      {displayName}
                     </span>
                     <span className="block truncate text-[12px] text-muted">
-                      {handle ? "@" + handle : baseName(choice)}
+                      {displayHandle ? "@" + displayHandle : baseName(choice)}
                     </span>
                   </span>
                 </div>
@@ -779,9 +809,11 @@ export function AddAgentSheet(props: {
           ) : null}
         </div>
         <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-6 py-4">
-          <SecondaryButton type="button" disabled={props.adding} onClick={props.onCancel}>
-            Cancel
-          </SecondaryButton>
+          {!savedMcp ? (
+            <SecondaryButton type="button" disabled={props.adding} onClick={props.onCancel}>
+              Cancel
+            </SecondaryButton>
+          ) : null}
           {!onSetup && choice !== null && HAS_SETUP.has(choice) ? (
             <PrimaryButton
               type="submit"
@@ -818,9 +850,11 @@ export function AddAgentSheet(props: {
             >
               {props.adding
                 ? "Adding…"
-                : choice === "t3-code" && newIn && !started
-                  ? "Create thread and add agent"
-                  : "Add agent"}
+                : savedMcp
+                  ? "Done"
+                  : choice === "t3-code" && newIn && !started
+                    ? "Create thread and add agent"
+                    : "Add agent"}
             </PrimaryButton>
           )}
         </footer>

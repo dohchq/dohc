@@ -431,6 +431,9 @@
     "linksWork": [
       "work.reference.describe"
     ],
+    "canvasList": [
+      "canvas.list"
+    ],
     "canvasRead": [
       "canvas.read"
     ],
@@ -624,6 +627,7 @@
     "update restart": "device.update.install",
     "automation apply": "automation.run.apply",
     "links work": "work.reference.describe",
+    "canvas list": "canvas.list",
     "canvas show": "canvas.read",
     "canvas place": "canvas.widget.place"
   }

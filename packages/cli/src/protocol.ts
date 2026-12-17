@@ -1,3 +1,4 @@
+import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
 import { ChatLinksInput } from "@dohc/workspace-contracts/chat-links";
 import { DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-declarations";
@@ -1129,7 +1130,11 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
     .object({
       ...requestBase,
       verb: z.literal("canvasPlace"),
-      args: z.strictObject({ ...argsBase, reference: WorkReference }),
+      args: z.strictObject({
+        ...argsBase,
+        reference: WorkReference,
+        canvas: CanvasFolder.optional(),
+      }),
     })
     .strict(),
   z.object({ ...requestBase, verb: z.literal("link"), args: linkArgsSchema }).strict(),

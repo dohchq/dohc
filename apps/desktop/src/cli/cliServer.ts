@@ -52,6 +52,7 @@ import { nameSlug } from "@dohc/workspace-contracts/names";
 import { makeFolderReference, missingAsNull } from "../workspaces/folderReference";
 import {
   keepCanvasLayout,
+  listCanvases,
   nameRoomCanvas,
   roomCanvas,
   withRoomLayout,
@@ -600,6 +601,11 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   inRoomRun?: boolean;
   // Proven automation-chained run (depth > 0), even when targeting another workspace.
   chainedRun?: boolean;
+  // The live run authenticated by the caller's runSecret, even when the request
+  // names a connected agent or targets another workspace.
+  callerRun?: NonNullable<AgentRunSlot>["run"];
+  // True when the request supplied a runSecret that no longer matches any live run.
+  unmatchedRunSecret?: boolean;
   stopSync?(
     author?: import("@dohc/workspace-contracts/change-author").ChangeAuthor,
   ): Promise<CliResultByVerb["stopSync"]>;
@@ -2763,7 +2769,10 @@ async function dispatchWorkspace(
   const chats = chatsHost(context, options);
   switch (request.verb) {
     case "canvasPlace":
-      return roomCanvas(context, options, request.args.reference);
+      return roomCanvas(context, options, {
+        reference: request.args.reference,
+        ...(request.args.canvas !== undefined ? { canvas: request.args.canvas } : {}),
+      });
     case "link":
       return await makeLink(request.args.target, context, chats);
     case "notices": {
@@ -4670,7 +4679,11 @@ const SOCKET_READERS: {
     options: CliServerOptions,
   ) => Promise<z.input<(typeof DECLARED_VERBS)[Verb]["result"]>>;
 } = {
-  canvasRead: (_request, context, options) => roomCanvas(context, options),
+  canvasList: (_request, context, options) => listCanvases(context, options),
+  canvasRead: (request, context, options) =>
+    roomCanvas(context, options, {
+      ...(request.args.canvas !== undefined ? { canvas: request.args.canvas } : {}),
+    }),
 };
 
 // Reads one declared verb in the request's workspace.

@@ -235,9 +235,9 @@ function SignInCodeSteps() {
 
 /**
  * Allowing dohc from inside dohc: the mode of the threads dohc may message,
- * and the one button that signs dohc in with it. Nothing is picked until the
- * person picks, unless dohc knows what they allowed before. A failure stays
- * here with the pick, and offers T3 Code's page as the other way.
+ * and the one button that signs dohc in with it. Defaults to the mode the
+ * person allowed before, or Auto-accept edits on first sign-in. A failure
+ * stays here with the pick, and offers T3 Code's page as the other way.
  */
 function T3CodeAllowHere(props: {
   access: T3CodeAccess;
@@ -250,24 +250,17 @@ function T3CodeAllowHere(props: {
 }) {
   const { access } = props;
   const { asking } = access;
-  const [picked, setPicked] = useState<T3CodeMode | null>(access.state?.access ?? null);
-  // Allow was pressed with no mode picked.
-  const [missing, setMissing] = useState(false);
+  const [picked, setPicked] = useState<T3CodeMode>(access.state?.access ?? "auto-accept-edits");
   // T3 Code's page was opened from here, so what it asks for stays in view.
   const [usedPage, setUsedPage] = useState(false);
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const start = useRef<HTMLButtonElement>(null);
-  const group = useRadioGroup<T3CodeMode | "">({
-    value: picked ?? "",
+  const group = useRadioGroup<T3CodeMode>({
+    value: picked,
     options: MODES,
-    onChange: (mode) => {
-      if (mode === "") return;
-      setPicked(mode);
-      setMissing(false);
-    },
+    onChange: setPicked,
   });
-  const focusChoice = () => root.current?.querySelector<HTMLElement>(TABBABLE_MODE)?.focus();
   const focusAtFirst = useRef(props.focus === true);
   useLayoutEffect(() => {
     if (focusAtFirst.current) root.current?.querySelector<HTMLElement>(TABBABLE_MODE)?.focus();
@@ -285,11 +278,6 @@ function T3CodeAllowHere(props: {
   }, [access.allowError]);
 
   const allowHere = async () => {
-    if (picked === null) {
-      setMissing(true);
-      focusChoice();
-      return;
-    }
     if (await access.allow(picked)) props.onAllowed?.();
   };
   const allowOnPage = async () => {
@@ -298,19 +286,13 @@ function T3CodeAllowHere(props: {
   };
 
   const errorId = `${id}-error`;
-  const missingId = `${id}-missing`;
   const startProps = {
     ref: start,
     "data-testid": "t3-code-allow-start",
     "aria-describedby": access.allowError ? errorId : undefined,
     disabled: asking !== null,
     onClick: () => void allowHere(),
-    children:
-      asking === "here"
-        ? "Allowing…"
-        : picked === null
-          ? ALLOW
-          : `Allow with ${t3CodeModeName(picked)}`,
+    children: asking === "here" ? "Allowing…" : `Allow with ${t3CodeModeName(picked)}`,
   };
   return (
     <div ref={root} data-testid="t3-code-allow-here" className="flex flex-col gap-3">
@@ -328,8 +310,6 @@ function T3CodeAllowHere(props: {
         <div
           role="radiogroup"
           aria-labelledby={`${id}-label`}
-          aria-describedby={missing ? missingId : undefined}
-          aria-invalid={missing ? true : undefined}
           data-testid="t3-code-allow-modes"
           // The choice holds still while dohc asks with it.
           inert={asking !== null}
@@ -375,11 +355,6 @@ function T3CodeAllowHere(props: {
             With Full access, the sign-in can also change T3 Code's settings and write to source
             control.
           </p>
-        ) : null}
-        {missing ? (
-          <FieldError id={missingId} testId="t3-code-allow-mode-missing">
-            Pick a mode.
-          </FieldError>
         ) : null}
       </div>
       {usedPage ? (

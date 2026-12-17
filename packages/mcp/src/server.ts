@@ -13,6 +13,7 @@ import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import { ShareCopyInput } from "@dohc/workspace-contracts/share-copy";
@@ -1253,8 +1254,8 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_place_widget",
     {
       description:
-        "Place an existing app or list on the canvas that started this private Room run. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.",
-      inputSchema: { reference: WorkReference },
+        "Place an existing app or list on a canvas in this home. A private Room run targets its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.",
+      inputSchema: { reference: WorkReference, canvas: CanvasFolder.optional() },
       annotations: { ...ADD, idempotentHint: true },
     },
     async (args) => text(await placeWidget(ctx, args)),

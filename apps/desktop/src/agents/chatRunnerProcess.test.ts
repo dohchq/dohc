@@ -95,9 +95,11 @@ async function runnerFixture(
     dohcTools: RunDohcTools = "reply",
     shell = false,
     rootPath = root,
+    chained = false,
   ) =>
     runner.spawnConfiguredRunner({
       shell,
+      chained,
       rootPath,
       runId: "run-1",
       agentName: "Nova",
@@ -557,6 +559,42 @@ describe("OpenCode runs", () => {
       }
     },
   );
+
+  it("allows personal ancestor opencode.json for owner runs and self-tests, while refusing untrusted repo/workspace ancestors and chained runs", async () => {
+    const { calls, root, spawn } = await runnerFixture("linux");
+    const personal = join(root, "personal");
+    const nested = join(personal, "my-home");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(personal, "opencode.json"), "{}");
+    // Chained automation run walks all ancestors and refuses.
+    await expect(
+      spawn("", () => undefined, opencode, "reply", false, nested, true),
+    ).rejects.toThrow(/OpenCode would load/);
+    expect(calls).toEqual([]);
+    // Owner-initiated run and owner self-test (reply, chained=false) start cleanly.
+    await spawn("", () => undefined, opencode, "all", false, nested, false);
+    await spawn("", () => undefined, opencode, "reply", false, nested, false);
+    expect(calls).toHaveLength(2);
+
+    // An enclosing Git checkout or parent dohc workspace ancestor is still refused even for owner runs.
+    const clonedRepo = join(root, "cloned-repo");
+    const repoSub = join(clonedRepo, "sub", "docs");
+    mkdirSync(join(clonedRepo, ".git"), { recursive: true });
+    mkdirSync(repoSub, { recursive: true });
+    writeFileSync(join(clonedRepo, "sub", "opencode.json"), "{}");
+    await expect(
+      spawn("", () => undefined, opencode, "all", false, repoSub, false),
+    ).rejects.toThrow(/OpenCode would load/);
+
+    const parentWs = join(root, "parent-ws");
+    const childWs = join(parentWs, "child");
+    mkdirSync(join(parentWs, ".dohc"), { recursive: true });
+    mkdirSync(childWs, { recursive: true });
+    mkdirSync(join(parentWs, ".opencode", "plugin"), { recursive: true });
+    await expect(
+      spawn("", () => undefined, opencode, "all", false, childWs, false),
+    ).rejects.toThrow(/OpenCode would load/);
+  });
 
   it.each([false, true])(
     "starts OpenCode as dohc's agent, which edits, replies, and runs commands only when allowed (%s)",

@@ -129,9 +129,25 @@ export const Layout = z.strictObject({
 });
 export type Layout = z.infer<typeof Layout>;
 
-// What a private Room run reads of the canvas that started it: its title, the
+export const CanvasFolder = z.string().regex(/^canvas-[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu);
+
+// What an owner's agent reads when listing canvases in a home.
+export const CanvasListInput = z.strictObject({});
+const CanvasListItem = z.strictObject({
+  folder: CanvasFolder,
+  title: z.string(),
+  widgetCount: z.int().nonnegative(),
+  drawing: z.string().optional(),
+});
+export const CanvasListResult = z.strictObject({
+  canvases: z.array(CanvasListItem),
+});
+
+// What a Room run or owner's agent reads of a canvas: its title, the
 // folder for attachments, Sketch and current placements, excluding the Room.
-export const CanvasReadInput = z.strictObject({});
+export const CanvasReadInput = z.strictObject({
+  canvas: CanvasFolder.optional(),
+});
 export const CanvasReadResult = z.strictObject({
   title: z.string(),
   folder: z.string(),

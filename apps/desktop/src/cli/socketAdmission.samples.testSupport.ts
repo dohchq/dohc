@@ -199,6 +199,7 @@ export const SOCKET_SAMPLES: {
 
   // Chat.
   groups: [{}],
+  canvasList: [{}],
   canvasRead: [{}],
   canvasPlace: [{ reference: "A".repeat(43) }],
   link: [

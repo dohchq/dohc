@@ -397,6 +397,8 @@ it("asks again after T3 Code revokes access while listing projects", async () =>
   bridgeMock.allowDohcInT3Code.mockResolvedValueOnce(SIGNED_IN);
   renderList();
   await chooseT3Code();
+  const defaultMode = await screen.findByTestId("t3-code-allow-mode-auto-accept-edits");
+  expect(defaultMode.getAttribute("aria-checked")).toBe("true");
   await userEvent.click(await screen.findByTestId("t3-code-allow-mode-approval-required"));
   await userEvent.click(screen.getByTestId("t3-code-allow-start"));
   expect(await screen.findAllByTestId("t3-code-thread")).toHaveLength(2);
