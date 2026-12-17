@@ -309,10 +309,39 @@ it("places an existing note before offering a new Markdown file in search", asyn
   );
   const input = screen.getByLabelText("Search library");
   fireEvent.change(input, { target: { value: "note" } });
-  expect(screen.getByText("Markdown")).toBeTruthy();
+  await screen.findByRole("button", { name: /^Add Market notes/ });
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(screen.getByText("Market notes.md").closest("button"));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(screen.getByText("Markdown").closest("button"));
+  input.focus();
   fireEvent.keyDown(input, { key: "Enter" });
   expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path });
   expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
+it("waits for a delayed match before Enter and keeps Room after it", async () => {
+  const sites = deferred<Awaited<ReturnType<typeof api.listSites>>>();
+  api.listSites.mockReturnValueOnce(sites.promise);
+  const { ctx } = picker();
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "room" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).not.toHaveBeenCalled();
+  sites.resolve({
+    sites: [
+      {
+        root: "rooms",
+        authority: { kind: "workspace" },
+        title: "Room bookings",
+        sourceFiles: ["rooms/app.publish.json"],
+      },
+    ],
+  });
+  await screen.findByRole("button", { name: /^Add Room bookings/ });
+  expect(screen.getByText("Canvas chat")).toBeTruthy();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledExactlyOnceWith({ kind: "app", path: "rooms" });
 });
 
 it("uses the current search to place an app by keyboard", async () => {

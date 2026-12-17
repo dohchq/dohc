@@ -96,6 +96,7 @@ test("canvas lists share edits across canvases and keep the source after removal
     let { page } = desktop;
     await button(page, "Create folder").click();
     const firstTab = await createCanvas(page);
+    await page.getByTestId("chats-lane-composer").fill("Pack the display");
     const board = await createList(page, "Board", "Orders");
     await addCard(board, "New record in Doing", "Blue print");
     const root = await page.evaluate(
@@ -126,6 +127,8 @@ test("canvas lists share edits across canvases and keep the source after removal
     await addCard(orders, "New record", "Green print");
     await expect(orders.locator(".rbc-event")).toContainText("Green print");
     const secondTab = await createCanvas(page);
+    await expect(page.getByTestId("chats-lane-composer")).toHaveValue("");
+    await page.getByTestId("chats-lane-composer").fill("Bring change");
     const table = await place(page, "Table", "Orders");
     const names = await fieldCells(table, "Name");
     await expect(names).toHaveCount(2);
@@ -144,15 +147,34 @@ test("canvas lists share edits across canvases and keep the source after removal
     await expect(names).toHaveCount(2);
     await settings(table, "Remove from canvas");
     await expect(table).toBeHidden();
+    await tab(page, firstTab).click();
+    await button(page, "Show connections").click();
+    await expect(page.getByText("No app or data connections found on this canvas.")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await tab(page, secondTab).click();
     const placed = await place(page, "Board", "Orders");
     await expect(placed.getByRole("list", { name: "Doing" })).toContainText("Blue print");
     await expect(placed).toContainText("Red print");
     await expect(page.locator(".cv-saving")).toBeEmpty();
     await page.screenshot({ path: info.outputPath("board.png") });
+    await tab(page, secondTab).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Settle canvas" }).click();
+    await expect(page.getByTestId("chats-lane-composer")).toHaveValue("Pack the display");
     await desktop.close();
     desktop = null;
     desktop = await launch(workspace);
     page = desktop.page;
+    await expect(widget(page, "Orders").locator(".rbc-event")).toContainText("Red print");
+    await button(page, "Show connections").click();
+    const connections = page.getByRole("dialog", { name: "Connections" });
+    await expect(connections.getByText("Also on")).toHaveCount(1);
+    await expect(connections.getByText("Orders", { exact: true })).toBeVisible();
+    await expect(connections.getByText(secondTab + " (settled)")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await button(page, "Workspace menu").click();
+    await page.getByRole("menuitem", { name: "Settled canvases" }).click();
+    await button(page.locator(".cv-option"), secondTab).click();
+    await expect(page.getByTestId("chats-lane-composer")).toHaveValue("Bring change");
     await expect(widget(page, "Orders").getByRole("list", { name: "Doing" })).toContainText(
       "Blue print",
     );

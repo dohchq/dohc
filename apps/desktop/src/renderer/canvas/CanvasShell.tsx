@@ -1271,6 +1271,28 @@ function Desk({
         (positions.get(a.id) ?? -1) - (positions.get(b.id) ?? -1),
     );
   const tabs = ordered.filter((tab) => !tab.archive);
+  // Compare the links already in the layouts. Opening Connections shouldn't
+  // open or resolve the widgets on every other canvas in the home.
+  function otherPlacements(layout: Layout) {
+    const alsoOn = new Map<string, { name: string; canvases: string[] }>();
+    for (const card of layout.cards) {
+      const source = sourceFor(card);
+      if (!source || source.kind === "room" || source.kind === "browser") continue;
+      const name =
+        source.kind === "file"
+          ? fileDisplayName(source.path)
+          : names[appKey(layout.id, card.id)] || (source.kind === "table" ? source.name : sourceName(source));
+      if (name) alsoOn.set(card.reference, { name, canvases: [] });
+    }
+    if (!alsoOn.size) return [];
+    for (const tab of ordered) {
+      if (tab.id === layout.id || tab.archive === "Deleted" || unavailableIds.includes(tab.id)) continue;
+      for (const ref of new Set(workReferences(tab.record.layout.cards))) {
+        alsoOn.get(ref)?.canvases.push(tab.title + (tab.archive ? " (settled)" : ""));
+      }
+    }
+    return [...alsoOn].filter(([, item]) => item.canvases.length);
+  }
   const multiple = tabs.length > 1;
   // The list moves between the top bar and the tab strip, and its dismiss listeners stay behind.
   useEffect(() => setList(false), [multiple]);
@@ -2305,6 +2327,7 @@ function Desk({
             <Panel title={sheet === "records" ? "Connected tables" : "Connections"} close={close}>
               <CanvasData
                 ctx={ctx}
+                alsoOn={sheet === "connections" && !unreadable ? otherPlacements(current.layout) : []}
                 connections={sheet === "connections"}
                 sources={current.layout.cards.flatMap((c) =>
                   sheet === "connections" || c.id === recordsFor ? (sourceFor(c) ?? []) : [],
