@@ -232,18 +232,17 @@ it("ends at once only the phone launches a purge names, so a late purge leaves a
   expect((await reopened.call("/status")).status).toBe(404);
 });
 
-it("renews an active phone launch past thirty minutes, refreshes its cookie, expires idle launches, and caps at twelve hours", async () => {
+it("renews an active phone launch past thirty minutes, aligns its cookie on every renewal, expires idle launches, and caps at twelve hours", async () => {
   const f = fixture();
   const app = await f.open();
-  // Active polling keeps the session alive past 30 minutes and refreshes the cookie every 5 minutes.
-  let refreshed = 0;
+  // Active polling keeps the session alive past 30 minutes and keeps the cookie Max-Age aligned on every renewal.
   for (let minute = 0; minute < 45; minute++) {
     f.tick(60_000);
     const response = await app.call("/status");
     expect(response.status).toBe(204);
-    if (response.headers.get("set-cookie")?.includes("__Host-dohc-app=")) refreshed++;
+    expect(response.headers.get("set-cookie")).toContain("__Host-dohc-app=");
+    expect(response.headers.get("set-cookie")).toContain("Max-Age=1800");
   }
-  expect(refreshed).toBeGreaterThanOrEqual(8);
   // Idle for 30 minutes ends the session.
   const idle = await f.open();
   f.tick(30 * 60_000);

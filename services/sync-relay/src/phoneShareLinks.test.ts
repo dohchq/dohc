@@ -165,6 +165,75 @@ it("creates, reuses, and enforces idempotency for owner single-file phone share 
     grantId: first.body.result?.grantId,
     urlUnavailable: true,
   });
+
+  // Desktop share-link inventory reads creationProvenance with required agent: null.
+  const inventory = await f.h(
+    request(null, "/sync/trip/shares/links", {
+      headers: { authorization: "Bearer user:ana" },
+    }),
+  );
+  expect(inventory.status).toBe(200);
+  const listed = (await inventory.json()) as {
+    links: Array<{
+      shareId: string;
+      creationProvenance: { access: string; agent: unknown; subjectName?: string } | null;
+    }>;
+  };
+  const phoneLink = listed.links.find((link) => link.shareId === first.body.result?.shareId);
+  expect(phoneLink?.creationProvenance).toMatchObject({
+    access: "view",
+    subjectName: "plan.md",
+    agent: null,
+  });
+
+  // Reusing a pre-existing link with an operationId preserves its original creation provenance.
+  const desktopOpId = "33333333-3333-4333-8333-333333333333";
+  const desktopCreated = await f.h(
+    request(null, "/sync/trip/shares/links", {
+      ...jsonBody({
+        operationId: desktopOpId,
+        paths: ["docs/plan.md"],
+        versionId: null,
+        access: "view",
+        subjectName: "plan.md",
+        agent: {
+          kind: "agent",
+          label: "Claude",
+          labelSource: "agent-declared",
+        },
+      }),
+      headers: { "content-type": "application/json", authorization: "Bearer user:ana" },
+    }),
+  );
+  expect(desktopCreated.status).toBe(200);
+  const desktopShare = (await desktopCreated.json()) as {
+    shareId: string;
+    grantId: string;
+  };
+  const phoneReusedDesktop = await f.call("phone:ana", {
+    path: "docs/plan.md",
+    access: "view",
+    operationId: "44444444-4444-4444-8444-444444444444",
+  });
+  expect(phoneReusedDesktop.status).toBe(200);
+  expect(phoneReusedDesktop.body.result?.shareId).toBe(desktopShare.shareId);
+  const inventoryAfterReuse = await f.h(
+    request(null, "/sync/trip/shares/links", {
+      headers: { authorization: "Bearer user:ana" },
+    }),
+  );
+  expect(inventoryAfterReuse.status).toBe(200);
+  const listedAfterReuse = (await inventoryAfterReuse.json()) as {
+    links: Array<{
+      shareId: string;
+      creationProvenance: { agent: { kind: string; label: string | null } | null } | null;
+    }>;
+  };
+  const desktopRow = listedAfterReuse.links.find((link) => link.shareId === desktopShare.shareId);
+  expect(desktopRow?.creationProvenance?.agent).toMatchObject({
+    kind: "agent",
+    label: "Claude",
+  });
 });
 
 it("refuses non-phone sessions, members, hidden files, Edit links, stale objectIds, hidden workspaces, and fenced accounts", async () => {

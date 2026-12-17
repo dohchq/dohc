@@ -194,13 +194,11 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
 
   useEffect(() => {
     if (data?.joined && refusal !== null) {
-      if (latchedScene !== null) {
-        loadedIntoWeb.current = false;
-        startedWithInitial.current = false;
-        sceneRef.current = null;
-        setWebPhase("idle");
-        setLatchedScene(null);
-      }
+      loadedIntoWeb.current = false;
+      startedWithInitial.current = false;
+      sceneRef.current = null;
+      setWebPhase("idle");
+      if (latchedScene !== null) setLatchedScene(null);
       return;
     }
     if (!checkedMountRef.current) {

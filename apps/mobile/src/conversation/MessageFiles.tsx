@@ -76,7 +76,7 @@ function useResolvedPath(path: string, objectId: string | undefined): string {
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
-function useOpenFile(path: string, heading?: string) {
+function useOpenFile(path: string, heading?: string, objectId?: string) {
   const router = useRouter();
   const { data } = useAccountStores();
   return () => {
@@ -84,11 +84,16 @@ function useOpenFile(path: string, heading?: string) {
     if (kind === "markdown")
       router.push({
         pathname: "/page",
-        params: { path, t0: String(Date.now()), ...(heading ? { heading } : {}) },
+        params: {
+          path,
+          t0: String(Date.now()),
+          ...(heading ? { heading } : {}),
+          ...(objectId ? { objectId } : {}),
+        },
       });
     else if (kind === "drawing" && data !== null)
       router.push({ pathname: "/sketch", params: { path } });
-    else router.push({ pathname: "/file", params: { path } });
+    else router.push({ pathname: "/file", params: { path, ...(objectId ? { objectId } : {}) } });
   };
 }
 
@@ -103,7 +108,7 @@ export function FileChip({
   interactive?: boolean;
 }) {
   const path = useResolvedPath(file.path, file.objectId);
-  const open = useOpenFile(path, file.heading);
+  const open = useOpenFile(path, file.heading, file.objectId);
   const name = nameOf(path);
   return (
     <Text
@@ -137,7 +142,7 @@ export function FileButtons({ files, theme }: { files: readonly LinkedFile[]; th
 
 function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
   const path = useResolvedPath(file.path, file.objectId);
-  const open = useOpenFile(path, file.heading);
+  const open = useOpenFile(path, file.heading, file.objectId);
   const name = nameOf(path);
   return (
     <RipplePressable
@@ -178,7 +183,7 @@ export function FilePicture({
 }) {
   const path = useResolvedPath(linkedPath, objectId);
   const pictures = useContext(Pictures);
-  const open = useOpenFile(path);
+  const open = useOpenFile(path, undefined, objectId);
   const [picture, setPicture] = useState<Picture>({ status: "loading" });
   useEffect(() => {
     if (!pictures) return;
@@ -193,7 +198,7 @@ export function FilePicture({
     };
   }, [pictures, path]);
   if (picture.status === "failed" || pictures === undefined)
-    return <FileButtons files={[{ path }]} theme={theme} />;
+    return <FileButtons files={[{ path, ...(objectId ? { objectId } : {}) }]} theme={theme} />;
   const name = nameOf(path);
   return (
     <Pressable

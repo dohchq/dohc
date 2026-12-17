@@ -116,6 +116,7 @@ export function runPhoneShareFileLink(
     selector,
     access: parsed.access,
     subjectName: parsed.subjectName,
+    agent: null,
   });
 
   if (parsed.operationId) {

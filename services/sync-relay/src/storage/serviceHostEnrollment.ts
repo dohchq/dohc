@@ -2523,58 +2523,81 @@ export function retireIdleServiceHostEnrollment(
   const target = input.toPath === undefined ? null : canonicalPath(input.toPath);
   let release: (() => void) | undefined;
   try {
-    return ownedObjectTx(storage, input, (workspaceId, objectId) => {
-      if (liveEditors(storage).connected({ workspaceId, objectId })) return { status: "active" };
-      if (hasPendingLiveState(storage.db, workspaceId, objectId)) return { status: "unsettled" };
-      const current = readByObject(storage, workspaceId, objectId);
-      if (current && hasServiceHostConflictEffect(storage, current)) return { status: "unsettled" };
-      if (target !== null) {
-        const occupant = read(storage, workspaceId, target);
-        if (
-          occupant &&
-          occupant.objectId !== objectId &&
-          !clearDrainedDeletedInTx(storage, workspaceId, occupant.objectId)
-        )
-          return { status: "unsettled" };
-        if (current && current.path !== target && !canRebindPreMutation(storage, current, target))
-          return { status: "unsettled" };
-      }
-      if (!current) {
-        release = acquireMutationFence(storage, workspaceId, objectId);
-        return { status: "none", release };
-      }
-      const hosted = isHostedForLiveEditing(storage, workspaceId, objectId);
-      if (!current.retired) {
-        openServiceActivationRetirement(
-          storage,
-          { workspaceId, objectId },
-          nowMs,
-          verifyPreparedRetirement(input.prepared),
-        );
-        endServiceHostRun(storage, current, nowMs);
-        const drainedAt =
-          input.drainNow && !hosted ? (current.hostDrainedAtMs ?? nowMs) : current.hostDrainedAtMs;
-        storage.db
-          .prepare(
-            `UPDATE ${SERVICE_HOST_ENROLLMENTS} SET enabled=0,retired=1,owner_demand=0,demand_at_ms=NULL,host_drained_at_ms=?,updated_at_ms=max(updated_at_ms,?),${ACCESS_ENDED} WHERE workspace_id=? AND object_id=?`,
-          )
-          .run(drainedAt, nowMs, nowMs, workspaceId, objectId);
-        forgetIdleServiceHostUploads(storage, workspaceId);
-      } else if (input.drainNow && current.hostDrainedAtMs === null && !hosted) {
-        storage.db
-          .prepare(
-            `UPDATE ${SERVICE_HOST_ENROLLMENTS} SET host_drained_at_ms=?,updated_at_ms=max(updated_at_ms,?) WHERE workspace_id=? AND object_id=?`,
-          )
-          .run(nowMs, nowMs, workspaceId, objectId);
-      }
-      if (input.hold) holdIdleRetired(storage, workspaceId, objectId);
-      release = acquireMutationFence(storage, workspaceId, objectId);
-      return {
-        status: "retired",
-        enrollment: readByObject(storage, workspaceId, objectId)!,
-        release,
+    const result: RetireIdleServiceHostEnrollmentResult =
+      ownedObjectTx<RetireIdleServiceHostEnrollmentResult>(
+        storage,
+        input,
+        (workspaceId, objectId) => {
+          if (liveEditors(storage).connected({ workspaceId, objectId }))
+            return { status: "active" };
+          if (hasPendingLiveState(storage.db, workspaceId, objectId))
+            return { status: "unsettled" };
+          const current = readByObject(storage, workspaceId, objectId);
+          if (current && hasServiceHostConflictEffect(storage, current))
+            return { status: "unsettled" };
+          if (target !== null) {
+            const occupant = read(storage, workspaceId, target);
+            if (
+              occupant &&
+              occupant.objectId !== objectId &&
+              !clearDrainedDeletedInTx(storage, workspaceId, occupant.objectId)
+            )
+              return { status: "unsettled" };
+            if (
+              current &&
+              current.path !== target &&
+              !canRebindPreMutation(storage, current, target)
+            )
+              return { status: "unsettled" };
+          }
+          if (!current) {
+            release = acquireMutationFence(storage, workspaceId, objectId);
+            return { status: "none", release };
+          }
+          const hosted = isHostedForLiveEditing(storage, workspaceId, objectId);
+          if (!current.retired) {
+            openServiceActivationRetirement(
+              storage,
+              { workspaceId, objectId },
+              nowMs,
+              verifyPreparedRetirement(input.prepared),
+            );
+            endServiceHostRun(storage, current, nowMs);
+            const drainedAt =
+              input.drainNow && !hosted
+                ? (current.hostDrainedAtMs ?? nowMs)
+                : current.hostDrainedAtMs;
+            storage.db
+              .prepare(
+                `UPDATE ${SERVICE_HOST_ENROLLMENTS} SET enabled=0,retired=1,owner_demand=0,demand_at_ms=NULL,host_drained_at_ms=?,updated_at_ms=max(updated_at_ms,?),${ACCESS_ENDED} WHERE workspace_id=? AND object_id=?`,
+              )
+              .run(drainedAt, nowMs, nowMs, workspaceId, objectId);
+            forgetIdleServiceHostUploads(storage, workspaceId);
+          } else if (input.drainNow && current.hostDrainedAtMs === null && !hosted) {
+            storage.db
+              .prepare(
+                `UPDATE ${SERVICE_HOST_ENROLLMENTS} SET host_drained_at_ms=?,updated_at_ms=max(updated_at_ms,?) WHERE workspace_id=? AND object_id=?`,
+              )
+              .run(nowMs, nowMs, workspaceId, objectId);
+          }
+          if (input.hold) holdIdleRetired(storage, workspaceId, objectId);
+          release = acquireMutationFence(storage, workspaceId, objectId);
+          return {
+            status: "retired",
+            enrollment: readByObject(storage, workspaceId, objectId)!,
+            release,
+          };
+        },
+      );
+    if (result.status === "retired") {
+      const targetRef = {
+        workspaceId: result.enrollment.workspaceId,
+        objectId: result.enrollment.objectId,
       };
-    });
+      clearServerSeedRequested(storage, targetRef);
+      liveEditors(storage).forgetLastDisconnected(targetRef);
+    }
+    return result;
   } catch (error) {
     release?.();
     throw error;

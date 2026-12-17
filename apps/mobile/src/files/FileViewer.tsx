@@ -41,7 +41,14 @@ import { CsvTable } from "./CsvTable";
 import { parseCsv } from "./csvParse";
 import { ZoomableImage } from "./ZoomableImage";
 
-type Loaded = { uri: string; file: File; remove(): void; size: number; preview: FilePreview };
+type Loaded = {
+  uri: string;
+  file: File;
+  remove(): void;
+  size: number;
+  preview: FilePreview;
+  pinnedObjectId?: string | null;
+};
 type State =
   | { status: "loading" }
   | { status: "ready"; loaded: Loaded }
@@ -88,12 +95,11 @@ export function FileViewerScreen() {
   const { state: filesState } = useView(
     filePath !== null && typeof params.objectId !== "string" ? views.files : null,
   );
-  const resolvedObjectId =
-    typeof params.objectId === "string"
-      ? params.objectId
-      : filePath !== null
-        ? (filesState.value?.find((file) => file.path === filePath)?.objectId ?? null)
-        : null;
+  const awaitingObjectId =
+    filePath !== null &&
+    typeof params.objectId !== "string" &&
+    filesState.value === null &&
+    (filesState.loading || (filesState.problem === null && filesState.failures === 0));
   const title = params.name || (filePath ? filePath.slice(filePath.lastIndexOf("/") + 1) : "File");
   const [state, setState] = useState<State>({ status: "loading" });
   const [imageError, setImageError] = useState(false);
@@ -109,6 +115,10 @@ export function FileViewerScreen() {
       setState({ status: "missing" });
       return;
     }
+    if (awaitingObjectId) {
+      setState({ status: "loading" });
+      return;
+    }
     const controller = new AbortController();
     let cleanup: (() => void) | null = null;
     setState({ status: "loading" });
@@ -116,12 +126,17 @@ export function FileViewerScreen() {
       try {
         let loaded: Loaded | null;
         if (filePath) {
+          const pinnedObjectId =
+            typeof params.objectId === "string"
+              ? params.objectId
+              : (data?.state(views.files).value?.find((file) => file.path === filePath)?.objectId ??
+                null);
           const bytes = await downloadWorkspaceFile(
             signIn.client,
             workspaceId,
             filePath,
             controller.signal,
-            params.objectId,
+            pinnedObjectId ?? undefined,
           );
           if (controller.signal.aborted || !signIn.isCurrent()) return;
           const cached = await writeCachedBinary(title, bytes);
@@ -129,6 +144,7 @@ export function FileViewerScreen() {
             ...cached,
             size: bytes.byteLength,
             preview: classifyFilePreview(title, bytes),
+            pinnedObjectId,
           };
         } else {
           loaded = await downloadCollectionAttachment(
@@ -164,6 +180,8 @@ export function FileViewerScreen() {
     workspaceId,
     filePath,
     params.objectId,
+    awaitingObjectId,
+    data,
     attachment?.datasetId,
     attachment?.tableId,
     attachment?.recordId,
@@ -206,21 +224,22 @@ export function FileViewerScreen() {
     () => (preview?.kind === "csv" ? parseCsv(preview.text, preview.delimiter) : null),
     [preview],
   );
+  const pinnedObjectId = loaded?.pinnedObjectId ?? null;
   const canShareLink =
-    filePath !== null && !attachment && writesIn(data) && !elsewhere && resolvedObjectId !== null;
+    filePath !== null && !attachment && writesIn(data) && !elsewhere && pinnedObjectId !== null;
   const shareLink = useCallback(() => {
-    if (!workspaceId || !filePath || !canShareLink || !resolvedObjectId) return;
+    if (!workspaceId || !filePath || !canShareLink || !pinnedObjectId) return;
     void offerFileShareLink({
       signIn,
       client: signIn.client,
       workspaceId,
       path: filePath,
       subjectName: title,
-      expectedObjectId: resolvedObjectId,
+      expectedObjectId: pinnedObjectId,
       isLive: () => data?.isOpen() === true,
       showToast,
     });
-  }, [workspaceId, filePath, canShareLink, resolvedObjectId, signIn, data, title, showToast]);
+  }, [workspaceId, filePath, canShareLink, pinnedObjectId, signIn, data, title, showToast]);
   const options = useMemo(
     () => ({
       title: elsewhere ? "" : title,
