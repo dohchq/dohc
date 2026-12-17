@@ -185,6 +185,7 @@
   "desktop:preview-server-account-deletion": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.delete.preview" },
   "desktop:delete-server-account": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.delete" },
   "desktop:cloud-account-usage": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.usage.read" },
+  "desktop:cloud-synced-homes": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.homes.list" },
   "desktop:retry-server-account-disconnect": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.delete" },
   "desktop:get-share-handoff-status": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "share.handoff.status.read" },
   "desktop:take-connect-server-request": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "cloud.connect.link.take" },

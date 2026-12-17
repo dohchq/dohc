@@ -12,6 +12,8 @@ const bridgeMock = {
   cloudStopSync: vi.fn(),
   cloudLogout: vi.fn(),
   cloudStatus: vi.fn(),
+  cloudLoginStart: vi.fn(),
+  cloudLoginPoll: vi.fn(),
   onCloudSessionChanged: vi.fn((listener: (event: SessionEvent) => void) => {
     sessionListeners.add(listener);
     return () => sessionListeners.delete(listener);
@@ -23,6 +25,8 @@ vi.mock("../bridge", () => ({
 }));
 // The usage row reads in a workspace session, which these tests don't open.
 vi.mock("./CloudUsageRow", () => ({ CloudUsageRow: () => null }));
+const opened = vi.hoisted(() => vi.fn());
+vi.mock("../linkActivation", () => ({ openLinkExternally: opened }));
 const lease = vi.hoisted(() => ({ keepAgain: vi.fn(), stop: vi.fn() }));
 vi.mock("../collab/engineDocLease", () => ({ stopKeepingEngineDocs: lease.stop }));
 
@@ -282,4 +286,182 @@ describe("CloudSyncSettings", () => {
 
   // Main announces the logout before the step that fails. The shell then
   // drops its status, and the page swaps the account row for loading lines.
+});
+
+describe("Turn on dohc Drive", () => {
+  const SIGNED_OUT: CloudStatusResult = {
+    ...SIGNED_IN,
+    connected: false,
+    email: undefined,
+    serverUrl: undefined,
+    relayUrl: undefined,
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("signs in to dohc Drive in the browser, then syncs this workspace", async () => {
+    vi.useFakeTimers();
+    bridgeMock.cloudLoginStart.mockResolvedValue({
+      userCode: "ABCD-EFGH",
+      verificationUri: "https://drive.dohc.computer/device?user_code=ABCD-EFGH",
+      attempt: 7,
+    });
+    bridgeMock.cloudLoginPoll
+      .mockResolvedValueOnce({ status: "pending" })
+      .mockResolvedValueOnce({ status: "complete", email: "sam@hollis.studio" });
+    const settings = cloud(SIGNED_OUT);
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("settings-cloud-drive"));
+    });
+    expect(bridgeMock.cloudLoginStart).toHaveBeenCalledWith({
+      serverUrl: "https://drive.dohc.computer",
+    });
+    expect(opened).toHaveBeenCalledWith("https://drive.dohc.computer/device?user_code=ABCD-EFGH");
+    expect(screen.getByTestId("settings-drive-waiting").textContent).toContain("ABCD-EFGH");
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(bridgeMock.cloudLoginPoll).toHaveBeenCalledTimes(2);
+    expect(bridgeMock.cloudLoginPoll).toHaveBeenCalledWith({ attempt: 7 });
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      loginAttempt: 7,
+    });
+    expect(settings.onChanged).toHaveBeenCalled();
+    expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
+  });
+
+  it("says so when the browser denies the sign-in, and syncs nothing", async () => {
+    vi.useFakeTimers();
+    bridgeMock.cloudLoginStart.mockResolvedValue({
+      userCode: "ABCD-EFGH",
+      verificationUri: "https://drive.dohc.computer/device?user_code=ABCD-EFGH",
+      attempt: 7,
+    });
+    bridgeMock.cloudLoginPoll.mockResolvedValueOnce({ status: "denied" });
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SIGNED_OUT)} />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("settings-cloud-drive"));
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(screen.getByTestId("settings-drive-refused").textContent).toBe(
+      "The request was denied in the browser.",
+    );
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+  });
+
+  // Signed out of a workspace that syncs, so Pause sync shows beside the Drive row.
+  const SIGNED_OUT_SYNCED: CloudStatusResult = {
+    ...SIGNED_OUT,
+    workspaceSyncOwned: true,
+    workspaceSynced: true,
+    workspaceSyncConnected: false,
+  };
+
+  async function startDrive(settings: CloudSettings) {
+    bridgeMock.cloudLoginStart.mockResolvedValue({
+      userCode: "ABCD-EFGH",
+      verificationUri: "https://drive.dohc.computer/device?user_code=ABCD-EFGH",
+      attempt: 7,
+    });
+    bridgeMock.cloudLoginPoll.mockResolvedValue({ status: "pending" });
+    const view = render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("settings-cloud-drive"));
+    });
+    expect(screen.getByTestId("settings-drive-waiting")).toBeTruthy();
+    return view;
+  }
+
+  it("keeps waiting for the browser, with its controls, when sync is paused meanwhile", async () => {
+    vi.useFakeTimers();
+    await startDrive(cloud(SIGNED_OUT_SYNCED));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("cloud-pause-sync"));
+    });
+    expect(bridgeMock.cloudStopSync).toHaveBeenCalled();
+    expect((screen.getByTestId("settings-drive-cancel") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("settings-drive-open-browser") as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    bridgeMock.cloudLoginPoll.mockResolvedValueOnce({ status: "complete" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(bridgeMock.cloudLoginPoll).toHaveBeenCalledWith({ attempt: 7 });
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      loginAttempt: 7,
+    });
+    expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
+    expect((screen.getByTestId("settings-cloud-drive") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("opens the browser again, and Cancel stops waiting", async () => {
+    vi.useFakeTimers();
+    await startDrive(cloud(SIGNED_OUT));
+    opened.mockClear();
+    fireEvent.click(screen.getByTestId("settings-drive-open-browser"));
+    expect(opened).toHaveBeenCalledWith("https://drive.dohc.computer/device?user_code=ABCD-EFGH");
+    fireEvent.click(screen.getByTestId("settings-drive-cancel"));
+    expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(bridgeMock.cloudLoginPoll).not.toHaveBeenCalled();
+    expect((screen.getByTestId("settings-cloud-drive") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("stops waiting when a sign-in finishes elsewhere, and enrolls nothing", async () => {
+    vi.useFakeTimers();
+    const settings = cloud(SIGNED_OUT);
+    const { rerender } = await startDrive(settings);
+    rerender(<CloudSyncSettings workspaceId="ws-1" cloud={{ ...settings, status: SIGNED_IN }} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(bridgeMock.cloudLoginPoll).not.toHaveBeenCalled();
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+    expect(settings.onError).not.toHaveBeenCalled();
+    rerender(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+    expect((screen.getByTestId("settings-cloud-drive") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("enrolls nothing when another sign-in replaced Drive's", async () => {
+    vi.useFakeTimers();
+    const settings = cloud(SIGNED_OUT);
+    await startDrive(settings);
+    // Main answers a poll only for the sign-in it names.
+    bridgeMock.cloudLoginPoll.mockRejectedValueOnce(new Error("Server sign-in was cancelled."));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(bridgeMock.cloudLoginPoll).toHaveBeenCalledWith({ attempt: 7 });
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+    expect(settings.onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Server sign-in was cancelled." }),
+    );
+    expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
+  });
+
+  it("offers the workspace's own server, not Drive, when it syncs with another one", () => {
+    const settings = cloud({
+      ...SIGNED_OUT_SYNCED,
+      workspaceServerUrl: "https://dohc.hollis.studio",
+    });
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+    expect(screen.queryByTestId("settings-cloud-drive")).toBeNull();
+    expect(screen.getByTestId("settings-workspace-server").textContent).toContain(
+      "dohc.hollis.studio",
+    );
+    fireEvent.click(screen.getByTestId("settings-cloud-connect"));
+    expect(settings.onConnect).toHaveBeenCalledWith("https://dohc.hollis.studio");
+  });
 });

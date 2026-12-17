@@ -7,13 +7,15 @@ import {
   ACCOUNT_JS,
   ACCOUNT_JS_PATH,
 } from "./assets";
-import type { EmailTransport, ServerDescriptor } from "./config";
+import type { EmailTransport, ServerDescriptor, SignInOptions } from "./config";
 import { CRASH_REPORT_PATH, type CrashReportIntake } from "./crashReports";
 import {
   accountPage,
   devicePage,
   forgotPasswordPage,
+  magicLinkPage,
   notFoundPage,
+  type QuickSignIn,
   resetPasswordPage,
   signInPage,
   signUpPage,
@@ -22,6 +24,7 @@ import {
 import type { ReadinessReport } from "./readiness";
 import { readBodyAtMost, type BodyRead } from "./readBody";
 import { authPattern, PAGE_PATTERNS, WORKSPACE_API_REQUEST_LOG } from "./requestLog";
+import { isAccountNextPath } from "@dohc/workspace-auth/betterAuth";
 
 // Every route this service answers. main.ts owns the process (env, Postgres,
 // sockets); this module owns request handling so the routes can be tested
@@ -51,6 +54,8 @@ export interface RouterOptions {
   allowedOrigins: string[];
   /** True when only approved or invited addresses may create accounts. */
   closedSignUp?: boolean;
+  /** Sign-in buttons beside the password form. None when absent. */
+  signIn?: SignInOptions;
   /** Present only when the operator turned on crash reports. */
   crashReports?: CrashReportIntake;
   /** Development and test only. main.ts decides whether these exist. */
@@ -69,6 +74,7 @@ const EMAIL_ROUTES = new Set([
   "/api/auth/request-password-reset",
   "/api/auth/forget-password",
   "/api/auth/send-verification-email",
+  "/api/auth/sign-in/magic-link",
 ]);
 
 const PAGE_ROUTES: ReadonlySet<string> = new Set(PAGE_PATTERNS);
@@ -85,6 +91,13 @@ const PAGE_HEADERS: Record<string, string> = {
 export function createRouter(options: RouterOptions): (request: Request) => Promise<Response> {
   const allowed = new Set(options.allowedOrigins);
   const closed = options.closedSignUp === true;
+  const quick: QuickSignIn = {
+    providers: (["google", "github"] as const).filter(
+      (provider) => options.signIn?.providers[provider] !== undefined,
+    ),
+    magicLink: options.signIn?.magicLink === true,
+  };
+  const ownOrigin = new URL(options.descriptor.authUrl).origin;
 
   return async function handle(request: Request): Promise<Response> {
     try {
@@ -109,6 +122,11 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     }
 
     if (path.startsWith("/api/auth/")) {
+      // Emailed sign-in links must be confirmed by POST /account/magic-link so
+      // a mail scanner or cross-site GET cannot spend a token or mint a session.
+      if (path === "/api/auth/magic-link/verify") {
+        return json({ ok: false, error: "route not found" }, 404, cors);
+      }
       const requestOrigin = request.headers.get("origin");
       if (requestOrigin !== null && !allowed.has(requestOrigin)) {
         return json({ code: "INVALID_ORIGIN", message: "This origin is not allowed." }, 403, cors);
@@ -138,6 +156,11 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
       response.headers.set("cache-control", "no-store");
       for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
       return response;
+    }
+
+    if (path === "/account/magic-link" && request.method === "POST") {
+      mark("/account/magic-link");
+      return spendMagicLink(request, url);
     }
 
     if (path === CRASH_REPORT_PATH && options.crashReports) {
@@ -170,17 +193,31 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
         case "/account/sign-in":
           return page(
             signInPage({
-              next: samePath(url.searchParams.get("next")) ?? undefined,
+              next: isAccountNextPath(url.searchParams.get("next")) ?? undefined,
               serverName: options.descriptor.name,
+              failed: url.searchParams.has("error"),
+              quick,
             }),
           );
         case "/account/sign-up":
           return page(
             signUpPage({
-              next: samePath(url.searchParams.get("next")) ?? undefined,
+              next: isAccountNextPath(url.searchParams.get("next")) ?? undefined,
               closed,
               serverName: options.descriptor.name,
+              quick,
             }),
+          );
+        case "/account/magic-link":
+          return page(
+            magicLinkPage({
+              token: url.searchParams.get("token") ?? undefined,
+              next: isAccountNextPath(url.searchParams.get("next")) ?? undefined,
+            }),
+            200,
+            // The confirmation form posts to this origin and checks Origin;
+            // `no-referrer` can cause browsers to send `Origin: null`.
+            { "referrer-policy": "same-origin" },
           );
         case "/account/forgot-password":
           return page(forgotPasswordPage());
@@ -188,7 +225,7 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
           return page(
             resetPasswordPage({
               token: url.searchParams.get("token") ?? undefined,
-              next: samePath(url.searchParams.get("next")) ?? undefined,
+              next: isAccountNextPath(url.searchParams.get("next")) ?? undefined,
               setup: url.searchParams.get("setup") === "1",
             }),
           );
@@ -198,7 +235,7 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
             verifyEmailPage({
               token: url.searchParams.get("token") ?? undefined,
               email: session?.user.email,
-              next: samePath(url.searchParams.get("next")) ?? undefined,
+              next: isAccountNextPath(url.searchParams.get("next")) ?? undefined,
               closed,
               sent: url.searchParams.get("sent") === "1",
             }),
@@ -232,6 +269,61 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     }
     return page(notFoundPage(), 404);
   }
+
+  // The emailed link's page posts its token here from the same origin. A mail
+  // scanner follows links but doesn't submit forms, and another site can't
+  // sign a browser in to someone else's account.
+  async function spendMagicLink(request: Request, url: URL): Promise<Response> {
+    const site = request.headers.get("sec-fetch-site");
+    if (request.headers.get("origin") !== ownOrigin || (site !== null && site !== "same-origin"))
+      return page(notFoundPage(), 403);
+    const read = await withBodyAtMost(request, AUTH_BODY_MAX_BYTES);
+    const form = read ? new URLSearchParams(await read.text()) : new URLSearchParams();
+    const next = isAccountNextPath(form.get("next"));
+    const failed = signInFailedPath(next);
+    const token = form.get("token");
+    if (!token) return redirect(failed);
+    const headers = new Headers(request.headers);
+    for (const name of ["content-type", "content-length", "origin"]) headers.delete(name);
+    const verify = new URL("/api/auth/magic-link/verify", ownOrigin);
+    verify.search = new URLSearchParams({
+      token,
+      callbackURL: next ?? "/account",
+      // Better Auth decodes `errorCallbackURL` once more before origin-checking
+      // it, which rejects a nested `?next=/device?user_code=...`. Pass the
+      // plain failure path and re-attach `next` on the error redirect below.
+      errorCallbackURL: "/account/sign-in?error=1",
+    }).toString();
+    const response = await options.auth.handler(new Request(verify, { headers }));
+    // A refusal from a hook answers with JSON; the browser gets the sign-in
+    // page's fixed words instead.
+    if (response.status >= 400) {
+      await response.body?.cancel();
+      return redirect(failed);
+    }
+    const location = response.headers.get("location");
+    if (location) {
+      try {
+        const target = new URL(location, ownOrigin);
+        if (
+          (target.origin === ownOrigin || target.origin === url.origin) &&
+          target.pathname === "/account/sign-in"
+        ) {
+          await response.body?.cancel();
+          return redirect(failed);
+        }
+      } catch {
+        // Leave malformed locations untouched.
+      }
+    }
+    response.headers.set("cache-control", "no-store");
+    return response;
+  }
+}
+
+/** The sign-in page's fixed failure words, keeping the page it continues to. */
+export function signInFailedPath(next: string | null): string {
+  return `/account/sign-in?error=1${next ? `&next=${encodeURIComponent(next)}` : ""}`;
 }
 
 // The device page claims the code server-side: a person must be signed in, and
@@ -354,21 +446,8 @@ function corsHeaders(origin: string | null, allowed: Set<string>): Record<string
   };
 }
 
-// Only a path on this origin is a safe post-sign-in destination. `//host` and
-// `/\host` both leave this origin once a browser resolves them.
-// The pages an account page may continue to: the account, a device sign-in,
-// or the join page that holds an invite link's token in its tab.
-function samePath(value: string | null): string | null {
-  return value === "/account" ||
-    value === "/join" ||
-    value === "/workspaces" ||
-    (value !== null && /^\/device\?user_code=[A-Za-z0-9%_-]+$/.test(value))
-    ? value
-    : null;
-}
-
-function page(body: string, status = 200): Response {
-  return new Response(body, { status, headers: PAGE_HEADERS });
+function page(body: string, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(body, { status, headers: { ...PAGE_HEADERS, ...extra } });
 }
 
 function asset(body: string | Uint8Array<ArrayBuffer>, contentType: string): Response {

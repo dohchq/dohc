@@ -1071,6 +1071,9 @@ const LISTED_CAPABILITIES = {
   "account.usage.read": capability(
     "Read what the connected server account stores against its plan's limits.",
   ),
+  "account.homes.list": capability(
+    "List the homes the connected server account owns that this computer hasn't opened.",
+  ),
   "workspace.secrets.list": capability(
     "List the names, usages, and allowed hosts of this workspace's sealed secrets.",
     { mcp: { owner: ["dohc_list_workspace_secrets"] } },

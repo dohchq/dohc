@@ -66,8 +66,16 @@ function renderAccountDeletionPreview(preview: CliResultByVerb["accountDeletePre
     "If you create an account again later, this server will not accept your old copies of these workspaces.",
     "The server's backups keep the data until they expire.",
     "",
-    "To delete, run this within five minutes. dohc asks for the account password:",
-    `  dohc account delete --server ${preview.server} --preview-token ${preview.previewToken}`,
+    ...(preview.hasPassword === false
+      ? [
+          "This account signs in without a password. Set one first to confirm deletion:",
+          `  ${preview.server.replace(/\/+$/u, "")}/account/forgot-password`,
+          "Setting a password signs this computer out. Sign in again, then run dohc account deletePreview for a new preview.",
+        ]
+      : [
+          "To delete, run this within five minutes. dohc asks for the account password:",
+          `  dohc account delete --server ${preview.server} --preview-token ${preview.previewToken}`,
+        ]),
   ].join("\n");
 }
 

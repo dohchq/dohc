@@ -4443,14 +4443,29 @@ export type CloudLoginStartPayload = z.infer<typeof CloudLoginStartPayload>;
 export const CloudLoginStartResult = z.object({
   userCode: z.string().min(1),
   verificationUri: z.string().min(1),
+  // Polls that name it answer only for this sign-in.
+  attempt: z.number().int().nonnegative(),
 });
 export type CloudLoginStartResult = z.infer<typeof CloudLoginStartResult>;
+
+export const CloudLoginPollPayload = z
+  .object({ attempt: z.number().int().nonnegative().optional() })
+  .strict();
+export type CloudLoginPollPayload = z.infer<typeof CloudLoginPollPayload>;
 
 export const CloudLoginPollResult = z.object({
   status: z.enum(["pending", "complete", "denied", "expired"]),
   email: z.string().optional(),
 });
 export type CloudLoginPollResult = z.infer<typeof CloudLoginPollResult>;
+
+// Homes this account owns on its server that this computer hasn't opened.
+export const CloudSyncedHomesResult = z.object({
+  homes: z.array(
+    z.object({ workspaceId: z.string().min(1), name: z.string().nullable(), relayUrl: z.string() }),
+  ),
+});
+export type CloudSyncedHomesResult = z.infer<typeof CloudSyncedHomesResult>;
 
 export const CloudStatusPayload = z.object({
   workspaceId: WORKSPACE_ID.optional(),
@@ -4573,6 +4588,7 @@ export type DismissShareHandoffPayload = z.infer<typeof DismissShareHandoffPaylo
 export const CloudEnableSyncPayload = z.object({
   workspaceId: WORKSPACE_ID,
   passphrase: z.string().optional(),
+  loginAttempt: z.number().int().positive().optional(),
 });
 export type CloudEnableSyncPayload = z.infer<typeof CloudEnableSyncPayload>;
 
@@ -9186,6 +9202,15 @@ export const serverAccountOperations = {
     result: CloudAccountUsageResult,
     guard: "trusted-sender",
   },
+  // Homes this account owns on its server that this computer hasn't opened.
+  listCloudSyncedHomes: {
+    capabilityId: "account.homes.list",
+    scope: "device",
+    channel: "desktop:cloud-synced-homes",
+    payload: z.object({}).strict(),
+    result: CloudSyncedHomesResult,
+    guard: "trusted-sender",
+  },
   // Runs a disconnect that failed after a deletion again.
   retryServerAccountDisconnect: {
     capabilityId: "account.delete",
@@ -9430,7 +9455,7 @@ export interface DohcDesktopBridge
   getSitePackage(payload: SitePackagePayload): Promise<SitePackageResult>;
   openExternalUrl(payload: OpenExternalUrlPayload): Promise<void>;
   cloudLoginStart(payload: CloudLoginStartPayload): Promise<CloudLoginStartResult>;
-  cloudLoginPoll(): Promise<CloudLoginPollResult>;
+  cloudLoginPoll(payload?: CloudLoginPollPayload): Promise<CloudLoginPollResult>;
   cloudStatus(payload?: CloudStatusPayload): Promise<CloudStatusResult>;
   cloudLogout(): Promise<void>;
   onShareHandoffStatus(listener: (status: ShareHandoffStatus) => void): () => void;

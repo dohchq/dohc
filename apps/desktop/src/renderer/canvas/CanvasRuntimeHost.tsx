@@ -1096,7 +1096,7 @@ function RuntimeInner(props: {
         void refreshCloudStatus();
         refreshSyncStatus();
       },
-      onConnect: () => props.openConnectServer(),
+      onConnect: (serverUrl?: string) => props.openConnectServer(serverUrl),
       signInExpired: syncStatus?.state === "sign-in-expired",
       protectedFiles: syncStatus?.protectedFiles,
       protectedFilesConfirmed: syncStatus?.protectedFilesConfirmed,

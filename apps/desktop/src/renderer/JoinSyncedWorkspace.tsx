@@ -7,6 +7,7 @@ import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { bridge } from "./bridge";
 import { CloudLogin } from "./CloudLogin";
+import { SyncedHomesList } from "./settings/SyncedHomesList";
 import type { WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import type { ConnectionNoticeHost } from "./shell/connectionNotices";
 import { FieldError, IconButton, PrimaryButton, RetryRow } from "./ui/controls";
@@ -24,7 +25,8 @@ type Gate =
   // signed in. The notice carries the words; step one offers Try again.
   | { kind: "check-failed" }
   | { kind: "signed-out" }
-  | { kind: "signed-in"; email: string };
+  // `account` names the server and user, so a switch shows as one.
+  | { kind: "signed-in"; email: string; account: string };
 
 // Each field's error as of its last check, when focus left it or the person
 // pressed Join. Editing a field clears its own.
@@ -82,7 +84,11 @@ export function JoinSyncedWorkspace(
         if (!sessionRef.isCurrent(session)) return;
         setGate(
           status.connected
-            ? { kind: "signed-in", email: status.email ?? "" }
+            ? {
+                kind: "signed-in",
+                email: status.email ?? "",
+                account: status.sessionKey ?? status.email ?? "",
+              }
             : { kind: "signed-out" },
         );
       })
@@ -131,6 +137,18 @@ export function JoinSyncedWorkspace(
 
   function setFieldError(field: keyof FieldErrors, message: string | undefined) {
     setFieldErrors((errors) => ({ ...errors, [field]: message }));
+  }
+
+  // Typed or picked, another code starts over: a passphrase or folder asked
+  // for the last one doesn't carry to this one.
+  function selectCode(nextCode: string) {
+    setCode(nextCode);
+    setNeedsPassphrase(false);
+    setUsedFolder(null);
+    setPassphrase("");
+    setPassphraseTouched(false);
+    setFieldErrors(({ folder: folderError }) => ({ folder: folderError }));
+    setError(null);
   }
 
   async function chooseFolder() {
@@ -265,6 +283,9 @@ export function JoinSyncedWorkspace(
           state={fieldState}
           labelFor="join-sync-code"
         >
+          {gate.kind === "signed-in" ? (
+            <SyncedHomesList account={gate.account} disabled={joining} onPick={selectCode} />
+          ) : null}
           <input
             ref={codeField}
             id="join-sync-code"
@@ -272,13 +293,7 @@ export function JoinSyncedWorkspace(
             value={code}
             onChange={(event) => {
               setCodeTouched(true);
-              setCode(event.currentTarget.value);
-              setNeedsPassphrase(false);
-              setUsedFolder(null);
-              setPassphrase("");
-              setPassphraseTouched(false);
-              setFieldErrors(({ folder: folderError }) => ({ folder: folderError }));
-              setError(null);
+              selectCode(event.currentTarget.value);
             }}
             onBlur={() => {
               if (!codeTouched && code.trim() === "") return;

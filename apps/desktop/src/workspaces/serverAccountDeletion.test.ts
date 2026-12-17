@@ -135,6 +135,19 @@ describe("server account deletion", () => {
     expect(h.disconnect).toHaveBeenCalledTimes(3);
   });
 
+  it("passes on the server's words when the account has no password yet", async () => {
+    const h = await reviewed(() =>
+      json(400, {
+        code: "PASSWORD_NOT_SET",
+        message: "Set a password first to confirm account deletion.",
+      }),
+    );
+    await expect(h.deletion.delete(deleteInput)).rejects.toThrow(
+      /^Set a password first to confirm account deletion\.$/u,
+    );
+    expect(h.disconnect).not.toHaveBeenCalled();
+  });
+
   it("never sends the password after the session moved to another server", async () => {
     const h = await reviewed(() => json(200, { finished: true }));
     h.switchTo({ ...credentials, serverUrl: "https://other.example.test" });
@@ -196,6 +209,9 @@ describe("server account IPC", () => {
       retryDisconnect: vi.fn(async () => undefined),
     };
     const readUsage = vi.fn(async () => ({ status: "unavailable" as const }));
+    const syncedHomes = vi.fn(async () => [
+      { workspaceId: "home-a", name: "Studio", relayUrl: "https://relay.example.test" },
+    ]);
     registerServerAccountIpc<boolean, never>(
       {
         handle: (channel, handler) => {
@@ -210,13 +226,21 @@ describe("server account IPC", () => {
       },
       deletion,
       readUsage,
+      syncedHomes,
     );
     expect([...handlers.keys()]).toEqual([
       serverAccountOperations.previewServerAccountDeletion.channel,
       serverAccountOperations.deleteServerAccount.channel,
       serverAccountOperations.readServerAccountUsage.channel,
+      serverAccountOperations.listCloudSyncedHomes.channel,
       serverAccountOperations.retryServerAccountDisconnect.channel,
     ]);
+    const homes = handlers.get(serverAccountOperations.listCloudSyncedHomes.channel)!;
+    await expect(homes(false, {})).rejects.toThrow("Untrusted sender");
+    expect(syncedHomes).not.toHaveBeenCalled();
+    await expect(homes(true, {})).resolves.toEqual({
+      homes: [{ workspaceId: "home-a", name: "Studio", relayUrl: "https://relay.example.test" }],
+    });
     const preview = handlers.get(serverAccountOperations.previewServerAccountDeletion.channel)!;
     await expect(preview(false, {})).rejects.toThrow("Untrusted sender");
     await expect(preview(true, { server: "https://other.example.test" })).rejects.toThrow();

@@ -167,7 +167,7 @@ const bridge: DohcDesktopBridge = {
     ipcRenderer.invoke(CHANNELS.getSitePackage, payload),
   openExternalUrl: (payload) => ipcRenderer.invoke(CHANNELS.openExternalUrl, payload),
   cloudLoginStart: (payload) => ipcRenderer.invoke(CHANNELS.cloudLoginStart, payload),
-  cloudLoginPoll: () => ipcRenderer.invoke(CHANNELS.cloudLoginPoll),
+  cloudLoginPoll: (payload) => ipcRenderer.invoke(CHANNELS.cloudLoginPoll, payload),
   cloudStatus: (payload) => ipcRenderer.invoke(CHANNELS.cloudStatus, payload),
   cloudLogout: () => ipcRenderer.invoke(CHANNELS.cloudLogout),
   onShareHandoffStatus: (listener) =>

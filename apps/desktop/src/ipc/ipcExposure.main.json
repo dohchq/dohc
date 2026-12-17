@@ -61,6 +61,7 @@
     "desktop:cloud-session-changed",
     "desktop:cloud-status",
     "desktop:cloud-stop-sync",
+    "desktop:cloud-synced-homes",
     "desktop:collection-automations-changed",
     "desktop:collection-copies-left-changed",
     "desktop:collection-copy-changed",

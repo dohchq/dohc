@@ -116,6 +116,7 @@ async function harness() {
     start: vi.fn<CloudLogin["start"]>(async () => ({
       userCode: "ABCD",
       verificationUri: "https://account.example.test/verify",
+      attempt: 1,
     })),
     poll: vi.fn<CloudLogin["poll"]>(async () => ({ status: "pending" })),
     status: vi.fn<CloudLogin["status"]>(async () => ({
@@ -123,6 +124,7 @@ async function harness() {
       email: credentials.email,
     })),
     credentials: vi.fn<CloudLogin["credentials"]>(async () => credentials),
+    completedAttempt: vi.fn<CloudLogin["completedAttempt"]>(async () => 1),
     logout: vi.fn(async () => {
       steps.push("logout");
     }),
@@ -723,7 +725,10 @@ it("keeps resume pinned to the original paused owner", async () => {
 it("passes confirmAccountSwitch into cloudLogin.poll before credentials are saved", async () => {
   const h = await harness();
   h.login.poll.mockImplementationOnce(
-    async (options?: { confirmCredentials?: (c: typeof credentials) => Promise<boolean> }) => {
+    async (options?: {
+      attempt?: number;
+      confirmCredentials?: (c: typeof credentials) => Promise<boolean>;
+    }) => {
       const ok = await options?.confirmCredentials?.(credentials);
       if (!ok) {
         throw new Error(
@@ -739,4 +744,27 @@ it("passes confirmAccountSwitch into cloudLogin.poll before credentials are save
   );
   expect(h.confirmAccountSwitch).toHaveBeenCalledOnce();
   expect(h.stop).not.toHaveBeenCalled();
+});
+
+it("reports a paused workspace's bound server URL in cloud status", async () => {
+  const h = await harness();
+  h.workspace.pausedRemote = {
+    serverUrl: "https://self-host.example.test",
+    ownerUserId: credentials.userId,
+  };
+  h.login.status.mockResolvedValue({ connected: false });
+  await expect(h.invoke(CHANNELS.cloudStatus, { workspaceId: "existing" })).resolves.toMatchObject({
+    workspaceSynced: false,
+    workspaceServerUrl: "https://self-host.example.test",
+  });
+});
+
+it("refuses enrollment when another sign-in replaced the initiating login attempt", async () => {
+  const h = await harness();
+  h.login.completedAttempt.mockResolvedValue(2);
+  await expect(
+    h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing", loginAttempt: 1 }),
+  ).rejects.toThrow("another sign-in replaced this session");
+  expect(h.claim).not.toHaveBeenCalled();
+  expect(h.setRemote).not.toHaveBeenCalled();
 });

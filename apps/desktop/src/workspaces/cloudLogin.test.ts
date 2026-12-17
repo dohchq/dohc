@@ -152,6 +152,31 @@ describe("cloud device-flow login", () => {
     });
   });
 
+  it("answers a poll that names its sign-in only for that sign-in", async () => {
+    const store = memoryStore();
+    const { impl, calls } = fakeFetch({
+      "/api/auth/device/code": () => ({ body: DEVICE }),
+      "/api/auth/device/token": () => ({ body: { access_token: "session-token-xyz" } }),
+      "/api/auth/get-session": () => ({
+        body: { user: { email: "ice@dohc.test", id: "usr_ice" } },
+      }),
+    });
+    const login = createCloudLogin({ store, fetch: impl });
+    const first = await login.start("https://cloud.test");
+    const second = await login.start("https://cloud.test");
+    expect(second.attempt).not.toBe(first.attempt);
+    const before = calls.length;
+    await expect(login.poll({ attempt: first.attempt })).rejects.toThrow(
+      "Server sign-in was cancelled.",
+    );
+    expect(calls.length).toBe(before);
+    expect(store.saved).toBeNull();
+    expect(await login.poll({ attempt: second.attempt })).toEqual({
+      status: "complete",
+      email: "ice@dohc.test",
+    });
+  });
+
   it("captures the Better Auth user id as the OPAQUE reactor identity (never the email)", async () => {
     // Security: the reactor author key is a replicated CRDT cell key, so
     // it must be the opaque Better Auth user id, never the raw email (PII would

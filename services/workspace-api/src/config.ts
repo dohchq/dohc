@@ -3,6 +3,7 @@ import {
   readAnalyticsEnvConfig,
   type ServiceAnalyticsConfig,
 } from "@dohc/service-http/telemetry";
+import type { SignInProviders } from "@dohc/workspace-auth/betterAuth";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { normalizeEmail } from "@dohc/workspace-auth/signUp";
 import {
@@ -56,6 +57,8 @@ export interface WorkspaceApiConfig {
   descriptor: ServerDescriptor;
   smtp: SmtpSettings | null;
   emailTransport: EmailTransport;
+  /** The sign-in buttons beside the password form. */
+  signIn: SignInOptions;
   /** Proxy addresses whose X-Forwarded-For this server may believe. */
   trustedProxies: Set<string>;
   /** The device-approval impersonation seam (development and test only). */
@@ -66,6 +69,12 @@ export interface WorkspaceApiConfig {
   signUp: ClosedSignUp | null;
   /** Optional unlinkable server analytics. Null when unset (off by default). */
   analytics: ServiceAnalyticsConfig | null;
+}
+
+/** The ways to sign in this server offers besides a password. */
+export interface SignInOptions {
+  providers: SignInProviders;
+  magicLink: boolean;
 }
 
 const DEFAULT_PORT = 1786;
@@ -156,12 +165,36 @@ export function readConfig(env: NodeJS.ProcessEnv): WorkspaceApiConfig {
     },
     smtp,
     emailTransport,
+    signIn: readSignInProviders(env, emailTransport),
     trustedProxies: readTrustedProxies(env.DOHC_AUTH_TRUSTED_PROXIES),
     testAuthSeam,
     crashReports: readSwitch(env.DOHC_CRASH_REPORTS, "DOHC_CRASH_REPORTS"),
     signUp: readSignUp(env.DOHC_SIGN_UP_EMAILS, env.WORKSPACE_API_RELAY_URL),
     analytics,
   };
+}
+
+// Each provider is on only with both its client ID and secret. Half of a pair
+// stops the server, naming the missing variable.
+export function readSignInProviders(
+  env: NodeJS.ProcessEnv,
+  emailTransport: EmailTransport,
+): SignInOptions {
+  const providers: SignInProviders = {};
+  for (const [provider, prefix] of [
+    ["google", "DOHC_AUTH_GOOGLE"],
+    ["github", "DOHC_AUTH_GITHUB"],
+  ] as const) {
+    const clientId = env[`${prefix}_CLIENT_ID`]?.trim() ?? "";
+    const clientSecret = env[`${prefix}_CLIENT_SECRET`]?.trim() ?? "";
+    if (!clientId && !clientSecret) continue;
+    if (!clientId || !clientSecret)
+      throw new ConfigError(
+        `${prefix}_${clientId ? "CLIENT_SECRET" : "CLIENT_ID"} must be set with ${prefix}_${clientId ? "CLIENT_ID" : "CLIENT_SECRET"}.`,
+      );
+    providers[provider] = { clientId, clientSecret };
+  }
+  return { providers, magicLink: emailTransport !== "none" };
 }
 
 function readSignUp(emails: string | undefined, relayUrl: string | undefined): ClosedSignUp | null {
