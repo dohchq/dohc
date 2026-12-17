@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDatasetBlobStore, moveInlineDatasetFiles } from "./dataset-blobs.js";
+import { APP_BACKEND_OPERATION_FILES } from "@dohc/security-contract/app-backend";
+import {
+  createDatasetBlobStore,
+  moveInlineDatasetFiles,
+  operationFiles,
+  type StagedDatasetFiles,
+} from "./dataset-blobs.js";
 
 vi.mock("node:fs", async (load) => {
   const fs = await load<typeof import("node:fs")>();
@@ -245,4 +251,107 @@ it("moves bytes an older store kept inline, then drops the column, once", async 
   expect(await read(f.blobs.open("w", { sha256: sha(PNG), byteLength: PNG.byteLength }))).toEqual(
     PNG,
   );
+});
+
+function attachable(
+  rows: Record<string, { own: boolean; attached?: number; expiresAtMs: number }>,
+) {
+  const attached: Array<[string, number]> = [];
+  const files: Pick<StagedDatasetFiles, "get" | "attach"> = {
+    get(fileId) {
+      const row = rows[fileId];
+      return (
+        row && {
+          file: {
+            fileId,
+            name: `${fileId}.png`,
+            contentType: "image/png",
+            byteLength: 1,
+            sha256: sha(fileId),
+          },
+          own: row.own,
+          attached: row.attached !== undefined,
+          expiresAtMs: row.expiresAtMs,
+        }
+      );
+    },
+    attach(fileId, revision, now) {
+      const row = rows[fileId];
+      if (!row || (row.attached === undefined && row.expiresAtMs <= now)) return false;
+      row.attached ??= revision;
+      attached.push([fileId, revision]);
+      return true;
+    },
+  };
+  return { files, attached };
+}
+const app = { caller: { kind: "owner", userId: "o" }, appId: "app" } as const;
+const owner = { caller: { kind: "owner", userId: "o" } } as const;
+const refuse = (reason: string, message: string) => Object.assign(new Error(message), { reason });
+const id = (name: string) => name.padEnd(16, "x");
+
+it("offers a write only the files its caller may attach, wherever the input names them", () => {
+  const rows = {
+    [id("mine")]: { own: true, expiresAtMs: 2000 },
+    [id("theirs")]: { own: false, expiresAtMs: 2000 },
+    [id("old")]: { own: true, expiresAtMs: 500 },
+    [id("kept")]: { own: false, attached: 3, expiresAtMs: 500 },
+  };
+  const input = {
+    a: id("mine"),
+    list: [id("theirs"), { deep: id("old") }],
+    b: id("kept"),
+    c: "short",
+  };
+  const names = (authority: typeof app | typeof owner) =>
+    operationFiles(attachable(rows).files, authority, input, () => 1000, refuse).files.map(
+      (file) => file.fileId,
+    );
+  expect(names(app)).toEqual([id("mine")]);
+  expect(names(owner)).toEqual([id("mine"), id("theirs"), id("kept")]);
+});
+
+it("refuses a write that names more files than one action attaches", () => {
+  const rows = Object.fromEntries(
+    Array.from({ length: APP_BACKEND_OPERATION_FILES + 1 }, (_, n) => [
+      id(`f${n}`),
+      { own: true, expiresAtMs: 2000 },
+    ]),
+  );
+  expect(() =>
+    operationFiles(attachable(rows).files, app, Object.keys(rows), () => 1000, refuse),
+  ).toThrow(
+    expect.objectContaining({
+      reason: "tooMany",
+      message: `An action can attach at most ${APP_BACKEND_OPERATION_FILES} files.`,
+    }),
+  );
+});
+
+it("attaches at commit only captured files that are still the caller's and not expired", () => {
+  const rows: Record<string, { own: boolean; attached?: number; expiresAtMs: number }> = {
+    [id("a")]: { own: true, expiresAtMs: 2000 },
+    [id("b")]: { own: true, expiresAtMs: 2000 },
+    [id("c")]: { own: true, expiresAtMs: 2000 },
+    [id("later")]: { own: true, expiresAtMs: 2000 },
+  };
+  const { files, attached } = attachable(rows);
+  let now = 1000;
+  const write = operationFiles(files, app, [id("a"), id("b"), id("c")], () => now, refuse);
+  const reason = (ids: string[]) => {
+    try {
+      write.attach(7, ids);
+    } catch (error) {
+      return (error as { reason?: string }).reason;
+    }
+  };
+  expect(reason([id("later")])).toBe("unavailable");
+  delete rows[id("b")];
+  expect(reason([id("b")])).toBe("unavailable");
+  now = 2500;
+  expect(reason([id("c")])).toBe("expired");
+  rows[id("a")]!.attached = 4;
+  expect(reason([id("a")])).toBeUndefined();
+  expect(attached).toEqual([[id("a"), 7]]);
+  expect(rows[id("a")]!.attached).toBe(4);
 });
