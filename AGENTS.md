@@ -35,6 +35,15 @@ Start with a concrete job. Let people do it directly, delegate it to their agent
 - Preserve decisions people explicitly ask to keep, within the scope they chose. Show conflicts. Moving one shift does not set a weekly rule.
 - Make it easy to see what changed and what still needs a decision. Distinguish a draft from a published result and an agent's report from an action dohc can verify.
 
+## Keep work seamless
+
+Ask your agent to build something. It builds it. You use it. If dohc needs more babysitting than a folder and the same agent, the design is wrong.
+
+- **Enforce safety in the runtime, not with pop-ups.** Mandatory review screens, checkboxes, and confirmation dialogs train people to click through without reading, weakening the rare moments when a decision truly matters. Rely on isolation, explicit connections, history, and undo instead of blocking routine or reversible actions.
+- **Trust the intent a person already expressed.** Asking an agent to build or update an app or list, opening your own folder, or accepting a collaborator's invitation already carries intent. Let apps, lists, and automations evolve freely inside their existing boundaries without asking again on every edit. Prompt only when access widens, reaches another person's private data, spends credentials, or publishes externally.
+- **Do not second-guess the user's agent.** People already choose how much freedom to give their agents. Never hobble dohc's own Room or connected agents with duplicate permission prompts, extra autonomy modes, or artificial walls that force manual handoffs for routine work.
+- **Protect people from each other, not from themselves.** Someone's own local and synced homes should feel effortless and hands-free. Draw firm boundaries where one person's change could affect another person's private records, secrets, or accounts—never punish people for syncing their own devices.
+
 ## Product boundaries
 
 Get human approval before breaking a boundary or invariant.
