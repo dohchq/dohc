@@ -454,7 +454,6 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
   const undo = !!preparation?.candidate.restore;
   const requiresConfirm =
     !undo &&
-    !namesOnly &&
     (hasDangerConfirm ||
       !preservesAccess ||
       hasAffectedBoundApps ||

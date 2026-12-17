@@ -234,6 +234,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const [viewingPending, setViewingPending] = useState(false);
   // True, or the type of the new field the dialog opens on.
   const [editingFields, setEditingFields] = useState<boolean | "date">(false);
+  const [refreshingFields, setRefreshingFields] = useState(false);
   // A failed field change that Try again prepares once the page read the Collection again.
   const [fieldRetry, setFieldRetry] = useState<{ change: DatasetSchemaChange } | null>(null);
   const [customizing, setCustomizing] = useState(false);
@@ -1072,8 +1073,16 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onTransferCsv={mayTransfer ? () => setTransferringCsv(true) : undefined}
           onPasteRows={mayTransfer ? pasteRows : undefined}
           onPendingResponses={owner && !copy?.offline ? () => setViewingPending(true) : undefined}
-          onReviewSchema={governs && !copy?.offline ? () => setEditingFields(true) : undefined}
-          onAddDateField={governs && !copy?.offline ? () => setEditingFields("date") : undefined}
+          onReviewSchema={
+            governs && !copy?.offline && !refreshingFields
+              ? () => setEditingFields(true)
+              : undefined
+          }
+          onAddDateField={
+            governs && !copy?.offline && !refreshingFields
+              ? () => setEditingFields("date")
+              : undefined
+          }
           onCustomize={automations.collectionPath !== null ? () => setCustomizing(true) : undefined}
           onManageAccess={owner && !copy?.offline ? () => setManagingAccess(true) : undefined}
           onExportRecovery={owner && !copy?.offline ? () => setExportingRecovery(true) : undefined}
@@ -1310,7 +1319,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onClose={() => setCustomizing(false)}
         />
       )}
-      {editingFields && (
+      {editingFields && !refreshingFields && (
         <CollectionFieldsDialog
           canvas={!!props.placementView}
           workspaceId={workspaceId}
@@ -1362,10 +1371,17 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
               throw Error("dohc could not prepare this field change.");
             return result;
           }}
-          onApprove={approveChange(undefined, () => {
-            setEditingFields(false);
-            setFieldRetry(null);
-          })}
+          onApprove={async (input, signal) => {
+            setRefreshingFields(true);
+            try {
+              await approveChange(undefined, () => {
+                setEditingFields(false);
+                setFieldRetry(null);
+              })(input, signal);
+            } finally {
+              if (pageOpen.current) setRefreshingFields(false);
+            }
+          }}
           onDiscard={discardChange}
         />
       )}

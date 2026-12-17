@@ -527,7 +527,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           ? "Undo from History."
           : "Undo from History until a record is saved.";
         props.onNotice?.(`${directApplySummary(change)}. ${recovery}`);
-        props.onClose();
+        if (active.current && !abort.signal.aborted) props.onClose();
         return;
       }
       setReview({ preparation, change });

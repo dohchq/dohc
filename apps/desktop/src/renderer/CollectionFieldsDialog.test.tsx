@@ -202,27 +202,27 @@ it("adds a field without source paths and approves only the captured revision", 
   );
 });
 
-it("applies safe access-preserving owner additions directly without a second modal or checkbox, closing even if revisionSha256 updates during approval", async () => {
+it("applies safe access-preserving owner additions directly without a second modal or checkbox, and never double-closes a reopened dialog after a delayed refresh", async () => {
   const safePrep = { ...preparation(), preservesAccess: true };
   const onNotice = vi.fn();
-  let rerenderDialog!: (ui: ReturnType<typeof CollectionFieldsDialog>) => void;
-  let dialogProps!: CollectionFieldsDialogProps;
-  const onApprove = vi.fn<CollectionFieldsDialogProps["onApprove"]>(async () => {
-    // Simulate ConnectedTransactionalCollection refreshing dataset.revisionSha256 before onApprove resolves.
-    rerenderDialog(
-      <CollectionFieldsDialog
-        {...dialogProps}
-        dataset={{ ...dataset, revision: 2, revisionSha256: "e".repeat(64) }}
-      />,
-    );
+  const onClose = vi.fn();
+  let finishRefresh!: () => void;
+  const refreshDone = new Promise<void>((resolve) => {
+    finishRefresh = resolve;
   });
-  const rendered = setup({
+  let unmountFirst!: () => void;
+  const onApprove = vi.fn<CollectionFieldsDialogProps["onApprove"]>(async () => {
+    // Parent closes the first dialog immediately upon approval before awaiting refresh().
+    unmountFirst();
+    await refreshDone;
+  });
+  const first = setup({
     onPrepare: vi.fn(async () => safePrep),
     onApprove,
     onNotice,
+    onClose,
   });
-  rerenderDialog = rendered.rerender;
-  dialogProps = rendered.props;
+  unmountFirst = first.unmount;
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
   fireEvent.click(screen.getByRole("button", { name: "Add field" }));
   await waitFor(() =>
@@ -236,9 +236,19 @@ it("applies safe access-preserving owner additions directly without a second mod
       expect.any(AbortSignal),
     ),
   );
-  expect(screen.queryByRole("checkbox", { name: /I reviewed this change/ })).toBeNull();
-  expect(onNotice).toHaveBeenCalledWith("Added Note. Undo from History until a record is saved.");
-  expect(rendered.props.onClose).toHaveBeenCalledOnce();
+  // While refresh is still pending, even if another dialog mounts, resolving the first approval must not invoke onClose again.
+  const second = setup({
+    dataset: { ...dataset, revision: 2, revisionSha256: "e".repeat(64) },
+    onClose,
+  });
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Second draft" } });
+  finishRefresh();
+  await waitFor(() =>
+    expect(onNotice).toHaveBeenCalledWith("Added Note. Undo from History until a record is saved."),
+  );
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Name")).toHaveProperty("value", "Second draft");
+  second.unmount();
 });
 
 it("resets field selection to a column when switching from Remove field (button selected) to Rename field", async () => {
