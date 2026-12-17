@@ -1117,7 +1117,8 @@ function Desk({
         const focus = placed.focus;
         if (focus && selected.current === canvas) {
           setActive(focus.id);
-          if (intent === "edit" && placed.layout !== now) {
+          // A newer note took over the typing, and its editor takes focus.
+          if (intent === "edit" && placed.layout !== now && !hold?.replaced) {
             // Library returns focus to Add. Space must not reopen it while the editor loads.
             const target = document.activeElement;
             if (target instanceof HTMLElement && target.matches(".cv-add-button")) target.blur();

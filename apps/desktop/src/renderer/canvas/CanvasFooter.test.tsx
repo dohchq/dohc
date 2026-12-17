@@ -101,3 +101,14 @@ it("lets no earlier note take or end a newer note's typing", async () => {
   type("ck");
   expect(takeTypeAhead(newer)).toBe("Pick");
 });
+
+it("tells a note placed after a newer one started that the newer one takes focus", async () => {
+  let created!: (file: { path: string }) => void;
+  const ctx = context(() => new Promise((resolve) => (created = resolve)));
+  const creating = createMarkdown(ctx);
+  const newer = holdTypeAhead();
+  created({ path: "canvas-1/Untitled.md" });
+  await creating;
+  expect((ctx.open.mock.calls[0]![3] as TypeAheadHold).replaced).toBe(true);
+  expect(newer.replaced).toBe(false);
+});

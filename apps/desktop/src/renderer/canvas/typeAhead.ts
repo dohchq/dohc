@@ -9,12 +9,16 @@
 const HOLD_MS = 5_000;
 const FIELD = "input, textarea, select, [contenteditable]:not([contenteditable=false])";
 
-export type TypeAheadHold = { text: string; end: () => void };
+// `replaced`: a newer note asked for typing, so this note no longer takes focus.
+export type TypeAheadHold = { text: string; replaced: boolean; end: () => void };
 let held: TypeAheadHold | null = null;
 
 export function holdTypeAhead(): TypeAheadHold {
-  held?.end();
-  const hold = { text: "", end };
+  if (held) {
+    held.replaced = true;
+    held.end();
+  }
+  const hold = { text: "", replaced: false, end };
   const timer = setTimeout(end, HOLD_MS);
   function onKey(event: KeyboardEvent) {
     if (event.target instanceof Element && event.target.closest(FIELD)) return end();
