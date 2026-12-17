@@ -958,6 +958,156 @@ describe("workspaceActivity cloud sync nudge", () => {
     await activity.stopAll();
   });
 
+  // A missing folder that comes back: History, the kept-copy lists and file
+  // watching each failed during the outage and read again only afterward.
+  function returningFolder(retryHistoryCapture: () => Promise<void>) {
+    let hooks!: WorkspaceCaptureHooks;
+    let observation!: WorkspaceObservationCallbacks;
+    const listKeptCopies = vi.fn(async () => {
+      hooks.onOutsideWriteCopies?.([], null);
+      hooks.onProtectedCopies?.([], null);
+    });
+    const retryWatching = vi.fn(async () => observation.degraded(null));
+    const activity = createWorkspaceActivity(vi.fn(), {
+      folderCheckMs: 20,
+      observationFor: (_workspace, callbacks) => {
+        observation = callbacks;
+        return { ...idleObservation(_workspace, callbacks), retry: retryWatching };
+      },
+      captureFor: (_workspace, captureHooks) => {
+        hooks = captureHooks;
+        return {
+          shareView: false,
+          capture: {
+            start: vi.fn(),
+            observeFileEvents: vi.fn(),
+            settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
+            stop: vi.fn(async () => undefined),
+            retryHistoryCapture: vi.fn(retryHistoryCapture),
+            listKeptCopies,
+          } as never,
+        };
+      },
+    });
+    const loseFolder = async () => {
+      await rm(root, { recursive: true, force: true });
+      await vi.waitFor(() =>
+        expect(activity.getStatus("activity-test").workspaceFolderMissing).toBe(true),
+      );
+      hooks.onCaptureOutcome("other");
+      observation.degraded("unavailable");
+      hooks.onOutsideWriteCopies?.(null, "The folder is gone.");
+      hooks.onProtectedCopies?.(null, "The folder is gone.");
+    };
+    const expectQuiet = () => {
+      const status = activity.getStatus("activity-test");
+      expect(status.workspaceFolderMissing).toBeUndefined();
+      expect(status.historyCaptureFailed).toBeUndefined();
+      expect(status.fileObservationFailure).toBeUndefined();
+      expect(status.outsideWriteCopyReadError).toBeNull();
+      expect(status.protectedCopyReadError).toBeNull();
+    };
+    // Reading file watching again is a catch-up's last step. Once the
+    // catch-up ends, the rows are clear and a new watcher failure shows.
+    const expectCaughtUp = async (catchUps: number) => {
+      await vi.waitFor(() => expect(retryWatching).toHaveBeenCalledTimes(catchUps));
+      expectQuiet();
+      observation.degraded("read-failed");
+      expect(activity.getStatus("activity-test").fileObservationFailure).toBe("read-failed");
+    };
+    return { activity, hooks: () => hooks, retryWatching, loseFolder, expectQuiet, expectCaughtUp };
+  }
+
+  it("lets a missing folder's cover reload once the folder is back, without the outage's rows", async () => {
+    let restarted!: () => void;
+    const restart = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          restarted = resolve;
+        }),
+    );
+    const folder = returningFolder(restart);
+    await folder.activity.open(workspace());
+    await folder.loseFolder();
+
+    await mkdir(root);
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
+    // History has not restarted, yet the cover can reload.
+    folder.expectQuiet();
+    // A store this build can't open still says so while dohc catches up.
+    folder.hooks().onCaptureOutcome("migrated-by-newer-build", "newer");
+    expect(folder.activity.getStatus("activity-test").engineStoreRefused).toBe(
+      "migrated-by-newer-build",
+    );
+    folder.hooks().onCaptureOutcome("other");
+    folder.expectQuiet();
+
+    folder.hooks().onCaptureOutcome(null);
+    restarted();
+    await folder.expectCaughtUp(1);
+    expect(restart).toHaveBeenCalledOnce();
+    await folder.activity.stopAll();
+  });
+
+  it("shows what is still wrong once the returned folder's catch-up runs out of tries", async () => {
+    let tries = 0;
+    let tryAgain!: () => void;
+    const secondTry = new Promise<void>((resolve) => {
+      tryAgain = resolve;
+    });
+    const restart = vi.fn(async () => {
+      if (++tries === 2) await secondTry;
+      throw new HistoryStillPausedError([]);
+    });
+    const folder = returningFolder(restart);
+    await folder.activity.open(workspace());
+    await folder.loseFolder();
+
+    await mkdir(root);
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(2));
+    folder.expectQuiet();
+    tryAgain();
+    await vi.waitFor(
+      () => expect(folder.activity.getStatus("activity-test").historyCaptureFailed).toBe(true),
+      { timeout: 5_000 },
+    );
+    expect(restart).toHaveBeenCalledTimes(15);
+    expect(folder.activity.getStatus("activity-test").workspaceFolderMissing).toBeUndefined();
+    await folder.activity.stopAll();
+  });
+
+  it("reports the folder missing again at once while a catch-up is still running", async () => {
+    let restarted!: () => void;
+    const restart = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          restarted = resolve;
+        }),
+    );
+    const folder = returningFolder(restart);
+    await folder.activity.open(workspace());
+    await folder.loseFolder();
+    await mkdir(root);
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
+
+    await rm(root, { recursive: true, force: true });
+    await vi.waitFor(() =>
+      expect(folder.activity.getStatus("activity-test").workspaceFolderMissing).toBe(true),
+    );
+    // The overtaken catch-up ends late and must not lift the cover.
+    folder.hooks().onCaptureOutcome(null);
+    restarted();
+    expect(folder.activity.getStatus("activity-test").workspaceFolderMissing).toBe(true);
+
+    await mkdir(root);
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(2));
+    folder.expectQuiet();
+    expect(folder.retryWatching).not.toHaveBeenCalled();
+    restarted();
+    await folder.expectCaughtUp(1);
+    await folder.activity.stopAll();
+  });
+
   it("publishes a store refusal, clears it on recovery, and notifies only on transitions", async () => {
     let hooks: WorkspaceCaptureHooks | null = null;
     const notify = vi.fn();
