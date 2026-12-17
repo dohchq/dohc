@@ -308,7 +308,7 @@ test("@ui-audit capture baseline screenshots", async () => {
     file = await openHomeFile(page, "Trip to Kyoto.md");
     await file.getByTestId("file-share").click();
     const share = page.getByTestId("share-dialog");
-    await expect(share).toBeVisible();
+    await expect(share.getByTitle("Trip to Kyoto.md")).toBeVisible();
     await shoot(page, "26-share-dialog");
     await page.keyboard.press("Escape");
     await expect(share).toHaveCount(0);
@@ -353,6 +353,8 @@ test("@ui-audit capture baseline screenshots", async () => {
     await openSearch.click();
     await searchBox.fill("kyoto");
     await expect(search.locator(".cv-add-entry").first()).toBeVisible({ timeout: 10_000 });
+    // Files list at once; apps and tables are read fresh each time Search opens.
+    await expect(search.getByRole("status")).toHaveCount(0);
     await shoot(page, "07-search");
     await page.keyboard.press("Escape");
     await expect(search).toHaveCount(0);
@@ -421,10 +423,13 @@ test("@ui-audit capture baseline screenshots", async () => {
     await shoot(page, "27-toast");
     await page.getByTestId("notice-center-toggle").click();
     const notices = page.getByRole("dialog", { name: "Notices", exact: true });
-    await expect(notices.locator("[data-notice-row]").first()).toBeVisible();
+    await expect(
+      notices.locator("[data-notice-row]").filter({ hasText: "Removed from canvas" }),
+    ).toBeVisible();
     await shoot(page, "28-notices");
     await page.getByTestId("notice-center-toggle").click();
     await expect(notices).toHaveCount(0);
+    await expect(toast).toHaveCount(0);
 
     await writeWorkspaceFiles(temp, [
       {
@@ -482,12 +487,17 @@ test("@ui-audit capture baseline screenshots", async () => {
       canvasWidget(
         page,
         "Every day of the Kyoto trip, with bookings, tickets and the open questions",
-      ),
-    ).toBeVisible();
+      ).getByRole("heading", { name: "Every day", exact: true }),
+    ).toBeVisible({ timeout: 20_000 });
+    await expect(canvasWidget(page, DAY_TITLES[0]!).getByText("The first day.")).toBeVisible({
+      timeout: 20_000,
+    });
     await shoot(page, "36-canvas-widgets");
     await openSearch.click();
     await searchBox.fill("arashiyama");
     await expect(search.locator(".cv-add-entry").first()).toBeVisible({ timeout: 10_000 });
+    // Files list at once; apps and tables are read fresh each time Search opens.
+    await expect(search.getByRole("status")).toHaveCount(0);
     await shoot(page, "37-search-long");
     await page.keyboard.press("Escape");
     await expect(search).toHaveCount(0);

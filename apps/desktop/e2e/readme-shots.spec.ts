@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { cp, mkdir, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { readmeShotsSeed } from "./fixtures/readmeShotsSeed";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli } from "./helpers/dohcCli";
 import {
@@ -12,7 +11,6 @@ import {
   placeCanvasApp,
   waitForWorkspaceFile,
   widgetMenu,
-  writeWorkspaceFiles,
 } from "./helpers/workspace";
 
 const SHOT_DIR = process.env.README_SHOT_DIR ?? "";
@@ -73,7 +71,6 @@ test("@readme-shots capture the README screenshots", async () => {
   const workspace = { ...temp, rootPath: join(temp.baseDir, "Riverside Pickleball Club") };
   let desktop: Desktop | null = null;
   try {
-    await writeWorkspaceFiles(workspace, readmeShotsSeed);
     await cp(
       resolve(desktopRoot, "../../examples/tournament"),
       join(workspace.rootPath, "tournament"),
