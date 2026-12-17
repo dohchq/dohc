@@ -44,13 +44,31 @@ export function removeDirectMessages(
       db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(marker),
     );
   if (!TABLES.some((table) => exists(db, table)) && !exists(db, FILL)) {
-    if (!marked()) write(() => mark(db));
+    if (marked()) return undefined;
+    // A start that dropped the fill table may have failed before its zeros reached the database file.
+    checkpoint(db);
+    write(() => mark(db));
     return undefined;
   }
-  // Dropping the tables and creating the fill table commit together, so a restart finishes the overwrite.
-  // The fill table comes first: a page freed in the same transaction would keep its old bytes as its root.
+  // With secure_delete on, a page SQLite takes for a table is cleared in full and a page it frees is
+  // overwritten. Without it, a reused page keeps whatever bytes it held before.
+  const previous = ["OFF", "ON", "FAST"][
+    Number(db.prepare("PRAGMA secure_delete").get()!.secure_delete)
+  ];
+  const zeroing = <T>(operation: () => T): T => {
+    db.exec("PRAGMA secure_delete = ON");
+    try {
+      return operation();
+    } finally {
+      db.exec(`PRAGMA secure_delete = ${previous}`);
+    }
+  };
+  // The fill table exists before any table is dropped, so a restart finishes the overwrite. Creating it
+  // zeroes its root and any schema page it splits onto.
+  zeroing(() =>
+    write(() => db.exec(`CREATE TABLE IF NOT EXISTS ${FILL} (zeros BLOB NOT NULL) STRICT`)),
+  );
   write(() => {
-    db.exec(`CREATE TABLE IF NOT EXISTS ${FILL} (zeros BLOB NOT NULL) STRICT`);
     for (const table of TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
   });
   const pageSize = Number(db.prepare("PRAGMA page_size").get()!.page_size);
@@ -70,10 +88,8 @@ export function removeDirectMessages(
   // The zeros reach the database file before the fill table goes, so a failed start finishes next time.
   checkpoint(db);
   // A row of zeros leaves part of some pages unwritten: the fill table's own pages and the end of each
-  // row's last page. With secure_delete on, freeing a page overwrites all of it.
-  const secureDelete = Number(db.prepare("PRAGMA secure_delete").get()!.secure_delete);
-  db.exec("PRAGMA secure_delete = ON");
-  try {
+  // row's last page. Deleting the rows with secure_delete on overwrites every page they held.
+  zeroing(() => {
     const next = db.prepare(`SELECT rowid AS id FROM ${FILL} LIMIT 1`);
     const remove = db.prepare(`DELETE FROM ${FILL} WHERE rowid = ?`);
     for (let row = next.get(); row; row = next.get()) {
@@ -81,14 +97,11 @@ export function removeDirectMessages(
       write(() => remove.run(id));
       checkpoint(db);
     }
-    write(() => {
-      db.exec(`DROP TABLE ${FILL}`);
-      mark(db);
-    });
-  } finally {
-    db.exec(`PRAGMA secure_delete = ${secureDelete}`);
-  }
+    write(() => db.exec(`DROP TABLE ${FILL}`));
+  });
+  // The markers go in only once every zero is in the database file; until then a start retries.
   checkpoint(db);
+  write(() => mark(db));
   return { zeroedBytes };
 }
 

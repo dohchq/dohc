@@ -1,4 +1,5 @@
 import { readFileSync, existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -7,6 +8,7 @@ import {
   purgeAccountRows,
 } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
+import { removeDirectMessages } from "./storage/directMessageRemoval";
 import {
   closeTestStorage,
   closeTestStorages,
@@ -31,6 +33,20 @@ const SECRET = Buffer.from("ana's private photo, sent only to ben");
 const SECRET_TEXT = "a private word for ben";
 const PERSON = "someone-ana-wrote-to-privately";
 const MARKERS = [...DIRECT_MESSAGE_MARKERS, "direct-messages-removed-v1"].sort();
+/** Children first, as the relay drops them. */
+const DROP_ORDER = [
+  "sync_relay_direct_push_deliveries",
+  "sync_relay_direct_message_attachment_receipts",
+  "sync_relay_direct_attachments",
+  "sync_relay_direct_people",
+  "sync_relay_direct_messages",
+  "sync_relay_direct_conversations",
+  "sync_relay_direct_blocks",
+  "sync_relay_direct_revisions",
+  "sync_relay_direct_usage",
+  "sync_relay_direct_attachment_usage",
+  "sync_relay_direct_upload_events",
+];
 
 function seed(db: DatabaseSync): void {
   db.exec(`INSERT INTO sync_relay_workspaces (workspace_id, owner_user_id, created_at_ms) VALUES ('trip', 'ana', 0), ('home', 'ben', 0);
@@ -204,12 +220,8 @@ it("finishes overwriting free pages after a restart that stopped it partway", as
   const path = await oldRelayFile();
   const db = new DatabaseSync(path, { enableForeignKeyConstraints: true });
   // As the first start leaves it if it stops after dropping the tables: their pages free, bytes still on them.
-  db.exec(`CREATE TABLE sync_relay_direct_message_erasure (zeros BLOB NOT NULL) STRICT;
-    DROP TABLE sync_relay_direct_push_deliveries; DROP TABLE sync_relay_direct_message_attachment_receipts;
-    DROP TABLE sync_relay_direct_attachments; DROP TABLE sync_relay_direct_people;
-    DROP TABLE sync_relay_direct_messages; DROP TABLE sync_relay_direct_conversations;
-    DROP TABLE sync_relay_direct_blocks; DROP TABLE sync_relay_direct_revisions; DROP TABLE sync_relay_direct_usage;
-    DROP TABLE sync_relay_direct_attachment_usage; DROP TABLE sync_relay_direct_upload_events;`);
+  db.exec("CREATE TABLE sync_relay_direct_message_erasure (zeros BLOB NOT NULL) STRICT");
+  for (const table of DROP_ORDER) db.exec(`DROP TABLE ${table}`);
   db.exec("INSERT INTO sync_relay_direct_message_erasure VALUES (zeroblob(10))");
   db.close();
   expect(fileHolds(path, SECRET)).toBe(true);
@@ -242,6 +254,57 @@ it("refuses to start while another connection holds old pages, and finishes on t
   closeTestStorage(storage as never);
   expect(fileHolds(path, SECRET)).toBe(false);
 }, 30_000);
+
+it("does not record the deletion while a reader keeps its last zeros out of the database file", async () => {
+  const path = await oldRelayFile();
+  // A reader from before the last step of an earlier start, which dropped everything but failed to checkpoint.
+  const reader = new DatabaseSync(path);
+  reader.exec("BEGIN");
+  reader.prepare("SELECT count(*) FROM sync_relay_workspaces").get();
+  const writer = new DatabaseSync(path);
+  for (const table of DROP_ORDER) writer.exec(`DROP TABLE ${table}`);
+  writer.close();
+  try {
+    expect(() => reopenTestStorage(path)).toThrow(/another connection/u);
+  } finally {
+    reader.exec("ROLLBACK");
+    reader.close();
+  }
+  const storage = reopenTestStorage(path) as unknown as StorageContext;
+  expect(markers(storage.db)).toEqual(MARKERS);
+}, 30_000);
+
+it("leaves no Direct message bytes on a schema page the fill table splits", async () => {
+  // Found by sweeping table counts: here creating the fill table splits sqlite_schema onto a page
+  // that held deleted Direct messages.
+  const fresh = await testStorage();
+  const path = join(dirname(storagePath(fresh)), "schema-split.sqlite");
+  closeTestStorage(fresh);
+  const file = new DatabaseSync(path);
+  file.exec(
+    "PRAGMA journal_mode=WAL; CREATE TABLE sync_relay_migrations (migration_id TEXT PRIMARY KEY, completed_at_ms INTEGER NOT NULL)",
+  );
+  for (let i = 0; i < 55; i += 1)
+    file.exec(`CREATE TABLE filler_${i}_${"x".repeat(40)} (a TEXT, b TEXT, c TEXT, d TEXT)`);
+  file.exec("CREATE TABLE sync_relay_direct_messages (body TEXT); CREATE TABLE keep (v TEXT)");
+  const message = file.prepare("INSERT INTO sync_relay_direct_messages VALUES (?)");
+  file.exec("BEGIN");
+  for (let i = 0; i < 20; i += 1) message.run(`${SECRET_TEXT} ${i} ${"y".repeat(200)}`);
+  file.exec("COMMIT; INSERT INTO keep VALUES ('k'); DELETE FROM sync_relay_direct_messages");
+  removeDirectMessages(file as never, (operation) => {
+    file.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      file.exec("COMMIT");
+      return result;
+    } catch (error) {
+      file.exec("ROLLBACK");
+      throw error;
+    }
+  });
+  file.close();
+  expect(fileHolds(path, Buffer.from(SECRET_TEXT))).toBe(false);
+});
 
 it("creates no Direct message tables on a fresh relay, keeps older releases off it, and deletes accounts there", async () => {
   const storage = (await testStorage()) as unknown as StorageContext;
