@@ -10,7 +10,7 @@ import { relayAdoptedIdentity, spawnSyncRelay, type SyncRelayHandle } from "./he
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  explorerRow,
+  openHomeFile,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
@@ -146,15 +146,14 @@ test("@two-client a member is present on the owner's note", async () => {
       timeout: 60_000,
     });
 
-    await explorerRow(page, "plan.md").click();
-    const left = page.getByRole("region", { name: "Editor group 1" });
-    const leftEditor = left.getByTestId("markdown-editor");
-    await expect(leftEditor).toHaveAttribute("data-note-format", "2", { timeout: 30_000 });
+    const note = await openHomeFile(page, "plan.md");
+    const editor = note.getByTestId("markdown-editor");
+    await expect(editor).toHaveAttribute("data-note-format", "2", { timeout: 30_000 });
     await sam.publish({ anchor: BODY_END, head: BODY_END });
 
-    const face = left.getByRole("status", { name: /is here$/ });
+    const face = note.getByRole("status", { name: /is here$/ });
     await expect(face).toBeVisible({ timeout: 30_000 });
-    const caret = leftEditor.locator(".collaboration-carets__caret");
+    const caret = editor.locator(".collaboration-carets__caret");
     await expect(caret).toHaveCount(0);
     await sam.leave();
     await expect(face).toHaveCount(0, { timeout: 30_000 });

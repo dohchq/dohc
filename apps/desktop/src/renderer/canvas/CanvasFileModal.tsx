@@ -4,6 +4,7 @@ import { Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
+import type { ExcalidrawPresenceFactory } from "../collab/excalidrawPresence";
 import type { CollectionTableView } from "../collectionTableViews";
 import { useCollectionWriteLineage } from "../collections/recordFieldWrites";
 import {
@@ -35,6 +36,8 @@ export function CanvasFileModal(props: {
   revision: number;
   versionEpoch: number;
   mountContentEpoch: number;
+  // Who else is in a note or drawing, over the home's relay. Null when signed out or without a relay.
+  presence?: ExcalidrawPresenceFactory | null;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
   onOpenPath: (path: string) => void;
@@ -206,6 +209,7 @@ export function CanvasFileModal(props: {
             onButtonNotice={props.notice}
             knownMarkdownFiles={pages}
             refreshCauses={causes}
+            drawingCollaboration={props.presence}
             onOpenPath={props.onOpenPath}
             {...(props.onSharePath ? { onSharePath: props.onSharePath } : {})}
             {...(props.onOpenToEdit ? { onOpenToEdit: props.onOpenToEdit } : {})}
