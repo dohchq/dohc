@@ -993,9 +993,16 @@ describe("CLI socket server", () => {
     await expect(invokeAny("canvasRead", { ...reader, canvas: otherCanvas })).rejects.toThrow(
       /own canvas/,
     );
+    // Room run cannot bypass Room scope by spoofing --agent-id.
+    await expect(invokeAny("canvasRead", { ...reader, agentId: "terminal" })).rejects.toThrow(
+      /own canvas/,
+    );
+    await expect(invokeAny("canvasList", { ...reader, agentId: "terminal" })).rejects.toThrow(
+      /own canvas/,
+    );
     slot.run.depth = 1;
-    await expect(invokeAny("canvasRead", reader)).rejects.toThrow(/Automation-chained/);
-    await expect(invokeAny("canvasList", reader)).rejects.toThrow(/Automation-chained/);
+    await expect(invokeAny("canvasRead", reader)).rejects.toThrow(/can't use canvas commands/);
+    await expect(invokeAny("canvasList", reader)).rejects.toThrow(/can't use canvas commands/);
     slot.run.depth = 0;
     const deleted = JSON.stringify({ ...layout, deleted: true });
     await writeFile(target, deleted);
@@ -1239,6 +1246,48 @@ describe("CLI socket server", () => {
     };
     await mkdir(join(workspaceRoot, secondFolder));
     await writeFile(secondTarget, JSON.stringify(secondLayout));
+    // Active Room run only sees its own Room canvas in canvasList and cannot target another workspace.
+    holdRun("run-2");
+    agentRunSlot!.run.threadId = thread.id;
+    agentRunSlot!.run.room = { wireId, folder };
+    callerRunSecret = RUN_SECRET;
+    await expect(invokeAny("canvasList", reader)).resolves.toEqual({
+      canvases: [{ folder, title: "Requests", widgetCount: 0, drawing }],
+    });
+    const otherWsRoot = join(tempRoot, "other-ws");
+    await mkdir(join(otherWsRoot, secondFolder), { recursive: true });
+    await writeFile(join(otherWsRoot, secondPath), JSON.stringify(secondLayout));
+    const roomSecret = RUN_SECRET;
+    const roomSlot = agentRunSlot!;
+    const crossWsOptions: CliServerOptions = {
+      ...serverOptions,
+      listWorkspaces: () => [registryWorkspace, { workspaceId: "ws-other", rootPath: otherWsRoot }],
+      openWorkspace: async (ws) => ({
+        ...context,
+        workspaceId: ws.workspaceId,
+        rootPath: ws.rootPath,
+      }),
+      agentRunSlot: (id) => (id === WORKSPACE_ID ? roomSlot : null),
+      agentRunBySecret: (secret) => (secret === roomSecret ? roomSlot : null),
+    };
+    const crossWsReply = JSON.parse(
+      await handleCliRequestLine(
+        JSON.stringify({
+          token,
+          protocolVersion: CLI_PROTOCOL_VERSION,
+          runSecret: roomSecret,
+          workspaceId: "ws-other",
+          verb: "canvasRead",
+          args: { cwd: otherWsRoot, actor: "agent", canvas: secondFolder },
+        }),
+        token,
+        crossWsOptions,
+      ),
+    ) as { ok: boolean; error?: string };
+    expect(crossWsReply).toMatchObject({ ok: false, error: expect.stringMatching(/own canvas/) });
+    agentRunSlot = null;
+    callerRunSecret = undefined;
+
     const external = { cwd: workspaceRoot, actor: "agent" as const, agentId: "terminal" };
     await expect(invokeAny("canvasList", external)).resolves.toEqual({
       canvases: [

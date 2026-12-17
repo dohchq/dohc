@@ -1467,6 +1467,10 @@ export function AgentList(props: {
           addError={addError}
           onClearAddError={setAddError}
           onAdd={(agent, options) => add(agent, options)}
+          onDone={() => {
+            setAddError(null);
+            setSheet(null);
+          }}
           onCancel={() => {
             focusAfter.current = null;
             setAddError(null);

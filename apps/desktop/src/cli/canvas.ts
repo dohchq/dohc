@@ -20,7 +20,44 @@ import { editOrigin } from "./socketWriter";
 
 const roomRequired = "Ask a local agent in a private canvas Room to do this.";
 const ownerRequired = "Only the owner's agents can use canvas commands in this home.";
-const chainedRefused = "Automation-chained and self-test runs can't use canvas commands.";
+const runRefused = "This agent run can't use canvas commands.";
+const ownCanvasRequired = "A Room run can only work on its own canvas.";
+
+type CanvasAccess = { mode: "room"; room: { wireId: string; folder: string } } | { mode: "owned" };
+
+function assertCanvasAccess(context: CliWorkspaceContext, options: CliServerOptions): CanvasAccess {
+  if (context.readOnly || context.joined) throw new CliCommandError(ownerRequired);
+  if (context.chainedRun) throw new CliCommandError(runRefused);
+  const caller = context.callerRun;
+  if (caller !== undefined) {
+    if (caller.depth !== 0 || caller.dispatch !== "run") throw new CliCommandError(runRefused);
+    if (caller.room) {
+      if (
+        !context.run?.runId ||
+        context.connected ||
+        context.run.runId !== caller.agentRunId ||
+        context.run.agentId !== caller.agentId
+      )
+        throw new CliCommandError(ownCanvasRequired);
+      return { mode: "room", room: caller.room };
+    }
+    return { mode: "owned" };
+  }
+  if (context.run !== undefined) {
+    const active = options.agentRunSlot(context.workspaceId)?.run;
+    if (
+      !context.run.runId ||
+      !active ||
+      active.agentRunId !== context.run.runId ||
+      active.agentId !== context.run.agentId ||
+      active.depth !== 0 ||
+      active.dispatch !== "run"
+    )
+      throw new CliCommandError(runRefused);
+    if (active.room) return { mode: "room", room: active.room };
+  }
+  return { mode: "owned" };
+}
 
 export function keepCanvasLayout(path: string) {
   const name = path.toLowerCase();
@@ -189,24 +226,11 @@ async function withOwnedCanvasLayout<T>(
   ) => Promise<{ result: T; layout?: Layout }>,
 ): Promise<T> {
   const { workspaceId, rootPath, run } = context;
-  if (context.readOnly || context.joined) throw new CliCommandError(ownerRequired);
-  if (context.chainedRun) throw new CliCommandError(chainedRefused);
-  const active = options.agentRunSlot(workspaceId)?.run;
-  if (run !== undefined) {
-    if (
-      !run.runId ||
-      !active ||
-      active.agentRunId !== run.runId ||
-      active.agentId !== run.agentId ||
-      active.depth !== 0 ||
-      active.dispatch !== "run"
-    )
-      throw new CliCommandError(chainedRefused);
-    if (active.room) {
-      if (requestedCanvas !== undefined && requestedCanvas !== active.room.folder)
-        throw new CliCommandError("A Room run can only work on its own canvas.");
-      return withRoomLayout(context, options, visit);
-    }
+  const access = assertCanvasAccess(context, options);
+  if (access.mode === "room") {
+    if (requestedCanvas !== undefined && requestedCanvas !== access.room.folder)
+      throw new CliCommandError(ownCanvasRequired);
+    return withRoomLayout(context, options, visit);
   }
   let folder = requestedCanvas;
   if (folder !== undefined) {
@@ -283,18 +307,28 @@ export async function listCanvases(
   context: CliWorkspaceContext,
   options: CliServerOptions,
 ): Promise<CliResultByVerb["canvasList"]> {
-  if (context.readOnly || context.joined) throw new CliCommandError(ownerRequired);
-  if (context.chainedRun) throw new CliCommandError(chainedRefused);
-  if (context.run !== undefined) {
-    const active = options.agentRunSlot(context.workspaceId)?.run;
-    if (
-      !context.run.runId ||
-      !active ||
-      active.agentRunId !== context.run.runId ||
-      active.depth !== 0 ||
-      active.dispatch !== "run"
-    )
-      throw new CliCommandError(chainedRefused);
+  const access = assertCanvasAccess(context, options);
+  if (access.mode === "room") {
+    return withRoomLayout(context, options, async (layout, folder, check) => {
+      const drawing = inkPath(folder);
+      const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
+      const widgetCount = layout.cards.filter(
+        (card) => isKnownCard(card) && card.reference !== "room",
+      ).length;
+      check();
+      return {
+        result: {
+          canvases: [
+            {
+              folder,
+              title: layout.title,
+              widgetCount,
+              ...(drawn ? { drawing } : {}),
+            },
+          ],
+        },
+      };
+    });
   }
   const records = await listCanvasLayouts(context.rootPath);
   const canvases = await Promise.all(

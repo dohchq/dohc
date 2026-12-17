@@ -520,8 +520,8 @@ path outside the workspace: {"ok":true,"result":{"canvases":[]}} | counted - | r
 path with a colon: {"ok":true,"result":{"canvases":[]}} | counted - | reached openWorkspace
 agent run in another workspace: {"ok":true,"result":{"canvases":[]}} | counted - | reached openWorkspace
 agent run here, caller not proven: {"ok":true,"result":{"canvases":[]}} | counted - | reached openWorkspace
-proven agent run: {"ok":false,"error":"dohc: Automation-chained and self-test runs can't use canvas commands."} | counted refused | reached openWorkspace
-proven agent run, path outside the workspace: {"ok":false,"error":"dohc: Automation-chained and self-test runs can't use canvas commands."} | counted refused | reached openWorkspace
+proven agent run: {"ok":false,"error":"dohc: This agent run can't use canvas commands."} | counted refused | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: This agent run can't use canvas commands."} | counted refused | reached openWorkspace
 a person: {"ok":true,"result":{"canvases":[]}} | counted - | reached openWorkspace
 a person, agent run here: {"ok":true,"result":{"canvases":[]}} | counted - | reached openWorkspace
 agent you run: {"ok":true,"result":{"canvases":[]}} | counted - | reached connectedAgent(agent-you-run) → openWorkspace
@@ -542,8 +542,8 @@ path outside the workspace: {"ok":false,"error":"dohc: This workspace has no can
 path with a colon: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached openWorkspace
 agent run in another workspace: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached openWorkspace
 agent run here, caller not proven: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached openWorkspace
-proven agent run: {"ok":false,"error":"dohc: Automation-chained and self-test runs can't use canvas commands."} | counted refused | reached openWorkspace
-proven agent run, path outside the workspace: {"ok":false,"error":"dohc: Automation-chained and self-test runs can't use canvas commands."} | counted refused | reached openWorkspace
+proven agent run: {"ok":false,"error":"dohc: This agent run can't use canvas commands."} | counted refused | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: This agent run can't use canvas commands."} | counted refused | reached openWorkspace
 a person: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached openWorkspace
 a person, agent run here: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached openWorkspace
 agent you run: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
@@ -564,8 +564,8 @@ path outside the workspace: {"ok":false,"error":"dohc: This workspace has no can
 path with a colon: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached openWorkspace
 agent run in another workspace: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached openWorkspace
 agent run here, caller not proven: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached openWorkspace
-proven agent run: {"ok":false,"error":"dohc: Automation-chained and self-test runs can't use canvas commands."} | counted refused | reached openWorkspace
-proven agent run, path outside the workspace: {"ok":false,"error":"dohc: Automation-chained and self-test runs can't use canvas commands."} | counted refused | reached openWorkspace
+proven agent run: {"ok":false,"error":"dohc: This agent run can't use canvas commands."} | counted refused | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: This agent run can't use canvas commands."} | counted refused | reached openWorkspace
 a person: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached openWorkspace
 a person, agent run here: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached openWorkspace
 agent you run: {"ok":false,"error":"dohc: This workspace has no canvases yet. Open a canvas in dohc first."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace

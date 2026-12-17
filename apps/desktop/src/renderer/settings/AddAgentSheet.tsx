@@ -214,6 +214,7 @@ export function AddAgentSheet(props: {
   addError?: string | null;
   onClearAddError: (value: null) => void;
   onAdd: (agent: NewAgent, options?: { keepOpen?: boolean }) => Promise<string | null> | void;
+  onDone: () => void;
   onCancel: () => void;
 }) {
   const tools = PROFILE_TOOLS;
@@ -326,7 +327,11 @@ export function AddAgentSheet(props: {
       : null);
   const error = problem === "Another agent has this name." || shownError ? problem : null;
   const handle = problem ? "" : agentHandle(name.trim());
-  const [savedMcp, setSavedMcp] = useState<{ id: string; config: string } | null>(null);
+  const [savedMcp, setSavedMcp] = useState<{ id: string; name: string; config: string } | null>(
+    null,
+  );
+  const displayName = savedMcp?.name ?? name;
+  const displayHandle = savedMcp ? agentHandle(savedMcp.name) : handle;
   const config = choice === "mcp" ? (savedMcp?.config ?? props.mcpConfig(props.mcpAgentId)) : null;
   const tool = isProfileTool(choice) ? choice : null;
   const state = tool ? props.toolState(tool) : null;
@@ -335,6 +340,10 @@ export function AddAgentSheet(props: {
     link.status === "ready" && link.link !== null ? agentLinkCloudWarning(link.link) : null;
 
   const submit = () => {
+    if (savedMcp) {
+      props.onDone();
+      return;
+    }
     if (choice === null) return;
     if (!onSetup && HAS_SETUP.has(choice)) {
       if (choice !== "link" && problem) {
@@ -397,10 +406,6 @@ export function AddAgentSheet(props: {
       return;
     }
     if (choice === "mcp") {
-      if (savedMcp) {
-        props.onCancel();
-        return;
-      }
       void props.onAdd({ name: trimmed, hue, enabled: false, idBase: "agent" });
     } else if (tool !== null && state?.status === "ready") {
       void props.onAdd({
@@ -663,7 +668,7 @@ export function AddAgentSheet(props: {
               );
               if (!id) return null;
               const nextConfig = props.mcpConfig(id) ?? config;
-              setSavedMcp({ id, config: nextConfig });
+              setSavedMcp({ id, name: trimmed, config: nextConfig });
               return nextConfig;
             }}
           />
@@ -717,7 +722,7 @@ export function AddAgentSheet(props: {
 
   return (
     <Overlay
-      onClose={props.adding ? undefined : props.onCancel}
+      onClose={props.adding ? undefined : savedMcp ? props.onDone : props.onCancel}
       panelProps={{ className: "agent-add-panel flex max-h-[calc(100%-1rem)] flex-col" }}
     >
       <form
@@ -774,7 +779,7 @@ export function AddAgentSheet(props: {
               {choice !== "link" ? (
                 <div data-testid="agent-add-summary" className="flex min-w-0 items-center gap-2.5">
                   <ChatAvatar
-                    name={name}
+                    name={displayName}
                     kind="agent"
                     presentation={presentationFor(hue)}
                     size="row"
@@ -784,10 +789,10 @@ export function AddAgentSheet(props: {
                       data-testid="agent-add-summary-name"
                       className="block truncate text-[13px] font-medium text-ink"
                     >
-                      {name}
+                      {displayName}
                     </span>
                     <span className="block truncate text-[12px] text-muted">
-                      {handle ? "@" + handle : baseName(choice)}
+                      {displayHandle ? "@" + displayHandle : baseName(choice)}
                     </span>
                   </span>
                 </div>

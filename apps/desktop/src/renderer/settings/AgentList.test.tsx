@@ -314,13 +314,23 @@ it("toggles Commands directly with explicit allowShell: false and defaults new C
   expect(added?.allowShell).toBe(true);
 });
 
-it("registers an external MCP agent when copying its config so the --agent-id is never stranded", async () => {
+it("registers an external MCP agent when copying its config with refreshed settings and custom name", async () => {
   const writeText = vi.fn(async () => undefined);
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: { writeText },
   });
-  const { onSave } = renderList({
+  let current = SETTINGS;
+  const onSave = vi.fn(
+    async (next: DesktopUserSettings): Promise<DesktopUserSettingsResult | null> => {
+      current = next;
+      view.rerender({ settings: current });
+      return { settings: current, source: "stored" };
+    },
+  );
+  const view = renderList({
+    settings: current,
+    onSave,
     config: {
       command: "dohc-mcp",
       args: ["--workspace", "C:\\Work"],
@@ -328,17 +338,35 @@ it("registers an external MCP agent when copying its config so the --agent-id is
       home: "C:\\State",
     },
   });
+
+  // Custom-named MCP agent: copy registers once, keeps custom name in summary, Done closes cleanly.
   await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
-  const form = within(screen.getByTestId("agent-add-sheet"));
+  let form = within(screen.getByTestId("agent-add-sheet"));
   await userEvent.click(form.getByTestId("agent-runs-with-mcp"));
+  const nameInput = form.getByTestId("agent-add-name");
+  await userEvent.clear(nameInput);
+  await userEvent.type(nameInput, "My Cursor");
   await userEvent.click(form.getByTestId("agent-add-next"));
   await userEvent.click(form.getByTestId("agent-add-config-copy"));
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
   expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"--agent-id"'));
+  expect(form.getByTestId("agent-add-summary-name").textContent).toBe("My Cursor");
   expect(form.getByTestId("agent-add-confirm").textContent).toBe("Done");
   await userEvent.click(form.getByTestId("agent-add-confirm"));
   await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());
   expect(onSave).toHaveBeenCalledTimes(1);
+
+  // Default-named MCP agent: summary stays "Agent" instead of flipping to "Agent 2".
+  await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
+  form = within(screen.getByTestId("agent-add-sheet"));
+  await userEvent.click(form.getByTestId("agent-runs-with-mcp"));
+  await userEvent.click(form.getByTestId("agent-add-next"));
+  await userEvent.click(form.getByTestId("agent-add-config-copy"));
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+  expect(form.getByTestId("agent-add-summary-name").textContent).toBe("Agent");
+  await userEvent.click(form.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());
+  expect(onSave).toHaveBeenCalledTimes(2);
 });
 
 it("doesn't check an agent added in one workspace after the panel moves to another", async () => {

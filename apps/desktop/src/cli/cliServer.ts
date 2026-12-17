@@ -601,6 +601,9 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   inRoomRun?: boolean;
   // Proven automation-chained run (depth > 0), even when targeting another workspace.
   chainedRun?: boolean;
+  // The live run authenticated by the caller's runSecret, even when the request
+  // names a connected agent or targets another workspace.
+  callerRun?: NonNullable<AgentRunSlot>["run"];
   stopSync?(
     author?: import("@dohc/workspace-contracts/change-author").ChangeAuthor,
   ): Promise<CliResultByVerb["stopSync"]>;

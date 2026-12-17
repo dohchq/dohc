@@ -1380,6 +1380,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         command: launchCommand(agent.launch),
         profile,
         dohcTools,
+        chained: claim.chainDepth > 0,
         shell: agent.allowShell === true,
         ...(memory ? { memory } : {}),
         ...(model === undefined ? {} : { model }),
@@ -1514,13 +1515,11 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       const room = roomOf(channel, wireId);
       if (!room) return false;
       assertPrivateRoom(options.roomWorkspace?.(workspace.workspaceId) ?? null, room.wireId);
-      const messages = await store.listMessages({
+      const trigger = await store.getMessage({
         workspaceId: workspace.workspaceId,
-        threadId,
+        messageId: triggerMessageId,
       });
-      const trigger = messages.find((message) => message.id === triggerMessageId);
       return (
-        trigger !== undefined &&
         trigger.author.kind === "human" &&
         trigger.origin === undefined &&
         trigger.automation === undefined
@@ -1624,20 +1623,22 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       if (pauseStates.get(candidate.threadId)?.paused === true) {
         continue;
       }
-      const resetAtMs =
-        budgetResetAtMs.get(threadKey(workspace.workspaceId, candidate.threadId)) ?? 0;
-      const exempt = await isOwnerPrivateRoomMessage(
-        workspace,
-        candidate.threadId,
-        candidate.triggerMessageId,
-      );
+      const key = threadKey(workspace.workspaceId, candidate.threadId);
+      const windowStart = nowMs() - CHAT_DISPATCH_BUDGET_WINDOW_MS;
+      const resetAtMs = budgetResetAtMs.get(key) ?? 0;
+      if (resetAtMs > 0 && resetAtMs <= windowStart) budgetResetAtMs.delete(key);
+      const recentCount = await dispatch.recentDispatchCount({
+        workspaceId: workspace.workspaceId,
+        threadId: candidate.threadId,
+        sinceMs: Math.max(windowStart, resetAtMs),
+      });
       if (
-        !exempt &&
-        (await dispatch.recentDispatchCount({
-          workspaceId: workspace.workspaceId,
-          threadId: candidate.threadId,
-          sinceMs: Math.max(nowMs() - CHAT_DISPATCH_BUDGET_WINDOW_MS, resetAtMs),
-        })) >= CHAT_DISPATCH_BUDGET_MAX
+        recentCount >= CHAT_DISPATCH_BUDGET_MAX &&
+        !(await isOwnerPrivateRoomMessage(
+          workspace,
+          candidate.threadId,
+          candidate.triggerMessageId,
+        ))
       ) {
         await dispatch.setThreadDispatchPaused({
           workspaceId: workspace.workspaceId,
@@ -1967,7 +1968,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       } catch (error) {
         reportError(error);
       }
-      budgetResetAtMs.set(threadKey(workspaceId, threadId), nowMs());
+      budgetResetAtMs.set(threadKey(workspaceId, threadId), nowMs() + 1);
       await scanAndDrain(workspace);
     });
   }
@@ -2256,6 +2257,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           profile,
           // The self-test checks only that the reply arrives.
           dohcTools: "reply",
+          chained: false,
           prompt,
           runSecret: secret,
           assertMayStart: () => {
