@@ -57,6 +57,9 @@ export function IntakeDeliveryMonitor({
   const retry = query?.retry ?? null;
   useLayoutEffect(() => {
     retryRef.current = retry;
+    return () => {
+      retryRef.current = null;
+    };
   }, [retryRef, retry]);
   useEffect(() => onProblem(problem), [onProblem, problem]);
   return null;

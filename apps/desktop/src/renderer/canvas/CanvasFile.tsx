@@ -1,6 +1,7 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { File, FolderOpen, Headphones, Video } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
 import type { PageEditor } from "../MarkdownView";
@@ -20,6 +21,21 @@ type Props = {
   onEditorReady?: (page: PageEditor | null) => void;
 };
 
+function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
+  if (a === b) return true;
+  let i = 0;
+  let j = 0;
+  for (;;) {
+    while (i < a.length && fileKindForPath(a[i]!.path).displayKind !== "markdown") i += 1;
+    while (j < b.length && fileKindForPath(b[j]!.path).displayKind !== "markdown") j += 1;
+    if (i === a.length || j === b.length) return i === a.length && j === b.length;
+    if (a[i]!.path !== b[j]!.path || a[i]!.kind !== b[j]!.kind || a[i]!.icon !== b[j]!.icon)
+      return false;
+    i += 1;
+    j += 1;
+  }
+}
+
 // Re-render only for what a file reads, not for every desk revision, title or settings change.
 const sameFile = (a: Props, b: Props) =>
   a.path === b.path &&
@@ -37,7 +53,8 @@ const sameFile = (a: Props, b: Props) =>
       "openToEditFor",
     ] as const
   ).every((key) => a.ctx[key] === b.ctx[key]) &&
-  (a.ctx.files === b.ctx.files || fileKindForPath(b.path).displayKind !== "markdown");
+  (sameMarkdownFiles(a.ctx.files, b.ctx.files) ||
+    fileKindForPath(b.path).displayKind !== "markdown");
 
 export const CanvasFile = memo(function CanvasFile({ ctx, path, revision, onEditorReady }: Props) {
   const { workspaceId, files, open, openToEditFor } = ctx;

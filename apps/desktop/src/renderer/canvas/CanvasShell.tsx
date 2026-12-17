@@ -56,6 +56,7 @@ import {
 import type {
   DesktopUserSettingsResult,
   WorkspaceActivatedMessage,
+  WorkspaceFileEntry,
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
 import type { NoticeTarget } from "../../notices/noticeTarget";
@@ -437,7 +438,25 @@ const HomeContent = memo(function HomeContent(
   );
 });
 
-const Desk = memo(function Desk({
+const EMPTY_FOLDERS: readonly string[] = [];
+
+function sameFileEntries(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1)
+    if (a[i]?.path !== b[i]?.path || a[i]?.kind !== b[i]?.kind || a[i]?.icon !== b[i]?.icon)
+      return false;
+  return true;
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function Desk({
   workspace,
   settings,
   workspaces,
@@ -605,7 +624,15 @@ const Desk = memo(function Desk({
     load: () => bridge().listWorkspaceFiles({ workspaceId }),
   });
   const refresh = existing.retry;
-  const { files, folders = [] } = existing.value ?? initial.files;
+  const listed = existing.value ?? initial.files;
+  // Content-only saves trigger a fresh listing IPC; keep array identities when nothing changed.
+  const stableFiles = useRef(listed.files);
+  if (!sameFileEntries(stableFiles.current, listed.files)) stableFiles.current = listed.files;
+  const files = stableFiles.current;
+  const nextFolders = listed.folders ?? EMPTY_FOLDERS;
+  const stableFolders = useRef(nextFolders);
+  if (!sameStringList(stableFolders.current, nextFolders)) stableFolders.current = nextFolders;
+  const folders = stableFolders.current;
   const cameras = useRef<Record<string, Camera>>({});
   const zoomLabel = useRef<HTMLButtonElement>(null);
   const position = useRef<CanvasPosition | null>(null);
@@ -2268,4 +2295,4 @@ const Desk = memo(function Desk({
       )}
     </div>
   );
-});
+}

@@ -38,7 +38,17 @@ export function WidgetViews(props: Views) {
       select: (kind) => latest.current.select(kind),
       ...(fields && { fields: { ...fields, onSelect: () => latest.current.fields?.onSelect() } }),
     });
-  }, [publish, kindsKey, current, disabled, fields?.id, fields?.label, fields?.disabled]);
+  }, [
+    publish,
+    kindsKey,
+    current,
+    disabled,
+    fields?.id,
+    fields?.label,
+    fields?.disabled,
+    fields?.description,
+    fields?.title,
+  ]);
   useLayoutEffect(() => () => publish?.(null), [publish]);
   return null;
 }
