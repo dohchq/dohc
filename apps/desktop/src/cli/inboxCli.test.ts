@@ -166,6 +166,7 @@ async function startInboxServer(options: { readOnly?: boolean } = {}) {
     agentRunSlot: () => null,
     anyAgentRun: () => false,
     agentRunWorkspace: () => undefined,
+    agentRunBySecret: () => null,
     connectedAgent: async () => null,
     onWrite: vi.fn(),
   });

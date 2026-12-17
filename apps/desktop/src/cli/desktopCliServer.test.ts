@@ -409,6 +409,7 @@ function fixture(
       queueCloudSync: vi.fn(),
       agentRunSlot: vi.fn((): AgentRunSlot => null),
       agentRunWorkspace: vi.fn(() => undefined),
+      agentRunBySecret: vi.fn((): AgentRunSlot => null),
       getStatus: vi.fn(() => ({
         state: "synced" as const,
         pendingChangeCount: 0,

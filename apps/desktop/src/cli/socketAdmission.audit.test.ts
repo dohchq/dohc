@@ -335,6 +335,19 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
         : null,
     anyAgentRun: () => situation.run !== undefined,
     agentRunWorkspace: (runId: string) => (runHere && runId === RUN_ID ? WORKSPACE_ID : undefined),
+    agentRunBySecret: (secret: string): AgentRunSlot =>
+      runHere && secret === RUN_SECRET
+        ? {
+            run: {
+              agentId: "agent-1",
+              onBehalfOf: "person-1",
+              agentRunId: RUN_ID,
+              depth: 1,
+              dispatch: "run",
+            },
+            secret: RUN_SECRET,
+          }
+        : null,
     localUserDisplayName: () => "Sam",
     localPersonId: () => "person-1",
     onRead(_context: unknown, target?: unknown) {

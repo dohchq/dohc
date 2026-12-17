@@ -194,6 +194,7 @@ it.skipIf(engine.missing)(
         agentRunSlot: () => null,
         anyAgentRun: () => false,
         agentRunWorkspace: () => undefined,
+        agentRunBySecret: () => null,
         connectedAgent: async () => null,
       });
       const token = (await readFile(server.tokenPath, "utf8")).trim();

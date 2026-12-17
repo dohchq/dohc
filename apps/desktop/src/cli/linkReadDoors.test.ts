@@ -722,6 +722,7 @@ async function socket(verb: string, test: SocketCase) {
     },
     agentRunSlot: () => null,
     agentRunWorkspace: () => undefined,
+    agentRunBySecret: () => null,
     localPersonId: () => "person-1",
     async onRead(_context: CliWorkspaceContext, target?: unknown) {
       seen.onRead.push(target ?? null);

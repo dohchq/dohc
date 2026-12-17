@@ -342,14 +342,14 @@ no optional ports: {"ok":false,"error":"dohc: Workspace setup is unavailable her
 unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.agentSetup.readHost"} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
 path with a colon: {"ok":false,"error":"dohc: reached:options.agentSetup.readHost"} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
-agent run in another workspace: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached openWorkspace
-agent run here, caller not proven: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached openWorkspace
-proven agent run: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached openWorkspace
-proven agent run, path outside the workspace: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached openWorkspace
+agent run in another workspace: {"ok":false,"error":"dohc: reached:options.agentSetup.readHost"} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
+agent run here, caller not proven: {"ok":false,"error":"dohc: reached:options.agentSetup.readHost"} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
+proven agent run: {"ok":false,"error":"dohc: Automation-chained agent runs can't set up incoming webhooks or the automation host."} | counted refused | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: Automation-chained agent runs can't set up incoming webhooks or the automation host."} | counted refused | reached openWorkspace
 a person: {"ok":false,"error":"dohc: reached:options.agentSetup.readHost"} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
-a person, agent run here: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached openWorkspace
+a person, agent run here: {"ok":false,"error":"dohc: reached:options.agentSetup.readHost"} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
 agent you run: {"ok":false,"error":"dohc: reached:options.agentSetup.readHost"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.readHost("ws-1")
-agent you run, agent run here: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
+agent you run, agent run here: {"ok":false,"error":"dohc: reached:options.agentSetup.readHost"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.readHost("ws-1")
 ## automationList #1 {"collectionPath":"people"}
 owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:context.automations.list"}} | counted error | reached openWorkspace → context.automations.list("notes/people")
 received share: {"ok":true,"result":{"ok":false,"reason":"reached:context.automations.list"}} | counted error | reached openWorkspace → context.automations.list("shared-with-me/from-sam/notes/people")
@@ -496,14 +496,14 @@ no optional ports: {"ok":true,"result":{"ok":false,"reason":"Workspace setup is 
 unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
 path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.readHost"}} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
 path with a colon: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.readHost"}} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
-agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
+agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.readHost"}} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
+agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.readHost"}} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
+proven agent run: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't set up incoming webhooks or the automation host."}} | counted error | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't set up incoming webhooks or the automation host."}} | counted error | reached openWorkspace
 a person: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.readHost"}} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
-a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
+a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.readHost"}} | counted error | reached openWorkspace → options.agentSetup.readHost("ws-1")
 agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.readHost"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.readHost("ws-1")
-agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace
+agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.readHost"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.readHost("ws-1")
 ## canvasPlace #1 {"reference":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
 owner, from a subfolder: {"ok":false,"error":"dohc: Ask a local agent in a private canvas Room to do this."} | counted refused | reached openWorkspace
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
@@ -2822,20 +2822,20 @@ outside any workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options
 read-only view: {"ok":true,"result":{"ok":false,"reason":"Only the owner of this computer's dohc can update it. Run it from your own workspace's folder."}} | counted error | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"reason":"Only the owner of this computer's dohc can update it. Run it from your own workspace's folder."}} | counted error | reached nothing
 read-only view, no optional ports: {"ok":true,"result":{"ok":false,"reason":"Updating dohc is unavailable here."}} | counted error | reached nothing
-read-only view, proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-read-only view, agent run elsewhere: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+read-only view, proven agent run: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't check for or download dohc updates."}} | counted error | reached nothing
+read-only view, agent run elsewhere: {"ok":true,"result":{"ok":false,"reason":"Only the owner of this computer's dohc can update it. Run it from your own workspace's folder."}} | counted error | reached nothing
 no optional ports: {"ok":true,"result":{"ok":false,"reason":"Updating dohc is unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.check"}} | counted error | reached options.updates.check()
 path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.check"}} | counted error | reached options.updates.check()
 path with a colon: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.check"}} | counted error | reached options.updates.check()
-agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.check"}} | counted error | reached options.updates.check()
+agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.check"}} | counted error | reached options.updates.check()
+proven agent run: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't check for or download dohc updates."}} | counted error | reached nothing
+proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't check for or download dohc updates."}} | counted error | reached nothing
 a person: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.check"}} | counted error | reached options.updates.check()
-a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.check"}} | counted error | reached options.updates.check()
 agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.check"}} | counted error | reached options.updates.check()
-agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.check"}} | counted error | reached options.updates.check()
 ## updateDownload #1 {}
 owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.download"}} | counted error | reached options.updates.download()
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
@@ -2844,20 +2844,20 @@ outside any workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options
 read-only view: {"ok":true,"result":{"ok":false,"reason":"Only the owner of this computer's dohc can update it. Run it from your own workspace's folder."}} | counted error | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"reason":"Only the owner of this computer's dohc can update it. Run it from your own workspace's folder."}} | counted error | reached nothing
 read-only view, no optional ports: {"ok":true,"result":{"ok":false,"reason":"Updating dohc is unavailable here."}} | counted error | reached nothing
-read-only view, proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-read-only view, agent run elsewhere: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+read-only view, proven agent run: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't check for or download dohc updates."}} | counted error | reached nothing
+read-only view, agent run elsewhere: {"ok":true,"result":{"ok":false,"reason":"Only the owner of this computer's dohc can update it. Run it from your own workspace's folder."}} | counted error | reached nothing
 no optional ports: {"ok":true,"result":{"ok":false,"reason":"Updating dohc is unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.download"}} | counted error | reached options.updates.download()
 path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.download"}} | counted error | reached options.updates.download()
 path with a colon: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.download"}} | counted error | reached options.updates.download()
-agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.download"}} | counted error | reached options.updates.download()
+agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.download"}} | counted error | reached options.updates.download()
+proven agent run: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't check for or download dohc updates."}} | counted error | reached nothing
+proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't check for or download dohc updates."}} | counted error | reached nothing
 a person: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.download"}} | counted error | reached options.updates.download()
-a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.download"}} | counted error | reached options.updates.download()
 agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.download"}} | counted error | reached options.updates.download()
-agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.download"}} | counted error | reached options.updates.download()
 ## updateRestart #1 {}
 owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.install"}} | counted error | reached options.updates.install()
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
@@ -2866,20 +2866,20 @@ outside any workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options
 read-only view: {"ok":true,"result":{"ok":false,"reason":"Only the owner of this computer's dohc can update it. Run it from your own workspace's folder."}} | counted error | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"reason":"Only the owner of this computer's dohc can update it. Run it from your own workspace's folder."}} | counted error | reached nothing
 read-only view, no optional ports: {"ok":true,"result":{"ok":false,"reason":"Updating dohc is unavailable here."}} | counted error | reached nothing
-read-only view, proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-read-only view, agent run elsewhere: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+read-only view, proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't restart dohc to update. Finish the active agent run first."}} | counted error | reached nothing
+read-only view, agent run elsewhere: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't restart dohc to update. Finish the active agent run first."}} | counted error | reached nothing
 no optional ports: {"ok":true,"result":{"ok":false,"reason":"Updating dohc is unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.install"}} | counted error | reached options.updates.install()
 path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.install"}} | counted error | reached options.updates.install()
 path with a colon: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.install"}} | counted error | reached options.updates.install()
-agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
-proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't restart dohc to update. Finish the active agent run first."}} | counted error | reached nothing
+agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't restart dohc to update. Finish the active agent run first."}} | counted error | reached nothing
+proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't restart dohc to update. Finish the active agent run first."}} | counted error | reached nothing
+proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't restart dohc to update. Finish the active agent run first."}} | counted error | reached nothing
 a person: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.install"}} | counted error | reached options.updates.install()
-a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't restart dohc to update. Finish the active agent run first."}} | counted error | reached nothing
 agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:options.updates.install"}} | counted error | reached options.updates.install()
-agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't update dohc. Finish the active agent run first."}} | counted error | reached nothing
+agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't restart dohc to update. Finish the active agent run first."}} | counted error | reached nothing
 ## versionArchive #1 {"version":"v1","restore":false}
 owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.list"}} | counted error | reached openWorkspace → context.versions.list(true)
 received share: {"ok":true,"result":{"ok":false,"reason":"Versions belong to the owning workspace. Open it to continue."}} | counted refused | reached nothing
@@ -3136,14 +3136,14 @@ no optional ports: {"ok":true,"result":{"ok":false,"reason":"Workspace setup is 
 unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
 path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.createWebhook"}} | counted error | reached openWorkspace → options.agentSetup.createWebhook("ws-1", {"name":"Waitlist","collectionPath":"people"})
 path with a colon: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.createWebhook"}} | counted error | reached openWorkspace → options.agentSetup.createWebhook("ws-1", {"name":"Waitlist","collectionPath":"people"})
-agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
+agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.createWebhook"}} | counted error | reached openWorkspace → options.agentSetup.createWebhook("ws-1", {"name":"Waitlist","collectionPath":"people"})
+agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.createWebhook"}} | counted error | reached openWorkspace → options.agentSetup.createWebhook("ws-1", {"name":"Waitlist","collectionPath":"people"})
+proven agent run: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't set up incoming webhooks or the automation host."}} | counted error | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't set up incoming webhooks or the automation host."}} | counted error | reached openWorkspace
 a person: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.createWebhook"}} | counted error | reached openWorkspace → options.agentSetup.createWebhook("ws-1", {"name":"Waitlist","collectionPath":"people"})
-a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
+a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.createWebhook"}} | counted error | reached openWorkspace → options.agentSetup.createWebhook("ws-1", {"name":"Waitlist","collectionPath":"people"})
 agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.createWebhook"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.createWebhook("ws-1", {"name":"Waitlist","collectionPath":"people"})
-agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace
+agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.createWebhook"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.createWebhook("ws-1", {"name":"Waitlist","collectionPath":"people"})
 ## webhookDelete #1 {"webhookId":"whk_0123456789abcdef"}
 owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.deleteWebhook"}} | counted error | reached openWorkspace → options.agentSetup.deleteWebhook("ws-1", "whk_0123456789abcdef")
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
@@ -3158,14 +3158,14 @@ no optional ports: {"ok":true,"result":{"ok":false,"reason":"Workspace setup is 
 unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
 path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.deleteWebhook"}} | counted error | reached openWorkspace → options.agentSetup.deleteWebhook("ws-1", "whk_0123456789abcdef")
 path with a colon: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.deleteWebhook"}} | counted error | reached openWorkspace → options.agentSetup.deleteWebhook("ws-1", "whk_0123456789abcdef")
-agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
+agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.deleteWebhook"}} | counted error | reached openWorkspace → options.agentSetup.deleteWebhook("ws-1", "whk_0123456789abcdef")
+agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.deleteWebhook"}} | counted error | reached openWorkspace → options.agentSetup.deleteWebhook("ws-1", "whk_0123456789abcdef")
+proven agent run: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't set up incoming webhooks or the automation host."}} | counted error | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't set up incoming webhooks or the automation host."}} | counted error | reached openWorkspace
 a person: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.deleteWebhook"}} | counted error | reached openWorkspace → options.agentSetup.deleteWebhook("ws-1", "whk_0123456789abcdef")
-a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
+a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.deleteWebhook"}} | counted error | reached openWorkspace → options.agentSetup.deleteWebhook("ws-1", "whk_0123456789abcdef")
 agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.deleteWebhook"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.deleteWebhook("ws-1", "whk_0123456789abcdef")
-agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace
+agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.deleteWebhook"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.deleteWebhook("ws-1", "whk_0123456789abcdef")
 ## webhookList #1 {}
 owner, from a subfolder: {"ok":false,"error":"dohc: reached:options.agentSetup.listWebhooks"} | counted error | reached openWorkspace → options.agentSetup.listWebhooks("ws-1")
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
@@ -3180,14 +3180,14 @@ no optional ports: {"ok":false,"error":"dohc: Workspace setup is unavailable her
 unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.agentSetup.listWebhooks"} | counted error | reached openWorkspace → options.agentSetup.listWebhooks("ws-1")
 path with a colon: {"ok":false,"error":"dohc: reached:options.agentSetup.listWebhooks"} | counted error | reached openWorkspace → options.agentSetup.listWebhooks("ws-1")
-agent run in another workspace: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached openWorkspace
-agent run here, caller not proven: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached openWorkspace
-proven agent run: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached openWorkspace
-proven agent run, path outside the workspace: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached openWorkspace
+agent run in another workspace: {"ok":false,"error":"dohc: reached:options.agentSetup.listWebhooks"} | counted error | reached openWorkspace → options.agentSetup.listWebhooks("ws-1")
+agent run here, caller not proven: {"ok":false,"error":"dohc: reached:options.agentSetup.listWebhooks"} | counted error | reached openWorkspace → options.agentSetup.listWebhooks("ws-1")
+proven agent run: {"ok":false,"error":"dohc: Automation-chained agent runs can't set up incoming webhooks or the automation host."} | counted refused | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: Automation-chained agent runs can't set up incoming webhooks or the automation host."} | counted refused | reached openWorkspace
 a person: {"ok":false,"error":"dohc: reached:options.agentSetup.listWebhooks"} | counted error | reached openWorkspace → options.agentSetup.listWebhooks("ws-1")
-a person, agent run here: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached openWorkspace
+a person, agent run here: {"ok":false,"error":"dohc: reached:options.agentSetup.listWebhooks"} | counted error | reached openWorkspace → options.agentSetup.listWebhooks("ws-1")
 agent you run: {"ok":false,"error":"dohc: reached:options.agentSetup.listWebhooks"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.listWebhooks("ws-1")
-agent you run, agent run here: {"ok":false,"error":"dohc: Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
+agent you run, agent run here: {"ok":false,"error":"dohc: reached:options.agentSetup.listWebhooks"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.listWebhooks("ws-1")
 ## webhookRotate #1 {"webhookId":"whk_0123456789abcdef"}
 owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.rotateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.rotateWebhook("ws-1", "whk_0123456789abcdef")
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
@@ -3202,14 +3202,14 @@ no optional ports: {"ok":true,"result":{"ok":false,"reason":"Workspace setup is 
 unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
 path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.rotateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.rotateWebhook("ws-1", "whk_0123456789abcdef")
 path with a colon: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.rotateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.rotateWebhook("ws-1", "whk_0123456789abcdef")
-agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
+agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.rotateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.rotateWebhook("ws-1", "whk_0123456789abcdef")
+agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.rotateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.rotateWebhook("ws-1", "whk_0123456789abcdef")
+proven agent run: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't set up incoming webhooks or the automation host."}} | counted error | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't set up incoming webhooks or the automation host."}} | counted error | reached openWorkspace
 a person: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.rotateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.rotateWebhook("ws-1", "whk_0123456789abcdef")
-a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
+a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.rotateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.rotateWebhook("ws-1", "whk_0123456789abcdef")
 agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.rotateWebhook"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.rotateWebhook("ws-1", "whk_0123456789abcdef")
-agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace
+agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.rotateWebhook"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.rotateWebhook("ws-1", "whk_0123456789abcdef")
 ## webhookUpdate #1 {"webhookId":"whk_0123456789abcdef","paused":true}
 owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.updateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.updateWebhook("ws-1", {"webhookId":"whk_0123456789abcdef","paused":true})
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
@@ -3224,14 +3224,14 @@ no optional ports: {"ok":true,"result":{"ok":false,"reason":"Workspace setup is 
 unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
 path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.updateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.updateWebhook("ws-1", {"webhookId":"whk_0123456789abcdef","paused":true})
 path with a colon: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.updateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.updateWebhook("ws-1", {"webhookId":"whk_0123456789abcdef","paused":true})
-agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-proven agent run: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
-proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
+agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.updateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.updateWebhook("ws-1", {"webhookId":"whk_0123456789abcdef","paused":true})
+agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.updateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.updateWebhook("ws-1", {"webhookId":"whk_0123456789abcdef","paused":true})
+proven agent run: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't set up incoming webhooks or the automation host."}} | counted error | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"Automation-chained agent runs can't set up incoming webhooks or the automation host."}} | counted error | reached openWorkspace
 a person: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.updateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.updateWebhook("ws-1", {"webhookId":"whk_0123456789abcdef","paused":true})
-a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached openWorkspace
+a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.updateWebhook"}} | counted error | reached openWorkspace → options.agentSetup.updateWebhook("ws-1", {"webhookId":"whk_0123456789abcdef","paused":true})
 agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.updateWebhook"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.updateWebhook("ws-1", {"webhookId":"whk_0123456789abcdef","paused":true})
-agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first."}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace
+agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:options.agentSetup.updateWebhook"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.updateWebhook("ws-1", {"webhookId":"whk_0123456789abcdef","paused":true})
 ## workspaceSearch #1 {"query":"tokyo"}
 owner, from a subfolder: {"ok":false,"error":"dohc: reached:options.reads.workspaceSearch"} | counted error | reached options.reads.workspaceSearch({"workspaceId":"ws-1","rootPath":"<scratch>/workspace","readOnly":false,"joined":false}, {"query":"tokyo"})
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing

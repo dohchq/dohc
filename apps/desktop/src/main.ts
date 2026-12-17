@@ -97,6 +97,7 @@ import {
   workspaceDraftStore,
 } from "./workspaces/liveDraftRecovery";
 import { setAsideDraftFiles } from "./workspaces/setAsideDraftFiles";
+import { tokenMatches } from "./cli/socketAdmission";
 import {
   createPhysicalWorkspaceRemoval,
   createWorkspaceForget,
@@ -4211,6 +4212,16 @@ const activity = {
           (lease) => workspaceActivity.agentRun(lease.state.activity)?.agentRunId === runId,
         ),
       ),
+  // Matches the live run holding this secret without acquiring offline workspaces.
+  agentRunBySecret: (runSecret: string) => {
+    for (const workspaceId of workspaceAuthorities.workspaceIds()) {
+      const slot = withWorkspaceActivityState(workspaceId, (lease) =>
+        workspaceActivity.agentRunSlot(lease.state.activity),
+      );
+      if (slot && slot.secret !== null && tokenMatches(slot.secret, runSecret)) return slot;
+    }
+    return null;
+  },
   engineCaptureFor: (workspaceId: string, expectedRootPath?: string) => {
     if (!findWorkspace(workspaceId)) return null;
     return withWorkspaceActivityState(workspaceId, (lease) =>

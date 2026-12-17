@@ -339,6 +339,7 @@ interface DesktopCliServerDependencies<State> {
     queueCloudSync(workspaceId: string): void;
     agentRunSlot(workspaceId: string): AgentRunSlot;
     agentRunWorkspace(runId: string): string | undefined;
+    agentRunBySecret(runSecret: string): AgentRunSlot;
     getStatus(
       workspaceId: string,
     ): Pick<
@@ -1705,6 +1706,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       localPersonId,
       agentRunSlot: (workspaceId) => activity.agentRunSlot(workspaceId),
       agentRunWorkspace: (runId) => activity.agentRunWorkspace(runId),
+      agentRunBySecret: (runSecret) => activity.agentRunBySecret(runSecret),
       connectedAgent: async (workspaceId, agentId) => {
         const agent = await dependencies.agentYouRun(agentId);
         const workspace = findWorkspace(workspaceId);

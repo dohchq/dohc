@@ -1019,31 +1019,32 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   account fencing, and workspace ownership before every mutation. Each workspace is capped at
   20 incoming webhooks. Raw tokens are shown once at creation or rotation and stored only as
   keyed `HMAC-SHA256(DOHC_RELAY_LINK_KEY, ...)` digests compared in constant time.
-- **Agent setup doors.** The owner's local agents can read the automation host, move it to the
-  server, and list, create, rename, pause, resume, rotate, and delete incoming webhooks through
-  the CLI and MCP. The MCP tools are
+- **Agent setup doors.** The owner's local agents (including Room agents and external agents in
+  owned workspaces) can read the automation host, move it to the server, and list, create, rename,
+  pause, resume, rotate, and delete incoming webhooks through the CLI and MCP. The MCP tools are
   owner-level only, and the socket refuses a received share. The desktop handler then refuses a
-  shared view, a workspace the caller doesn't own, and any dohc agent run while a run, self-test
-  included, holds the slot of any open workspace, so an agent dohc started can't mint a public
-  address. The relay checks stay the same: these doors use the desktop owner session.
+  shared view, a workspace the caller doesn't own, and automation-chained agent runs (`depth > 0`,
+  which also run read-only without shell). The relay checks stay the same: these doors use the
+  desktop owner session.
   Moving the host checks the generation the agent read and never takes over from a computer
   that hasn't handed over. A created or rotated address enters the agent's transcript, and the
   tool text tells the agent it is a secret. Records a webhook adds are written by whoever posts,
   so the resume, rotate, and delete tool text tells the agent to act only when the person it
   works for asks. That is guidance, not a check. The run refusal reads dohc's own run state, so it
-  doesn't stop another process running as the same OS user from calling the CLI. That
-  includes a runner still exiting after its slot is released, a process a run left behind,
-  and a runner of a workspace that is being forgotten.
-- **Update doors.** The owner's local agents can check for, download, and restart into a dohc
-  update through the CLI and MCP, by the same functions as the title bar's update button. The
-  device owns the update, so no workspace opens. The MCP tools are owner-level only. The socket
-  refuses a received share's folder, a shared view's folder, a request that carries a run
-  secret, and any request while a dohc agent run holds a workspace's slot. Restart is refused
-  unless an update is ready, then goes through the same exit round as the button: every window
-  answers, and a window with unsaved work asks its person, who can go back. Apps and share links
-  have no door to these operations. As for agent setup, the boundary is the OS account: the run
-  refusal reads dohc's own run state and doesn't stop another process running as the same OS
-  user.
+  doesn't stop another process running as the same OS user from calling the CLI (including a runner
+  still exiting after its slot clears, a process a run left behind, or a workspace being forgotten).
+- **Update doors.** The owner's local agents (including Room agents and external agents in owned
+  workspaces) can check for and download a dohc update through the CLI and MCP, and restart when no
+  agent run is active, by the same functions as the title bar's update button. The device owns the
+  update, so no workspace opens. The MCP tools are owner-level only. The socket refuses a received
+  share's folder, a shared view's folder, and automation-chained agent runs (`depth > 0`) for check
+  and download. Restart additionally refuses a request that carries a run secret and any request
+  while a dohc agent run holds any workspace's slot so quitting does not terminate an active run
+  mid-turn. Restart is refused unless an update is ready, then goes through the same exit round as
+  the button: every window answers, and a window with unsaved work asks its person, who can go back.
+  Apps and share links have no door to these operations. As for agent setup, the boundary is the OS
+  account: the run refusal reads dohc's own run state and doesn't stop another process running as
+  the same OS user.
 - **Direct message cache left by older versions.** The desktop no longer reads, sends, or shows
   account-scoped Direct messages, and the CLI and MCP have no door to them. Older versions kept a
   plaintext copy in `<userData>/direct-cache/<scope-hash>.json`. Nothing reads it now. It is still
