@@ -4953,19 +4953,12 @@ async function dispatchDeclaredRead(
   if (!isWindowReadVerb(verb)) {
     // open() applies the read-only rule after the caller's checks.
     const context = await open();
-    const rule = pathRuleOf(request);
-    const paths = rule && (await callerPaths(workspace, request.args.cwd));
     const read = SOCKET_READERS[verb] as (
       request: CliRequest,
       context: CliWorkspaceContext,
       options: CliServerOptions,
     ) => Promise<unknown>;
-    const answer = await read(
-      paths ? rule(request, paths, workspace.joined === true) : request,
-      context,
-      options,
-    );
-    return paths ? paths.result(answer) : answer;
+    return withCallerPaths(request, context, (rebased) => read(rebased, context, options));
   }
   const read = options.reads?.[verb] as
     | ((workspace: CliRegistryWorkspace, input: object) => Promise<unknown>)

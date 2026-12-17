@@ -108,8 +108,9 @@ export const heldChangesUnavailable = unavailable(
 );
 
 // Where a verb runs. Device verbs act on this computer's dohc, not on a
-// workspace; declared reads read the registry workspace without opening it;
-// every other verb runs in the opened workspace.
+// workspace; declared reads start from the registry workspace and open it
+// only when their reader or rules need it; every other verb runs in the
+// opened workspace.
 const UPDATE_VERBS = ["updateCheck", "updateDownload", "updateRestart"] as const;
 export type UpdateRequest = Extract<CliRequest, { verb: (typeof UPDATE_VERBS)[number] }>;
 export function isUpdateRequest(request: CliRequest): request is UpdateRequest {
