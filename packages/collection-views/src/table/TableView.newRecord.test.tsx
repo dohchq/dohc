@@ -303,3 +303,15 @@ describe("a new record's row", () => {
     expect(saves[2]).toEqual({ status: null, done: true });
   });
 });
+
+describe("whether the table shows a record", () => {
+  it("counts a record's row scrolled out of sight as shown, and one the view left out as not", () => {
+    const ids = Array.from({ length: 40 }, (_, index) => String(index));
+    const { shows } = setup({ records: records(ids) });
+
+    expect(shows("rec-0")).toBe(true);
+    // Below the rows on screen, as earlier typed rows go when more are typed after them.
+    expect(shows("rec-39")).toBe(true);
+    expect(shows("rec-filtered-out")).toBe(false);
+  });
+});
