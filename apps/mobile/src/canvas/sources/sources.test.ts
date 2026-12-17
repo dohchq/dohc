@@ -40,8 +40,9 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
   const browser = {
     openBrowserAsync: vi.fn(async (_url: string, _options?: { browserPackage: string }) => {}),
     getCustomTabsSupportingBrowsersAsync: vi.fn(
-      async (): Promise<{ preferredBrowserPackage?: string }> => ({
+      async (): Promise<{ preferredBrowserPackage?: string; servicePackages: string[] }> => ({
         preferredBrowserPackage: "org.browser",
+        servicePackages: ["org.other", "org.browser"],
       }),
     ),
   };
@@ -402,16 +403,31 @@ it("targets the Android browser and never dispatches an unscoped URL", async () 
   });
   expect(s.closeLibrary).not.toHaveBeenCalled();
   expect(s.source("one").kind).toBe("browser");
-  s.browser.getCustomTabsSupportingBrowsersAsync.mockResolvedValue({});
+  s.browser.getCustomTabsSupportingBrowsersAsync.mockResolvedValue({ servicePackages: [] });
   await s.open("one");
   expect(s.browser.openBrowserAsync).toHaveBeenCalledOnce();
   expect(s.closeLibrary).toHaveBeenCalledBefore(s.browserFailure);
   close();
 });
 
+it("uses an installed Custom Tabs service when the Android default lacks one", async () => {
+  const page = web("one", "https://example.com/trip");
+  const s = setup([page], true);
+  s.browser.getCustomTabsSupportingBrowsersAsync.mockResolvedValue({
+    servicePackages: ["org.other"],
+  });
+  const close = s.start();
+  await s.open("one");
+  expect(s.browser.openBrowserAsync).toHaveBeenCalledWith(page.browser.url, {
+    browserPackage: "org.other",
+  });
+  expect(s.browserFailure).not.toHaveBeenCalled();
+  close();
+});
+
 it("checks the current canvas again after Android chooses a browser", async () => {
   const s = setup([web("one", "https://example.org/")], true);
-  const lookup = deferred<{ preferredBrowserPackage: string }>();
+  const lookup = deferred<{ servicePackages: string[] }>();
   s.browser.getCustomTabsSupportingBrowsersAsync.mockReturnValue(lookup.promise);
   const close = s.start();
   const opening = s.open("one");
@@ -419,7 +435,7 @@ it("checks the current canvas again after Android chooses a browser", async () =
     expect(s.browser.getCustomTabsSupportingBrowsersAsync).toHaveBeenCalledOnce(),
   );
   close();
-  lookup.resolve({ preferredBrowserPackage: "org.browser" });
+  lookup.resolve({ servicePackages: ["org.browser"] });
   await opening;
   expect(s.browser.openBrowserAsync).not.toHaveBeenCalled();
   expect(s.browserFailure).not.toHaveBeenCalled();

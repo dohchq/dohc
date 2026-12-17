@@ -37,7 +37,10 @@ type Host = {
   closeLibrary(): void;
   loadBrowser(): Promise<{
     openBrowserAsync(url: string, options?: { browserPackage: string }): Promise<unknown>;
-    getCustomTabsSupportingBrowsersAsync(): Promise<{ preferredBrowserPackage?: string }>;
+    getCustomTabsSupportingBrowsersAsync(): Promise<{
+      preferredBrowserPackage?: string;
+      servicePackages: string[];
+    }>;
   }>;
   browserFailure(retry: () => void): void;
   confirmFilters(): Promise<boolean>;
@@ -133,9 +136,11 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         if (!here()) return;
         if (host.android) {
           // An unscoped Android intent can open a linked app instead of a browser.
-          const { preferredBrowserPackage: browserPackage } =
+          const { preferredBrowserPackage, servicePackages } =
             await browser.getCustomTabsSupportingBrowsersAsync();
           if (!here()) return;
+          // The default browser can hide other browsers from the activity query.
+          const browserPackage = preferredBrowserPackage || servicePackages[0];
           if (!browserPackage) throw Error();
           await browser.openBrowserAsync(address, { browserPackage });
         } else await browser.openBrowserAsync(address);
