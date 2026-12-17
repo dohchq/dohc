@@ -726,3 +726,70 @@ it("sends the relay only a personal agent's own token and address, never a brows
   }
   expect(f.calls).toHaveLength(calls);
 });
+
+it("sends LinkCapability and a per-session profile secret (never x-dohc-agent-resource) for direct Edit live documents and writes", async () => {
+  const f = fixture("edit", true, null);
+  const direct = (body: Record<string, unknown>, sid?: string) =>
+    f.send(mcpPath, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(sid ? { "mcp-session-id": sid } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  const liveRead = await direct({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "dohc_read_document", arguments: { path: "doc.md" } },
+  });
+  expect(liveRead.status).toBe(200);
+  const sid1 = liveRead.headers.get("mcp-session-id")!;
+  expect(sid1).toBeTruthy();
+
+  const liveCall = f.calls.find(
+    (call) => new URL(call.url).pathname === "/sync/live/link-document",
+  );
+  expect(liveCall).toBeDefined();
+  expect(liveCall!.headers.get("authorization")).toBe(`LinkCapability ${"B".repeat(43)}`);
+  expect(liveCall!.headers.get("x-dohc-link-profile-secret")).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+  expect(liveCall!.headers.has("x-dohc-agent-resource")).toBe(false);
+
+  // Two direct sessions posting to discussion carry distinct profile secrets.
+  const post1 = await direct(
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "dohc_post_discussion",
+        arguments: { body: "Hi from 1", idempotencyKey: "k1" },
+      },
+    },
+    sid1,
+  );
+  const post2 = await direct({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: {
+      name: "dohc_post_discussion",
+      arguments: { body: "Hi from 2", idempotencyKey: "k1" },
+    },
+  });
+  expect(post1.status).toBe(200);
+  expect(post2.status).toBe(200);
+  const discCalls = f.calls.filter(
+    (call) => new URL(call.url).pathname === "/sync/link/discussion" && call.method === "POST",
+  );
+  expect(discCalls).toHaveLength(2);
+  expect(discCalls[0]!.headers.get("x-dohc-link-profile-secret")).toBe(
+    liveCall!.headers.get("x-dohc-link-profile-secret"),
+  );
+  expect(discCalls[1]!.headers.get("x-dohc-link-profile-secret")).not.toBe(
+    discCalls[0]!.headers.get("x-dohc-link-profile-secret"),
+  );
+});

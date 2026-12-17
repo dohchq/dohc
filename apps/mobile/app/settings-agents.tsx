@@ -60,7 +60,11 @@ function AgentsScreen() {
     }));
   };
 
-  const changeStatus = (agent: PersonalAgent, change: "sign-out" | "remove" | "restore") =>
+  const changeStatus = (
+    agent: PersonalAgent,
+    change: "sign-out" | "remove" | "restore",
+    onDone?: () => void,
+  ) =>
     act(agent.agentId, async () => {
       if (
         change === "sign-out" &&
@@ -85,7 +89,13 @@ function AgentsScreen() {
           !signIn.isCurrent())
       )
         return;
-      await apply(agent.agentId, { kind: change }).catch(agents.fail);
+      try {
+        await apply(agent.agentId, { kind: change });
+        onDone?.();
+      } catch (error) {
+        if (change === "remove" && agent.status === "active") agents.reload();
+        agents.fail(error);
+      }
     });
 
   // The editor sits beside the list, not in it, so it outlives a list that reads again behind it.
@@ -150,8 +160,7 @@ function AgentsScreen() {
           apply={apply}
           reload={agents.reload}
           onRemove={() => {
-            setEditing(null);
-            void changeStatus(edited, "remove");
+            void changeStatus(edited, "remove", () => setEditing(null));
           }}
           onClose={() => setEditing(null)}
         />

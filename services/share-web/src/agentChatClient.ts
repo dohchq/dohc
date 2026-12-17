@@ -1,3 +1,6 @@
+import { readBoundedJson } from "@dohc/service-http";
+import { asRecord } from "@dohc/workspace-core/records";
+
 // An agent connection's chat on its Group link, through the relay's internal
 // agent chat routes (OAuth) or the link chat route (direct bearer-secret link).
 // The relay derives the author and every check from the credential, so nothing
@@ -13,6 +16,8 @@ export interface AgentChatClient {
     signal: AbortSignal,
   ): Promise<Response>;
 }
+
+const MAX_CHAT_POST_RESPONSE_BYTES = 1024 * 1024;
 
 export const DIRECT_LINK_WAIT_REFUSAL = Object.freeze({
   ok: false as const,
@@ -60,7 +65,7 @@ export function createAgentChatClient(options: {
  */
 export function createDirectLinkChatClient(options: {
   relayUrl: string;
-  capabilityToken: string;
+  capabilityToken: () => string;
   profileSecret: string;
   fetchRelay(request: Request): Promise<Response>;
 }): AgentChatClient {
@@ -76,7 +81,7 @@ export function createDirectLinkChatClient(options: {
           redirect: "error",
           headers: {
             "content-type": "application/json",
-            authorization: `LinkCapability ${options.capabilityToken}`,
+            authorization: `LinkCapability ${options.capabilityToken()}`,
             "x-dohc-link-profile-secret": options.profileSecret,
           },
           body: JSON.stringify({
@@ -88,8 +93,11 @@ export function createDirectLinkChatClient(options: {
         }),
       );
       if (!response.ok) return response;
-      const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+      const payload = asRecord(
+        await readBoundedJson(response, MAX_CHAT_POST_RESPONSE_BYTES, signal).catch(() => null),
+      );
       if (!payload || !("message" in payload)) {
+        await response.body?.cancel().catch(() => undefined);
         return new Response(null, { status: 503 });
       }
       return Response.json({ ok: true, message: payload.message });

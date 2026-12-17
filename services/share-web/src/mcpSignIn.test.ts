@@ -492,17 +492,20 @@ it("connects directly to /mcp/s/<secret> without OAuth, isolates sessions per li
   expect(new Set(seenSessions).size).toBe(1);
   const sid = seenSessions[0]!;
 
-  // Passing link A's Mcp-Session-Id to link B never returns link A's files.
+  // Passing link A's Mcp-Session-Id to link B is rejected with 404 (never silently switches principals).
   const cross = await s.mcp(s.otherSecret, { "mcp-session-id": sid });
-  expect(cross.status).toBe(200);
-  expect(cross.headers.get("mcp-session-id")).not.toBe(sid);
+  expect(cross.status).toBe(404);
 
-  // DELETE closes the direct session cleanly.
+  // Unknown Mcp-Session-Id is rejected with 404 rather than silently creating a new session.
+  expect((await s.mcp(s.secret, { "mcp-session-id": "Z".repeat(43) })).status).toBe(404);
+
+  // DELETE closes the direct session cleanly, and reusing the deleted session returns 404.
   const closed = await s.send(`/mcp/s/${s.secret}`, {
     method: "DELETE",
     headers: { "mcp-session-id": sid },
   });
   expect(closed.status).toBe(204);
+  expect((await s.mcp(s.secret, { "mcp-session-id": sid })).status).toBe(404);
 
   // Ending the share link revokes direct access immediately.
   const revoked = await s.relay(

@@ -42,7 +42,7 @@ const MCP_WRITE_TOOLS = new Set(
   ),
 );
 const MCP_REFUSAL_CODES = new Set(
-  "out_of_reach view_only edit_needed not_collection rate_limited conflict quota_exceeded".split(
+  "out_of_reach view_only edit_needed not_collection rate_limited conflict quota_exceeded oauth_required".split(
     " ",
   ),
 );

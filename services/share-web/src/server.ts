@@ -117,9 +117,11 @@ const EXCHANGE_GLOBAL_REFILL_PER_SECOND = 40;
 const MAX_EXCHANGES_IN_FLIGHT = 64;
 const DEFAULT_MAX_SESSIONS = 10_000;
 export const MAX_SESSIONS_PER_GRANT = 512;
-const MAX_DIRECT_MCP_SESSIONS = 1_024;
-const MAX_DIRECT_MCP_SESSIONS_PER_GRANT = 64;
+const MAX_DIRECT_MCP_SESSIONS = DEFAULT_MAX_SESSIONS;
+const MAX_DIRECT_MCP_SESSIONS_PER_GRANT = MAX_SESSIONS_PER_GRANT;
+const MAX_DIRECT_MCP_SESSIONS_PER_IP = 64;
 const DIRECT_MCP_SESSION_IDLE_MS = 30 * 60 * 1_000;
+const DIRECT_MCP_REFRESH_DRAIN_MS = 5_000;
 const MAX_BLOB_PROXIES_PER_SESSION = 8;
 const MAX_BLOB_PROXIES_PER_GRANT = 24;
 const MAX_ACTIVITY_HOLDS_PER_SESSION = 8;
@@ -202,12 +204,15 @@ interface AgentCaller {
 interface DirectMcpSession {
   id: string;
   secretHash: string;
+  clientIpHash: string;
   discriminator: string;
   grantId: string;
   capabilityToken: string;
   expiresAtMs: number;
   profileSecret: string;
   lastUsedAtMs: number;
+  inFlight: number;
+  idleWaiters: Set<() => void>;
 }
 
 /**
@@ -216,6 +221,7 @@ interface DirectMcpSession {
  */
 interface DirectLinkCaller {
   kind: "direct";
+  directSession: DirectMcpSession;
   capabilityToken: string;
   profileSecret: string;
   discriminator: string;
@@ -476,13 +482,14 @@ class DirectMcpSessionStore {
 
   set(session: DirectMcpSession, nowMs: number): void {
     this.prune(nowMs);
+    while (this.countForIp(session.clientIpHash) >= MAX_DIRECT_MCP_SESSIONS_PER_IP) {
+      if (!this.evictOldestFromIp(session.clientIpHash)) break;
+    }
     while (this.countForGrant(session.grantId) >= MAX_DIRECT_MCP_SESSIONS_PER_GRANT) {
       if (!this.evictOldestFromGrant(session.grantId)) break;
     }
     while (this.sessions.size >= MAX_DIRECT_MCP_SESSIONS) {
-      const oldest = this.sessions.keys().next().value;
-      if (oldest === undefined) break;
-      this.sessions.delete(oldest);
+      if (!this.evictOldestFromLargestGrant()) break;
     }
     this.sessions.set(session.id, session);
   }
@@ -490,7 +497,7 @@ class DirectMcpSessionStore {
   get(id: string, secretHash: string, nowMs: number): DirectMcpSession | null {
     const session = this.sessions.get(id);
     if (!session) return null;
-    if (session.expiresAtMs <= nowMs || nowMs - session.lastUsedAtMs > DIRECT_MCP_SESSION_IDLE_MS) {
+    if (this.isExpired(session, nowMs)) {
       this.sessions.delete(id);
       return null;
     }
@@ -499,6 +506,20 @@ class DirectMcpSessionStore {
     session.lastUsedAtMs = nowMs;
     this.sessions.set(id, session);
     return session;
+  }
+
+  isCurrent(id: string, secretHash: string, capabilityToken: string, nowMs: number): boolean {
+    const session = this.sessions.get(id);
+    if (!session || this.isExpired(session, nowMs)) return false;
+    return (
+      hashesMatch(session.secretHash, secretHash) && session.capabilityToken === capabilityToken
+    );
+  }
+
+  hasGrant(id: string, secretHash: string, grantId: string, nowMs: number): boolean {
+    const session = this.sessions.get(id);
+    if (!session || this.isExpired(session, nowMs)) return false;
+    return hashesMatch(session.secretHash, secretHash) && session.grantId === grantId;
   }
 
   replaceCapability(
@@ -530,15 +551,36 @@ class DirectMcpSessionStore {
     }
   }
 
+  private isExpired(session: DirectMcpSession, nowMs: number): boolean {
+    return (
+      session.expiresAtMs + LINK_SESSION_RENEWAL_GRACE_MS < nowMs ||
+      nowMs - session.lastUsedAtMs > DIRECT_MCP_SESSION_IDLE_MS
+    );
+  }
+
   private prune(nowMs: number): void {
     for (const [id, session] of this.sessions) {
-      if (
-        session.expiresAtMs <= nowMs ||
-        nowMs - session.lastUsedAtMs > DIRECT_MCP_SESSION_IDLE_MS
-      ) {
+      if (this.isExpired(session, nowMs)) {
         this.sessions.delete(id);
       }
     }
+  }
+
+  private countForIp(clientIpHash: string): number {
+    let count = 0;
+    for (const session of this.sessions.values()) {
+      if (session.clientIpHash === clientIpHash) count += 1;
+    }
+    return count;
+  }
+
+  private evictOldestFromIp(clientIpHash: string): boolean {
+    for (const [id, session] of this.sessions) {
+      if (session.clientIpHash !== clientIpHash) continue;
+      this.sessions.delete(id);
+      return true;
+    }
+    return false;
   }
 
   private countForGrant(grantId: string): number {
@@ -556,6 +598,23 @@ class DirectMcpSessionStore {
       return true;
     }
     return false;
+  }
+
+  private evictOldestFromLargestGrant(): boolean {
+    const grants = new Map<string, { count: number; oldestId: string }>();
+    for (const [id, session] of this.sessions) {
+      const grant = grants.get(session.grantId);
+      if (grant) {
+        grant.count += 1;
+      } else {
+        grants.set(session.grantId, { count: 1, oldestId: id });
+      }
+    }
+    let largest: { count: number; oldestId: string } | null = null;
+    for (const grant of grants.values()) {
+      if (!largest || grant.count > largest.count) largest = grant;
+    }
+    return largest ? this.sessions.delete(largest.oldestId) : false;
   }
 }
 
@@ -1771,15 +1830,43 @@ export function createShareWebApplication({
     }
   }
 
+  function waitForSessionIdle(session: DirectMcpSession, maxWaitMs: number): Promise<void> {
+    if (session.inFlight <= 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        session.idleWaiters.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, maxWaitMs);
+      session.idleWaiters.add(done);
+    });
+  }
+
   async function refreshDirectMcpSession(
     session: DirectMcpSession,
   ): Promise<{ ok: true } | { ok: false; status: 404 | 503 }> {
-    const checkedAtMs = nowMs();
-    if (session.expiresAtMs - checkedAtMs > LINK_REFRESH_WINDOW_MS) return { ok: true };
-    const capabilityBeforeRefresh = session.capabilityToken;
     let refresh = directMcpRefreshes.get(session.id);
+    const capabilityBeforeRefresh = session.capabilityToken;
     if (!refresh) {
+      const checkedAtMs = nowMs();
+      if (session.expiresAtMs - checkedAtMs > LINK_REFRESH_WINDOW_MS) return { ok: true };
       const pending = (async (): Promise<"refreshed" | "invalid" | "unavailable"> => {
+        // Wait for active calls using the current capability to finish before rotating it on the relay.
+        await waitForSessionIdle(session, Math.min(relayTimeoutMs, DIRECT_MCP_REFRESH_DRAIN_MS));
+        if (
+          !directMcpSessions.isCurrent(
+            session.id,
+            session.secretHash,
+            capabilityBeforeRefresh,
+            nowMs(),
+          )
+        ) {
+          return "invalid";
+        }
         const boundedRelay = boundedRelayRequest(
           undefined,
           relayUrl,
@@ -1808,6 +1895,7 @@ export function createShareWebApplication({
             publicEditRelease,
           );
           if (!refreshed || refreshed.grantId !== session.grantId) return "unavailable";
+          // If the session was deleted or evicted while refreshing, treat it as invalid.
           return directMcpSessions.replaceCapability(
             session.id,
             capabilityBeforeRefresh,
@@ -1815,7 +1903,7 @@ export function createShareWebApplication({
             refreshed.expiresAtMs,
           )
             ? "refreshed"
-            : "unavailable";
+            : "invalid";
         } catch {
           return "unavailable";
         } finally {
@@ -1834,6 +1922,9 @@ export function createShareWebApplication({
       directMcpSessions.deleteIfCapability(session.id, capabilityBeforeRefresh);
       return { ok: false, status: 404 };
     }
+    if (!directMcpSessions.hasGrant(session.id, session.secretHash, session.grantId, nowMs())) {
+      return { ok: false, status: 404 };
+    }
     if (status === "unavailable" && session.expiresAtMs <= nowMs()) {
       return { ok: false, status: 503 };
     }
@@ -1844,6 +1935,7 @@ export function createShareWebApplication({
     secret: string,
     secretHash: string,
     clientIp: string,
+    clientIpHash: string,
     signal: AbortSignal,
   ): Promise<{ ok: true; session: DirectMcpSession } | { ok: false; status: 404 | 429 }> {
     const addressPending = exchangeAddressInFlight.get(clientIp) ?? 0;
@@ -1900,12 +1992,15 @@ export function createShareWebApplication({
       const session: DirectMcpSession = {
         id,
         secretHash,
+        clientIpHash,
         discriminator: linkDiscriminator(exchanged.grantId),
         grantId: exchanged.grantId,
         capabilityToken: exchanged.capabilityToken,
         expiresAtMs: exchanged.expiresAtMs,
         profileSecret,
         lastUsedAtMs: nowMs(),
+        inFlight: 0,
+        idleWaiters: new Set(),
       };
       directMcpSessions.set(session, nowMs());
       return { ok: true, session };
@@ -1935,7 +2030,8 @@ export function createShareWebApplication({
       return refreshed.status === 503
         ? jsonResponse(linkRefusalBody("link_unavailable"), { status: 503 })
         : refused();
-    const capabilityToken = browser?.session.capabilityToken ?? direct?.capabilityToken ?? "";
+    const capabilityToken =
+      browser?.session.capabilityToken ?? direct?.directSession.capabilityToken ?? "";
     const credential: Record<string, string> = agent
       ? {
           authorization: `DohcAgent ${agent.accessToken}`,
@@ -1951,8 +2047,16 @@ export function createShareWebApplication({
           }
         : { authorization: `LinkCapability ${capabilityToken}` };
     const current = (): boolean =>
-      !browser ||
-      sessions.isCurrent(browser.discriminator, browser.token, capabilityToken, nowMs());
+      browser
+        ? sessions.isCurrent(browser.discriminator, browser.token, capabilityToken, nowMs())
+        : direct
+          ? directMcpSessions.isCurrent(
+              direct.sessionId,
+              direct.directSession.secretHash,
+              capabilityToken,
+              nowMs(),
+            )
+          : true;
     // Only an answer for a still-current session renews its cookie. A cookie
     // for a dead session could overwrite a newer one.
     const answer = (result: Response): Response => {
@@ -1969,12 +2073,23 @@ export function createShareWebApplication({
     // retryable call it superseded tries again instead of ending the link.
     // A renewal can overtake any call, so a failed retryable one always checks.
     const superseded = (failed = false): Response | null => {
-      if (!browser || !(call.ifSessionChanged || (failed && call.retryable)) || current())
+      if (
+        (!browser && !direct) ||
+        !(call.ifSessionChanged || (failed && call.retryable)) ||
+        current()
+      )
         return null;
       const renewed =
         call.retryable &&
-        sessions.get(browser.discriminator, browser.token, nowMs())?.grantId ===
-          browser.session.grantId;
+        (browser
+          ? sessions.get(browser.discriminator, browser.token, nowMs())?.grantId ===
+            browser.session.grantId
+          : directMcpSessions.hasGrant(
+              direct!.sessionId,
+              direct!.directSession.secretHash,
+              direct!.grantId,
+              nowMs(),
+            ));
       return renewed
         ? jsonResponse(linkRefusalBody("link_unavailable"), { status: 503 })
         : refused();
@@ -2026,9 +2141,9 @@ export function createShareWebApplication({
           if (browser)
             sessions.deleteIfCapability(browser.discriminator, browser.token, capabilityToken);
           if (agent) agent.invalid = true;
-          if (direct) {
+          if (direct && current()) {
             direct.invalid = true;
-            directMcpSessions.deleteIfCapability(direct.sessionId, direct.capabilityToken);
+            directMcpSessions.deleteIfCapability(direct.sessionId, capabilityToken);
           }
         }
         const stale = superseded(true);
@@ -2332,22 +2447,26 @@ export function createShareWebApplication({
           }
           return response(null, { status: 204 });
         }
-        let directSession =
-          requestedSessionId && SESSION_TOKEN_PATTERN.test(requestedSessionId)
+        const directBusy = () => jsonResponse(linkRefusalBody("link_unavailable"), { status: 503 });
+        if (mcpRequests >= 64) return directBusy();
+        let directSession: DirectMcpSession | null = null;
+        if (requestedSessionId !== null) {
+          // A supplied Mcp-Session-Id must match an active session for this link secret;
+          // never silently mint a new principal for an unknown, expired, or cross-link ID.
+          directSession = SESSION_TOKEN_PATTERN.test(requestedSessionId)
             ? directMcpSessions.get(requestedSessionId, secretHash, nowMs())
             : null;
-        if (directSession) {
+          if (!directSession) return refused();
           const refreshed = await refreshDirectMcpSession(directSession);
           if (!refreshed.ok) {
-            return refreshed.status === 503
-              ? jsonResponse(linkRefusalBody("link_unavailable"), { status: 503 })
-              : refused();
+            return refreshed.status === 503 ? directBusy() : refused();
           }
         } else {
           const exchanged = await exchangeDirectMcpSession(
             secret!,
             secretHash,
             clientIp,
+            digest(clientIp),
             request.signal,
           );
           if (!exchanged.ok) {
@@ -2357,9 +2476,10 @@ export function createShareWebApplication({
           }
           directSession = exchanged.session;
         }
-        if (mcpRequests >= 64) return refused();
+        if (mcpRequests >= 64) return directBusy();
         const caller: DirectLinkCaller = {
           kind: "direct",
+          directSession,
           capabilityToken: directSession.capabilityToken,
           profileSecret: directSession.profileSecret,
           discriminator: directSession.discriminator,
@@ -2370,8 +2490,9 @@ export function createShareWebApplication({
           invalid: false,
         };
         const release = mcpLimiter.acquire(caller.key, caller.addressKey);
-        if (!release) return refused();
+        if (!release) return directBusy();
         mcpRequests++;
+        directSession.inFlight++;
         const deadlineAtMs = Date.now() + MCP_REQUEST_TIMEOUT_MS;
         const signal = AbortSignal.any([
           request.signal,
@@ -2387,7 +2508,7 @@ export function createShareWebApplication({
             ...(linkLive
               ? {
                   live: linkLive.direct({
-                    capabilityToken: caller.capabilityToken,
+                    capabilityToken: directSession.capabilityToken,
                     profileSecret: caller.profileSecret,
                     discriminator: caller.discriminator,
                   }),
@@ -2395,7 +2516,7 @@ export function createShareWebApplication({
               : {}),
             agentChat: createDirectLinkChatClient({
               relayUrl,
-              capabilityToken: caller.capabilityToken,
+              capabilityToken: () => directSession.capabilityToken,
               profileSecret: caller.profileSecret,
               fetchRelay,
             }),
@@ -2428,6 +2549,10 @@ export function createShareWebApplication({
           return refused();
         } finally {
           mcpRequests--;
+          directSession.inFlight--;
+          if (directSession.inFlight <= 0) {
+            for (const notify of directSession.idleWaiters) notify();
+          }
           release();
         }
       }

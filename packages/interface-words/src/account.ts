@@ -188,7 +188,7 @@ export const accountWords = {
   signOutAgentBody: "It stops reaching your workspaces until it signs in again.",
   removeActiveAgentTitle: (agent: string) => `Remove ${agent}?`,
   removeActiveAgentBody:
-    "It signs out right away and stops reaching your workspaces. Its posts and changes stay in History. You can restore it later, signed out.",
+    "It signs out right away and stops reaching your workspaces. Its posts and changes stay in History. You can restore it signed out before you leave this screen.",
   removeAgent: "Remove",
   restoreAgent: "Restore",
   // PersonalAgentPage.tsx

@@ -75,6 +75,7 @@ class Refusal extends Error {
   constructor(
     message: string,
     readonly refresh: boolean,
+    readonly status?: number,
   ) {
     super(message);
   }
@@ -316,35 +317,40 @@ export function createPersonalAgentRoster(deps: {
           path,
           init,
           errors: {
-            400: () => new Refusal(invalidWords(next, host), next.kind === "reach"),
-            404: () => new Refusal(`dohc could not find ${name} on ${host}.`, true),
+            400: () => new Refusal(invalidWords(next, host), next.kind === "reach", 400),
+            404: () => new Refusal(`dohc could not find ${name} on ${host}.`, true, 404),
             409: () =>
               new Refusal(
                 next.kind === "reach"
                   ? `What ${name} can reach changed. Check it and try again.`
                   : `Sign out ${name} before you remove it.`,
                 true,
+                409,
               ),
             503: () =>
-              new Refusal(`${host} could not change ${name} right now. Try again shortly.`, false),
+              new Refusal(
+                `${host} could not change ${name} right now. Try again shortly.`,
+                false,
+                503,
+              ),
           },
           label: "Personal agent change",
         });
         return RelayChange.parse(await response.json());
       };
+      let signedOutDuringFallback = false;
       try {
         let answer: z.infer<typeof RelayChange>;
         try {
           answer = await sendChange(change);
         } catch (error) {
           // Older self-hosted relays require sign-out before remove; fall back transparently.
-          if (
-            change.kind === "remove" &&
-            error instanceof Refusal &&
-            error.message === `Sign out ${name} before you remove it.`
-          ) {
+          if (change.kind === "remove" && error instanceof Refusal && error.status === 409) {
+            if (!session.isCurrent()) return { ok: false, error: OTHER_ACCOUNT };
             const signedOut = await sendChange({ kind: "sign-out" });
             if (session.isCurrent()) apply(session.key, signedOut);
+            signedOutDuringFallback = true;
+            if (!session.isCurrent()) return { ok: false, error: OTHER_ACCOUNT };
             answer = await sendChange(change);
           } else {
             throw error;
@@ -357,11 +363,12 @@ export function createPersonalAgentRoster(deps: {
           await session.unauthorized();
           return { ok: false, error: SESSION_EXPIRED };
         }
+        const suffix = signedOutDuringFallback ? ` ${name} was signed out.` : "";
         if (error instanceof Refusal) {
           if (error.refresh) void refresh();
-          return { ok: false, error: error.message };
+          return { ok: false, error: `${error.message}${suffix}` };
         }
-        return { ok: false, error: failureWords(error, host, what) };
+        return { ok: false, error: `${failureWords(error, host, what)}${suffix}` };
       }
     },
   };

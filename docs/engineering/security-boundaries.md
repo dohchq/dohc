@@ -80,13 +80,18 @@ with the link's access:
 - **Direct link secret:** because `/mcp/s/<secret>` already carries the share
   link's bearer secret, requests without an `Authorization` header authenticate
   directly by exchanging `<secret>` with the relay (`/sync/link-exchange`).
-  Share-web creates a per-session random profile secret (returned as
-  `Mcp-Session-Id`) and calls the relay with `Authorization: LinkCapability`
-  and `x-dohc-link-profile-secret` (never `x-dohc-agent-resource`), so separate
-  direct callers remain distinct anonymous link principals with independent
-  quotas, idempotency namespaces, and moderation state. Ending or resetting the
-  share link revokes direct access. `dohc_wait_for_messages` requires an OAuth
-  connection so the relay can assign a persistent handle.
+  Share-web creates a session keyed by an independent `Mcp-Session-Id` header
+  and holds a private per-session random profile secret in memory. It calls the
+  relay with `Authorization: LinkCapability` and `x-dohc-link-profile-secret`
+  (never `x-dohc-agent-resource`), so separate direct callers remain distinct
+  anonymous link principals with independent quotas, idempotency namespaces, and
+  moderation state while they retain their `Mcp-Session-Id`. An unknown,
+  expired, or cross-link `Mcp-Session-Id` is rejected with `404` so a client
+  never silently switches principals mid-retry. As with clearing browser
+  cookies, dropping `Mcp-Session-Id` starts a fresh anonymous principal, so
+  blocking one direct principal stops that session while ending or resetting the
+  share link revokes all direct access. `dohc_wait_for_messages` requires an
+  OAuth connection so the relay can assign a persistent handle.
 - **Optional OAuth 2.1 sign-in:** an agent may sign in through share-web using
   `/.well-known/oauth-protected-resource/mcp/s/<secret>` and
   `/.well-known/oauth-authorization-server` for a persistent named connection,
