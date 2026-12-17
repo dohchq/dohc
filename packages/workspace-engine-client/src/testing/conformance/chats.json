@@ -1,0 +1,535 @@
+{
+  "engine": "chats",
+  "preludes": {
+    "thread": [
+      {
+        "method": "chats.channels.create",
+        "params": {
+          "channelId": "channel-1",
+          "name": "Plans",
+          "kind": "channel"
+        }
+      },
+      {
+        "method": "chats.threads.start",
+        "idempotencyKey": "thread-1:message-1",
+        "params": {
+          "channelId": "channel-1",
+          "threadId": "thread-1",
+          "messageId": "message-1",
+          "authorKind": "human",
+          "authorDisplayName": "Ada",
+          "authorUserId": "ada",
+          "body": "Hello"
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a channel purpose holds 200 characters",
+      "steps": [
+        {
+          "method": "chats.channels.create",
+          "params": {
+            "channelId": "channel-1",
+            "name": "Plans",
+            "kind": "channel",
+            "purpose": "  {{repeat:a:200}}  "
+          },
+          "expect": {
+            "result": {
+              "purpose": "{{repeat:a:200}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a channel purpose of 201 characters is refused",
+      "steps": [
+        {
+          "method": "chats.channels.create",
+          "params": {
+            "channelId": "channel-1",
+            "name": "Plans",
+            "kind": "channel",
+            "purpose": "{{repeat:a:201}}"
+          },
+          "expect": {
+            "error": "invalid-channel-purpose"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a channel purpose counts UTF-16 units",
+      "steps": [
+        {
+          "method": "chats.channels.create",
+          "params": {
+            "channelId": "channel-1",
+            "name": "Plans",
+            "kind": "channel",
+            "purpose": "{{repeat:😀:100}}"
+          },
+          "expect": {
+            "result": {
+              "purpose": "{{repeat:😀:100}}"
+            }
+          }
+        },
+        {
+          "method": "chats.channels.create",
+          "params": {
+            "channelId": "channel-2",
+            "name": "Later",
+            "kind": "channel",
+            "purpose": "{{repeat:😀:100}}a"
+          },
+          "expect": {
+            "error": "invalid-channel-purpose"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a channel purpose is one line",
+      "steps": [
+        {
+          "method": "chats.channels.create",
+          "params": {
+            "channelId": "channel-1",
+            "name": "Plans",
+            "kind": "channel",
+            "purpose": "one\ntwo"
+          },
+          "expect": {
+            "error": "invalid-channel-purpose"
+          }
+        }
+      ]
+    },
+    {
+      "name": "two channels cannot share a name",
+      "steps": [
+        {
+          "method": "chats.channels.create",
+          "params": {
+            "channelId": "channel-1",
+            "name": "Plans",
+            "kind": "channel"
+          },
+          "expect": {
+            "result": {
+              "slug": "plans"
+            }
+          }
+        },
+        {
+          "method": "chats.channels.create",
+          "params": {
+            "channelId": "channel-2",
+            "name": "plans",
+            "kind": "channel"
+          },
+          "expect": {
+            "error": "channel-exists"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a thread start replays its first answer",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.threads.start",
+          "idempotencyKey": "thread-2:message-2",
+          "save": "first",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "thread-2",
+            "messageId": "message-2",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "body": "Second thread"
+          },
+          "expect": {
+            "result": {
+              "thread": {
+                "id": "thread-2"
+              },
+              "message": {
+                "id": "message-2"
+              }
+            }
+          }
+        },
+        {
+          "method": "chats.threads.start",
+          "idempotencyKey": "thread-2:message-2",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "thread-2",
+            "messageId": "message-2",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "body": "Second thread"
+          },
+          "expect": {
+            "sameResultAs": "first"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a message replays its first answer and refuses a changed body under the same key",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.messages.send",
+          "idempotencyKey": "message-2",
+          "save": "first",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-2",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "body": "Reply"
+          },
+          "expect": {
+            "result": {
+              "id": "message-2",
+              "body": "Reply"
+            }
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "idempotencyKey": "message-2",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-2",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "body": "Reply"
+          },
+          "expect": {
+            "sameResultAs": "first"
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "idempotencyKey": "message-2",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-2",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "body": "Changed"
+          },
+          "expect": {
+            "error": "idempotency-key-reuse-mismatch"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a reaction needs an idempotency key",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.reactions.set",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "human",
+              "displayName": "Ada"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "error": "idempotency-key-required"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a person and each of their agents keep their own reaction",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-human",
+          "save": "human",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "human",
+              "displayName": "Ada"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "result": {
+              "state": "added"
+            }
+          }
+        },
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-terminal",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "agent",
+              "agentId": "terminal",
+              "displayName": "Terminal"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "result": {
+              "state": "added"
+            }
+          }
+        },
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-research",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "agent",
+              "agentId": "research",
+              "displayName": "Research"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "result": {
+              "state": "added"
+            }
+          }
+        },
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-human",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "human",
+              "displayName": "Ada"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "sameResultAs": "human"
+          }
+        },
+        {
+          "method": "chats.reactions.list",
+          "params": {
+            "threadId": "thread-1",
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "reactions": [
+                {
+                  "author": {
+                    "kind": "human"
+                  },
+                  "state": "added"
+                },
+                {
+                  "author": {
+                    "kind": "agent",
+                    "agentId": "terminal"
+                  },
+                  "state": "added"
+                },
+                {
+                  "author": {
+                    "kind": "agent",
+                    "agentId": "research"
+                  },
+                  "state": "added"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a reaction's replay key does not cover another agent's reaction",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-shared",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "agent",
+              "agentId": "terminal",
+              "displayName": "Terminal"
+            },
+            "state": "added"
+          }
+        },
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-shared",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "agent",
+              "agentId": "research",
+              "displayName": "Terminal"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "error": "idempotency-key-reuse-mismatch"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a person's reaction carries no agent id",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-1",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "human",
+              "agentId": "terminal",
+              "displayName": "Ada"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an agent's reaction names its agent by a valid id",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-1",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "agent",
+              "agentId": "Terminal",
+              "displayName": "Terminal"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a reaction is a single emoji",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-1",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "human",
+              "displayName": "Ada"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "error": "invalid-message-body"
+          }
+        },
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-2",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "ok",
+            "author": {
+              "authorId": "ada",
+              "kind": "human",
+              "displayName": "Ada"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "error": "invalid-message-body"
+          }
+        },
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-3",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": " 👍🏽 ",
+            "author": {
+              "authorId": "ada",
+              "kind": "human",
+              "displayName": "Ada"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "result": {
+              "emoji": "👍🏽"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

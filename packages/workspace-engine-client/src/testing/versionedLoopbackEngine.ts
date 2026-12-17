@@ -336,7 +336,7 @@ const VERSIONED_PARAM_SHAPES = {
   },
   [VERSIONED_METHOD.historyPage]: {
     requiredStrings: ["workspaceId"],
-    optionalStrings: ["versionId", "objectId", "operationId"],
+    optionalStrings: ["versionId", "objectId", "operationId", "pathPrefix"],
     optionalI64: ["limit"],
     optionalJson: ["cursor"],
   },
