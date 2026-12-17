@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useEffect } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -8,7 +8,10 @@ import type {
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
+import { onEditorMenuCommand } from "../editor/editorMenuCommands";
 import { confirmExternalOpen } from "../ExternalLinkConfirm";
+import { Overlay } from "../Overlay";
+import { Menu } from "../ui/Menu";
 import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -117,9 +120,14 @@ function TestDesk(props: {
   openCanvasSettings: () => void;
   closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
+  openSearch?: () => void;
+  closeTop?: () => boolean;
+  children?: ReactNode;
 }) {
   const { runtime, openCanvasSettings, closeSheets, openChat } = props;
   const { registerDesk } = runtime;
+  const desk = useRef(props);
+  desk.current = props;
   useEffect(() => {
     registerDesk({
       files: [],
@@ -129,6 +137,8 @@ function TestDesk(props: {
       openCanvasHistory: vi.fn(),
       placeFileOnCanvas: vi.fn(),
       importFiles: vi.fn(),
+      openSearch: () => desk.current.openSearch?.(),
+      closeTop: () => desk.current.closeTop?.() ?? false,
       closeSheets,
       openChat,
     });
@@ -136,6 +146,7 @@ function TestDesk(props: {
   }, [registerDesk, openCanvasSettings, closeSheets, openChat]);
   return (
     <div data-testid="canvas-body">
+      {props.children}
       {runtime.statusBar}
       <button type="button" data-testid="trigger-rebuild" onClick={runtime.openRebuildEngineStore}>
         Rebuild
@@ -171,6 +182,9 @@ function renderHost(
       threadId?: string;
       messageId?: string;
     }) => void;
+    openSearch?: () => void;
+    closeTop?: () => boolean;
+    desk?: ReactNode;
   },
 ) {
   const accountDeletion = {
@@ -205,7 +219,11 @@ function renderHost(
             openCanvasSettings={openCanvasSettings}
             closeSheets={options?.closeSheets}
             openChat={options?.openChat}
-          />
+            openSearch={options?.openSearch}
+            closeTop={options?.closeTop}
+          >
+            {options?.desk}
+          </TestDesk>
         )}
       </CanvasRuntimeHost>
     </WorkspaceSessionProvider>,
@@ -438,6 +456,143 @@ describe("CanvasRuntimeHost", () => {
     await act(async () => {
       resolveMove({ outcome: "moved" });
     });
+  });
+
+  it("closes the canvas panel on top on macOS Close, and the window only when none is open", async () => {
+    const closeThisWindow = vi.fn(async () => undefined);
+    const { emitMenuCommand } = setupBridge({ platform: "darwin", closeThisWindow });
+    let expanded = true;
+    const closeTop = vi.fn(() => {
+      const was = expanded;
+      expanded = false;
+      return was;
+    });
+    // Settings, then Privacy opened over it.
+    function Panels() {
+      const [settings, setSettings] = useState(true);
+      const [privacy, setPrivacy] = useState(false);
+      useEffect(() => setPrivacy(true), []);
+      return (
+        <>
+          {settings && (
+            <Overlay onClose={() => setSettings(false)}>
+              <p>Settings</p>
+            </Overlay>
+          )}
+          {privacy && (
+            <Overlay onClose={() => setPrivacy(false)}>
+              <p>Privacy</p>
+            </Overlay>
+          )}
+        </>
+      );
+    }
+    renderHost(vi.fn(), { closeTop, desk: <Panels /> });
+    await screen.findByText("Privacy");
+
+    act(() => emitMenuCommand("close-tab"));
+    expect(screen.queryByText("Privacy")).toBeNull();
+    expect(screen.getByText("Settings")).toBeTruthy();
+    act(() => emitMenuCommand("close-tab"));
+    expect(screen.queryByText("Settings")).toBeNull();
+    expect(closeTop).not.toHaveBeenCalled();
+    act(() => emitMenuCommand("close-tab"));
+    expect(closeTop).toHaveBeenCalledTimes(1);
+    expect(closeThisWindow).not.toHaveBeenCalled();
+
+    act(() => emitMenuCommand("close-tab"));
+    expect(closeThisWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes an open canvas menu on macOS Close before the panel under it", async () => {
+    const closeThisWindow = vi.fn(async () => undefined);
+    const { emitMenuCommand } = setupBridge({ platform: "darwin", closeThisWindow });
+    function TabMenu() {
+      const [open, setOpen] = useState(true);
+      return (
+        <Overlay onClose={() => undefined}>
+          <p>Library</p>
+          {open && (
+            <Menu
+              label="Shop"
+              open
+              at={{ x: 10, y: 10 }}
+              onOpenChange={setOpen}
+              items={[{ id: "rename", label: "Rename", onSelect: () => undefined }]}
+            />
+          )}
+        </Overlay>
+      );
+    }
+    renderHost(vi.fn(), { desk: <TabMenu /> });
+    await screen.findByRole("menu");
+
+    act(() => emitMenuCommand("close-tab"));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByText("Library")).toBeTruthy();
+    expect(closeThisWindow).not.toHaveBeenCalled();
+  });
+
+  it("closes a confirmation over a dialog before the dialog on macOS Close", async () => {
+    const closeThisWindow = vi.fn(async () => undefined);
+    const { emitMenuCommand } = setupBridge({
+      platform: "darwin",
+      closeThisWindow,
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        state: "conflict",
+        conflictCount: 1,
+      })),
+      getWorkspaceSettings: vi.fn(async () => ({
+        settings: { privacy: { confirmExternalLinks: true } },
+        source: "default",
+      })),
+    });
+    renderHost();
+    const syncStatus = await screen.findByTestId("sync-status");
+    await waitFor(() => expect(syncStatus.dataset.state).toBe("conflict"));
+    fireEvent.click(syncStatus.querySelector("button")!);
+    await screen.findByTestId("conflict-review-dialog");
+    let allowed: boolean | undefined;
+    const pending = confirmExternalOpen("https://example.org").then((value) => {
+      allowed = value;
+    });
+    await screen.findByTestId("external-link-confirm");
+
+    act(() => emitMenuCommand("close-tab"));
+    expect(screen.getByTestId("conflict-review-dialog")).toBeTruthy();
+    expect(screen.queryByTestId("external-link-confirm")).toBeNull();
+    await pending;
+    expect(allowed).toBe(false);
+    act(() => emitMenuCommand("close-tab"));
+    expect(screen.queryByTestId("conflict-review-dialog")).toBeNull();
+    expect(closeThisWindow).not.toHaveBeenCalled();
+  });
+
+  it("hands Edit > Find to the focused editor, and opens canvas Search when none has focus", async () => {
+    const { emitMenuCommand } = setupBridge({ platform: "darwin" });
+    const openSearch = vi.fn();
+    const ran: string[] = [];
+    function Editor() {
+      const scope = useRef<HTMLDivElement>(null);
+      useEffect(() => onEditorMenuCommand(scope.current!, (command) => ran.push(command)), []);
+      return (
+        <div ref={scope}>
+          <textarea aria-label="Note" />
+        </div>
+      );
+    }
+    renderHost(vi.fn(), { openSearch, desk: <Editor /> });
+    const note = await screen.findByLabelText("Note");
+
+    act(() => emitMenuCommand("editor-find"));
+    expect(openSearch).toHaveBeenCalledTimes(1);
+    expect(ran).toEqual([]);
+
+    note.focus();
+    act(() => emitMenuCommand("editor-replace"));
+    expect(ran).toEqual(["editor-replace"]);
+    expect(openSearch).toHaveBeenCalledTimes(1);
   });
 
   it("installs ExternalLinkConfirm in CanvasRuntimeHost", async () => {

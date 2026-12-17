@@ -607,7 +607,7 @@ describe("desktop native menus", () => {
     const appMenu = submenu(f.templates.at(-1)![0]!);
     click(appMenu.find((entry) => entry.label === "Settings…")!);
     click(item(f, "File", "Import files"));
-    click(item(f, "File", "Close tab"));
+    click(item(f, "File", "Close"));
     expect(f.dependencies.createMainWindow).toHaveBeenCalledOnce();
     const created = f.all[0]!;
     expect(f.windows.workspaceWindows.allLive()).toEqual([created.native]);

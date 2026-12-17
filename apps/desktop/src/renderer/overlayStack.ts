@@ -9,11 +9,13 @@
 
 const escapeStack: symbol[] = [];
 const backdropPresses = new Map<symbol, () => void>();
+const closers = new Map<symbol, () => void>();
 const openListeners = new Set<() => void>();
 
-export function pushOverlay(id: symbol, onBackdropPress: () => void): void {
+export function pushOverlay(id: symbol, onBackdropPress: () => void, close: () => void): void {
   escapeStack.push(id);
   backdropPresses.set(id, onBackdropPress);
+  closers.set(id, close);
   announceOverlayOpen();
 }
 
@@ -33,6 +35,7 @@ export function removeOverlay(id: symbol): void {
   const index = escapeStack.indexOf(id);
   if (index !== -1) escapeStack.splice(index, 1);
   backdropPresses.delete(id);
+  closers.delete(id);
 }
 
 /** Answers a press on a backdrop for the overlay on top. */
@@ -45,4 +48,13 @@ export function pressTopBackdrop(): void {
  * Escape closed every open overlay instead of the one on top. */
 export function isTopOverlay(id: symbol): boolean {
   return escapeStack[escapeStack.length - 1] === id;
+}
+
+/** Closes the overlay on top, as ⌘W in it would. True when one was open, even
+ * one that can't close yet, so the caller never closes what is behind it. */
+export function closeTopOverlay(): boolean {
+  const top = escapeStack[escapeStack.length - 1];
+  if (!top) return false;
+  closers.get(top)?.();
+  return true;
 }

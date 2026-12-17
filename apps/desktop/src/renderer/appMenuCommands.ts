@@ -9,7 +9,7 @@ type ReportError = (message: string, error: unknown) => void;
  * Menu commands in a window without the workspace shell: the manager, first
  * run, and the registry error. It answers the commands that need no
  * workspace, and main's menu disables the rest (applicationMenu.ts). With no
- * tab to close, Close tab closes the window on macOS.
+ * panel to close, Close closes the window on macOS.
  */
 export function useMenuCommandsWithoutWorkspace(
   reportError: ReportError,

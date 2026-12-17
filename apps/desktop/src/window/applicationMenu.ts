@@ -65,7 +65,7 @@ export function buildMenuTemplate(options: {
 }): MenuItemConstructorOptions[] {
   const isMac = options.platform === "darwin";
   // What a window without the workspace shell answers (appMenuCommands.ts).
-  // On macOS, Close tab closes that window.
+  // On macOS, Close closes that window.
   const answeredWithoutWorkspace = (name: MenuCommand) =>
     ["check-updates", "install-update", "toggle-theme", "open-workspace"].includes(name) ||
     (isMac && name === "close-tab");
@@ -173,7 +173,8 @@ export function buildMenuTemplate(options: {
         },
         ...command("import-files", { enabled: offers.write }),
         { type: "separator" },
-        ...(isMac ? command("close-tab") : []),
+        // ⌘W closes the panel on top, or the window when none is open.
+        ...(isMac ? command("close-tab", { label: "Close" }) : []),
         {
           role: "close",
           label: "Close window",

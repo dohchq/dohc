@@ -767,6 +767,17 @@ function Desk({
     trigger: pickerButton,
     onClose: () => setList(false),
   });
+  // Search, from ⌘K or Edit > Find, while no dialog is open.
+  function openSearch() {
+    if (sheet || confirm || document.querySelector('[aria-modal="true"]')) return;
+    if (id) show("find");
+    else runtime.openHomeFiles();
+  }
+  function closeTop() {
+    if (!expanded) return false;
+    setExpanded(null);
+    return true;
+  }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || sheet || confirm || document.querySelector('[aria-modal="true"]'))
@@ -782,8 +793,7 @@ function Desk({
       if (e.ctrlKey || e.metaKey) {
         if (!e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
           e.preventDefault();
-          if (id) show("find");
-          else runtime.openHomeFiles();
+          openSearch();
         }
         if (e.key === ",") {
           e.preventDefault();
@@ -1367,6 +1377,8 @@ function Desk({
     openChatTarget,
     retryDeletion,
     closeSync: runtime.syncSettings?.close,
+    openSearch,
+    closeTop,
   };
   const deskCallbackRef = useRef(deskCallbacks);
   deskCallbackRef.current = deskCallbacks;
@@ -1388,6 +1400,8 @@ function Desk({
         }
         void importCanvasFiles(activeCtx);
       },
+      openSearch: () => deskCallbackRef.current.openSearch(),
+      closeTop: () => deskCallbackRef.current.closeTop(),
       closeSheets: () => {
         deskCallbackRef.current.close();
         setConfirm(null);
