@@ -23,6 +23,7 @@ import { NoticeCenter } from "../workbench/NoticeCenter";
 import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { ConnectionNotices } from "./connectionNotices";
 import { errorDetails } from "./copyDetails";
+import { noticeRows } from "./noticeRows";
 import {
   REPLACED_DOCUMENT_SAVED,
   REPLACED_DOCUMENT_UNSAVED,
@@ -71,16 +72,7 @@ function Shell(props: { workspaceId?: string; folderLocked?: boolean; children?:
     <>
       <WorkspaceSyncStatus syncStatus={SYNCED} failedSaves={failedSaves} />
       <ConnectionNotices
-        notices={shell.shellErrors.map((error) => ({
-          id: error.id,
-          ...(error.title ? { title: error.title } : {}),
-          ...(error.tone ? { tone: error.tone } : {}),
-          message: error.message,
-          copy: { report: errorDetails(error.details ?? []) },
-          atMs: error.atMs,
-          canRetry: error.retry !== null,
-          seen: error.seen,
-        }))}
+        notices={noticeRows(shell.shellErrors, { kind: "none" }, "win32")}
         reportFailure={shell.reportShellFailure}
         onRetry={shell.retryShellError}
         onHide={shell.hideShellError}
@@ -257,11 +249,14 @@ describe("document save notices", () => {
       const retry = deferred<RetryEngineYDocSaveResult>();
       retryEngineYDocSave.mockReturnValueOnce(retry.promise);
       render(<Shell />);
-      emit({ ...failed(), closing: outcome === "closed" });
+      emit(outcome === "closed" ? { ...failed(), closing: true } : failed());
       await user.click(screen.getByTestId("notice-center-toggle"));
       const row = screen.getByRole("dialog", { name: "Notices" });
       await user.click(within(row).getByRole("button", { name: "Try again" }));
       expect(retryEngineYDocSave).toHaveBeenCalledOnce();
+      expect(
+        within(row).getByRole("button", { name: "Trying again…" }).hasAttribute("disabled"),
+      ).toBe(true);
       await user.keyboard("{Escape}");
       expect(await rows(user)).toHaveLength(1);
 
