@@ -4029,6 +4029,25 @@
       }
     },
     {
+      "name": "dohc_list_canvases",
+      "description": "List non-deleted canvases in this home with their folder, title, widget count, and optional drawing path. Pass a folder as `canvas` to dohc_read_canvas or dohc_place_widget when a home has more than one canvas.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
       "name": "dohc_list_changes",
       "description": "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App.",
       "inputSchema": {
@@ -4927,13 +4946,17 @@
     },
     {
       "name": "dohc_place_widget",
-      "description": "Place an existing app or list on the canvas that started this private Room run. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.",
+      "description": "Place an existing app or list on a canvas in this home. A private Room run targets its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "reference": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          "canvas": {
+            "type": "string",
+            "pattern": "^canvas-[a-f\\d]{8}-(?:[a-f\\d]{4}-){3}[a-f\\d]{12}$"
           }
         },
         "required": [
@@ -6219,10 +6242,15 @@
     },
     {
       "name": "dohc_read_canvas",
-      "description": "Inspect the canvas that started this private Room run. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.",
+      "description": "Inspect a canvas in this home. A private Room run reads its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.",
       "inputSchema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "canvas": {
+            "type": "string",
+            "pattern": "^canvas-[a-f\\d]{8}-(?:[a-f\\d]{4}-){3}[a-f\\d]{12}$"
+          }
+        },
         "$schema": "http://json-schema.org/draft-07/schema#",
         "additionalProperties": false
       },
