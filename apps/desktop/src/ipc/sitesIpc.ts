@@ -64,10 +64,10 @@ export function createSitesIpcHandlers<Event, Sender, Workspace>(
       run: (workspace, payload) => {
         const readSite = () =>
           payload.includeDeclaredCollections
-            ? dependencies.catalog.get(workspace, payload.path, payload.effectivePreviewMode, {
+            ? dependencies.catalog.get(workspace, payload.path, {
                 includeDeclaredCollections: true,
               })
-            : dependencies.catalog.get(workspace, payload.path, payload.effectivePreviewMode);
+            : dependencies.catalog.get(workspace, payload.path);
         if (payload.expectedVersionId !== undefined && dependencies.withVersionLock) {
           return dependencies.withVersionLock(workspace, async (activeVersionId) => {
             if (activeVersionId !== payload.expectedVersionId) return null;

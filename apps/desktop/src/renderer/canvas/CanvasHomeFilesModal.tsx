@@ -21,7 +21,7 @@ export function CanvasHomeFilesModal(props: {
   const session = useWorkspaceSession();
   const listed = useWorkspaceQuery(session, {
     key: `home-files:${props.workspaceId}:${props.revision}`,
-    load: () => bridge().listWorkspaceFiles({ workspaceId: props.workspaceId }),
+    load: () => bridge().listWorkspaceFiles({ workspaceId: props.workspaceId, allowCached: true }),
   });
   const liveFiles = listed.value?.files ?? props.files;
   const [query, setQuery] = useState(props.initialQuery ?? "");

@@ -208,3 +208,61 @@ it("names the folders whose dataset.json names a Collection the store no longer 
   expect(await unclaimedDatasetFolders(adapter, "w", signal, { listed, kept })).toEqual([]);
   expect(kept).not.toHaveBeenCalled();
 });
+
+it("keeps cached dataset addresses across content-only edits to unrelated files", async () => {
+  const sources = new Map([["data/dataset.json", JSON.stringify(definition)]]);
+  const adapter = sourceCaptureAdapter(sources);
+  const list = vi.spyOn(adapter, "listTextFileMetadata");
+  invalidateDatasetAddresses({ workspaceId: "w" });
+
+  await expect(resolveDatasetAddress(adapter, "w", "data/dataset.json", signal)).resolves.toBe(
+    id(1),
+  );
+  expect(list).toHaveBeenCalledTimes(1);
+
+  // Content-only edit to a canvas marker or note does not change dataset.json discovery.
+  invalidateDatasetAddresses({
+    workspaceId: "w",
+    paths: ["canvas-1/canvas.dohc.json", "notes/today.md"],
+    pathSetChanged: false,
+  });
+  await expect(resolveDatasetAddress(adapter, "w", "data/dataset.json", signal)).resolves.toBe(
+    id(1),
+  );
+  expect(list).toHaveBeenCalledTimes(1);
+
+  // A dataset.json edit (including Windows casing/separators) invalidates.
+  invalidateDatasetAddresses(
+    {
+      workspaceId: "w",
+      paths: ["data\\Dataset.JSON"],
+      pathSetChanged: false,
+    },
+    "win32",
+  );
+  await expect(resolveDatasetAddress(adapter, "w", "data/dataset.json", signal)).resolves.toBe(
+    id(1),
+  );
+  expect(list).toHaveBeenCalledTimes(2);
+
+  // Visibility policy changes and path-set mutations still invalidate conservatively.
+  invalidateDatasetAddresses({
+    workspaceId: "w",
+    paths: [".dohc/visibility.toml"],
+    pathSetChanged: false,
+  });
+  await expect(resolveDatasetAddress(adapter, "w", "data/dataset.json", signal)).resolves.toBe(
+    id(1),
+  );
+  expect(list).toHaveBeenCalledTimes(3);
+
+  invalidateDatasetAddresses({
+    workspaceId: "w",
+    paths: ["notes/new.md"],
+    pathSetChanged: true,
+  });
+  await expect(resolveDatasetAddress(adapter, "w", "data/dataset.json", signal)).resolves.toBe(
+    id(1),
+  );
+  expect(list).toHaveBeenCalledTimes(4);
+});

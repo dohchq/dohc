@@ -180,7 +180,11 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
     throw new OccupiedFolder(
       "Another canvas uses this folder. Choose New canvas to start in a new folder.",
     );
-  const { channels } = await bridge().listChatChannels({ workspaceId, localOnly: true });
+  const { channels } = await bridge().listChatChannels({
+    workspaceId,
+    localOnly: true,
+    omitFileThreads: true,
+  });
   let channel = matchingRoom(layout, channels);
   if (!channel) {
     if (layout.roomId || channels.some((c) => c.folderPath === folderPath))
@@ -205,8 +209,8 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
 export async function loadHome(workspaceId: string) {
   await bridge().openWorkspace({ workspaceId });
   const [files, { channels }] = await Promise.all([
-    bridge().listWorkspaceFiles({ workspaceId }),
-    bridge().listChatChannels({ workspaceId, localOnly: true }),
+    bridge().listWorkspaceFiles({ workspaceId, allowCached: true }),
+    bridge().listChatChannels({ workspaceId, localOnly: true, omitFileThreads: true }),
   ]);
   const ids = new Set(files.files.flatMap(({ path }) => markerId(path) ?? []));
   for (const c of channels) {

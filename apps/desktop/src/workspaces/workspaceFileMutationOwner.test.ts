@@ -167,6 +167,7 @@ async function harness(
     return workspace;
   });
   const notifyRenderer = vi.fn();
+  const onPathSetChanged = vi.fn();
   const shareViewEdited = vi.fn();
   const logError = vi.fn();
   const trashItem = vi.fn(
@@ -235,6 +236,7 @@ async function harness(
     trashItem,
     localPerson: async () => ({ kind: "human", humanId: account }),
     notifyRenderer,
+    onPathSetChanged,
     shareViewEdited,
     logError,
   });
@@ -249,6 +251,7 @@ async function harness(
     retirement,
     requireWorkspace,
     notifyRenderer,
+    onPathSetChanged,
     shareViewEdited,
     logError,
     trashItem,
@@ -918,4 +921,37 @@ it("admits operation Undo through the mutation owner and refuses missing recover
   expect(await h.owner.undoHistoryOperation(trustedEvent, payload)).toEqual(
     refused("History operations require the owning workspace. Open it to continue."),
   );
+});
+
+it("signals onPathSetChanged immediately after creating a file or folder and after folder moves", async () => {
+  const h = await harness();
+  await h.owner.createFile(trustedEvent, {
+    workspaceId: h.workspace.workspaceId,
+    relativePath: "fresh.md",
+    initialText: "# Fresh",
+  });
+  await h.owner.createFolder(trustedEvent, {
+    workspaceId: h.workspace.workspaceId,
+    relativePath: "sub",
+  });
+  expect(h.onPathSetChanged).toHaveBeenNthCalledWith(1, h.workspace.workspaceId);
+  expect(h.onPathSetChanged).toHaveBeenNthCalledWith(2, h.workspace.workspaceId);
+
+  h.setCapture({ vacate: async () => () => undefined });
+  await h.owner.movePath(trustedEvent, {
+    workspaceId: h.workspace.workspaceId,
+    fromPath: "sub",
+    toPath: "sub-renamed",
+  });
+  expect(h.onPathSetChanged).toHaveBeenNthCalledWith(3, h.workspace.workspaceId);
+
+  h.workspace.shareView = { access: "edit" };
+  h.change.mockResolvedValueOnce({
+    status: "committed",
+    kind: "create",
+    projection: "current",
+    value: "shared-page.md",
+  });
+  await h.owner.createShareViewPage(h.workspace, "shared-page.md", "# Shared");
+  expect(h.onPathSetChanged).toHaveBeenNthCalledWith(4, h.workspace.workspaceId);
 });

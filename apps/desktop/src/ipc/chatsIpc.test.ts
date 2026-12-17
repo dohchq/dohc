@@ -1346,3 +1346,16 @@ it("IPC, CLI and MCP share Links, cursors, omissions and conversation admission"
     h.invoke("desktop:chat-links", { workspaceId: "other", channelWireId: "wire" }),
   ).rejects.toThrow();
 });
+
+it("skips listing file threads when listChatChannels sets omitFileThreads", async () => {
+  const h = fixture();
+  const res = (await h.invoke(chatOperations.listChatChannels.channel, {
+    workspaceId: "workspace",
+    localOnly: true,
+    omitFileThreads: true,
+  })) as { channels: unknown[]; fileThreads: unknown[] };
+  expect(res.fileThreads).toEqual([]);
+  expect(h.storeMethods.listChannels).toHaveBeenCalledTimes(1);
+  expect(h.storeMethods.listThreads).not.toHaveBeenCalled();
+  expect(h.resolveEngineFiles).not.toHaveBeenCalled();
+});

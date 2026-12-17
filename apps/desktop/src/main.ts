@@ -1297,6 +1297,15 @@ const {
   ownedWorkspaceReadsFor,
 } = createDesktopWorkspaceReads({
   listDiskFiles: (rootPath, scope) => workspaceFilesWorker.list(rootPath, scope),
+  listCachedFiles: (workspace, load) =>
+    canUseCachedFileListing(workspace.workspaceId, workspace.attachmentId)
+      ? workspaceFileListings.list({
+          workspaceId: workspace.workspaceId,
+          attachmentId: workspace.attachmentId,
+          allowCached: true,
+          load,
+        })
+      : load(),
   withPhysicalWorkspaceOperation,
   isRecordValue,
   get desktopEngine(): DesktopWorkspaceReadsDependencies["desktopEngine"] {
@@ -1565,37 +1574,54 @@ const workspaceFileListings = new WorkspaceFileListingCache(
   },
 );
 
+function canUseCachedFileListing(workspaceId: string, attachmentId: symbol): boolean {
+  return (
+    withWorkspaceActivityState(workspaceId, (lease) => {
+      const entry = lease.state.activity.entry;
+      return (
+        lease.binding.attachmentId === attachmentId &&
+        entry !== null &&
+        entry.fileObservationFailure === null &&
+        entry.handle.isHealthy?.() === true
+      );
+    }) ?? false
+  );
+}
+
+function resolveActivityScope(scope?: WorkspaceActivityScope): WorkspaceActivityScope | undefined {
+  if (!scope) return undefined;
+  for (const workspace of listWorkspaces()) {
+    const mounts = storedShareMounts(workspace);
+    const mount = mounts.find(
+      (mount) =>
+        usableShareMountRecord(mounts, mount) &&
+        mountStoreWorkspaceIdFor(workspace.workspaceId, mount.shareId) === scope.workspaceId,
+    );
+    if (mount) {
+      return {
+        workspaceId: workspace.workspaceId,
+        ...(scope.summaryChanged ? { summaryChanged: true } : {}),
+        ...(scope.chatChanged ? { chatChanged: true } : {}),
+        ...(scope.pathSetChanged !== undefined ? { pathSetChanged: scope.pathSetChanged } : {}),
+        ...(scope.paths
+          ? { paths: scope.paths.map((path) => `shared-with-me/${mount.label}/${path}`) }
+          : {}),
+      };
+    }
+  }
+  return scope;
+}
+
 const notifyRendererCoalesced = coalesceWorkspaceActivity(sendRendererActivity);
 function notifyRenderer(scope?: WorkspaceActivityScope): void {
-  notifyRendererCoalesced(scope);
+  const resolved = resolveActivityScope(scope);
+  const activityEvent = workspaceActivityPayload(resolved);
+  workspaceFileListings.invalidate(activityEvent);
+  if (activityAffectsFiles(activityEvent)) invalidateDatasetAddresses(activityEvent);
+  notifyRendererCoalesced(resolved);
 }
 
 function sendRendererActivity(scope?: WorkspaceActivityScope): void {
-  if (scope) {
-    for (const workspace of listWorkspaces()) {
-      const mounts = storedShareMounts(workspace);
-      const mount = mounts.find(
-        (mount) =>
-          usableShareMountRecord(mounts, mount) &&
-          mountStoreWorkspaceIdFor(workspace.workspaceId, mount.shareId) === scope?.workspaceId,
-      );
-      if (mount) {
-        scope = {
-          workspaceId: workspace.workspaceId,
-          ...(scope.summaryChanged ? { summaryChanged: true } : {}),
-          ...(scope.chatChanged ? { chatChanged: true } : {}),
-          ...(scope.pathSetChanged !== undefined ? { pathSetChanged: scope.pathSetChanged } : {}),
-          ...(scope.paths
-            ? { paths: scope.paths.map((path) => `shared-with-me/${mount.label}/${path}`) }
-            : {}),
-        };
-        break;
-      }
-    }
-  }
-  const activityEvent = workspaceActivityPayload(scope);
-  workspaceFileListings.invalidate(activityEvent);
-  if (activityAffectsFiles(activityEvent)) invalidateDatasetAddresses(activityEvent);
   broadcastWorkspaceActivity({
     windows: BrowserWindow.getAllWindows(),
     activeWorkspaceIdOf: (webContentsId) => {
@@ -2969,6 +2995,11 @@ interface DesktopWorkspaceAuthorityState extends DesktopChatBookmarkProjectionSt
   backgroundHolds: number;
   activityOpening: Promise<SyncStatusResult> | null;
   activityClosing: Promise<void> | null;
+  activityBootstrap: {
+    entry: object;
+    capture: object | null;
+  } | null;
+  outageTypingRecoveredForEntry: object | null;
   pendingCliRunMessageLinks: Set<string>;
   lastEngineStoreRebuildResult: RebuildEngineStoreResult | null;
 }
@@ -3022,6 +3053,8 @@ function createDesktopWorkspaceAuthorityState(
     backgroundHolds: 0,
     activityOpening: null,
     activityClosing: null,
+    activityBootstrap: null,
+    outageTypingRecoveredForEntry: null,
     pendingCliRunMessageLinks: new Set(),
     lastEngineStoreRebuildResult: null,
     collectionsSendUp: collectionsSendUpFor(binding),
@@ -3089,6 +3122,9 @@ const workspaceAuthorities = createWorkspaceAuthorityOwner({
     workspaceHosts.close(binding.workspaceId);
     pressWindows.forget(binding.workspaceId);
     state.relayedPresses.stop();
+    state.activityBootstrap = null;
+    state.outageTypingRecoveredForEntry = null;
+    workspaceFileListings.invalidate({ workspaceId: binding.workspaceId });
     await closeActivityFirst(
       () =>
         workspaceActivity.close(physicalWorkspace, state.activity, {
@@ -3999,9 +4035,12 @@ const activity = {
     },
   ) => {
     if (!findWorkspace(workspaceId)) return Promise.resolve(false);
-    return workspaceAuthorities.withAuthority(workspaceId, (lease) =>
-      workspaceActivity.close(canonicalWorkspaceFor(lease), lease.state.activity, options),
-    );
+    return workspaceAuthorities.withAuthority(workspaceId, (lease) => {
+      lease.state.activityBootstrap = null;
+      lease.state.outageTypingRecoveredForEntry = null;
+      workspaceFileListings.invalidate({ workspaceId });
+      return workspaceActivity.close(canonicalWorkspaceFor(lease), lease.state.activity, options);
+    });
   },
   enableCloud: (workspace: RegistryEntry, options?: { joinBootstrap?: boolean }) =>
     workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) =>
@@ -4880,7 +4919,11 @@ async function ensureWorkspaceActivityOpenBody(
     }
   }
   await options.whileEngineStoreLockHeld?.();
-  void recoverOutageTyping(workspace);
+  const openEntry = lease.state.activity.entry;
+  if (openEntry !== null && lease.state.outageTypingRecoveredForEntry !== openEntry) {
+    lease.state.outageTypingRecoveredForEntry = openEntry;
+    void recoverOutageTyping(workspace);
+  }
   return status;
 }
 
@@ -5247,13 +5290,26 @@ async function openWorkspaceActivityForOperation(
   const result = await ensureOpen(canonicalWorkspace, options);
   await options.afterActivityOpen?.();
   operation.assertCurrent();
-  void chatDispatchService
-    .scanWorkspace(canonicalWorkspace.workspaceId, canonicalWorkspace.attachmentId)
-    .catch(logUnlessClosedCopy("[desktop] chat dispatch workspace-open scan:"));
-  queueChatBookmarkProjection(canonicalWorkspace.workspaceId);
-  shareRosters.open(canonicalWorkspace.workspaceId);
+  const openEntry = operation.state.activity.entry;
+  const capture = activity.engineCaptureFor(canonicalWorkspace.workspaceId);
+  // Run workspace-open startup hooks only when the activity session newly
+  // opens or newly acquires engine capture, not on every subsequent read/chat IPC.
+  if (openEntry !== null && operation.state.activityBootstrap?.entry !== openEntry) {
+    operation.state.activityBootstrap = { entry: openEntry, capture: null };
+    void chatDispatchService
+      .scanWorkspace(canonicalWorkspace.workspaceId, canonicalWorkspace.attachmentId)
+      .catch(logUnlessClosedCopy("[desktop] chat dispatch workspace-open scan:"));
+    queueChatBookmarkProjection(canonicalWorkspace.workspaceId);
+    shareRosters.open(canonicalWorkspace.workspaceId);
+  }
   // Automations run where changes are captured: never in a shared view.
-  if (activity.engineCaptureFor(canonicalWorkspace.workspaceId)) {
+  if (
+    openEntry !== null &&
+    capture !== null &&
+    operation.state.activityBootstrap?.entry === openEntry &&
+    operation.state.activityBootstrap.capture !== capture
+  ) {
+    operation.state.activityBootstrap = { entry: openEntry, capture };
     automationHosts.open(canonicalWorkspace.workspaceId);
     void operation.state.collectionAutomations.open();
     operation.state.relayedPresses.start();
@@ -9499,6 +9555,8 @@ const workspaceFileMutations = createWorkspaceFileMutationOwner({
   trashItem: (path) => shell.trashItem(path),
   localPerson,
   notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId }),
+  onPathSetChanged: (workspaceId) =>
+    workspaceFileListings.invalidate({ workspaceId, pathSetChanged: true }),
   beforeMove: moveAcceptedEdits.beforeMove,
   recordShareMove,
   shareViewEdited: (workspaceId) => shareDirectWrites?.shareViewEdited(workspaceId),
@@ -10793,6 +10851,8 @@ function registerIpcHandlers(): AgentDoors {
     withRendererWorkspaceOperation,
     exactRendererWorkspaceReferences,
     workspaceFileListings,
+    canUseCachedFileListing: (workspace) =>
+      canUseCachedFileListing(workspace.workspaceId, workspace.attachmentId),
     lookupOwnedWorkspaceFilesFor,
     workspaceFileMutations,
     listOwnedWorkspaceFilesFor,

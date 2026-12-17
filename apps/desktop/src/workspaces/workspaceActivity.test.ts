@@ -815,4 +815,55 @@ describe("workspaceActivity cloud sync nudge", () => {
     }
     await activity.stopAll();
   });
+
+  it("notifies with pathSetChanged when file observation transitions from healthy to unhealthy", async () => {
+    const notify = vi.fn();
+    let callbacks!: WorkspaceObservationCallbacks;
+    const activity = createPhysicalWorkspaceActivity(notify, {
+      observationFor: (_workspace, cb) => {
+        callbacks = cb;
+        return {
+          ready: Promise.resolve(),
+          stop: async () => {},
+          pulledPaths: async () => {},
+          pullStarting: () => {},
+          pullFinished: () => {},
+          retry: async () => {},
+          isHealthy: () => true,
+        };
+      },
+    });
+    const state = new WorkspaceActivityState();
+    await activity.open(workspace(), state);
+    notify.mockClear();
+
+    callbacks.healthChanged?.(false, true);
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "activity-test",
+      pathSetChanged: true,
+    });
+    await activity.close(workspace(), state);
+  });
+
+  it("reports placeholder handle unhealthy while captureFor is still in flight", async () => {
+    let releaseCapture!: () => void;
+    const captureGate = new Promise<void>((resolve) => {
+      releaseCapture = resolve;
+    });
+    let healthyDuringCapture: boolean | undefined;
+    const state = new WorkspaceActivityState();
+    const activity = createPhysicalWorkspaceActivity(() => {}, {
+      observationFor: idleObservation,
+      captureFor: async () => {
+        healthyDuringCapture = state.entry?.handle.isHealthy?.();
+        await captureGate;
+        return { shareView: false, capture: null };
+      },
+    });
+    const opening = activity.open(workspace(), state);
+    await vi.waitFor(() => expect(healthyDuringCapture).toBe(false));
+    releaseCapture();
+    await opening;
+    await activity.close(workspace(), state);
+  });
 });

@@ -1,5 +1,6 @@
 import { Bot, FilePlus2, Globe, RotateCcw, Scan, Table2, X } from "lucide-react";
 import {
+  memo,
   type Ref,
   useCallback,
   useEffect,
@@ -9,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type DragEvent,
   type KeyboardEvent,
   type PointerEvent,
@@ -111,6 +113,31 @@ const directions: Record<string, [number, number]> = {
   ArrowDown: [0, 1],
 };
 
+const InkOverlay = memo(function InkOverlay(props: {
+  ink: InkProps;
+  boundsRef: RefObject<Bounds | undefined>;
+  placements: readonly Placement[];
+  subscribeDraft: (listener: () => void) => () => void;
+  getDraft: () => { id: string; bounds: Bounds } | null;
+}) {
+  const draft = useSyncExternalStore(props.subscribeDraft, props.getDraft);
+  const placements = useMemo(
+    () =>
+      draft
+        ? props.placements.map((p) => (p.id === draft.id ? { ...p, bounds: draft.bounds } : p))
+        : props.placements,
+    [props.placements, draft],
+  );
+  return (
+    <CanvasInk
+      key={props.ink.ctx.versionEpoch}
+      {...props.ink}
+      boundsRef={props.boundsRef}
+      placements={placements}
+    />
+  );
+});
+
 export function CanvasStage(props: Props) {
   const { placements, activeId, expandedId, camera, zoomLabel, renderBody, renderTitle } = props;
   const stage = useRef<HTMLDivElement>(null);
@@ -121,7 +148,24 @@ export function CanvasStage(props: Props) {
   const wheelGesture = useRef<{ at: number; zoom: boolean } | null>(null);
   // The farthest a gesture strayed, so a quick drag isn't read as a double-click.
   const travel = useRef(0);
-  const [draft, setDraft] = useState<ReturnType<typeof preview> | null>(null);
+  const [gestureKind, setGestureKind] = useState<
+    { kind: "pan" } | { kind: "card"; id: string } | null
+  >(null);
+  const draftCamera = useRef<Camera | null>(null);
+  const draftCard = useRef<{ id: string; bounds: Bounds } | null>(null);
+  const draftCardListeners = useRef(new Set<() => void>());
+  const subscribeCardDraft = useCallback((listener: () => void) => {
+    draftCardListeners.current.add(listener);
+    return () => {
+      draftCardListeners.current.delete(listener);
+    };
+  }, []);
+  const getCardDraft = useCallback(() => draftCard.current, []);
+  const notifyCardDraft = useCallback(() => {
+    for (const listener of draftCardListeners.current) listener();
+  }, []);
+  const lastHandle = useRef<string | null>(null);
+  const cardElements = useRef(new Map<string, HTMLElement>());
   const [hand, setHand] = useState(false);
   const [drop, setDrop] = useState<Point | null>(null);
   const live = useRef(camera);
@@ -132,16 +176,18 @@ export function CanvasStage(props: Props) {
     (c: Camera) => {
       const spacing = 19 * c.zoom * (c.zoom < 0.25 ? 4 : c.zoom < 0.55 ? 2 : 1);
       const paper = stage.current!.style;
-      paper.backgroundSize = `${spacing}px ${spacing}px`;
+      const size = `${spacing}px ${spacing}px`;
+      if (paper.backgroundSize !== size) paper.backgroundSize = size;
       paper.backgroundPosition = `${c.x - spacing / 2}px ${c.y - spacing / 2}px`;
       plane.current!.style.transform = expandedId
         ? "none"
         : `translate(${c.x}px, ${c.y}px) scale(${c.zoom})`;
       paper.setProperty("--cv-ink-transform", plane.current!.style.transform);
-      plane.current!.style.setProperty(
-        "--cv-handle",
-        Math.min(2.5, Math.max(1, 1 / c.zoom)).toString(),
-      );
+      const handle = Math.min(2.5, Math.max(1, 1 / c.zoom)).toString();
+      if (lastHandle.current !== handle) {
+        lastHandle.current = handle;
+        plane.current!.style.setProperty("--cv-handle", handle);
+      }
       const label = zoomLabel?.current;
       const percent = `${Math.round(c.zoom * 100)}%`;
       if (label && label.textContent !== percent) label.textContent = percent;
@@ -149,12 +195,12 @@ export function CanvasStage(props: Props) {
     [expandedId, zoomLabel],
   );
   useLayoutEffect(() => {
-    paint(draft?.camera ?? live.current);
+    paint(draftCamera.current ?? live.current);
     return () => {
       if (frame.current !== null) cancelAnimationFrame(frame.current);
       frame.current = null;
     };
-  }, [camera, draft?.camera, paint]);
+  }, [camera, paint]);
 
   // Moving a webview node within the same parent still tears down its Electron guest.
   const [order, setOrder] = useState(() => new Map(placements.map((p, i) => [p.id, i])));
@@ -223,10 +269,47 @@ export function CanvasStage(props: Props) {
     center: () => world(live.current, center()),
   }));
 
+  function applyCardStyle(id: string, bounds: Bounds | null) {
+    const el = cardElements.current.get(id);
+    if (!el) return;
+    if (!bounds) {
+      el.style.transform = "";
+      el.style.width = "";
+      el.style.height = "";
+      return;
+    }
+    el.style.transform = `translate(${bounds.x}px, ${bounds.y}px)`;
+    el.style.width = `${bounds.width}px`;
+    el.style.height = `${bounds.height}px`;
+  }
+
+  function applyPreview(g: Gesture, point: Point) {
+    const next = preview(g, point);
+    if (next.camera) {
+      draftCamera.current = next.camera;
+      paint(next.camera);
+    } else if (next.id && next.bounds) {
+      draftCard.current = { id: next.id, bounds: next.bounds };
+      applyCardStyle(next.id, next.bounds);
+      notifyCardDraft();
+    }
+  }
+
   function begin(g: Gesture) {
     gesture.current = g;
     travel.current = 0;
-    setDraft(preview(g, g.start));
+    if (g.placement) {
+      draftCamera.current = null;
+      draftCard.current = { id: g.placement.id, bounds: g.placement.bounds };
+      notifyCardDraft();
+      setGestureKind({ kind: "card", id: g.placement.id });
+    } else {
+      const hadCardDraft = draftCard.current !== null;
+      draftCard.current = null;
+      if (hadCardDraft) notifyCardDraft();
+      draftCamera.current = g.camera;
+      setGestureKind({ kind: "pan" });
+    }
   }
 
   function finish(at?: Point) {
@@ -235,10 +318,28 @@ export function CanvasStage(props: Props) {
     gesture.current = null;
     if (g.pointerId !== undefined && g.handle?.hasPointerCapture?.(g.pointerId))
       g.handle.releasePointerCapture(g.pointerId);
-    setDraft(null);
-    if (!at || !active()) return;
+    const hadPanDraft = draftCamera.current !== null;
+    const hadCardDraft = draftCard.current !== null;
+    draftCamera.current = null;
+    draftCard.current = null;
+    if (hadCardDraft) notifyCardDraft();
+    if (g.placement) {
+      const saved = placements.find((item) => item.id === g.placement!.id);
+      applyCardStyle(
+        g.placement.id,
+        expandedId === g.placement.id ? null : (saved?.bounds ?? g.placement.bounds),
+      );
+    }
+    setGestureKind(null);
+    if (!at || !active()) {
+      if (hadPanDraft) paint(live.current);
+      return;
+    }
     const next = preview(g, at);
-    if (next.camera && (at.x !== g.start.x || at.y !== g.start.y)) change(next.camera);
+    if (next.camera) {
+      if (at.x !== g.start.x || at.y !== g.start.y) change(next.camera);
+      else if (hadPanDraft) paint(live.current);
+    }
     if (g.placement && next.bounds && !same(g.placement.bounds, next.bounds))
       props.onMove(g.placement.id, next.bounds);
   }
@@ -248,7 +349,11 @@ export function CanvasStage(props: Props) {
     if (!g) return;
     const p = g.placement;
     const saved = p && placements.find((item) => item.id === p.id);
-    if (!active() || expandedId || (p && (!saved || !same(p.bounds, saved.bounds)))) finish();
+    if (!active() || expandedId || (p && (!saved || !same(p.bounds, saved.bounds)))) {
+      finish();
+      return;
+    }
+    if (draftCard.current) applyCardStyle(draftCard.current.id, draftCard.current.bounds);
   });
 
   function escape() {
@@ -306,7 +411,7 @@ export function CanvasStage(props: Props) {
       }
       const pt = client(event);
       travel.current = Math.max(travel.current, Math.hypot(pt.x - g.start.x, pt.y - g.start.y));
-      setDraft(preview(g, pt));
+      applyPreview(g, pt);
     }
   }
 
@@ -365,7 +470,7 @@ export function CanvasStage(props: Props) {
         stage.current?.focus({ preventScroll: true });
         begin({ start: event, camera: live.current, viewId });
       }
-      if (g?.viewId === viewId && phase === "move") setDraft(preview(g, event));
+      if (g?.viewId === viewId && phase === "move") applyPreview(g, event);
       if (g?.viewId === viewId && phase === "end") finish(event);
     }
   });
@@ -528,8 +633,8 @@ export function CanvasStage(props: Props) {
       aria-label="Canvas"
       tabIndex={0}
       data-cv-hand={hand ? "" : undefined}
-      data-cv-panning={draft?.camera ? "" : undefined}
-      data-cv-dragging={draft ? "" : undefined}
+      data-cv-panning={gestureKind?.kind === "pan" ? "" : undefined}
+      data-cv-dragging={gestureKind ? "" : undefined}
       onPointerDownCapture={press}
       onPointerMoveCapture={track}
       onPointerUpCapture={track}
@@ -550,7 +655,7 @@ export function CanvasStage(props: Props) {
       <div className="cv-plane" ref={plane}>
         {contents.map(({ p, body, title }) => {
           const expanded = expandedId === p.id;
-          const b = draft?.id === p.id ? draft.bounds : p.bounds;
+          const b = p.bounds;
           const actions: MenuEntry[] = [];
           if (p.source?.kind === "app" && props.onPublish) {
             const appRoot = p.source.path;
@@ -601,6 +706,10 @@ export function CanvasStage(props: Props) {
           return (
             <article
               key={p.id}
+              ref={(el) => {
+                if (el) cardElements.current.set(p.id, el);
+                else cardElements.current.delete(p.id);
+              }}
               className="cv-card"
               data-cv-id={p.id}
               data-cv-kind={p.source?.kind ?? "unavailable"}
@@ -609,7 +718,9 @@ export function CanvasStage(props: Props) {
               inert={!!expandedId && !expanded}
               data-cv-expanded={expanded ? "" : undefined}
               data-cv-active={activeId === p.id ? "" : undefined}
-              data-cv-lift={draft?.id === p.id ? "" : undefined}
+              data-cv-lift={
+                gestureKind?.kind === "card" && gestureKind.id === p.id ? "" : undefined
+              }
               onFocusCapture={(event) => focusCard(p.id, event.target)}
               style={
                 expanded
@@ -663,15 +774,12 @@ export function CanvasStage(props: Props) {
         })}
       </div>
       {props.ink && (
-        <CanvasInk
-          key={props.ink.ctx.versionEpoch}
-          {...props.ink}
+        <InkOverlay
+          ink={props.ink}
           boundsRef={drawingBounds}
-          placements={
-            draft?.bounds
-              ? placements.map((p) => (p.id === draft.id ? { ...p, bounds: draft.bounds! } : p))
-              : placements
-          }
+          placements={placements}
+          subscribeDraft={subscribeCardDraft}
+          getDraft={getCardDraft}
         />
       )}
       {drop && (

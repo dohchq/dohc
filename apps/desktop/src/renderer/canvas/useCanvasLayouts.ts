@@ -213,7 +213,11 @@ export function useCanvasLayouts(
       const requests = [...pending.current]
         .filter(([id]) => !writers.current.has(id))
         .map(([id, token]) => ({ id, token, before: written.current.get(id) }));
-      const { channels } = await bridge().listChatChannels({ workspaceId, localOnly: true });
+      const { channels } = await bridge().listChatChannels({
+        workspaceId,
+        localOnly: true,
+        omitFileThreads: true,
+      });
       const ids = requests.map((r) => r.id);
       return { requests, ...(await readCanvases(workspaceId, ids, channels, signal)) };
     },

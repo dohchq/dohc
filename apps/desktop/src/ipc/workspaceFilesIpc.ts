@@ -88,7 +88,9 @@ export function createWorkspaceFilesIpc<
   exactRendererWorkspaceReferences: ReturnType<
     typeof createExactRendererWorkspaceReferenceOwner<Sender, Workspace, Operation>
   >;
-  workspaceFileListings: Pick<WorkspaceFileListingCache, "list">;
+  workspaceFileListings: Pick<WorkspaceFileListingCache, "list"> &
+    Partial<Pick<WorkspaceFileListingCache, "invalidate">>;
+  canUseCachedFileListing?: (workspace: Workspace) => boolean;
   workspaceFileMutations: WorkspaceFileMutationOwner<Event>;
   listOwnedWorkspaceFilesFor(workspace: Workspace): Promise<WorkspacePathListing>;
   lookupOwnedWorkspaceFilesFor(
@@ -116,6 +118,7 @@ export function createWorkspaceFilesIpc<
     withRendererWorkspaceOperation,
     exactRendererWorkspaceReferences,
     workspaceFileListings,
+    canUseCachedFileListing,
     workspaceFileMutations,
     listOwnedWorkspaceFilesFor,
     lookupOwnedWorkspaceFilesFor,
@@ -275,12 +278,14 @@ export function createWorkspaceFilesIpc<
       const listing =
         input.filePath !== undefined
           ? await lookupOwnedWorkspaceFilesFor(workspace, [input.filePath])
-          : await workspaceFileListings.list({
-              workspaceId: workspace.workspaceId,
-              attachmentId: workspace.attachmentId,
-              allowCached: input.allowCached === true,
-              load: async () => await listOwnedWorkspaceFilesFor(workspace),
-            });
+          : canUseCachedFileListing && !canUseCachedFileListing(workspace)
+            ? await listOwnedWorkspaceFilesFor(workspace)
+            : await workspaceFileListings.list({
+                workspaceId: workspace.workspaceId,
+                attachmentId: workspace.attachmentId,
+                allowCached: input.allowCached === true,
+                load: async () => await listOwnedWorkspaceFilesFor(workspace),
+              });
       const visibility = await readWorkspaceListingVisibility(workspace);
       return ListWorkspaceFilesResult.parse({ ...listing, visibility });
     },
@@ -418,45 +423,52 @@ export function createWorkspaceFilesIpc<
       ) => {
         const workspace = operation.workspace;
         return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async (lease) => {
-          const currentWorkspace = operation.workspace;
-          const isShareView = shareViewIsPresent(currentWorkspace.shareView);
-          if (!isShareView) {
-            assertWritableWorkspace(currentWorkspace);
-            await refuseImportIntoShareProjection(
-              workspace.rootPath,
-              input.targetDir,
-              storedShareMounts(currentWorkspace),
-              shareMountRegistryIsPresent(currentWorkspace),
-            );
-            if (screenAgainstRoots === null) {
-              const picked = await screenPickedPaths(absolutePaths);
-              return copyIntoWorkspace(
+          try {
+            const currentWorkspace = operation.workspace;
+            const isShareView = shareViewIsPresent(currentWorkspace.shareView);
+            if (!isShareView) {
+              assertWritableWorkspace(currentWorkspace);
+              await refuseImportIntoShareProjection(
                 workspace.rootPath,
-                picked.usable,
                 input.targetDir,
-                picked.skips,
+                storedShareMounts(currentWorkspace),
+                shareMountRegistryIsPresent(currentWorkspace),
               );
-            }
-            return importDroppedPaths(
-              workspace.rootPath,
-              absolutePaths,
-              screenAgainstRoots,
-              input.targetDir,
-            );
-          }
-          return shareViewImportResult(
-            workspace.workspaceId,
-            await shareViewFiles.change(
-              lease,
-              { kind: "standalone", workspaceId: workspace.workspaceId },
-              {
-                kind: "import",
+              if (screenAgainstRoots === null) {
+                const picked = await screenPickedPaths(absolutePaths);
+                return await copyIntoWorkspace(
+                  workspace.rootPath,
+                  picked.usable,
+                  input.targetDir,
+                  picked.skips,
+                );
+              }
+              return await importDroppedPaths(
+                workspace.rootPath,
                 absolutePaths,
                 screenAgainstRoots,
-                targetDir: input.targetDir,
-              },
-            ),
-          );
+                input.targetDir,
+              );
+            }
+            return shareViewImportResult(
+              workspace.workspaceId,
+              await shareViewFiles.change(
+                lease,
+                { kind: "standalone", workspaceId: workspace.workspaceId },
+                {
+                  kind: "import",
+                  absolutePaths,
+                  screenAgainstRoots,
+                  targetDir: input.targetDir,
+                },
+              ),
+            );
+          } finally {
+            workspaceFileListings.invalidate?.({
+              workspaceId: workspace.workspaceId,
+              pathSetChanged: true,
+            });
+          }
         });
       };
       // OS drag-in path: renderer-supplied absolute paths (see the trust-delta

@@ -3114,6 +3114,7 @@ export type FileChatThreadRecord = z.infer<typeof FileChatThreadRecord>;
 export const ListChatChannelsPayload = z.object({
   workspaceId: WORKSPACE_ID,
   localOnly: z.boolean().optional(),
+  omitFileThreads: z.boolean().optional(),
 });
 export type ListChatChannelsPayload = z.infer<typeof ListChatChannelsPayload>;
 
@@ -3895,62 +3896,9 @@ export type SiteScripts = z.infer<typeof SiteScripts>;
 
 const SitePackageScripts = z.record(z.string().min(1).max(200), z.string().max(10_000));
 
-const SiteSharePath = SITE_ROOT_STRING.refine((path) => path !== ".", {
-  message: "site share paths must name a file",
-});
-
 const SiteShareMountRoot = SITE_ROOT_STRING.refine((path) => path !== ".", {
   message: "site share mount roots must name the mounted share",
 });
-
-const SiteShareManifest = z
-  .object({
-    entryPath: SiteSharePath,
-    assets: z.array(SiteSharePath).max(99),
-  })
-  .superRefine((manifest, ctx) => {
-    const paths = [manifest.entryPath, ...manifest.assets];
-    if (new Set(paths).size !== paths.length) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "site share manifest paths must be unique",
-      });
-    }
-  });
-
-const SiteShareManifestResult = z.union([
-  z.object({ ok: z.literal(true), manifest: SiteShareManifest }),
-  z.object({ ok: z.literal(false), reason: z.literal("no-runnable-artifact") }),
-  z.object({
-    ok: z.literal(false),
-    reason: z.literal("byte-budget"),
-    limitBytes: z.number().int().positive(),
-    observedBytes: z.number().int().positive(),
-  }),
-  z.object({
-    ok: z.literal(false),
-    reason: z.literal("file-count"),
-    limitFiles: z.number().int().positive(),
-    observedFiles: z.number().int().positive(),
-  }),
-  z.object({
-    ok: z.literal(false),
-    reason: z.literal("path-too-long"),
-    limitChars: z.number().int().positive(),
-    observedChars: z.number().int().positive(),
-    path: SiteSharePath,
-  }),
-  z.object({
-    ok: z.literal(false),
-    reason: z.literal("unreadable"),
-    path: SiteSharePath,
-  }),
-  z.object({
-    ok: z.literal(false),
-    reason: z.literal("non-file-reference"),
-    path: SiteSharePath,
-  }),
-]);
 
 const SitePackageInfo = z
   .object({
@@ -3970,7 +3918,6 @@ const SitePackageInfo = z
     configuredBuildOutput: PATH_STRING.nullable(),
     buildOutputs: z.array(PATH_STRING).max(100),
     sourceFiles: z.array(PATH_STRING),
-    shareManifest: SiteShareManifestResult,
     diagnostics: z.array(SiteDiagnostic).max(100),
     authority: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("workspace") }),
@@ -3995,34 +3942,6 @@ const SitePackageInfo = z
         path: ["root"],
       });
     }
-    if (!site.shareManifest.ok) return;
-    const manifest = site.shareManifest.manifest;
-    const paths = [manifest.entryPath, ...manifest.assets];
-    for (const path of paths) {
-      if (!site.sourceFiles.includes(path)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "site share manifest paths must exist in sourceFiles",
-          path: ["shareManifest", "manifest"],
-        });
-        return;
-      }
-      if (site.root !== "." && !path.startsWith(`${site.root}/`)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "site share manifest paths must stay inside the site root",
-          path: ["shareManifest", "manifest"],
-        });
-        return;
-      }
-    }
-    if (!/\.html?$/i.test(manifest.entryPath)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "site share manifest entryPath must be HTML",
-        path: ["shareManifest", "manifest", "entryPath"],
-      });
-    }
   });
 export type SitePackageInfo = z.infer<typeof SitePackageInfo>;
 
@@ -4036,19 +3955,9 @@ export const ListSitesResult = z.object({
 });
 export type ListSitesResult = z.infer<typeof ListSitesResult>;
 
-export const SitePreviewMode = z.enum(["static", "dev", "build"]);
-export type SitePreviewMode = z.infer<typeof SitePreviewMode>;
-
 export const SitePackagePayload = z.object({
   workspaceId: WORKSPACE_ID,
   path: PATH_STRING,
-  // The mode the caller is actually previewing right now (a stored per-tab
-  // choice, or the renderer's own automatic pick) — share-what-you-
-  // previewed needs this to select the same artifact the preview serves,
-  // not just whatever dohc.json happens to pin. Omitted (or null) falls
-  // back to the dohc.json pin alone, matching every other caller (site
-  // listings, etc.) that has no single "current tab" to report.
-  effectivePreviewMode: SitePreviewMode.nullable().optional(),
   includeDeclaredCollections: z.boolean().optional(),
   expectedVersionId: z.string().min(1).max(200).optional(),
 });

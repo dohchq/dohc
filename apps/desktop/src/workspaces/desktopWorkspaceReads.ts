@@ -30,6 +30,10 @@ export interface DesktopWorkspaceReadsDependencies {
   ): Promise<Result>;
   isRecordValue(value: unknown): value is Record<string, unknown>;
   listDiskFiles?: typeof listFiles;
+  listCachedFiles?: (
+    workspace: RegistryEntry & { readonly attachmentId: symbol },
+    load: () => Promise<WorkspacePathListing>,
+  ) => Promise<WorkspacePathListing>;
 }
 
 export function createDesktopWorkspaceReads(dependencies: DesktopWorkspaceReadsDependencies) {
@@ -228,7 +232,10 @@ export function createDesktopWorkspaceReads(dependencies: DesktopWorkspaceReadsD
   function ownedWorkspaceReadsFor(workspace: RegistryEntry & { readonly attachmentId: symbol }) {
     return createOwnedWorkspaceReads({
       workspace,
-      listFiles: (scope) => listOwnedWorkspaceFilesFor(workspace, scope),
+      listFiles: (scope) =>
+        scope === undefined && dependencies.listCachedFiles
+          ? dependencies.listCachedFiles(workspace, () => listOwnedWorkspaceFilesFor(workspace))
+          : listOwnedWorkspaceFilesFor(workspace, scope),
       lookupFiles: (paths) => lookupOwnedWorkspaceFilesFor(workspace, paths),
       repairProjection: (target) =>
         dependencies.ensureOwnedProjectionTargetCurrent({

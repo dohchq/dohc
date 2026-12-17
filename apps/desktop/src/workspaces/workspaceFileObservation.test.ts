@@ -330,4 +330,55 @@ describe("workspace file observation", () => {
     ]);
     await sessions.closeAll();
   });
+
+  it("marks observation unhealthy immediately on the first failed read before degraded fires and recovers on retry", async () => {
+    vi.useFakeTimers();
+    try {
+      let fail = false;
+      let wake!: () => void;
+      const degraded = vi.fn();
+      const healthChanged = vi.fn();
+      const read = vi.fn(async () => {
+        if (fail) throw new Error("transient read failure");
+        return answer(1);
+      });
+      const handle = observeWorkspaceFiles({
+        read,
+        subscribe(onWake) {
+          wake = onWake;
+          return () => {};
+        },
+        callbacks: {
+          facts: vi.fn(),
+          foldersChanged: vi.fn(),
+          resync: vi.fn(async () => {}),
+          captured: vi.fn(),
+          pulled: vi.fn(),
+          degraded,
+          healthChanged,
+        },
+        onError: vi.fn(),
+      });
+      expect(handle.isHealthy?.()).toBe(false);
+      await handle.ready;
+      expect(handle.isHealthy?.()).toBe(true);
+      expect(healthChanged).toHaveBeenLastCalledWith(true, false);
+
+      // Very first failed read flips health immediately, long before the delayed degraded warning.
+      fail = true;
+      wake();
+      await vi.waitFor(() => expect(handle.isHealthy?.()).toBe(false));
+      expect(healthChanged).toHaveBeenLastCalledWith(false, true);
+      expect(degraded).not.toHaveBeenCalledWith("read-failed");
+
+      // Successful retry restores health.
+      fail = false;
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.waitFor(() => expect(handle.isHealthy?.()).toBe(true));
+      expect(healthChanged).toHaveBeenLastCalledWith(true, false);
+      await handle.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

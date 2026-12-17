@@ -625,6 +625,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     });
     for (const table of ["local_dataset_files", "local_dataset_recovery_files"])
       await moveInlineDatasetFiles(db, table, blobs, (work) => transaction(work));
+    const hasDatasetFilesStmt = db.prepare(
+      "SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? LIMIT 1",
+    );
     const intakes = createIntakeStore(db, workspaceId);
     const intakeFor = (datasetId: string) =>
       intakes.list().find((entry) => entry.local.datasetId === datasetId);
@@ -1074,18 +1077,23 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       },
       operationResources(context, request) {
         const extra = resources?.operationResources?.(context, request);
-        const attachable = operationFiles(
-          staged(request.datasetId, request.authority.principalKey),
-          request.authority,
-          request.input,
-          () => Date.now(),
-          (_reason, message) => new Error(message),
-        );
+        const attachable =
+          hasDatasetFilesStmt.get(workspaceId, request.datasetId) !== undefined
+            ? operationFiles(
+                staged(request.datasetId, request.authority.principalKey),
+                request.authority,
+                request.input,
+                () => Date.now(),
+                (_reason, message) => new Error(message),
+              )
+            : null;
         return {
-          files: [...(extra?.files ?? []), ...attachable.files],
+          files: [...(extra?.files ?? []), ...(attachable?.files ?? [])],
           accountAndAttach(allocation) {
             // The journal already owns the transaction containing this callback.
-            attachable.attach(allocation.revision, allocation.attachedFileIds);
+            if (attachable) attachable.attach(allocation.revision, allocation.attachedFileIds);
+            else if (allocation.attachedFileIds.length > 0)
+              throw new Error("This Collection file is unavailable.");
             charge(request.datasetId, allocation.bytes);
             return extra?.accountAndAttach?.(allocation);
           },

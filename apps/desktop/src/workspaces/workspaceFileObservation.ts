@@ -24,6 +24,7 @@ export interface WorkspaceObservationHandle {
   pullStarting(): void;
   pullFinished(): void;
   retry(): Promise<void>;
+  isHealthy?(): boolean;
 }
 
 export interface WorkspaceObservationCallbacks {
@@ -33,6 +34,7 @@ export interface WorkspaceObservationCallbacks {
   captured(paths?: readonly string[]): void;
   pulled(paths: readonly string[]): void;
   degraded(reason: ObservationFailure | null): void;
+  healthChanged?(healthy: boolean, wasHealthy: boolean): void;
 }
 
 // Read one cursor at a time. A wake received during a read schedules another
@@ -64,9 +66,19 @@ export function observeWorkspaceFiles(options: {
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryMs = 250;
   let pendingRead: Promise<void> | undefined;
+  let reportedHealthy: boolean | null = null;
+
+  function reportHealth(): void {
+    const healthy = readySeen && !unavailable;
+    if (reportedHealthy === healthy) return;
+    const wasHealthy = reportedHealthy === true;
+    reportedHealthy = healthy;
+    options.callbacks.healthChanged?.(healthy, wasHealthy);
+  }
 
   function degraded(reason: ObservationFailure): void {
     unavailable = true;
+    reportHealth();
     options.callbacks.degraded(reason);
     resolveReady();
   }
@@ -80,16 +92,17 @@ export function observeWorkspaceFiles(options: {
     if (changes.foldersChanged) options.callbacks.foldersChanged();
     cursor = changes.cursor;
     options.callbacks.degraded(changes.degraded ? "unavailable" : null);
-    if (changes.ready) {
+    if (changes.degraded) {
+      unavailable = true;
+      resolveReady();
+    } else if (changes.ready) {
       unavailable = false;
       if (!readySeen) {
         readySeen = true;
         resolveReady();
       }
-    } else if (changes.degraded) {
-      unavailable = true;
-      resolveReady();
     }
+    reportHealth();
   }
 
   function enqueue(task: () => Promise<void>): Promise<void> {
@@ -118,6 +131,7 @@ export function observeWorkspaceFiles(options: {
     void next.catch(() => {
       if (closing) return;
       unavailable = true;
+      reportHealth();
       resolveReady();
       if (retryMs === MAX_RETRY_MS) degraded("read-failed");
       // The engine retains wakes, so only failed reads need recovery.
@@ -141,6 +155,7 @@ export function observeWorkspaceFiles(options: {
   let stopped: Promise<void> | undefined;
   return {
     ready,
+    isHealthy: () => readySeen && !unavailable,
     pullStarting() {
       pulling = true;
       observedPaths.clear();

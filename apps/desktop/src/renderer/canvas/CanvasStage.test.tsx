@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { createRef, useState, type ReactNode } from "react";
+import { createRef, Profiler, useState, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { Overlay, dialogPanel } from "../Overlay";
@@ -26,6 +26,7 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
   const camera = { current: initial };
   const zoomLabel = { current: document.createElement("button") };
   const rendered = vi.fn();
+  const stageCommits = vi.fn();
   const move = vi.fn();
   const onCamera = vi.fn();
   const onDropFiles = vi.fn();
@@ -35,44 +36,46 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
     const [inFocus, setFocus] = useState(true);
     const [expandedId, expand] = useState<string | null>(null);
     return (
-      <CanvasStage
-        ref={ref}
-        wheelZoom={wheelZoom}
-        placements={placements
-          .map((p) => (p.id === activeId ? { ...p, z: 5 } : p))
-          .sort((a, b) => a.z - b.z)}
-        camera={camera.current}
-        zoomLabel={zoomLabel}
-        activeId={activeId}
-        expandedId={expandedId}
-        onFocus={(id) => {
-          onFocus(id);
-          focus(id);
-        }}
-        onMove={move}
-        onExitFocus={inFocus ? () => setFocus(false) : undefined}
-        onCamera={(next) => {
-          onCamera(next);
-          camera.current = next;
-        }}
-        onExpand={(id) => expand(expandedId === id ? null : id)}
-        onDropFiles={onDropFiles}
-        dropLabel="Copy into Fair"
-        onRemove={vi.fn()}
-        renderTitle={(p) => p.id}
-        renderBody={(p) => {
-          rendered(p.id);
-          return p.id === "room" ? (
-            <>
-              <textarea data-canvas-room />
-              {inFocus && <button onClick={() => setFocus(false)}>Exit focus</button>}
-              {overlay}
-            </>
-          ) : (
-            <webview data-cv-view="guest" src="about:blank" partition="test" />
-          );
-        }}
-      />
+      <Profiler id="canvas-stage" onRender={stageCommits}>
+        <CanvasStage
+          ref={ref}
+          wheelZoom={wheelZoom}
+          placements={placements
+            .map((p) => (p.id === activeId ? { ...p, z: 5 } : p))
+            .sort((a, b) => a.z - b.z)}
+          camera={camera.current}
+          zoomLabel={zoomLabel}
+          activeId={activeId}
+          expandedId={expandedId}
+          onFocus={(id) => {
+            onFocus(id);
+            focus(id);
+          }}
+          onMove={move}
+          onExitFocus={inFocus ? () => setFocus(false) : undefined}
+          onCamera={(next) => {
+            onCamera(next);
+            camera.current = next;
+          }}
+          onExpand={(id) => expand(expandedId === id ? null : id)}
+          onDropFiles={onDropFiles}
+          dropLabel="Copy into Fair"
+          onRemove={vi.fn()}
+          renderTitle={(p) => p.id}
+          renderBody={(p) => {
+            rendered(p.id);
+            return p.id === "room" ? (
+              <>
+                <textarea data-canvas-room />
+                {inFocus && <button onClick={() => setFocus(false)}>Exit focus</button>}
+                {overlay}
+              </>
+            ) : (
+              <webview data-cv-view="guest" src="about:blank" partition="test" />
+            );
+          }}
+        />
+      </Profiler>
     );
   }
   const { container, unmount } = render(<Surface />);
@@ -93,6 +96,7 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
     onDropFiles,
     onFocus,
     rendered,
+    stageCommits,
     camera,
     zoomLabel,
     unmount,
@@ -517,4 +521,101 @@ it("accepts gestures only from the mounted guest in the active canvas and hands 
   expect(screen.getByText("Exit focus")).toBeTruthy();
   act(() => emit(cancel));
   expect(screen.queryByText("Exit focus")).toBeNull();
+});
+
+it("previews pan and drag imperatively without re-rendering CanvasStage or rewriting --cv-handle on pointermove", () => {
+  const { stage, app, grip, move, onCamera, stageCommits } = setup();
+  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
+  const setProperty = vi.spyOn(plane.style, "setProperty");
+
+  // Pan gesture: 10 pointerMove events should update transform with zero React renders and zero --cv-handle writes.
+  fireEvent.pointerDown(stage, { ...press, clientX: 200, clientY: 200 });
+  stageCommits.mockClear();
+  setProperty.mockClear();
+  for (let i = 1; i <= 10; i++) {
+    fireEvent.pointerMove(stage, { ...press, clientX: 200 + i * 5, clientY: 200 - i * 3 });
+  }
+  expect(plane.style.transform).toBe(
+    `translate(${initial.x + 50}px, ${initial.y - 30}px) scale(${initial.zoom})`,
+  );
+  expect(stageCommits).not.toHaveBeenCalled();
+  expect(setProperty).not.toHaveBeenCalled();
+  fireEvent.pointerUp(stage, { ...press, clientX: 250, clientY: 170 });
+  expect(onCamera).toHaveBeenCalledWith({ ...initial, x: initial.x + 50, y: initial.y - 30 });
+
+  // Card drag gesture: 10 pointerMove events should update card style directly with zero React renders.
+  const saved = app.style.transform;
+  fireEvent.pointerDown(grip, press);
+  stageCommits.mockClear();
+  for (let i = 1; i <= 10; i++) {
+    fireEvent.pointerMove(stage, {
+      ...press,
+      clientX: press.clientX + i * 4,
+      clientY: press.clientY + i * 2,
+    });
+  }
+  expect(app.style.transform).toBe(
+    `translate(${stock.x + 40 / initial.zoom}px, ${stock.y + 20 / initial.zoom}px)`,
+  );
+  expect(stageCommits).not.toHaveBeenCalled();
+  fireEvent.pointerUp(stage, {
+    ...press,
+    clientX: press.clientX + 40,
+    clientY: press.clientY + 20,
+  });
+  expect(move).toHaveBeenCalledWith("stock", {
+    ...stock,
+    x: stock.x + 40 / initial.zoom,
+    y: stock.y + 20 / initial.zoom,
+  });
+  expect(app.style.transform).toBe(saved);
+});
+
+it("keeps a dragged card at its committed drop position even when the parent re-renders mid-drag", () => {
+  function ControlledSurface() {
+    const [items, setItems] = useState(placements);
+    const [tick, setTick] = useState(0);
+    return (
+      <>
+        <button type="button" onClick={() => setTick((n) => n + 1)}>
+          Re-render {tick}
+        </button>
+        <CanvasStage
+          placements={items}
+          camera={initial}
+          activeId="stock"
+          expandedId={null}
+          onFocus={vi.fn()}
+          onMove={(id, bounds) =>
+            setItems((current) =>
+              current.map((item) => (item.id === id ? { ...item, bounds } : item)),
+            )
+          }
+          onCamera={vi.fn()}
+          onExpand={vi.fn()}
+          onDropFiles={vi.fn()}
+          onRemove={vi.fn()}
+          renderTitle={(p) => p.id}
+          renderBody={(p) => <div data-tick={tick}>{p.id}</div>}
+        />
+      </>
+    );
+  }
+  render(<ControlledSurface />);
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
+  const app = screen.getByRole("article", { name: "stock" });
+  const grip = screen.getByRole("group", { name: "stock" });
+
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, next);
+  expect(app.style.transform).toBe("translate(20px, 108px)");
+
+  // Trigger an unrelated parent re-render while the pointer is held at `next`.
+  fireEvent.click(screen.getByRole("button", { name: /Re-render/ }));
+  expect(app.style.transform).toBe("translate(20px, 108px)");
+
+  // Drop at the exact same point: DOM must stay at the committed drop bounds.
+  fireEvent.pointerUp(stage, next);
+  expect(app.style.transform).toBe("translate(20px, 108px)");
 });

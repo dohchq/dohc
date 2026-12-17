@@ -829,13 +829,6 @@ describe("site IPC contract", () => {
       configuredBuildOutput: null,
       buildOutputs: [],
       sourceFiles: ["shared-with-me/alex/report/index.html"],
-      shareManifest: {
-        ok: true,
-        manifest: {
-          entryPath: "shared-with-me/alex/report/index.html",
-          assets: [],
-        },
-      },
       diagnostics: [],
     };
     expect(
@@ -874,7 +867,6 @@ describe("site IPC contract", () => {
       root: "money",
       entryPath: "money/index.html",
       sourceFiles: ["money/index.html"],
-      shareManifest: { ok: false, reason: "no-runnable-artifact" },
       authority: { kind: "workspace" },
     };
     expect(

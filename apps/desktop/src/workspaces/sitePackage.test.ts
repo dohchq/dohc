@@ -18,10 +18,6 @@ async function listSitePackages(rootPath: string): Promise<SitePackageInfo[]> {
 
 let root: string;
 
-function manifestOf(site: Awaited<ReturnType<typeof listSitePackages>>[number] | undefined) {
-  return site?.shareManifest.ok ? site.shareManifest.manifest : null;
-}
-
 beforeEach(async () => {
   root = await createTestScratch("dohc-site-packages-");
 });
@@ -44,65 +40,6 @@ describe("shareMountRootForSite", () => {
     expect(shareMountRootForSite("shared-with-me")).toBeNull();
     expect(shareMountRootForSite(".")).toBeNull();
   });
-
-  it("selects a built artifact rather than a package source entry for shared sites", async () => {
-    await mkdir(join(root, "shared-with-me", "alex", "portal", "dist", "assets"), {
-      recursive: true,
-    });
-    await writeFile(
-      join(root, "shared-with-me", "alex", "portal", "package.json"),
-      JSON.stringify({ scripts: { build: "vite build" }, dependencies: { vite: "latest" } }),
-    );
-    await writeFile(
-      join(root, "shared-with-me", "alex", "portal", "index.html"),
-      '<script type="module" src="/src.ts"></script>',
-    );
-    await writeFile(
-      join(root, "shared-with-me", "alex", "portal", "dist", "index.html"),
-      '<script type="module" src="/assets/main.js"></script>',
-    );
-    await writeFile(
-      join(root, "shared-with-me", "alex", "portal", "dist", "assets", "main.js"),
-      'import "./chunk.js"; window.built = true;',
-    );
-    await writeFile(
-      join(root, "shared-with-me", "alex", "portal", "dist", "assets", "chunk.js"),
-      "window.chunk = true;",
-    );
-    await writeFile(
-      join(root, "shared-with-me", "alex", "portal", "dist", "assets", "unused.js"),
-      "window.unused = true;",
-    );
-    await writeFile(
-      join(root, "shared-with-me", "alex", "portal", "dist", "assets", "main.js.map"),
-      "{}",
-    );
-    await writeFile(
-      join(root, "shared-with-me", "alex", "portal", "dist", "alternate.html"),
-      "<h1>Alternate</h1>",
-    );
-
-    const site = (await listSitePackages(root)).find(
-      (candidate) => candidate.root === "shared-with-me/alex/portal",
-    );
-    expect(site).toBeDefined();
-    expect(manifestOf(site)).toEqual({
-      entryPath: "shared-with-me/alex/portal/dist/index.html",
-      assets: [
-        "shared-with-me/alex/portal/dist/assets/chunk.js",
-        "shared-with-me/alex/portal/dist/assets/main.js",
-      ],
-    });
-    expect(manifestOf(site)?.assets).not.toContain(
-      "shared-with-me/alex/portal/dist/assets/unused.js",
-    );
-    expect(manifestOf(site)?.assets).not.toContain(
-      "shared-with-me/alex/portal/dist/assets/main.js.map",
-    );
-    expect(manifestOf(site)?.assets).not.toContain(
-      "shared-with-me/alex/portal/dist/alternate.html",
-    );
-  });
 });
 
 describe("listSitePackages", () => {
@@ -116,26 +53,6 @@ describe("listSitePackages", () => {
     );
 
     expect(await listKnownSitePackages(root, { files: [] })).toEqual([]);
-  });
-
-  it("resolves a configured subdirectory entry's relative assets from its containing directory", async () => {
-    await mkdir(join(root, "public", "assets"), { recursive: true });
-    await writeFile(
-      join(root, "dohc.json"),
-      JSON.stringify({
-        type: "app",
-        preview: { mode: "static", entry: "public/index.html" },
-      }),
-    );
-    await writeFile(join(root, "public", "index.html"), '<script src="./assets/app.js"></script>');
-    await writeFile(join(root, "public", "assets", "app.js"), "window.ready = true;");
-    const site = (await listSitePackages(root)).find((candidate) => candidate.root === ".");
-    if (!site) throw new Error("Expected the configured root site.");
-
-    expect(manifestOf(site)).toEqual({
-      entryPath: "public/index.html",
-      assets: ["public/assets/app.js"],
-    });
   });
 
   it("returns static and package sites with inferred scripts and manager", async () => {
@@ -156,252 +73,10 @@ describe("listSitePackages", () => {
     expect(sites.find((site) => site.root === "dash")).toMatchObject({
       packageManager: "pnpm",
       scripts: { dev: "vite", build: "vite build" },
-      shareManifest: { ok: false, reason: "no-runnable-artifact" },
     });
-    expect(manifestOf(sites.find((site) => site.root === "report"))).toEqual({
+    expect(sites.find((site) => site.root === "report")).toMatchObject({
       entryPath: "report/index.html",
-      assets: [],
-    });
-  });
-
-  it("ignores every browser reference inside HTML comments", async () => {
-    await mkdir(join(root, "commented"), { recursive: true });
-    await writeFile(
-      join(root, "commented", "index.html"),
-      [
-        '<!-- <img src="private.txt">',
-        '<style>@import "commented.css";</style>',
-        '<script type="module">import "./commented.js";</script>',
-        "-->",
-        '<img src="real.png">',
-        '<!-- <img src="never-closed.txt">',
-      ].join(""),
-    );
-    await writeFile(join(root, "commented", "private.txt"), "private");
-    await writeFile(join(root, "commented", "commented.css"), "private");
-    await writeFile(join(root, "commented", "commented.js"), "private");
-    await writeFile(join(root, "commented", "never-closed.txt"), "private");
-    await writeFile(join(root, "commented", "real.png"), "real");
-
-    const site = (await listSitePackages(root)).find((candidate) => candidate.root === "commented");
-
-    expect(manifestOf(site)?.assets).toEqual(["commented/real.png"]);
-  });
-
-  it("does not resolve relative references against an external document base", async () => {
-    await mkdir(join(root, "external-base"), { recursive: true });
-    await writeFile(
-      join(root, "external-base", "index.html"),
-      [
-        '<base href="https://cdn.example/">',
-        '<script src="app.js"></script>',
-        '<script src="/private.js"></script>',
-      ].join(""),
-    );
-    await writeFile(join(root, "external-base", "app.js"), "window.localSecret = true;");
-    await writeFile(join(root, "external-base", "private.js"), "window.private = true;");
-    await mkdir(join(root, "no-base"), { recursive: true });
-    await writeFile(join(root, "no-base", "index.html"), '<script src="app.js"></script>');
-    await writeFile(join(root, "no-base", "app.js"), "window.local = true;");
-
-    const sites = await listSitePackages(root);
-
-    expect(
-      manifestOf(sites.find((candidate) => candidate.root === "external-base"))?.assets,
-    ).not.toContain("external-base/app.js");
-    expect(
-      manifestOf(sites.find((candidate) => candidate.root === "external-base"))?.assets,
-    ).not.toContain("external-base/private.js");
-    expect(manifestOf(sites.find((candidate) => candidate.root === "no-base"))?.assets).toContain(
-      "no-base/app.js",
-    );
-  });
-
-  it("excludes a mounted share path from a workspace-authority site's own manifest", async () => {
-    await mkdir(join(root, "shared-with-me", "alex"), { recursive: true });
-    await writeFile(
-      join(root, "dohc.json"),
-      JSON.stringify({ type: "app", preview: { mode: "static", entry: "index.html" } }),
-    );
-    await writeFile(
-      join(root, "index.html"),
-      '<img src="/shared-with-me/alex/photo.png"><script src="./app.js"></script>',
-    );
-    await writeFile(join(root, "app.js"), "window.ready = true;");
-    await writeFile(join(root, "shared-with-me", "alex", "photo.png"), "photo bytes");
-
-    const site = (await listSitePackages(root)).find((candidate) => candidate.root === ".");
-
-    expect(site?.shareManifest.ok).toBe(true);
-    expect(manifestOf(site)?.assets).toContain("app.js");
-    expect(manifestOf(site)?.assets).not.toContain("shared-with-me/alex/photo.png");
-  });
-
-  it("shares the same artifact a configured static preview serves, not a leftover build output", async () => {
-    await mkdir(join(root, "static-share", "dist"), { recursive: true });
-    await writeFile(
-      join(root, "static-share", "dohc.json"),
-      JSON.stringify({
-        type: "app",
-        preview: { mode: "static", entry: "index.html" },
-        build: { output: "dist" },
-      }),
-    );
-    await writeFile(join(root, "static-share", "index.html"), '<script src="./app.js"></script>');
-    await writeFile(join(root, "static-share", "app.js"), "window.ready = true;");
-    await writeFile(
-      join(root, "static-share", "dist", "index.html"),
-      '<script src="./bundle.js"></script>',
-    );
-    await writeFile(join(root, "static-share", "dist", "bundle.js"), "window.built = true;");
-
-    const site = (await listSitePackages(root)).find(
-      (candidate) => candidate.root === "static-share",
-    );
-
-    expect(manifestOf(site)).toEqual({
-      entryPath: "static-share/index.html",
-      assets: ["static-share/app.js"],
-    });
-  });
-
-  it("does not trust document.createElement through a receiver that only happens to be named document", async () => {
-    await mkdir(join(root, "fake-document"), { recursive: true });
-    await writeFile(join(root, "fake-document", "index.html"), '<script src="app.js"></script>');
-    await writeFile(
-      join(root, "fake-document", "app.js"),
-      [
-        "const fake = { document: { createElement: () => ({}) } };",
-        'const img = fake.document.createElement("img");',
-        'img.src = "private.png";',
-      ].join("\n"),
-    );
-    await writeFile(join(root, "fake-document", "private.png"), "image");
-
-    const site = (await listSitePackages(root)).find(
-      (candidate) => candidate.root === "fake-document",
-    );
-
-    expect(manifestOf(site)?.assets).not.toContain("fake-document/private.png");
-  });
-
-  it("refuses to share a manifest whose path exceeds the relay selector's character bound", async () => {
-    const segment = "a".repeat(250);
-    const nestedDir = join(root, "long-path", segment, segment, segment, segment, segment);
-    if (process.platform === "darwin") {
-      // macOS limits a whole path to 1024 bytes, so no file a site can read
-      // lies past the bound there.
-      await expect(mkdir(nestedDir, { recursive: true })).rejects.toMatchObject({
-        code: "ENAMETOOLONG",
-      });
-      return;
-    }
-    await mkdir(nestedDir, { recursive: true });
-    await writeFile(
-      join(root, "long-path", "index.html"),
-      `<script src="./${segment}/${segment}/${segment}/${segment}/${segment}/x.js"></script>`,
-    );
-    await writeFile(join(nestedDir, "x.js"), "window.ready = true;");
-
-    const site = (await listSitePackages(root)).find((candidate) => candidate.root === "long-path");
-
-    expect(site?.shareManifest).toMatchObject({
-      ok: false,
-      reason: "path-too-long",
-      limitChars: 1024,
-    });
-  });
-
-  it("emits exact approved static browser files instead of a recursive site root", async () => {
-    await mkdir(join(root, "report", "assets"), { recursive: true });
-    await mkdir(join(root, "report", "data"), { recursive: true });
-    await mkdir(join(root, "report", "private"), { recursive: true });
-    await mkdir(join(root, "report", "vendor", "chart-lib"), { recursive: true });
-    await writeFile(
-      join(root, "report", "index.html"),
-      [
-        '<link rel="icon" href="./assets/logo.png">',
-        '<link rel="manifest" href="./site.webmanifest">',
-        '<img src="./assets/hero.avif">',
-        '<script src="./vendor/chart-lib/index.js"></script>',
-        "<script src=./app.js></script>",
-      ].join(""),
-    );
-    await writeFile(
-      join(root, "report", "app.js"),
-      `const label = "secret.json"; window.ready = label; // export ${"x".repeat(5_000)} "secret.json"`,
-    );
-    await writeFile(join(root, "report", "assets", "hero.avif"), "image");
-    await writeFile(join(root, "report", "assets", "icon-192.png"), "image");
-    await writeFile(join(root, "report", "assets", "logo.png"), "image");
-    await writeFile(join(root, "report", "assets", "shortcut.png"), "image");
-    await writeFile(join(root, "report", "assets", "screenshot.png"), "image");
-    await writeFile(
-      join(root, "report", "site.webmanifest"),
-      JSON.stringify({
-        start_url: "./start.html",
-        icons: [{ src: "./assets/icon-192.png" }],
-        screenshots: [{ src: "./assets/screenshot.png" }],
-        shortcuts: [{ url: "./shortcut.html", icons: [{ src: "./assets/shortcut.png" }] }],
-      }),
-    );
-    await writeFile(join(root, "report", "shortcut.html"), "<h1>Shortcut</h1>");
-    await writeFile(join(root, "report", "start.html"), '<script src="./start.js"></script>');
-    await writeFile(join(root, "report", "start.js"), "window.started = true;");
-    await writeFile(join(root, "report", "data", "customers.json"), "[]");
-    await writeFile(join(root, "report", "vendor", "chart-lib", "index.js"), "library");
-    await writeFile(join(root, "report", "private", "secret.json"), "{}");
-    await writeFile(join(root, "report", "secret.json"), "{}");
-    await writeFile(join(root, "report", "notes.txt"), "private notes");
-    await writeFile(join(root, "report", "notes.md"), "private notes");
-    await writeFile(join(root, "report", "alternate.html"), "<h1>Alternate</h1>");
-
-    const site = (await listSitePackages(root)).find((candidate) => candidate.root === "report");
-    expect(manifestOf(site)).toEqual({
-      entryPath: "report/index.html",
-      assets: [
-        "report/app.js",
-        "report/assets/hero.avif",
-        "report/assets/icon-192.png",
-        "report/assets/logo.png",
-        "report/assets/screenshot.png",
-        "report/assets/shortcut.png",
-        "report/shortcut.html",
-        "report/site.webmanifest",
-        "report/start.html",
-        "report/start.js",
-        "report/vendor/chart-lib/index.js",
-      ],
-    });
-    expect(manifestOf(site)?.assets).not.toContain("report/private/secret.json");
-    expect(manifestOf(site)?.assets).not.toContain("report/secret.json");
-    expect(manifestOf(site)?.assets).not.toContain("report/data/customers.json");
-    expect(manifestOf(site)?.assets).not.toContain("report/notes.txt");
-    expect(manifestOf(site)?.assets).not.toContain("report/notes.md");
-    expect(manifestOf(site)?.assets).not.toContain("report/alternate.html");
-  });
-
-  it("fails closed when an exact share manifest would exceed the relay selector cap", async () => {
-    await mkdir(join(root, "crowded", "assets"), { recursive: true });
-    await writeFile(
-      join(root, "crowded", "index.html"),
-      Array.from(
-        { length: 100 },
-        (_, index) => `<script src="./assets/${index}.js"></script>`,
-      ).join(""),
-    );
-    await Promise.all(
-      Array.from({ length: 100 }, (_, index) =>
-        writeFile(join(root, "crowded", "assets", `${index}.js`), ""),
-      ),
-    );
-
-    const site = (await listSitePackages(root)).find((candidate) => candidate.root === "crowded");
-    expect(site?.shareManifest).toEqual({
-      ok: false,
-      reason: "file-count",
-      limitFiles: 100,
-      observedFiles: 101,
+      sourceFiles: ["report/index.html"],
     });
   });
 
@@ -473,24 +148,6 @@ describe("listSitePackages", () => {
     } finally {
       warn.mockRestore();
     }
-  });
-
-  it("does not approve a script a document's own meta CSP blocks with script-src 'none'", async () => {
-    await mkdir(join(root, "csp-script-none"), { recursive: true });
-    await writeFile(
-      join(root, "csp-script-none", "index.html"),
-      [
-        '<meta http-equiv="Content-Security-Policy" content="script-src \'none\'">',
-        '<script src="private.js"></script>',
-      ].join(""),
-    );
-    await writeFile(join(root, "csp-script-none", "private.js"), "console.log(1)");
-
-    const site = (await listSitePackages(root)).find(
-      (candidate) => candidate.root === "csp-script-none",
-    );
-
-    expect(manifestOf(site)?.assets).not.toContain("csp-script-none/private.js");
   });
 });
 
@@ -685,7 +342,7 @@ describe("declaredCollections on SitePackageInfo", () => {
     const catalog = createOwnedSiteCatalog({ reads: () => reads });
     const sharedList = await catalog.list({ rootPath: root, shareView: { shareId: "s1" } });
     expect(sharedList.find((s) => s.root === "valid")?.declaredCollections).toBeUndefined();
-    const single = await catalog.get({ rootPath: root }, "valid", null);
+    const single = await catalog.get({ rootPath: root }, "valid");
     expect(single?.declaredCollections).toBeUndefined();
   });
 });

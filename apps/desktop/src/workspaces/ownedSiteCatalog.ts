@@ -4,7 +4,6 @@ import {
   parseDohcSiteConfig,
   SITE_DISCOVERY_FILE_NAMES,
 } from "@dohc/workspace-core";
-import type { SitePreviewMode } from "../ipc/bridgeContract";
 import {
   getDetectedSitePackage,
   listSitePackages,
@@ -19,7 +18,6 @@ export interface OwnedSiteCatalog<Workspace> {
   get(
     workspace: Workspace,
     path: string,
-    effectiveMode: SitePreviewMode | null | undefined,
     options?: { includeDeclaredCollections?: boolean },
   ): Promise<SitePackageInfo | null>;
 }
@@ -38,7 +36,7 @@ export function createOwnedSiteCatalog<
 
   return {
     list: listOwnedPackages,
-    async get(workspace, path, effectiveMode, options) {
+    async get(workspace, path, options) {
       const lookup = await input.reads(workspace).prepareLookup();
       const roots = new Set(["."]);
       for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
@@ -53,12 +51,14 @@ export function createOwnedSiteCatalog<
       const sources = await Promise.all(
         found.files.map((file) => sourceForFile(workspace.rootPath, file.path)),
       );
+      const metadataBodies = new Map<string, string | null>();
       const outputs = [...roots].flatMap((root) =>
         BUILD_OUTPUT_DIRS.map((output) => join(root, output + "/index.html")),
       );
       for (const source of sources) {
-        if (typeof source === "string" || !source.path.endsWith("dohc.json") || !source.body)
-          continue;
+        if (typeof source === "string") continue;
+        metadataBodies.set(source.path, source.body ?? null);
+        if (!source.path.endsWith("dohc.json") || !source.body) continue;
         const output = parseDohcSiteConfig(source.body, source.path).config?.build?.output;
         if (output)
           outputs.push(source.path.slice(0, -"dohc.json".length) + output + "/index.html");
@@ -78,9 +78,10 @@ export function createOwnedSiteCatalog<
       if (!selected || (!selected.root && path.startsWith(".dohc/"))) return null;
       // The selected app's complete source inventory is part of its result.
       const inventory = await lookup.listFiles({ path: selected.root || "." });
-      return getDetectedSitePackage(workspace.rootPath, selected, inventory.files, effectiveMode, {
+      return getDetectedSitePackage(workspace.rootPath, selected, inventory.files, {
         skipDeclaredCollections:
           !options?.includeDeclaredCollections || shareViewIsPresent(workspace.shareView),
+        metadataBodies,
       });
     },
   };

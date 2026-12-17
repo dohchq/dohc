@@ -639,7 +639,7 @@ function Desk({
   const existing = useWorkspaceQuery(session, {
     key: "files",
     manual: true,
-    load: () => bridge().listWorkspaceFiles({ workspaceId }),
+    load: () => bridge().listWorkspaceFiles({ workspaceId, allowCached: true }),
   });
   const refresh = existing.retry;
   const listed = existing.value ?? initial.files;

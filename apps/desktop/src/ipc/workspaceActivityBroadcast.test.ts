@@ -298,4 +298,16 @@ describe("chat-only activity", () => {
     const broad = { workspaceId: "ws-a", chatChanged: true } as const;
     expect(await merged(chatFirst ? chat : broad, chatFirst ? broad : chat)).toEqual(broad);
   });
+
+  it.each([true, false])(
+    "preserves pathSetChanged: true when coalesced with broad activity in either order (broad first: %s)",
+    async (broadFirst) => {
+      const broad = { workspaceId: "ws-a" } as const;
+      const changed = { workspaceId: "ws-a", pathSetChanged: true } as const;
+      expect(await merged(broadFirst ? broad : changed, broadFirst ? changed : broad)).toEqual({
+        workspaceId: "ws-a",
+        pathSetChanged: true,
+      });
+    },
+  );
 });

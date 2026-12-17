@@ -433,6 +433,7 @@ export function createWorkspaceActivity(
           pullStarting: () => {},
           pullFinished: () => {},
           retry: async () => {},
+          isHealthy: () => false,
         },
         engine: null,
         capture: null,
@@ -665,6 +666,12 @@ export function createWorkspaceActivity(
           if (state.entry !== entry || entry.fileObservationFailure === reason) return;
           entry.fileObservationFailure = reason;
           notify({ workspaceId: workspace.workspaceId });
+        },
+        healthChanged(healthy, wasHealthy) {
+          if (state.entry !== entry) return;
+          if (!healthy && wasHealthy) {
+            notify({ workspaceId: workspace.workspaceId, pathSetChanged: true });
+          }
         },
       });
       checkFolderLater();
