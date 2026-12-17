@@ -832,4 +832,11 @@ it("signs a signed-in visitor into a link app in one click and refuses missing o
   );
   expect(changed.status).toBe(409);
   expect(changed.headers.get("set-cookie")).toBeNull();
+
+  // Non-string step arrays cannot bypass step validation via String() coercion.
+  const coerced = await f.signIn(
+    { step: ["account"], expectedUserId: "user-ada" },
+    { cookie: `viewer=session; ${acctCookie}` },
+  );
+  expect(coerced.status).toBe(404);
 });

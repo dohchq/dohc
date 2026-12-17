@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenSharedApp } from "./OpenSharedApp";
@@ -140,19 +140,58 @@ describe("OpenSharedApp", () => {
     await Promise.resolve();
     expect(launchFetch).toHaveBeenCalledTimes(1);
 
-    // Normal leading navigation after prior acknowledgement DOES auto-launch once.
+    // Normal leading navigation after prior acknowledgement DOES auto-launch once,
+    // including under React StrictMode double-mount (mount 1 aborts, remount succeeds).
     Object.defineProperty(performance, "getEntriesByType", {
       configurable: true,
       value: () => [{ type: "navigate" }],
     });
+    const submittedBefore = HTMLFormElement.prototype.submit;
+    let submits = 0;
+    HTMLFormElement.prototype.submit = function () {
+      submits += 1;
+    };
     act(() => root.unmount());
     root = createRoot(host);
-    act(() => root.render(<OpenSharedApp session={SESSION} publicationId={PUB} leading />));
-    await settle(() => launchFetch.mock.calls.length === 2);
+    act(() =>
+      root.render(
+        <StrictMode>
+          <OpenSharedApp session={SESSION} publicationId={PUB} leading />
+        </StrictMode>,
+      ),
+    );
+    await settle(() => submits === 1);
+    expect(launchFetch.mock.calls.length).toBeGreaterThanOrEqual(2);
+    HTMLFormElement.prototype.submit = submittedBefore;
 
     Object.defineProperty(performance, "getEntriesByType", {
       configurable: true,
       value: origGetEntries,
     });
+  });
+
+  it("never auto-launches or records acknowledgement on a cold sign-out link", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push(url);
+        if (url === "/api/apps/sign-in") return new Response(null, { status: 204 });
+        return jsonResponse({
+          action: `https://${"c".repeat(48)}.apps.test/bootstrap`,
+          handoff: HANDOFF,
+        });
+      }),
+    );
+
+    act(() =>
+      root.render(
+        <OpenSharedApp session={SESSION} publicationId={PUB} leading intent="sign-out" />,
+      ),
+    );
+    await settle(() => button("Open app") !== undefined);
+    expect(calls).toEqual(["/api/apps/sign-in"]);
+    expect(sessionStorage.length).toBe(0);
   });
 });

@@ -199,7 +199,7 @@ async function downloadAttachment(
   args: {
     datasetId: string;
     tableId: string;
-    recordId: string;
+    recordId: string | number;
     fieldId: string;
     fileId: string;
   },
@@ -225,7 +225,8 @@ async function downloadAttachment(
     anchor.click();
     anchor.remove();
   } finally {
-    URL.revokeObjectURL(url);
+    // Delay revocation slightly so Safari/Firefox can start reading the blob URL.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
 
@@ -568,6 +569,8 @@ export function CollectionTable(props: {
     [saved, setSaved] = useState<Saved | null>(null);
   const reads = useRef<AbortController | null>(null),
     writes = useRef<AbortController | null>(null),
+    uploads = useRef<AbortController | null>(null),
+    downloads = useRef<AbortController | null>(null),
     cells = useRef(new Map<string, HTMLButtonElement>()),
     refocus = useRef<string | null>(null);
   const table = described?.tables.find((table) => table.tableId === tableId);
@@ -624,8 +627,19 @@ export function CollectionTable(props: {
     }
   };
 
+  const cancelUploads = () => {
+    uploads.current?.abort();
+    uploads.current = null;
+    setUploadingField(null);
+    setUploadError({});
+  };
+
   useEffect(() => {
     writes.current?.abort();
+    uploads.current?.abort();
+    uploads.current = null;
+    downloads.current?.abort();
+    downloads.current = null;
     setEditing(null);
     setCreating(null);
     setDeleting(null);
@@ -638,6 +652,8 @@ export function CollectionTable(props: {
     return () => {
       reads.current?.abort();
       writes.current?.abort();
+      uploads.current?.abort();
+      downloads.current?.abort();
     };
   }, [key, collection.datasetId]);
 
@@ -665,6 +681,7 @@ export function CollectionTable(props: {
   }, [editing]);
 
   const close = () => {
+    cancelUploads();
     if (editing) refocus.current = `${editing.rowId}:${editing.fieldId}`;
     setEditing(null);
   };
@@ -1013,7 +1030,7 @@ export function CollectionTable(props: {
     }
     if (field.type === "attachment" && table && described) {
       const currentFileId = typeof draft === "string" && draft !== "" ? draft : null;
-      const busy = Boolean(options?.disabled) || uploadingField === field.fieldId;
+      const busy = Boolean(options?.disabled) || uploadingField !== null;
       const fieldError = uploadError[field.fieldId];
       return (
         <div className="named-attachment-input">
@@ -1024,9 +1041,9 @@ export function CollectionTable(props: {
             onChange={(event) => {
               const file = event.target.files?.[0];
               event.target.value = "";
-              if (!file) return;
-              writes.current?.abort();
-              const controller = (writes.current = new AbortController());
+              if (!file || uploadingField !== null) return;
+              uploads.current?.abort();
+              const controller = (uploads.current = new AbortController());
               setUploadingField(field.fieldId);
               setUploadError((current) => {
                 const next = { ...current };
@@ -1047,7 +1064,7 @@ export function CollectionTable(props: {
                 controller.signal,
               )
                 .then((res) => {
-                  if (controller.signal.aborted) return;
+                  if (controller.signal.aborted || uploads.current !== controller) return;
                   if ("fileId" in res) {
                     setFiles((current) => ({
                       ...current,
@@ -1068,7 +1085,7 @@ export function CollectionTable(props: {
                   }
                 })
                 .catch(() => {
-                  if (!controller.signal.aborted) {
+                  if (!controller.signal.aborted && uploads.current === controller) {
                     setUploadError((current) => ({
                       ...current,
                       [field.fieldId]: `dohc could not upload ${file.name || "that file"}. Try again.`,
@@ -1076,7 +1093,10 @@ export function CollectionTable(props: {
                   }
                 })
                 .finally(() => {
-                  if (!controller.signal.aborted) setUploadingField(null);
+                  if (uploads.current === controller) {
+                    uploads.current = null;
+                    setUploadingField(null);
+                  }
                 });
             }}
           />
@@ -1145,7 +1165,11 @@ export function CollectionTable(props: {
 
   const editor = (field: Field, row: Row, edit: Editing) => {
     const set = (draft: DraftValue) =>
-      !edit.saving && setEditing({ ...edit, draft, notice: undefined });
+      setEditing((current) =>
+        current && !current.saving && current.rowId === row.id && current.fieldId === field.fieldId
+          ? { ...current, draft, notice: undefined }
+          : current,
+      );
     const keys = (event: KeyboardEvent<HTMLFormElement>) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -1215,6 +1239,7 @@ export function CollectionTable(props: {
             value={tableId ?? ""}
             disabled={dirty}
             onChange={(event) => {
+              cancelUploads();
               setSaved(null);
               setEditing(null);
               setCreating(null);
@@ -1235,6 +1260,7 @@ export function CollectionTable(props: {
             className="handoff-button primary"
             disabled={dirty || hasUnsupportedRequiredCreate}
             onClick={() => {
+              cancelUploads();
               setSaved(null);
               setTableNotice(null);
               setEditing(null);
@@ -1278,13 +1304,15 @@ export function CollectionTable(props: {
                 creating.drafts[field.fieldId] ?? "",
                 field.name,
                 (next) =>
-                  !creating.saving &&
-                  !creating.uncertain &&
-                  setCreating({
-                    ...creating,
-                    notice: undefined,
-                    drafts: { ...creating.drafts, [field.fieldId]: next },
-                  }),
+                  setCreating((current) =>
+                    current && !current.saving && !current.uncertain
+                      ? {
+                          ...current,
+                          notice: undefined,
+                          drafts: { ...current.drafts, [field.fieldId]: next },
+                        }
+                      : current,
+                  ),
                 { autoFocus: index === 0, disabled: creating.saving || creating.uncertain },
               )}
             </div>
@@ -1301,7 +1329,10 @@ export function CollectionTable(props: {
               type="button"
               className="handoff-button secondary"
               disabled={creating.saving}
-              onClick={() => setCreating(null)}
+              onClick={() => {
+                cancelUploads();
+                setCreating(null);
+              }}
             >
               Cancel
             </button>
@@ -1360,7 +1391,8 @@ export function CollectionTable(props: {
                       text = shown(rawValue, field, files, relations);
                     const triggerDownload = () => {
                       if (!attachmentFileId || downloadingCell !== null) return;
-                      const controller = (writes.current = new AbortController());
+                      downloads.current?.abort();
+                      const controller = (downloads.current = new AbortController());
                       setTableNotice(null);
                       setDownloadingCell(at);
                       const filename = files[attachmentFileId] ?? "attachment";
@@ -1377,12 +1409,15 @@ export function CollectionTable(props: {
                         controller.signal,
                       )
                         .catch(() => {
-                          if (!controller.signal.aborted) {
+                          if (!controller.signal.aborted && downloads.current === controller) {
                             setTableNotice(`dohc could not download ${filename}. Try again.`);
                           }
                         })
                         .finally(() => {
-                          if (!controller.signal.aborted) setDownloadingCell(null);
+                          if (downloads.current === controller) {
+                            downloads.current = null;
+                            setDownloadingCell(null);
+                          }
                         });
                     };
                     return (
@@ -1399,10 +1434,10 @@ export function CollectionTable(props: {
                               aria-label={`Edit ${field.name}: ${text || "empty"}`}
                               disabled={dirty}
                               onClick={() => {
+                                cancelUploads();
                                 setSaved(null);
                                 setTableNotice(null);
                                 setDeleting(null);
-                                setUploadError({});
                                 setEditing({
                                   rowId: row.id,
                                   fieldId: field.fieldId,
@@ -1417,7 +1452,7 @@ export function CollectionTable(props: {
                               <button
                                 type="button"
                                 className="named-link"
-                                disabled={dirty || downloadingCell === at}
+                                disabled={dirty || downloadingCell !== null}
                                 onClick={triggerDownload}
                               >
                                 {downloadingCell === at ? "Downloading…" : "Download"}
@@ -1430,7 +1465,7 @@ export function CollectionTable(props: {
                             <button
                               type="button"
                               className="named-link"
-                              disabled={dirty || downloadingCell === at}
+                              disabled={dirty || downloadingCell !== null}
                               onClick={triggerDownload}
                             >
                               {downloadingCell === at ? "Downloading…" : "Download"}

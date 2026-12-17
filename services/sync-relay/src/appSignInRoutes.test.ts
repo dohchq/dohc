@@ -1,5 +1,6 @@
 import { TokenBucketLimiter } from "@dohc/service-http";
 import type { AppAuth } from "@dohc/workspace-auth/appAuth";
+import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAppSignIn } from "./appSignInRoutes";
 import { errorResponse } from "./errors";
@@ -81,8 +82,9 @@ describe("appSignInRoutes account step", () => {
         // Must receive a cookie-only synthetic request (no authorization header).
         expect(req.headers.has("authorization")).toBe(false);
         const raw = req.headers.get("cookie")?.replace(/^session=/, "") ?? "";
+        if (raw === "db-down") throw new Error("postgres connection refused");
         const [userId, sessionId, clientKind] = raw.split(":");
-        if (!userId || !sessionId || !clientKind) throw new Error("unauthorized");
+        if (!userId || !sessionId || !clientKind) throw new UnauthorizedError();
         return {
           userId,
           sessionId,
@@ -170,6 +172,15 @@ describe("appSignInRoutes account step", () => {
         )
       ).status,
     ).toBe(404);
+
+    // Expired/invalid session cookie -> 409 APP_SIGN_IN_ACCOUNT_CHANGED.
+    const expired = await call("account", { expectedUserId: "ana" }, { cookie: "session=bad" });
+    expect(expired.status).toBe(409);
+    expect(expired.body?.code).toBe("APP_SIGN_IN_ACCOUNT_CHANGED");
+
+    // Transient backend/DB error rethrows (not falsely mapped to 409 sign-out).
+    const dbDown = await call("account", { expectedUserId: "ana" }, { cookie: "session=db-down" });
+    expect(dbDown.status).toBe(500);
 
     // Fenced account -> 404.
     fenceAccount(storage, "k".repeat(32), "ana", "ana@dohc.test");

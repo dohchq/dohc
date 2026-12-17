@@ -754,7 +754,9 @@ export function createAppLaunchHandler(options: {
             exact(
               issueBody,
               signInRequest
-                ? (SIGN_IN_KEYS.get(String(issueBody.step)) ?? "")
+                ? typeof issueBody.step === "string"
+                  ? (SIGN_IN_KEYS.get(issueBody.step) ?? "")
+                  : ""
                 : "discriminator,publicationId",
             ) &&
             typeof issueBody.discriminator === "string" &&

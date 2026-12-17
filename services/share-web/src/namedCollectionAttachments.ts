@@ -1,4 +1,9 @@
-import { readBoundedJson } from "@dohc/service-http";
+import { DRAIN_TIMEOUT_HEADER, readBoundedJson } from "@dohc/service-http";
+import {
+  APP_BACKEND_UPLOAD_BYTES,
+  AppBackendLimitError,
+  parseAppBackendUploadMeta,
+} from "@dohc/security-contract/app-backend";
 import { namedAccountCookie } from "./namedAccountCookie";
 import {
   parseNamedLiveBrowserClientLimits,
@@ -11,7 +16,6 @@ export const NAMED_COLLECTION_TARGET_HEADER = "x-dohc-collection-target";
 
 const MAX_TARGET_HEADER_BYTES = 512;
 const MAX_META_HEADER_BYTES = 4096;
-const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 const READ_REQUEST_BYTES = 4096;
 const UPLOAD_RESPONSE_BYTES = 16 * 1024;
 const cacheHeaders = { "cache-control": "private, no-store" };
@@ -20,15 +24,18 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const isRecordId = (value: unknown): value is string | number =>
+  (typeof value === "string" && value.length > 0 && value.length <= 1024) ||
+  (typeof value === "number" && Number.isSafeInteger(value));
+
 function parseAttachmentFilename(rawHeader: string | null): string {
   if (rawHeader && rawHeader.length <= MAX_META_HEADER_BYTES) {
     try {
       const parsed: unknown = JSON.parse(decodeURIComponent(rawHeader));
       if (record(parsed) && typeof parsed.name === "string" && parsed.name.trim()) {
-        const cleaned = parsed.name
-          .replace(/[\r\n\0/\\]+/gu, "_")
-          .trim()
-          .slice(0, 200);
+        const sanitized = parsed.name.replace(/[\r\n\0/\\]+/gu, "_").trim();
+        // Truncate by Unicode code points so surrogate pairs are never split.
+        const cleaned = Array.from(sanitized).slice(0, 200).join("").trim();
         if (cleaned) return cleaned;
       }
     } catch {}
@@ -37,15 +44,24 @@ function parseAttachmentFilename(rawHeader: string | null): string {
 }
 
 function contentDispositionAttachment(filename: string): string {
+  const safeName =
+    typeof (filename as { toWellFormed?: () => string }).toWellFormed === "function"
+      ? (filename as { toWellFormed(): string }).toWellFormed()
+      : filename;
   const ascii =
-    filename
+    safeName
       .replace(/[^\x20-\x7e]/gu, "_")
       .replace(/["\\;]/gu, "_")
       .trim() || "attachment";
-  const encoded = encodeURIComponent(filename).replace(
-    /[!'()*]/gu,
-    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
+  let encoded: string;
+  try {
+    encoded = encodeURIComponent(safeName).replace(
+      /[!'()*]/gu,
+      (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+  } catch {
+    encoded = encodeURIComponent(ascii);
+  }
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
@@ -144,23 +160,53 @@ export function createNamedCollectionAttachmentsClient(options: {
         (targetKeys[0] !== "grantId" && targetKeys[0] !== "workspaceId") ||
         typeof targetObj[targetKeys[0]!] !== "string" ||
         !record(metaObj) ||
-        typeof metaObj.byteLength !== "number" ||
-        !Number.isSafeInteger(metaObj.byteLength) ||
-        metaObj.byteLength < 0 ||
-        metaObj.byteLength > MAX_ATTACHMENT_BYTES
+        typeof metaObj.datasetId !== "string" ||
+        typeof metaObj.tableId !== "string" ||
+        typeof metaObj.fieldId !== "string" ||
+        typeof metaObj.revision !== "number" ||
+        typeof metaObj.revisionSha256 !== "string"
       ) {
         return refuse();
+      }
+      let parsedUpload: ReturnType<typeof parseAppBackendUploadMeta>;
+      try {
+        parsedUpload = parseAppBackendUploadMeta({
+          authorityRevision: metaObj.revision,
+          idempotencyKey: metaObj.idempotencyKey,
+          name: metaObj.name,
+          contentType: metaObj.contentType,
+          byteLength: metaObj.byteLength,
+        });
+      } catch (error) {
+        if (error instanceof AppBackendLimitError) {
+          return Response.json(
+            { ok: false, code: "payload_too_large", message: error.message },
+            { status: 413, headers: cacheHeaders },
+          );
+        }
+        return refuse();
+      }
+      if (parsedUpload.byteLength > APP_BACKEND_UPLOAD_BYTES) {
+        return Response.json(
+          {
+            ok: false,
+            code: "payload_too_large",
+            message: `File is ${parsedUpload.byteLength} bytes; the maximum is ${APP_BACKEND_UPLOAD_BYTES} bytes.`,
+          },
+          { status: 413, headers: cacheHeaders },
+        );
       }
 
       const timeoutMs = Math.max(
         limits.timeoutMs,
-        60_000 + Math.ceil(metaObj.byteLength / 131.072),
+        60_000 + Math.ceil(parsedUpload.byteLength / 131.072),
       );
       const controller = new AbortController();
       const timer = setTimeout(
         () => controller.abort(new DOMException("Timeout", "TimeoutError")),
         timeoutMs,
       );
+      timer.unref();
       const signal = AbortSignal.any([request.signal, controller.signal]);
       pending += 1;
       try {
@@ -207,13 +253,19 @@ export function createNamedCollectionAttachmentsClient(options: {
             return refuse();
           }
           if (response.status === 404) return refuse();
+          const detail =
+            typeof result.message === "string"
+              ? result.message
+              : typeof result.error === "string"
+                ? result.error
+                : undefined;
           return Response.json(
             response.status === 200
               ? result
               : {
                   ok: false,
                   code: result.code,
-                  ...(typeof result.message === "string" ? { message: result.message } : {}),
+                  ...(detail !== undefined ? { message: detail } : {}),
                 },
             { status: response.status, headers: cacheHeaders },
           );
@@ -238,6 +290,7 @@ export function createNamedCollectionAttachmentsClient(options: {
         () => controller.abort(new DOMException("Timeout", "TimeoutError")),
         limits.timeoutMs,
       );
+      timer.unref();
       const signal = AbortSignal.any([request.signal, controller.signal]);
       pending += 1;
       let handedToStream = false;
@@ -256,7 +309,7 @@ export function createNamedCollectionAttachmentsClient(options: {
           (!isGrant && !isWorkspace) ||
           typeof input.datasetId !== "string" ||
           typeof input.tableId !== "string" ||
-          typeof input.recordId !== "string" ||
+          !isRecordId(input.recordId) ||
           typeof input.fieldId !== "string" ||
           typeof input.fileId !== "string" ||
           (isGrant ? typeof input.grantId !== "string" : typeof input.workspaceId !== "string")
@@ -301,54 +354,81 @@ export function createNamedCollectionAttachmentsClient(options: {
           return refuse();
         }
 
-        // Headers arrived; clear the initial response timeout and hold the concurrency
-        // slot until the streamed download completes or cancels.
-        clearTimeout(timer);
-        const filename = parseAttachmentFilename(response.headers.get("x-dohc-app-file"));
-        const headers = new Headers({
-          "content-type": "application/octet-stream",
-          "content-disposition": contentDispositionAttachment(filename),
-          "x-content-type-options": "nosniff",
-          "content-security-policy": "sandbox",
-          "cache-control": "private, no-store",
-        });
-        const contentLength = response.headers.get("content-length");
-        if (contentLength && /^\d+$/u.test(contentLength)) {
-          headers.set("content-length", contentLength);
-        }
+        try {
+          // Headers arrived; switch from the initial timer to a per-chunk idle
+          // timeout and signal the HTTP server to apply its drain timeout so a
+          // stalled reader or upstream never holds a concurrency slot forever.
+          clearTimeout(timer);
+          const filename = parseAttachmentFilename(response.headers.get("x-dohc-app-file"));
+          const headers = new Headers({
+            "content-type": "application/octet-stream",
+            "content-disposition": contentDispositionAttachment(filename),
+            "x-content-type-options": "nosniff",
+            "content-security-policy": "sandbox",
+            "cache-control": "private, no-store",
+            [DRAIN_TIMEOUT_HEADER]: "1",
+          });
+          const contentLength = response.headers.get("content-length");
+          if (contentLength && /^\d+$/u.test(contentLength)) {
+            headers.set("content-length", contentLength);
+          }
 
-        const reader = response.body.getReader();
-        let released = false;
-        const finish = () => {
-          if (released) return;
-          released = true;
-          pending -= 1;
-        };
-        const stream = new ReadableStream<Uint8Array>({
-          async pull(streamController) {
-            try {
-              const chunk = await reader.read();
-              if (chunk.done) {
+          const reader = response.body.getReader();
+          let released = false;
+          let idleTimer: ReturnType<typeof setTimeout> | null = null;
+          const clearIdle = () => {
+            if (idleTimer !== null) {
+              clearTimeout(idleTimer);
+              idleTimer = null;
+            }
+          };
+          const finish = () => {
+            clearIdle();
+            if (released) return;
+            released = true;
+            pending -= 1;
+          };
+          const armIdle = () => {
+            clearIdle();
+            idleTimer = setTimeout(() => {
+              controller.abort(new DOMException("Timeout", "TimeoutError"));
+              void reader.cancel(new DOMException("Timeout", "TimeoutError")).catch(() => {});
+              finish();
+            }, limits.timeoutMs);
+            idleTimer.unref();
+          };
+          const stream = new ReadableStream<Uint8Array>({
+            async pull(streamController) {
+              armIdle();
+              try {
+                const chunk = await reader.read();
+                clearIdle();
+                if (chunk.done) {
+                  finish();
+                  streamController.close();
+                  return;
+                }
+                streamController.enqueue(chunk.value);
+              } catch (error) {
                 finish();
-                streamController.close();
-                return;
+                streamController.error(error);
               }
-              streamController.enqueue(chunk.value);
-            } catch (error) {
-              finish();
-              streamController.error(error);
-            }
-          },
-          async cancel(reason) {
-            try {
-              await reader.cancel(reason).catch(() => {});
-            } finally {
-              finish();
-            }
-          },
-        });
-        handedToStream = true;
-        return new Response(stream, { status: 200, headers });
+            },
+            async cancel(reason) {
+              clearIdle();
+              try {
+                await reader.cancel(reason).catch(() => {});
+              } finally {
+                finish();
+              }
+            },
+          });
+          handedToStream = true;
+          return new Response(stream, { status: 200, headers });
+        } catch (error) {
+          await response.body.cancel().catch(() => {});
+          throw error;
+        }
       } catch {
         return request.signal.aborted ? refuse() : unavailable();
       } finally {

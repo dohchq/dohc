@@ -3,7 +3,7 @@ import type { AppPublicationLimits } from "@dohc/security-contract/app-publicati
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import type { TokenBucketLimiter } from "@dohc/service-http";
 import { AppSignInInputError, type AppAuth } from "@dohc/workspace-auth/appAuth";
-import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
+import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { badRequest, notFound, relayError } from "./errors";
 import { hashLinkProfileSecret, type ValidatedLinkCapability } from "./linkSecurity";
 import type { SyncRelayStorage } from "./storage";
@@ -155,6 +155,8 @@ export function createAppSignIn(options: {
         }
         const cookie = request.headers.get("cookie");
         if (!cookie) throw notFound();
+        const accountChanged = (message: string) =>
+          Response.json({ code: "APP_SIGN_IN_ACCOUNT_CHANGED", message }, { status: 409 });
         const resolveBrowser = () =>
           options.resolveAccountSession!(
             new Request(request.url, { headers: { cookie }, signal: request.signal }),
@@ -162,26 +164,17 @@ export function createAppSignIn(options: {
         let caller;
         try {
           caller = await resolveBrowser();
-        } catch {
-          return Response.json(
-            {
-              code: "APP_SIGN_IN_ACCOUNT_CHANGED",
-              message: "Your dohc sign-in ended. Sign in again or use an email code.",
-            },
-            { status: 409 },
-          );
+        } catch (error) {
+          if (error instanceof UnauthorizedError) {
+            return accountChanged("Your dohc sign-in ended. Sign in again or use an email code.");
+          }
+          throw error;
         }
         if (caller.clientKind !== "browser" || accountIsFenced(storage, caller.userId)) {
           throw notFound();
         }
         if (caller.userId !== body!.expectedUserId) {
-          return Response.json(
-            {
-              code: "APP_SIGN_IN_ACCOUNT_CHANGED",
-              message: "Your dohc sign-in changed. Reload this page to continue.",
-            },
-            { status: 409 },
-          );
+          return accountChanged("Your dohc sign-in changed. Reload this page to continue.");
         }
         const verifiedEmail = await options.lookupVerifiedUserEmail!(caller.userId);
         if (!verifiedEmail) {
@@ -197,14 +190,11 @@ export function createAppSignIn(options: {
         let current;
         try {
           current = await resolveBrowser();
-        } catch {
-          return Response.json(
-            {
-              code: "APP_SIGN_IN_ACCOUNT_CHANGED",
-              message: "Your dohc sign-in ended. Sign in again or use an email code.",
-            },
-            { status: 409 },
-          );
+        } catch (error) {
+          if (error instanceof UnauthorizedError) {
+            return accountChanged("Your dohc sign-in ended. Sign in again or use an email code.");
+          }
+          throw error;
         }
         if (
           current.clientKind !== "browser" ||
