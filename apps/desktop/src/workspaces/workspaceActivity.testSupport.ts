@@ -167,10 +167,6 @@ export function createInMemoryWorkspaceActivity(
       if (!authority) return Promise.resolve();
       return service.clearAgentRun(authority.state, agentRunId, expectedRootPath);
     },
-    agentRunState: (workspaceId: string) => {
-      const authority = requireAuthority(workspaceId);
-      return service.agentRunState(authority.workspace, authority.state);
-    },
     hasAgentRun: (workspaceId: string, expectedRootPath?: string): boolean => {
       const authority = authorities.get(workspaceId);
       return authority ? service.hasAgentRun(authority.state, expectedRootPath) : false;

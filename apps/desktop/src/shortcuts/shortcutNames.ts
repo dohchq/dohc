@@ -3,7 +3,7 @@ import {
   isStaticCommandId,
   type StaticCommandId,
 } from "../renderer/commands/commandRows";
-import { SHORTCUTS, type ShortcutId, type ShortcutOwner } from "./shortcutRegistry";
+import { SHORTCUTS, type ShortcutId } from "./shortcutRegistry";
 
 // A shortcut that runs a command row takes the row's label; these name the
 // rest. Shortcuts under one heading in Settings > Keyboard that share a name
@@ -15,7 +15,6 @@ const NAMES = {
   quit: "Quit",
   "history-restore-undo": "Undo restore",
   "app-inspect": "Inspect data",
-  "dev-panel": "Dev tools",
   "editor-undo": "Undo",
   "editor-redo": "Redo",
   "editor-select-all": "Select all",
@@ -67,24 +66,15 @@ export function shortcutName(id: ShortcutId): string {
   return isStaticCommandId(id) ? COMMAND_ROWS[id].label : NAMES[id];
 }
 
-// Whether Settings > Keyboard lists the shortcut: only on its platforms, and
-// Dev tools' key only where the dev tools show.
-export function shortcutShown(
-  id: ShortcutId,
-  platform: string | undefined,
-  devTools: boolean,
-): boolean {
-  const shortcut: { owner: ShortcutOwner; platforms?: readonly string[] } = SHORTCUTS[id];
-  return (
-    (!shortcut.platforms || shortcut.platforms.includes(platform ?? "")) &&
-    (shortcut.owner !== "dev" || devTools)
-  );
+// Whether Settings > Keyboard lists the shortcut: only on its platforms.
+function shortcutShown(id: ShortcutId, platform: string | undefined): boolean {
+  const shortcut: { readonly accelerators: readonly string[]; platforms?: readonly string[] } =
+    SHORTCUTS[id];
+  return !shortcut.platforms || shortcut.platforms.includes(platform ?? "");
 }
 
 // The names Settings > Keyboard lists, once each, for Settings search.
-export function shownShortcutNames(platform: string | undefined, devTools: boolean): string[] {
-  const ids = (Object.keys(SHORTCUTS) as ShortcutId[]).filter((id) =>
-    shortcutShown(id, platform, devTools),
-  );
+export function shownShortcutNames(platform: string | undefined): string[] {
+  const ids = (Object.keys(SHORTCUTS) as ShortcutId[]).filter((id) => shortcutShown(id, platform));
   return [...new Set(ids.map(shortcutName))];
 }

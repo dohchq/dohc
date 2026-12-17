@@ -4,39 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
 import {
   listSitePackages as listKnownSitePackages,
-  requireExactSiteRoot,
-  sharedStaticEntryRelativeToSite,
   shareMountRootForSite,
   type SitePackageInfo,
-  staticPreviewOwnerFiles,
-  staticPreviewTargetForSite,
 } from "./sitePackage";
-import { startStaticSitePreview } from "./siteRunner";
 import { listFiles } from "./workspaceFiles";
 import { createOwnedSiteCatalog } from "./ownedSiteCatalog";
 import { createOwnedWorkspaceReadPort } from "./ownedWorkspaceReadPort";
-import { selectListedSitePackage } from "../testing/sitePackageTestOracle";
 import { ListSitesResult } from "../ipc/bridgeContract";
 
 async function listSitePackages(rootPath: string): Promise<SitePackageInfo[]> {
   return listKnownSitePackages(rootPath, await listFiles(rootPath));
-}
-
-async function getSitePackage(
-  rootPath: string,
-  anyPath: string,
-  knownSites?: readonly SitePackageInfo[],
-  effectiveMode?: SitePackageInfo["configuredPreviewMode"],
-): Promise<SitePackageInfo | null> {
-  if (knownSites) return selectListedSitePackage(anyPath, knownSites);
-  const reads = createOwnedWorkspaceReadPort({
-    hasShareState: false,
-    searchSources: [],
-    repairProjection: async () => new Set<string>(),
-    listFiles: (scope) => listFiles(rootPath, scope),
-    lookupFiles: (paths) => listFiles(rootPath, { paths }),
-  });
-  return createOwnedSiteCatalog({ reads: () => reads }).get({ rootPath }, anyPath, effectiveMode);
 }
 
 let root: string;
@@ -125,50 +102,6 @@ describe("shareMountRootForSite", () => {
     expect(manifestOf(site)?.assets).not.toContain(
       "shared-with-me/alex/portal/dist/alternate.html",
     );
-    expect(sharedStaticEntryRelativeToSite(site!)).toBe("dist/index.html");
-    expect(staticPreviewTargetForSite(site!)).toEqual({
-      root: "shared-with-me/alex/portal/dist",
-      entry: "index.html",
-    });
-    const sharedViewSite = {
-      ...site!,
-      root: "portal",
-      entryPath: "portal/index.html",
-      packagePath: "portal/package.json",
-      sourceFiles: site!.sourceFiles.map((path) =>
-        path.replace("shared-with-me/alex/portal", "portal"),
-      ),
-      authority: { kind: "workspace" as const },
-    };
-    expect(staticPreviewTargetForSite(sharedViewSite)).toEqual({
-      root: "portal",
-      entry: "index.html",
-    });
-    expect(staticPreviewTargetForSite(sharedViewSite, { sharedView: true })).toEqual({
-      root: "portal/dist",
-      entry: "index.html",
-    });
-    const target = staticPreviewTargetForSite(site!);
-    const ownerFiles = staticPreviewOwnerFiles(site!, target);
-    expect(ownerFiles.has("index.html")).toBe(true);
-    expect(ownerFiles.has("recipient-only.js")).toBe(false);
-    const preview = await startStaticSitePreview(root, target.root, {
-      authority: site!.authority,
-      entry: target.entry ?? undefined,
-    });
-    try {
-      await expect(fetch(preview.url).then((response) => response.text())).resolves.toContain(
-        "/assets/main.js",
-      );
-    } finally {
-      await preview.stop();
-    }
-    expect(
-      sharedStaticEntryRelativeToSite({
-        ...site!,
-        sourceFiles: site!.sourceFiles.filter((path) => !path.endsWith("dist/index.html")),
-      }),
-    ).toBeNull();
   });
 });
 
@@ -185,7 +118,7 @@ describe("listSitePackages", () => {
     expect(await listKnownSitePackages(root, { files: [] })).toEqual([]);
   });
 
-  it("serves a configured subdirectory entry from its containing directory", async () => {
+  it("resolves a configured subdirectory entry's relative assets from its containing directory", async () => {
     await mkdir(join(root, "public", "assets"), { recursive: true });
     await writeFile(
       join(root, "dohc.json"),
@@ -198,22 +131,11 @@ describe("listSitePackages", () => {
     await writeFile(join(root, "public", "assets", "app.js"), "window.ready = true;");
     const site = (await listSitePackages(root)).find((candidate) => candidate.root === ".");
     if (!site) throw new Error("Expected the configured root site.");
-    const target = staticPreviewTargetForSite(site);
-    const preview = await startStaticSitePreview(root, target.root, {
-      authority: site.authority,
-      entry: target.entry ?? undefined,
-    });
-    let assetStatus = 0;
-    try {
-      assetStatus = await fetch(new URL("/assets/app.js", preview.url)).then(
-        (response) => response.status,
-      );
-    } finally {
-      await preview.stop();
-    }
 
-    expect.soft(target).toEqual({ root: "public", entry: "index.html" });
-    expect.soft(assetStatus).toBe(200);
+    expect(manifestOf(site)).toEqual({
+      entryPath: "public/index.html",
+      assets: ["public/assets/app.js"],
+    });
   });
 
   it("returns static and package sites with inferred scripts and manager", async () => {
@@ -569,28 +491,6 @@ describe("listSitePackages", () => {
     );
 
     expect(manifestOf(site)?.assets).not.toContain("csp-script-none/private.js");
-  });
-});
-
-describe("requireExactSiteRoot", () => {
-  it("rejects a stale nested root before starting its detected ancestor", async () => {
-    await mkdir(join(root, "ancestor", "stale-child"), { recursive: true });
-    await writeFile(
-      join(root, "ancestor", "package.json"),
-      JSON.stringify({ scripts: { dev: "vite --host 127.0.0.1" } }),
-    );
-
-    const requestedRoot = "ancestor/stale-child";
-    const sites = await listSitePackages(root);
-    const detected = await getSitePackage(root, requestedRoot, sites);
-    expect(detected?.root).toBe("ancestor");
-
-    expect(() => requireExactSiteRoot(detected, requestedRoot)).toThrow(
-      `Not a detected app: ${requestedRoot}`,
-    );
-
-    const exact = await getSitePackage(root, "ancestor", sites);
-    expect(requireExactSiteRoot(exact, "ancestor")).toBe(exact);
   });
 });
 

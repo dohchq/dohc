@@ -147,7 +147,6 @@ import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { createIslandUpdate, workshopIslandUpdateRefusal } from "./workspaces/workshopIslandUpdate";
 import { registerSystemPrivacySettingsIpc } from "./ipc/systemPrivacySettingsIpc";
 import { createWindowIpc } from "./ipc/windowIpc";
-import { devToolsEnabled, devToolsPreloadArguments } from "./ipc/devToolsIpc";
 import { createAgentRunsIpc } from "./ipc/agentRunsIpc";
 import { registerCollectionAutomationsIpc } from "./ipc/collectionAutomationsIpc";
 import { registerStopAndRestoreIpc, watchReleaseOutsideFile } from "./ipc/stopAndRestoreIpc";
@@ -174,7 +173,6 @@ import type { AppResponseUndoSelection } from "./workspaces/ownerAppResponseMode
 import { RECORD_NOT_FOUND } from "@dohc/automation-executor/collection-automation-run";
 import { windowsProbeOwner } from "./agents/agentProbeProcess";
 import { detectAgentTools, toolVersion } from "./agents/agentToolDetection";
-import { registerAppPreviewIpcHandlers } from "./ipc/appPreviewIpc";
 import {
   registerOwnerAppPublicationIpc,
   createOwnerAppPublicationHandler,
@@ -445,7 +443,6 @@ import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir, hostname, release as osRelease, type as osType } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
-  SitePreviewReplacedEvent,
   McpConfigResult,
   type AgentThreadLinesEvent,
   DesktopUserSettingsResult,
@@ -464,7 +461,6 @@ import {
   scheduleHostOperations,
   chatDispatchNoticeOperations,
   phoneAppOperations,
-  agentRunStateOperations,
   chatDispatchPauseOperations,
   agentThreadOperations,
   agentsListeningOperations,
@@ -473,9 +469,7 @@ import {
   type NoticeRef,
   type NoticeRow,
   workspaceSearchOperations,
-  folderAppOfferOperations,
   workspaceVersionOperations,
-  lastSeenOperations,
   connectServerOperations,
   windowEvents,
 } from "./ipc/bridgeContract";
@@ -489,7 +483,6 @@ import {
   writtenOnlyBy,
 } from "./workspaces/backgroundLiveStart";
 import { createShowOnPhone } from "./workspaces/showOnPhone";
-import { createWorkspaceLastSeenSync } from "./workspaces/workspaceLastSeenSync";
 import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
@@ -593,7 +586,6 @@ import { createDesktopWindows } from "./window/desktopWindows";
 import { showMessageBox } from "./window/messageBox";
 import { renderHtmlToPdf } from "./window/documentPdfExport";
 import {
-  allowLoopbackFrameOrigin,
   createMainWindow,
   navigationPolicy,
   rememberChromeTheme,
@@ -990,14 +982,9 @@ import {
   createLiveAgentDispatchStore,
   type LiveAgentDispatchStoreHandle,
 } from "./agents/liveAgentDispatchStore";
-import { readFolderAppWorkspaceSources } from "./workspaces/folderAppWorkspaceSources";
-import { createFolderAppDetection } from "./workspaces/folderAppDetection";
 import { createOwnedSiteCatalog } from "./workspaces/ownedSiteCatalog";
 import { listSiteRoots } from "./workspaces/sitePackage";
-import { createAppPreviewExecution } from "./workspaces/appPreviewExecution";
 import { resolveShutdownDeadlineExitCode, WILL_QUIT_BUDGET_MS } from "./shutdownBudgets";
-import { createSitePreviewLifecycle } from "./workspaces/sitePreviewLifecycle";
-import type { SitePreviewResultBody } from "./ipc/sitePreviewIpc";
 
 import {
   prepareWorkspaceFileRead,
@@ -1319,7 +1306,6 @@ const DOHC_FILE_SCHEME = "dohc-file";
 const { workerDatabaseReader, editWorkspaceDatabaseInWorker } =
   createWorkspaceDatabaseAccess(workspaceDatabaseWorker);
 const {
-  shareViewFilesTargetForPath,
   readOwnedWorkspaceText,
   readOwnedWorkspaceTextFor,
   readOwnedWorkspaceAsset,
@@ -1547,16 +1533,6 @@ function linuxStableCliBinDir(): Promise<string | undefined> {
   return linuxStableCliBinRefresh;
 }
 
-const executeAppPreview = createAppPreviewExecution({
-  get shareViewFiles() {
-    return shareViewFiles;
-  },
-  get shareViewFilesTargetForPath() {
-    return shareViewFilesTargetForPath;
-  },
-  assertMayRunAppCode: (workspace) => workspaceTrust.assertTrusted(workspace),
-});
-
 // Lazy: safeStorage and userData are only safe to touch after app ready, and
 // handlers register inside whenReady. The session token never crosses IPC.
 let cachedCloudLogin: CloudLogin | null = null;
@@ -1700,13 +1676,8 @@ function workspaceSummaries(): WorkspaceSummary[] {
   return workspaceSummariesFrom(listWorkspaces());
 }
 
-// Main's single dev-tools decision: gates the dev channels and is handed to
-// every renderer's preload, so a packaged app with the env var set shows
-// nothing.
-const devToolsGranted = devToolsEnabled(process.env, app);
-// Every window's preload gets that decision and whether this packaged build is an alpha.
+// Every window's preload gets whether this packaged build is an alpha.
 const preloadArguments = [
-  ...devToolsPreloadArguments(devToolsGranted),
   ...alphaBuildPreloadArguments(isAlphaBuild(app.getVersion(), app.isPackaged)),
 ];
 
@@ -3034,7 +3005,6 @@ interface DesktopWorkspaceAuthorityState extends DesktopChatBookmarkProjectionSt
   // Takes Button presses from shared views while this computer runs the
   // workspace's schedules.
   relayedPresses: RelayedPressHost;
-  sitePreviews: ReturnType<typeof createSitePreviewLifecycle<SitePreviewResultBody>>;
   shareMountCommands: ReturnType<typeof createShareMountCommandsFor>;
   shareViewFiles: ShareViewFilesState;
   operationLanes: Map<string, Promise<void>>;
@@ -3087,15 +3057,6 @@ function createDesktopWorkspaceAuthorityState(
     collectionAutomations,
     datasetHost,
     relayedPresses: createRelayedPressHostFor(binding.workspaceId),
-    sitePreviews: createSitePreviewLifecycle<SitePreviewResultBody>({
-      allowOrigin: allowLoopbackFrameOrigin,
-      notifyReplaced: (senderId, replacement) => {
-        const parsed = SitePreviewReplacedEvent.safeParse(replacement);
-        const target = webContents.fromId(senderId);
-        if (!parsed.success || !target || target.isDestroyed()) return;
-        target.send(CHANNELS.sitePreviewReplaced, parsed.data);
-      },
-    }),
     shareMountCommands: createShareMountCommandsFor(binding),
     shareViewFiles: new ShareViewFilesState(),
     operationLanes: new Map(),
@@ -3163,7 +3124,6 @@ const workspaceAuthorities = createWorkspaceAuthorityOwner({
     await backgroundLiveStart.drop(binding.workspaceId);
     await appViews?.closeWorkspace(binding.workspaceId);
     forgetWorkspacePresentation(binding.workspaceId);
-    await folderAppDetection.retire(binding.attachmentId);
     phoneAppSender?.close(binding.workspaceId);
     const physicalWorkspace = {
       ...workspaceAtDisposal,
@@ -3193,7 +3153,6 @@ const workspaceAuthorities = createWorkspaceAuthorityOwner({
         state.linkedChatStore?.close() ?? Promise.resolve(),
         state.agentDispatchStoreHandle?.close() ?? Promise.resolve(),
         Promise.resolve().then(() => agentIntegration.disposeState(state.agentIntegration)),
-        state.sitePreviews.stopWorkspace(binding.workspaceId),
         ...relayCloseTargets.map((target) => closeRelayTransportWorkspace(target)),
         engineYDocSessionIpc.retireAuthority(binding.attachmentId),
       ],
@@ -3231,96 +3190,6 @@ type DesktopRendererWorkspaceOperation = ExactRendererWorkspaceOperation<
   DesktopWorkspaceAuthorityState,
   NonNullable<ReturnType<RendererWorkspaceSessionOwner<WebContents>["current"]>>
 >;
-
-function withCurrentWorkspaceAttachmentOperation<Result>(
-  workspace: { workspaceId: string; attachmentId: symbol },
-  work: (operation: DesktopWorkspaceOperation) => Result | Promise<Result>,
-): Promise<Result | undefined> {
-  let began = false;
-  try {
-    return withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
-      if (operation.workspace.attachmentId !== workspace.attachmentId) {
-        return undefined;
-      }
-      began = true;
-      return work(operation);
-    }).catch((error) => {
-      if (!began) return undefined;
-      throw error;
-    });
-  } catch {
-    return Promise.resolve(undefined);
-  }
-}
-
-type SitePreviewLifecycle = Omit<
-  ReturnType<typeof createSitePreviewLifecycle<SitePreviewResultBody>>,
-  "stopWorkspace"
-> & {
-  stopWorkspace(workspace: string | { workspaceId: string; attachmentId: symbol }): Promise<void>;
-};
-
-const sitePreviews: SitePreviewLifecycle = {
-  start: (input) =>
-    workspaceAuthorities.withAuthority(input.workspaceId, (lease) =>
-      lease.state.sitePreviews.start(input),
-    ),
-  acquire: (input) =>
-    workspaceAuthorities.withAuthority(input.workspaceId, (lease) =>
-      lease.state.sitePreviews.acquire(input),
-    ),
-  release(input) {
-    return workspaceAuthorities.withAuthority(input.workspaceId, (lease) =>
-      lease.state.sitePreviews.release(input),
-    );
-  },
-  status(site) {
-    const lease = requireWorkspaceAuthority(site.workspaceId);
-    try {
-      return lease.state.sitePreviews.status(site);
-    } finally {
-      lease.release();
-    }
-  },
-  stop(input) {
-    return workspaceAuthorities.withAuthority(input.workspaceId, (lease) =>
-      lease.state.sitePreviews.stop(input),
-    );
-  },
-  cancelSender(senderId) {
-    for (const workspaceId of workspaceAuthorities.workspaceIds()) {
-      withWorkspaceAttachment({ workspaceId }, (lease) =>
-        lease.state.sitePreviews.cancelSender(senderId),
-      );
-    }
-  },
-  stopWorkspace(workspace) {
-    if (typeof workspace === "string") {
-      return workspaceAuthorities.withAuthority(workspace, (lease) =>
-        lease.state.sitePreviews.stopWorkspace(workspace),
-      );
-    }
-    return withCurrentWorkspaceAttachmentOperation(workspace, (operation) =>
-      operation.state.sitePreviews.stopWorkspace(workspace.workspaceId),
-    ).then(() => undefined);
-  },
-  holdVersionSwitch(workspaceId, work) {
-    return workspaceAuthorities.withAuthority(workspaceId, (lease) =>
-      lease.state.sitePreviews.holdVersionSwitch(workspaceId, work),
-    );
-  },
-  stopAll() {
-    return Promise.all(
-      workspaceAuthorities
-        .workspaceIds()
-        .map((workspaceId) =>
-          workspaceAuthorities.withAuthority(workspaceId, (lease) =>
-            lease.state.sitePreviews.stopAll(),
-          ),
-        ),
-    ).then(() => undefined);
-  },
-};
 
 type DesktopWorkspaceAuthorityBinding = WorkspaceAuthorityBinding<RegistryEntry>;
 
@@ -3987,7 +3856,6 @@ function recoverOutageTyping(
 
 const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
   onHeldFiles: (workspaceId, heldFiles) => windowEmit.captureHolds({ workspaceId, heldFiles }),
-  onAgentRunState: (event) => windowEmit.agentRunState(event),
   cloudStateFor: (workspaceId) => {
     const workspace = findWorkspace(workspaceId);
     const remote = workspace?.remote;
@@ -4064,11 +3932,13 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
           await testCaptureSeams().typingSessionRegistered?.();
           await recoverOutageTyping(workspace);
         },
-        aroundVersionSwitch: (work) => {
+        aroundVersionSwitch: async (work) => {
           phoneAppSender?.versionSwitched(workspace.workspaceId);
-          return sitePreviews
-            .holdVersionSwitch(workspace.workspaceId, work)
-            .finally(() => phoneAppSender?.versionSwitched(workspace.workspaceId));
+          try {
+            return await work();
+          } finally {
+            phoneAppSender?.versionSwitched(workspace.workspaceId);
+          }
         },
         writeTypingCheckpoint: async (checkpoint) => {
           try {
@@ -4139,14 +4009,12 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
           engineYDocSessionIpc.noteDeletedOutside(attachmentId, event.path);
       });
     }
-    withWorkspaceAttachment(workspace, () => folderAppDetection.settledEvents(workspace, events));
     const paths = events.map((event) => event.path);
     phoneAppSender?.filesChanged(workspace.workspaceId, paths);
     appViews?.filesChanged(workspace.workspaceId, paths);
   },
   onObservationResync: async (workspace) => {
     await onObservationResync(workspace);
-    folderAppDetection.invalidate(workspace);
     phoneAppSender?.schedule(workspace.workspaceId);
     appViews?.filesChanged(workspace.workspaceId, null);
   },
@@ -7686,24 +7554,6 @@ function resumeAutomationSessionWaits(): void {
     collectionAutomationsOf(workspaceId)?.sessionChanged();
 }
 
-async function stopAllSitePreviews(): Promise<void> {
-  const visualStop = visualPreviewHost.stop();
-  // Runs once, from the will-quit teardown — the first moment a quit can no
-  // longer be cancelled. Idempotent. The caller awaits it inside
-  // WILL_QUIT_BUDGET_MS so quit cannot outrun a preview process's own
-  // hard-kill path.
-  await Promise.allSettled(
-    workspaceAuthorities
-      .workspaceIds()
-      .map((workspaceId) =>
-        workspaceAuthorities.withAuthority(workspaceId, (lease) =>
-          lease.state.sitePreviews.stopAll(),
-        ),
-      )
-      .concat(visualStop),
-  );
-}
-
 const activeDatasetHosts = new Set<Promise<LocalDatasetHost>>();
 const activeDatasetHostsByWorkspace = new Map<string, LocalDatasetHost>();
 // Each workspace attachment's local dataset host, opened on first use and
@@ -9346,11 +9196,6 @@ const showOnPhone = createShowOnPhone({
   session: relayAccountSession,
   onError: (message, error) => console.warn(message, error),
 });
-const workspaceLastSeen = createWorkspaceLastSeenSync({
-  session: relayAccountSession,
-  onChanged: (workspaceId) => windowEmit.lastSeenChanged({ workspaceId }),
-  onError: (message, error) => console.warn(message, error),
-});
 const backgroundLiveStart = createBackgroundLiveStart({
   eligible: (workspaceId) => {
     const credentials = cachedCredentials;
@@ -9877,7 +9722,6 @@ const workspaceSearchOwner = new WorkspaceSearchOwner<
 
 const rendererWorkspaceRetirement = createDesktopRendererWorkspaceRetirement<WebContents>({
   engineYDoc: engineYDocSessionIpc,
-  sitePreviews,
   workspaceSearch: workspaceSearchOwner,
   presencePolls: {
     disposeSender: (senderId) => {
@@ -9887,9 +9731,7 @@ const rendererWorkspaceRetirement = createDesktopRendererWorkspaceRetirement<Web
   },
   presenceMutations: presenceMutationOwner,
   onCleanupError: (owner, scope, error) => {
-    const identity =
-      scope.kind === "sender" ? `sender ${scope.senderId}` : `workspace "${scope.workspaceId}"`;
-    console.warn(`[desktop] failed to retire ${owner} for ${identity}`, error);
+    console.warn(`[desktop] failed to retire ${owner} for sender ${scope.senderId}`, error);
   },
 });
 
@@ -9934,23 +9776,6 @@ const exactRendererWorkspaceReferences = createExactRendererWorkspaceReferenceOw
 >((sender, workspaceId, inactiveMessage, work) =>
   withRendererWorkspaceOperation(sender, workspaceId, inactiveMessage, work),
 );
-
-const folderAppDetection = createFolderAppDetection<Parameters<typeof ownedWorkspaceReadsFor>[0]>({
-  sources: (workspace, folder) =>
-    withWorkspaceAttachmentAsync(workspace, async (lease) => {
-      const current = canonicalWorkspaceFor(lease);
-      const reader = createOwnedWorkspaceFileReader({ workspace: current, files: shareViewFiles });
-      return readFolderAppWorkspaceSources(current.rootPath, folder, {
-        reader,
-        listOwned: (scope) => listFilePaths(current.rootPath, scope),
-        listShare: (target, options) => shareViewFiles.list(target, options),
-      });
-    }),
-  updated: (workspace, answer) => {
-    withWorkspaceAttachment(workspace, () => windowEmit.folderAppChanged(answer));
-  },
-  failed: (error) => console.error("[desktop] folder app recognition:", error),
-});
 
 const ownedSiteCatalog = createOwnedSiteCatalog({
   reads: ownedWorkspaceReadsFor,
@@ -10345,7 +10170,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         await Promise.all([automationWakeConsumer.stop(), chatWakes.stop()]);
       },
       stopSearch: () => workspaceSearchOwner.dispose(),
-      stopSitePreviews: stopAllSitePreviews,
+      stopVisualPreviews: () => visualPreviewHost.stop(),
       removeMarkedCopies: () => removeMarkedCopies(markedCopies),
       settleYDocs: async () => {
         await settleYDocsAfterFileObservation(
@@ -10365,7 +10190,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
       stopAgentIntegration: () => agentIntegration.stopAll(),
       flushReports: async () => {
         autoUpdateController?.noteQuitInstallStarted();
-        await Promise.allSettled([telemetry.flush(), workspaceLastSeen.flush()]);
+        await telemetry.flush();
       },
       closeWorkspaces: async () => {
         await workspaceAuthorities.close();
@@ -10935,15 +10760,6 @@ function registerIpcHandlers(): AgentDoors {
   registerOperations(operationBoundary, heldChangeOperations, {
     readHeldChange: async ({ path }, { operation }) => ({
       change: await workspaceHeldChanges.change(operation.workspace, path),
-    }),
-  });
-  registerOperations(operationBoundary, lastSeenOperations, {
-    getLastSeen: ({ refresh }, { operation }) =>
-      workspaceLastSeen.getLastSeen(operation.workspace, {
-        ...(refresh !== undefined ? { refresh } : {}),
-      }),
-    markLastSeen: async ({ scope }, { operation }) => ({
-      cursor: await workspaceLastSeen.markLastSeen(operation.workspace, scope),
     }),
   });
   registerOperations(operationBoundary, shareCopyOperations, {
@@ -13612,29 +13428,6 @@ function registerIpcHandlers(): AgentDoors {
   handleIpc(CHANNELS.listSites, siteIpcHandlers.listSites);
   handleIpc(CHANNELS.getSitePackage, siteIpcHandlers.getSitePackage);
 
-  registerAppPreviewIpcHandlers<
-    WebContents,
-    IpcMainInvokeEvent,
-    CreatedWorkspace,
-    DesktopRendererWorkspaceOperation
-  >({
-    registerHandler: handleIpc,
-    assertTrustedSender,
-    senderWorkspaceAuthority,
-    withRendererWorkspaceOperation,
-    appCatalog: ownedSiteCatalog,
-    appPreviews: sitePreviews,
-    isSharedView: (workspaceId) => !!sharedViewOf(workspaceId),
-    assertMayRunAppCode: (workspace) => workspaceTrust.assertTrusted(workspace),
-    executeAppPreview,
-    activeVersionId: async (workspace) =>
-      (
-        await withEngineAdapter(workspace, (adapter) =>
-          adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-        )
-      )?.id ?? "main",
-  });
-
   registerOperations(operationBoundary, oldWindowOperations, {
     readOldWindowState: (_input, { event }) => oldWindows.read(event.sender),
     goToWorkspaceWindow: (_input, { event }) => oldWindows.goTo(event.sender),
@@ -13723,10 +13516,6 @@ function registerIpcHandlers(): AgentDoors {
           workspace,
         );
       },
-      stopAppCommands: (operation) =>
-        operation.state.sitePreviews.stopWorkspace(operation.workspace.workspaceId, {
-          rejectOnFailure: true,
-        }),
       stopAgents: (workspaceId) => chatDispatchService.stopForRestrictedMode(workspaceId),
       onAsk: (workspaceId) => chatDispatchService.trustAsked(workspaceId),
       wasAsked: (workspaceId) => chatDispatchService.trustWasAsked(workspaceId),
@@ -13765,11 +13554,6 @@ function registerIpcHandlers(): AgentDoors {
   // Named versions. Every handler resolves the workspace through
   // requireWorkspace (renderer identity is never trusted) and is gated on the
   // engine capture being attached.
-
-  registerOperations(operationBoundary, folderAppOfferOperations, {
-    getFolderApp: (payload, { operation }) =>
-      folderAppDetection.read(operation.workspace, payload.folder),
-  });
 
   registerOperations(
     operationBoundary,
@@ -14259,11 +14043,6 @@ function registerIpcHandlers(): AgentDoors {
     readPersonalAgents: ({ refresh }) => personalAgentRoster.read(refresh),
     changePersonalAgent: ({ accountKey, agentId, change, what }) =>
       personalAgentRoster.change(accountKey, agentId, change, what),
-  });
-
-  registerOperations(operationBoundary, agentRunStateOperations, {
-    readAgentRunState: (_input, { operation }) =>
-      workspaceActivity.agentRunState(operation.workspace, operation.state.activity),
   });
 
   registerOperations(

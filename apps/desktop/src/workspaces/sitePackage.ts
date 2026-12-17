@@ -25,7 +25,7 @@ import {
   assertLoopbackOnlyDevServerCommand,
   isPathAllowedForAuthority,
   splitCommandLine,
-} from "./siteRunner";
+} from "./siteCommandValidation";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 
 export type SiteAuthority = { kind: "workspace" } | { kind: "share"; mountRoot: string };
@@ -2934,13 +2934,10 @@ async function shareManifestForSite(
   effectiveMode?: SitePackageInfo["configuredPreviewMode"],
 ): Promise<SiteShareManifestResult> {
   // Share-what-you-previewed: a site actually being previewed as static —
-  // whether pinned by dohc.json or chosen for this tab — must select the
-  // same artifact the static preview serves — the site's own configured
-  // entry — not a build output left over from an earlier build. Only when
-  // the effective mode isn't "static" does a present build output take
-  // priority (Build-mode preview/share). The shared-view rule in
-  // staticPreviewTargetForSite (a recipient always gets a present build
-  // output) is a separate concern for the receiving side and is unaffected.
+  // whether pinned by dohc.json or chosen for this tab — selects the site's
+  // own configured entry rather than a build output left over from an earlier
+  // build. Only when the effective mode isn't "static" does a present build
+  // output take priority.
   const mode = effectiveMode ?? site.configuredPreviewMode;
   const preferConfiguredStaticEntry = mode === "static";
   const output = preferConfiguredStaticEntry ? null : presentBuildOutput(site);
@@ -2972,8 +2969,7 @@ async function shareManifestForSite(
         // A workspace-owned site's own files can never legitimately reference
         // into someone else's mounted share — the relay refuses a selector
         // that reaches outside the sharer's own authority, which would fail
-        // the whole share rather than just dropping that one reference. The
-        // same rule the preview server boundary enforces (siteRunner).
+        // the whole share rather than just dropping that one reference.
         isPathAllowedForAuthority(site.authority, path),
     ),
   );
@@ -3290,50 +3286,6 @@ async function shareManifestForSite(
       assets: files.filter((path) => path !== entryPath),
     },
   };
-}
-
-/**
- * Shared package sites run only the browser artifact selected by their owner.
- * A source index.html from Vite/React/etc. is not a runnable static artifact.
- */
-export function sharedStaticEntryRelativeToSite(site: SitePackageInfo): string | null {
-  const output = presentBuildOutput(site);
-  if (output) return `${output}/index.html`;
-  if (needsBuiltArtifact(site)) return null;
-  return entryRelativeToSite(site);
-}
-
-/**
- * Resolves the HTTP document root separately from its entry. Build tools emit
- * root-absolute asset URLs, so serving dist/index.html from the source root
- * would incorrectly resolve /assets/* beside dist rather than inside it.
- */
-export function staticPreviewTargetForSite(
-  site: SitePackageInfo,
-  options: { sharedView?: boolean } = {},
-): {
-  root: string;
-  entry: string | null;
-} {
-  if (options.sharedView || site.authority.kind === "share") {
-    const output = presentBuildOutput(site);
-    if (output) return { root: buildOutputSiteRoot(site, output), entry: "index.html" };
-    return { root: site.root, entry: sharedStaticEntryRelativeToSite(site) };
-  }
-  return ownedStaticEntryTarget(site);
-}
-
-/** Files the owner listing permits the static server to expose. */
-export function staticPreviewOwnerFiles(
-  site: SitePackageInfo,
-  target: ReturnType<typeof staticPreviewTargetForSite>,
-): ReadonlySet<string> {
-  const files = new Set<string>();
-  for (const workspacePath of site.sourceFiles) {
-    const servedPath = pathRelativeToArtifact(target.root, workspacePath);
-    if (servedPath) files.add(servedPath);
-  }
-  return files;
 }
 
 function packagePathFor(root: string, sourceFiles: string[]): string | null {
@@ -3685,26 +3637,6 @@ export async function getDetectedSitePackage(
   return { ...mapped, shareManifest: await shareManifestForSite(rootPath, info, effectiveMode) };
 }
 
-/**
- * The app catalog returns the deepest containing site for a
- * path, which is correct for ordinary lookups (a file inside a site still
- * belongs to it). Starting a preview is different: a stale tab can name a
- * root that stopped being a detected site while a detected ancestor still
- * exists above it. Executing the ancestor's command for a tab that named its
- * own now-gone child would run the wrong site's script. This requires the
- * containing site's root to equal the requested root exactly before a
- * preview may start.
- */
-export function requireExactSiteRoot(
-  site: SitePackageInfo | null,
-  requestedRoot: string,
-): SitePackageInfo {
-  if (!site || site.root !== requestedRoot) {
-    throw new Error(`Not a detected app: ${requestedRoot}`);
-  }
-  return site;
-}
-
 function entryRelativeToSite(site: Pick<SitePackageInfo, "root" | "entryPath">): string | null {
   if (!site.entryPath) return null;
   if (site.root === ".") return site.entryPath;
@@ -3715,14 +3647,9 @@ function entryRelativeToSite(site: Pick<SitePackageInfo, "root" | "entryPath">):
 
 /**
  * Where an ordinary (non-shared, non-build-output) configured entry is
- * actually served from. A browser resolves the page's own root-absolute
- * asset URLs against the served root, so an entry in a subdirectory
- * (public/index.html) must be served from that subdirectory (public/), not
- * from site.root — otherwise its own relative assets resolve beside the
- * subdirectory instead of inside it. Both the static preview server
- * (staticPreviewTargetForSite) and the share-manifest scanner
- * (shareManifestForSite) must agree on this root; they call this one
- * function instead of computing it twice.
+ * served from. A browser resolves root-absolute asset URLs against the
+ * containing directory, so an entry in a subdirectory (public/index.html)
+ * resolves its relative assets inside public/ rather than site.root.
  */
 function ownedStaticEntryTarget(site: Pick<SitePackageInfo, "root" | "entryPath">): {
   root: string;
@@ -3735,8 +3662,4 @@ function ownedStaticEntryTarget(site: Pick<SitePackageInfo, "root" | "entryPath"
     root: directory === "." ? site.root : joinSitePath(site.root, directory),
     entry: posix.basename(entry),
   };
-}
-
-export function buildOutputSiteRoot(site: Pick<SitePackageInfo, "root">, output: string): string {
-  return joinSitePath(site.root, output);
 }

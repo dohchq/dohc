@@ -51,7 +51,6 @@ type OwnedShortcutId =
   | "find-again-previous"
   | "find-close"
   | "app-inspect"
-  | "dev-panel"
   | "explorer-rename"
   | "explorer-delete"
   | "menu-delete";
@@ -66,7 +65,6 @@ export type ShortcutOwner =
   | "find"
   | "find-field"
   | "app"
-  | "dev"
   | "explorer"
   | "menu";
 interface ShortcutKeys {
@@ -134,7 +132,6 @@ export const SHORTCUTS = {
   "zoom-reset": { owner: "main", accelerators: ["CommandOrControl+0"] },
   "history-restore-undo": { owner: "history-restore", accelerators: ["CommandOrControl+Z"] },
   "app-inspect": { owner: "app", accelerators: ["CommandOrControl+Shift+I"] },
-  "dev-panel": { owner: "dev", accelerators: ["CommandOrControl+Shift+D"] },
   "toggle-markdown-source": { owner: "document", accelerators: ["CommandOrControl+/"] },
   "editor-undo": {
     owner: "editor",

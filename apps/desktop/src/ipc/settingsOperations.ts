@@ -9,9 +9,6 @@ import {
   WorkspaceSettingsPayload,
   SetWorkspaceSettingsPayload,
   WorkspaceSettingsResult,
-  WorkspaceIdPayload,
-  GetWorkspaceUiStateResult,
-  SetWorkspaceUiStatePayload,
   OpenWorkspacePolicyFilePayload,
 } from "./bridgeContract";
 import type { OperationTable } from "./operationTable";
@@ -149,23 +146,5 @@ export const settingsOperations = {
     inactiveMessage: "Workspace settings reset stopped because this window changed workspaces.",
     payload: WorkspaceSettingsPayload,
     result: WorkspaceSettingsResult,
-  },
-  getWorkspaceUiState: {
-    capabilityId: "workspace.ui.read",
-    channel: "desktop:get-workspace-ui-state",
-    reads: true,
-    scope: "workspace",
-    guard: "active-workspace",
-    inactiveMessage: "UI state read stopped because this window changed workspaces.",
-    payload: WorkspaceIdPayload,
-    result: GetWorkspaceUiStateResult,
-  },
-  setWorkspaceUiState: {
-    capabilityId: "workspace.ui.write",
-    channel: "desktop:set-workspace-ui-state",
-    scope: "workspace",
-    guard: "active-workspace",
-    inactiveMessage: "UI state write stopped because this window changed workspaces.",
-    payload: SetWorkspaceUiStatePayload,
   },
 } satisfies OperationTable;

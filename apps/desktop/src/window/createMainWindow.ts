@@ -11,7 +11,6 @@ import {
   validateDevServerUrl,
   type NavigationPolicy,
 } from "../security/electronSecurity";
-import { isLoopbackHostname } from "../security/loopback";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { visualPreviewHost, type VisualPreviewHost } from "../security/visualPreviewHost";
 import { resolveDesktopIconDirectory, resolveSystemThemeIconPath } from "../systemThemeIcon";
@@ -143,40 +142,7 @@ function windowStateFile(role: WindowRole = "workspace"): string {
   return join(stateDir(), role === "manager" ? MANAGER_WINDOW_STATE_FILE : WINDOW_STATE_FILE);
 }
 
-const allowedLoopbackFrameOrigins = new Map<string, number>();
-
-function loopbackHttpOrigin(targetUrl: string): string | null {
-  try {
-    const url = new URL(targetUrl);
-    if (url.protocol !== "http:" || !isLoopbackHostname(url.hostname)) {
-      return null;
-    }
-    return url.origin;
-  } catch {
-    return null;
-  }
-}
-
-export function allowLoopbackFrameOrigin(frameUrl: string): () => void {
-  const origin = loopbackHttpOrigin(frameUrl);
-  if (!origin) return () => undefined;
-  allowedLoopbackFrameOrigins.set(origin, (allowedLoopbackFrameOrigins.get(origin) ?? 0) + 1);
-  let disposed = false;
-  return () => {
-    if (disposed) return;
-    disposed = true;
-    const count = allowedLoopbackFrameOrigins.get(origin) ?? 0;
-    if (count <= 1) allowedLoopbackFrameOrigins.delete(origin);
-    else allowedLoopbackFrameOrigins.set(origin, count - 1);
-  };
-}
-
-export function isAllowedLoopbackFrameUrl(targetUrl: string): boolean {
-  const origin = loopbackHttpOrigin(targetUrl);
-  return origin !== null && allowedLoopbackFrameOrigins.has(origin);
-}
-
-// A visual frame is decided first: it may never reach an app preview's origin.
+// A visual frame is decided first: it may never navigate outside visual policy.
 export function frameNavigationAllowed(
   owner: Pick<WebContents, "id" | "mainFrame">,
   event: { url: string; isMainFrame: boolean; frame: { url: string; parent: unknown } | null },
@@ -189,10 +155,7 @@ export function frameNavigationAllowed(
     parentIsMainFrame: !event.isMainFrame && event.frame?.parent === owner.mainFrame,
   });
   if (visual !== "not-visual") return visual === "admit";
-  return (
-    isAllowedLoopbackFrameUrl(event.url) ||
-    decideNavigation(event.url, navigationPolicy()).action !== "deny"
-  );
+  return decideNavigation(event.url, navigationPolicy()).action !== "deny";
 }
 
 // A visual frame runs in its own process, so the window's page never hears a

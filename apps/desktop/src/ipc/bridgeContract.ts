@@ -33,12 +33,6 @@ export {
 import { accessOperations } from "./accessOperations";
 import { memberOperations } from "./memberOperations";
 import { directMessageOperations } from "./directMessageOperations";
-import {
-  LastSeenObjectKeySchema,
-  WorkspaceLastSeenCursorSchema,
-  type WorkspaceLastSeenCursor,
-} from "@dohc/workspace-contracts/last-seen";
-export type { WorkspaceLastSeenCursor };
 import { SaveStateSchema } from "@dohc/workspace-contracts/save-state-schema";
 import { EMOJI_GRAPHEME_PATTERN, nameByteLength } from "@dohc/workspace-contracts/names";
 import { LIVE_UPDATE_IDENTIFIER_MAX_BYTES } from "@dohc/live-session-contract/live-update-admission";
@@ -73,7 +67,6 @@ import {
   SHARE_ACCESS_VALUES,
   shareAccessRank,
 } from "@dohc/security-contract/share-selector";
-import { isDirectId } from "@dohc/security-contract/direct-messages";
 import { GROUP_RULE_LEVELS } from "@dohc/security-contract/workspace-members";
 import { hasEngineIgnoredSegment, WORKSPACE_KINDS, WORKSPACE_MODES } from "@dohc/workspace-core";
 import { z } from "zod";
@@ -142,29 +135,6 @@ import type {
 import type { ArtifactAssetDescriptor, EngineStoreRefusal } from "@dohc/workspace-engine-client";
 export type { EngineStoreRefusal } from "@dohc/workspace-engine-client";
 import {
-  parseTab,
-  TAB_KINDS,
-  singletonTabIdentity,
-  MAX_COLLECTION_VIEWS,
-  MAX_DIRECT_ACCOUNT_CHARS,
-  MAX_DIRECT_NAME_CHARS,
-  MAX_DIRECT_NAMES,
-  MAX_EXPANDED_FOLDERS,
-  MAX_EDITOR_GROUPS,
-  MAX_EDITOR_GROUP_ID_CHARS,
-  MAX_OPEN_TABS,
-  MAX_PINNED_PATHS,
-  MAX_RECENT_FILES,
-  ABOUT_MAX_WIDTH,
-  ABOUT_MIN_WIDTH,
-  MAX_OPEN_RECORD_CHARS,
-  RECORD_PANEL_MAX_WIDTH,
-  RECORD_PANEL_MIN_WIDTH,
-  SIDEBAR_MAX_WIDTH,
-  SIDEBAR_MIN_WIDTH,
-  VIEW_IDS,
-} from "../renderer/workbench/workbenchState";
-import {
   DROP_IMPORT_LIMITS,
   EDIT_HISTORY_COMMANDS,
   EXPLORER_MENU_COMMANDS,
@@ -214,7 +184,6 @@ import type {
   inboxReadOperations,
   inboxWriteOperations,
 } from "./inboxOperations";
-import { isLoopbackHostname } from "../security/loopback";
 import {
   AgentId,
   AgentThread,
@@ -2598,71 +2567,6 @@ export const historyOperations = {
   },
 } as const satisfies OperationTable;
 
-export const GetLastSeenPayload = z
-  .object({
-    workspaceId: WORKSPACE_ID,
-    refresh: z.boolean().optional(),
-  })
-  .strict();
-export type GetLastSeenPayload = z.infer<typeof GetLastSeenPayload>;
-
-export const GetLastSeenResult = z
-  .object({
-    cursor: WorkspaceLastSeenCursorSchema.nullable(),
-    actorUserId: z.string().min(1).max(256).nullable(),
-  })
-  .strict();
-export type GetLastSeenResult = z.infer<typeof GetLastSeenResult>;
-
-export const MarkLastSeenScope = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("workspace"), atMs: z.number().int().nonnegative().safe() }).strict(),
-  z
-    .object({
-      kind: z.literal("object"),
-      key: LastSeenObjectKeySchema,
-      atMs: z.number().int().nonnegative().safe(),
-    })
-    .strict(),
-]);
-export type MarkLastSeenScope = z.infer<typeof MarkLastSeenScope>;
-
-export const MarkLastSeenPayload = z
-  .object({
-    workspaceId: WORKSPACE_ID,
-    scope: MarkLastSeenScope,
-  })
-  .strict();
-export type MarkLastSeenPayload = z.infer<typeof MarkLastSeenPayload>;
-
-export const MarkLastSeenResult = z
-  .object({
-    cursor: WorkspaceLastSeenCursorSchema,
-  })
-  .strict();
-export type MarkLastSeenResult = z.infer<typeof MarkLastSeenResult>;
-
-export const lastSeenOperations = {
-  getLastSeen: {
-    capabilityId: "workspace.last.seen.read",
-    channel: "desktop:get-last-seen",
-    reads: true,
-    guard: "active-workspace",
-    scope: "workspace",
-    inactiveMessage: "Last-seen check stopped because this window changed workspaces.",
-    payload: GetLastSeenPayload,
-    result: GetLastSeenResult,
-  },
-  markLastSeen: {
-    capabilityId: "workspace.last.seen.write",
-    channel: "desktop:mark-last-seen",
-    guard: "active-workspace",
-    scope: "workspace",
-    inactiveMessage: "Last-seen update stopped because this window changed workspaces.",
-    payload: MarkLastSeenPayload,
-    result: MarkLastSeenResult,
-  },
-} as const satisfies OperationTable;
-
 export const ReadEngineMomentPayload = z.object({
   workspaceId: WORKSPACE_ID,
   momentId: OPAQUE_ID,
@@ -4337,39 +4241,6 @@ const SitePackageInfo = z
   });
 export type SitePackageInfo = z.infer<typeof SitePackageInfo>;
 
-export const FolderAppPayload = z
-  .object({
-    workspaceId: WORKSPACE_ID,
-    folder: z.union([z.literal("."), PATH_STRING.refine(isNormalizedRelativePath)]),
-  })
-  .strict();
-export type FolderAppPayload = z.infer<typeof FolderAppPayload>;
-export const FolderAppAnswer = z.object({
-  workspaceId: WORKSPACE_ID,
-  folder: PATH_STRING,
-  isApp: z.boolean(),
-  run: z
-    .object({
-      path: PATH_STRING,
-      entryPath: PATH_STRING.nullable(),
-      previewMode: z.enum(["static", "dev", "build"]).nullable(),
-    })
-    .nullable(),
-});
-export type FolderAppAnswer = z.infer<typeof FolderAppAnswer>;
-export const folderAppOfferOperations = {
-  getFolderApp: {
-    capabilityId: "app.recognition.read",
-    channel: "desktop:get-folder-app",
-    reads: true,
-    payload: FolderAppPayload,
-    result: FolderAppAnswer,
-    guard: "active-workspace",
-    scope: "workspace",
-    inactiveMessage: "Open this workspace to inspect its apps.",
-  },
-} as const satisfies OperationTable;
-
 export const ListSitesPayload = z.object({
   workspaceId: WORKSPACE_ID,
 });
@@ -4382,17 +4253,6 @@ export type ListSitesResult = z.infer<typeof ListSitesResult>;
 
 export const SitePreviewMode = z.enum(["static", "dev", "build"]);
 export type SitePreviewMode = z.infer<typeof SitePreviewMode>;
-
-// Whether a preview runs the app's own commands: Dev always does, and Build
-// does when the app has a build script. A Build without one serves its
-// existing output through dohc's static file server, as Static does.
-export function previewRunsAppCode(
-  site: Pick<SitePackageInfo, "configuredScripts" | "scripts">,
-  mode: SitePreviewMode,
-): boolean {
-  if (mode === "dev") return true;
-  return mode === "build" && !!(site.configuredScripts.build || site.scripts.build);
-}
 
 export const SitePackagePayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -4411,98 +4271,6 @@ export type SitePackagePayload = z.infer<typeof SitePackagePayload>;
 
 export const SitePackageResult = SitePackageInfo.nullable();
 export type SitePackageResult = z.infer<typeof SitePackageResult>;
-
-// One surface showing an app's preview: a tab or a pinned panel.
-const SITE_PREVIEW_HOLDER_ID = z.string().min(1).max(100);
-
-export const StartSitePreviewPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  siteRoot: SITE_ROOT_STRING,
-  mode: SitePreviewMode,
-  holderId: SITE_PREVIEW_HOLDER_ID,
-  versionId: OPAQUE_ID,
-  // True when the person asked for this start, which starts the preview
-  // again even when it is running. Otherwise the surface shares it.
-  restart: z.boolean(),
-});
-export type StartSitePreviewPayload = z.infer<typeof StartSitePreviewPayload>;
-
-const SiteLogEntry = z.object({
-  stream: z.enum(["stdout", "stderr", "system"]),
-  text: z.string().max(10_000),
-  at: z.number(),
-});
-export type SiteLogEntry = z.infer<typeof SiteLogEntry>;
-
-const LoopbackPreviewUrl = z
-  .string()
-  .min(1)
-  .max(2048)
-  .superRefine((value, ctx) => {
-    let url: URL;
-    try {
-      url = new URL(value);
-    } catch {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "invalid URL" });
-      return;
-    }
-    const port = Number(url.port);
-    const hasExplicitPort = url.port !== "";
-    if (
-      url.protocol !== "http:" ||
-      !isLoopbackHostname(url.hostname) ||
-      url.username ||
-      url.password ||
-      (hasExplicitPort && (!Number.isInteger(port) || port < 1 || port > 65535))
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "preview URL must be an unauthenticated loopback HTTP URL",
-      });
-    }
-  });
-
-export const StartSitePreviewResult = z.object({
-  siteRoot: SITE_ROOT_STRING,
-  mode: SitePreviewMode,
-  url: LoopbackPreviewUrl,
-  logs: z.array(SiteLogEntry).max(500),
-  exited: z.boolean(),
-  // Which start of the app's preview this is. Every surface showing the app
-  // shows the newest one it has heard of.
-  generation: z.number().int().nonnegative(),
-  build: z
-    .object({
-      ok: z.boolean(),
-      command: z.string(),
-      args: z.array(z.string()),
-      outputPath: z.string().nullable(),
-      exitCode: z.number().nullable(),
-    })
-    .optional(),
-});
-export type StartSitePreviewResult = z.infer<typeof StartSitePreviewResult>;
-
-// What a start answers: the preview, or that another surface replaced this
-// start with a newer one before it finished. The newer start's preview then
-// arrives as a SitePreviewReplacedEvent.
-export const StartSitePreviewAnswer = z.union([
-  StartSitePreviewResult,
-  z.object({ replaced: z.literal(true) }).strict(),
-]);
-export type StartSitePreviewAnswer = z.infer<typeof StartSitePreviewAnswer>;
-
-// Another surface started the app's preview again. The surface named here
-// shows `preview` from now on, or nothing when no preview runs.
-export const SitePreviewReplacedEvent = z.object({
-  workspaceId: WORKSPACE_ID,
-  versionId: OPAQUE_ID,
-  siteRoot: SITE_ROOT_STRING,
-  holderId: SITE_PREVIEW_HOLDER_ID,
-  generation: z.number().int().nonnegative(),
-  preview: StartSitePreviewResult.nullable(),
-});
-export type SitePreviewReplacedEvent = z.infer<typeof SitePreviewReplacedEvent>;
 
 export const AppViewId = z
   .string()
@@ -4810,31 +4578,6 @@ export const visualPreviewOperations = {
     inactiveMessage: "Open this preview from its workspace window.",
   },
 } as const satisfies OperationTable;
-
-export const GetSitePreviewLogsPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  versionId: OPAQUE_ID,
-  siteRoot: SITE_ROOT_STRING,
-});
-export type GetSitePreviewLogsPayload = z.infer<typeof GetSitePreviewLogsPayload>;
-
-export const GetSitePreviewLogsResult = z.object({
-  logs: z.array(SiteLogEntry).max(500),
-  exited: z.boolean(),
-});
-export type GetSitePreviewLogsResult = z.infer<typeof GetSitePreviewLogsResult>;
-
-// The surface stops showing the preview. The preview stops when no surface
-// shows it.
-export const StopSitePreviewPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  versionId: OPAQUE_ID,
-  siteRoot: SITE_ROOT_STRING,
-  holderId: SITE_PREVIEW_HOLDER_ID,
-});
-export type StopSitePreviewPayload = z.infer<typeof StopSitePreviewPayload>;
-const StopSitePreviewResult = z.void();
-type StopSitePreviewResult = z.infer<typeof StopSitePreviewResult>;
 
 // The daemon caps its own capture event at this many paths; a merged or
 // oversized set stops being a useful hint and the payload omits it
@@ -7825,188 +7568,6 @@ export const updateOperations = {
   },
 } as const satisfies OperationTable;
 
-// Per-workspace UI state persisted to .dohc/local/ui-state.json by MAIN (the
-// renderer cannot write .dohc through writeWorkspaceText by design —
-// validateUserWritePath refuses reserved paths). The clamp/cap constants are
-// the pure workbench model's, so contract and model can never disagree.
-const WorkspaceEditorGroup = z
-  .object({
-    id: z.string().min(1).max(MAX_EDITOR_GROUP_ID_CHARS),
-    tabs: z.array(PATH_STRING).max(MAX_OPEN_TABS),
-    activeTab: PATH_STRING.nullable(),
-    size: z.number().finite().positive().max(1),
-  })
-  .superRefine((group, context) => {
-    const uniqueTabs = new Set(group.tabs);
-    if (uniqueTabs.size !== group.tabs.length) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["tabs"],
-        message: "Editor group tabs must be unique.",
-      });
-    }
-    if (
-      (group.tabs.length === 0 && group.activeTab !== null) ||
-      (group.tabs.length > 0 && (group.activeTab === null || !uniqueTabs.has(group.activeTab)))
-    ) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["activeTab"],
-        message: "The active tab must belong to its editor group.",
-      });
-    }
-  });
-
-const WorkspaceEditorGroups = z.preprocess((value, context) => {
-  if (Array.isArray(value) && value.length > MAX_EDITOR_GROUPS) {
-    context.addIssue({
-      code: "custom",
-      message: `Editor groups exceed the configured limit of ${MAX_EDITOR_GROUPS} groups (observed ${value.length} groups).`,
-    });
-    return z.NEVER;
-  }
-  return value;
-}, z.array(WorkspaceEditorGroup).min(1));
-
-export const WorkspaceUiState = z
-  .object({
-    version: z.literal(3),
-    // The catch opens the tree for a view the sidebar no longer has, such as
-    // Chats or a pinned app, instead of failing the file.
-    activeView: z.enum(VIEW_IDS).catch("explorer"),
-    sidebarVisible: z.boolean(),
-    sidebarWidth: z.number().int().min(SIDEBAR_MIN_WIDTH).max(SIDEBAR_MAX_WIDTH),
-    editorGroups: WorkspaceEditorGroups,
-    activeEditorGroup: z.string().min(1).max(MAX_EDITOR_GROUP_ID_CHARS),
-    // The right-hand About rail. Optional fields degrade independently when a
-    // version-3 file is hand-edited or lacks a newer cosmetic setting.
-    aboutVisible: z.boolean().optional(),
-    aboutWidth: z.number().int().min(ABOUT_MIN_WIDTH).max(ABOUT_MAX_WIDTH).optional(),
-    expandedFolders: z.array(PATH_STRING).max(MAX_EXPANDED_FOLDERS).optional(),
-    pinned: z.array(PATH_STRING).max(MAX_PINNED_PATHS).optional(),
-    // The last ~20 opened files, most recent first.
-    recentFiles: z.array(PATH_STRING).max(MAX_RECENT_FILES).optional(),
-    // Which view each collection tab shows, keyed by the collection folder path.
-    collectionViews: z
-      .record(PATH_STRING, z.string().min(1).max(4096))
-      .refine((views) => Object.keys(views).length <= MAX_COLLECTION_VIEWS, {
-        message: "Too many collection view entries.",
-      })
-      .optional(),
-    // The record each Collection tab shows open in its panel, keyed by the tab's path.
-    openRecords: z
-      .record(PATH_STRING, z.string().min(1).max(MAX_OPEN_RECORD_CHARS))
-      .refine((records) => Object.keys(records).length <= MAX_OPEN_TABS, {
-        message: "Too many open record entries.",
-      })
-      .optional(),
-    // The record panel's width. The catch keeps a foreign width from failing the file.
-    recordPanelWidth: z
-      .number()
-      .int()
-      .min(RECORD_PANEL_MIN_WIDTH)
-      .max(RECORD_PANEL_MAX_WIDTH)
-      .optional()
-      .catch(undefined),
-    // Each open direct tab's person name, by conversation id, with the account it was read as.
-    directNames: z
-      .record(
-        z.string().refine(isDirectId),
-        z
-          .object({
-            account: z.string().min(1).max(MAX_DIRECT_ACCOUNT_CHARS),
-            name: z.string().min(1).max(MAX_DIRECT_NAME_CHARS),
-          })
-          .strict(),
-      )
-      .refine((names) => Object.keys(names).length <= MAX_DIRECT_NAMES, {
-        message: "Too many direct tab names.",
-      })
-      .optional(),
-  })
-  .superRefine((state, context) => {
-    const groupIds = new Set<string>();
-    const singletonOwners = new Set<string>();
-    let tabCount = 0;
-    let totalSize = 0;
-    for (let groupIndex = 0; groupIndex < state.editorGroups.length; groupIndex++) {
-      const group = state.editorGroups[groupIndex];
-      if (groupIds.has(group.id)) {
-        context.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["editorGroups", groupIndex, "id"],
-          message: "Editor group IDs must be unique.",
-        });
-      }
-      groupIds.add(group.id);
-      const groupSingletons = new Set<string>();
-      for (let tabIndex = 0; tabIndex < group.tabs.length; tabIndex++) {
-        const tab = group.tabs[tabIndex];
-        const parsed = parseTab(tab);
-        if (!TAB_KINDS[parsed.kind].singleton) continue;
-        const identity = singletonTabIdentity(parsed);
-        if (identity === null || identity !== tab) {
-          context.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ["editorGroups", groupIndex, "tabs", tabIndex],
-            message: "Process-owning preview tab paths must use canonical encoding.",
-          });
-        }
-        if (identity === null || groupSingletons.has(identity)) continue;
-        groupSingletons.add(identity);
-        if (singletonOwners.has(identity)) {
-          context.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ["editorGroups", groupIndex, "tabs", tabIndex],
-            message:
-              parsed.kind === "chat"
-                ? "Each chat can be open in only one editor group."
-                : parsed.kind === "site"
-                  ? "An app preview can be open in only one editor group."
-                  : "This tab can be open in only one editor group.",
-          });
-        } else {
-          singletonOwners.add(identity);
-        }
-      }
-      totalSize += group.size;
-      tabCount += group.tabs.length;
-    }
-    if (tabCount > MAX_OPEN_TABS) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["editorGroups"],
-        message: `Open tabs exceed the configured limit of ${MAX_OPEN_TABS} tabs (observed ${tabCount} tabs).`,
-      });
-    }
-    if (!groupIds.has(state.activeEditorGroup)) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["activeEditorGroup"],
-        message: "The active editor group must exist.",
-      });
-    }
-    if (Math.abs(totalSize - 1) > 1e-6) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["editorGroups"],
-        message: "Editor group sizes must sum to 1.",
-      });
-    }
-  });
-export type WorkspaceUiState = z.infer<typeof WorkspaceUiState>;
-
-// Reads preserve the bounded file's raw fields for parseUiState to repair one
-// field at a time. Writes remain strict through WorkspaceUiState above.
-export const GetWorkspaceUiStateResult = z.object({}).passthrough().nullable();
-export type GetWorkspaceUiStateResult = z.infer<typeof GetWorkspaceUiStateResult>;
-
-export const SetWorkspaceUiStatePayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  state: WorkspaceUiState,
-});
-export type SetWorkspaceUiStatePayload = z.infer<typeof SetWorkspaceUiStatePayload>;
-
 // Workspace content search. The renderer mints a bounded
 // searchId per search; main spawns ripgrep rooted at the real workspace root
 // and STREAMS batches back over the desktop:search-results event channel.
@@ -8746,34 +8307,6 @@ export const phoneAppOperations = {
     payload: WorkspaceIdPayload.extend({ appRoot: z.string().min(1).nullable() }),
     guard: "active-workspace",
     inactiveMessage: "Open this workspace to send its apps to your phones again.",
-  },
-} as const satisfies OperationTable;
-
-// Whether this computer's agent holds the workspace's run slot. The revision
-// rises on every change in any workspace, so a reader keeps the newest answer.
-export const ActiveAgentRunSummary = z.object({
-  agentId: z.string().min(1),
-  agentRunId: z.string().min(1),
-  threadId: z.string().min(1).optional(),
-});
-export type ActiveAgentRunSummary = z.infer<typeof ActiveAgentRunSummary>;
-export const AgentRunStateEvent = z.object({
-  workspaceId: z.string().min(1),
-  revision: z.number().int().nonnegative(),
-  active: z.boolean(),
-  run: ActiveAgentRunSummary.optional(),
-});
-export type AgentRunStateEvent = z.infer<typeof AgentRunStateEvent>;
-export const agentRunStateOperations = {
-  readAgentRunState: {
-    capabilityId: "agent.run.state.read",
-    scope: "workspace",
-    channel: "desktop:read-agent-run-state",
-    reads: true,
-    payload: WorkspaceIdPayload,
-    result: AgentRunStateEvent,
-    guard: "active-workspace",
-    inactiveMessage: "Open this workspace to read whether your agent is running.",
   },
 } as const satisfies OperationTable;
 
@@ -10053,20 +9586,9 @@ export const windowEvents = {
     payload: WorkspaceIdPayload,
     audience: "workspace",
   },
-  lastSeenChanged: {
-    channel: "desktop:last-seen-changed",
-    payload: WorkspaceIdPayload,
-    audience: "workspace",
-  },
   chatDispatchNotices: {
     channel: "desktop:chat-dispatch-notices",
     payload: ChatDispatchNoticesEvent,
-    audience: "workspace",
-  },
-  // This computer's agent started or stopped in the workspace.
-  agentRunState: {
-    channel: "desktop:agent-run-state",
-    payload: AgentRunStateEvent,
     audience: "workspace",
   },
   agentThreadLines: {
@@ -10084,11 +9606,6 @@ export const windowEvents = {
   captureHolds: {
     channel: "desktop:capture-holds",
     payload: CaptureHoldsEvent,
-    audience: "workspace",
-  },
-  folderAppChanged: {
-    channel: "desktop:folder-app-changed",
-    payload: FolderAppAnswer,
     audience: "workspace",
   },
 } as const satisfies WindowEventTable;
@@ -10126,11 +9643,9 @@ export interface DohcDesktopBridge
     OperationBridge<typeof directMessageOperations>,
     OperationBridge<typeof workspaceVersionOperations>,
     OperationBridge<typeof historyOperations>,
-    OperationBridge<typeof lastSeenOperations>,
     OperationBridge<typeof captureRecoveryOperations>,
     OperationBridge<typeof fileObservationOperations>,
     OperationBridge<typeof workspaceSearchOperations>,
-    OperationBridge<typeof folderAppOfferOperations>,
     OperationBridge<typeof crashReportOperations>,
     OperationBridge<typeof collectionCopiesLeftOperations>,
     OperationBridge<typeof workspaceTrustOperations>,
@@ -10144,7 +9659,6 @@ export interface DohcDesktopBridge
     OperationBridge<typeof incomingWebhooksOperations>,
     OperationBridge<typeof chatDispatchNoticeOperations>,
     OperationBridge<typeof phoneAppOperations>,
-    OperationBridge<typeof agentRunStateOperations>,
     OperationBridge<typeof stoppedRunOperations>,
     OperationBridge<typeof automationChangeOperations>,
     OperationBridge<typeof protectedCopyOperations>,
@@ -10179,10 +9693,6 @@ export interface DohcDesktopBridge
   // manager window; "workspace" is an ordinary window. Read from the load
   // URL by the preload, never from the renderer.
   windowRole: "workspace" | "manager";
-  // Constant: main's own dev-tools decision (DOHC_DEV_TOOLS=1 in an
-  // unpackaged build), handed to the preload at window creation. Gates
-  // dev-only renderer shortcuts and diagnostics; hint only, not authority.
-  devTools: boolean;
   // Constant: whether this packaged build is an alpha (0.x), read by main
   // from the app version. The titlebar marks alpha builds beside the mark.
   isAlpha: boolean;
@@ -10245,10 +9755,6 @@ export interface DohcDesktopBridge
   applyDatabaseEdit(payload: ApplyDatabaseEditPayload): Promise<DatabaseEditResult>;
   listSites(payload: ListSitesPayload): Promise<ListSitesResult>;
   getSitePackage(payload: SitePackagePayload): Promise<SitePackageResult>;
-  startSitePreview(payload: StartSitePreviewPayload): Promise<StartSitePreviewAnswer>;
-  getSitePreviewLogs(payload: GetSitePreviewLogsPayload): Promise<GetSitePreviewLogsResult>;
-  stopSitePreview(payload: StopSitePreviewPayload): Promise<StopSitePreviewResult>;
-  onSitePreviewReplaced(listener: (event: SitePreviewReplacedEvent) => void): () => void;
   openExternalUrl(payload: OpenExternalUrlPayload): Promise<void>;
   cloudLoginStart(payload: CloudLoginStartPayload): Promise<CloudLoginStartResult>;
   cloudLoginPoll(): Promise<CloudLoginPollResult>;

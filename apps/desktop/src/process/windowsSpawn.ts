@@ -1,9 +1,9 @@
-// Windows child-process spawning support, shared by agent transports and the
-// site runner. On Windows, package-manager and npm-installed CLI commands are
-// .cmd/.bat shims that cannot be spawned directly; they must run behind a
-// cmd.exe wrapper whose command line follows cmd's (not POSIX's) quoting
-// rules, and killing that wrapper does not kill the real process it started.
-// Everything here is a no-op on other platforms.
+// Windows child-process spawning support for agent transports and CLIs. On
+// Windows, package-manager and npm-installed CLI commands are .cmd/.bat shims
+// that cannot be spawned directly; they must run behind a cmd.exe wrapper
+// whose command line follows cmd's (not POSIX's) quoting rules, and killing
+// that wrapper does not kill the real process it started. Everything here is a
+// no-op on other platforms.
 import { execFile, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { win32 } from "node:path";
@@ -17,8 +17,7 @@ import { win32 } from "node:path";
 //   - embedded double quotes: cmd has no escape for them.
 //   - a percent sign: cmd.exe still expands %VAR% inside double quotes with no
 //     reliable escape, so a crafted env value (e.g. DOHC_PWN='" & calc & "')
-//     would break out of the quotes and inject a second command that the
-//     pre-expansion argv allowlist in siteRunner never saw. Quoting cannot
+//     would break out of the quotes and inject a second command. Quoting cannot
 //     contain it, so any token carrying % is rejected.
 function quoteForCmd(token: string): string {
   if (token.includes('"')) {
@@ -113,58 +112,11 @@ export function killChildTreeWin32(child: ChildProcess): Promise<boolean> {
   );
 }
 
-export function killProcessTreeWin32(
-  pid: number | undefined,
-  exited: () => boolean,
-): Promise<boolean> {
+function killProcessTreeWin32(pid: number | undefined, exited: () => boolean): Promise<boolean> {
   if (process.platform !== "win32" || !pid || exited()) return Promise.resolve(false);
   return new Promise((resolve) => {
     execFile("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, (error) =>
       resolve(!error),
-    );
-  });
-}
-
-// taskkill /PID <wrapper> /T walks the live process tree from a still-running
-// wrapper pid. It has nothing to walk once that wrapper has exited, the same
-// gap posixSpawn.ts's module comment describes for "-pid" process groups. So
-// siteRunner's stopChild needs a snapshot taken while the wrapper was alive,
-// captured periodically, which keeps a backgrounded descendant reachable
-// after its wrapper exits.
-//
-// Win32_Process (via CIM) is the source. Windows 11 24H2 removed wmic.exe by
-// default, and `tasklist` prints a table with no machine-stable delimiter.
-// Get-CimInstance comes with the Windows PowerShell 5.1 on every supported
-// Windows host, so no pwsh (7) install is required. The output is reduced to
-// the "pid ppid startedAt" shape posixSpawn's parseProcessTable parses, with
-// CreationDate as the start time, so both platforms share one tree walk
-// (posixSpawn.ts's processDescendants). A process with no CreationDate (some
-// system processes report none) renders as a trailing space, and
-// parseProcessTable drops that row like any other line it cannot read.
-//
-// A read takes about 1 s on a desktop with some 650 processes. The bound
-// leaves room for a loaded machine, and ends a stalled PowerShell so a stop
-// that waits for captures in flight still ends. A read cut off at the bound
-// rejects, and processDescendants counts it as finding nothing.
-export const POWERSHELL_PROCESS_TABLE_READ_TIMEOUT_MS = 10_000;
-
-export function readProcessTableWithPowershell(
-  readTimeoutMs: number = POWERSHELL_PROCESS_TABLE_READ_TIMEOUT_MS,
-): Promise<string> {
-  return new Promise((resolveOutput, reject) => {
-    execFile(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate)" }',
-      ],
-      { windowsHide: true, timeout: readTimeoutMs },
-      (error, stdout) => {
-        if (error) reject(error);
-        else resolveOutput(stdout);
-      },
     );
   });
 }

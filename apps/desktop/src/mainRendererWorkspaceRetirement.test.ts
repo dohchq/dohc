@@ -26,10 +26,6 @@ const session: RendererWorkspaceSession<typeof sender> = {
 function dependencies(overrides: Record<string, unknown> = {}) {
   return {
     engineYDoc: { retireSender: vi.fn(async () => undefined) },
-    sitePreviews: {
-      cancelSender: vi.fn(),
-      stopWorkspace: vi.fn(async () => undefined),
-    },
     workspaceSearch: { disposeSender: vi.fn() },
     presencePolls: { disposeSender: vi.fn() },
     presenceMutations: { retireSender: vi.fn(async () => undefined) },
@@ -40,23 +36,18 @@ function dependencies(overrides: Record<string, unknown> = {}) {
 
 describe("desktop renderer workspace retirement", () => {
   it("begins every sender arm before waiting for any arm to drain", async () => {
-    const drains = Array.from({ length: 5 }, deferred);
+    const drains = Array.from({ length: 4 }, deferred);
     const input = dependencies({
       engineYDoc: { retireSender: vi.fn(() => drains[0]!.promise) },
-      sitePreviews: {
-        cancelSender: vi.fn(() => drains[1]!.promise),
-        stopWorkspace: vi.fn(async () => undefined),
-      },
-      workspaceSearch: { disposeSender: vi.fn(() => drains[2]!.promise) },
-      presencePolls: { disposeSender: vi.fn(() => drains[3]!.promise) },
-      presenceMutations: { retireSender: vi.fn(() => drains[4]!.promise) },
+      workspaceSearch: { disposeSender: vi.fn(() => drains[1]!.promise) },
+      presencePolls: { disposeSender: vi.fn(() => drains[2]!.promise) },
+      presenceMutations: { retireSender: vi.fn(() => drains[3]!.promise) },
     });
     const retirement = createDesktopRendererWorkspaceRetirement(input);
 
     const retiring = retirement.retireSender(session);
 
     expect(input.engineYDoc.retireSender).toHaveBeenCalledWith(sender, 23);
-    expect(input.sitePreviews.cancelSender).toHaveBeenCalledWith(17);
     expect(input.workspaceSearch.disposeSender).toHaveBeenCalledWith(17);
     expect(input.presencePolls.disposeSender).toHaveBeenCalledWith(17);
     expect(input.presenceMutations.retireSender).toHaveBeenCalledWith(session);
@@ -73,18 +64,17 @@ describe("desktop renderer workspace retirement", () => {
       engineYDoc: {
         retireSender: vi.fn(() => Promise.reject(asyncFailure)),
       },
-      sitePreviews: {
-        cancelSender: vi.fn(() => {
+      workspaceSearch: {
+        disposeSender: vi.fn(() => {
           throw syncFailure;
         }),
-        stopWorkspace: vi.fn(async () => undefined),
       },
       presencePolls: { disposeSender: vi.fn(() => lastDrain.promise) },
     });
     const retirement = createDesktopRendererWorkspaceRetirement(input);
 
     const retiring = retirement.retireSender(session);
-    expect(input.workspaceSearch.disposeSender).toHaveBeenCalledOnce();
+    expect(input.presencePolls.disposeSender).toHaveBeenCalledOnce();
 
     lastDrain.resolve();
     await Promise.all([retiring.requiredForAdmission, retiring.detachedFromAdmission]);
@@ -94,27 +84,21 @@ describe("desktop renderer workspace retirement", () => {
       asyncFailure,
     );
     expect(input.onCleanupError).toHaveBeenCalledWith(
-      "site preview starts",
+      "workspace search",
       { kind: "sender", senderId: 17 },
       syncFailure,
     );
   });
 
-  it("admits B after A's search stops while durable and attachment cleanup drain", async () => {
+  it("admits B after A's search stops while durable cleanup drains", async () => {
     const yDocDrain = deferred();
     const senderSearchDrain = deferred();
-    const previewDrain = deferred();
     const yDocSettled = vi.fn();
-    const previewStopped = vi.fn();
     const searchDisposed = vi.fn();
     const admissionOrder: string[] = [];
     const input = dependencies({
       engineYDoc: {
         retireSender: vi.fn(() => yDocDrain.promise.then(yDocSettled)),
-      },
-      sitePreviews: {
-        cancelSender: vi.fn(),
-        stopWorkspace: vi.fn(() => previewDrain.promise.then(previewStopped)),
       },
       workspaceSearch: {
         disposeSender: vi.fn(() =>
@@ -156,39 +140,11 @@ describe("desktop renderer workspace retirement", () => {
     expect(sessionB.isCurrent()).toBe(true);
     expect(searchDisposed).toHaveBeenCalledOnce();
     expect(admissionOrder).toEqual(["search disposed", "B admitted"]);
-    expect(input.sitePreviews.stopWorkspace).toHaveBeenCalledWith(attachmentA);
     expect(yDocSettled).not.toHaveBeenCalled();
-    expect(previewStopped).not.toHaveBeenCalled();
 
     yDocDrain.resolve();
-    previewDrain.resolve();
     await vi.waitFor(() => {
       expect(yDocSettled).toHaveBeenCalledOnce();
-      expect(previewStopped).toHaveBeenCalledOnce();
     });
-  });
-
-  it("stops the workspace's site previews and reports their failure", async () => {
-    const failure = new Error("site preview stop failed");
-    const input = dependencies({
-      sitePreviews: {
-        cancelSender: vi.fn(),
-        stopWorkspace: vi.fn(async () => {
-          throw failure;
-        }),
-      },
-    });
-    const retirement = createDesktopRendererWorkspaceRetirement(input);
-
-    await retirement.retireWorkspace(session);
-    expect(input.sitePreviews.stopWorkspace).toHaveBeenCalledWith({
-      workspaceId: session.workspaceId,
-      attachmentId: session.attachmentId,
-    });
-    expect(input.onCleanupError).toHaveBeenCalledWith(
-      "site previews",
-      { kind: "workspace", workspaceId: "workspace-a" },
-      failure,
-    );
   });
 });

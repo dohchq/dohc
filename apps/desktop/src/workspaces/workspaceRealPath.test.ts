@@ -6,7 +6,6 @@ import { collectZipEntries, createFile, deletePath, movePath } from "./workspace
 import { resolveWorkspaceFile } from "./workspaceAssets";
 import { importToDatabase } from "./workspaceDatabase";
 import { createDefaultDiskWriter } from "./workspaceEngineCapture";
-import { startStaticDirectoryPreview } from "../security/staticDirectoryPreview";
 import { createTestScratch } from "./testTemp";
 
 // One fact, tested per surface: a guard that reads a path as spelled proves
@@ -107,27 +106,6 @@ describe("workspaceDatabase through an in-workspace alias", () => {
       ),
     ).rejects.toThrow(/Database path leads to a reserved area/);
     expect(existsSync(join(root, ".dohc", "rows.sqlite"))).toBe(false);
-  });
-});
-
-describe("the static directory preview through an in-workspace alias", () => {
-  it("never serves .dohc bytes through an alias directory inside the served root", async () => {
-    // The served root IS the workspace root, so the alias target stays inside
-    // the served tree and containment answers "yes".
-    await writeFile(join(root, "index.html"), "<h1>page</h1>");
-    const preview = await startStaticDirectoryPreview(root, {
-      containmentRoot: root,
-      entry: "index.html",
-      entryLabel: "panel entry",
-    });
-    try {
-      const denied = await fetch(new URL("/meta/settings.json", preview.url));
-      expect(denied.status).toBe(403);
-      expect(await denied.text()).not.toContain("engine");
-      await expect(fetch(preview.url).then((res) => res.text())).resolves.toContain("page");
-    } finally {
-      await preview.stop();
-    }
   });
 });
 

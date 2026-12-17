@@ -1,13 +1,11 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { WorkspaceUiState } from "../../ipc/bridgeContract";
 import { editorTabTestId } from "../../testPins";
 import {
   allTabs,
+  defaultWorkbenchState,
+  openTab,
   parseTab,
-  parseUiState,
   pruneMissingRestoredTabs,
-  serializeUiState,
   TAB_KINDS,
   tabPath,
 } from "./workbenchState";
@@ -99,32 +97,6 @@ describe("typed tab parity with the persisted ids and surface strings on main", 
     expect(tabPath(tab)).toBe(path);
     expect(TAB_KINDS[tab.kind].singleton).toBe(kind === "chat" || kind === "site");
   });
-  it.each([2, 3])("round-trips every surviving id from the v%s fixture", (version) => {
-    const fixture = JSON.parse(
-      readFileSync(new URL(`./fixtures/ui-state-v${version}.json`, import.meta.url), "utf8"),
-    );
-    const state = parseUiState(fixture);
-    for (const { path } of allTabs(state)) expect(tabPath(parseTab(path))).toBe(path);
-    expect(allTabs(state).some((tab) => tab.path === "notes/dohc://example.md")).toBe(true);
-    expect(serializeUiState(state).version).toBe(3);
-    expect(allTabs(state).every((tab) => Object.keys(tab).join() === "path")).toBe(true);
-  });
-  it("drops reserved retired ids and keeps a file containing the old scheme", () => {
-    const state = parseUiState({
-      version: 3,
-      editorGroups: [
-        {
-          id: "main",
-          size: 1,
-          tabs: ["tab://retired/x", "dohc://graph", "notes/dohc://example.md"],
-          activeTab: "tab://retired/x",
-        },
-      ],
-      activeEditorGroup: "main",
-    });
-    expect(allTabs(state)).toEqual([{ path: "notes/dohc://example.md" }]);
-    expect(state.editorGroups[0].activeTab).toBe("notes/dohc://example.md");
-  });
   it.each([
     "tab://chats/dm/%ZZ",
     "tab://data-collection/bad/bad",
@@ -134,58 +106,17 @@ describe("typed tab parity with the persisted ids and surface strings on main", 
     expect(parseTab(path).kind).toBe("removed");
     expect(editorTabTestId(path)).toBe(`tab-${path}`);
   });
+  it("keeps a file whose path contains the old scheme", () => {
+    expect(parseTab("notes/dohc://example.md").kind).toBe("file");
+  });
   it("prunes restored files but retains every virtual kind and current-session file", () => {
     const paths = rows.map((row) => row[1]);
-    const state = parseUiState({
-      version: 3,
-      editorGroups: [{ id: "main", size: 1, tabs: [...paths, "new.md"], activeTab: "notes/旅.md" }],
-      activeEditorGroup: "main",
-    });
+    let state = defaultWorkbenchState();
+    for (const path of [...paths, "new.md"]) state = openTab(state, path);
     const pruned = pruneMissingRestoredTabs(state, new Set(paths), () => false);
     expect(allTabs(pruned).map((tab) => tab.path)).toEqual([
       ...paths.filter((path) => path !== "notes/旅.md"),
       "new.md",
     ]);
-  });
-});
-
-describe("main keeps its exact singleton refusals", () => {
-  function issues(left: string, right?: string) {
-    const state = serializeUiState(parseUiState({ version: 3 }));
-    const groups =
-      right === undefined
-        ? [{ id: "left", tabs: [left], activeTab: left, size: 1 }]
-        : [
-            { id: "left", tabs: [left], activeTab: left, size: 0.5 },
-            { id: "right", tabs: [right], activeTab: right, size: 0.5 },
-          ];
-    const result = WorkspaceUiState.safeParse({
-      ...state,
-      editorGroups: groups,
-      activeEditorGroup: "left",
-    });
-    return result.success
-      ? []
-      : result.error.issues.map((issue) => ({ path: issue.path, message: issue.message }));
-  }
-  it.each(["tab://app/%61pps%2Ftrip", "tab://app/", "tab://app/%ZZ", "tab://chats/channel/%74eam"])(
-    "refuses noncanonical singleton %s",
-    (path) => {
-      expect(issues(path)).toEqual([
-        {
-          path: ["editorGroups", 0, "tabs", 0],
-          message: "Process-owning preview tab paths must use canonical encoding.",
-        },
-      ]);
-    },
-  );
-  it.each([
-    ["tab://chats", "Each chat can be open in only one editor group."],
-    ["tab://chats/new", "Each chat can be open in only one editor group."],
-    ["tab://chats/channel/team", "Each chat can be open in only one editor group."],
-    ["tab://chats/dm/person", "Each chat can be open in only one editor group."],
-    ["tab://app/apps%2Ftrip", "An app preview can be open in only one editor group."],
-  ])("refuses duplicate %s", (path, message) => {
-    expect(issues(path, path)).toEqual([{ path: ["editorGroups", 1, "tabs", 0], message }]);
   });
 });

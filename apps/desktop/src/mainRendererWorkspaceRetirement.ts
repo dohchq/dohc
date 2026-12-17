@@ -23,15 +23,7 @@ interface SenderRetirementPorts<Sender extends RendererWorkspaceSender> {
 interface DesktopRendererWorkspaceRetirementDependencies<
   Sender extends RendererWorkspaceSender,
 > extends SenderRetirementPorts<Sender> {
-  sitePreviews: {
-    cancelSender(senderId: number): void;
-    stopWorkspace(workspace: { workspaceId: string; attachmentId: symbol }): Promise<void>;
-  };
-  onCleanupError(
-    owner: string,
-    scope: { kind: "sender"; senderId: number } | { kind: "workspace"; workspaceId: string },
-    error: unknown,
-  ): void;
+  onCleanupError(owner: string, scope: { kind: "sender"; senderId: number }, error: unknown): void;
 }
 
 interface CleanupArm {
@@ -41,7 +33,7 @@ interface CleanupArm {
 
 async function drainCleanup(
   arms: readonly CleanupArm[],
-  scope: { kind: "sender"; senderId: number } | { kind: "workspace"; workspaceId: string },
+  scope: { kind: "sender"; senderId: number },
   onCleanupError: DesktopRendererWorkspaceRetirementDependencies<RendererWorkspaceSender>["onCleanupError"],
 ): Promise<void> {
   const drains = arms.map(({ owner, run }) => {
@@ -81,10 +73,6 @@ export function createDesktopRendererWorkspaceRetirement<Sender extends Renderer
       const requiredForAdmission = drainCleanup(
         [
           {
-            owner: "site preview starts",
-            run: () => dependencies.sitePreviews.cancelSender(session.senderId),
-          },
-          {
             owner: "workspace search",
             run: () => dependencies.workspaceSearch.disposeSender(session.senderId),
           },
@@ -99,25 +87,9 @@ export function createDesktopRendererWorkspaceRetirement<Sender extends Renderer
       return { requiredForAdmission, detachedFromAdmission: detached };
     },
 
-    retireWorkspace(workspace): Promise<void> {
-      const identity = {
-        workspaceId: workspace.workspaceId,
-        attachmentId: workspace.attachmentId,
-      };
-      const scope = {
-        kind: "workspace" as const,
-        workspaceId: identity.workspaceId,
-      };
-      return drainCleanup(
-        [
-          {
-            owner: "site previews",
-            run: () => dependencies.sitePreviews.stopWorkspace(identity),
-          },
-        ],
-        scope,
-        dependencies.onCleanupError,
-      );
+    // Required by RendererWorkspaceRetirement; no workspace-level renderer cleanup remains.
+    retireWorkspace(): Promise<void> {
+      return Promise.resolve();
     },
   };
 }

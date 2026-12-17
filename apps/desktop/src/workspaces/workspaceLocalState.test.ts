@@ -25,7 +25,6 @@ import {
   readOwnedLocalState,
   readOwnedLocalStateFolder,
 } from "./workspaceLocalState";
-import { readUiStateFile } from "./workspaceUiState";
 import { createTestScratch } from "./testTemp";
 
 const ownedLocalStateDir = (rootPath: string) => readOwnedLocalState(rootPath, async (dir) => dir);
@@ -255,17 +254,19 @@ describe("this computer's .dohc/local for a reader on Windows", () => {
     expect(await readOwnedLocalState(workspace.rootPath, settings)).toBe("{}");
   });
 
-  // A refused read, unlike "no saved layout", keeps the window from saving
-  // its defaults over the file.
-  it("refuses a saved-layout read before an open or once it closes", async () => {
+  it("refuses a local-state read before an open or once it closes", async () => {
     const { sessions, workspace, open } = await windowsEngine();
     const local = join(workspace.rootPath, ".dohc", "local");
     await mkdir(local, { recursive: true });
-    await writeFile(join(local, "ui-state.json"), JSON.stringify({ sidebarOpen: true }));
-    expect(await refusal(readUiStateFile(workspace.rootPath))).toBe("not-opened");
+    await writeFile(join(local, "settings.local.json"), JSON.stringify({ privacy: {} }));
+    const readLocalJson = () =>
+      readOwnedLocalState(workspace.rootPath, async (dir) =>
+        dir ? JSON.parse(await readFile(join(dir, "settings.local.json"), "utf8")) : null,
+      );
+    expect(await refusal(readLocalJson())).toBe("not-opened");
     await open();
-    expect(await readUiStateFile(workspace.rootPath)).toEqual({ sidebarOpen: true });
+    expect(await readLocalJson()).toEqual({ privacy: {} });
     await sessions.closeWorkspace(workspace);
-    expect(await refusal(readUiStateFile(workspace.rootPath))).toBe("not-opened");
+    expect(await refusal(readLocalJson())).toBe("not-opened");
   });
 });
