@@ -954,11 +954,12 @@ test("@two-client a waiting editor becomes editable on the server while the owne
                 fixture.ownerText(created!.path),
                 fixture.recipientText(created!.path),
               ]);
-              return { owner, recipient, same: owner === recipient };
+              // The failure shows both copies.
+              return owner === recipient ? "same" : { owner, recipient };
             },
             { timeout: 120_000, intervals: [1000] },
           )
-          .toMatchObject({ same: true });
+          .toBe("same");
         expect(creationOps(await log(fixture.relay))).toHaveLength(1);
       },
     );
