@@ -576,6 +576,8 @@ describe("CLI socket server", () => {
         agentRunSlot?.run.dispatch === "run" && runId === agentRunSlot.run.agentRunId
           ? WORKSPACE_ID
           : undefined,
+      agentRunBySecret: (secret) =>
+        agentRunSlot && agentRunSlot.secret === secret ? agentRunSlot : null,
       // As the desktop finds one: an agent you run in these settings, with
       // the accounts the fixture workspace records for its person.
       async connectedAgent(workspaceId, agentId) {
@@ -2438,9 +2440,11 @@ describe("CLI socket server", () => {
 
       // A depth-0 Room run in this workspace is allowed to set up webhooks and automation host.
       holdRun("active-run", "default", 0);
+      callerRunSecret = RUN_SECRET;
       for (const write of writes)
         expect(await write()).toMatchObject({ ok: true, result: { ok: true } });
       for (const reply of await Promise.all(reads())) expect(reply).toMatchObject({ ok: true });
+      callerRunSecret = undefined;
       agentRunSlot = null;
 
       // An active run in another workspace no longer locks out owner setup or external agents.
@@ -2460,6 +2464,7 @@ describe("CLI socket server", () => {
 
       // An automation-chained run (depth > 0) is still refused.
       holdRun("chained-run", "default", 1);
+      callerRunSecret = RUN_SECRET;
       for (const write of writes) expect(await write()).toMatchObject(refused(RUN_REFUSAL));
       for (const reply of await Promise.all(reads()))
         expect(reply).toEqual({
@@ -2467,6 +2472,7 @@ describe("CLI socket server", () => {
           ok: false,
           error: `dohc: ${RUN_REFUSAL}`,
         });
+      callerRunSecret = undefined;
       agentRunSlot = null;
       unreached();
 
@@ -2496,6 +2502,163 @@ describe("CLI socket server", () => {
             "dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder.",
         });
       unreached();
+    });
+
+    it("resolves caller depth across workspaces without touching unrelated offline folders", async () => {
+      const otherRoot = join(tempRoot, "other-workspace");
+      await mkdir(otherRoot, { recursive: true });
+      const offlineId = "ws-offline";
+      const otherId = "ws-other";
+      const secretA = "1".repeat(64);
+      const secretB = "2".repeat(64);
+      const runA: NonNullable<AgentRunSlot> = {
+        run: {
+          agentId: "default",
+          onBehalfOf: "person-local",
+          agentRunId: "run-a",
+          depth: 0,
+          dispatch: "run",
+        },
+        secret: secretA,
+      };
+      const runB: NonNullable<AgentRunSlot> = {
+        run: {
+          agentId: "default",
+          onBehalfOf: "person-local",
+          agentRunId: "run-b",
+          depth: 1,
+          dispatch: "run",
+        },
+        secret: secretB,
+      };
+      const slots = new Map<string, AgentRunSlot>([
+        [WORKSPACE_ID, runA],
+        [otherId, runB],
+      ]);
+      const multiOptions: CliServerOptions = {
+        ...serverOptions,
+        listWorkspaces: () => [
+          { workspaceId: offlineId, rootPath: join(tempRoot, "missing-drive") },
+          { workspaceId: WORKSPACE_ID, rootPath: workspaceRoot },
+          { workspaceId: otherId, rootPath: otherRoot },
+        ],
+        openWorkspace: async (ws) => ({
+          ...context,
+          workspaceId: ws.workspaceId,
+          rootPath: ws.rootPath,
+        }),
+        connectedAgent: async (_workspaceId, agentId) =>
+          agentId === "terminal"
+            ? {
+                agentId,
+                name: "Terminal",
+                handle: "terminal",
+                requesters: [],
+                unattributedCounts: false,
+              }
+            : null,
+        agentRunSlot: (workspaceId) => {
+          if (workspaceId === offlineId) {
+            const err = Object.assign(new Error("ENOENT: missing offline folder"), {
+              code: "ENOENT",
+              syscall: "realpath",
+            });
+            throw err;
+          }
+          return slots.get(workspaceId) ?? null;
+        },
+        agentRunBySecret: (secret) => {
+          if (secret === secretA) return runA;
+          if (secret === secretB) return runB;
+          return null;
+        },
+        updates: {
+          check: vi.fn(async () => ({
+            checked: true,
+            state: { status: "up-to-date" as const, message: "Up to date" },
+          })),
+          download: vi.fn(async () => ({
+            accepted: true as const,
+            state: { status: "downloading" as const, message: "Downloading" },
+          })),
+          install: vi.fn(async () => ({
+            accepted: true as const,
+            state: { status: "ready" as const, message: "Ready" },
+          })),
+        },
+      };
+
+      const call = async (
+        verb: CliVerb,
+        args: Record<string, unknown>,
+        runSecret?: string,
+        workspaceId?: string,
+      ) =>
+        JSON.parse(
+          await handleCliRequestLine(
+            JSON.stringify({
+              token,
+              protocolVersion: CLI_PROTOCOL_VERSION,
+              verb,
+              args: { actor: "agent", ...args },
+              ...(runSecret === undefined ? {} : { runSecret }),
+              ...(workspaceId === undefined ? {} : { workspaceId }),
+            }),
+            token,
+            multiOptions,
+          ),
+        ) as Record<string, unknown>;
+
+      // Depth-0 run in A targeting B (which holds a depth-1 run) succeeds, and offline X is never touched.
+      expect(await call("webhookList", { cwd: otherRoot }, secretA, otherId)).toMatchObject({
+        ok: true,
+      });
+      expect(
+        await call(
+          "webhookCreate",
+          { cwd: otherRoot, name: "Waitlist", collection: "waitlist" },
+          secretA,
+          otherId,
+        ),
+      ).toMatchObject({ ok: true, result: { ok: true } });
+      expect(await call("updateCheck", { cwd: otherRoot }, secretA, otherId)).toMatchObject({
+        ok: true,
+        result: { ok: true },
+      });
+
+      // Independent external agent targeting B while B holds a depth-1 run succeeds.
+      expect(await call("webhookList", { cwd: otherRoot, agentId: "terminal" })).toMatchObject({
+        ok: true,
+      });
+      expect(await call("updateCheck", { cwd: otherRoot, agentId: "terminal" })).toMatchObject({
+        ok: true,
+        result: { ok: true },
+      });
+
+      // Depth-1 run in B targeting A (another workspace) or outside every workspace is refused,
+      // even if it passes an external agentId.
+      const UPDATE_CHAINED =
+        "Automation-chained agent runs can't check for or download dohc updates.";
+      expect(await call("webhookList", { cwd: workspaceRoot }, secretB, WORKSPACE_ID)).toEqual({
+        protocolVersion: CLI_PROTOCOL_VERSION,
+        ok: false,
+        error: `dohc: ${RUN_REFUSAL}`,
+      });
+      expect(
+        await call("webhookList", { cwd: workspaceRoot, agentId: "terminal" }, secretB),
+      ).toEqual({
+        protocolVersion: CLI_PROTOCOL_VERSION,
+        ok: false,
+        error: `dohc: ${RUN_REFUSAL}`,
+      });
+      expect(await call("updateCheck", { cwd: tempRoot }, secretB)).toMatchObject({
+        ok: true,
+        result: { ok: false, reason: UPDATE_CHAINED },
+      });
+      expect(await call("updateDownload", { cwd: workspaceRoot }, secretB)).toMatchObject({
+        ok: true,
+        result: { ok: false, reason: UPDATE_CHAINED },
+      });
     });
   });
 

@@ -1031,7 +1031,8 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   tool text tells the agent it is a secret. Records a webhook adds are written by whoever posts,
   so the resume, rotate, and delete tool text tells the agent to act only when the person it
   works for asks. That is guidance, not a check. The run refusal reads dohc's own run state, so it
-  doesn't stop another process running as the same OS user from calling the CLI.
+  doesn't stop another process running as the same OS user from calling the CLI (including a runner
+  still exiting after its slot clears, a process a run left behind, or a workspace being forgotten).
 - **Update doors.** The owner's local agents (including Room agents and external agents in owned
   workspaces) can check for and download a dohc update through the CLI and MCP, and restart when no
   agent run is active, by the same functions as the title bar's update button. The device owns the

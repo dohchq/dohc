@@ -499,10 +499,9 @@ async function openForCaller(
   const slot = options.agentRunSlot(workspace.workspaceId);
   // An agent you run is never part of a run, even one whose secret it holds.
   const run = connected ? undefined : provenRun(slot, runSecret);
-  const chainedRun =
-    run !== undefined
-      ? run.depth > 0
-      : (activeRunForSecret(options, runSecret)?.run.depth ?? 0) > 0;
+  const callerSlot =
+    run !== undefined ? slot : runSecret === undefined ? null : options.agentRunBySecret(runSecret);
+  const chainedRun = (callerSlot?.run.depth ?? 0) > 0;
   if ("runId" in request.args && request.args.runId) {
     const runWorkspaceId = options.agentRunWorkspace(request.args.runId);
     // A run id is only a claim unless the request proves it is that run.
@@ -545,20 +544,7 @@ function provenRun(slot: AgentRunSlot, runSecret: string | undefined): CliRunCal
   return {
     agentId: slot.run.agentId,
     runId: slot.run.dispatch === "run" ? slot.run.agentRunId : null,
-    depth: slot.run.depth,
   };
-}
-
-function activeRunForSecret(
-  options: CliServerOptions,
-  runSecret: string | undefined,
-): AgentRunSlot {
-  if (runSecret === undefined) return null;
-  for (const workspace of options.listWorkspaces()) {
-    const slot = options.agentRunSlot(workspace.workspaceId);
-    if (slot && slot.secret !== null && tokenMatches(slot.secret, runSecret)) return slot;
-  }
-  return null;
 }
 
 export function cliPathRejected(reason: string, path: string) {
@@ -1060,11 +1046,8 @@ export function agentRunActive(
 ): boolean {
   const { run, workspaceId, runSecret, chainedRun } = caller;
   if (rule === "ownerSetup" || rule === "update") {
-    if (chainedRun || (run !== undefined && run.depth > 0)) return true;
-    const matched = activeRunForSecret(options, runSecret);
-    if (matched && matched.run.depth > 0) return true;
-    const slot = workspaceId === undefined ? null : options.agentRunSlot(workspaceId);
-    return slot !== null && slot.run.depth > 0;
+    if (chainedRun) return true;
+    return runSecret !== undefined && (options.agentRunBySecret(runSecret)?.run.depth ?? 0) > 0;
   }
   if (rule === "updateRestart") return runSecret !== undefined || options.anyAgentRun();
   if (run !== undefined) return true;

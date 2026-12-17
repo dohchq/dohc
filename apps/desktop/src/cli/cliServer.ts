@@ -573,11 +573,10 @@ export interface CliConnectedAgent {
 // A workspace as the socket opens it, before admission names the writer.
 export type CliOpenedWorkspace = Omit<CliWorkspaceContext, "writer">;
 
-// A run dohc dispatched: its agent, its engine id (null for a self-test), and its chain depth.
+// A run dohc dispatched: its agent, and its engine id (null for a self-test).
 export interface CliRunCaller {
   agentId: string;
   runId: string | null;
-  depth: number;
 }
 
 export interface CliWorkspaceContext extends CliRegistryWorkspace {
@@ -838,6 +837,8 @@ export interface CliServerOptions {
   // Whether an agent run is active in any workspace on this computer.
   anyAgentRun(): boolean;
   agentRunWorkspace(runId: string): string | undefined;
+  // The live run holding this run secret across attached workspaces, or null.
+  agentRunBySecret(runSecret: string): AgentRunSlot;
   // The agent you run with this id in this computer's settings, as it reads
   // and writes in the workspace, or null when no agent you run has the id.
   connectedAgent(workspaceId: string, agentId: string): Promise<CliConnectedAgent | null>;
@@ -2288,7 +2289,7 @@ async function dispatchUpdate(
   const updates = options.updates;
   if (!updates) return { ok: false as const, reason: "Updating dohc is unavailable here." };
   const updateRule = request.verb === "updateRestart" ? "updateRestart" : "update";
-  if (agentRunActive(updateRule, { workspaceId: workspace?.workspaceId, runSecret }, options))
+  if (agentRunActive(updateRule, { runSecret }, options))
     return { ok: false as const, reason: AGENT_RUN_REFUSED[updateRule] };
   if (workspace?.readOnly)
     return {
