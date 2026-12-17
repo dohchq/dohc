@@ -590,7 +590,7 @@ export function createDatasetRoutes(
         if (route.action === "lifecycle") return host.lifecycle(auth, { ...scope, ...page });
         if (route.action === "artifacts") {
           try {
-            return await host.approvedArtifacts(auth, scope);
+            return host.approvedArtifacts(auth, scope);
           } catch (error) {
             // A Collection this server never held is new to it, as the desktop's staging reads a 404.
             if (
