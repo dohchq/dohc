@@ -3,6 +3,7 @@ import {
   type WorkspaceBootstrap,
   type VerifyWorkspaceIdentityResult,
   type ClaimWorkspaceIdentityResult,
+  type InspectWorkspaceIdentityRotationResult,
   type RotateWorkspaceIdentityResult,
   type EnforceWorkspaceIdentityResult,
 } from "./types";
@@ -11,6 +12,7 @@ import { SyncRelayQuotaExceededError } from "./errors";
 import { forgetCollectionFilePresence } from "./collectionFilePresence";
 import { forgetSupersededOrdinaryCheckpoints } from "./ordinaryActivationCheckpoint";
 import { workspaceHasLiveNote } from "./liveDocumentAuthority";
+import { workspaceHasUnwrittenLivePause } from "./liveRoomPauses";
 
 function workspaceIdentityFromRow(row: Record<string, unknown>): WorkspaceSyncIdentity | null {
   const replicationEpoch = row.replication_epoch;
@@ -271,6 +273,71 @@ export function claimWorkspaceIdentity(
   });
 }
 
+function workspaceMaxRelaySeq(storage: StorageContext, workspaceId: string): number {
+  return Number(
+    storage.db
+      .prepare(
+        `SELECT COALESCE(MAX(relay_seq), 0) AS floor
+           FROM sync_relay_log
+           WHERE workspace_id = ?`,
+      )
+      .get(workspaceId)?.floor ?? 0,
+  );
+}
+
+export function inspectWorkspaceIdentityRotation(
+  storage: StorageContext,
+  input: {
+    workspaceId: string;
+    ownerUserId: string;
+    replicationEpoch: string;
+    streamIdentity: string;
+  },
+  liveSessions: ReadonlySet<string>,
+): InspectWorkspaceIdentityRotationResult {
+  return storage.readTx(() => {
+    const row = storage.db
+      .prepare(
+        `SELECT owner_user_id, replication_epoch, stream_identity
+           FROM sync_relay_workspaces
+           WHERE workspace_id = ?`,
+      )
+      .get(input.workspaceId);
+    if (row === undefined || row.owner_user_id !== input.ownerUserId) {
+      return "not-owner";
+    }
+    const current = workspaceIdentityFromRow(row);
+    if (
+      current !== null &&
+      current.replicationEpoch === input.replicationEpoch &&
+      current.streamIdentity === input.streamIdentity
+    ) {
+      return "unchanged";
+    }
+    const targetEpochWasSuperseded =
+      storage.db
+        .prepare(
+          `SELECT 1 AS ok
+             FROM sync_relay_epoch_supersessions
+             WHERE workspace_id = ? AND replication_epoch = ?
+             LIMIT 1`,
+        )
+        .get(input.workspaceId, input.replicationEpoch) !== undefined;
+    if (targetEpochWasSuperseded) {
+      return "epoch-superseded";
+    }
+    if (workspaceHasUnwrittenLivePause(storage, input.workspaceId)) {
+      return "paused-copies";
+    }
+    const maxRelaySeq = workspaceMaxRelaySeq(storage, input.workspaceId);
+    const status =
+      liveSessions.size > 0 || workspaceHasLiveNote(storage, input.workspaceId)
+        ? "live-notes"
+        : "ready";
+    return { status, identity: current, maxRelaySeq };
+  });
+}
+
 export function rotateWorkspaceIdentity(
   storage: StorageContext,
   input: {
@@ -279,6 +346,8 @@ export function rotateWorkspaceIdentity(
     replicationEpoch: string;
     streamIdentity: string;
     rotatedAtMs: number;
+    expectedPreviousIdentity?: WorkspaceSyncIdentity | null;
+    expectedMaxRelaySeq?: number;
   },
   liveSessions: ReadonlySet<string>,
 ): RotateWorkspaceIdentityResult {
@@ -326,8 +395,25 @@ export function rotateWorkspaceIdentity(
     if (targetEpochWasSuperseded) {
       return "epoch-superseded";
     }
+    if (input.expectedPreviousIdentity !== undefined) {
+      const currentIdentity =
+        typeof replicationEpoch === "string" && typeof streamIdentity === "string"
+          ? { replicationEpoch, streamIdentity }
+          : null;
+      const matchesPrevious =
+        currentIdentity === null
+          ? input.expectedPreviousIdentity === null
+          : input.expectedPreviousIdentity !== null &&
+            currentIdentity.replicationEpoch === input.expectedPreviousIdentity.replicationEpoch &&
+            currentIdentity.streamIdentity === input.expectedPreviousIdentity.streamIdentity;
+      if (!matchesPrevious) return "epoch-superseded";
+    }
     if (liveSessions.size > 0 || workspaceHasLiveNote(storage, input.workspaceId))
       return "live-notes";
+    const floor = workspaceMaxRelaySeq(storage, input.workspaceId);
+    if (input.expectedMaxRelaySeq !== undefined && floor > input.expectedMaxRelaySeq) {
+      return "edits-pending";
+    }
     if (typeof replicationEpoch === "string" && typeof streamIdentity === "string") {
       const alreadyRecorded =
         storage.db
@@ -352,15 +438,6 @@ export function rotateWorkspaceIdentity(
         )
         .run(input.workspaceId, replicationEpoch, streamIdentity, Math.trunc(input.rotatedAtMs));
     }
-    const floor = Number(
-      storage.db
-        .prepare(
-          `SELECT COALESCE(MAX(relay_seq), 0) AS floor
-             FROM sync_relay_log
-             WHERE workspace_id = ?`,
-        )
-        .get(input.workspaceId)?.floor ?? 0,
-    );
     storage.db
       .prepare(
         `UPDATE sync_relay_workspaces

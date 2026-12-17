@@ -152,6 +152,7 @@ export function createPhoneMemberLiveSessions(options: {
       drop((s) => s.userId === userId && s.sessionId === sessionId),
     stopPhoneWorkspace: (userId: string, workspaceId: string) =>
       drop((s) => s.userId === userId && s.workspaceId === workspaceId),
+    stopWorkspace: (workspaceId: string) => drop((s) => s.workspaceId === workspaceId),
     deleteAccount: (userId: string, workspaceIds: readonly string[]) =>
       drop((s) => s.userId === userId || workspaceIds.includes(s.workspaceId)),
   };

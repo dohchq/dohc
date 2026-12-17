@@ -1,6 +1,6 @@
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import type { StorageContext } from "./context";
-import type { SqliteDb, SyncRelayShareRow } from "./types";
+import type { SqliteDb, SyncRelayShareRow, SyncRelayStorage } from "./types";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { asRecord, validateUserWritePath } from "@dohc/workspace-core";
@@ -1760,6 +1760,8 @@ function ensureInsideTransaction(
     input.intent === "personal-open" ||
     input.intent === "member-open" ||
     input.intent === "owner-open";
+  if (liveEditors(storage as unknown as SyncRelayStorage).isWorkspaceDraining(workspaceId))
+    throw opening ? new LiveHostingRefusal("document-unavailable") : relayError("edits-pending");
   const full = () =>
     opening
       ? new LiveHostingRefusal("live_host_full")
@@ -2263,6 +2265,22 @@ export function currentServiceHostEnrollments(
     .all(parseWorkspaceId(workspaceId), SERVICE_HOST_MAX_DOCUMENTS + 1);
   if (values.length > SERVICE_HOST_MAX_DOCUMENTS)
     throw new Error("Service host enrollment capacity is damaged.");
+  return values.map(row);
+}
+/** Current-identity enrollments that are still active or undrained, for workspace-wide drain. */
+export function listWorkspaceLiveEnrollmentsForDrain(
+  storage: StorageContext,
+  workspaceId: string,
+): readonly ServiceHostEnrollment[] {
+  storage.captureStanding();
+  const values = storage.db
+    .prepare(
+      `SELECT e.* FROM ${SERVICE_HOST_ENROLLMENTS} e JOIN sync_relay_workspaces w USING(workspace_id)
+       WHERE e.workspace_id=? AND (e.state<>'off' OR e.host_drained_at_ms IS NULL)
+         AND e.replication_epoch=w.replication_epoch AND e.stream_identity=w.stream_identity
+       ORDER BY e.path LIMIT ?`,
+    )
+    .all(parseWorkspaceId(workspaceId), SERVICE_HOST_MAX_DOCUMENTS + 1);
   return values.map(row);
 }
 export class ServiceHostRetirementConflict extends Error {

@@ -51,6 +51,8 @@ import {
 } from "./collectionWriteRoutes";
 import { createHeldDocumentRoutes, type HeldDocumentHost } from "./heldDocumentRoutes";
 import type { LiveRooms } from "./liveRoom";
+import { liveEditors } from "./liveEditors";
+import { parseRoute } from "./relayRoute";
 import { createLiveRoomPauseRoutes } from "./liveRoomPauseRoutes";
 import { createLiveNoteRoutes } from "./liveNoteRoutes";
 import { randomUUID } from "node:crypto";
@@ -223,6 +225,8 @@ export interface CreateSyncRelayHandlerOptions {
   accountSessions?: AccountSessions;
   // The owner's live connections, which a revoke or Show on phone turned off ends before it answers.
   ownerLiveSockets?: () => OwnerLiveSockets | undefined;
+  // All live connections for a workspace across owner, member, link, personal, desktop, and phone routes.
+  liveSockets?: () => { stopWorkspace(workspaceId: string): void } | undefined;
   // The accounts' password fences in Postgres. Absent means personal agents can't sign in here.
   credentialFence?: CredentialFence;
   // This server's VAPID public key. Absent means alerts are unavailable here.
@@ -447,6 +451,7 @@ export function createSyncRelayHandler({
   serverCopies = () => undefined,
   phonePages,
   liveHost,
+  liveSockets,
   accountOperationRateLimiter = createAccountOperationRateLimiter(),
   relayPublicOrigin,
   onWorkspaceCreated,
@@ -810,6 +815,7 @@ export function createSyncRelayHandler({
       refreshMentionAccountNames,
       onWorkspaceCreated,
       Boolean(appPublicationLimits && datasetHost && linkKey && shareWebOrigin),
+      { liveHost, liveRooms, liveSockets },
     );
 
   const respondToWorkspaceBlobs = createWorkspaceBlobRoutes(storage, nowMs);
@@ -2147,7 +2153,20 @@ export function createSyncRelayHandler({
     presence: (request, route, actor) =>
       respondToWorkspacePresence(request, route.workspaceId, actor.userId),
     bootstrap: (request, route, actor) => respondToWorkspaceReplication(request, route, actor),
-    epoch: (request, route, actor) => respondToWorkspaceReplication(request, route, actor),
+    epoch: (request, route, actor) =>
+      respondToWorkspaceReplication(
+        request,
+        route,
+        actor,
+        () => {
+          if (!storage.workspaces.isOwnedBy(route.workspaceId, actor.userId)) throw notFound();
+        },
+        async () => {
+          const current = await resolveActor(request, route.workspaceId);
+          if (current.userId !== actor.userId) throw notFound();
+        },
+        epochArrivalDrainGen.get(request),
+      ),
     gc: (request, route) => respondToWorkspaceBlobs(request, route),
     "share-link-create-atomic": respondToShareCreation,
     "share-link-create": respondToShareCreation,
@@ -2158,6 +2177,9 @@ export function createSyncRelayHandler({
     log: respondToWorkspaceLog,
     "log-coordinate": respondToWorkspaceLog,
   };
+  // Snapshots a workspace's drain generation when an epoch request arrives, before async auth runs,
+  // so an overlapping request delayed in auth cannot rotate past edits drained while it waited.
+  const epochArrivalDrainGen = new WeakMap<Request, number>();
   const dispatchRoute = createRelayDispatch(callers, handlers);
   const dispatch: SyncRelayHandler = async (request) => {
     try {
@@ -2185,6 +2207,20 @@ export function createSyncRelayHandler({
       }
       if (pathname.startsWith("/sync/push/")) {
         return push ? await push(request) : errorResponse(notFound());
+      }
+      if (request.method === "POST") {
+        let parsed: ReturnType<typeof parseRoute> | undefined;
+        try {
+          parsed = parseRoute(request);
+        } catch {
+          // Unknown/invalid routes still flow through dispatchRoute for standard error handling.
+        }
+        if (parsed?.route === "epoch") {
+          epochArrivalDrainGen.set(
+            request,
+            liveEditors(storage).workspaceDrainGeneration(parsed.workspaceId),
+          );
+        }
       }
       return await dispatchRoute(request);
     } catch (error) {

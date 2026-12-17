@@ -432,15 +432,16 @@ export function createNamedLiveProvider(
               if (frame.reason === "admission-unavailable") update.epochs.pop();
               held.awaitingAck = false;
               reason = frame.reason;
+              const backoff =
+                frame.reason === "application-pending" || frame.reason === "admission-unavailable";
               held.retryTimer = setTimeout(
                 () => {
                   held.retryTimer = undefined;
                   void pump(held);
                 },
-                frame.reason === "application-pending" ? held.retryDelayMs : 250,
+                backoff ? held.retryDelayMs : 250,
               );
-              if (frame.reason === "application-pending")
-                held.retryDelayMs = Math.min(10_000, held.retryDelayMs * 2);
+              if (backoff) held.retryDelayMs = Math.min(10_000, held.retryDelayMs * 2);
               notify();
             } else quarantine(frame.reason);
           } else if (frame.kind === "close") {

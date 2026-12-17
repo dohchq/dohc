@@ -3869,7 +3869,7 @@ export async function startServiceLiveHost(options: {
               attached = checked(document.workspaceId),
               driver = activation;
             // Nothing to retire needs no registration: a host that hasn't hosted a note yet has none.
-            if (!candidate) return fence();
+            if (!candidate) return (await fence()) as T;
             check();
             const historyWaits = () => {
               const hosted = attached?.hosted;
@@ -3977,7 +3977,7 @@ export async function startServiceLiveHost(options: {
                       if (wire?.code === "CONFLICT") {
                         // Only the relay's durable fence proves Stop committed.
                         if (storage.serviceActivationRetirementDecision(document, candidate))
-                          return fence();
+                          return (await fence()) as T;
                         throw relayError("restore-in-progress");
                       }
                       if (
@@ -3997,13 +3997,13 @@ export async function startServiceLiveHost(options: {
                       throw error;
                     }
                     if (!blocked || historyWaits()) return "waiting" as const;
-                    return fence({
+                    return (await fence({
                       ...candidate,
                       assertCurrent() {
                         joined.throwIfAborted();
                         current();
                       },
-                    });
+                    })) as T;
                   } finally {
                     if (blocked && !fenced()) await release();
                     if (reconnect) abort();

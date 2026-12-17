@@ -47,7 +47,15 @@ import { liveNoteStanding, normalizeLinkRefusal, opaqueLinkRefusal } from "./lin
 import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity";
 import { createLiveConnectionAdmission } from "./liveConnectionAdmission";
 import { createLiveMembershipRegistry } from "./liveMembership";
-import { createLiveRooms, LiveRoomBindingEndedError, type LiveRooms } from "./liveRoom";
+import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
+import type { OwnerOutboxAdmission } from "./ownerOutboxDelivery";
+import {
+  createLiveRooms,
+  LiveRoomBindingEndedError,
+  LiveRoomTerminalHostError,
+  type LiveRooms,
+} from "./liveRoom";
+import { isObjectMutationFenced } from "./storage/serviceHostEnrollment";
 import { createLiveTickets } from "./liveTickets";
 import { createNamedDesktopLive } from "./namedDesktopLive";
 import type { NamedLiveBrowserHttpLimits } from "./namedLiveBrowserHttp";
@@ -356,6 +364,26 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
               ownerLive?.stopPhoneWorkspace(userId, workspaceId);
               phoneLive?.stopPhoneWorkspace(userId, workspaceId);
               phoneMemberSessions?.stopPhoneWorkspace(userId, workspaceId);
+            },
+          }
+        : undefined,
+    liveSockets: () =>
+      ownerLive ||
+      namedLive ||
+      linkLive ||
+      personalLive ||
+      desktopLive ||
+      phoneLive ||
+      phoneMemberSessions
+        ? {
+            stopWorkspace: (workspaceId) => {
+              ownerLive?.stopWorkspace(workspaceId);
+              namedLive?.stopWorkspace(workspaceId);
+              linkLive?.stopWorkspace(workspaceId);
+              personalLive?.stopWorkspace(workspaceId);
+              desktopLive?.stopWorkspace(workspaceId);
+              phoneLive?.stopWorkspace(workspaceId);
+              phoneMemberSessions?.stopWorkspace(workspaceId);
             },
           }
         : undefined,
@@ -743,26 +771,18 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       policy: namedLiveConfig.validation,
       validate: namedLiveConfig.validate,
       // A room saves as the workspace's owner, whoever is connected.
-      async openSaver(document, signal) {
-        const ownerUserId = storage.workspaces.owner(document.workspaceId);
-        if (!ownerUserId) throw new Error("The workspace has no owner.");
-        const current = storage.resolveCurrentLiveDocumentBinding({
+      openSaver: (document, signal) =>
+        openLiveRoomSaver(
+          {
+            storage,
+            selfHost,
+            captureNative,
+            bounds,
+            validate: namedLiveConfig.validate,
+          },
           document,
-          actor: { kind: "owner", userId: ownerUserId },
-        });
-        // A moved, deleted or replaced file, or an ended lineage, doesn't come back by itself.
-        if (current.kind !== "current")
-          throw current.reason === "stale-document"
-            ? new LiveRoomBindingEndedError()
-            : new Error("The owner's binding is not current.");
-        return captureOwnerLiveFrameHost({
-          authenticatedUserId: ownerUserId,
-          storage,
-          native: await captureNative(current.binding, signal),
-          bounds,
-          validate: namedLiveConfig.validate,
-        });
-      },
+          signal,
+        ),
     });
     // A desktop that hosts its own notes takes each edit itself, so only a session service's notes edit in a room.
     const rooms: LiveRooms = {
@@ -1026,6 +1046,64 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     url: `http://${urlHost}:${boundPort(server)}`,
     close: (closeOptions) => close(closeOptions?.gracePeriodMs),
   };
+}
+
+/**
+ * Opens a live room's owner saver capture, distinguishing permanent/terminal failures (which must
+ * pause with a recovery copy so Stop/Restore/Rotation never deadlock) from genuinely transient
+ * host restarts or mutation fences (which retry with backoff).
+ */
+export async function openLiveRoomSaver(
+  deps: {
+    storage: SyncRelayStorage;
+    selfHost?: Pick<Awaited<ReturnType<typeof startSelfHostedLiveHost>>, "diverged" | "blocked">;
+    captureNative(binding: LiveObjectBinding, signal: AbortSignal): Promise<NamedFrameNativeHost>;
+    bounds: Parameters<typeof captureOwnerLiveFrameHost>[0]["bounds"];
+    validate: OwnerOutboxAdmission["validate"];
+  },
+  document: LiveDocumentKey,
+  signal: AbortSignal,
+) {
+  const { storage, selfHost, captureNative, bounds, validate } = deps;
+  const ownerUserId = storage.workspaces.owner(document.workspaceId);
+  if (!ownerUserId) throw new LiveRoomTerminalHostError("The workspace has no owner.");
+  const current = storage.resolveCurrentLiveDocumentBinding({
+    document,
+    actor: { kind: "owner", userId: ownerUserId },
+  });
+  // A moved, deleted or replaced file, or an ended lineage, doesn't come back by itself.
+  if (
+    (current.kind !== "current" && current.reason === "stale-document") ||
+    !storage.liveRoomLineageIsCurrent(document)
+  )
+    throw new LiveRoomBindingEndedError();
+  // Check terminal host states before treating `host-unavailable` as transient: a diverged store
+  // or terminally blocked note may leave the service daemon detached/stopped.
+  const identity = storage.getWorkspaceIdentity(document.workspaceId);
+  if (selfHost && identity && selfHost.diverged({ workspaceId: document.workspaceId, ...identity }))
+    throw new LiveRoomTerminalHostError("The live editing copy diverged from the relay.");
+  const block = selfHost?.blocked(document);
+  if (block !== undefined && block !== "history-over-budget")
+    throw new LiveRoomTerminalHostError(`The live host blocked this note (${block}).`);
+  if (current.kind !== "current") {
+    if (current.reason !== "host-unavailable")
+      throw new LiveRoomTerminalHostError("The owner's binding is not current.");
+    // `host-unavailable` covers both transient host restarts / mutation fences AND non-self-healing
+    // enrollment states (retired, paused, owner-stopped, identity mismatch, or lapsed Edit grant).
+    if (
+      !storage.serviceHostDocumentEnabled(document) &&
+      !isObjectMutationFenced(storage, document.workspaceId, document.objectId)
+    )
+      throw new LiveRoomTerminalHostError("Live editing for this note has ended.");
+    throw new Error("The live host is unavailable.");
+  }
+  return captureOwnerLiveFrameHost({
+    authenticatedUserId: ownerUserId,
+    storage,
+    native: await captureNative(current.binding, signal),
+    bounds,
+    validate,
+  });
 }
 
 /** An account deletion's steps outside the relay database, in their order. Exported for the test that pins it. */
