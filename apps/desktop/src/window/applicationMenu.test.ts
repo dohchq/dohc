@@ -168,7 +168,7 @@ describe("application menu template", () => {
           ? [
               "Check for updates",
               "Open workspace folder…",
-              "Close tab",
+              "Close",
               "Undo",
               "Redo",
               "Switch between light and dark",

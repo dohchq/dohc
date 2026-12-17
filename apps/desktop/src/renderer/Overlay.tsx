@@ -126,11 +126,15 @@ export function Overlay(props: {
 
   useEffect(() => {
     const id = idRef.current;
-    pushOverlay(id, () => {
-      const held = panelRef.current?.querySelector<HTMLElement>(HELD_FIELD);
-      if (held) held.focus();
-      else onCloseRef.current?.();
-    });
+    pushOverlay(
+      id,
+      () => {
+        const held = panelRef.current?.querySelector<HTMLElement>(HELD_FIELD);
+        if (held) held.focus();
+        else onCloseRef.current?.();
+      },
+      () => onCloseRef.current?.(),
+    );
     return () => removeOverlay(id);
   }, []);
 

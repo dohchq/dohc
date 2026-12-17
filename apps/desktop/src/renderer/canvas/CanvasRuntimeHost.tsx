@@ -15,6 +15,7 @@ import type {
   WorkspaceFileEntry,
   WorkspaceSummary as Workspace,
 } from "../../ipc/bridgeContract";
+import { isEditorMenuCommand } from "../../ipc/channels";
 import { workLinkTarget, type NoticeTarget } from "../../notices/noticeTarget";
 import type { PrivacySettings } from "../../settings/userSettings";
 import { bridge } from "../bridge";
@@ -22,6 +23,7 @@ import { CloudLogin } from "../CloudLogin";
 import { closeHiddenEngineDocs } from "../collab/engineDocLease";
 import { beginCollectionLineageOperation } from "../collections/collectionLineageGate";
 import { advanceCollectionWriteLineage } from "../collections/recordFieldWrites";
+import { sendToFocusedEditor } from "../editor/editorMenuCommands";
 import {
   advanceReopenKey,
   observeLiveSessions,
@@ -32,6 +34,7 @@ import { ExternalLinkConfirm } from "../ExternalLinkConfirm";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { OpenSharedView, shareLevel } from "../OpenSharedView";
 import { dialogPanel, Overlay } from "../Overlay";
+import { closeTopOverlay } from "../overlayStack";
 import { settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { RelayShareDialog, type RelayShareTarget } from "../RelayShareDialog";
 import { addedShareNotice, editCopyAt } from "../shell/shareCopyEdit";
@@ -103,6 +106,11 @@ export interface CanvasDeskCallbacks {
   openCanvasHistory: () => void;
   placeFileOnCanvas: (path: string) => void;
   importFiles: () => void;
+  // Edit > Find with focus outside every editor.
+  openSearch: () => void;
+  // Closes the canvas surface on top that isn't a dialog, such as an
+  // expanded widget. False when none is open.
+  closeTop: () => boolean;
   closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
 }
@@ -989,6 +997,9 @@ function RuntimeInner(props: {
           props.setHomeFilesModal(null);
           return;
         }
+        // ⌘W closes the topmost panel, then an expanded widget, and only then
+        // the window.
+        if (closeTopOverlay() || props.deskRef.current?.closeTop()) return;
         if (bridge().platform === "darwin") {
           void bridge()
             .closeThisWindow()
@@ -1005,7 +1016,10 @@ function RuntimeInner(props: {
       }
       if (command === "import-files") {
         props.deskRef.current?.importFiles();
+        return;
       }
+      if (isEditorMenuCommand(command) && !sendToFocusedEditor(command))
+        props.deskRef.current?.openSearch();
     });
   }, [
     notices.desktopUpdate,
