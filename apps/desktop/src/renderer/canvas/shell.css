@@ -216,6 +216,8 @@
 .cv-panel:has(div > #agents-title) {
   position:relative;
   & > header { position:absolute; top:17px; right:20px; margin:0 }
+  & > header:has(.cv-back) {left:20px;display:flex;pointer-events:none; & button {pointer-events:auto}}
+  &:has(.cv-back) div:has(> #agents-title) {margin-left:100px}
   & > header h2 { display:none }
   & #agents-title { font-size:17px; letter-spacing:-.025em }
   & div:has(> #agents-title) { margin-right:38px }

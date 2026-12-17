@@ -6,12 +6,13 @@ import { ReportsSettings } from "./ReportsSettings";
 import { SettingsSection } from "./SettingRow";
 import { UsageRecordSettings } from "./UsageRecordSettings";
 
-export function ReportsPrivacyDialog(props: {
+export interface ReportsPrivacyProps {
   privacy?: PrivacySettings | null | undefined;
   onChange?: ((privacy: PrivacySettings) => void) | undefined;
   onError(message: string, cause?: unknown, retry?: () => Promise<void>): void;
-  onClose(): void;
-}) {
+}
+
+export function ReportsPrivacyDialog(props: ReportsPrivacyProps & { onClose(): void }) {
   const titleId = useId();
   return (
     <Overlay
@@ -40,32 +41,32 @@ export function ReportsPrivacyDialog(props: {
             <X size={16} aria-hidden />
           </button>
         </div>
-        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">
-          {props.privacy && props.onChange ? (
-            <section aria-labelledby={`${titleId}-reports`}>
-              <h3 id={`${titleId}-reports`} className="m-0 mb-2.5 text-sm font-semibold text-ink">
-                Reports
-              </h3>
-              <SettingsSection>
-                <ReportsSettings
-                  privacy={props.privacy}
-                  onChange={props.onChange}
-                  onError={props.onError}
-                />
-              </SettingsSection>
-            </section>
-          ) : null}
-          <section aria-labelledby={`${titleId}-usage-record`}>
-            <h3
-              id={`${titleId}-usage-record`}
-              className="m-0 mb-2.5 text-sm font-semibold text-ink"
-            >
-              Usage record
-            </h3>
-            <UsageRecordSettings onError={props.onError} />
-          </section>
-        </div>
+        <ReportsPrivacyContent {...props} />
       </div>
     </Overlay>
+  );
+}
+
+export function ReportsPrivacyContent({ privacy, onChange, onError }: ReportsPrivacyProps) {
+  const titleId = useId();
+  return (
+    <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">
+      {privacy && onChange ? (
+        <section aria-labelledby={`${titleId}-reports`}>
+          <h3 id={`${titleId}-reports`} className="m-0 mb-2.5 text-sm font-semibold text-ink">
+            Reports
+          </h3>
+          <SettingsSection>
+            <ReportsSettings privacy={privacy} onChange={onChange} onError={onError} />
+          </SettingsSection>
+        </section>
+      ) : null}
+      <section aria-labelledby={`${titleId}-usage-record`}>
+        <h3 id={`${titleId}-usage-record`} className="m-0 mb-2.5 text-sm font-semibold text-ink">
+          Usage record
+        </h3>
+        <UsageRecordSettings onError={onError} />
+      </section>
+    </div>
   );
 }

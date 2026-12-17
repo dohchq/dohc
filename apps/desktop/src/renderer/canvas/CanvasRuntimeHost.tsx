@@ -1299,14 +1299,10 @@ function RuntimeInner(props: {
           });
         }}
         onShare={openShareTarget}
-        onOpenShare={(opened: OpenedShare) => {
+        onOpenShare={({ shareId, shareCode, share }: OpenedShare) => {
           setDialog("openShare", {
-            resolvedShare: {
-              shareId: opened.shareId,
-              shareCode: opened.shareCode,
-              share: opened.share,
-            },
-            level: shareLevel(opened.share),
+            resolvedShare: { shareId, shareCode, share },
+            level: shareLevel(share),
             path: null,
           });
         }}

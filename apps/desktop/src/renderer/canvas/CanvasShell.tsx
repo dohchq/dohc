@@ -94,6 +94,7 @@ import { CanvasLive } from "./CanvasLive";
 import { CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { CanvasAgents } from "./CanvasAgents";
+import { ReportsPrivacyContent } from "../settings/ReportsPrivacyDialog";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile } from "./CanvasFile";
@@ -479,7 +480,9 @@ function Desk({
   const [sheet, setSheet] = useState<Sheet | null>(null);
   // A remounted overlay takes focus. Wait for sign-in or review to close before restoring Sync.
   if (!sheet && runtime.syncSettings && !runtime.syncSettings.covered) setSheet("settings");
-  const [settingsPage, setSettingsPage] = useState<"agents" | "publish" | "earlier" | null>(null);
+  const [settingsPage, setSettingsPage] = useState<
+    "agents" | "publish" | "earlier" | "privacy" | null
+  >(null);
   const [sheetOwner, setSheetOwner] = useState<string>();
   if (sheetOwner !== id && typeof sheet === "string" && sheet !== "settings" && sheet !== "earlier")
     setSheet(null);
@@ -1154,6 +1157,7 @@ function Desk({
     if (section === "publish" && delivery) return publishRoot ? "Publish app" : "Published apps";
     if (section === "earlier") return "Earlier chats";
     if (section === "sync") return "Sync and sharing";
+    if (section === "privacy") return "Privacy";
     return null;
   }
   const sectionTitle = settingsTitle();
@@ -1944,7 +1948,7 @@ function Desk({
             <Panel
               title={sectionTitle ?? "Settings"}
               back={inSettings}
-              wide={showingAgents || section === "earlier" || section === "sync"}
+              wide={sectionTitle !== null && section !== "publish"}
               close={inSettings ? backToSettings : close}
             >
               {sheet === "settings" && (
@@ -2032,13 +2036,11 @@ function Desk({
                   <button
                     className="cv-row"
                     data-testid="canvas-settings-privacy"
-                    onClick={() => {
-                      close();
-                      runtime.notices.openPrivacy();
-                    }}
+                    onClick={() => setSettingsPage("privacy")}
                   >
                     <Shield size={16} />
                     Privacy
+                    <ChevronRight size={15} />
                   </button>
                   <button
                     className="cv-row"
@@ -2119,6 +2121,9 @@ function Desk({
                 />
               )}
               {section === "sync" && runtime.syncSettings?.content}
+              {section === "privacy" && (
+                <ReportsPrivacyContent {...runtime.notices.privacySettings} />
+              )}
               {section === "earlier" && (
                 <EarlierChats
                   workspaceId={workspaceId}

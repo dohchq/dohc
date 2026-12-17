@@ -51,30 +51,21 @@ export function CanvasSyncSheet(props: {
   const { tab, onTabChange } = props;
   const tabs = (
     <div role="tablist" aria-label="Sync and sharing" className="ml-2 flex items-center gap-1">
-      <button
-        type="button"
-        role="tab"
-        aria-selected={tab === "sync"}
-        data-testid="canvas-sync-tab"
-        onClick={() => onTabChange("sync")}
-        className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
-          tab === "sync" ? "bg-selected text-ink" : "text-muted hover:bg-hover hover:text-ink"
-        }`}
-      >
-        Sync
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={tab === "sharing"}
-        data-testid="canvas-sharing-tab"
-        onClick={() => onTabChange("sharing")}
-        className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
-          tab === "sharing" ? "bg-selected text-ink" : "text-muted hover:bg-hover hover:text-ink"
-        }`}
-      >
-        Sharing
-      </button>
+      {(["sync", "sharing"] as const).map((value) => (
+        <button
+          key={value}
+          type="button"
+          role="tab"
+          aria-selected={tab === value}
+          data-testid={`canvas-${value}-tab`}
+          onClick={() => onTabChange(value)}
+          className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
+            tab === value ? "bg-selected text-ink" : "text-muted hover:bg-hover hover:text-ink"
+          }`}
+        >
+          {value === "sync" ? "Sync" : "Sharing"}
+        </button>
+      ))}
     </div>
   );
   const body = (
