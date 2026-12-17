@@ -150,6 +150,7 @@ export function CanvasFileModal(props: {
         {list ? (
           // Stays mounted under the source view, so Back to list keeps the person's List and view.
           <div
+            hidden={showSchema}
             className={`${showSchema ? "hidden" : "flex"} min-h-0 flex-1 flex-col overflow-hidden`}
           >
             <DatasetList
@@ -248,7 +249,7 @@ function DatasetList(props: {
   // A view names its table's fields, so each List starts from its plain table.
   const [view, setView] = useState(tableView);
   if (!table)
-    return described.value === undefined && !described.error ? (
+    return (described.value === undefined && !described.error) || notList ? (
       <p role="status" className="m-auto text-[13px] text-muted">
         Opening list…
       </p>
@@ -304,7 +305,7 @@ function DatasetList(props: {
 
 // The host's refusal for a path whose descriptor no Collection reads.
 const isNotList = (error: unknown) =>
-  error instanceof Error && /\bCollection reference broken\b/i.test(error.message);
+  error instanceof Error && /(?:^|: Error: )Collection reference broken: /.test(error.message);
 
 function tableView(): CollectionTableView {
   return {

@@ -448,7 +448,10 @@ describe("CanvasFileModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open source" }));
     expect(screen.getByTestId("mock-file-inspector").dataset.path).toBe("Stock/dataset.json");
     expect(screen.getByRole("heading", { name: "dataset.json" })).toBeTruthy();
+    // The List waits out of reach of focus under the source.
+    expect(screen.getByTestId("mock-list").closest("[hidden]")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Back to list" }));
+    expect(screen.getByTestId("mock-list").closest("[hidden]")).toBeNull();
     // Back to list returns to the List the person was on.
     expect(screen.getByTestId("mock-list").dataset.table).toBe("table-2");
     expect(screen.getByRole("tab", { name: "Sales" }).getAttribute("aria-selected")).toBe("true");
@@ -491,7 +494,12 @@ describe("CanvasFileModal", () => {
   it("keeps a Collection it can't reach as a List with Try again, not editable JSON", async () => {
     const dataset = vi
       .fn()
-      .mockRejectedValueOnce(new Error("Couldn't reach the server. Try again when online."))
+      .mockRejectedValueOnce(
+        // A folder name that only contains the refusal's words is not the refusal.
+        new Error(
+          "Error invoking remote method 'desktop:dataset': Error: Couldn't reach the server for Collection reference broken: Stock/dataset.json.",
+        ),
+      )
       .mockResolvedValue({
         kind: "description",
         dataset: { datasetId: "dataset-1", tables: [{ tableId: "table-1", name: "Stock" }] },
