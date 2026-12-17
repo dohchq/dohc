@@ -202,6 +202,10 @@ export const SOCKET_SAMPLES: {
   canvasList: [{}],
   canvasRead: [{}],
   canvasPlace: [{ reference: "A".repeat(43) }],
+  browser: [
+    { request: { action: "status" } },
+    { request: { action: "open", url: "https://example.com/" } },
+  ],
   link: [
     { target: { kind: "path", path: "a.md" } },
     { target: { kind: "group", group: "general" } },

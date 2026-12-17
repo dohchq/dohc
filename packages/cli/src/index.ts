@@ -487,6 +487,12 @@ function buildCliRequest(
         protocolVersion: common.protocolVersion,
         args: { cwd: common.cwd, actor: common.actor, request: command.request },
       };
+    case "browser":
+      return {
+        verb: command.verb,
+        protocolVersion: common.protocolVersion,
+        args: { cwd: common.cwd, actor: common.actor, request: command.request },
+      };
     case "groupCreate":
       return {
         verb: command.verb,

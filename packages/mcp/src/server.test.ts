@@ -549,6 +549,90 @@ describe("share-level tool profiles", () => {
     ]);
   });
 
+  it("maps each browser tool to one browser action and returns a page picture as an image", async () => {
+    const sent: unknown[] = [];
+    const data = Buffer.from("jpeg bytes").toString("base64");
+    const page = {
+      placementId: "card",
+      viewId: "view",
+      canvasId: "canvas",
+      url: "https://shop.example/",
+      title: "Shop",
+      loading: false,
+      profile: "default",
+      failed: null,
+      crashed: false,
+      control: { owner: "agent", ownedByCaller: true, generation: 1 },
+      authPromptPending: false,
+    };
+    const { names, client } = await connectedToolNames({
+      ...base,
+      request: async (request) => {
+        sent.push(request.args);
+        const { action } = (request.args as { request: { action: string } }).request;
+        return action === "snapshot"
+          ? {
+              action,
+              ...page,
+              nodes: [{ role: "button", name: "Buy", ref: "g1s1:e1", depth: 0 }],
+              truncated: false,
+              diagnostics: { console: [], network: [] },
+              screenshot: { mimeType: "image/jpeg", data },
+              untrusted: true,
+            }
+          : { action, ...page };
+      },
+    });
+    expect(names.filter((name) => name.startsWith("dohc_browser_")).sort()).toEqual(
+      ["act", "close", "navigate", "open", "snapshot", "status", "wait"].map(
+        (action) => `dohc_browser_${action}`,
+      ),
+    );
+    const snapshot = (await client.callTool({
+      name: "dohc_browser_snapshot",
+      arguments: { placementId: "card", screenshot: true },
+    })) as {
+      content: { type: string; text?: string; data?: string; mimeType?: string }[];
+      structuredContent: object;
+    };
+    expect(sent.at(-1)).toMatchObject({
+      request: { action: "snapshot", placementId: "card", screenshot: true },
+    });
+    expect(snapshot.content).toEqual([
+      { type: "text", text: expect.not.stringContaining(data) },
+      { type: "image", data, mimeType: "image/jpeg" },
+    ]);
+    expect(snapshot.structuredContent).toMatchObject({ untrusted: true, url: page.url });
+    expect(snapshot.structuredContent).not.toHaveProperty("screenshot");
+    const acted = await client.callTool({
+      name: "dohc_browser_act",
+      arguments: { placementId: "card", act: { kind: "click", ref: "g1s1:e1" } },
+    });
+    expect(acted.content).toHaveLength(1);
+    expect(sent.at(-1)).toMatchObject({
+      request: { action: "act", placementId: "card", act: { kind: "click", ref: "g1s1:e1" } },
+    });
+    // The canvas and the agent come from the run, never from the call.
+    const named = await client.callTool({
+      name: "dohc_browser_status",
+      arguments: { canvasId: "other" },
+    });
+    expect(named.isError).toBe(true);
+    const reopenWithProfile = await client.callTool({
+      name: "dohc_browser_open",
+      arguments: { url: "https://shop.example/", placementId: "card", profile: "incognito" },
+    });
+    expect(reopenWithProfile.structuredContent).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/Omit profile when reopening/u),
+    });
+    expect(sent).toHaveLength(2);
+    for (const shared of ["view", "comment", "edit"] as const) {
+      const { names: offered } = await connectedToolNames({ ...base, shareAccess: shared });
+      expect(offered.filter((name) => name.startsWith("dohc_browser_"))).toEqual([]);
+    }
+  });
+
   it("refuses to invoke a document write tool a comment server never registered", async () => {
     const { client } = await connectedToolNames({ ...base, shareAccess: "comment" });
     const result = (await client.callTool({

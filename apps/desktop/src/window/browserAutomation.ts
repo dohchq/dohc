@@ -68,7 +68,8 @@ export function createBrowserAutomation(deps: {
   const snapshots = new WeakMap<Entry, { generation: number; refs: Map<string, number> }>();
   const refusals = new WeakMap<Entry, number>();
   const blockedLoad = new WeakSet<Entry>();
-  const opening = new Set<string>();
+  // How many opens are loading each page. One that ends leaves the guard up for the others.
+  const opening = new Map<string, number>();
   let taken = 0;
 
   const blocked = (url: string) => isBlockedBrowserAutomationUrl(url, deps.blockedOrigins());
@@ -314,6 +315,10 @@ export function createBrowserAutomation(deps: {
       },
     ) {
       if (!browserViewNavigable(input.url) || blocked(input.url)) throw Error(UNAVAILABLE);
+      if (input.placementId !== undefined && input.profile !== undefined)
+        throw Error(
+          "Omit profile when reopening an existing placementId; it keeps its saved profile.",
+        );
       const { workspaceId, canvasId, placementId: asked, url, profile = "default" } = input;
       // A paused page reopens. One open on a dohc server reads as closed.
       const existing = asked && matching({ workspaceId, canvasId, placementId: asked }).at(-1);
@@ -321,20 +326,69 @@ export function createBrowserAutomation(deps: {
       const owner = deps.findWorkspaceWindow(workspaceId);
       if (!owner) throw Error("Open this workspace window in dohc to open a canvas browser.");
       const ask = { workspaceId, canvasId, url, profile, placementId: asked };
+      const bumpOpening = (key: string) => opening.set(key, (opening.get(key) ?? 0) + 1);
+      const dropOpening = (key: string) => {
+        const left = (opening.get(key) ?? 1) - 1;
+        if (left > 0) opening.set(key, left);
+        else opening.delete(key);
+      };
+      const abandonOpening = (
+        key: string,
+        where: { workspaceId: string; canvasId: string; placementId: string },
+        signal: AbortSignal,
+        error: unknown,
+        entry: Entry | undefined,
+      ) => {
+        if (!signal.aborted || error instanceof BrowserControlError || (opening.get(key) ?? 0) > 1)
+          return;
+        if (entry?.guest && !entry.guest.isDestroyed()) entry.guest.stop();
+        if (!entry || UNCOMMITTED.has(entry.guest?.getURL() ?? "")) {
+          views.send(owner, { kind: "host-close", ...where });
+          for (const pending of forWhere(where)) views.close(pending);
+        }
+      };
       // Admit an already-running page before asking the window to switch canvases.
-      if (existing)
-        return write(existing, { ...input, placementId: existing.placementId }, async (signal) => {
-          check(existing);
-          await views.ask(existing.owner, { kind: "host-open", ...ask }, signal);
-          await follow(existing, "load", signal, input.url);
-          return describe(existing, input.agentId);
-        });
+      if (existing) {
+        const key = `${workspaceId}\n${existing.placementId}`;
+        const where = { workspaceId, canvasId, placementId: existing.placementId };
+        const signal = deadline(input);
+        const overlapping = opening.has(key);
+        if (overlapping) bumpOpening(key);
+        try {
+          return await write(
+            existing,
+            { ...input, placementId: existing.placementId, signal },
+            async (writeSignal) => {
+              check(existing);
+              await views.ask(existing.owner, { kind: "host-open", ...ask }, writeSignal);
+              await follow(existing, "load", writeSignal, input.url);
+              return describe(existing, input.agentId);
+            },
+          );
+        } catch (error) {
+          if (overlapping) abandonOpening(key, where, signal, error, existing);
+          throw error;
+        } finally {
+          if (overlapping) dropOpening(key);
+        }
+      }
       const signal = deadline(input);
-      const placementId = await views.ask(owner, { kind: "host-open", ...ask }, signal);
+      const askedKey = asked ? `${workspaceId}\n${asked}` : undefined;
+      if (askedKey) bumpOpening(askedKey);
+      let placementId: string;
+      try {
+        placementId = await views.ask(owner, { kind: "host-open", ...ask }, signal);
+      } catch (error) {
+        if (askedKey) dropOpening(askedKey);
+        throw error;
+      }
       // The window loads the page itself, so the guard watches it from its first request.
       const key = `${workspaceId}\n${placementId}`;
+      if (key !== askedKey) {
+        if (askedKey) dropOpening(askedKey);
+        bumpOpening(key);
+      }
       const where = { workspaceId, canvasId, placementId };
-      opening.add(key);
       let entry: Entry | undefined;
       try {
         await until(() => matching(where).length > 0, signal);
@@ -353,16 +407,10 @@ export function createBrowserAutomation(deps: {
           true,
         );
       } catch (error) {
-        if (signal.aborted && !(error instanceof BrowserControlError)) {
-          if (entry?.guest && !entry.guest.isDestroyed()) entry.guest.stop();
-          if (!entry || UNCOMMITTED.has(entry.guest?.getURL() ?? "")) {
-            views.send(owner, { kind: "host-close", ...where });
-            for (const pending of forWhere(where)) views.close(pending);
-          }
-        }
+        abandonOpening(key, where, signal, error, entry);
         throw error;
       } finally {
-        opening.delete(key);
+        dropOpening(key);
       }
     },
 

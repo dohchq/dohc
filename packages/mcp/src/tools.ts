@@ -68,6 +68,7 @@ import {
   DatasetAdminRequest,
   DatasetRequest,
 } from "@dohc/cli/dataset";
+import { BROWSER_CAPABILITIES, BrowserRequest } from "@dohc/cli/browser";
 import {
   CLI_PROTOCOL_VERSION,
   APP_PUBLICATION_CAPABILITIES,
@@ -175,6 +176,13 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_list_retained_copies: ["file.retained.list"],
     dohc_delete_retained_copies: ["file.retained.delete"],
     dohc_place_widget: ["canvas.widget.place"],
+    dohc_browser_open: [BROWSER_CAPABILITIES.open],
+    dohc_browser_status: [BROWSER_CAPABILITIES.status],
+    dohc_browser_navigate: [BROWSER_CAPABILITIES.navigate],
+    dohc_browser_snapshot: [BROWSER_CAPABILITIES.snapshot],
+    dohc_browser_act: [BROWSER_CAPABILITIES.act],
+    dohc_browser_wait: [BROWSER_CAPABILITIES.wait],
+    dohc_browser_close: [BROWSER_CAPABILITIES.close],
     dohc_link: ["work.reference.make"],
     dohc_read_change: ["history.read"],
     dohc_list_files: ["file.list"],
@@ -2643,6 +2651,14 @@ export async function readChat(
 
 export function placeWidget(ctx: ToolContext, args: { reference: string; canvas?: string }) {
   return requestCli(ctx, "canvasPlace", args);
+}
+
+// Each dohc_browser_* tool is one action of the browser verb. Cancelling the tool call stops the action.
+export async function browser(ctx: ToolContext, request: BrowserRequest, signal?: AbortSignal) {
+  const parsed = BrowserRequest.safeParse(request);
+  if (!parsed.success)
+    return { ok: false as const, reason: parsed.error.issues[0]?.message ?? "Invalid request." };
+  return requestCli(ctx, "browser", { request: parsed.data }, signal);
 }
 
 // A link to put in a chat message, for exactly one of a chat, thread, message, or path.

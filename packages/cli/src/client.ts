@@ -222,6 +222,7 @@ function responseWaitMs(verb: CliVerb): number | undefined {
     verb === "dataset" ||
     verb === "appPublication" ||
     verb === "ownerAppResponses" ||
+    verb === "browser" ||
     VERSION_CHANGE_VERBS.has(verb)
   )
     return 90_000;
@@ -260,7 +261,9 @@ function readResponseLine(
   const retry = "The upload may still be finishing. Retry with the same idempotencyKey.";
   const cancelled = upload
     ? "Upload cancelled. Retry with the same idempotencyKey."
-    : "Chat wait cancelled.";
+    : verb === "browser"
+      ? "Browser action cancelled."
+      : "Chat wait cancelled.";
   return new Promise((resolveResponse, rejectResponse) => {
     if (signal?.aborted) {
       rejectResponse(new DohcCliError(cancelled));

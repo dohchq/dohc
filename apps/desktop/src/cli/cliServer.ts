@@ -58,6 +58,7 @@ import {
   withRoomLayout,
   type RoomBuild,
 } from "./canvas";
+import { roomBrowser, type CliBrowser } from "./browser";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkTargetInput } from "@dohc/workspace-engine-client/daemon";
@@ -851,6 +852,8 @@ export interface CliServerOptions {
   agentRunSlot(workspaceId: string): AgentRunSlot;
   // Whether an agent run is active in any workspace on this computer.
   anyAgentRun(): boolean;
+  // The driver of canvas web pages, once the windows can show them.
+  browser?(): CliBrowser | undefined;
   agentRunWorkspace(runId: string): string | undefined;
   // The live run holding this run secret across attached workspaces, or null.
   agentRunBySecret(runSecret: string): AgentRunSlot;
@@ -5107,6 +5110,8 @@ async function dispatchAdmitted(
       const { request, context } = admitted;
       if (isChatReadVerb(request.verb)) await notifyRead(options, context, chatReadTarget(request));
       if (request.verb === "watch") return watchMessages(request, context, options, signal);
+      if (request.verb === "browser")
+        return roomBrowser(request.args.request, context, options, signal);
       return withCallerPaths(request, context, (rebased) =>
         dispatchWorkspace(rebased, context, options, completion),
       );

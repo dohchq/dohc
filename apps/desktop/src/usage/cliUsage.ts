@@ -10,6 +10,7 @@ import {
 } from "@dohc/cli/protocol";
 import { DATASET_CAPABILITIES, type DatasetRequest } from "@dohc/cli/dataset";
 import { MEMBERS_CAPABILITIES } from "@dohc/cli/members";
+import { BROWSER_CAPABILITIES } from "@dohc/cli/browser";
 import { CAPABILITIES, type CapabilityId } from "@dohc/workspace-contracts/capabilities";
 import { USAGE_ACTION_IDS } from "@dohc/workspace-contracts/usage";
 import { RENDERER_USAGE_COVERAGE } from "./rendererUsage";
@@ -54,7 +55,9 @@ export function cliCapabilityId(request: CliRequest): CapabilityId {
         ? APP_RESPONSE_CAPABILITIES[request.args.request.action]
         : request.verb === "members"
           ? MEMBERS_CAPABILITIES[request.args.request.action]
-          : CLI_CAPABILITIES[request.verb][0];
+          : request.verb === "browser"
+            ? BROWSER_CAPABILITIES[request.args.request.action]
+            : CLI_CAPABILITIES[request.verb][0];
 }
 
 const DATASET_WRITE_ACTIONS: Readonly<Record<DatasetRequest["action"], boolean>> = {
@@ -135,6 +138,7 @@ type DynamicVerb =
   | "members"
   | "appPublication"
   | "ownerAppResponses"
+  | "browser"
   | "heldNoteChange"
   | "show";
 type StaticLegacyVerb = Exclude<CliVerb, DeclaredVerb | DynamicVerb>;
@@ -241,6 +245,8 @@ export function isCliWriteRequest(request: CliRequest): boolean {
         : APP_PUBLICATION_WRITE_ACTIONS[request.args.request.action];
     case "ownerAppResponses":
       return request.args.request.action !== "list";
+    case "browser":
+      return !["status", "snapshot", "wait"].includes(request.args.request.action);
     case "heldNoteChange":
       return request.args.action !== "review";
     case "show":

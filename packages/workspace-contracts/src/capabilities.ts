@@ -572,6 +572,33 @@ const LISTED_CAPABILITIES = {
   "canvas.widget.place": capability("Place an app or list on a canvas in the owning home.", {
     mcp: { owner: ["dohc_place_widget"] },
   }),
+  "browser.open": capability("Open a web page on the current private Room's canvas.", {
+    mcp: { owner: ["dohc_browser_open"] },
+  }),
+  "browser.status": capability("List the web pages open on the current private Room's canvas.", {
+    mcp: { owner: ["dohc_browser_status"] },
+  }),
+  "browser.navigate": capability("Load another address in a web page on this Room's canvas.", {
+    mcp: { owner: ["dohc_browser_navigate"] },
+  }),
+  "browser.snapshot": capability("Read a web page on this Room's canvas, with a picture.", {
+    mcp: { owner: ["dohc_browser_snapshot"] },
+  }),
+  "browser.act": capability(
+    "Click, type, choose, press or scroll in a web page on this Room's canvas.",
+    {
+      mcp: { owner: ["dohc_browser_act"] },
+    },
+  ),
+  "browser.wait": capability(
+    "Wait for a web page on this Room's canvas to load or show something.",
+    {
+      mcp: { owner: ["dohc_browser_wait"] },
+    },
+  ),
+  "browser.close": capability("Pause a web page on this Room's canvas, keeping its card.", {
+    mcp: { owner: ["dohc_browser_close"] },
+  }),
   "work.reference.make": capability(
     "Make a link to a chat, thread, message, file, app, Collection or record for a chat message.",
     { mcp: { owner: ["dohc_link"] } },

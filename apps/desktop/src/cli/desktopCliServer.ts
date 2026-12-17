@@ -8,6 +8,7 @@ import {
 } from "../workspaces/workspaceHistoryOperations";
 import { CanvasBuildRefusal, type CanvasBuildCheck } from "../workspaces/room";
 import { CliCommandError } from "./socketAdmission";
+import type { CliBrowser } from "./browser";
 import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
 import {
   addInboxItem,
@@ -196,6 +197,8 @@ async function settledMarkdown(rootPath: string, path: string): Promise<string> 
 interface DesktopCliServerDependencies<State> {
   // May an agent build on a Room's canvas, for the canvas verbs (room.ts).
   canvasBuildCheck?: CanvasBuildCheck;
+  // Canvas web pages a Room's agent may use (cli/browser.ts).
+  browser?(): CliBrowser | undefined;
   reads: DeclaredReadHandlers<WorkspaceAuthorityOperation<RegistryEntry, State>, never>;
   heldChanges: import("../workspaces/workspaceHeldChanges").WorkspaceHeldChanges;
   stopWorkspaceSync?(
@@ -1707,6 +1710,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       localUserDisplayName,
       localPersonId,
       agentRunSlot: (workspaceId) => activity.agentRunSlot(workspaceId),
+      ...(dependencies.browser ? { browser: dependencies.browser } : {}),
       agentRunWorkspace: (runId) => activity.agentRunWorkspace(runId),
       agentRunBySecret: (runSecret) => activity.agentRunBySecret(runSecret),
       connectedAgent: async (workspaceId, agentId) => {

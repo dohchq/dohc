@@ -17,6 +17,7 @@ import {
   type OwnerAppPublicationRequest,
 } from "@dohc/cli/app-publication";
 import { OwnerAppResponsesResult, type OwnerAppResponsesRequest } from "@dohc/cli/app-responses";
+import { BrowserResult } from "@dohc/cli/browser";
 import {
   CLI_JSON_SCHEMA_VERSION,
   cliResultSchemas,
@@ -322,6 +323,15 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
   ),
   {
     dohc_place_widget: { cli: "canvasPlace" },
+    dohc_browser_open:
+      "`{ action, placementId, viewId, canvasId, url, title, loading, profile, failed, crashed, control: { owner, ownedByCaller, generation }, authPromptPending }`",
+    dohc_browser_status: "`{ action, pages }`, each page as dohc_browser_open returns it.",
+    dohc_browser_navigate: "the page, as dohc_browser_open returns it.",
+    dohc_browser_snapshot:
+      "the page with `{ nodes: { ref?, role, name?, value?, states?, depth }[], truncated, diagnostics: { console, network }, untrusted: true }`, and an image block when screenshot is true.",
+    dohc_browser_act: "the page, as dohc_browser_open returns it.",
+    dohc_browser_wait: "the page, as dohc_browser_open returns it.",
+    dohc_browser_close: "`{ action, placementId, closed: true }`",
     dohc_link: { cli: "link" },
     dohc_read_share_copy: { cli: "shareCopy" },
     dohc_members: { cli: "members" },
@@ -617,6 +627,12 @@ export async function mcpToolNames(shareAccess?: ShareAccess): Promise<string[]>
 // Why a shared view does not offer a tool that reads. A declared tool carries
 // its own as mcp.notShared. Every other tool it does not offer changes the workspace.
 const NOT_SHARED_READS: Record<string, string> = {
+  dohc_browser_status:
+    "Only the local agent running in the owning home's private Room can use its canvas web pages.",
+  dohc_browser_snapshot:
+    "Only the local agent running in the owning home's private Room can use its canvas web pages.",
+  dohc_browser_wait:
+    "Only the local agent running in the owning home's private Room can use its canvas web pages.",
   dohc_wait_for_messages:
     "The agent inbox belongs to the owning workspace. Shared profiles do not offer this read.",
   dohc_read_operation:
@@ -688,6 +704,13 @@ const HAND_TOOL_GROUPS = {
       "dohc_move_path",
       "dohc_delete_path",
       "dohc_place_widget",
+      "dohc_browser_open",
+      "dohc_browser_status",
+      "dohc_browser_navigate",
+      "dohc_browser_snapshot",
+      "dohc_browser_act",
+      "dohc_browser_wait",
+      "dohc_browser_close",
       "dohc_link",
     ],
   },
@@ -949,6 +972,8 @@ function verbReturns(command: string, name: string, spec: CliVerbSpec): string {
       ),
     );
   }
+  if (command === "browser")
+    return returnsLine(resultShapes(jsonSchema(BrowserResult, "output"), "action", [name]));
   if (command === "app") {
     const responses = APP_RESPONSE_RESULTS[name];
     if (responses)
