@@ -190,7 +190,7 @@ export const identityHues: Record<"light" | "dark", Record<IdentityHue, string>>
 export const drawingPalette = {
   inks: { Graphite: "#203b39", Pine: "#186752", Blue: "#326eac", Vermilion: "#bf4c34" },
   fills: ["transparent", "#a5d8be", "#ffd27b"],
-  paper: "#f2f1ea",
+  paper: "#fbfbf9",
   outline: "#83887f",
   label: "#505549",
   ink: "#252722",
