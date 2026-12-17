@@ -664,12 +664,12 @@ test("DOHC_DRIVE_OPEN_SIGN_UP=1 opens registration only when sign-up allowlist i
       ...baseSettings(),
       DOHC_SIGN_UP_EMAILS: "",
       DOHC_DRIVE_OPEN_SIGN_UP: "1",
-      DOHC_RELAY_ACCOUNT_QUOTA_BYTES: "2147483648",
+      DOHC_RELAY_ACCOUNT_QUOTA_BYTES: "   ",
     },
   });
   await assert.rejects(
     runDrive(options("check"), missingLimits.host),
-    /DOHC_RELAY_ACCOUNT_MAX_WORKSPACES, DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS/,
+    /DOHC_RELAY_ACCOUNT_QUOTA_BYTES, DOHC_RELAY_ACCOUNT_MAX_WORKSPACES, DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS/,
   );
 
   const open = driveHost({

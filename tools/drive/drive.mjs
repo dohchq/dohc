@@ -249,7 +249,7 @@ function checkSettings(options, settings, release, config) {
       "DOHC_RELAY_ACCOUNT_QUOTA_BYTES",
       "DOHC_RELAY_ACCOUNT_MAX_WORKSPACES",
       "DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS",
-    ].filter((name) => !settings[name]);
+    ].filter((name) => !(settings[name] ?? "").trim());
     if (missingLimits.length > 0) {
       errors.push(
         `DOHC_DRIVE_OPEN_SIGN_UP=1 requires account limits. Set ${missingLimits.join(", ")}.`,
