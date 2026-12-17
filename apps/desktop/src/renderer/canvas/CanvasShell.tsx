@@ -2172,7 +2172,7 @@ function Desk({
                         const [one, ...rest] = Array.isArray(chosen) ? chosen : [chosen];
                         close();
                         if (one) void pointWidgetAt(relink, one);
-                        if (rest.length) void ctx.open(rest, at, intent);
+                        if (rest.length) ctx.open(rest, at, intent);
                       },
                     }
                   : ctx
