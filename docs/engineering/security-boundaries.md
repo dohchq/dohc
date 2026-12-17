@@ -518,7 +518,9 @@ attached files. Every other caller, an Owner's App included, attaches only
 files it uploaded itself, so an App that edits a record should leave
 out attachment fields it does not change. Both hosts apply this one rule
 (`attachesOthersFiles` in `dataset-blobs.ts`), which relies on the shared host
-refusing App access whose authority names no App. Both run the same
+refusing App access whose authority names no App. Every file a write can't
+attach, whether another's, expired or unknown, gets the same `file_not_attachable`
+refusal, so the answer never tells which. Both run the same
 [attach cases](../../packages/app-backend-runtime/src/dataset-staging.test-helper.ts).
 
 A published app hears that its Collections changed through a held read:

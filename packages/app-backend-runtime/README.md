@@ -39,7 +39,7 @@ Operations are synchronous. They receive frozen input and a frozen context:
 - `db.query(sql, params)`: returns rows containing JSON scalar values.
 - `db.execute(sql, params)`: returns `{ changes }`.
 - `refuse(code, message)`: refuses the candidate with a bounded public message. Catching the guest exception cannot cancel the refusal.
-- `files.attach(fileId)`: returns admitted file metadata and records its attachment. It does not expose bytes or commit the attachment.
+- `files.attach(fileId)`: returns admitted file metadata and records its attachment. It does not expose bytes or commit the attachment. A file the host didn't admit is refused as `file_not_attachable`, the same for every reason.
 - `localDate(timeZone)`: the date at `nowMs` in an IANA time zone name, such as `Asia/Singapore`, as `YYYY-MM-DD`. Fixed offsets such as `+08:00` are refused.
 - `search.fts(table, query, options)`: in a persistent worker's read-only operation, returns `[{ id, score }]` from a full-text index of the table's text columns, best first. The worker indexes each table in `search.sqlite` on its first search, outside the operation's CPU and time budget, and catches it up from committed changesets. The index never enters checkpoints or the journal. Elsewhere the call refuses as `search_unavailable`.
 - `search.vector(table, column, vector, options)` and `search.hybrid(table, options)`: the same, ranked by cosine similarity from the column's JSON vectors, which the worker keeps in memory up to 32 MiB, or by fusing both searches' ranks.

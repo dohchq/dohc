@@ -835,7 +835,13 @@ function run(
         return fail("File attachment is unavailable.");
       const id = vm.getString(fileId),
         file = request.files.find((file) => file.fileId === id);
-      if (!file) return fail("Unknown app file.");
+      // One answer for every file left out, so a caller can't tell another's file from a missing one.
+      if (!file)
+        return refuseUnlessCaught({
+          code: "file_not_attachable",
+          message:
+            "This file can't be attached. Attach a file you uploaded in the last day, upload it again if it's older, and leave out file fields you aren't changing.",
+        });
       attachedFileIds.add(id);
       return reply(JSON.stringify(file));
     };

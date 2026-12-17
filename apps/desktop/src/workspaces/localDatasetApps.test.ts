@@ -14,6 +14,7 @@ import {
 } from "../../../../packages/app-backend-runtime/src/dataset-staging.test-helper";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { JournalDb } from "@dohc/app-backend-runtime/journal";
+import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import {
   createLocalDatasetHost,
   type LocalDatasetAgent,
@@ -494,44 +495,46 @@ describe("local approved dataset apps", () => {
         run = null;
       }
     };
-    await checkAttachRules(
-      {
-        upload: (uploader, idempotencyKey) =>
-          during(uploader, async () => {
-            const uploaded = (
-              uploader === "owner"
-                ? await f.host.upload({ ...native, ...meta, idempotencyKey, bytes })
-                : await f.host.apps.request(apps[uploader].publicationId, "upload", {
-                    ...meta,
-                    authorityRevision: apps[uploader].authorityRevision,
-                    idempotencyKey,
-                    byteLength: bytes.byteLength,
-                    bytes,
-                  })
-            ) as { file: { fileId: string } };
-            return uploaded.file.fileId;
-          }),
-        attach: (caller, fileId, idempotencyKey) =>
-          during(caller, async () => {
-            const values = { [id(4)]: caller, [id(5)]: fileId };
-            if (caller === "owner" || caller === "agent")
-              return f.host.action({
-                ...native,
-                operationId: id(6),
-                idempotencyKey,
-                input: { values },
-                ...(caller === "agent" ? { agent: { depth: 1 } } : {}),
-              });
-            return (await f.host.apps.request(apps[caller].publicationId, "invoke", {
+    await checkAttachRules({
+      upload: (uploader, idempotencyKey) =>
+        during(uploader, async () => {
+          const uploaded = (
+            uploader === "owner"
+              ? await f.host.upload({ ...native, ...meta, idempotencyKey, bytes })
+              : await f.host.apps.request(apps[uploader].publicationId, "upload", {
+                  ...meta,
+                  authorityRevision: apps[uploader].authorityRevision,
+                  idempotencyKey,
+                  byteLength: bytes.byteLength,
+                  bytes,
+                })
+          ) as { file: { fileId: string } };
+          return uploaded.file.fileId;
+        }),
+      attach: (caller, fileId, idempotencyKey) =>
+        during(caller, async () => {
+          const values = { [id(4)]: caller, [id(5)]: fileId };
+          if (caller === "owner" || caller === "agent")
+            return f.host.action({
+              ...native,
+              operationId: id(6),
+              idempotencyKey,
+              input: { values },
+              ...(caller === "agent" ? { agent: { depth: 1 } } : {}),
+            });
+          // The App's page receives only a named refusal, which the launch route passes on.
+          return (await f.host.apps
+            .request(apps[caller].publicationId, "invoke", {
               authorityRevision: apps[caller].authorityRevision,
               operation: "submit",
               idempotencyKey,
               input: { values },
+            })
+            .catch((error: unknown) => {
+              throw isAppBackendRuntimeError(error) ? error : new Error("Unnamed failure.");
             })) as { replayed: boolean };
-          }),
-      },
-      /App operation failed\./,
-    );
+        }),
+    });
     // Every upload held the same bytes, so the workspace stores them once, named by their hash,
     // until the Collection's delete commits.
     const stored = async () =>
