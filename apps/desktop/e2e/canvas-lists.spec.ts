@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
@@ -234,6 +234,75 @@ test("canvas lists add Status to a calendar and reuse a CLI list in an attached 
     await input.fill("Customers");
     await input.press("Enter");
     await expect(widget(page, "Customers").getByRole("grid")).toBeVisible();
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("canvas Undo brings back a removed table beside another table of the same list, and an unavailable list keeps its widget", async ({}, info) => {
+  test.setTimeout(180_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launch>> | null = null;
+  try {
+    desktop = await launch(workspace);
+    let { page } = desktop;
+    await button(page, "Create folder").click();
+    await createCanvas(page);
+    const searched = await createList(page, "Table", "Stock");
+    await createRecord(searched, "Blue shirt");
+    await page.keyboard.press("Escape");
+    await createRecord(searched, "Red shirt");
+    await page.keyboard.press("Escape");
+    const names = await fieldCells(searched, "Name");
+    await expect(names).toHaveText(["Blue shirt", "Red shirt"]);
+    await searched.getByRole("searchbox", { name: "Search records" }).fill("Blue");
+    await expect(names).toHaveText(["Blue shirt"]);
+
+    // The same list added as a board, then switched to a table, has no saved search.
+    await place(page, "Board", "Stock");
+    const stock = widget(page, "Stock");
+    await expect(stock).toHaveCount(2);
+    await settings(stock.nth(1), "Table", "menuitemradio");
+    await expect(await fieldCells(stock.nth(1), "Name")).toHaveText(["Blue shirt", "Red shirt"]);
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    const before = await stock.nth(0).boundingBox();
+
+    await settings(stock.nth(0), "Remove from canvas");
+    await expect(stock).toHaveCount(1);
+    await button(page.getByTestId("workspace-shell-notice"), "Undo").click();
+    await expect(stock).toHaveCount(2);
+    const searches = stock.getByRole("searchbox", { name: "Search records" });
+    await expect
+      .poll(() => searches.evaluateAll((all) => all.map((e) => (e as HTMLInputElement).value)))
+      .toEqual(expect.arrayContaining(["Blue", ""]));
+    const kept = await searches.evaluateAll((all) =>
+      all.findIndex((e) => (e as HTMLInputElement).value === "Blue"),
+    );
+    const restored = stock.nth(kept);
+    await expect(await fieldCells(restored, "Name")).toHaveText(["Blue shirt"]);
+    expect(await restored.boundingBox()).toEqual(before);
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await page.screenshot({ path: info.outputPath("undo.png") });
+
+    // A widget whose list is gone stays in place as unavailable, with no size to reset to.
+    const root = await page.evaluate(
+      async () => (await window.dohcDesktop!.getWorkspaceRegistry()).workspaces[0]!.rootPath,
+    );
+    await desktop.close();
+    desktop = null;
+    await rename(join(root, "Stock"), join(root, "Stock moved"));
+    desktop = await launch(workspace);
+    page = desktop.page;
+    const gone = page.locator('[data-cv-kind="unavailable"]');
+    await expect(gone).toHaveCount(2, { timeout: 15_000 });
+    await expect(gone.first()).toContainText("This item is unavailable.");
+    await button(gone.first(), "Widget settings").click();
+    await expect(page.getByRole("menuitem", { name: "Zoom to widget" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Reset size" })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("unavailable.png") });
+    await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
+    await expect(gone).toHaveCount(1);
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

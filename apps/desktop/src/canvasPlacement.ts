@@ -62,7 +62,7 @@ const settings = (view: CanvasView | undefined) => JSON.stringify(tableView("", 
 
 /**
  * Put a removed card back, unless it is already there or the same Widget is there with the same
- * saved search, filters and sort. Another card of the same kind keeps none of what this one saved.
+ * saved search, filters and sort. Skipping for any other match would lose what this card saved.
  */
 export function restoreCard(layout: Layout, card: Card): Layout {
   const back = layout.cards.some(
