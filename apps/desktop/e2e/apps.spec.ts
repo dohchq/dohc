@@ -1,4 +1,3 @@
-import { desktopPins } from "../src/testPins";
 import { expect, test, type Locator } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createSocket } from "node:dgram";
@@ -33,7 +32,7 @@ import {
   explorerAppRow,
 } from "./helpers/workspace";
 
-test("@apps Create form keeps the list on cancel, then saves a local form response in that list", async () => {
+test("@apps Create form makes no app on cancel, then saves a local form response in its list", async () => {
   test.setTimeout(150_000);
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -227,6 +226,20 @@ test("@apps keeps preview frames from loading workspace files", async () => {
         img.onerror = () => resolve("blocked");
         img.src = url;
       });
+    // A sandboxed frame inside the desktop window shares its session and policy, so only the
+    // check on who asks keeps workspace files from it. It runs before the window's own load,
+    // which would otherwise leave it a cached copy of the image.
+    await page.evaluate(() => {
+      const frame = document.createElement("iframe");
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.dataset.testid = "inner-probe";
+      frame.srcdoc = "<!doctype html><title>Inner</title>";
+      document.body.append(frame);
+    });
+    const inner = await (await page.getByTestId("inner-probe").elementHandle())!.contentFrame();
+    await expect.poll(() => inner!.evaluate(() => document.title)).toBe("Inner");
+    expect(await inner!.evaluate(loadImage, secretUrl)).toBe("blocked");
+    await page.getByTestId("inner-probe").evaluate((frame) => frame.remove());
     expect(await page.evaluate(loadImage, secretUrl)).toBe("loaded");
 
     // The same probe runs in an HTML file's preview and in an approved app: neither its own
