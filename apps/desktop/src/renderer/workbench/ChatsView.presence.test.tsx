@@ -77,8 +77,6 @@ const bridgeMock = {
   createChatChannel: vi.fn(),
   startChannelThread: vi.fn(),
   setChatReaction: vi.fn(),
-  directConversations: vi.fn(),
-  onDirectChanged: vi.fn(() => () => {}),
   onWorkspaceActivity: vi.fn(),
 };
 
@@ -107,8 +105,6 @@ beforeEach(() => {
     sessionKey: "session-a",
     relay: { state: "answered" as const, granted: [], received: [], removed: [] },
   });
-  // Signed out of direct messages.
-  bridgeMock.directConversations.mockResolvedValue({ available: false });
   vi.stubGlobal("dohcDesktop", bridgeMock);
 });
 

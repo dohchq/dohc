@@ -59,7 +59,6 @@ import {
   PausedDispatchLine,
   dispatchAnnouncement,
 } from "./ChatsControls";
-import { DirectConversationView, DirectPeopleSection, NewDirectMessage } from "./DirectMessages";
 import { type ShareListing, type ShareReadFailure } from "./chatShareLanes";
 import { useChatList, type ChatListOpening } from "./chatList";
 import {
@@ -70,7 +69,6 @@ import {
   SectionActionButton,
   SectionLabel,
 } from "../ui/controls";
-import { useDirectConversations } from "./directConversations";
 import { PendingState } from "../ui/PendingState";
 import { SEGMENT_TRACK, segmentOption } from "../ui/SegmentedControl";
 import { chatViews, keepChatView, type ChatViewCache, type GroupLane } from "./chatViewCache";
@@ -518,9 +516,6 @@ export function ChatsView(props: {
   // What a change card's Apply or Undo did, when it finishes after the chat closed.
   onNotice?: (message: string, undo?: () => void) => void;
   onClearError?: (identity: string) => void;
-  // The title bar names the server as the problem. Direct messages need the
-  // server, so their list then files no notice of its own.
-  serverNamed?: boolean;
   // A bookmark's page was archived, so an earlier refusal to archive it is over.
   onBookmarkArchived?: (path: string) => void;
   // Removing a member is undoable for a while. The shell shows that notice
@@ -598,8 +593,6 @@ export function ChatsView(props: {
   onOpenInTab?: (nav: ChatsNav) => void;
   // Closes this page's own tab, such as New message once its conversation opens in a tab of its own.
   onCloseTab?: () => void;
-  // The name saved with a direct conversation's tab, for its header until the list reads.
-  savedDirectName?: (conversationId: string) => string | undefined;
   // Opens a Settings section, for a state whose next step lives there.
   onOpenSettings?: (section: "cloud" | "members") => void;
   // Active editor destination, used by a persistent panel navigator to mark
@@ -712,20 +705,10 @@ export function ChatsView(props: {
   // A page that opens from the cached list reads the list again once it has opened.
   const cachedChannelsAtMount = useRef(initialCachedOverview?.channels ?? null);
   const viewCache = chatViews(props.viewCache, workspaceId);
-  // A direct conversation's page, or New message's. Direct messages live on
-  // the account's server, so this page neither reads nor waits for the
-  // workspace's own chats, which main refuses where nothing records.
-  const pageTarget = parseTab(props.editorTabPath ?? null);
-  const directPage =
-    conversationSurface &&
-    (props.initialNav?.level === "direct" ||
-      props.initialNav?.level === "direct-new" ||
-      (pageTarget?.kind === "chat" &&
-        (pageTarget.target.kind === "dm" || pageTarget.target.kind === "new")));
   // Page variant: cap the list-like surfaces at the thread column's width.
   const pageColumn = variant === "page" ? "mx-auto w-full max-w-[640px]" : "";
   // Full Chats (tab://chats) mounts the directory rail beside Posts so Groups,
-  // invitations, direct messages, Agents, and Archived stay reachable without a
+  // invitations, Agents, and Archived stay reachable without a
   // separate left-rail Chats panel.
   const showDirectory = variant === "page" && props.editorTabPath === CHATS_TAB_PATH;
   const initialNavRef = useRef(props.initialNav);
@@ -984,8 +967,8 @@ export function ChatsView(props: {
     viewCache,
     onError: props.onError,
   });
-  // Direct messages moved to the account's server. A workspace's older
-  // person-to-person chats have no place to open any more, so Home leaves them out.
+  // A workspace's older person-to-person chats have no place to open, so Home
+  // leaves them out.
   const homeFeed = useMemo(
     () => personalFeed.filter((item) => item.channel?.kind !== "dm"),
     [personalFeed],
@@ -1126,19 +1109,17 @@ export function ChatsView(props: {
     setBookmarkBusy(new Set());
     // The list opened on the same choice when this visit's store was made.
     const { cached, partialGroup, completeChannel } = visitOpening();
-    if (!directPage) {
-      // A page with a cached list or complete seed opens its conversation first, then
-      // refreshes in the background; an uncached partial Group stub hydrates locally first.
-      if (completeChannel) {
-        localOnlyHydrated.current = true;
-      } else if (partialGroup) {
-        localOnlyHydrated.current = true;
-        void askList("local");
-      } else if (!(conversationSurface && cached)) {
-        void askList();
-      }
-      void refreshBookmarks();
+    // A page with a cached list or complete seed opens its conversation first, then
+    // refreshes in the background; an uncached partial Group stub hydrates locally first.
+    if (completeChannel) {
+      localOnlyHydrated.current = true;
+    } else if (partialGroup) {
+      localOnlyHydrated.current = true;
+      void askList("local");
+    } else if (!(conversationSurface && cached)) {
+      void askList();
     }
+    void refreshBookmarks();
     return () => {
       liveToken.current += 1;
       resetForWorkspace();
@@ -1150,7 +1131,6 @@ export function ChatsView(props: {
   }, [
     askList,
     conversationSurface,
-    directPage,
     refreshBookmarks,
     resetForWorkspace,
     resetGroupForm,
@@ -1589,9 +1569,7 @@ export function ChatsView(props: {
         ? `thread:${nav.thread.id}`
         : nav.level === "channel"
           ? `channel:${nav.channel.id}`
-          : nav.level === "direct"
-            ? `direct:${nav.conversationId}`
-            : nav.level
+          : nav.level
     }`,
     setup: props.agentSetup,
     dispatch: nav.level === "thread" ? dispatchState : NEW_CONVERSATION,
@@ -2093,23 +2071,6 @@ export function ChatsView(props: {
     [nav.level, toggleInView],
   );
 
-  // Direct messages live on the account's server, so opening one only
-  // navigates: DirectConversationView and NewDirectMessage read what they show.
-  const openDirect = useCallback(
-    (target: Extract<ChatsNav, { level: "direct" | "direct-new" }>) => {
-      liveToken.current += 1;
-      focusedMessageJump.current = null;
-      setNav(target);
-    },
-    [],
-  );
-  // The tab shows the people's names once the conversation list knows them.
-  const setDirectTitle = useCallback((title: string) => {
-    setNav((current) =>
-      current.level === "direct" && current.title !== title ? { ...current, title } : current,
-    );
-  }, []);
-
   const openFeed = useCallback(() => {
     const target: ChatsNav = { level: "feed" };
     if (sidebarNavigator && props.onOpenInTab) {
@@ -2129,9 +2090,7 @@ export function ChatsView(props: {
   }, []);
 
   const openConversation = useCallback(
-    (
-      next: Extract<ChatsNav, { level: "channel" | "thread" | "direct" | "direct-new" | "feed" }>,
-    ) => {
+    (next: Extract<ChatsNav, { level: "channel" | "thread" | "feed" }>) => {
       const target = canonicalChatsNav(
         next.level === "channel" || next.level === "thread"
           ? { ...next, channel: listedChannel(next.channel, latestChannels.current) }
@@ -2155,12 +2114,11 @@ export function ChatsView(props: {
       else if (target.level === "thread") {
         void openThread(target.channel, target.thread, target.focusMessageId);
         if (target.answer) answerPost(target.thread, target.answer);
-      } else if (target.level === "direct" || target.level === "direct-new") openDirect(target);
+      }
     },
     [
       answerPost,
       openChannel,
-      openDirect,
       openFeed,
       openThread,
       props.onNavCommand,
@@ -2230,11 +2188,10 @@ export function ChatsView(props: {
   // mount (the ref guard): workspace switches and later navigation never
   // re-apply a stale seed.
   useEffect(() => {
-    if (seededRef.current || (overview.status !== "ready" && !directPage)) return;
+    if (seededRef.current || overview.status !== "ready") return;
     // A page opened from the cached list, whose own read the workspace reset left to this seed.
     const fromCachedList =
       conversationSurface &&
-      !directPage &&
       overview.status === "ready" &&
       overview.channels === cachedChannelsAtMount.current;
     let seed = props.initialNav;
@@ -2275,10 +2232,6 @@ export function ChatsView(props: {
         return;
       }
       seed = channel ? { level: "channel", channel } : { level: "channels" };
-    } else if (!seed && target?.kind === "dm") {
-      seed = { level: "direct", conversationId: target.id };
-    } else if (!seed && target?.kind === "new") {
-      seed = { level: "direct-new" };
     }
     seed ??= variant === "page" ? { level: "feed" } : undefined;
     if (seed) seed = canonicalChatsNav(seed);
@@ -2290,7 +2243,7 @@ export function ChatsView(props: {
         void openChannel(seed.channel, seed.lane, seed.focusMessageId, seed.focusThreadId);
       else if (seed.level === "thread") {
         void openThread(seed.channel, seed.thread, seed.focusMessageId);
-      } else if (seed.level === "direct" || seed.level === "direct-new") openDirect(seed);
+      }
     }
     const drafts = props.initialDrafts;
     if (drafts) {
@@ -2318,8 +2271,6 @@ export function ChatsView(props: {
     askList,
     conversationSurface,
     openChannel,
-    directPage,
-    openDirect,
     openFeed,
     openThread,
     overview.status,
@@ -2641,9 +2592,6 @@ export function ChatsView(props: {
   //    a plain local channel wireId === channel.id. A thread keys on its own
   //    id, which is already cross-machine, so typing in one thread never
   //    shows in a sibling thread.
-  //
-  // A direct conversation lives on the account's server, not in a workspace,
-  // so it has no workspace presence.
   const activeChannel = nav.level === "channel" || nav.level === "thread" ? nav.channel : null;
   const activeJoined = activeChannel ? joinedFor(activeChannel) : null;
   const activeWireId = activeChannel ? (activeChannel.wireId ?? activeChannel.id) : null;
@@ -3395,8 +3343,6 @@ export function ChatsView(props: {
       // Home's rows stay: the nav lists agents shared by other people from them, and
       // opening Home again reloads them before it paints.
       void askList();
-    } else if (nav.level === "direct" || nav.level === "direct-new") {
-      setNav({ level: "channels" });
     }
   }, [askList, nav, openChannel, props.onNavCommand]);
 
@@ -3630,44 +3576,6 @@ export function ChatsView(props: {
     refreshForActivity();
   };
 
-  if (nav.level === "direct-new") {
-    return (
-      <NewDirectMessage
-        workspaceId={workspaceId}
-        memberId={nav.memberId}
-        variant={variant}
-        onBack={conversationSurface ? undefined : goBack}
-        onError={props.onError}
-        onClearError={props.onClearError}
-        serverNamed={props.serverNamed}
-        onOpenSettings={props.onOpenSettings}
-        onOpenConversation={(conversationId, title) => {
-          // The conversation takes a tab of its own, so New message's has done its job. It closes after,
-          // so a group holding only New message keeps the conversation. The composer's focus makes its group active.
-          openConversation({ level: "direct", conversationId, title });
-          if (conversationSurface && props.editorTabPath && props.onOpenInTab) props.onCloseTab?.();
-        }}
-      />
-    );
-  }
-
-  if (nav.level === "direct") {
-    return (
-      <DirectConversationView
-        key={nav.conversationId}
-        conversationId={nav.conversationId}
-        variant={variant}
-        onBack={conversationSurface ? undefined : goBack}
-        onTitle={setDirectTitle}
-        savedName={props.savedDirectName?.(nav.conversationId)}
-        onOpenSettings={props.onOpenSettings}
-        onError={props.onError}
-        onClearError={props.onClearError}
-        serverNamed={props.serverNamed}
-      />
-    );
-  }
-
   const otherWorkspaces =
     variant === "panel" && !conversationSurface
       ? (props.workspaces ?? []).filter(
@@ -3735,8 +3643,6 @@ export function ChatsView(props: {
     props.selectedNav?.level === "channel" || props.selectedNav?.level === "thread"
       ? props.selectedNav.channel.id
       : null;
-  const selectedConversationId =
-    props.selectedNav?.level === "direct" ? props.selectedNav.conversationId : null;
 
   // Archived chats leave their sections for Archived at the bottom. A new
   // message never brings one back; Archived goes bold and counts it instead.
@@ -3929,21 +3835,6 @@ export function ChatsView(props: {
           </ul>
         </div>
       ) : null}
-      {/* Direct messages belong to the account, so every workspace lists them. */}
-      <DirectPeopleSection
-        selectedConversationId={selectedConversationId}
-        onOpen={(conversationId, title) =>
-          openConversation({ level: "direct", conversationId, title })
-        }
-        // New message picks from this workspace's members. Once the membership ended,
-        // the server lists none to this account, so only the existing conversations stay.
-        {...(props.joinedWorkspace?.ended
-          ? {}
-          : { onNew: () => openConversation({ level: "direct-new" }) })}
-        onError={props.onError}
-        onClearError={props.onClearError}
-        serverNamed={props.serverNamed}
-      />
       {/* Agents cannot run in a joined workspace yet, so it lists none. */}
       {!inJoinedWorkspace &&
       (agentChats.length > 0 || props.userSettings || otherAgents.length > 0) ? (
@@ -4065,10 +3956,6 @@ export function ChatsView(props: {
             New Group
           </GhostButton>
         ) : null}
-        {/* New message picks from this workspace's members, as People's does. */}
-        {props.joinedWorkspace?.ended ? null : (
-          <FeedNewMessage onNew={() => openConversation({ level: "direct-new" })} />
-        )}
         {archivedCount > 0 ? (
           <GhostButton
             size="toolbar"
@@ -5354,18 +5241,5 @@ export function ChatsView(props: {
       <div className={`min-h-0 flex-1 overflow-y-auto ${pageColumn}`}>{renderDirectoryNav()}</div>
       {chatOverlays}
     </div>
-  );
-}
-
-// Its own component, so a direct message list change re-renders this button
-// and not the whole Chats view. People shows nothing while signed out.
-function FeedNewMessage(props: { onNew: () => void }) {
-  const status = useDirectConversations().state.status;
-  if (status === "signed-out" || status === "loading") return null;
-  return (
-    <GhostButton size="toolbar" data-testid="chats-feed-new-message" onClick={props.onNew}>
-      <MessageSquare size={14} aria-hidden />
-      New message
-    </GhostButton>
   );
 }

@@ -302,10 +302,8 @@ type DemoDesktopBridge = Pick<
   | "listChatUnread"
   | "listChatChannelShares"
   | "listJoinedSharedChannels"
-  | "directConversations"
   | "workspaceMembers"
   | "listPersonalChatFeed"
-  | "onDirectChanged"
   | "listChannelThreads"
   | "listChatMessages"
   | "getChatThreadRevision"
@@ -875,18 +873,11 @@ const demoBridge = {
   async listJoinedSharedChannels(payload: { channelWireIds: readonly string[] }) {
     return { joined: answerDemoJoinedLane(payload.channelWireIds) };
   },
-  // The demo is signed out, so Chats shows no People section.
-  async directConversations() {
-    return { available: false as const };
-  },
   async workspaceMembers() {
     return { status: "refused" as const };
   },
   async listPersonalChatFeed() {
     return { items: demoFeed(chat()) };
-  },
-  onDirectChanged() {
-    return () => {};
   },
   async listChannelThreads(payload: { channelId: string; lane?: "posts" | "chat" }) {
     const current = chat();

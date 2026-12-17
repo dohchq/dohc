@@ -149,18 +149,6 @@ export const bridgeMock = {
   orderAgents: vi.fn(),
   listChatReactions: vi.fn(),
   setChatReaction: vi.fn(),
-  directConversations: vi.fn(),
-  directHistory: vi.fn(),
-  directResolve: vi.fn(),
-  directStart: vi.fn(),
-  directSend: vi.fn(),
-  directUploadAttachment: vi.fn(),
-  directDeleteStagedAttachment: vi.fn(),
-  directDownloadAttachment: vi.fn(),
-  directDeleteAttachment: vi.fn(),
-  directMarkRead: vi.fn(),
-  directBlock: vi.fn(),
-  onDirectChanged: vi.fn(),
   workspaceMembers: vi.fn(),
   chatDispatchStateForThread: vi.fn(),
   stopAgentRun: vi.fn(),
@@ -424,8 +412,6 @@ beforeEach(() => {
     viewerAuthorId: "you@example.com",
   });
   // Signed out by default: Chats shows no People section.
-  bridgeMock.directConversations.mockResolvedValue({ available: false });
-  bridgeMock.onDirectChanged.mockImplementation(() => () => undefined);
   // main scopes the joined lane to what the caller named; so does this. The
   // underlying mocks still record every call, so payload assertions and
   // mockImplementation stay exactly as they were.

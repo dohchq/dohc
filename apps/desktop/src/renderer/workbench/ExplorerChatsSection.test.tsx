@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { DirectConversation } from "@dohc/security-contract/direct-messages";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChatUnreadRow } from "../../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
@@ -12,51 +11,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function directMessages(initial: DirectConversation[] = []) {
-  let conversations = initial;
-  let onChanged: (() => void) | undefined;
-  const readConversations = vi.fn(async () => ({
-    available: true,
-    viewerId: "viewer",
-    scope: "server",
-    conversations,
-  }));
-  vi.stubGlobal("dohcDesktop", {
-    directConversations: readConversations,
-    onCloudSessionChanged: () => () => {},
-    onDirectChanged: (listener: () => void) => {
-      onChanged = listener;
-      return () => {
-        onChanged = undefined;
-      };
-    },
-  });
-  const change = async (next: DirectConversation[]) => {
-    conversations = next;
-    await act(async () => onChanged?.());
-  };
-  return Object.assign(change, { readConversations });
-}
-
-function dm(
-  conversationId: string,
-  name: string,
-  unread: number,
-  blocked = false,
-): DirectConversation {
-  return {
-    conversationId,
-    person: { personId: conversationId, name, blocked },
-    last: {
-      seq: 1,
-      messageId: "message",
-      authorId: conversationId,
-      authorName: name,
-      body: "Hi",
-      createdAtMs: 1,
-    },
-    unread,
-  };
+function stubBridge() {
+  vi.stubGlobal("dohcDesktop", { onCloudSessionChanged: () => () => {} });
 }
 
 function group(id: string, title: string, unreadCount = 1) {
@@ -84,7 +40,7 @@ function input(overrides: Partial<ExplorerChatsSectionProps> = {}): ExplorerChat
 const rows = () => screen.getAllByTestId("explorer-chat-row");
 
 it("lists every eligible chat in the full-height panel with unread first and All chats open action", async () => {
-  directMessages([dm("blocked", "Blocked person", 4, true), dm("friend", "Sam", 3)]);
+  stubBridge();
   const props = input({
     chats: [
       ...Array.from({ length: 8 }, (_, i) => group(`group-${i}`, `Group ${i + 1}`)),
@@ -128,7 +84,7 @@ it("lists every eligible chat in the full-height panel with unread first and All
   });
   await renderSection(props);
 
-  expect(rows()).toHaveLength(14);
+  expect(rows()).toHaveLength(12);
   const groupRow = screen.getByRole("button", { name: /^Group 8/ });
   expect(within(groupRow).getByRole("img", { name: "Unread" })).toBeTruthy();
   expect(within(groupRow).queryByRole("img", { name: "1 unread" })).toBeNull();
@@ -140,8 +96,6 @@ it("lists every eligible chat in the full-height panel with unread first and All
   expect(screen.getByRole("button", { name: "Selected Group" }).getAttribute("aria-current")).toBe(
     "page",
   );
-  expect(screen.getByRole("img", { name: "3 unread" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Blocked person" })).toBeTruthy();
   const beside = screen.getByRole("button", { name: "Read Group" });
   expect(beside.hasAttribute("aria-current")).toBe(false);
   expect(beside.title).toContain("In side panel");
@@ -160,7 +114,7 @@ it("lists every eligible chat in the full-height panel with unread first and All
 });
 
 it("leaves the invitation to start a chat in the directory while All chats is open", async () => {
-  directMessages();
+  stubBridge();
   await renderSection(
     input({ activeChatPath: CHATS_TAB_PATH, onNewGroup: vi.fn(), onAddAgent: vi.fn() }),
   );
@@ -175,7 +129,7 @@ it("adds, renames, and clears a running mark as its chats change", async () => {
     title: "Project one",
     unreadCount: 0,
   };
-  directMessages();
+  stubBridge();
   const props = input();
   const view = await act(async () => render(<ExplorerChatsSection {...props} chats={[chat]} />));
   expect(screen.getByText("Project one")).toBeTruthy();
@@ -197,7 +151,7 @@ async function renderSection(props: ExplorerChatsSectionProps) {
 }
 
 it("gives a chat row Mark as read and Archive, as the Chats tab does", async () => {
-  directMessages();
+  stubBridge();
   const setChatArchived = vi.fn(async () => ({}));
   const listChannelThreads = vi.fn(async ({ lane }: { lane: string }) => ({
     threads: lane === "chat" ? [{ id: "thread-1", unreadCount: 2, messageCount: 5 }] : [],
@@ -246,14 +200,16 @@ it("gives a chat row Mark as read and Archive, as the Chats tab does", async () 
 });
 
 it("filters by displayed name, opens a single match, and clears with Escape", async () => {
-  directMessages([dm("friend", "Sam", 1)]);
-  const props = input({ chats: [group("road", "Roadmap")] });
+  stubBridge();
+  const props = input({ chats: [group("road", "Roadmap"), group("sam", "Sam")] });
   await renderSection(props);
   const search = screen.getByRole("searchbox", { name: "Find a chat" });
   fireEvent.change(search, { target: { value: " SAM " } });
   expect(rows()).toHaveLength(1);
   fireEvent.keyDown(search, { key: "Enter" });
-  expect(props.onOpenChat).toHaveBeenCalledWith(expect.objectContaining({ level: "direct" }));
+  expect(props.onOpenChat).toHaveBeenCalledWith(
+    expect.objectContaining({ level: "channel", channel: expect.objectContaining({ id: "sam" }) }),
+  );
   fireEvent.change(search, { target: { value: "missing" } });
   expect(screen.getByText("No matching chats")).toBeTruthy();
   fireEvent.keyDown(search, { key: "Escape" });
@@ -261,7 +217,7 @@ it("filters by displayed name, opens a single match, and clears with Escape", as
 });
 
 it("only offers available creation actions in the empty panel", async () => {
-  directMessages();
+  stubBridge();
   const onNewGroup = vi.fn();
   await renderSection(input({ onNewGroup }));
   expect(screen.queryByText("Add an agent")).toBeNull();
