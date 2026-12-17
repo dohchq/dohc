@@ -10,7 +10,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -485,6 +487,15 @@ function sameStringList(a: readonly string[], b: readonly string[]) {
   return true;
 }
 
+function bump(set: Dispatch<SetStateAction<Record<string, number>>>, paths: readonly string[]) {
+  if (paths.length)
+    set((before) => {
+      const after = { ...before };
+      for (const p of paths) after[p] = (before[p] ?? 0) + 1;
+      return after;
+    });
+}
+
 function Desk({
   workspace,
   settings,
@@ -607,6 +618,8 @@ function Desk({
   const focused = useCallback(() => setFocusRoom(undefined), []);
   const [revision, setRevision] = useState(0);
   const [changedFiles, setChangedFiles] = useState<Record<string, number>>({});
+  // The Library preview of a file also rereads once the file is gone.
+  const [goneFiles, setGoneFiles] = useState<Record<string, number>>({});
   const recovery = recoveries.find((r) => r.draft.id === id);
   const [later, setLater] = useState<string>();
   const review =
@@ -770,9 +783,11 @@ function Desk({
     const inUse = active && target.canvas === id ? appKey(target.canvas, active) : null;
     setRunning((before) => startView(before, target, limit, inUse));
   }
-  // A widget's file rereads once the lookup says where the file is now, so a
-  // widget whose file moved shows Unavailable without a read error first. The
-  // held paths outlive the effect, which restarts when the widgets change.
+  // A widget's file rereads once the lookup says where the file is now, and
+  // only while the file is still there, so a widget whose file moved shows
+  // Unavailable without a read error first: the lookup can still name a file
+  // the engine has not seen move. The held and checked paths outlive the
+  // effect, which restarts when the widgets change.
   const held = useRef<string[]>([]);
   // An agent opens a page as a new browser widget or reopens a paused one, on a canvas it brings into view. It acts
   // only on a page the person can see, and pauses the page when done.
@@ -853,22 +868,50 @@ function Desk({
     startRunning({ key, canvas: canvasId, title: sourceName(source), kind: "browser" });
   });
   useEffect(() => bridge().onBrowserViewEvent((event) => void hostEvent(event)), []);
+  const checking = useRef<string[]>([]);
+  const present = useWorkspaceQuery(session, {
+    key: "present",
+    manual: true,
+    load: async () => {
+      const paths = [...new Set(checking.current)];
+      const found = await Promise.all(
+        paths.map((filePath) =>
+          bridge()
+            .listWorkspaceFiles({ workspaceId, filePath })
+            .then(
+              (listing) => listing.files.some((file) => file.path === filePath),
+              () => true,
+            ),
+        ),
+      );
+      return { paths, found };
+    },
+  });
+  useEffect(() => {
+    if (!present.value) return;
+    const { paths, found } = present.value;
+    checking.current = checking.current.filter((p) => !paths.includes(p));
+    bump(
+      setChangedFiles,
+      paths.filter((_, i) => found[i]),
+    );
+    bump(
+      setGoneFiles,
+      paths.filter((_, i) => !found[i]),
+    );
+  }, [present.value]);
   useEffect(() => {
     const listing = createActivityCoalescer(() => void refresh());
-    const reread = (paths: readonly string[]) => {
-      if (paths.length)
-        setChangedFiles((before) => {
-          const after = { ...before };
-          for (const p of paths) after[p] = (before[p] ?? 0) + 1;
-          return after;
-        });
-    };
+    const reread = (paths: readonly string[]) => bump(setChangedFiles, paths);
     const refs = createActivityCoalescer(() => {
       const due = held.current;
       held.current = [];
-      void lookup.retry().finally(() => reread(due));
+      void lookup.retry().then(() => {
+        checking.current.push(...due);
+        if (checking.current.length) return present.retry();
+      });
     });
-    if (held.current.length) refs.schedule();
+    if (held.current.length || checking.current.length) refs.schedule();
     const stop = bridge().onWorkspaceActivity((e) => {
       if (e.workspaceId && e.workspaceId !== workspaceId) return;
       if (e.chatChanged || !e.paths) setRevision((r) => r + 1);
@@ -896,7 +939,7 @@ function Desk({
       listing.cancel();
       refs.cancel();
     };
-  }, [workspaceId, refresh, refreshLayouts, lookup.retry]);
+  }, [workspaceId, refresh, refreshLayouts, lookup.retry, present.retry]);
   useEffect(() => {
     try {
       localStorage.setItem(localKey, JSON.stringify(prefs));
@@ -2380,7 +2423,11 @@ function Desk({
               {...(relink ? {} : { onBrowseFiles: browseFiles })}
               filePath={file || undefined}
               preview={(path) => (
-                <CanvasFile ctx={ctx} path={path} revision={changedFiles[path] ?? 0} />
+                <CanvasFile
+                  ctx={ctx}
+                  path={path}
+                  revision={(changedFiles[path] ?? 0) + (goneFiles[path] ?? 0)}
+                />
               )}
             />
           )}
