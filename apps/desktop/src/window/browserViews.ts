@@ -3,6 +3,8 @@ import { join } from "node:path";
 import {
   app,
   BrowserWindow,
+  clipboard,
+  Menu,
   session,
   type IpcMainInvokeEvent,
   type WebContents,
@@ -41,6 +43,8 @@ type CanvasPhase = Extract<BrowserViewEvent, { kind: "canvas-input" }>["phase"];
 export const BROWSER_DEFAULT_PARTITION = "persist:dohc-browser:default";
 /** browserViewPreload.ts sends [screenX, screenY, deltaY in pixels] on this channel. */
 export const BROWSER_WHEEL_CHANNEL = "dohc:browser-view-wheel";
+/** browserViewPreload.ts sends the link an Alt or Option click opens beside the page. */
+export const BROWSER_LINK_CHANNEL = "dohc:browser-view-link";
 // Like Chromium's popup blocker: a page opens a window, a tab or another app within 5 s of a real press, once per press.
 const ACTIVATION_MS = 5_000;
 const NOT_A_PRESS = new Set(["Escape", "Control", "Shift", "Alt", "Meta", "AltGraph"]);
@@ -108,6 +112,57 @@ export function browserPermissionAllowed(permission: string, requestingUrl: stri
     ALLOWED_PERMISSIONS.has(permission) ||
     (permission === "loopback-network" && onLoopback(requestingUrl))
   );
+}
+
+type MenuParams = Pick<
+  Electron.ContextMenuParams,
+  "linkURL" | "selectionText" | "isEditable" | "editFlags"
+>;
+export interface BrowserMenuActions {
+  link(use: "beside" | "external" | "copy", url: string): void;
+  edit(command: "cut" | "copy" | "paste" | "selectAll"): void;
+  history(command: "back" | "forward" | "reload"): void;
+  inspect(): void;
+}
+/** A web page's right-click menu, built from what Chromium reported. */
+export function browserContextMenuTemplate(
+  params: MenuParams,
+  history: { canGoBack: boolean; canGoForward: boolean },
+  actions: BrowserMenuActions,
+): Electron.MenuItemConstructorOptions[] {
+  const flags = params.editFlags;
+  const link = params.linkURL && browserViewNavigable(params.linkURL) ? params.linkURL : "";
+  const item = (label: string, click: () => void, enabled = true) => ({ label, click, enabled });
+  const edit = (label: string, command: Parameters<BrowserMenuActions["edit"]>[0], on: boolean) =>
+    item(label, () => actions.edit(command), on);
+  const groups = [
+    link
+      ? [
+          item("Open link beside", () => actions.link("beside", link)),
+          item("Open link in external browser", () => actions.link("external", link)),
+          item("Copy link address", () => actions.link("copy", link)),
+        ]
+      : [],
+    params.isEditable
+      ? [
+          edit("Cut", "cut", flags.canCut),
+          edit("Copy", "copy", flags.canCopy),
+          edit("Paste", "paste", flags.canPaste),
+          edit("Select All", "selectAll", flags.canSelectAll),
+        ]
+      : params.selectionText
+        ? [edit("Copy", "copy", flags.canCopy)]
+        : [],
+    [
+      item("Back", () => actions.history("back"), history.canGoBack),
+      item("Forward", () => actions.history("forward"), history.canGoForward),
+      item("Reload", () => actions.history("reload")),
+    ],
+    [item("Inspect element", actions.inspect)],
+  ];
+  return groups
+    .filter((group) => group.length > 0)
+    .flatMap((group, index) => (index === 0 ? group : [{ type: "separator" as const }, ...group]));
 }
 
 export function browserViewGuestPreferences(
@@ -487,6 +542,42 @@ export function registerBrowserViews(
       if (values.length !== 3 || !values.every((value) => Number.isFinite(value))) return;
       const [globalX, globalY, delta] = values as [number, number, number];
       canvasInput(entry, "zoom", delta, { globalX, globalY });
+    });
+    guest.ipc.on(BROWSER_LINK_CHANNEL, (_event, url: unknown) => {
+      if (typeof url === "string" && browserViewNavigable(url) && takePress(entry))
+        emit(entry, { kind: "open-link-beside", viewId: entry.viewId, url, background: false });
+    });
+    guest.on("context-menu", (_event, params) => {
+      const window = BrowserWindow.fromWebContents(entry.owner);
+      if (entry.closed || !window) return;
+      const { viewId } = entry;
+      const alive = () => !entry.closed && !guest.isDestroyed();
+      const template = browserContextMenuTemplate(
+        params,
+        {
+          canGoBack: guest.navigationHistory.canGoBack(),
+          canGoForward: guest.navigationHistory.canGoForward(),
+        },
+        {
+          link: (use, url) =>
+            use === "copy"
+              ? clipboard.writeText(url)
+              : emit(
+                  entry,
+                  use === "beside"
+                    ? { kind: "open-link-beside", viewId, url, background: false }
+                    : { kind: "external-link", viewId, url },
+                ),
+          edit: (command) => alive() && guest[command](),
+          history: (command) =>
+            alive() &&
+            (command === "reload"
+              ? guest.reload()
+              : guest.navigationHistory[command === "back" ? "goBack" : "goForward"]()),
+          inspect: () => alive() && guest.inspectElement(params.x, params.y),
+        },
+      );
+      Menu.buildFromTemplate(template).popup({ window });
     });
     const update = () => state(entry);
     guest.on("did-start-navigation", (event) => {

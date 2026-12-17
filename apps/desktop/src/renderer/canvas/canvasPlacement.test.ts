@@ -8,6 +8,7 @@ import {
   removeCard,
   restoreCard,
   savedView,
+  startView,
   tableView,
 } from "./canvasPlacement";
 import { viewport } from "./stageGeometry";
@@ -306,4 +307,19 @@ it("places each browser as its own widget and brings back the one removed", () =
 
   const restored = restoreCard(removeCard(layout, a!.id), a!);
   expect(restored.cards.map((c) => c.id)).toEqual([focus!.id, a!.id]);
+});
+
+it("shares one running limit, closing another canvas's least recent view before this canvas's", () => {
+  const view = (canvas: string, card: string) => ({ key: canvas + "/" + card, canvas });
+  const a1 = view("a", "1");
+  const b1 = view("b", "1");
+  const b2 = view("b", "2");
+  expect(startView([a1], a1, 2, null)).toEqual([a1]);
+  expect(startView([], a1, 0, null)).toEqual([]);
+  expect(startView([a1], b1, 2, null)).toEqual([a1, b1]);
+  // Another canvas's view goes first.
+  expect(startView([b1, a1], b2, 2, null)).toEqual([b1, b2]);
+  // On one canvas, the least recent view that isn't in use goes.
+  expect(startView([b1, b2], view("b", "3"), 2, "b/1")).toEqual([b1, view("b", "3")]);
+  expect(startView([b1, b2], view("b", "3"), 2, null)).toEqual([b2, view("b", "3")]);
 });

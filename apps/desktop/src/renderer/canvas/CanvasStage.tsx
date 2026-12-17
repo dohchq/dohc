@@ -17,7 +17,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import type { AppViewEvent } from "../../ipc/bridgeContract";
+import type { AppViewEvent, BrowserViewEvent } from "../../ipc/bridgeContract";
 import { hasBlockingModal } from "../modalFocus";
 import { PortalOverlays } from "../Overlay";
 import { ToastClearanceEnabled } from "../workbench/toastClearance";
@@ -448,7 +448,7 @@ export function CanvasStage(props: Props) {
     });
   });
 
-  const guest = useEffectEvent((event: AppViewEvent) => {
+  const guest = useEffectEvent((event: AppViewEvent | BrowserViewEvent) => {
     if (event.kind !== "canvas-input" || !active()) return;
     const { viewId, placementId, phase } = event;
     const card = stage.current
@@ -519,12 +519,14 @@ export function CanvasStage(props: Props) {
     root.addEventListener("wheel", wheel, { passive: false });
     window.addEventListener("blur", cancel);
     const unsubscribe = window.dohcDesktop?.onAppViewEvent?.(guest);
+    const unsubscribePages = window.dohcDesktop?.onBrowserViewEvent?.(guest);
     return () => {
       window.removeEventListener("keydown", shortcut);
       window.removeEventListener("keyup", shortcut);
       root.removeEventListener("wheel", wheel);
       window.removeEventListener("blur", cancel);
       unsubscribe?.();
+      unsubscribePages?.();
     };
   }, []);
 
@@ -608,7 +610,7 @@ export function CanvasStage(props: Props) {
       !active() ||
       !event.currentTarget.contains(event.target as Node) ||
       (event.target as Element).closest(
-        "[data-canvas-room], webview, [data-cv-kind=app] .cv-body",
+        "[data-canvas-room], webview, [data-cv-kind=app] .cv-body, [data-cv-kind=browser] .cv-body",
       ) ||
       !event.dataTransfer.types.includes("Files")
     ) {

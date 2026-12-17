@@ -656,3 +656,27 @@ it("opens nothing on Enter in an empty search and hides what a deleted canvas he
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "receipts" } });
   expect(screen.getByText("No matches")).toBeTruthy();
 });
+
+it("opens a web page on this canvas from the Browser section, refusing what it can't open", async () => {
+  const { ctx, close } = picker();
+  fireEvent.click(screen.getByRole("button", { name: "Browser" }));
+  const address = screen.getByLabelText("Web address");
+  expect(address.getAttribute("placeholder")).toBe("https://example.com or localhost:3000");
+  expect(screen.getByRole("button", { name: "Open" })).toHaveProperty("disabled", true);
+  fireEvent.change(address, { target: { value: "file:///C:/secret.txt" } });
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Use an address that starts with http:// or https://.",
+  );
+  expect(ctx.open).not.toHaveBeenCalled();
+  fireEvent.change(address, { target: { value: "localhost:3000/shop" } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: /^Incognito/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(ctx.open).toHaveBeenCalledExactlyOnceWith({
+    kind: "browser",
+    url: "http://localhost:3000/shop",
+    profile: "incognito",
+  });
+  expect(close).toHaveBeenCalledOnce();
+});

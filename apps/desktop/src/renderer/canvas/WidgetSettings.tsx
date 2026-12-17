@@ -64,6 +64,26 @@ export function WidgetViews(props: Views) {
   return null;
 }
 
+const ActionContext = createContext<((items: MenuItem[]) => void) | null>(null);
+
+// A widget's own actions in its frame's one … menu. Ids name actions, so a row always runs the latest props.
+export function WidgetActions({ items }: { items: MenuItem[] }) {
+  const publish = useContext(ActionContext);
+  const latest = useRef(items);
+  latest.current = items;
+  const shown = items.map((item) => item.id + (item.disabled ? "!" : "")).join(",");
+  useLayoutEffect(() => {
+    publish?.(
+      latest.current.map((item) => ({
+        ...item,
+        onSelect: () => latest.current.find((next) => next.id === item.id)?.onSelect(),
+      })),
+    );
+  }, [publish, shown]);
+  useLayoutEffect(() => () => publish?.([]), [publish]);
+  return null;
+}
+
 export function WidgetFrame({
   title,
   onRestore,
@@ -77,8 +97,9 @@ export function WidgetFrame({
 }) {
   const [views, setViews] = useState<Views | null>(null);
   const [extraMenu, setExtraMenu] = useState<readonly MenuEntry[]>([]);
+  const [own, setOwn] = useState<MenuItem[]>([]);
   const [open, setOpen] = useState(false);
-  const items: MenuEntry[] = [];
+  const items: MenuEntry[] = own.length ? [...own, "separator"] : [];
   if (views && (views.kinds.length > 1 || !views.kinds.includes(views.current))) {
     items.push({ section: "View as" });
     for (const kind of views.kinds) {
@@ -124,9 +145,11 @@ export function WidgetFrame({
         />
       </div>
       <div className="cv-body">
-        <ViewContext.Provider value={setViews}>
-          <ExtraMenuContext.Provider value={setExtraMenu}>{children}</ExtraMenuContext.Provider>
-        </ViewContext.Provider>
+        <ActionContext.Provider value={setOwn}>
+          <ViewContext.Provider value={setViews}>
+            <ExtraMenuContext.Provider value={setExtraMenu}>{children}</ExtraMenuContext.Provider>
+          </ViewContext.Provider>
+        </ActionContext.Provider>
       </div>
     </>
   );

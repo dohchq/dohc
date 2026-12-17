@@ -33,7 +33,8 @@ export interface CanvasContext {
   open: (
     source: Source | Source[],
     at?: Point,
-    intent?: "reference" | "edit",
+    // "background" places a widget without taking focus from the one that asked.
+    intent?: "reference" | "edit" | "background",
     // A new note's held typing, which its editor takes once ready.
     hold?: TypeAheadHold,
   ) => void;

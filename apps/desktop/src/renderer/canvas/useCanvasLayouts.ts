@@ -444,7 +444,7 @@ export function useCanvasLayouts(
     }
   }
 
-  function edit(canvas: string, change: (layout: Layout) => Layout, restore?: Recovery) {
+  function edit(canvas: string, change: (layout: Layout) => Layout, restore?: Recovery): boolean {
     const record = latest.current.get(canvas);
     if (
       !record ||
@@ -452,12 +452,12 @@ export function useCanvasLayouts(
       changing.current.has(canvas) ||
       (record.layout.deleted && !restore)
     )
-      return;
+      return false;
     const layout = change(record.layout);
-    if (layout === record.layout) return;
+    if (layout === record.layout) return false;
     if (!Layout.safeParse(layout).success || !sameCanvas(record.layout, layout)) {
       report("This change doesn’t fit the canvas. Your previous layout is unchanged.");
-      return;
+      return false;
     }
     publish({ ...record, layout });
     void checkpoint(canvas, restore);
@@ -465,9 +465,9 @@ export function useCanvasLayouts(
       setRecoveries((all) =>
         all.map((r) => (r.active && r.draft.id === canvas ? { ...r, draft: layout } : r)),
       );
-      return;
+      return true;
     }
-    if (writers.current.has(canvas)) return;
+    if (writers.current.has(canvas)) return true;
     setSaving((n) => n + 1);
     const flush = async () => {
       while (written.current.get(canvas)!.layout !== latest.current.get(canvas)!.layout) {
@@ -522,6 +522,7 @@ export function useCanvasLayouts(
       })
       .finally(() => finishWrite(canvas));
     writers.current.set(canvas, job);
+    return true;
   }
 
   return {

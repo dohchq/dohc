@@ -9,6 +9,7 @@ import {
   Pin,
   ScanEye,
   FileText,
+  Globe,
   Table2,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -24,7 +25,7 @@ import type { CanvasContext } from "./types";
 
 export const palette = ["Paper", "Mint", "Dusk", "Lakeside"] as const;
 type Style = (typeof palette)[number];
-export type QuickSection = "Apps" | "Table";
+export type QuickSection = "Apps" | "Table" | "Browser";
 
 export function CanvasStyle({
   current,
@@ -184,6 +185,7 @@ export function CanvasFooter({
     { label: "Room", icon: MessageCircle, run: () => ctx.open({ kind: "room" }) },
     { label: "Apps", icon: AppWindow, run: () => add("Apps") },
     { label: "Table", icon: Table2, run: () => add("Table") },
+    { label: "Browser", icon: Globe, run: () => add("Browser") },
     { label: "From device", icon: FileUp, run: () => void importCanvasFiles(ctx) },
   ];
   function revealCurrent(focus: Node | null) {
