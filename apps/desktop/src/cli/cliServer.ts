@@ -2921,7 +2921,9 @@ async function dispatchWorkspace(
           check();
           return { result };
         });
-      return context.inRoomRun ? publish(appRequest, agent, { room: true }) : publish(appRequest, agent);
+      return context.inRoomRun
+        ? publish(appRequest, agent, { room: true })
+        : publish(appRequest, agent);
     }
     case "dataset": {
       if (request.args.request.action === "export" && !request.args.request.savePath)
