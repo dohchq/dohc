@@ -508,7 +508,7 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
   appPublicationAction({
     action: z.literal("list"),
     workspaceId: id,
-    appRoot: z.string().min(1).max(1024),
+    appRoot: z.string().min(1).max(1024).optional(),
     cursor: hash.optional(),
   }),
   appPublicationAction({

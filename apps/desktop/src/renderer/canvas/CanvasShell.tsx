@@ -105,7 +105,8 @@ import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./Canv
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile } from "./CanvasFile";
 import { CanvasHistory } from "./CanvasHistory";
-import { CanvasPublish, IntakeDeliveryMonitor } from "./CanvasPublish";
+import { CanvasPublish, CanvasSyncedPublishedApps, IntakeDeliveryMonitor } from "./CanvasPublish";
+import { OwnerAppReviewDialog } from "../OwnerAppPublication";
 import {
   canvasFolder,
   createCanvas,
@@ -544,7 +545,7 @@ function Desk({
   const deliveryEnabled = !workspace.sync;
   const [deliveryProblem, setDeliveryProblem] = useState(false);
   const deliveryRetryRef = useRef<(() => Promise<void>) | null>(null);
-  if (!deliveryEnabled && sheet === "publish") setSheet(null);
+  const [syncedPublishRoot, setSyncedPublishRoot] = useState<string | null>(null);
   const [file, setFile] = useState("");
   const [earlierTarget, setEarlierTarget] = useState<{
     source?: string;
@@ -782,6 +783,7 @@ function Desk({
     navigateOnCreate.current = false;
     setQuick(undefined);
     setPublishRoot(undefined);
+    setSyncedPublishRoot(null);
     backToSettings();
     setRecordsFor(undefined);
     setSheet(null);
@@ -812,6 +814,11 @@ function Desk({
     setSheet(next);
   }
   function showPublish(path: string) {
+    if (!deliveryEnabled) {
+      close();
+      setSyncedPublishRoot(path);
+      return;
+    }
     show("publish");
     setPublishRoot(path);
   }
@@ -1273,8 +1280,8 @@ function Desk({
   const showingAgents = section === "agents" || section === "add-agent";
   function settingsTitle() {
     if (showingAgents && ctx) return "Agents";
-    if (section === "publish" && deliveryEnabled)
-      return publishRoot ? "Publish app" : "Published apps";
+    if (section === "publish")
+      return publishRoot && deliveryEnabled ? "Publish app" : "Published apps";
     if (section === "earlier") return "Earlier chats";
     if (section === "sync") return "Sync and sharing";
     if (section === "privacy") return "Privacy";
@@ -1631,7 +1638,7 @@ function Desk({
               }
               onExpand={(key) => setExpanded((old) => (old === key ? null : key))}
               onRemove={remove}
-              onPublish={deliveryEnabled ? showPublish : undefined}
+              onPublish={showPublish}
               onShowRecords={(key) => {
                 show("records");
                 setRecordsFor(key);
@@ -2165,14 +2172,12 @@ function Desk({
                       <ChevronRight size={15} />
                     </button>
                   )}
-                  {deliveryEnabled && (
-                    <button className="cv-row" onClick={() => setSettingsPage("publish")}>
-                      <AppWindow size={16} />
-                      Published apps
-                      {deliveryProblem && <small>Check delivery</small>}
-                      <ChevronRight size={15} />
-                    </button>
-                  )}
+                  <button className="cv-row" onClick={() => setSettingsPage("publish")}>
+                    <AppWindow size={16} />
+                    Published apps
+                    {deliveryEnabled && deliveryProblem && <small>Check delivery</small>}
+                    <ChevronRight size={15} />
+                  </button>
                   <button
                     className="cv-row"
                     data-testid="canvas-settings-sync"
@@ -2255,13 +2260,23 @@ function Desk({
                   </button>
                 </div>
               )}
-              {section === "publish" && deliveryEnabled && (
-                <CanvasPublish
-                  workspaceId={workspaceId}
-                  appRoot={publishRoot}
-                  receive={async () => deliveryRetryRef.current?.()}
-                />
-              )}
+              {section === "publish" &&
+                (deliveryEnabled ? (
+                  <CanvasPublish
+                    workspaceId={workspaceId}
+                    appRoot={publishRoot}
+                    receive={async () => deliveryRetryRef.current?.()}
+                  />
+                ) : (
+                  <CanvasSyncedPublishedApps
+                    workspaceId={workspaceId}
+                    onSelect={(root) => {
+                      close();
+                      setSyncedPublishRoot(root);
+                    }}
+                    onOpenSync={runtime.openSyncSettings}
+                  />
+                ))}
               {showingAgents && ctx && (
                 <CanvasAgents
                   ctx={ctx}
@@ -2331,6 +2346,24 @@ function Desk({
                 </button>
               </footer>
             </Panel>
+          )}
+          {syncedPublishRoot && (
+            <OwnerAppReviewDialog
+              workspaceId={workspaceId}
+              appRoot={syncedPublishRoot}
+              title={basenameOf(syncedPublishRoot)}
+              localApproval="tab"
+              publishOnly
+              access={{
+                context: runtime.accessContext,
+                server: runtime.accessContext.server ?? null,
+              }}
+              reportError={report}
+              onCollectionsChange={refresh}
+              visible
+              onClose={() => setSyncedPublishRoot(null)}
+              onReopen={() => setSyncedPublishRoot(syncedPublishRoot)}
+            />
           )}
         </>
       )}

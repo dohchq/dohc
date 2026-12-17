@@ -132,6 +132,7 @@ export interface CanvasDeskCallbacks {
 
 export interface CanvasRuntimeHandle {
   notices: WorkspaceNoticesHandle;
+  accessContext: AccessContext;
   syncStatus: SyncStatusResult | null;
   mountContentEpoch: number;
   versionEpoch: number;
@@ -1239,6 +1240,7 @@ function RuntimeInner(props: {
   const runtime = useMemo<CanvasRuntimeHandle>(
     () => ({
       notices,
+      accessContext,
       syncStatus,
       mountContentEpoch: notices.shareMounts.mountContentEpoch,
       versionEpoch: props.versionEpoch,
@@ -1284,6 +1286,7 @@ function RuntimeInner(props: {
     }),
     [
       notices,
+      accessContext,
       syncStatus,
       props.versionEpoch,
       props.workspaceStopped,
