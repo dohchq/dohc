@@ -22,6 +22,7 @@ import {
   nextSave,
 } from "./liveRoom.js";
 import { createLiveRoomPauseRoutes } from "./liveRoomPauseRoutes.js";
+import { openLiveRoomSaver } from "./relay.js";
 import type { NamedFrameRoomHost } from "./namedLiveFrameHost.js";
 import type { NamedFrameHostSession, NamedFrameSync } from "./namedLiveFrameSession.js";
 import type { StorageContext } from "./storage/context.js";
@@ -1090,6 +1091,8 @@ it("holds new edits instead of pausing on prolonged transient save failures and 
   expect(savedAuthors(f)).toEqual([ana]);
   expect(pauses(f)).toEqual([]);
   expect((await b.submit(pendingEdit)).result).toBe("success");
+  await room.close();
+  expect(unsaved(f)).toEqual([]);
 });
 
 it("still pauses immediately on terminal host errors such as a diverged store", async () => {
@@ -1156,4 +1159,87 @@ it("auto-resumes a legacy failing pause once its recovery copy is recorded writt
   expect(res.status).toBe(200);
   expect(liveRoomPaused(storage, f.input.evidence.document)).toBe(false);
   expect(pauses(f)).toEqual([]);
+});
+
+it("classifies diverged, ended-enrollment, and ended-lineage saver failures as terminal even when host control is closed", async () => {
+  const f = note();
+  const storage = f.storage as StorageContext;
+  const document = f.input.evidence.document;
+  const signal = new AbortController().signal;
+  const baseDeps = {
+    storage: f.storage,
+    captureNative: async () => {
+      throw new Error("should not capture");
+    },
+    bounds: {
+      maxSubmissionBytes: 1 << 20,
+      maxAppliedUpdateBytes: 1 << 20,
+      maxAdmissionBytes: 1 << 22,
+      maxSyncOutputBytes: 1 << 22,
+      maxPendingBytes: 1 << 22,
+    } as never,
+    validate: createLiveMarkdownJournalValidator(policy),
+  };
+
+  // Seed workspace identity and an active enrollment, then close host control so
+  // resolveCurrentLiveDocumentBinding returns `host-unavailable`.
+  storage.db
+    .prepare(
+      "UPDATE sync_relay_workspaces SET replication_epoch='epoch-1', stream_identity='stream-1' WHERE workspace_id=?",
+    )
+    .run(document.workspaceId);
+  storage.db
+    .prepare(
+      `INSERT INTO sync_relay_service_host_enrollments (
+        workspace_id, object_id, path, owner_user_id, share_id, replication_epoch, stream_identity,
+        owner_stop, enabled, retired, created_at_ms, updated_at_ms, host_drained_at_ms,
+        owner_demand, demand_at_ms, accounted_bytes, generation, state, reason, cause, since_ms, changed_by
+      ) VALUES (?, ?, ?, 'owner', NULL, 'epoch-1', 'stream-1', NULL, 1, 0, 1000, 1000, NULL, 1, 1000, 256, 1, 'live', NULL, NULL, 1000, 'person:owner')`,
+    )
+    .run(document.workspaceId, document.objectId, f.input.evidence.currentPath);
+  storage.db
+    .prepare(
+      "UPDATE sync_relay_session_host_control SET admission_state='closed', registered_connection_id=NULL",
+    )
+    .run();
+
+  // 1. Genuinely transient host close while enrollment is enabled and non-diverged -> plain Error.
+  await expect(openLiveRoomSaver(baseDeps, document, signal)).rejects.toSatisfy(
+    (err: unknown) =>
+      err instanceof Error &&
+      !(err instanceof LiveRoomTerminalHostError) &&
+      !(err instanceof LiveRoomBindingEndedError),
+  );
+
+  // 2. Diverged store while host control is closed -> LiveRoomTerminalHostError (not transient!).
+  await expect(
+    openLiveRoomSaver(
+      {
+        ...baseDeps,
+        selfHost: { diverged: () => true, blocked: () => undefined },
+      },
+      document,
+      signal,
+    ),
+  ).rejects.toBeInstanceOf(LiveRoomTerminalHostError);
+
+  // 3. Owner-paused / lapsed enrollment (`!serviceHostDocumentEnabled`) -> LiveRoomTerminalHostError.
+  storage.db
+    .prepare(
+      "UPDATE sync_relay_service_host_enrollments SET owner_stop='pause', state='off', reason='paused' WHERE workspace_id=? AND object_id=?",
+    )
+    .run(document.workspaceId, document.objectId);
+  await expect(openLiveRoomSaver(baseDeps, document, signal)).rejects.toBeInstanceOf(
+    LiveRoomTerminalHostError,
+  );
+
+  // 4. Ended lineage while host control is closed -> LiveRoomBindingEndedError.
+  storage.db
+    .prepare(
+      "UPDATE sync_relay_live_documents SET lineage_state='retired', admission_state='closed', retired_at_ms=2000 WHERE workspace_id=? AND object_id=?",
+    )
+    .run(document.workspaceId, document.objectId);
+  await expect(openLiveRoomSaver(baseDeps, document, signal)).rejects.toBeInstanceOf(
+    LiveRoomBindingEndedError,
+  );
 });

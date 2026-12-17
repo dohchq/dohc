@@ -66,11 +66,21 @@ export async function stopAndRetireLiveNote(
     restoreFenceGeneration?: number;
     nowMs?: () => number;
     guard: () => void;
+    reauthenticate?: () => Promise<void>;
     signal: AbortSignal;
   },
 ): Promise<ServiceHostEnrollment | "waiting" | null> {
   const { storage, host, rooms } = deps;
-  const { workspaceId, path, ownerUserId, retire, restoreFenceGeneration, guard, signal } = input;
+  const {
+    workspaceId,
+    path,
+    ownerUserId,
+    retire,
+    restoreFenceGeneration,
+    guard,
+    reauthenticate,
+    signal,
+  } = input;
   const fence = (prepared?: ServiceHostRetirementPreparation) =>
     storage.setServiceHostEnrollmentEnabled({
       workspaceId,
@@ -93,8 +103,11 @@ export async function stopAndRetireLiveNote(
     !retire || !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)
       ? undefined
       : (input.objectId ?? storage.readServiceHostEnrollment(workspaceId, path)?.objectId);
-  const stop = () =>
-    objectId === undefined ? fence() : host.stop({ workspaceId, objectId }, fence, signal);
+  const stop = async () => {
+    if (reauthenticate) await reauthenticate();
+    guard();
+    return objectId === undefined ? fence() : host.stop({ workspaceId, objectId }, fence, signal);
+  };
   // Stop ends the note's live room, so every edit it took is saved first.
   const activeRooms = objectId === undefined ? undefined : rooms;
   const row = activeRooms
@@ -157,6 +170,7 @@ export function discoverServiceHostDocuments(
   );
   const page = storage.scanServiceHostCandidateShares(after);
   for (const share of page.shares) {
+    if (liveEditors(storage).isWorkspaceDraining(share.workspaceId)) continue;
     const ownerUserId = share.granterUserId;
     let paths: string[];
     try {
@@ -968,7 +982,6 @@ export function createServiceHostEnrollmentRoutes(options: {
         (input.open !== undefined && input.path === undefined)
       )
         throw badRequest("An owned share or retained document is required.");
-      if (liveEditors(storage).isWorkspaceDraining(workspaceId)) throw relayError("edits-pending");
       if (input.path === undefined) {
         const shareId = parseShareId(input.shareId as string);
         const paths = serviceHostSharePaths(storage, {

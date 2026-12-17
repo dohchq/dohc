@@ -1517,6 +1517,10 @@ export interface SyncRelayStorage {
     expectedMaxRelaySeq?: number;
   }): RotateWorkspaceIdentityResult;
   listWorkspaceLiveEnrollmentsForDrain(workspaceId: string): readonly ServiceHostEnrollment[];
+  workspaceHasLiveNote(workspaceId: string): boolean;
+  workspaceHasUnwrittenLivePause(workspaceId: string): boolean;
+  listWorkspaceLiveRoomObjectsForDrain(workspaceId: string): readonly string[];
+  liveRoomLineageIsCurrent(document: LiveDocumentKey): boolean;
   putBlob(input: {
     workspaceId: string;
     sha256: string;

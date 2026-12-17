@@ -59,6 +59,7 @@ import type {
   NamedFrameSync,
 } from "./namedLiveFrameSession.js";
 import type { NamedFrameChanges } from "./liveHostChanges.js";
+import { liveEditors } from "./liveEditors.js";
 import {
   admitsWorkspaceLiveAuthorship,
   claimsPersonalAgent,
@@ -717,6 +718,13 @@ function captureLiveFrameHost(options: {
             }
             check(admissionSignal);
           }
+          if (
+            !room &&
+            liveEditors(storage as unknown as SyncRelayStorage).isWorkspaceDraining(
+              document.workspaceId,
+            )
+          )
+            return { result: "retry", reason: "admission-unavailable" };
           timing.commitAt = performance.now();
           const committed = asRelayWrite("save", () =>
             storage.commitLiveUpdateJournal({

@@ -878,7 +878,10 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
       const activeKeys = new Set(documents.map((doc) => JSON.stringify(documentParams(doc))));
       for (const key of failingSinceByKey.keys())
         if (!rooms.has(key) && !activeKeys.has(key)) clearFailureState(key);
-      for (const document of documents) if (!liveRoomPaused(storage, document)) openRoom(document);
+      for (const document of documents) {
+        const key = JSON.stringify(documentParams(document));
+        if (!retryTimers.has(key) && !liveRoomPaused(storage, document)) openRoom(document);
+      }
     } catch (error) {
       write("recovery failed", { error: String(error).slice(0, 200) });
     }

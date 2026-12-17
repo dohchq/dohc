@@ -11,9 +11,6 @@ import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { observeRelayWrites } from "./relayWriteChanges";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
 import { stopAndRetireLiveNote } from "./serviceHostEnrollmentRoutes";
-import type { StorageContext } from "./storage/context";
-import { workspaceHasLiveNote } from "./storage/liveDocumentAuthority";
-import { liveRoomDocuments, liveRoomLineageIsCurrent } from "./storage/liveRoomEdits";
 import { ServiceHostRetirementConflict } from "./storage/serviceHostEnrollment";
 import {
   accountDisplayName,
@@ -85,6 +82,8 @@ const ROTATION_DRAIN_REFUSAL_CODES = new Set([
 ]);
 const STOP_LIVE_FIRST_MSG =
   "Stop live editing on every note in this workspace first. The workspace identity did not change.";
+const PAUSED_COPIES_MSG =
+  "Write the paused note's recovery copy on your desktop before changing the workspace identity.";
 
 export interface WorkspaceRotationLiveDrain {
   readonly liveHost?: () => AccountFileWriteLiveHost | undefined;
@@ -101,6 +100,9 @@ export function createWorkspaceReplicationRoutes(
     | "inspectWorkspaceIdentityRotation"
     | "rotateWorkspaceIdentity"
     | "listWorkspaceLiveEnrollmentsForDrain"
+    | "workspaceHasLiveNote"
+    | "workspaceHasUnwrittenLivePause"
+    | "listWorkspaceLiveRoomObjectsForDrain"
     | "readServiceHostEnrollment"
     | "setServiceHostEnrollmentEnabled"
     | "appendLogBatch"
@@ -218,31 +220,35 @@ export function createWorkspaceReplicationRoutes(
         "replicationEpoch",
       );
       const streamIdentity = parseWorkspaceIdentityValue(input.streamIdentity, "streamIdentity");
-      const inspection = storage.inspectWorkspaceIdentityRotation({
-        workspaceId: route.workspaceId,
-        ownerUserId: actor.userId,
-        replicationEpoch,
-        streamIdentity,
-      });
-      if (inspection === "not-owner") throw notFound();
-      if (inspection === "unchanged")
-        return jsonResponse({ ok: true, rotated: false, replicationEpoch, streamIdentity });
-      if (inspection === "epoch-superseded") throw relayError("epoch_superseded");
-      if (inspection === "paused-copies")
+      if (!storage.workspaces.isOwnedBy(route.workspaceId, actor.userId)) throw notFound();
+      const editors = liveEditors(storage as SyncRelayStorage);
+      const releaseRotation = editors.tryBeginWorkspaceRotation(route.workspaceId);
+      if (!releaseRotation)
         throw relayError(
           "edits-pending",
-          "Write the paused note's recovery copy on your desktop before changing the workspace identity.",
+          "A workspace identity change is already in progress. Wait a moment and try again.",
         );
+      let releaseDrain: (() => void) | undefined;
+      try {
+        const inspection = storage.inspectWorkspaceIdentityRotation({
+          workspaceId: route.workspaceId,
+          ownerUserId: actor.userId,
+          replicationEpoch,
+          streamIdentity,
+        });
+        if (inspection === "not-owner") throw notFound();
+        if (inspection === "unchanged")
+          return jsonResponse({ ok: true, rotated: false, replicationEpoch, streamIdentity });
+        if (inspection === "epoch-superseded") throw relayError("epoch_superseded");
+        if (inspection === "paused-copies") throw relayError("edits-pending", PAUSED_COPIES_MSG);
 
-      const host = liveDrain?.liveHost?.();
-      const rooms = liveDrain?.liveRooms?.();
-      const sockets = liveDrain?.liveSockets?.();
-      const canDrain = Boolean(host || rooms || sockets);
+        const host = liveDrain?.liveHost?.();
+        const rooms = liveDrain?.liveRooms?.();
+        const sockets = liveDrain?.liveSockets?.();
+        const drained = inspection.status === "live-notes" && Boolean(host || rooms || sockets);
 
-      if (inspection.status === "live-notes" && canDrain) {
-        const editors = liveEditors(storage as SyncRelayStorage);
-        const releaseDrain = editors.beginWorkspaceDrain(route.workspaceId);
-        try {
+        if (drained) {
+          releaseDrain = editors.beginWorkspaceDrain(route.workspaceId);
           await drainWorkspaceLiveNotesForRotation({
             storage,
             workspaceId: route.workspaceId,
@@ -252,56 +258,51 @@ export function createWorkspaceReplicationRoutes(
             sockets,
             nowMs,
             guard,
+            reauthenticate,
             signal: request.signal,
           });
           guard();
           if (reauthenticate) await reauthenticate();
           guard();
-          const result = storage.rotateWorkspaceIdentity({
-            workspaceId: route.workspaceId,
-            ownerUserId: actor.userId,
-            replicationEpoch,
-            streamIdentity,
-            rotatedAtMs: nowMs(),
-            expectedPreviousIdentity: inspection.identity,
-            expectedMaxRelaySeq: inspection.maxRelaySeq,
-          });
-          if (result === "not-owner") throw notFound();
-          if (result === "epoch-superseded") throw relayError("epoch_superseded");
-          if (result === "edits-pending")
-            throw relayError(
-              "edits-pending",
-              "Live editing stopped and saved pending edits to this workspace. Pull the latest changes and try again.",
-            );
-          if (result === "live-notes") throw relayError("edits-pending", STOP_LIVE_FIRST_MSG);
-          return jsonResponse({
-            ok: true,
-            rotated: result === "rotated",
-            replicationEpoch,
-            streamIdentity,
-          });
-        } finally {
-          releaseDrain();
         }
-      }
 
-      const result = storage.rotateWorkspaceIdentity({
-        workspaceId: route.workspaceId,
-        ownerUserId: actor.userId,
-        replicationEpoch,
-        streamIdentity,
-        rotatedAtMs: nowMs(),
-      });
-      if (result === "not-owner") throw notFound();
-      if (result === "epoch-superseded") throw relayError("epoch_superseded");
-      if (result === "live-notes" || result === "edits-pending")
-        throw relayError("edits-pending", STOP_LIVE_FIRST_MSG);
-      return jsonResponse({
-        ok: true,
-        rotated: result === "rotated",
-        replicationEpoch,
-        streamIdentity,
-      });
+        const result = storage.rotateWorkspaceIdentity({
+          workspaceId: route.workspaceId,
+          ownerUserId: actor.userId,
+          replicationEpoch,
+          streamIdentity,
+          rotatedAtMs: nowMs(),
+          ...(drained
+            ? {
+                expectedPreviousIdentity: inspection.identity,
+                expectedMaxRelaySeq: inspection.maxRelaySeq,
+              }
+            : {}),
+        });
+        if (result === "not-owner") throw notFound();
+        if (result === "epoch-superseded") throw relayError("epoch_superseded");
+        if (result === "edits-pending")
+          throw relayError(
+            "edits-pending",
+            "Live editing stopped and saved pending edits to this workspace. Pull the latest changes and try again.",
+          );
+        if (result === "live-notes")
+          throw relayError(
+            "edits-pending",
+            storage.workspaceHasUnwrittenLivePause(route.workspaceId)
+              ? PAUSED_COPIES_MSG
+              : STOP_LIVE_FIRST_MSG,
+          );
+        return jsonResponse({
+          ok: true,
+          rotated: result === "rotated",
+          replicationEpoch,
+          streamIdentity,
+        });
+      } finally {
+        releaseDrain?.();
+        releaseRotation();
+      }
     }
     if (route.route === "epoch") throw relayError("method_not_allowed");
 
@@ -688,20 +689,23 @@ function assertWorkspaceIdentityResult(result: EnforceWorkspaceIdentityResult): 
   if (result === "identity-required") throw relayError("identity_required");
 }
 
-function isWorkspaceDrained(storage: StorageContext, workspaceId: string): boolean {
+function isWorkspaceDrained(
+  storage: Pick<SyncRelayStorage, "workspaceHasLiveNote">,
+  workspaceId: string,
+): boolean {
   return (
-    liveEditors(storage as unknown as SyncRelayStorage).liveObjects(workspaceId).size === 0 &&
-    !storage.readTx(() => workspaceHasLiveNote(storage, workspaceId))
+    liveEditors(storage as SyncRelayStorage).liveObjects(workspaceId).size === 0 &&
+    !storage.workspaceHasLiveNote(workspaceId)
   );
 }
 
 async function waitForWorkspaceDrain(
-  storage: StorageContext,
+  storage: Pick<SyncRelayStorage, "workspaceHasLiveNote">,
   workspaceId: string,
   signal: AbortSignal,
-): Promise<boolean> {
-  if (isWorkspaceDrained(storage, workspaceId)) return true;
-  return await new Promise<boolean>((resolve, reject) => {
+): Promise<void> {
+  if (isWorkspaceDrained(storage, workspaceId)) return;
+  await new Promise<void>((resolve, reject) => {
     let done = false;
     const stop = (fn: () => void) => {
       if (done) return;
@@ -714,14 +718,11 @@ async function waitForWorkspaceDrain(
     };
     const onAbort = () => stop(() => reject(signal.reason));
     const check = () => {
-      if (isWorkspaceDrained(storage, workspaceId)) stop(() => resolve(true));
+      if (isWorkspaceDrained(storage, workspaceId)) stop(() => resolve());
     };
-    const unwatchWrites = observeRelayWrites(storage as unknown as SyncRelayStorage, check);
-    const unwatchEditors = liveEditors(storage as unknown as SyncRelayStorage).subscribe(check);
-    const deadline = setTimeout(
-      () => stop(() => resolve(isWorkspaceDrained(storage, workspaceId))),
-      ROTATION_DRAIN_WAIT_MS,
-    );
+    const unwatchWrites = observeRelayWrites(storage as SyncRelayStorage, check);
+    const unwatchEditors = liveEditors(storage as SyncRelayStorage).subscribe(check);
+    const deadline = setTimeout(() => stop(() => resolve()), ROTATION_DRAIN_WAIT_MS);
     deadline.unref?.();
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) onAbort();
@@ -734,6 +735,8 @@ async function drainWorkspaceLiveNotesForRotation(input: {
     SyncRelayStorage,
     | "workspaces"
     | "listWorkspaceLiveEnrollmentsForDrain"
+    | "workspaceHasLiveNote"
+    | "listWorkspaceLiveRoomObjectsForDrain"
     | "readServiceHostEnrollment"
     | "setServiceHostEnrollmentEnabled"
   >;
@@ -744,16 +747,28 @@ async function drainWorkspaceLiveNotesForRotation(input: {
   sockets?: { stopWorkspace(workspaceId: string): void };
   nowMs: () => number;
   guard: () => void;
+  reauthenticate?: () => Promise<void>;
   signal: AbortSignal;
 }): Promise<void> {
-  const { storage, workspaceId, ownerUserId, host, rooms, sockets, nowMs, guard, signal } = input;
-  const context = storage as unknown as StorageContext;
-  const editors = liveEditors(storage as unknown as SyncRelayStorage);
+  const {
+    storage,
+    workspaceId,
+    ownerUserId,
+    host,
+    rooms,
+    sockets,
+    nowMs,
+    guard,
+    reauthenticate,
+    signal,
+  } = input;
+  const editors = liveEditors(storage as SyncRelayStorage);
   const drainedObjects = new Set<string>();
   const enrollments = storage.listWorkspaceLiveEnrollmentsForDrain(workspaceId);
   try {
     for (const row of enrollments) {
       signal.throwIfAborted();
+      if (reauthenticate) await reauthenticate();
       guard();
       if (row.retired) continue;
       if (!host) throw relayError("edits-pending", STOP_LIVE_FIRST_MSG);
@@ -767,6 +782,7 @@ async function drainWorkspaceLiveNotesForRotation(input: {
           retire: true,
           nowMs,
           guard,
+          reauthenticate,
           signal,
         },
       );
@@ -775,17 +791,13 @@ async function drainWorkspaceLiveNotesForRotation(input: {
     }
     if (rooms) {
       const remaining = new Set<string>();
-      for (const doc of liveRoomDocuments(context))
-        if (
-          doc.workspaceId === workspaceId &&
-          !drainedObjects.has(doc.objectId) &&
-          liveRoomLineageIsCurrent(context, doc)
-        )
-          remaining.add(doc.objectId);
+      for (const objectId of storage.listWorkspaceLiveRoomObjectsForDrain(workspaceId))
+        if (!drainedObjects.has(objectId)) remaining.add(objectId);
       for (const objectId of editors.liveObjects(workspaceId))
         if (!drainedObjects.has(objectId)) remaining.add(objectId);
       for (const objectId of remaining) {
         signal.throwIfAborted();
+        if (reauthenticate) await reauthenticate();
         guard();
         await rooms.saveFirst({ workspaceId, objectId }, () => {}, signal);
       }
@@ -801,5 +813,5 @@ async function drainWorkspaceLiveNotesForRotation(input: {
   }
   sockets?.stopWorkspace(workspaceId);
   host?.reconcile();
-  await waitForWorkspaceDrain(context, workspaceId, signal);
+  await waitForWorkspaceDrain(storage, workspaceId, signal);
 }

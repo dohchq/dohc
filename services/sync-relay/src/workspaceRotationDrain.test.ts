@@ -4,8 +4,13 @@ import { createSyncRelayHandler } from "./server";
 import type { StorageContext } from "./storage/context";
 import { pauseLiveRoom } from "./storage/liveRoomPauses";
 import { liveEditors } from "./liveEditors";
+import { createLiveTickets } from "./liveTickets";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
-import type { ServiceHostRetirementPreparation } from "./storage/serviceHostEnrollment";
+import { discoverServiceHostDocuments } from "./serviceHostEnrollmentRoutes";
+import {
+  LiveHostingRefusal,
+  type ServiceHostRetirementPreparation,
+} from "./storage/serviceHostEnrollment";
 import { closeTestStorages, testStorage } from "./testing";
 
 afterEach(closeTestStorages);
@@ -444,5 +449,202 @@ describe("workspace identity rotation auto-drain", () => {
       replicationEpoch: EPOCH_3,
       streamIdentity: STREAM_3,
     });
+  });
+
+  it("rejects overlapping concurrent rotations so newly settled edits cannot be hidden behind epoch_log_floor", async () => {
+    let releaseReauth!: () => void;
+    const waitingForReauth = new Promise<void>((resolve) => {
+      releaseReauth = resolve;
+    });
+    let reauthStarted!: () => void;
+    const atReauth = new Promise<void>((resolve) => {
+      reauthStarted = resolve;
+    });
+    let holdNextReauth = false;
+    let releaseSocket: (() => void) | undefined;
+
+    const host: AccountFileWriteLiveHost = {
+      async stop(_document, fence) {
+        storage.appendLogBatch({
+          workspaceId: "ws-1",
+          originId: "service-host-1",
+          ops: [makeStorageOp(0, "settled-during-drain")],
+        });
+        return fence();
+      },
+      reconcile() {
+        storage.releaseServiceHostEnrollment({
+          workspaceId: "ws-1",
+          objectId: "note-1",
+          nowMs: Date.now(),
+        });
+        holdNextReauth = true;
+      },
+    };
+
+    const { storage, call, enrollNote } = await setup({
+      liveHost: () => host,
+      liveSockets: () => ({
+        stopWorkspace(workspaceId) {
+          if (workspaceId === "ws-1") releaseSocket?.();
+        },
+      }),
+      resolveActor(request, workspaceId) {
+        const userId = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "owner";
+        // Delay Request A's post-drain reauthentication once, while letting Request B resolve normally.
+        if (holdNextReauth && request.url.endsWith("/epoch")) {
+          holdNextReauth = false;
+          return (async () => {
+            reauthStarted();
+            await waitingForReauth;
+            return { userId, workspaceId: workspaceId ?? "" };
+          })() as unknown as { userId: string; workspaceId: string };
+        }
+        return { userId, workspaceId: workspaceId ?? "" };
+      },
+    });
+
+    enrollNote("note-1", "notes/hello.md");
+    releaseSocket = liveEditors(storage).acquire({ workspaceId: "ws-1", objectId: "note-1" });
+
+    // Start Request A: drains note-1, appends settled-during-drain, then pauses at post-drain reauth.
+    const requestA = call("owner", "/sync/ws-1/epoch", {
+      replicationEpoch: EPOCH_2,
+      streamIdentity: STREAM_2,
+    });
+    await atReauth;
+
+    // Overlapping Request B arrives while Request A is still in flight: MUST be rejected!
+    const requestB = await call("owner", "/sync/ws-1/epoch", {
+      replicationEpoch: EPOCH_2,
+      streamIdentity: STREAM_2,
+    });
+    expect(requestB.status).toBe(409);
+    expect(await requestB.json()).toMatchObject({ code: "edits-pending" });
+
+    // Release Request A: its expectedMaxRelaySeq check catches the settled edit and refuses!
+    releaseReauth();
+    const resA = await requestA;
+    expect(resA.status).toBe(409);
+    expect(await resA.json()).toMatchObject({ code: "edits-pending" });
+    expect(storage.getWorkspaceIdentity("ws-1")).toEqual({
+      replicationEpoch: EPOCH_1,
+      streamIdentity: STREAM_1,
+    });
+  });
+
+  it("stops retiring further notes immediately when the session is revoked mid-drain", async () => {
+    let revoked = false;
+    const stoppedNotes: string[] = [];
+
+    const host: AccountFileWriteLiveHost = {
+      async stop(document, fence) {
+        stoppedNotes.push(document.objectId);
+        const row = fence();
+        if (document.objectId === "note-1") revoked = true;
+        return row;
+      },
+      reconcile() {},
+    };
+
+    const { storage, call, enrollNote } = await setup({
+      liveHost: () => host,
+      resolveActor(request, workspaceId) {
+        const userId = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "owner";
+        if (revoked) return { userId: "other-user", workspaceId: workspaceId ?? "" };
+        return { userId, workspaceId: workspaceId ?? "" };
+      },
+    });
+
+    enrollNote("note-1", "notes/a.md");
+    enrollNote("note-2", "notes/b.md");
+
+    const res = await call("owner", "/sync/ws-1/epoch", {
+      replicationEpoch: EPOCH_2,
+      streamIdentity: STREAM_2,
+    });
+    expect(res.status).toBe(404);
+    expect(stoppedNotes).toEqual(["note-1"]);
+    expect(storage.readServiceHostEnrollment("ws-1", "notes/b.md")?.retired).toBe(false);
+  });
+
+  it("fences ensureOwnedLiveDocument, discovery, and in-flight ticket mints while a workspace drain is active", async () => {
+    const { storage } = await setup();
+    const releaseDrain = liveEditors(storage).beginWorkspaceDrain("ws-1");
+    try {
+      // Direct enrollment (e.g. phone/desktop/personal open) is refused inside storage transaction.
+      expect(() =>
+        storage.ensureOwnedLiveDocument({
+          intent: "owner-open",
+          workspaceId: "ws-1",
+          path: "notes/hello.md",
+          ownerUserId: "owner",
+          nowMs: Date.now(),
+          guard: () => {},
+        }),
+      ).toThrow(LiveHostingRefusal);
+
+      // Background share discovery skips draining workspaces without error.
+      const onRefused = vi.fn();
+      discoverServiceHostDocuments(storage, onRefused);
+      expect(onRefused).not.toHaveBeenCalled();
+    } finally {
+      releaseDrain();
+    }
+
+    // Ticket minting that starts before drain begins rechecks draining after async currentBinding.
+    let startDrainDuringCapture!: () => void;
+    const mintStorage = Object.assign(Object.create(storage), {
+      resolveLiveObjectHostBinding: () => ({ kind: "refused", reason: "host-unavailable" }),
+      mintLiveTicket: vi.fn(),
+    });
+    const tickets = createLiveTickets({
+      storage: mintStorage,
+      audience: "https://share.test",
+      key: "a".repeat(32),
+      hostReports: {
+        async currentBinding() {
+          startDrainDuringCapture();
+          return {
+            binding: {
+              workspaceId: "ws-1",
+              mainVersionId: "main",
+              objectId: "note-1",
+              lineageClaimId: "a".repeat(64),
+              currentPath: "notes/hello.md",
+              selectorPaths: ["notes/hello.md"],
+              restoreFenceGeneration: 1,
+            },
+            connection: {
+              mode: "service",
+              hostId: "host-1",
+              instanceId: "inst-1",
+              connectionId: "conn-1",
+              hostEpoch: 1,
+            },
+          } as never;
+        },
+      },
+    });
+    let releaseTicketDrain: (() => void) | undefined;
+    startDrainDuringCapture = () => {
+      releaseTicketDrain = liveEditors(mintStorage).beginWorkspaceDrain("ws-1");
+    };
+    try {
+      const minted = await tickets.mint(
+        { objectId: "note-1" },
+        {
+          kind: "owner",
+          workspaceId: "ws-1",
+          userId: "owner",
+          sessionId: "sess-1",
+          sessionExpiresAtMs: Date.now() + 60_000,
+        },
+      );
+      expect(minted).toBeNull();
+      expect(mintStorage.mintLiveTicket).not.toHaveBeenCalled();
+    } finally {
+      releaseTicketDrain?.();
+    }
   });
 });

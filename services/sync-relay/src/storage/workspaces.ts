@@ -273,6 +273,18 @@ export function claimWorkspaceIdentity(
   });
 }
 
+function workspaceMaxRelaySeq(storage: StorageContext, workspaceId: string): number {
+  return Number(
+    storage.db
+      .prepare(
+        `SELECT COALESCE(MAX(relay_seq), 0) AS floor
+           FROM sync_relay_log
+           WHERE workspace_id = ?`,
+      )
+      .get(workspaceId)?.floor ?? 0,
+  );
+}
+
 export function inspectWorkspaceIdentityRotation(
   storage: StorageContext,
   input: {
@@ -317,15 +329,7 @@ export function inspectWorkspaceIdentityRotation(
     if (workspaceHasUnwrittenLivePause(storage, input.workspaceId)) {
       return "paused-copies";
     }
-    const maxRelaySeq = Number(
-      storage.db
-        .prepare(
-          `SELECT COALESCE(MAX(relay_seq), 0) AS floor
-             FROM sync_relay_log
-             WHERE workspace_id = ?`,
-        )
-        .get(input.workspaceId)?.floor ?? 0,
-    );
+    const maxRelaySeq = workspaceMaxRelaySeq(storage, input.workspaceId);
     const status =
       liveSessions.size > 0 || workspaceHasLiveNote(storage, input.workspaceId)
         ? "live-notes"
@@ -406,15 +410,7 @@ export function rotateWorkspaceIdentity(
     }
     if (liveSessions.size > 0 || workspaceHasLiveNote(storage, input.workspaceId))
       return "live-notes";
-    const floor = Number(
-      storage.db
-        .prepare(
-          `SELECT COALESCE(MAX(relay_seq), 0) AS floor
-             FROM sync_relay_log
-             WHERE workspace_id = ?`,
-        )
-        .get(input.workspaceId)?.floor ?? 0,
-    );
+    const floor = workspaceMaxRelaySeq(storage, input.workspaceId);
     if (input.expectedMaxRelaySeq !== undefined && floor > input.expectedMaxRelaySeq) {
       return "edits-pending";
     }

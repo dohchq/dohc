@@ -1,6 +1,6 @@
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import type { StorageContext } from "./context";
-import type { SqliteDb, SyncRelayShareRow } from "./types";
+import type { SqliteDb, SyncRelayShareRow, SyncRelayStorage } from "./types";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { asRecord, validateUserWritePath } from "@dohc/workspace-core";
@@ -1760,6 +1760,8 @@ function ensureInsideTransaction(
     input.intent === "personal-open" ||
     input.intent === "member-open" ||
     input.intent === "owner-open";
+  if (liveEditors(storage as unknown as SyncRelayStorage).isWorkspaceDraining(workspaceId))
+    throw opening ? new LiveHostingRefusal("document-unavailable") : relayError("edits-pending");
   const full = () =>
     opening
       ? new LiveHostingRefusal("live_host_full")

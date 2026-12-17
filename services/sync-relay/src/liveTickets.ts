@@ -109,6 +109,8 @@ export function createLiveTickets(options: LiveTicketOptions) {
         } catch {
           return null;
         }
+        if (liveEditors(storage as SyncRelayStorage).isWorkspaceDraining(scope.workspaceId))
+          return null;
         const token = mintLiveTicketToken(entropy);
         const tokenHash = hashLiveTicketToken(token, key);
         const minted = storage.mintLiveTicket({
@@ -143,6 +145,8 @@ export function createLiveTickets(options: LiveTicketOptions) {
         const target = storage.readLiveTicketTarget({ tokenHash, scope, audience });
         if (target === null) return null;
         const report = await readReport(scope, target.objectId, signal);
+        if (liveEditors(storage as SyncRelayStorage).isWorkspaceDraining(scope.workspaceId))
+          return null;
         return report === null
           ? null
           : storage.redeemLiveTicket({ tokenHash, scope, audience, report });

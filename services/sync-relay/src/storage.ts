@@ -50,6 +50,9 @@ export type {
 } from "./storage/types";
 export { LiveJournalAdmittedCapacityError } from "./storage/errors";
 import * as liveUpdateJournalStorage from "./storage/liveUpdateJournal";
+import { workspaceHasLiveNote } from "./storage/liveDocumentAuthority";
+import { liveRoomDocuments, liveRoomLineageIsCurrent } from "./storage/liveRoomEdits";
+import { workspaceHasUnwrittenLivePause } from "./storage/liveRoomPauses";
 import type {
   SqliteDb,
   OpenSyncRelayStorageOptions,
@@ -1033,6 +1036,26 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return this.readTx(() =>
       serviceHostEnrollmentStorage.listWorkspaceLiveEnrollmentsForDrain(this, workspaceId),
     );
+  }
+
+  workspaceHasLiveNote(workspaceId: string): boolean {
+    return this.readTx(() => workspaceHasLiveNote(this, workspaceId));
+  }
+
+  workspaceHasUnwrittenLivePause(workspaceId: string): boolean {
+    return this.readTx(() => workspaceHasUnwrittenLivePause(this, workspaceId));
+  }
+
+  listWorkspaceLiveRoomObjectsForDrain(workspaceId: string): readonly string[] {
+    const objects = new Set<string>();
+    for (const doc of liveRoomDocuments(this))
+      if (doc.workspaceId === workspaceId && liveRoomLineageIsCurrent(this, doc))
+        objects.add(doc.objectId);
+    return [...objects];
+  }
+
+  liveRoomLineageIsCurrent(document: LiveDocumentKey): boolean {
+    return liveRoomLineageIsCurrent(this, document);
   }
 
   postAutomationWake(
