@@ -131,10 +131,27 @@ const tabs = ["Shop", "Print fair", "Stock"].map((title) => ({
   actions: () => [],
 }));
 
+// jsdom has no layout, so tests call what the tab row's ResizeObserver would.
+const resizes: (() => void)[] = [];
+function observeResizes() {
+  resizes.length = 0;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        resizes.push(callback);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+}
+
 function setup(focusMode = false) {
   // jsdom has no layout to scroll the current tab into.
   const scrollIntoView = vi.fn();
   Element.prototype.scrollIntoView = scrollIntoView;
+  observeResizes();
   render(
     <CanvasFooter
       ctx={{ title: "Shop" } as CanvasContext}
@@ -172,6 +189,21 @@ it("scrolls an overflowing tab row sideways with a mouse wheel", () => {
   expect(fireEvent.wheel(nav, { deltaY: 120 })).toBe(true);
 });
 
+it("keeps the current tab in view when the tab row narrows, unless the strip is in use", () => {
+  const { nav, scrollIntoView } = setup(true);
+  const resize = () => {
+    scrollIntoView.mockClear();
+    for (const callback of resizes) callback();
+  };
+  resize();
+  expect(scrollIntoView).toHaveBeenCalledOnce();
+  expect(scrollIntoView.mock.contexts[0]).toBe(screen.getByRole("button", { name: "Shop" }));
+  const strip = nav.closest(".cv-strip")!;
+  vi.spyOn(strip, "matches").mockImplementation((selector) => selector === ":hover");
+  resize();
+  expect(scrollIntoView).not.toHaveBeenCalled();
+});
+
 it("keeps the drop marker while dragging over a tab's own label", () => {
   setup();
   const [shop, fair] = screen.getAllByRole("button", { name: /Shop|Print fair/ });
@@ -192,6 +224,7 @@ it("scrolls the current tab back into view when the focus-mode strip collapses",
   const menuTabs = tabs.map((tab) => ({ ...tab, actions: () => actions }));
   const scrollIntoView = vi.fn();
   Element.prototype.scrollIntoView = scrollIntoView;
+  observeResizes();
   const view = (pickerOpen: boolean) => (
     <CanvasFooter
       ctx={{ title: "Shop" } as CanvasContext}

@@ -62,7 +62,18 @@ function scrollTabsWithWheel(nav: HTMLElement | null) {
     nav.scrollLeft += event.deltaY;
   };
   nav.addEventListener("wheel", wheel, { passive: false });
-  return () => nav.removeEventListener("wheel", wheel);
+  // A narrower window keeps the row's scroll, which can leave the current tab out of view.
+  const resized = new ResizeObserver(() => {
+    const strip = nav.parentElement;
+    if (strip?.matches(":hover") || strip?.querySelector(':focus-visible,[aria-expanded="true"]'))
+      return;
+    nav.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+  resized.observe(nav);
+  return () => {
+    nav.removeEventListener("wheel", wheel);
+    resized.disconnect();
+  };
 }
 
 // The note opens ready to type. What is typed while it is created and loads
