@@ -28,6 +28,11 @@ test("@verification-smoke the canvas desktop opens a local folder and remembers 
     await expect(composer).toBeFocused();
     await expect(page.getByRole("button", { name: "Set up an agent", exact: true })).toBeVisible();
     await page.keyboard.type("Plan my display");
+    await page.getByRole("button", { name: "Set up an agent", exact: true }).click();
+    await expect(page.getByTestId("agent-add-sheet")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(composer).toHaveValue("Plan my display");
     await page.getByRole("button", { name: "Workspace menu" }).click();
     await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
     await page.getByLabel("Canvas name").fill("Print fair");

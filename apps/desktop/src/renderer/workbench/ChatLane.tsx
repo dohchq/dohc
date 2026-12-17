@@ -877,7 +877,9 @@ export function ChatLane(props: {
               ? `Ask ${props.selectedAgent.name} to work on ${place}`
               : props.room.resolving
                 ? "Checking your agent…"
-                : "Send a message or choose an agent"
+                : props.notice
+                  ? "Send a message to the Room"
+                  : "Send a message or choose an agent"
             : agentDm
               ? "No messages yet."
               : `No messages in #${props.channel.name} yet.`
@@ -925,6 +927,7 @@ export function ChatLane(props: {
           </>
         }
         notice={props.notice}
+        centerNoticeWhenEmpty={!!props.room}
         composer={(inset) =>
           props.locked ? (
             <ComposerNotice testId="chats-lane-readonly" className="px-5 pb-4 pt-1">

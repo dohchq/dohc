@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  SquareTerminal,
-  Asterisk,
-  Aperture,
-  Bot,
-  ChevronDown,
-  MessageCircle,
-  Settings2,
-} from "lucide-react";
+import { ArrowRight, Bot, ChevronDown, MessageCircle, Settings2 } from "lucide-react";
 import { z } from "zod";
 import {
   agentMentionCandidates,
@@ -19,6 +11,7 @@ import {
 import { bridge } from "../bridge";
 import { basenameOf } from "../path";
 import { useChatDispatchPaused } from "../useChatDispatchPaused";
+import { AgentToolSymbol } from "../ui/KindGlyph";
 import { CopyButton } from "../ui/CopyButton";
 import { Menu, MENU_SEPARATOR } from "../ui/Menu";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -103,19 +96,7 @@ function readPoll(key: string): ComposerPollDraft | null {
 
 function AgentSymbol({ agent }: { agent?: Agent }) {
   const tool = agent?.launch && "tool" in agent.launch ? agent.launch.tool : agent?.thread?.tool;
-  const Icon =
-    tool === "codex"
-      ? SquareTerminal
-      : tool === "claude"
-        ? Asterisk
-        : tool === "t3-code"
-          ? Aperture
-          : Bot;
-  return (
-    <span data-agent-symbol={tool ?? "custom"}>
-      <Icon size={15} strokeWidth={2.2} aria-hidden />
-    </span>
-  );
+  return <AgentToolSymbol tool={tool ?? "custom"} />;
 }
 
 const roomScope = (workspaceId: string, channel: CanvasContext["channel"]) =>
@@ -160,6 +141,7 @@ function RoomAgent(props: {
   agents: readonly Agent[];
   selected?: Agent;
   choose: (id: string) => void;
+  setup: boolean;
   settings: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -192,7 +174,7 @@ function RoomAgent(props: {
         MENU_SEPARATOR,
         {
           id: "settings",
-          label: agents.length ? "Agent settings" : "Set up an agent…",
+          label: props.setup ? "Set up an agent…" : "Agent settings",
           icon: <Settings2 size={15} aria-hidden />,
           onSelect: props.settings,
         },
@@ -311,8 +293,16 @@ function Room({
     },
     [scope, report],
   );
+  const setup = !!settings && !agents.length && !settings.agentProblems?.length;
+  const openAgents = () => ctx.openSettings(setup ? "add" : undefined);
   const picker = shared ? null : (
-    <RoomAgent agents={local} selected={selected} settings={ctx.openSettings} choose={choose} />
+    <RoomAgent
+      agents={local}
+      selected={selected}
+      setup={setup}
+      settings={openAgents}
+      choose={choose}
+    />
   );
 
   return (
@@ -345,21 +335,18 @@ function Room({
             ),
           }}
           notice={
-            !shared && !local.length ? (
+            !shared && !local.length && (resolving || settings) ? (
               <div className="cv-room-setup">
                 {resolving ? (
                   <button type="button" onClick={() => choose("")}>
                     Continue without an agent
                   </button>
                 ) : (
-                  settings && (
-                    <button type="button" onClick={ctx.openSettings}>
-                      <Bot size={15} aria-hidden />
-                      {agents.length || settings.agentProblems?.length
-                        ? "Agent settings"
-                        : "Set up an agent"}
-                    </button>
-                  )
+                  <button type="button" onClick={openAgents} data-setup={setup}>
+                    <Bot size={15} aria-hidden />
+                    {setup ? "Set up an agent" : "Agent settings"}
+                    {setup && <ArrowRight size={14} aria-hidden />}
+                  </button>
                 )}
               </div>
             ) : undefined

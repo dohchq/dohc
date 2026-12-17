@@ -3360,3 +3360,41 @@ input.dohc-math__source {
 [data-chat-virtualized] .legend-list-content-container > * > * {
   contain: layout style !important;
 }
+
+[data-agent-symbol] {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 6px;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: light-dark(#584798,#c5b7ff);
+  background: color-mix(in srgb,currentColor 12%,transparent);
+  &[data-agent-symbol="codex"] { color: light-dark(#1669bd,#81baff); }
+  &[data-agent-symbol="claude"] { color: light-dark(#bc542c,#ff986c); }
+  &[data-agent-symbol="opencode"] { color: var(--dohc-ink); }
+  &[data-agent-symbol="mcp"] { color: var(--dohc-hue-teal); }
+  &[data-agent-symbol="link"] { color: var(--dohc-hue-rose); }
+}
+
+.agent-add-panel {
+  --agent-selection: var(--cv-accent, var(--dohc-accent));
+  --dohc-selected: color-mix(in srgb, var(--agent-selection) 10%, transparent);
+  & .agent-tool [data-agent-symbol] {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    & svg { width: 19px; height: 19px; }
+  }
+  & .agent-tool:disabled [data-agent-symbol] {
+    color: var(--dohc-muted);
+    background: var(--dohc-hover);
+  }
+  & .agent-tool[aria-checked=true] {
+    border-color: var(--agent-selection);
+    color: var(--agent-selection);
+    background: color-mix(in srgb, var(--agent-selection) 7%, transparent);
+  }
+  & [data-agent-add-setup] :is(input,select) {min-height:36px; border-radius:10px}
+  & footer > button {min-height:36px; border-radius:11px; padding-inline:15px}
+}

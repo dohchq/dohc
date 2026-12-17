@@ -79,6 +79,7 @@ export function ThreadedChat(props: {
   belowList?: ReactNode;
   // One line over the composer when something is wrong, with its fix.
   notice?: ReactNode;
+  centerNoticeWhenEmpty?: boolean;
   composer: (inset: "stream" | "narrow") => ReactNode;
   // Shown in a thread instead of its composer, when the reader can't reply.
   replyNotice?: ReactNode;
@@ -446,6 +447,8 @@ export function ThreadedChat(props: {
   const openRoot = openRootId
     ? (stream.find((message) => message.id === openRootId) ?? null)
     : null;
+  const empty = !stream.length && !props.loading && !props.failed && !working && !openRootId;
+  const centerNotice = empty && props.centerNoticeWhenEmpty;
   const openReplies = openRootId ? (threads.replies.get(openRootId) ?? []) : [];
   // A thread whose message is gone closes.
   useEffect(() => {
@@ -456,9 +459,7 @@ export function ThreadedChat(props: {
     <div
       ref={rootRef}
       data-testid={prefix}
-      data-empty-chat={
-        (!stream.length && !props.loading && !props.failed && !working && !openRootId) || undefined
-      }
+      data-empty-chat={empty || undefined}
       className="flex min-h-0 flex-1"
     >
       {streamShown ? (
@@ -471,6 +472,7 @@ export function ThreadedChat(props: {
             loading={props.loading}
             emptyLabel={props.emptyLabel}
             emptyPicture={props.emptyPicture ?? EMPTY_ART.posts}
+            emptyAction={centerNotice ? props.notice : null}
             failed={props.failed}
             listRef={streamListRef}
             mentionCandidates={mentionCandidates}
@@ -513,7 +515,7 @@ export function ThreadedChat(props: {
             <div className={`flex flex-col ${narrow ? "" : STREAM_COLUMN}`}>
               {hasList ? props.failed : null}
               {props.belowList}
-              {props.notice}
+              {centerNotice ? null : props.notice}
               {props.composer(narrow ? "narrow" : "stream")}
             </div>
           </div>

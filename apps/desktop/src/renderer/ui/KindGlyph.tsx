@@ -1,5 +1,11 @@
 import {
   AppWindow,
+  Aperture,
+  Asterisk,
+  CodeXml,
+  Link,
+  Plug,
+  SquareTerminal,
   Bot,
   Database,
   File,
@@ -110,6 +116,25 @@ export type ObjectKind =
   | "sharing";
 
 export const AgentGlyph: LucideIcon = Bot;
+
+const AGENT_SYMBOLS = {
+  claude: Asterisk,
+  codex: SquareTerminal,
+  opencode: CodeXml,
+  "t3-code": Aperture,
+  mcp: Plug,
+  link: Link,
+  custom: Bot,
+};
+
+export function AgentToolSymbol({ tool }: { tool: keyof typeof AGENT_SYMBOLS }) {
+  const Icon = AGENT_SYMBOLS[tool];
+  return (
+    <span data-agent-symbol={tool}>
+      <Icon size={15} strokeWidth={2.2} aria-hidden />
+    </span>
+  );
+}
 
 export const OBJECT_GLYPHS: Record<ObjectKind, LucideIcon> = {
   app: AppWindow,

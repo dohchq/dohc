@@ -24,7 +24,7 @@ export interface CanvasContext {
   report: Report;
   notice: (message: string, undo?: () => void) => void;
   refresh: () => void;
-  openSettings: () => void;
+  openSettings: (action?: "add") => void;
   sharePath?: (path: string) => void;
   openToEditFor?: (path: string) => (() => void) | undefined;
   mountContentEpoch?: number;

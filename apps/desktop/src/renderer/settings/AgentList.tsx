@@ -610,7 +610,8 @@ function BrokenAgentRow(props: { problem: AgentProblem; onOpenSettingsFile: () =
   );
 }
 
-export type AgentsOpen = { agentId: string } | { add: true };
+type AddRequest = { add: true; onCancelFromRoom?: () => void };
+export type AgentsOpen = { agentId: string } | AddRequest;
 // Settings mounts the list again each time it comes back to Agents, with the
 // same request, so each request is acted on once.
 const openedRequests = new WeakSet<AgentsOpen>();
@@ -718,7 +719,7 @@ export function AgentList(props: {
     setChecks({});
   }, [workspaceId]);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
+  const [sheet, setSheet] = useState<AddRequest | null>(null);
   const [adding, setAdding] = useState(false);
   // Why the sheet's last Add added nothing, shown in the sheet.
   const [addError, setAddError] = useState<string | null>(null);
@@ -729,15 +730,15 @@ export function AgentList(props: {
   const introduced = useRef(new Set<string>());
   useEffect(() => {
     submitting.current = false;
-    setSheetOpen(false);
+    setSheet(null);
     setAdding(false);
     setAddError(null);
   }, [workspaceId]);
   useEffect(() => {
-    if (!sheetOpen) {
+    if (!sheet) {
       introduced.current.clear();
     }
-  }, [sheetOpen]);
+  }, [sheet]);
   const [detection, setDetection] = useState<AgentToolsResult | "failed" | null>(null);
   const tools = detection === "failed" ? null : detection;
   const toolRequests = useRequestSequence([workspaceId]);
@@ -850,7 +851,7 @@ export function AgentList(props: {
     if (!open || openedRequests.has(open)) return;
     openedRequests.add(open);
     if ("agentId" in open) setWanted(open.agentId);
-    else setSheetOpen(true);
+    else setSheet(open);
   }, [props.openAgent]);
   const localWanted =
     wanted !== null && rows.some((row) => row.kind === "agent" && row.agent.id === wanted);
@@ -1069,7 +1070,7 @@ export function AgentList(props: {
         setAddError(saveError);
         return;
       }
-      setSheetOpen(false);
+      setSheet(null);
       focusAfter.current = { row: id };
       if (agent.launch && agent.enabled && !paused && checkNote === null)
         void check({ id, ...agent });
@@ -1339,7 +1340,7 @@ export function AgentList(props: {
     <SecondaryButton
       data-testid="agent-add"
       disabled={adding}
-      onClick={() => setSheetOpen(true)}
+      onClick={() => setSheet({ add: true })}
       className="inline-flex shrink-0 items-center gap-1.5"
     >
       <Plus size={14} aria-hidden />
@@ -1519,7 +1520,7 @@ export function AgentList(props: {
           </SettingsSection>
         </div>
       </div>
-      {sheetOpen ? (
+      {sheet ? (
         <AddAgentSheet
           workspaceId={workspaceId}
           agents={settings.agents}
@@ -1531,6 +1532,7 @@ export function AgentList(props: {
           mcpAgentId={idFor(false, "agent")}
           agentLink={agentLinkChoice(personal.state, linkWorkspaceId, props.workspaceName)}
           takenElsewhere={takenByPersonal}
+          fromRoom={!!sheet.onCancelFromRoom}
           adding={adding}
           addError={addError}
           onClearAddError={setAddError}
@@ -1538,7 +1540,8 @@ export function AgentList(props: {
           onCancel={() => {
             focusAfter.current = null;
             setAddError(null);
-            setSheetOpen(false);
+            setSheet(null);
+            sheet.onCancelFromRoom?.();
           }}
         />
       ) : null}
