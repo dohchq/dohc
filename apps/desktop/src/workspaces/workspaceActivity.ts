@@ -605,7 +605,8 @@ export function createWorkspaceActivity(
       // outside dohc) without a watcher event, so a timer checks it. The next
       // check waits for this one, so a hung network folder piles none up.
       // History restarts before the cover lifts, or a note made meanwhile
-      // waits out capture's backoff and can't be found.
+      // waits out capture's backoff and can't be found. The kept-copy lists
+      // and file watching read again too, so no stale failure shows.
       const checkFolderLater = (): void => {
         const timer = setTimeout(() => {
           if (state.entry !== entry) return;
@@ -615,6 +616,8 @@ export function createWorkspaceActivity(
               await entry.capture?.retryHistoryCapture().catch((error: unknown) => {
                 console.error("[desktop] History did not restart once the folder opened:", error);
               });
+              await entry.capture?.listKeptCopies().catch(() => undefined);
+              await entry.handle.retry().catch(() => undefined);
               if (state.entry !== entry) return;
             }
             if (entry.folderProblem !== problem) {
@@ -1121,7 +1124,7 @@ export function createWorkspaceActivity(
   function pullStarting(state: WorkspaceActivityState): void {
     state.entry?.handle.pullStarting();
   }
-  // For a call refused for permission. Only the timer clears a problem.
+  // For a failed call. Only the timer clears a problem.
   async function checkFolderNow(state: WorkspaceActivityState): Promise<void> {
     const entry = state.entry;
     if (!entry || entry.folderProblem !== null) return;

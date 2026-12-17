@@ -10243,7 +10243,7 @@ function handleIpc(channel: string, listener: Parameters<typeof ipcMain.handle>[
       }
       return result;
     } catch (error) {
-      await checkFolderAfterRefusal(event.sender, error);
+      await checkFolderAfterFailure(event.sender);
       throw ipcWireError(
         withPrivacyDenial(error),
         stoppedWorkspaceCall(channel, args[0], () => workspaceStoppedIn(event.sender)),
@@ -10262,12 +10262,9 @@ function workspaceStoppedIn(sender: WebContents): string | null {
   return statusStopsWorkspace(activity.getStatus(session.workspaceId)) ? session.workspaceId : null;
 }
 
-// A refusal may be the first sign of a folder dohc can't open. Checking
+// A failed call may be the first sign of a folder dohc can't open. Checking
 // first lets the window drop the failed read instead of filing it.
-async function checkFolderAfterRefusal(sender: WebContents, error: unknown): Promise<void> {
-  const code =
-    error instanceof Error ? (Reflect.get(error, "code") ?? Reflect.get(error, "wireCode")) : null;
-  if (code !== "EACCES" && code !== "EPERM") return;
+async function checkFolderAfterFailure(sender: WebContents): Promise<void> {
   const session = rendererWorkspaceSessions.current(sender);
   if (!session) return;
   await Promise.resolve()

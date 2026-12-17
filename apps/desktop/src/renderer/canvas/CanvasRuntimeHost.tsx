@@ -259,7 +259,7 @@ export function CanvasRuntimeHost(props: {
       : null;
   const stoppedRef = useRef(false);
   // Unlike a missing folder, this stop lifts by itself.
-  const folderUnreadable = !folderMissing && syncStatus?.workspaceFolderUnreadable === true;
+  const folderUnreadable = syncStatus?.workspaceFolderUnreadable === true;
   const workspaceStopped = storeUpdateRefusal !== null || folderMissing || folderUnreadable;
   stoppedRef.current = workspaceStopped;
 

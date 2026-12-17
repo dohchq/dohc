@@ -361,6 +361,8 @@ describe("CanvasRuntimeHost", () => {
 
     const cover = await screen.findByTestId("workspace-folder-unreadable");
     expect(cover.textContent).toContain("dohc can't read this workspace's folder");
+    expect(cover.textContent).toContain("Give dohc access to this folder");
+    expect(cover.textContent).toContain("Try again");
     expect(screen.getByTestId("canvas-body").parentElement?.hasAttribute("inert")).toBe(true);
 
     unreadable = false;

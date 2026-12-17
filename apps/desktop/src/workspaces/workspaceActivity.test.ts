@@ -38,6 +38,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  unopenable.clear();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -803,6 +804,10 @@ describe("workspaceActivity cloud sync nudge", () => {
             settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
             stop: vi.fn(async () => undefined),
             retryHistoryCapture,
+            listKeptCopies: vi.fn(async () => {
+              hooks.onOutsideWriteCopies?.([], null);
+              hooks.onProtectedCopies?.([], null);
+            }),
           } as never,
         };
       },
@@ -811,23 +816,31 @@ describe("workspaceActivity cloud sync nudge", () => {
 
     unopenable.add(root);
     hooks.onCaptureOutcome("other");
+    const notOpened = "dohc has not finished opening this workspace. Try again when it opens.";
+    hooks.onOutsideWriteCopies?.(null, notOpened);
+    hooks.onProtectedCopies?.(null, notOpened);
     await vi.waitFor(() =>
       expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBe(true),
     );
     const locked = activity.getStatus("activity-test");
     expect(locked.workspaceFolderMissing).toBeUndefined();
     expect(locked.historyCaptureFailed).toBeUndefined();
+    expect(locked.outsideWriteCopyReadError).toBeNull();
+    expect(locked.protectedCopyReadError).toBeNull();
 
     unopenable.delete(root);
     await vi.waitFor(() => expect(retryHistoryCapture).toHaveBeenCalledOnce());
     // The first new note after the cover lifts needs History running again.
-    await new Promise((resolve) => setTimeout(resolve, 60));
     expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBe(true);
     hooks.onCaptureOutcome(null);
     finishRetry();
     await vi.waitFor(() =>
       expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBeUndefined(),
     );
+    // Nothing the outage left behind shows as the cover lifts.
+    const recovered = activity.getStatus("activity-test");
+    expect(recovered.outsideWriteCopyReadError).toBeNull();
+    expect(recovered.protectedCopyReadError).toBeNull();
     expect(retryHistoryCapture).toHaveBeenCalledOnce();
     await activity.stopAll();
   });
@@ -846,6 +859,7 @@ describe("workspaceActivity cloud sync nudge", () => {
           settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
           stop: vi.fn(async () => undefined),
           retryHistoryCapture,
+          listKeptCopies: vi.fn(async () => undefined),
         } as never,
       }),
     });

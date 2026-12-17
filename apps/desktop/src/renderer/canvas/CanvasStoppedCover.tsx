@@ -99,8 +99,8 @@ export function UnsupportedWorkspaceModeScreen(props: {
   );
 }
 
-// `unreadable`: the folder is there but dohc can't open it. The cover lifts
-// by itself once it can.
+// `unreadable`: the folder is there but dohc can't open it. The cover also
+// lifts by itself once it can.
 export function WorkspaceFolderMissingCover(props: {
   workspace: Workspace;
   unreadable?: boolean;
@@ -122,7 +122,7 @@ export function WorkspaceFolderMissingCover(props: {
         </p>
         <p className="text-xs text-balance text-muted">
           {props.unreadable ? (
-            "Check that dohc has permission to open it. dohc carries on by itself once it can."
+            "Give dohc access to this folder, then choose Try again. dohc also carries on by itself once it can."
           ) : (
             <>
               It was deleted, moved, or renamed outside dohc. If it is in the{" "}
@@ -139,11 +139,9 @@ export function WorkspaceFolderMissingCover(props: {
         </p>
       </div>
       <div className="flex items-center gap-2">
-        {props.unreadable ? null : (
-          <PrimaryButton autoFocus onClick={requestGuardedReload}>
-            Try again
-          </PrimaryButton>
-        )}
+        <PrimaryButton autoFocus onClick={requestGuardedReload}>
+          Try again
+        </PrimaryButton>
         {props.onManageWorkspaces ? (
           <SecondaryButton onClick={props.onManageWorkspaces}>
             Open another workspace
