@@ -3,7 +3,7 @@ import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
-import { useCanvasReport } from "./canvasReport";
+import { addNoticeIdentity, useCanvasReport } from "./canvasReport";
 
 function reported(cause: unknown, sentence = "dohc could not prepare this field change.") {
   const failure = vi.fn<ReportShellFailure>();
@@ -45,5 +45,17 @@ describe("canvas failure reports", () => {
     const { result } = renderHook(() => useCanvasReport(), { wrapper });
     result.current("Couldn’t read Shop.", undefined, null, "canvas-unreadable:shop");
     expect(failure.mock.calls[0]![0].identity).toBe("canvas-unreadable:shop");
+  });
+
+  it("keep a failed table's notice when another table in its dataset is added", () => {
+    const table = (tableId: string) =>
+      addNoticeIdentity("shop", {
+        kind: "table",
+        path: "stock-orders/dataset.json",
+        datasetId: "stock-orders",
+        tableId,
+      });
+    expect(table("items")).not.toBe(table("orders"));
+    expect(table("items")).toBe(table("items"));
   });
 });

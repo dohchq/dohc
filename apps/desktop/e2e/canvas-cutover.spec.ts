@@ -94,7 +94,9 @@ test("@canvas-cutover an app added as soon as its folder appears lands, and clea
     const folder = join(workspace.rootPath, "tally");
     const appear = async () => {
       await mkdir(folder);
-      await writeFile(join(folder, "index.html"), "<!doctype html><title>Tally</title><p>0</p>");
+      await writeFile(join(folder, "main.ts"), 'document.body.textContent = "0";\n');
+      const manifest = { entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} };
+      await writeFile(join(folder, "app.publish.json"), JSON.stringify(manifest));
     };
     const listed = async () => {
       await button("Add").click();

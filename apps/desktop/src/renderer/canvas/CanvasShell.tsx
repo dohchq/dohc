@@ -77,7 +77,7 @@ import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "../WorkspaceOpenFailure";
 import { ShellNoticeClear } from "../shell/useShellError";
-import { useCanvasReport } from "./canvasReport";
+import { addNoticeIdentity, useCanvasReport } from "./canvasReport";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -1178,8 +1178,7 @@ function Desk({
         if (!live.current) return;
         for (const [j, result] of results.entries()) {
           const source = batch[j]!;
-          // Adding the same thing again, from Try again or the Library, replaces its failure.
-          const identity = `canvas-add:${canvas}:${source.kind === "room" ? "room" : `${source.kind}:${source.path}`}`;
+          const identity = addNoticeIdentity(canvas, source);
           if (result.status === "rejected") {
             report(
               "Couldn’t add " + shortName(source) + " to " + layout.title + ".",
