@@ -8,7 +8,13 @@ import type { CanvasView, Point, Source } from "../../canvasLayout";
 export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 export type { Placement } from "../../canvasPlacement";
 export type Camera = Point & { zoom: number };
-export type Report = (message: string, cause?: unknown, retry?: (() => void) | null) => void;
+// `identity` names a lasting problem, so its row can be taken back once it's fixed.
+export type Report = (
+  message: string,
+  cause?: unknown,
+  retry?: (() => void) | null,
+  identity?: string,
+) => void;
 export interface CanvasContext {
   changeView?(id: string, view: CanvasView): void;
   canvasTitles?: ReadonlyMap<string, string>;

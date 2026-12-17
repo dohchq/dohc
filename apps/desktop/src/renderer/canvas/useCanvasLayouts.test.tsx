@@ -51,6 +51,7 @@ function fixture() {
   };
   vi.stubGlobal("dohcDesktop", desk);
   const report = vi.fn();
+  const clear = vi.fn();
   const open = (running: { key: string }[] = [], missing = false) =>
     renderHook(
       () =>
@@ -61,6 +62,7 @@ function fixture() {
           report,
           missing ? [id] : [],
           running,
+          clear,
         ),
       {
         wrapper: ({ children }: { children: ReactNode }) => (
@@ -74,7 +76,7 @@ function fixture() {
     z: 1,
     bounds: { x: 0, y: 0, width: 400, height: 350 },
   };
-  return { desk, report, id, marker, key, open, card, layout, store };
+  return { desk, report, clear, id, marker, key, open, card, layout, store };
 }
 
 it("deletes and restores the exact saved layout and refuses a stale deletion", async () => {
@@ -326,6 +328,45 @@ it("rediscovers a repaired canvas without restarting and never rewrites a missin
   await waitFor(() => expect(result.current.records[0]?.layout).toEqual(layout));
   expect(result.current.unavailable).toEqual([]);
   expect(write).not.toHaveBeenCalled();
+});
+
+it("reports a canvas unreadable at launch once, again on Try again, and takes it back once it reads", async () => {
+  const { desk, layout, id, marker, open, report, clear } = fixture();
+  const read = vi.spyOn(desk, "readWorkspaceText").mockRejectedValue(Error("broken"));
+  const { result } = open([], true);
+  await waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+  const [message, , retry, identity] = report.mock.calls[0]!;
+  expect(message).toBe(
+    `Couldn’t read the canvas in ${canvasFolder(id)}. Check the layout file and its Room, then try again.`,
+  );
+  expect(identity).toBe("canvas-unreadable:" + id);
+  act(() => result.current.refreshLayouts());
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  act(() => (retry as () => void)());
+  await waitFor(() => expect(report).toHaveBeenCalledTimes(2));
+  expect(clear).not.toHaveBeenCalledWith(identity);
+  read.mockRestore();
+  act(() => result.current.refreshLayouts([marker]));
+  await waitFor(() => expect(result.current.records[0]?.layout).toEqual(layout));
+  expect(clear).toHaveBeenCalledWith(identity);
+});
+
+it("takes back Couldn't refresh the canvases once a refresh works", async () => {
+  const { desk, open, report, clear } = fixture();
+  const list = vi.spyOn(desk, "listChatChannels").mockRejectedValueOnce(Error("engine stopped"));
+  const { result } = open();
+  await waitFor(() =>
+    expect(report).toHaveBeenCalledWith(
+      "Couldn't refresh the canvases.",
+      expect.anything(),
+      expect.any(Function),
+      "canvas-refresh",
+    ),
+  );
+  expect(clear).not.toHaveBeenCalledWith("canvas-refresh");
+  act(() => result.current.refreshLayouts());
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(clear).toHaveBeenCalledWith("canvas-refresh"));
 });
 
 it("combines a failed live edit with an independent placement when the marker is repaired", async () => {
