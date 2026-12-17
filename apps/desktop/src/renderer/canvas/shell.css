@@ -166,6 +166,11 @@
     }
   }
   & .cv-focus-toggle {background:transparent;color:var(--cv-ink)}
+  /* Too narrow for a tab beside the tools, so the tabs get their own row. */
+  @media (max-width:660px) {
+    & .cv-footer {grid-template-columns:minmax(0,1fr)}
+    & .cv-actions {grid-column:1;justify-self:end}
+  }
 }
 @media (prefers-reduced-motion:no-preference) {
   .cv-bar,.cv-tools {transition:opacity 130ms ease}
