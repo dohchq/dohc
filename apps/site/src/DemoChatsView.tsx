@@ -1,8 +1,8 @@
 import type { DesktopUserSettings } from "../../desktop/src/settings/userSettings";
-import { chatEditorPath } from "../../desktop/src/renderer/shell/chatsNav";
+import { chatEditorPath, type ChatsNav } from "../../desktop/src/renderer/shell/chatsNav";
 import { CHATS_TAB_PATH } from "../../desktop/src/renderer/workbench/workbenchState";
-import { ChatsView, type ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
-import { ExplorerChatsSection } from "../../desktop/src/renderer/workbench/ExplorerChatsSection";
+import { ChatsView } from "./renderer/workbench/ChatsView";
+import { ExplorerChatsSection } from "./renderer/workbench/ExplorerChatsSection";
 import { ReactionStoreProvider } from "../../desktop/src/renderer/workbench/reactionStore";
 
 export type DemoChatsViewProps = {

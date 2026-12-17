@@ -1,7 +1,7 @@
-import type { GraphNode } from "../../desktop/src/renderer/workbench/graphData";
-import { GraphView } from "../../desktop/src/renderer/workbench/GraphView";
-import { graphChatOpenTarget } from "../../desktop/src/renderer/shell/chatOpenTarget";
-import type { ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
+import type { GraphNode } from "./renderer/workbench/graphData";
+import { GraphView } from "./renderer/workbench/GraphView";
+import { graphChatOpenTarget } from "./renderer/shell/chatOpenTarget";
+import type { ChatsNav } from "../../desktop/src/renderer/shell/chatsNav";
 import { getDemoState } from "./demoStore";
 
 export default function DemoGraphView(props: {

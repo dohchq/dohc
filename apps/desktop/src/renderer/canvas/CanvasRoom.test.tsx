@@ -5,7 +5,7 @@ import { settingsWithAgent, testAgent } from "../../testing/agentSettings";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import type { CanvasContext } from "./types";
 import { deferred } from "../../testing/deferred";
-import { bridgeMock, channel } from "../workbench/ChatsView.testHarness";
+import { bridgeMock, channel } from "../workbench/chatBridgeMock.testHarness";
 import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";

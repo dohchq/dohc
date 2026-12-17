@@ -1,8 +1,7 @@
 import type { FileChatThreadRecord } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
-import type { ChatsNav } from "../workbench/ChatsView";
 import type { NoticeTarget } from "../../notices/noticeTarget";
-import { canonicalChatsNav } from "./chatsNav";
+import { canonicalChatsNav, type ChatsNav } from "./chatsNav";
 
 /**
  * Where a chat target opens. A Group's or an agent's conversation opens in

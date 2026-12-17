@@ -1,5 +1,5 @@
-import { SearchView } from "../../desktop/src/renderer/workbench/SearchView";
-import type { WorkspaceSearchApi } from "../../desktop/src/renderer/workbench/useWorkspaceSearch";
+import { SearchView } from "./renderer/workbench/SearchView";
+import type { WorkspaceSearchApi } from "./renderer/workbench/useWorkspaceSearch";
 
 export default function DemoSearchView(props: {
   search: WorkspaceSearchApi;

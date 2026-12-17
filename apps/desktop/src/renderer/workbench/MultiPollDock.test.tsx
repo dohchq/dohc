@@ -2,7 +2,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { type ChatDecisionRecord, type ChatMessageRecord } from "../../ipc/bridgeContract";
-import { message } from "./ChatsView.testHarness";
+import { message } from "./chatBridgeMock.testHarness";
 import {
   MultiPollDock,
   eligibleBatchPolls,

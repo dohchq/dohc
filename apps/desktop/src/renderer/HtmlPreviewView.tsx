@@ -5,9 +5,13 @@ import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { hasBlockingModal } from "./modalFocus";
 import { SandboxedVisualFrame } from "./SandboxedVisualFrame";
 import { TextEditorView } from "./TextEditorView";
-import type { AppLookup } from "./workbench/AppsSection";
 import { PendingState } from "./ui/PendingState";
 import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl";
+
+// Whether the workspace's latest files are known to be in an app or not:
+// pending while their list is on its way, unknown when it failed or cannot
+// be read.
+export type AppLookup = "known" | "pending" | "unknown";
 
 type HtmlMode = "preview" | "source";
 const HTML_MODES: ReadonlyArray<SegmentedOption<HtmlMode>> = [

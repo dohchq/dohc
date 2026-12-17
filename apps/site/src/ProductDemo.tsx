@@ -11,7 +11,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { Command } from "../../desktop/src/renderer/CommandPalette";
+import type { Command } from "./renderer/CommandPalette";
 import { COMMAND_ROWS } from "../../desktop/src/renderer/commands/commandRows";
 import {
   admitCollectionChanges,
@@ -29,10 +29,10 @@ import {
   orderFrontmatter,
   parseFrontmatter,
 } from "../../desktop/src/renderer/markdown/frontmatter";
-import type { ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
-import { EditorTabs } from "../../desktop/src/renderer/workbench/EditorTabs";
+import type { ChatsNav } from "../../desktop/src/renderer/shell/chatsNav";
+import { EditorTabs } from "./renderer/workbench/EditorTabs";
 import type { HistoryCollections } from "../../desktop/src/renderer/workbench/EngineHistory";
-import { EmptyEditorGroup } from "../../desktop/src/renderer/workbench/EmptyEditorGroup";
+import { EmptyEditorGroup } from "./renderer/workbench/EmptyEditorGroup";
 import { NoticeCenter } from "../../desktop/src/renderer/workbench/NoticeCenter";
 import {
   PendingSendNotices,

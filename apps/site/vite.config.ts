@@ -1,4 +1,3 @@
-/// <reference types="vitest/config" />
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -6,6 +5,7 @@ import { compileFunction } from "node:vm";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { build, defineConfig, type Plugin, type Rolldown } from "vite";
+import { configDefaults } from "vitest/config";
 import {
   buildSitemapXml,
   exampleArchives,
@@ -279,5 +279,27 @@ export default defineConfig({
   },
   // The demo loader test waits on a lazy import and a React render, which a
   // loaded gate host can hold for seconds. 30 s matches sync-relay.
-  test: { testTimeout: 30_000 },
+  test: {
+    testTimeout: 30_000,
+    projects: [
+      {
+        extends: true,
+        test: { name: "site", exclude: [...configDefaults.exclude, "src/renderer/**"] },
+      },
+      // The old workbench views in src/renderer came from apps/desktop, and
+      // their tests run with the desktop's renderer test setup.
+      {
+        extends: true,
+        test: {
+          name: "renderer",
+          include: ["src/renderer/**/*.test.{ts,tsx}"],
+          setupFiles: [resolve(REPO_ROOT, "apps/desktop/vitest.setup.ts")],
+          expect: { poll: { timeout: 10_000 } },
+          // As in apps/desktop/vitest.config.ts: node's own localStorage would
+          // shadow jsdom's.
+          execArgv: ["--no-experimental-webstorage"],
+        },
+      },
+    ],
+  },
 });

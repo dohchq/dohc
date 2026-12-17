@@ -17,7 +17,7 @@ import {
 } from "../../notices/noticeTarget";
 import { findNoticeChat } from "./findNoticeChat";
 import { type SentNotices } from "./useSentNotices";
-import type { ChatsNav } from "../workbench/ChatsView";
+import type { ChatsNav } from "./chatsNav";
 import { showMessage } from "../workbench/chatsOnScreen";
 import { tellWindowFocused } from "../../testing/windowFocus";
 

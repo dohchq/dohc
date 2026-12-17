@@ -1,0 +1,226 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SitePackageInfo } from "../../../../desktop/src/ipc/bridgeContract";
+import { useApps, type WorkspaceApps } from "./AppsSection";
+import { Explorer, type ExplorerProps } from "./Explorer";
+import { siteTabPath } from "../../../../desktop/src/renderer/workbench/workbenchState";
+import { deferred } from "../../../../desktop/src/testing/deferred";
+
+const app: SitePackageInfo = {
+  root: "client-portal",
+  title: "Client Portal",
+  kind: "package",
+  confidence: "high",
+  entryPath: "client-portal/index.html",
+  configPath: null,
+  packagePath: "client-portal/package.json",
+  packageManager: "pnpm",
+  scripts: { dev: "vite", build: "vite build" },
+  configuredScripts: {},
+  configuredPreviewMode: null,
+  configuredBuildOutput: null,
+  buildOutputs: ["dist"],
+  sourceFiles: ["client-portal/index.html", "client-portal/package.json"],
+  shareManifest: { ok: false, reason: "no-runnable-artifact" },
+  diagnostics: [],
+  authority: { kind: "workspace" },
+};
+const docs: SitePackageInfo = { ...app, root: "docs", title: "Docs" };
+
+const bridgeMock = {
+  listSites: vi.fn(async (_input: { workspaceId: string }) => ({
+    sites: [app],
+  })),
+};
+
+const notices = { report: vi.fn(), clear: vi.fn() };
+
+type HarnessProps = {
+  workspaceId?: string;
+  filesSettledRevision?: number;
+  enabled?: boolean;
+  activePath?: string | null;
+  pinnedApps?: readonly string[];
+  onOpenPath?: (path: string) => void;
+  onApps?: (apps: WorkspaceApps) => void;
+  onLookup?: (lookup: string) => void;
+};
+
+const noop = () => undefined;
+
+function Harness(props: HarnessProps) {
+  const apps = useApps(
+    props.workspaceId ?? "ws-apps",
+    props.filesSettledRevision ?? 0,
+    notices,
+    props.enabled ?? true,
+  );
+  props.onApps?.(apps);
+  props.onLookup?.(apps.lookup);
+  const activeTab = props.activePath ?? null;
+  const explorer: ExplorerProps = {
+    workspaceId: props.workspaceId ?? "ws-apps",
+    listed: true,
+    files: [
+      { path: "client-portal/index.html", kind: "file" },
+      { path: "docs/index.html", kind: "file" },
+      { path: "notes.md", kind: "file" },
+    ],
+    folders: ["client-portal", "docs"],
+    listingRequest: 0,
+    editorGroups: [
+      { id: "group-1", tabs: activeTab ? [{ path: activeTab }] : [], activeTab, size: 1 },
+    ],
+    activeEditorGroup: "group-1",
+    expandedFolders: [],
+    pinned: [],
+    newFolderRequest: null,
+    onNewPage: noop,
+    onOpenFile: props.onOpenPath ?? vi.fn(),
+    onActivateTab: noop,
+    onCollapseFolders: noop,
+    onSetFolderExpanded: noop,
+    onToggleFolder: noop,
+    onTogglePin: noop,
+    collectionFolders: new Set(),
+    appFolders: new Set(["client-portal", "docs"]),
+    onOpenCollection: noop,
+    apps: {
+      ...apps,
+      pinnedApps: props.pinnedApps ?? [],
+      onSetPinned: vi.fn(),
+    },
+    onPathsChanged: noop,
+    onImportFiles: noop,
+    shareView: null,
+    onRefreshShareMounts: noop,
+    onUnmountShare: noop,
+    onShare: noop,
+    onRefresh: () => 0,
+    onError: noop,
+    onNotice: noop,
+    onNewCollection: noop,
+  };
+  return <Explorer {...explorer} />;
+}
+
+function appTitles(seen: WorkspaceApps[]): string[] | null {
+  const state = seen[seen.length - 1]?.state;
+  return state?.status === "ready" ? state.apps.map((each) => each.title) : null;
+}
+
+function appRow(root: string): HTMLElement | undefined {
+  return screen.queryAllByTestId("sidebar-app-row").find((row) => row.dataset.appRoot === root);
+}
+
+function treeRow(path: string): HTMLElement {
+  return screen.getAllByTestId("tree-row").find((row) => row.dataset.path === path)!;
+}
+
+beforeEach(() => {
+  bridgeMock.listSites.mockReset();
+  bridgeMock.listSites.mockResolvedValue({ sites: [app] });
+  vi.stubGlobal("dohcDesktop", bridgeMock);
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+describe("the workspace's Apps read", () => {
+  it("knows the apps only from an answer for the latest files", async () => {
+    const onLookup = vi.fn();
+    const seen: WorkspaceApps[] = [];
+    const refetch = deferred<{ sites: SitePackageInfo[] }>();
+    const view = render(
+      <Harness enabled={false} onLookup={onLookup} onApps={(a) => seen.push(a)} />,
+    );
+    expect(onLookup).toHaveBeenLastCalledWith("unknown");
+    view.rerender(<Harness onLookup={onLookup} onApps={(a) => seen.push(a)} />);
+    expect(onLookup).toHaveBeenLastCalledWith("pending");
+    await vi.waitFor(() => expect(appTitles(seen)).toEqual(["Client Portal"]));
+    expect(onLookup).toHaveBeenLastCalledWith("known");
+
+    bridgeMock.listSites.mockReturnValueOnce(refetch.promise);
+    view.rerender(
+      <Harness filesSettledRevision={1} onLookup={onLookup} onApps={(a) => seen.push(a)} />,
+    );
+    expect(onLookup).toHaveBeenLastCalledWith("pending");
+    await act(async () => {
+      refetch.resolve({ sites: [app, docs] });
+      await refetch.promise;
+    });
+    expect(onLookup).toHaveBeenLastCalledWith("known");
+
+    bridgeMock.listSites.mockRejectedValueOnce(new Error("App scan failed"));
+    view.rerender(
+      <Harness filesSettledRevision={2} onLookup={onLookup} onApps={(a) => seen.push(a)} />,
+    );
+    await vi.waitFor(() => expect(seen[seen.length - 1]?.state.status).toBe("failed"));
+    expect(onLookup).toHaveBeenLastCalledWith("unknown");
+
+    // A retry after failure reports pending until the new lookup settles.
+    const retryDeferred = deferred<{ sites: SitePackageInfo[] }>();
+    bridgeMock.listSites.mockReturnValueOnce(retryDeferred.promise);
+    view.rerender(
+      <Harness filesSettledRevision={3} onLookup={onLookup} onApps={(a) => seen.push(a)} />,
+    );
+    expect(onLookup).toHaveBeenLastCalledWith("pending");
+    await act(async () => {
+      retryDeferred.resolve({ sites: [app] });
+      await retryDeferred.promise;
+    });
+    expect(onLookup).toHaveBeenLastCalledWith("known");
+  });
+
+  it("reports a failed read through the shell's error hook and reads again from its Try again", async () => {
+    const failure = new Error("App scan failed");
+    bridgeMock.listSites.mockRejectedValueOnce(failure);
+    const seen: WorkspaceApps[] = [];
+    render(<Harness onApps={(apps) => seen.push(apps)} />);
+
+    await vi.waitFor(() =>
+      expect(notices.report).toHaveBeenCalledExactlyOnceWith({
+        identity: "apps:ws-apps",
+        message: "App scan failed",
+        cause: failure,
+        retry: expect.any(Function),
+      }),
+    );
+    expect(seen[seen.length - 1]?.state.status).toBe("failed");
+    // The tree still lists the App folders; only the read failed.
+    expect(treeRow("client-portal")).toBeTruthy();
+
+    const [{ retry }] = notices.report.mock.calls[0] as [{ retry: () => void }];
+    act(() => retry());
+    await vi.waitFor(() => expect(appTitles(seen)).toEqual(["Client Portal"]));
+    expect(bridgeMock.listSites).toHaveBeenCalledTimes(2);
+    expect(notices.clear).toHaveBeenLastCalledWith("apps:ws-apps");
+  });
+});
+
+describe("Apps in the sidebar", () => {
+  it("lists detected and pinned Apps in Apps by title once the read settles, and opens them", async () => {
+    const onOpenPath = vi.fn();
+    const user = userEvent.setup();
+    bridgeMock.listSites.mockResolvedValueOnce({ sites: [app, docs] });
+    render(<Harness pinnedApps={["client-portal"]} onOpenPath={onOpenPath} />);
+
+    // Until the read knows the App, its pin shows nothing, not a plain folder.
+    expect(appRow("client-portal")).toBeUndefined();
+    await vi.waitFor(() => expect(appRow("client-portal")).toBeDefined());
+    const row = appRow("client-portal")!;
+    expect(row.textContent).toContain("Client Portal");
+    expect(row.dataset.pinned).toBe("true");
+    expect(row.querySelector("[data-testid=sidebar-app-tile]")?.textContent).toBe("C");
+    expect(appRow("docs")?.dataset.pinned).toBeUndefined();
+    expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull();
+    await user.click(row);
+    expect(onOpenPath).toHaveBeenCalledWith(siteTabPath("client-portal"));
+  });
+});

@@ -7,6 +7,13 @@ They therefore stay in sync with `apps/desktop`. The demo's bridge
 (`src/demoDesktopBridge.ts`) answers the calls those parts make, in the
 browser.
 
+`src/renderer` holds the old workbench views that only the demo mounts: the
+Chats view, Explorer, Graph, Search, the palettes and the editor tabs. They
+moved here from `apps/desktop/src/renderer`, which now mounts the canvas
+instead, and keep its folder layout. They and the rest of the demo import
+everything else from the desktop renderer by relative path. Their tests run
+with the desktop's renderer test setup (`vite.config.ts`).
+
 ## Run locally
 
 Install from the repository root, then run the Vite site:

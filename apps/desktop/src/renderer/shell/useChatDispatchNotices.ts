@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { bridge } from "../bridge";
 import type { ChatDispatchNotice, ChatDispatchNoticesEvent } from "../../ipc/bridgeContract";
-import type { ChatsNav } from "../workbench/ChatsView";
+import type { ChatsNav } from "./chatsNav";
 import { findNoticeChat } from "./findNoticeChat";
 import type { ShellErrorKind, useShellError } from "./useShellError";
 

@@ -1,6 +1,13 @@
-import type { ChannelSnapshot } from "./ChatsView";
+import type { ChannelThreadRecord, ListPersonalChatFeedResult } from "../../ipc/bridgeContract";
 import type { ChatThreadShown } from "./chatThreadView";
-import type { PersonalFeed } from "./usePersonalChatFeed";
+import type { PostData } from "./PostCard";
+
+export interface ChannelSnapshot {
+  threads: ChannelThreadRecord[];
+  feedPosts: Record<string, PostData>;
+}
+
+export type PersonalFeed = Pick<ListPersonalChatFeedResult, "items" | "nextCursor">;
 
 export type GroupLane = "posts" | "chat";
 

@@ -11,7 +11,17 @@ import {
 import { agentMentionId } from "../../settings/userSettings";
 import { ownAgentPresentation } from "./actorPresentation";
 import { ChatAvatar } from "./ChatAvatar";
-import type { AgentSetupSummary } from "./ChatsView";
+
+export interface AgentSetupSummary {
+  workspaceId: string;
+  agentName?: string;
+  preferredName?: string;
+  runnerConfigured: boolean;
+  runnerEnabled: boolean;
+  agentRunActive: boolean;
+  // The agents dohc can start, in the order the settings file lists them.
+  agents: Array<{ id: string; name: string; enabled: boolean }>;
+}
 
 // The words for a state, and the offer's width below which the folder chip
 // hides so the words are never cut. An unknown state says nothing about
