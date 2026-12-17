@@ -1273,7 +1273,6 @@
   "packages/security-contract/src/datasetAuthorization.test.ts": 0.173,
   "packages/security-contract/src/datasetContract.test.ts": 0.241,
   "packages/security-contract/src/datasetConversion.test.ts": 0.05,
-  "packages/security-contract/src/directMessages.test.ts": 0.065,
   "packages/security-contract/src/effectivePolicy.test.ts": 0.105,
   "packages/security-contract/src/enginePathFloor.test.ts": 0.089,
   "packages/security-contract/src/listedReach.test.ts": 0.074,
