@@ -2,7 +2,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useAccount } from "../../account/AccountProvider";
 import { connectedCanvases, type Inventory } from "./model";
 
-export type { CanvasLayout, CanvasCard, ConnectedCanvas } from "./model";
+export { shownCards, type CanvasLayout, type CanvasCard, type ConnectedCanvas } from "./model";
 
 export function useConnectedCanvases(): Inventory & { refresh(): Promise<void> } {
   const { data, signIn, currentWorkspaceId, workspaces, choosingWorkspace, reloadWorkspaces } =

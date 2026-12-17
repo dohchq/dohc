@@ -1,8 +1,15 @@
 import type { CollectionTableView } from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import type { Layout, Bounds, CanvasView, Point, Source } from "./canvasLayout";
+import {
+  isKnownCard,
+  type Bounds,
+  type CanvasView,
+  type KnownCard as Card,
+  type Layout,
+  type Point,
+  type Source,
+} from "./canvasLayout";
 
-type Card = Layout["cards"][number];
 type Shown = Pick<Card, "reference" | "view">;
 
 /** A Widget on the stage. `source` is null while its reference can't be opened. */
@@ -66,7 +73,9 @@ const settings = (view: CanvasView | undefined) => JSON.stringify(tableView("", 
  */
 export function restoreCard(layout: Layout, card: Card): Layout {
   const back = layout.cards.some(
-    (c) => c.id === card.id || (sameWidget(c, card) && settings(c.view) === settings(card.view)),
+    (c) =>
+      c.id === card.id ||
+      (isKnownCard(c) && sameWidget(c, card) && settings(c.view) === settings(card.view)),
   );
   return back ? layout : { ...layout, cards: [...layout.cards, card] };
 }
@@ -155,13 +164,15 @@ export function placeCards(
   match: "view" | "reference" = "view",
 ) {
   const cards = [...layout.cards];
-  let focus: Layout["cards"][number] | undefined;
+  let focus: Card | undefined;
   let z = nextZ(cards);
   for (const [i, { reference, source }] of items.entries()) {
     const view = source.kind === "table" ? source.view : undefined;
-    const present = cards.find((c) =>
-      match === "reference" ? c.reference === reference : sameWidget(c, { reference, view }),
-    );
+    const present = cards
+      .filter(isKnownCard)
+      .find((c) =>
+        match === "reference" ? c.reference === reference : sameWidget(c, { reference, view }),
+      );
     if (present) {
       focus = present;
       continue;

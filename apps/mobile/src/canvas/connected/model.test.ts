@@ -11,7 +11,7 @@ import {
 } from "../../server/workspaceData";
 import { FEED_HOLD_MS } from "../../server/workspaceReads";
 import { roomBinding } from "../overview";
-import { connectedCanvases } from "./model";
+import { connectedCanvases, shownCards } from "./model";
 
 const id = crypto.randomUUID();
 const path = marker(id);
@@ -119,7 +119,8 @@ it("rejects archived, incomplete, malformed and inaccessible entries", async () 
     read({ ...layout, id: crypto.randomUUID() }),
     read({ ...layout, version: 2 }),
     read({ ...layout, cards: [layout.cards[0], layout.cards[0]] }),
-    read({ ...layout, cards: [{ ...layout.cards[0], reference: "path" }] }),
+    read({ ...layout, cards: [{ ...layout.cards[0], view: { kind: "gallery" } }] }),
+    read({ ...layout, cards: [{ ...layout.cards[0], reference: "path", bounds: undefined }] }),
     op({ ok: false, refusal: "binary" }),
     op({ ok: false, refusal: "too-large" }),
   ];
@@ -406,4 +407,21 @@ it("bounds marker reads on initial load and feed replacement, isolating a busy m
   await expect.poll(ready).toBe(6);
   expect(peak).toBe(2);
   data.stop();
+});
+
+it("opens a canvas with a newer card type and shows only the cards it knows", async () => {
+  const { open, server } = fixture();
+  const browser = {
+    id: crypto.randomUUID(),
+    reference: "browser",
+    z: 2,
+    bounds: { x: 0, y: 400, width: 540, height: 560 },
+    browser: { url: "https://example.com" },
+  };
+  const newer = { ...layout, cards: [...layout.cards, browser] };
+  server.on("POST", prefix + "readText", read(newer));
+  const { rows } = open();
+  await expect.poll(() => rows()[0]).toMatchObject({ status: "ready", layout: newer });
+  const ready = rows()[0]!;
+  expect(ready.status === "ready" && shownCards(ready.layout)).toEqual(layout.cards);
 });

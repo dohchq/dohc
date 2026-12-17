@@ -211,3 +211,39 @@ it("merges simultaneous default placements only once and retains distinct views"
     }).cards,
   ).toHaveLength(2);
 });
+
+it("keeps a newer card type through saves, merges and placement matching", async () => {
+  const first = await createCanvas(home, newCanvas("Research"));
+  const bounds = { x: 0, y: 0, width: 400, height: 300 };
+  const browser = (url: string) => ({
+    id: crypto.randomUUID(),
+    reference: "browser",
+    bounds,
+    z: 1,
+    browser: { url, profile: "default" },
+  });
+  const docs = browser("https://example.com/docs");
+  const work = { id: crypto.randomUUID(), reference: "w".repeat(43), bounds, z: 2 };
+  const path = first.channel.folderPath + "/canvas.dohc.json";
+  desk.files.set(path, JSON.stringify({ ...first.layout, cards: [docs, work] }));
+  const opened = await openCanvas(home, first.layout.id, desk.channels);
+  expect(opened.layout.cards).toEqual([docs, work]);
+
+  // Another window moves the work card while this one renames the canvas: the newer card stays.
+  const moved = { ...work, bounds: { ...bounds, x: 500 } };
+  await saveCanvas(home, { ...opened.layout, cards: [docs, moved] }, opened.hash);
+  const saved = await saveChanges(home, opened, { ...opened.layout, title: "Reading" });
+  expect(saved.layout.cards).toEqual([docs, moved]);
+  expect(JSON.parse(desk.files.get(path)!).cards).toEqual([docs, moved]);
+
+  // Unfamiliar cards are preserved strictly by id even when their bounds and fields match.
+  const base = { ...first.layout, cards: [] };
+  const mine = { ...base, cards: [docs] };
+  const sameFields = { ...docs, id: crypto.randomUUID(), z: 2 };
+  const other = browser("https://example.com/other");
+  expect(mergeLayout(base, mine, { ...base, cards: [sameFields] }).cards).toEqual([
+    docs,
+    sameFields,
+  ]);
+  expect(mergeLayout(base, mine, { ...base, cards: [other] }).cards).toEqual([docs, other]);
+});

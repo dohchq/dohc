@@ -916,13 +916,21 @@ describe("CLI socket server", () => {
       author: { kind: "human", displayName: "Sam" },
     });
     const wireId = (await context.store.getChannelWireId({ workspaceId, channelId: channel.id }))!;
+    // A card type from a newer dohc is neither read as a work reference nor dropped on placement.
+    const browser = {
+      id: "6f1d1f43-9a4e-4d3c-9f8e-3c1a2b0d5e71",
+      reference: "browser",
+      z: 1,
+      bounds: { x: 0, y: 0, width: 540, height: 560 },
+      browser: { url: "https://example.com" },
+    };
     const layout = {
       version: 1,
       id,
       roomId: wireId,
       title: "Requests",
       channelName: channel.name,
-      cards: [],
+      cards: [browser],
     };
     await mkdir(join(workspaceRoot, folder));
     await writeFile(target, JSON.stringify(layout));
@@ -1020,7 +1028,9 @@ describe("CLI socket server", () => {
       status: "already-present",
     });
     await writeFile(join(workspaceRoot, drawing), "not JSON");
-    const [card] = JSON.parse(await readFile(target, "utf8")).cards;
+    const saved = JSON.parse(await readFile(target, "utf8"));
+    expect(saved.cards[0]).toEqual(browser);
+    const card = saved.cards[1];
     await expect(invokeAny("canvasRead", reader)).resolves.toEqual({
       title: "Renamed",
       folder,
@@ -1029,14 +1039,13 @@ describe("CLI socket server", () => {
       drawing,
     });
     expect(placed).toMatchObject({ widgetId: card.id });
-    expect(card.bounds).toMatchObject({ x: 0, y: 0 });
+    expect(card.bounds).toMatchObject({ x: 0, y: 584 });
     const room = { ...card, id: "5d0c3e44-1c11-4a56-9d43-1d2f0e8a7b10", reference: "room" };
-    const renamed = JSON.parse(await readFile(target, "utf8"));
-    await writeFile(target, JSON.stringify({ ...renamed, cards: [room, card] }));
+    await writeFile(target, JSON.stringify({ ...saved, cards: [browser, room, card] }));
     expect(await requestDeclaredTool(mcp, "dohc_read_canvas", {})).toMatchObject({
       widgets: [{ id: card.id, bounds: card.bounds, reference }],
     });
-    await writeFile(target, JSON.stringify(renamed));
+    await writeFile(target, JSON.stringify(saved));
     expect(written).toHaveLength(2);
     expect(written[1]).toMatchObject({
       actorOriginId: "default",
