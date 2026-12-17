@@ -591,7 +591,7 @@ export function ChatsView(props: {
   // destination to the shell so it opens in the editor instead of replacing
   // the panel's list. Pages hand other conversations to their own tabs.
   onOpenInTab?: (nav: ChatsNav) => void;
-  // Closes this page's own tab, such as New message once its conversation opens in a tab of its own.
+  // Closes this page's own tab, as when its Group is gone.
   onCloseTab?: () => void;
   // Opens a Settings section, for a state whose next step lives there.
   onOpenSettings?: (section: "cloud" | "members") => void;

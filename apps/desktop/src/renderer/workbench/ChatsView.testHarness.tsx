@@ -411,7 +411,6 @@ beforeEach(() => {
     },
     viewerAuthorId: "you@example.com",
   });
-  // Signed out by default: Chats shows no People section.
   // main scopes the joined lane to what the caller named; so does this. The
   // underlying mocks still record every call, so payload assertions and
   // mockImplementation stay exactly as they were.
