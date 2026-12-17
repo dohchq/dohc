@@ -427,7 +427,7 @@ describe("App", () => {
     expect(container.querySelector("article.markdown")?.textContent).toContain("Shared content");
   });
 
-  it("requires explicit consent before the first handoff request", async () => {
+  it("mints a handoff directly when Open in dohc is clicked without a second confirmation step", async () => {
     const fetchMock = viewerFetch(() =>
       jsonResponse({
         ok: true,
@@ -437,6 +437,7 @@ describe("App", () => {
       }),
     );
     vi.stubGlobal("fetch", fetchMock);
+    const navigate = vi.spyOn(dohcNavigation, "openCode").mockImplementation(() => undefined);
 
     await renderApp();
 
@@ -444,25 +445,7 @@ describe("App", () => {
     expect(handoffCalls(fetchMock)).toHaveLength(0);
 
     clickButton("Open in dohc");
-
-    expect(handoffCalls(fetchMock)).toHaveLength(0);
-    expect(container.textContent).toContain(
-      "This opens the share in the dohc app on this computer.",
-    );
-    expect(container.textContent).toContain(
-      "The person who shared it will see the email of the dohc account that opens it. dohc asks that account to agree first.",
-    );
-    expect(buttonNamed("Agree and open")).toBeDefined();
-    expect(buttonNamed("Cancel")).toBeDefined();
-
-    clickButton("Cancel");
-
     expect(buttonNamed("Agree and open")).toBeUndefined();
-    expect(handoffCalls(fetchMock)).toHaveLength(0);
-
-    clickButton("Open in dohc");
-    const navigate = vi.spyOn(dohcNavigation, "openCode").mockImplementation(() => undefined);
-    clickButton("Agree and open");
     await settle(() => handoffCalls(fetchMock).length === 1);
 
     expect(handoffCalls(fetchMock)).toHaveLength(1);
@@ -492,7 +475,6 @@ describe("App", () => {
 
     await renderApp();
     clickButton("Open in dohc");
-    clickButton("Agree and open");
     await settle(() => navigate.mock.calls.length === 1);
 
     const calls = handoffCalls(fetchMock);
@@ -580,7 +562,6 @@ describe("App", () => {
 
     await renderApp();
     clickButton("Open in dohc");
-    clickButton("Agree and open");
     await settle(() => buttonNamed("Try again") !== undefined);
 
     expect(container.textContent).toContain(
@@ -624,7 +605,6 @@ describe("App", () => {
 
     await renderApp();
     clickButton("Open in dohc");
-    clickButton("Agree and open");
     await settle(() => handoffCalls(fetchMock).length === 1);
 
     resolveFollower?.(logOpsPage([], 0));
@@ -2173,5 +2153,97 @@ describe("App", () => {
       cache.clear();
       expect(cache.get("s:1")).toBeUndefined();
     });
+  });
+
+  it("applies in-place widening from View to Edit when the follower observes updated metadata", async () => {
+    const file: SharedFile = {
+      path: "notes.md",
+      blobSha256: "b".repeat(64),
+      contentKind: "text",
+    };
+    const viewMeta: ViewMeta = {
+      ...DEFAULT_META,
+      access: "view",
+      effectiveSelector: { ...DEFAULT_META.effectiveSelector, access: "view" },
+    };
+    let metaCount = 0;
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const path = requestPath(input);
+      if (path === "/api/view/current") return currentPage([file], 1, 0, viewMeta);
+      if (path === "/api/view/meta") {
+        metaCount += 1;
+        return jsonResponse(DEFAULT_META);
+      }
+      if (path.startsWith("/api/view/log")) {
+        if (metaCount === 0) return logOpsPage([], 1);
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      }
+      if (path.startsWith("/api/view/blob/")) return new Response("Hello notes");
+      if (path.startsWith("/api/view/discussion")) {
+        return jsonResponse({
+          ok: true,
+          activityRevision: 0,
+          messages: [],
+          nextCursor: null,
+          profileName: null,
+        });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await renderApp();
+    await settle(() => container.textContent.includes("Edit file"));
+    expect(container.textContent).toContain("Edit file");
+  });
+
+  it("offers Copy share link in the More menu when admitted with a fragment secret", async () => {
+    const secret = "Q".repeat(43);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    history.replaceState(null, "", `/s/#${secret}`);
+    const viewMeta: ViewMeta = {
+      ...DEFAULT_META,
+      access: "view",
+      effectiveSelector: { ...DEFAULT_META.effectiveSelector, access: "view" },
+    };
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const path = requestPath(input);
+      if (path === "/api/exchange") return jsonResponse({ session: SESSION });
+      if (path === "/api/view/current") return currentPage([], 0, 0, viewMeta);
+      if (path === "/api/view/meta") return jsonResponse(viewMeta);
+      if (path.startsWith("/api/view/log")) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      }
+      if (path.startsWith("/api/view/discussion")) {
+        return jsonResponse({
+          ok: true,
+          activityRevision: 0,
+          messages: [],
+          nextCursor: null,
+          profileName: null,
+        });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await renderApp();
+    const copyButton = buttonNamed("Copy share link");
+    expect(copyButton).toBeDefined();
+    await act(async () => {
+      copyButton?.click();
+    });
+    expect(writeText).toHaveBeenCalledWith(`${location.origin}/s/#${secret}`);
   });
 });

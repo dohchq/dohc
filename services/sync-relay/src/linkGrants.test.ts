@@ -1745,6 +1745,150 @@ describe("explicit public Edit release", () => {
       ).status,
     ).toBe(200);
   });
+
+  it("widens a share link in place when preserveUrl is true, keeping URL, generation, and live session", async () => {
+    const storage = await newStorage();
+    const h = handler(storage, releaseOptions);
+    await seedFileShare(h, "view");
+    const inventoryBefore = await json(await h(request(OWNER, `/sync/${WORKSPACE}/shares/links`)));
+    expect(inventoryBefore.preservesUrlOnWiden).toBe(true);
+    const createdResponse = await h(
+      request(
+        OWNER,
+        `/sync/${WORKSPACE}/shares/share-existing/links`,
+        jsonBody({ access: "view" }),
+      ),
+    );
+    expect(createdResponse.status).toBe(200);
+    const created = await json(createdResponse);
+    const grantId = String(created.grantId);
+    const shareId = "share-existing";
+    const originalUrl = String(created.url);
+    const originalSecret = linkSecret(originalUrl);
+    expect(storage.getShareGrant(grantId)?.generation).toBe(1);
+    const initialExchange = await h(exchangeRequest(originalSecret));
+    expect(initialExchange.status).toBe(200);
+    const initialToken = String((await json(initialExchange)).capabilityToken);
+
+    expect(
+      seedDependentGrant(storage, {
+        shareId,
+        parentGrantId: grantId,
+        grantId: "dep-1",
+        principalUserId: "member-a",
+        createdAtMs: 2_000,
+      }),
+    ).toMatchObject({ ok: true });
+
+    const widenToComment = await h(
+      request(
+        OWNER,
+        `/sync/shares/${shareId}/links/${grantId}/retune`,
+        jsonBody({
+          workspaceId: WORKSPACE,
+          access: "comment",
+          expectedDependentGrantIds: ["dep-1"],
+          preserveUrl: true,
+        }),
+      ),
+    );
+    expect(widenToComment.status).toBe(200);
+    const commentBody = await json(widenToComment);
+    expect(commentBody).toMatchObject({
+      ok: true,
+      access: "comment",
+      direction: "widened",
+      generation: 1,
+    });
+    expect(commentBody).not.toHaveProperty("url");
+    expect(storage.getShareGrant(grantId)?.access).toBe("comment");
+    expect(storage.getShareGrant(grantId)?.generation).toBe(1);
+    expect(storage.getShareGrant("dep-1")?.access).toBe("view");
+    expect((await h(exchangeRequest(originalSecret))).status).toBe(200);
+
+    const widenToEdit = await h(
+      request(
+        OWNER,
+        `/sync/shares/${shareId}/links/${grantId}/retune`,
+        jsonBody({
+          workspaceId: WORKSPACE,
+          access: "edit",
+          expectedDependentGrantIds: ["dep-1"],
+          preserveUrl: true,
+        }),
+      ),
+    );
+    expect(widenToEdit.status).toBe(200);
+    const editBody = await json(widenToEdit);
+    expect(editBody).toMatchObject({
+      ok: true,
+      access: "edit",
+      direction: "widened",
+      generation: 1,
+    });
+    expect(editBody).not.toHaveProperty("url");
+    expect(storage.getShareGrant(grantId)?.access).toBe("edit");
+    expect(storage.getShareGrant(grantId)?.generation).toBe(1);
+    // Existing link session stays valid, sees widened Edit access, and can read History immediately.
+    const metaAfterWiden = await h(
+      request(null, "/sync/link/share", {
+        headers: { authorization: `LinkCapability ${initialToken}` },
+      }),
+    );
+    expect(metaAfterWiden.status).toBe(200);
+    expect((await json(metaAfterWiden)).access).toBe("edit");
+    const historyAfterWiden = await h(
+      request(null, "/sync/link/log?since=0&limit=100", {
+        headers: { authorization: `LinkCapability ${initialToken}` },
+      }),
+    );
+    expect(historyAfterWiden.status).toBe(200);
+    expect((await h(exchangeRequest(originalSecret))).status).toBe(200);
+
+    const narrowBack = await h(
+      request(
+        OWNER,
+        `/sync/shares/${shareId}/links/${grantId}/retune`,
+        jsonBody({
+          workspaceId: WORKSPACE,
+          access: "view",
+          expectedDependentGrantIds: ["dep-1"],
+          preserveUrl: true,
+        }),
+      ),
+    );
+    expect(narrowBack.status).toBe(200);
+    const narrowBody = await json(narrowBack);
+    expect(narrowBody).toMatchObject({
+      ok: true,
+      access: "view",
+      direction: "narrowed",
+      generation: 1,
+    });
+    expect(narrowBody).not.toHaveProperty("url");
+    expect(storage.getShareGrant(grantId)?.access).toBe("view");
+    expect(storage.getShareGrant(grantId)?.generation).toBe(1);
+
+    // Legacy callers omitting preserveUrl still rotate the URL on widen.
+    const legacyWiden = await h(
+      request(
+        OWNER,
+        `/sync/shares/${shareId}/links/${grantId}/retune`,
+        jsonBody({
+          workspaceId: WORKSPACE,
+          access: "comment",
+          expectedDependentGrantIds: ["dep-1"],
+        }),
+      ),
+    );
+    expect(legacyWiden.status).toBe(200);
+    const legacyBody = await json(legacyWiden);
+    expect(legacyBody).toMatchObject({ ok: true, access: "comment", direction: "widened" });
+    expect(typeof legacyBody.url).toBe("string");
+    expect(legacyBody.url).not.toBe(originalUrl);
+    expect(storage.getShareGrant(grantId)?.generation).toBe(2);
+    expect((await h(exchangeRequest(originalSecret))).status).not.toBe(200);
+  });
 });
 
 describe("named share origin isolation", () => {

@@ -2207,4 +2207,101 @@ describe("an app that uses a Collection", () => {
       "The app in trip/app uses the Budget Collection.",
     );
   });
+
+  it("widens a link in place keeping its URL and manages dependent grants including Comment restoration", async () => {
+    const viewLink = readableLink("in-place-link", {
+      shareId: "share-in-place",
+      access: "view",
+      url: LINK_URL_A,
+      dependents: [dependent("dep-in-place", "dep@example.test", "user-dep", "view")],
+    });
+    const commentLink = readableLink("in-place-link", {
+      shareId: "share-in-place",
+      access: "comment",
+      url: LINK_URL_A,
+      dependents: [dependent("dep-in-place", "dep@example.test", "user-dep", "view")],
+    });
+    const commentLinkWithCommentDep = readableLink("in-place-link", {
+      shareId: "share-in-place",
+      access: "comment",
+      url: LINK_URL_A,
+      dependents: [dependent("dep-in-place", "dep@example.test", "user-dep", "comment")],
+    });
+    bridgeMock.listRelayShareLinks
+      .mockResolvedValueOnce({
+        links: [viewLink],
+        supportedLinkAccess: ["view", "comment", "edit"],
+        preservesUrlOnWiden: true,
+        independentGrants: [],
+      })
+      .mockResolvedValueOnce({
+        links: [commentLink],
+        supportedLinkAccess: ["view", "comment", "edit"],
+        preservesUrlOnWiden: true,
+        independentGrants: [],
+      })
+      .mockResolvedValue({
+        links: [commentLinkWithCommentDep],
+        supportedLinkAccess: ["view", "comment", "edit"],
+        preservesUrlOnWiden: true,
+        independentGrants: [],
+      });
+    bridgeMock.retuneRelayShareLink.mockResolvedValueOnce({ outcome: "widened" });
+    bridgeMock.retuneRelayShareGrant.mockResolvedValueOnce({
+      grantId: "dep-in-place",
+      access: "comment",
+      generation: 2,
+    });
+    bridgeMock.revokeRelayShareGrant.mockResolvedValueOnce({
+      undo: { undoId: "undo-dep", expiresAtMs: Date.now() + 60_000 },
+    });
+
+    const user = userEvent.setup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["docs/plan.md"] }}
+        onClose={() => {}}
+      />,
+    );
+    const linkRow = await screen.findByTestId("share-link-row-in-place-link");
+    await chooseLinkAccess(user, linkRow, "Can comment");
+    const confirmation = screen.getByTestId("share-link-confirmation");
+    expect(confirmation.textContent).toContain("The same link and published apps keep working.");
+    await user.click(within(confirmation).getByRole("button", { name: "Turn on comments" }));
+    await vi.waitFor(() =>
+      expect(bridgeMock.retuneRelayShareLink).toHaveBeenCalledWith({
+        workspaceId: "ws-1",
+        shareId: "share-in-place",
+        grantId: "in-place-link",
+        access: "comment",
+        expectedDependentGrantIds: ["dep-in-place"],
+        preserveUrl: true,
+      }),
+    );
+
+    // Dependent grant on a Comment link can be raised from View to Comment (and cannot pick Edit).
+    const depRow = await screen.findByTestId("share-dependent-dep-in-place");
+    await user.click(within(depRow).getByTestId("share-person-access-dep-in-place"));
+    expect(screen.queryByTestId("share-person-access-dep-in-place-edit")).toBeNull();
+    await user.click(await screen.findByTestId("share-person-access-dep-in-place-comment"));
+    await vi.waitFor(() =>
+      expect(bridgeMock.retuneRelayShareGrant).toHaveBeenCalledWith({
+        workspaceId: "ws-1",
+        shareId: "share-in-place",
+        grantId: "dep-in-place",
+        access: "comment",
+      }),
+    );
+
+    await user.click(within(depRow).getByTestId("share-person-access-dep-in-place"));
+    await user.click(await screen.findByTestId("share-remove-dep-in-place"));
+    await vi.waitFor(() =>
+      expect(bridgeMock.revokeRelayShareGrant).toHaveBeenCalledWith({
+        workspaceId: "ws-1",
+        shareId: "share-in-place",
+        grantId: "dep-in-place",
+      }),
+    );
+  });
 });

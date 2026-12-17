@@ -1505,6 +1505,7 @@ export function createRelaySharesIpcHandlers<
                   workspaceId: operation.workspace.workspaceId,
                   access: input.access,
                   expectedDependentGrantIds: input.expectedDependentGrantIds,
+                  ...(input.preserveUrl === true ? { preserveUrl: true } : {}),
                 }),
               },
               { retainDependentSetConflict: true },
@@ -1528,7 +1529,7 @@ export function createRelaySharesIpcHandlers<
           }
           return RetuneRelayShareLinkResult.parse({
             outcome: "widened",
-            url: widened.data.url,
+            ...(widened.data.url !== undefined ? { url: widened.data.url } : {}),
           });
         }
         const narrowed = RelayShareLinkRetuneNarrowResponse.safeParse(relayResult.body);

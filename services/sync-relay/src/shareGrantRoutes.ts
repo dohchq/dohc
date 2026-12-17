@@ -364,10 +364,16 @@ export function createShareGrantRoutes(
         "workspaceId",
         "access",
         "expectedDependentGrantIds",
+        "preserveUrl",
       ]);
+      if (input.preserveUrl !== undefined && typeof input.preserveUrl !== "boolean") {
+        throw badRequest("preserveUrl must be a boolean");
+      }
+      const preserveUrl = input.preserveUrl === true;
       const access = validateShareLinkAccess(input.access, share.selectorJson);
       const widening = levels.indexOf(access) > levels.indexOf(grant.access);
-      if (widening && (!linkKey || !shareWebOrigin)) throw notFound();
+      const rotate = widening && !preserveUrl;
+      if (rotate && (!linkKey || !shareWebOrigin)) throw notFound();
       let secret: string | null = null;
       const retune = () =>
         storage.retuneShareGrant({
@@ -376,11 +382,12 @@ export function createShareGrantRoutes(
           access,
           changedAtMs: nowMs(),
           expectedDependentGrantIds,
+          preserveUrl,
           guard: () => {
             const current = requireOwnedGrant("link", share.shareId, grant.grantId, actor);
             requireShareWorkspace(current.share, workspaceId);
           },
-          ...(widening
+          ...(rotate
             ? {
                 mintCredential: () => {
                   secret = newLinkBearer();
@@ -405,13 +412,14 @@ export function createShareGrantRoutes(
         }
         throw notFound();
       }
-      if (widening) terminateLinkStreamsForGrant(result.grant.grantId);
+      if (rotate) terminateLinkStreamsForGrant(result.grant.grantId);
       discussionActivity.wake(share.shareId);
       discussionActivity.wakeLog(share.workspaceId);
       return jsonResponse(
         {
           ok: true,
           ...linkGrantBody(result.grant),
+          direction: result.direction,
           ...(secret === null ? {} : { url: composePublicLinkUrl(shareWebOrigin!, secret) }),
         },
         200,

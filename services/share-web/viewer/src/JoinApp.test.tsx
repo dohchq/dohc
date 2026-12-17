@@ -164,3 +164,27 @@ it("asks a person with no token in this tab to open the invite link again, and a
   expect(text()).toContain("To join, open the whole invite link you were sent.");
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it("launches dohc://connect when Open in dohc is clicked after joining", async () => {
+  const assign = vi.fn();
+  const originalLocation = window.location;
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    value: { ...originalLocation, origin: "https://share.dohc.test", assign },
+  });
+  try {
+    sessionStorage.setItem("dohc.join.token", TOKEN);
+    server({
+      "/api/account/session": signedIn,
+      "/api/members/join-preview": () => jsonResponse(PREVIEW),
+      "/api/members/join": () => jsonResponse(JOINED),
+    });
+    await render();
+    await click("Join workspace");
+    await click("Open in dohc");
+    expect(assign).toHaveBeenCalledWith("dohc://connect?server=https%3A%2F%2Fshare.dohc.test");
+    expect(text()).toContain("If dohc didn't open");
+  } finally {
+    Object.defineProperty(window, "location", { configurable: true, value: originalLocation });
+  }
+});
