@@ -775,3 +775,18 @@ describe("WorkspaceNotices", () => {
     expect(onConnectServer).toHaveBeenCalledWith("https://cloud.dohc.test");
   });
 });
+
+it("keeps the children's handle when the shell re-renders with the same props", async () => {
+  const seen: WorkspaceNoticesHandle[] = [];
+  const registry = async () => [];
+  const owner = () => (
+    <Owner refreshWorkspaceRegistry={registry} onHandle={(next) => seen.push(next)} />
+  );
+  const view = render(owner());
+  // Let the boot reads settle first.
+  await act(async () => undefined);
+  const before = seen.at(-1);
+  view.rerender(owner());
+  expect(seen.length).toBeGreaterThan(1);
+  expect(seen.at(-1)).toBe(before);
+});

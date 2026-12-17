@@ -3,7 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import type { IntakeRequest, IntakeResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { CanvasPublish, useIntakeDelivery } from "./CanvasPublish";
+import { useCallback, useRef, useState } from "react";
+import { CanvasPublish, IntakeDeliveryMonitor, useIntakeDelivery } from "./CanvasPublish";
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -154,4 +155,48 @@ it("drops an old home's late review and offers no action under another account",
     "review",
     "list",
   ]);
+});
+it("keeps form delivery polls from re-rendering the desk until the problem state changes", async () => {
+  vi.useFakeTimers();
+  let problem = false;
+  const publishIntake = vi.fn(async () => ({
+    account,
+    items: [{ ...scoped, ...(problem ? { problem: "Check delivery" } : {}) }],
+  }));
+  vi.stubGlobal("dohcDesktop", { publishIntake, onCloudSessionChanged: () => () => {} });
+  let renders = 0;
+  let retry: { current: (() => Promise<void>) | null } = { current: null };
+  function Desk() {
+    const [warn, setWarn] = useState(false);
+    renders++;
+    retry = useRef<(() => Promise<void>) | null>(null);
+    const onProblem = useCallback((next: boolean) => setWarn(next), []);
+    return (
+      <>
+        <IntakeDeliveryMonitor
+          workspace={{ workspaceId: "home", sync: undefined }}
+          retryRef={retry}
+          onProblem={onProblem}
+        />
+        {warn && <small>Check delivery</small>}
+      </>
+    );
+  }
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <Desk />
+    </WorkspaceSessionProvider>,
+  );
+  const tick = () => act(async () => void (await vi.advanceTimersByTimeAsync(3_000)));
+  await tick();
+  const before = renders;
+  const polls = publishIntake.mock.calls.length;
+  await tick();
+  await tick();
+  expect(publishIntake.mock.calls.length).toBeGreaterThan(polls);
+  expect(renders).toBe(before);
+  expect(retry.current).toBeTypeOf("function");
+  problem = true;
+  await tick();
+  expect(screen.getByText("Check delivery")).toBeTruthy();
 });

@@ -1,6 +1,6 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { File, FolderOpen, Headphones, Video } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
 import type { PageEditor } from "../MarkdownView";
@@ -20,8 +20,27 @@ type Props = {
   onEditorReady?: (page: PageEditor | null) => void;
 };
 
-export function CanvasFile({ ctx, path, revision, onEditorReady }: Props) {
-  const { workspaceId, files } = ctx;
+// Re-render only for what a file reads, not for every desk revision, title or settings change.
+const sameFile = (a: Props, b: Props) =>
+  a.path === b.path &&
+  a.revision === b.revision &&
+  a.onEditorReady === b.onEditorReady &&
+  (
+    [
+      "workspaceId",
+      "mountContentEpoch",
+      "versionEpoch",
+      "report",
+      "notice",
+      "open",
+      "sharePath",
+      "openToEditFor",
+    ] as const
+  ).every((key) => a.ctx[key] === b.ctx[key]) &&
+  (a.ctx.files === b.ctx.files || fileKindForPath(b.path).displayKind !== "markdown");
+
+export const CanvasFile = memo(function CanvasFile({ ctx, path, revision, onEditorReady }: Props) {
+  const { workspaceId, files, open, openToEditFor } = ctx;
   const kind = fileKindForPath(path).displayKind;
   const mount = ctx.mountContentEpoch ?? 0;
   const version = ctx.versionEpoch ?? 0;
@@ -29,7 +48,8 @@ export function CanvasFile({ ctx, path, revision, onEditorReady }: Props) {
     () => ({ ...NO_REFRESH_CAUSES, version, history: revision, mount }),
     [version, revision, mount],
   );
-  const onOpenToEdit = ctx.openToEditFor?.(path);
+  const onOpenToEdit = useMemo(() => openToEditFor?.(path), [openToEditFor, path]);
+  const onOpenPath = useCallback((next: string) => open({ kind: "file", path: next }), [open]);
   const pages = useMemo(
     () =>
       kind === "markdown"
@@ -57,12 +77,12 @@ export function CanvasFile({ ctx, path, revision, onEditorReady }: Props) {
       onButtonNotice={ctx.notice}
       knownMarkdownFiles={pages}
       refreshCauses={causes}
-      onOpenPath={(path) => ctx.open({ kind: "file", path })}
+      onOpenPath={onOpenPath}
       {...(ctx.sharePath ? { onSharePath: ctx.sharePath } : {})}
       {...(onOpenToEdit ? { onOpenToEdit } : {})}
     />
   );
-}
+}, sameFile);
 
 function FileDetails({ ctx, path, retry }: Pick<Props, "ctx" | "path"> & { retry?: () => void }) {
   const name = basenameOf(path);

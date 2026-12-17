@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ENGINE_STORE_BACKUP_DIR,
   engineStoreRefusalRecovery,
@@ -8,6 +16,7 @@ import type {
   DesktopUserSettingsResult,
   EngineStoreRefusal,
   ListWorkspaceFilesResult,
+  MenuCommand,
   RebuildEngineStoreResult,
   RelayShareReceivedRow,
   SyncStatusResult,
@@ -98,6 +107,11 @@ function sameStrings(a: readonly string[] | null, b: readonly string[] | null): 
   return true;
 }
 
+// Main answers status as plain JSON, so equal text is an equal status.
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export interface CanvasDeskCallbacks {
   files: readonly WorkspaceFileEntry[];
   folders?: readonly string[];
@@ -169,6 +183,9 @@ export function CanvasRuntimeHost(props: {
   const [homeFileModal, setHomeFileModal] = useState<string | null>(null);
   const [homeFilesModal, setHomeFilesModal] = useState<{ query: string } | null>(null);
   const [fileRevision, setFileRevision] = useState(0);
+  // Only an open home file or Files modal reads fileRevision.
+  const fileModalOpen = useRef(false);
+  fileModalOpen.current = homeFileModal !== null || homeFilesModal !== null;
   const [hasActiveCanvas, setHasActiveCanvas] = useState(false);
   const [deskFiles, setDeskFiles] = useState<readonly WorkspaceFileEntry[] | null>(null);
   const [deskFolders, setDeskFolders] = useState<readonly string[] | null>(null);
@@ -193,10 +210,19 @@ export function CanvasRuntimeHost(props: {
     setDeskFolders((prev) => (sameStrings(prev, nextFolders) ? prev : nextFolders));
   }, []);
 
+  // An unchanged poll answers with the status already shown, so it repaints
+  // nothing that reads it.
+  const lastSync = useRef<{ workspaceId: string; status: SyncStatusResult } | null>(null);
   const syncQuery = useWorkspaceQuery(session, {
     key: `sync-status:${workspaceId}`,
     manual: true,
-    load: () => bridge().getSyncStatus({ workspaceId }),
+    load: async (signal) => {
+      const status = await bridge().getSyncStatus({ workspaceId });
+      const last = lastSync.current;
+      if (last?.workspaceId === workspaceId && sameJson(last.status, status)) return last.status;
+      if (!signal.aborted) lastSync.current = { workspaceId, status };
+      return status;
+    },
   });
   const syncStatus = syncQuery.value ?? null;
   const retrySyncStatus = syncQuery.retry;
@@ -261,7 +287,7 @@ export function CanvasRuntimeHost(props: {
     });
     const stopActivity = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== workspaceId) return;
-      if (event.paths?.length || event.pathSetChanged) {
+      if (fileModalOpen.current && (event.paths?.length || event.pathSetChanged)) {
         setFileRevision((n) => n + 1);
       }
       coalescer.schedule();
@@ -925,125 +951,105 @@ function RuntimeInner(props: {
       notices.reportError(fallback, error, retry, undefined, identity),
   });
 
-  // Application menu commands.
-  useEffect(() => {
-    return bridge().onMenuCommand((command) => {
-      if (command === "check-updates") {
-        void notices.desktopUpdate.run("check");
+  // Application menu commands, heard through one subscription.
+  const onMenuCommand = useEffectEvent((command: MenuCommand) => {
+    if (command === "check-updates") {
+      void notices.desktopUpdate.run("check");
+      return;
+    }
+    if (command === "install-update") {
+      void notices.desktopUpdate.run("install");
+      return;
+    }
+    if (command === "toggle-theme") {
+      toggleTheme();
+      return;
+    }
+    if (command === "open-workspace") {
+      const openNext = () => {
+        void openExistingFolder((cause, folder) =>
+          notices.reportOpenFolderFailure(cause, folder, openNext),
+        ).then((next) => {
+          if (!next) return;
+          if (props.onSwitchWorkspace) props.onSwitchWorkspace(next);
+          else void bridge().openWorkspaceWindow({ workspaceId: next.workspaceId });
+        });
+      };
+      openNext();
+      return;
+    }
+    if (command === "close-tab") {
+      if (props.engineRebuild) {
+        if (props.engineRebuild.phase !== "moving") props.setEngineRebuild(null);
         return;
       }
-      if (command === "install-update") {
-        void notices.desktopUpdate.run("install");
+      // ⌘W closes an open menu, then the topmost panel, such as a
+      // confirmation over a dialog, then an expanded widget, and only then
+      // the window.
+      if (closeTopMenu() || closeTopOverlay()) return;
+      if (stopAndRestore.session) {
+        stopAndRestore.close();
         return;
       }
-      if (command === "toggle-theme") {
-        toggleTheme();
+      if (dialog.openShare) {
+        closeDialog("openShare");
         return;
       }
-      if (command === "open-workspace") {
-        const openNext = () => {
-          void openExistingFolder((cause, folder) =>
-            notices.reportOpenFolderFailure(cause, folder, openNext),
-          ).then((next) => {
-            if (!next) return;
-            if (props.onSwitchWorkspace) props.onSwitchWorkspace(next);
-            else void bridge().openWorkspaceWindow({ workspaceId: next.workspaceId });
-          });
-        };
-        openNext();
+      if (dialog.proposalReview) {
+        closeDialog("proposalReview");
         return;
       }
-      if (command === "close-tab") {
-        if (props.engineRebuild) {
-          if (props.engineRebuild.phase !== "moving") props.setEngineRebuild(null);
-          return;
-        }
-        // ⌘W closes an open menu, then the topmost panel, such as a
-        // confirmation over a dialog, then an expanded widget, and only then
-        // the window.
-        if (closeTopMenu() || closeTopOverlay()) return;
-        if (stopAndRestore.session) {
-          stopAndRestore.close();
-          return;
-        }
-        if (dialog.openShare) {
-          closeDialog("openShare");
-          return;
-        }
-        if (dialog.proposalReview) {
-          closeDialog("proposalReview");
-          return;
-        }
-        if (dialog.conflictReview) {
-          closeDialog("conflictReview");
-          return;
-        }
-        if (dialog.share) {
-          closeDialog("share");
-          return;
-        }
-        if (dialog.cloud) {
-          closeDialog("cloud");
-          return;
-        }
-        if (dialog.settings) {
-          closeDialog("settings");
-          return;
-        }
-        if (props.historyModal) {
-          props.setHistoryModal(null);
-          return;
-        }
-        if (props.homeFileModal) {
-          props.setHomeFileModal(null);
-          return;
-        }
-        if (props.homeFilesModal) {
-          props.setHomeFilesModal(null);
-          return;
-        }
-        if (props.deskRef.current?.closeTop()) return;
-        if (bridge().platform === "darwin") {
-          void bridge()
-            .closeThisWindow()
-            .catch((error: unknown) =>
-              notices.reportError("dohc could not close this window.", error),
-            );
-        }
+      if (dialog.conflictReview) {
+        closeDialog("conflictReview");
         return;
       }
-      if (props.workspaceStopped) return;
-      if (command === "settings") {
-        props.deskRef.current?.openCanvasSettings();
+      if (dialog.share) {
+        closeDialog("share");
         return;
       }
-      if (command === "import-files") {
-        props.deskRef.current?.importFiles();
+      if (dialog.cloud) {
+        closeDialog("cloud");
         return;
       }
-      if (isEditorMenuCommand(command) && !sendToFocusedEditor(command))
-        props.deskRef.current?.openSearch();
-    });
-  }, [
-    notices.desktopUpdate,
-    notices.reportError,
-    notices.reportOpenFolderFailure,
-    props.workspaceStopped,
-    props.deskRef,
-    props.onSwitchWorkspace,
-    props.engineRebuild,
-    props.setEngineRebuild,
-    stopAndRestore.session,
-    stopAndRestore.close,
-    dialog,
-    closeDialog,
-    props.homeFileModal,
-    props.setHomeFileModal,
-    props.historyModal,
-    props.setHistoryModal,
-    props.homeFilesModal,
-    props.setHomeFilesModal,
-  ]);
+      if (dialog.settings) {
+        closeDialog("settings");
+        return;
+      }
+      if (props.historyModal) {
+        props.setHistoryModal(null);
+        return;
+      }
+      if (props.homeFileModal) {
+        props.setHomeFileModal(null);
+        return;
+      }
+      if (props.homeFilesModal) {
+        props.setHomeFilesModal(null);
+        return;
+      }
+      if (props.deskRef.current?.closeTop()) return;
+      if (bridge().platform === "darwin") {
+        void bridge()
+          .closeThisWindow()
+          .catch((error: unknown) =>
+            notices.reportError("dohc could not close this window.", error),
+          );
+      }
+      return;
+    }
+    if (props.workspaceStopped) return;
+    if (command === "settings") {
+      props.deskRef.current?.openCanvasSettings();
+      return;
+    }
+    if (command === "import-files") {
+      props.deskRef.current?.importFiles();
+      return;
+    }
+    if (isEditorMenuCommand(command) && !sendToFocusedEditor(command))
+      props.deskRef.current?.openSearch();
+  });
+  useEffect(() => bridge().onMenuCommand((command) => onMenuCommand(command)), []);
 
   const report: Report = useCallback(
     (message, cause, retry) => notices.reportFailure({ message, cause, retry }),

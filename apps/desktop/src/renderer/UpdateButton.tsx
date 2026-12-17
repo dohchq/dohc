@@ -1,5 +1,5 @@
 import { Download, LoaderCircle, RefreshCw, type LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { UpdateStateEvent } from "../ipc/bridgeContract";
 import { readError } from "../ipc/errorWords";
 import { bridge } from "./bridge";
@@ -218,7 +218,10 @@ export function useDesktopUpdate(report: ReportShellFailure | null): DesktopUpda
     [acceptUpdateResult],
   );
 
-  return { state: updateState, step: updateStep(updateState, pending), run, checking, answer };
+  return useMemo(
+    () => ({ state: updateState, step: updateStep(updateState, pending), run, checking, answer }),
+    [updateState, pending, run, checking, answer],
+  );
 }
 
 type ReportUpdateFailure = (failure: {
