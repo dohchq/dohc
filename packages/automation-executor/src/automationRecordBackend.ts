@@ -332,7 +332,7 @@ export async function prepareRecordBackend(
     codeFiles: codeFilesOf(automation, collection.path),
     steps: inventory.reach,
   });
-  if (await deps.checkReach?.(inventory.reach, roster))
+  if (await deps.checkReach?.(inventory.reach, roster, true))
     return { outcome: { kind: "wait", reason: "held" } };
   for (const [index, verdict] of verdicts.entries()) {
     const step = inventory.reach[index]!;

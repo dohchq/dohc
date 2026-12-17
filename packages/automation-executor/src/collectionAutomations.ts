@@ -7160,6 +7160,7 @@ export class CollectionAutomations {
     automations?: readonly OwnedAutomation[],
     resolved?: readonly ReachStep[],
     freshRoster = false,
+    verifiedCodeDigest?: string,
   ): Promise<"held" | "unchecked" | null> {
     await this.loadChat(roster);
     automations ??= this.everyAutomation();
@@ -7200,11 +7201,13 @@ export class CollectionAutomations {
           const step = reachStepId(reachStep, index);
           const key = reachVerdictKey(automationId, hash, step);
           const previous = this.verdicts.get(key);
+          const allowDigestUpdate =
+            freshRoster && (verifiedCodeDigest === undefined || codeDigest === verifiedCodeDigest);
           let next = this.unprovenHold(
             automationId,
             hash,
             previous,
-            nextReachVerdict(previous, reach, automation.enabled, codeDigest, freshRoster),
+            nextReachVerdict(previous, reach, automation.enabled, codeDigest, allowDigestUpdate),
           );
           if (reachStep.kind === "http") {
             const info = httpApprovalStates.get(key);
@@ -7882,8 +7885,16 @@ export class CollectionAutomations {
     }
     // Every step needs the roster, even one inside the Collection: someone
     // with Edit on the file alone is an editor who cannot edit its records.
+    // Bracket the fresh roster fetch with code hashes so a pull overlapping
+    // the roster check cannot stamp an unverified allowedCodeDigest.
+    const codeDigestBefore = await this.codeDigestFor(id.collectionPath, automation);
     const roster = await this.options.roster();
     if (stop.aborted) return release;
+    const codeDigestAfter = await this.codeDigestFor(id.collectionPath, automation);
+    const verifiedCodeDigest =
+      codeDigestBefore !== undefined && codeDigestBefore === codeDigestAfter
+        ? codeDigestAfter
+        : undefined;
     if (roster.kind === "unknown") {
       moved = locationChanged();
       if (moved !== null) return moved;
@@ -7950,16 +7961,21 @@ export class CollectionAutomations {
               this.runDependencies(
                 { automationId: claim.automationId, collectionPath: collection.path, automation },
                 bound?.hostPressId,
+                verifiedCodeDigest,
               ),
               { claim: runner.claim, automation, collection, roster, signal, stopped: stop },
             )
           : runDatasetAutomation(
               {
-                ...this.runDependencies({
-                  automationId: claim.automationId,
-                  collectionPath: collection.path,
-                  automation,
-                }),
+                ...this.runDependencies(
+                  {
+                    automationId: claim.automationId,
+                    collectionPath: collection.path,
+                    automation,
+                  },
+                  undefined,
+                  verifiedCodeDigest,
+                ),
                 withHost: (work) => this.withLiveHost(work),
                 cachedRoster: () => this.options.cachedRoster(),
               },
@@ -8286,6 +8302,7 @@ export class CollectionAutomations {
   private runDependencies(
     owned?: OwnedAutomation,
     hostPressId?: string,
+    verifiedCodeDigest?: string,
   ): CollectionAutomationRunDependencies {
     let checkedAuthority: RelayedPressAuthority | undefined;
     return {
@@ -8355,9 +8372,16 @@ export class CollectionAutomations {
       isButtonField: (path, field) => this.isButtonField(path, field),
       withHost: (work) => this.withLiveHost(work),
       cachedRoster: () => this.options.cachedRoster(),
-      checkReach: async (steps, roster) => {
+      checkReach: async (steps, roster, freshRoster = false) => {
         return (
-          owned !== undefined && (await this.recordVerdicts(roster, [owned], steps, true)) !== null
+          owned !== undefined &&
+          (await this.recordVerdicts(
+            roster,
+            [owned],
+            steps,
+            freshRoster && verifiedCodeDigest !== undefined,
+            freshRoster ? verifiedCodeDigest : undefined,
+          )) !== null
         );
       },
       makeDurable: (claimId) => this.makeWritesDurable(claimId),

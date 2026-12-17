@@ -2693,19 +2693,33 @@ describe("Collection automations that a Group message starts", () => {
 
     it("preserves incoming held handover over local stopped auto-resume proof", async () => {
       const { relay, laptop, desk, onLaptop, onDesk } = await laptopAndDesk(true);
-      // Confirm spend on desk so desk has allowedCodeDigest, then Bob gains Edit so desk holds stopped + wasAllowed.
-      const initial = await spendStep(onDesk.executor);
-      if (initial.verdict === "held") {
-        await onDesk.executor.confirmReach({
-          automationId: "collection:Tasks#spend",
-          definitionHash: initial.definitionHash,
-          step: "0",
-          seq: initial.seq,
-        });
-      }
+      // Establish real allowedCodeDigest on desk via confirmReach, then Bob gains Edit so desk has stopped + wasAllowed.
       desk.setRoster(withBob);
       onDesk.executor.rosterChanged();
       expect(await spendStep(onDesk.executor)).toMatchObject({ verdict: "stopped" });
+      desk.setRoster(OWNER);
+      onDesk.executor.rosterChanged();
+      const deskHeld = await spendStep(onDesk.executor);
+      expect(deskHeld.verdict).toBe("held");
+      await onDesk.executor.confirmReach({
+        automationId: "collection:Tasks#spend",
+        definitionHash: deskHeld.definitionHash,
+        step: "0",
+        seq: deskHeld.seq,
+      });
+      desk.setRoster(withBob);
+      onDesk.executor.rosterChanged();
+      expect(await spendStep(onDesk.executor)).toMatchObject({ verdict: "stopped" });
+      expect(await onDesk.executor.reachHandover()).toMatchObject({
+        verdicts: expect.arrayContaining([
+          expect.objectContaining({
+            automationId: "collection:Tasks#spend",
+            verdict: "stopped",
+            wasAllowed: true,
+            allowedCodeDigest: "",
+          }),
+        ]),
+      });
       // Laptop stops spend for Bob, then Bob leaves on laptop so laptop holds spend ("held"), and hands over to desk.
       laptop.setRoster(withBob);
       onLaptop.executor.rosterChanged();

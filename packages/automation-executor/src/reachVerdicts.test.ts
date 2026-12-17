@@ -225,6 +225,16 @@ describe("verdicts taken from the last host", () => {
         allowedCodeDigest: "code-hash-1",
       }),
     ).toBeUndefined();
+    // An incoming allowed verdict with missing or differing digest strips stale local digest.
+    expect(
+      mergedReachVerdict({ ...allowedHere, allowedCodeDigest: "code-hash-1" }, allowedHere),
+    ).toEqual(allowedHere);
+    expect(
+      mergedReachVerdict(
+        { ...allowedHere, allowedCodeDigest: "code-hash-1" },
+        { ...allowedHere, allowedCodeDigest: "code-hash-2" },
+      ),
+    ).toEqual(allowedHere);
   });
 
   it("reads a release's verdicts, and none from anything else", () => {
