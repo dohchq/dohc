@@ -485,6 +485,8 @@ import { workspaceSearchHandlers } from "./ipc/workspaceSearchIpc";
 import { scheduleHostHandlers } from "./ipc/scheduleHostIpc";
 import { workspaceSecretsHandlers } from "./ipc/workspaceSecretsIpc";
 import { workspaceSecretsOperations } from "./ipc/workspaceSecretsOperations";
+import { incomingWebhooksHandlers } from "./ipc/incomingWebhooksIpc";
+import { incomingWebhooksOperations } from "./ipc/incomingWebhooksOperations";
 import {
   createLocalWorkspaceSecretStore,
   type LocalWorkspaceSecretStore,
@@ -512,6 +514,8 @@ import type { AutomationHttpWebhookExecutor } from "@dohc/automation-executor/co
 import {
   MAX_WORKSPACE_SECRETS,
   WorkspaceSecretSummary,
+  type CopyLocalWorkspaceSecretsInput,
+  type CopyLocalWorkspaceSecretsResult,
   type WorkspaceSecretsState,
   type WorkspaceSecretWriteInput,
 } from "@dohc/workspace-contracts/workspace-secrets";
@@ -6261,11 +6265,156 @@ async function workspaceSecretsState(
   const uses = collectionAutomationsOf(workspaceId)?.secretUses();
   const localCopies =
     state.storage === "server" && (await localWorkspaceSecrets().hasSaved(workspaceId));
+  let localCopyNames: string[] | undefined;
+  if (localCopies && localWorkspaceSecrets().canKeep()) {
+    try {
+      const saved = await localWorkspaceSecrets().list(workspaceId);
+      if (saved.length > 0) localCopyNames = saved.map((entry) => entry.name);
+    } catch {
+      // Corrupt or unreadable local vault: keep localCopies: true so the owner can delete it.
+    }
+  }
   return {
     ...state,
     ...(uses ? { uses: Object.fromEntries(uses) } : {}),
     ...(localCopies ? { localCopies: true as const } : {}),
+    ...(localCopyNames ? { localCopyNames } : {}),
   };
+}
+
+async function copyLocalWorkspaceSecretsToServer(
+  workspaceId: string,
+  input: CopyLocalWorkspaceSecretsInput,
+): Promise<CopyLocalWorkspaceSecretsResult> {
+  const entry = findWorkspace(workspaceId);
+  if (entry === null || entry.shareView !== undefined) {
+    throw new Error("Workspace secrets are only available in workspaces you own.");
+  }
+  if (entry.remote === undefined && entry.pausedRemote === undefined) {
+    throw new Error("Turn on sync before copying local secrets to your server.");
+  }
+  const { credentials, credentialGeneration } = await remoteForWorkspace(entry, {
+    allowPaused: true,
+  });
+  if (credentialCacheGeneration !== credentialGeneration) {
+    throw new Error("Your account changed while dohc copied workspace secrets.");
+  }
+  if (normalizeServerUrl(credentials.serverUrl) !== normalizeServerUrl(input.expectedServerUrl)) {
+    throw new Error("The destination server changed before secrets were copied. Try again.");
+  }
+  if (
+    input.expectedAccountEmail !== undefined &&
+    credentials.email !== undefined &&
+    credentials.email.toLowerCase() !== input.expectedAccountEmail.toLowerCase()
+  ) {
+    throw new Error("Your signed-in account changed before secrets were copied. Try again.");
+  }
+  const store = localWorkspaceSecrets();
+  if (!store.canKeep()) {
+    throw new WorkspaceSecretStorageUnavailableError();
+  }
+  const localList = await store.list(workspaceId);
+  const requested = input.names ? new Set(input.names) : null;
+  const toCopy = requested ? localList.filter((item) => requested.has(item.name)) : localList;
+  const basePath = `/sync/${encodeURIComponent(workspaceId)}/secrets`;
+  const existingResponse = await relayShareResponseWithCredentials(credentials, basePath, {
+    method: "GET",
+    signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
+  });
+  relayShareResponses.throwIfEnded(existingResponse);
+  if (credentialCacheGeneration !== credentialGeneration) {
+    throw new Error("Your account changed while dohc copied workspace secrets.");
+  }
+  if (existingResponse.status !== 200) {
+    throw new Error("dohc could not read this workspace's server secrets before copying.");
+  }
+  const existingBody = (await existingResponse.json().catch(() => undefined)) as
+    | { secrets?: unknown }
+    | undefined;
+  const existingNames = new Set(
+    Array.isArray(existingBody?.secrets)
+      ? existingBody.secrets
+          .map((item) => WorkspaceSecretSummary.safeParse(item))
+          .filter((parsed) => parsed.success)
+          .map((parsed) => parsed.data.name)
+      : [],
+  );
+  const copied: string[] = [];
+  const skipped: string[] = [];
+  const failed: Array<{ name: string; error: string }> = [];
+  for (const item of toCopy) {
+    if (existingNames.has(item.name)) {
+      skipped.push(item.name);
+      continue;
+    }
+    if (credentialCacheGeneration !== credentialGeneration) {
+      failed.push({
+        name: item.name,
+        error: "Your account changed while copying secrets.",
+      });
+      break;
+    }
+    const localSecret = await store.readSecretForExecution(workspaceId, item.name);
+    if (!localSecret) {
+      skipped.push(item.name);
+      continue;
+    }
+    try {
+      const response = await relayShareResponseWithCredentials(
+        credentials,
+        `${basePath}/${encodeURIComponent(item.name)}`,
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(
+            localSecret.summary.usage === "http-header"
+              ? {
+                  mode: "create",
+                  usage: "http-header",
+                  value: localSecret.value,
+                  allowedHosts: localSecret.summary.allowedHosts,
+                }
+              : {
+                  mode: "create",
+                  usage: "http-url",
+                  value: localSecret.value,
+                },
+          ),
+          signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
+        },
+      );
+      const body = (await response.json().catch(() => undefined)) as
+        | { code?: unknown; error?: unknown }
+        | undefined;
+      relayShareResponses.throwIfEnded(response);
+      if (response.status === 200) {
+        copied.push(item.name);
+        existingNames.add(item.name);
+      } else if (response.status === 409 && body?.code === "workspace_secret_already_exists") {
+        skipped.push(item.name);
+        existingNames.add(item.name);
+      } else {
+        failed.push({
+          name: item.name,
+          error:
+            typeof body?.error === "string"
+              ? body.error
+              : "dohc could not save this secret on your server.",
+        });
+      }
+    } catch (error) {
+      failed.push({
+        name: item.name,
+        error:
+          error instanceof Error
+            ? error.message
+            : "dohc could not reach your server to copy this secret.",
+      });
+    }
+  }
+  collectionAutomationsOf(workspaceId)?.rosterChanged();
+  const state = await workspaceSecretsState(workspaceId);
+  return { state, copied, skipped, failed };
 }
 
 async function readWorkspaceSecrets(
@@ -6278,13 +6427,8 @@ async function readWorkspaceSecrets(
     await localWorkspaceSecrets().clearWorkspace(workspaceId);
     return readWorkspaceSecrets(workspaceId);
   }
-  if (entry.remote === undefined && entry.pausedRemote !== undefined) {
-    const message =
-      "Sync is paused for this workspace. Resume sync to view or change its server secrets.";
-    if (mutation) throw new Error(message);
-    return { kind: "unavailable", storage: "server", message };
-  }
-  if (entry.remote === undefined) {
+  const syncPaused = entry.remote === undefined && entry.pausedRemote !== undefined;
+  if (entry.remote === undefined && entry.pausedRemote === undefined) {
     const store = localWorkspaceSecrets();
     if (!store.canKeep()) {
       if (mutation) throw new WorkspaceSecretStorageUnavailableError();
@@ -6313,7 +6457,9 @@ async function readWorkspaceSecrets(
   let credentials: CloudSessionCredentials;
   let credentialGeneration: number;
   try {
-    ({ credentials, credentialGeneration } = await remoteForWorkspace(entry));
+    ({ credentials, credentialGeneration } = await remoteForWorkspace(entry, {
+      allowPaused: true,
+    }));
   } catch (error) {
     const message =
       error instanceof Error
@@ -6351,7 +6497,15 @@ async function readWorkspaceSecrets(
       typeof rawLimit === "number" && Number.isInteger(rawLimit) && rawLimit >= 1
         ? rawLimit
         : MAX_WORKSPACE_SECRETS;
-    return { kind: "ready", storage: "server", secrets, limit };
+    return {
+      kind: "ready",
+      storage: "server",
+      secrets,
+      limit,
+      serverUrl: credentials.serverUrl,
+      ...(credentials.email ? { accountEmail: credentials.email } : {}),
+      ...(syncPaused ? { syncPaused: true as const } : {}),
+    };
   };
   if (mutation) {
     const answer =
@@ -6360,18 +6514,24 @@ async function readWorkspaceSecrets(
             method: "PUT",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(
-              mutation.secret.usage === "http-header"
+              mutation.secret.mode === "update-hosts"
                 ? {
-                    mode: mutation.secret.mode,
-                    usage: mutation.secret.usage,
-                    value: mutation.secret.value,
+                    mode: "update-hosts",
+                    usage: "http-header",
                     allowedHosts: mutation.secret.allowedHosts,
                   }
-                : {
-                    mode: mutation.secret.mode,
-                    usage: mutation.secret.usage,
-                    value: mutation.secret.value,
-                  },
+                : mutation.secret.usage === "http-header"
+                  ? {
+                      mode: mutation.secret.mode,
+                      usage: mutation.secret.usage,
+                      value: mutation.secret.value,
+                      allowedHosts: mutation.secret.allowedHosts,
+                    }
+                  : {
+                      mode: mutation.secret.mode,
+                      usage: mutation.secret.usage,
+                      value: mutation.secret.value,
+                    },
             ),
           })
         : await requestRelay(`${basePath}/${encodeURIComponent(mutation.name)}`, {
@@ -13492,6 +13652,23 @@ function registerIpcHandlers(): AgentDoors {
         changeWorkspaceSecrets(workspaceId, { kind: "delete", name }),
       clearLocalWorkspaceSecrets: (workspaceId) =>
         changeWorkspaceSecrets(workspaceId, { kind: "clear-local" }),
+      copyLocalWorkspaceSecretsToServer: (workspaceId, input) =>
+        copyLocalWorkspaceSecretsToServer(workspaceId, input),
+    }),
+  );
+
+  registerOperations(
+    operationBoundary,
+    incomingWebhooksOperations,
+    incomingWebhooksHandlers<WebContents, IpcMainInvokeEvent>({
+      currentRendererSession: (sender) => rendererWorkspaceSessions.current(sender),
+      listIncomingWebhooks: (workspaceId) => listIncomingWebhooksState(workspaceId),
+      createIncomingWebhook: (workspaceId, input) => createIncomingWebhookState(workspaceId, input),
+      updateIncomingWebhook: (workspaceId, input) => updateIncomingWebhookState(workspaceId, input),
+      rotateIncomingWebhook: (workspaceId, webhookId) =>
+        rotateIncomingWebhookState(workspaceId, webhookId),
+      deleteIncomingWebhook: async (workspaceId, webhookId) =>
+        (await deleteIncomingWebhookState(workspaceId, webhookId)).state,
     }),
   );
 

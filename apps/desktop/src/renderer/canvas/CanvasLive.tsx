@@ -159,6 +159,8 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   );
   const onOpenFile = useCallback((path: string) => open({ kind: "file", path }), [open]);
   const onFormCreated = useCallback((path: string) => open({ kind: "app", path }), [open]);
+  const openSettings = ctx.openSettings;
+  const onOpenScheduleSettings = useCallback(() => openSettings("automations"), [openSettings]);
   if (source?.kind === "app")
     return <CanvasApp key={placement.id} {...props} appRoot={source.path} />;
   if (source?.kind !== "table") return null;
@@ -178,7 +180,7 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
           onLifecycleChanged={ctx.refresh}
           onOpenFile={onOpenFile}
           onFormCreated={onFormCreated}
-          onOpenScheduleSettings={ctx.openSettings}
+          onOpenScheduleSettings={onOpenScheduleSettings}
         />
       </PreloadableFallback>
     </div>

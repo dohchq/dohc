@@ -117,7 +117,7 @@ export interface CanvasDeskCallbacks {
   folders?: readonly string[];
   hasActiveCanvas: boolean;
   refreshFiles: () => Promise<unknown> | void;
-  openCanvasSettings: () => void;
+  openCanvasSettings: (page?: "automations" | "secrets") => void;
   openCanvasHistory: () => void;
   placeFileOnCanvas: (path: string) => void;
   importFiles: () => void;
@@ -1424,7 +1424,10 @@ function RuntimeInner(props: {
           onRefreshFiles={() => props.deskRef.current?.refreshFiles()}
           onSharePath={openSharePath}
           onOpenToEdit={openToEditFor(props.homeFileModal)}
-          onOpenSettings={() => props.deskRef.current?.openCanvasSettings()}
+          onOpenSettings={() => {
+            props.setHomeFileModal(null);
+            props.deskRef.current?.openCanvasSettings("automations");
+          }}
           onPlaceOnCanvas={
             props.hasActiveCanvas
               ? () => {

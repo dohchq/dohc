@@ -40,7 +40,11 @@ describe("schedule host IPC", () => {
           { sender: value },
           {
             workspaceId,
-            ...(name === "readScheduleHost" ? {} : { generation: 1 }),
+            ...(name === "readScheduleHost"
+              ? {}
+              : name === "chooseScheduleHost"
+                ? { installId: "other-computer", generation: 1 }
+                : { generation: 1 }),
           },
         );
       await expect(invoke("own")).resolves.toEqual({ kind: "this-computer" });

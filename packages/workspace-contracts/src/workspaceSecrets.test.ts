@@ -117,4 +117,29 @@ describe("workspaceSecrets contracts", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("accepts host-only updates for http-header secrets without a value and rejects them for http-url", () => {
+    expect(
+      WorkspaceSecretWriteInput.parse({
+        name: "RESEND_API_KEY",
+        mode: "update-hosts",
+        usage: "http-header",
+        allowedHosts: ["API.Resend.com", "b.example.com"],
+      }),
+    ).toEqual({
+      name: "RESEND_API_KEY",
+      mode: "update-hosts",
+      usage: "http-header",
+      allowedHosts: ["api.resend.com", "b.example.com"],
+    });
+
+    expect(
+      WorkspaceSecretWriteInput.safeParse({
+        name: "SLACK_HOOK",
+        mode: "update-hosts",
+        usage: "http-url",
+        allowedHosts: ["hooks.slack.com"],
+      }).success,
+    ).toBe(false);
+  });
 });

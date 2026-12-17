@@ -16,7 +16,7 @@ export const INCOMING_WEBHOOK_READ_TIMEOUT_MS = 10_000;
 export const INCOMING_WEBHOOK_BURST_CAPACITY = 30;
 export const INCOMING_WEBHOOK_REFILL_PER_SECOND = 0.5;
 export const INCOMING_WEBHOOK_MAX_CHAIN_DEPTH = 4;
-const MAX_INCOMING_WEBHOOK_NAME_CHARS = 120;
+export const MAX_INCOMING_WEBHOOK_NAME_CHARS = 120;
 // A website form webhook: anyone who reads the page can post, so each sender
 // gets a small share and only the listed fields are kept.
 export const INCOMING_WEBHOOK_FORM_SENDER_BURST = 5;

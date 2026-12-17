@@ -153,7 +153,7 @@ export type WorkspaceSecretSummary = z.output<typeof WorkspaceSecretSummary>;
 const WorkspaceSecretWriteMode = z.enum(["create", "replace"]);
 export type WorkspaceSecretWriteMode = z.output<typeof WorkspaceSecretWriteMode>;
 
-export const WorkspaceSecretWriteInput = z.discriminatedUnion("usage", [
+export const WorkspaceSecretWriteInput = z.union([
   z
     .object({
       name: WorkspaceSecretName,
@@ -165,6 +165,14 @@ export const WorkspaceSecretWriteInput = z.discriminatedUnion("usage", [
           validateSecretHeaderValue,
           `Header secret must be printable ASCII up to ${MAX_HTTP_HEADER_SECRET_BYTES} bytes with no line breaks or tabs.`,
         ),
+      allowedHosts: WorkspaceSecretAllowedHosts,
+    })
+    .strict(),
+  z
+    .object({
+      name: WorkspaceSecretName,
+      mode: z.literal("update-hosts"),
+      usage: z.literal("http-header"),
       allowedHosts: WorkspaceSecretAllowedHosts,
     })
     .strict(),
@@ -209,7 +217,30 @@ export const WorkspaceSecretsState = z.discriminatedUnion("kind", [
       limit: z.number().int().min(1),
       uses: z.record(z.string(), z.array(WorkspaceSecretUse)).optional(),
       localCopies: z.literal(true).optional(),
+      localCopyNames: z.array(WorkspaceSecretName).optional(),
+      syncPaused: z.literal(true).optional(),
+      serverUrl: z.string().min(1).optional(),
+      accountEmail: z.string().min(1).optional(),
     })
     .strict(),
 ]);
 export type WorkspaceSecretsState = z.output<typeof WorkspaceSecretsState>;
+
+export const CopyLocalWorkspaceSecretsInput = z
+  .object({
+    expectedServerUrl: z.string().min(1),
+    expectedAccountEmail: z.string().min(1).optional(),
+    names: z.array(WorkspaceSecretName).min(1).max(MAX_WORKSPACE_SECRETS).optional(),
+  })
+  .strict();
+export type CopyLocalWorkspaceSecretsInput = z.output<typeof CopyLocalWorkspaceSecretsInput>;
+
+export const CopyLocalWorkspaceSecretsResult = z
+  .object({
+    state: WorkspaceSecretsState,
+    copied: z.array(WorkspaceSecretName),
+    skipped: z.array(WorkspaceSecretName),
+    failed: z.array(z.object({ name: WorkspaceSecretName, error: z.string().min(1) }).strict()),
+  })
+  .strict();
+export type CopyLocalWorkspaceSecretsResult = z.output<typeof CopyLocalWorkspaceSecretsResult>;

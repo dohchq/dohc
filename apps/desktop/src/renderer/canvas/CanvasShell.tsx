@@ -24,6 +24,7 @@ import {
   Files,
   FolderOpen,
   History,
+  KeyRound,
   LayoutGrid,
   LockKeyhole,
   MessageCircle,
@@ -47,6 +48,7 @@ import {
   Maximize,
   Trash2,
   RotateCcw,
+  Zap,
 } from "lucide-react";
 import {
   ENGINE_STORE_BACKUP_DIR,
@@ -100,6 +102,10 @@ import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { CanvasAgents } from "./CanvasAgents";
 import { ReportsPrivacyContent } from "../settings/ReportsPrivacyDialog";
+import { ScheduleHostRow } from "../settings/ScheduleHostRow";
+import { SettingsSection } from "../settings/SettingRow";
+import { WorkspaceSecretsSettings } from "../settings/WorkspaceSecretsSettings";
+import { WorkspaceWebhooksSettings } from "../settings/WorkspaceWebhooksSettings";
 import { inkPath } from "../../canvasFolder";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
 import { importCanvasFiles } from "./canvasImport";
@@ -526,7 +532,7 @@ function Desk({
   // A remounted overlay takes focus. Wait for sign-in or review to close before restoring Sync.
   if (!sheet && runtime.syncSettings && !runtime.syncSettings.covered) setSheet("settings");
   const [settingsPage, setSettingsPage] = useState<
-    "agents" | "publish" | "earlier" | "privacy" | null
+    "agents" | "automations" | "secrets" | "publish" | "earlier" | "privacy" | null
   >(null);
   const [sheetOwner, setSheetOwner] = useState<string>();
   if (sheetOwner !== id && typeof sheet === "string" && sheet !== "settings" && sheet !== "earlier")
@@ -821,6 +827,10 @@ function Desk({
     }
     show("publish");
     setPublishRoot(path);
+  }
+  function openSettingsSection(page?: "automations" | "secrets") {
+    show("settings");
+    if (page) setSettingsPage(page);
   }
   const picker = useRef<HTMLDivElement>(null);
   const pickerButton = useRef<HTMLButtonElement>(null);
@@ -1235,7 +1245,13 @@ function Desk({
     };
     const latest: CanvasActions = {
       open,
-      openSettings: (action) => show(action === "add" ? "add-agent" : "agents"),
+      openSettings: (action) => {
+        if (action === "automations" || action === "secrets") {
+          openSettingsSection(action);
+        } else {
+          show(action === "add" ? "add-agent" : "agents");
+        }
+      },
       changeView: (key, view) => edit(canvas, (v) => changeView(v, key, view)),
     };
     let actions = actionsFor.current.get(canvas);
@@ -1280,6 +1296,8 @@ function Desk({
   const showingAgents = section === "agents" || section === "add-agent";
   function settingsTitle() {
     if (showingAgents && ctx) return "Agents";
+    if (section === "automations") return "Automations";
+    if (section === "secrets") return "Secrets";
     if (section === "publish")
       return publishRoot && deliveryEnabled ? "Publish app" : "Published apps";
     if (section === "earlier") return "Earlier chats";
@@ -1482,6 +1500,7 @@ function Desk({
     refresh,
     ctx,
     show,
+    openSettingsSection,
     close,
     openChatTarget,
     retryDeletion,
@@ -1499,7 +1518,7 @@ function Desk({
       folders,
       hasActiveCanvas: Boolean(current),
       refreshFiles: () => deskCallbackRef.current.refresh(),
-      openCanvasSettings: () => deskCallbackRef.current.show("settings"),
+      openCanvasSettings: (page) => deskCallbackRef.current.openSettingsSection(page),
       openCanvasHistory: () => deskCallbackRef.current.show("history"),
       placeFileOnCanvas: (path) => deskCallbackRef.current.ctx?.open({ kind: "file", path }),
       importFiles: () => {
@@ -2172,6 +2191,24 @@ function Desk({
                       <ChevronRight size={15} />
                     </button>
                   )}
+                  <button
+                    className="cv-row"
+                    data-testid="canvas-settings-automations"
+                    onClick={() => setSettingsPage("automations")}
+                  >
+                    <Zap size={16} />
+                    Automations
+                    <ChevronRight size={15} />
+                  </button>
+                  <button
+                    className="cv-row"
+                    data-testid="canvas-settings-secrets"
+                    onClick={() => setSettingsPage("secrets")}
+                  >
+                    <KeyRound size={16} />
+                    Secrets
+                    <ChevronRight size={15} />
+                  </button>
                   <button className="cv-row" onClick={() => setSettingsPage("publish")}>
                     <AppWindow size={16} />
                     Published apps
@@ -2283,6 +2320,26 @@ function Desk({
                   name={workspaceName(workspace)}
                   onCancelAdd={sheet === "add-agent" ? close : undefined}
                 />
+              )}
+              {section === "automations" && (
+                <div
+                  className="flex flex-col gap-6"
+                  data-testid="canvas-settings-automations-panel"
+                >
+                  <SettingsSection>
+                    <ScheduleHostRow
+                      workspaceId={workspaceId}
+                      onError={(message) => report(message)}
+                    />
+                  </SettingsSection>
+                  <WorkspaceWebhooksSettings
+                    workspaceId={workspaceId}
+                    onError={(message) => report(message)}
+                  />
+                </div>
+              )}
+              {section === "secrets" && (
+                <WorkspaceSecretsSettings workspaceId={workspaceId} onError={report} />
               )}
               {section === "sync" && runtime.syncSettings?.content}
               {section === "privacy" && (
