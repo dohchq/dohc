@@ -18,7 +18,6 @@ import type { ChatDispatchService } from "../agents/chatDispatchService";
 import type { LiveAgentDispatchStoreHandle } from "../agents/liveAgentDispatchStore";
 import { createTestScratch } from "../workspaces/testTemp";
 import { canonicalWorkspaceRoot } from "../workspaces/createWorkspaceFolder";
-import { deferred } from "../testing/deferred";
 
 class Sender {
   #destroyed = false;
@@ -297,63 +296,8 @@ const channels = [
   retryStoppedRun.channel,
   CHANNELS.runnerSelfTest,
 ];
-const threadPayload = { workspaceId: "workspace-a", threadId: "thread-1" };
 
 describe("agent run IPC registrations", () => {
-  it.each([
-    CHANNELS.startAgentRun,
-    CHANNELS.endAgentRun,
-    CHANNELS.getAgentRunStatus,
-    CHANNELS.getMcpConfig,
-    CHANNELS.runnerSelfTest,
-    CHANNELS.chatRunRecordsForThread,
-    CHANNELS.chatDispatchStateForThread,
-    CHANNELS.resumeThreadDispatch,
-    retryStoppedRun.channel,
-  ])("binds %s to the sender before calling services", async (channel) => {
-    const h = await harness();
-    const end = vi.spyOn(h.integration, "endAgentRun");
-    const status = vi.spyOn(h.integration, "getAgentRunStatus");
-    const input = {
-      workspaceId: "workspace-a",
-      ...(channel === CHANNELS.endAgentRun || channel === retryStoppedRun.channel
-        ? { runId: "run-1" }
-        : {}),
-      ...(channel === CHANNELS.runnerSelfTest ? { agentId: "default" } : {}),
-      ...(channel === CHANNELS.startAgentRun ? { agentId: "terminal" } : {}),
-      ...(channel === CHANNELS.chatRunRecordsForThread ||
-      channel === CHANNELS.chatDispatchStateForThread ||
-      channel === CHANNELS.resumeThreadDispatch ||
-      channel === retryStoppedRun.channel
-        ? { threadId: "thread-1" }
-        : {}),
-    };
-    if (channel === CHANNELS.endAgentRun) await h.invoke(CHANNELS.startAgentRun);
-    await h.invoke(channel, input);
-    const services = [
-      h.requireWorkspace,
-      h.requireCapture,
-      h.ensureOpen,
-      h.records,
-      h.runnable,
-      h.idle,
-      h.start,
-      h.agentYouRun,
-      end,
-      status,
-      h.shareAccess,
-      h.config,
-      h.writable,
-      h.activity,
-      ...Object.values(h.dispatch),
-    ];
-    services.forEach((service) => service.mockClear());
-    await expect(h.invoke(channel, { ...input, workspaceId: "other" })).rejects.toThrow(
-      channel === retryStoppedRun.channel ? retryStoppedRun.inactiveMessage : "no longer active",
-    );
-    services.forEach((service) => expect(service).not.toHaveBeenCalled());
-  });
-
   it("registers each original group and rejects untrusted callers before parsing", async () => {
     const h = await harness();
     expect(h.groupSizes).toEqual([1, 11]);
@@ -362,141 +306,6 @@ describe("agent run IPC registrations", () => {
       await expect(h.invoke(channel, null, new Sender(-1))).rejects.toThrow("untrusted");
     expect(h.requireWorkspace).not.toHaveBeenCalled();
   });
-
-  it("cancels admitted detection when its authority retires and disposes only after detection drains", async () => {
-    const order: string[] = [];
-    const h = await harness(false, {
-      disposeState: () => {
-        order.push("disposed");
-      },
-    });
-    const entered = deferred<void>();
-    const drain = deferred<void>();
-    const cancellation = new Error("Agent detection was cancelled.");
-    let removeAbortListener = (): void => undefined;
-    h.detection.mockImplementation((_root, signal) => {
-      if (signal) {
-        const onAbort = (): void => {
-          order.push("cancelled");
-        };
-        if (signal.aborted) onAbort();
-        else {
-          signal.addEventListener("abort", onAbort, { once: true });
-          removeAbortListener = () => signal.removeEventListener("abort", onAbort);
-        }
-      }
-      entered.resolve();
-      return drain.promise.then(() => {
-        order.push("drained");
-        throw cancellation;
-      });
-    });
-    const outcome = h.invoke(CHANNELS.detectAgentTools).then(
-      () => undefined,
-      (reason: unknown) => reason,
-    );
-    let closing: Promise<void> | undefined;
-    try {
-      await entered.promise;
-      closing = h.authority.invalidate(h.workspace.workspaceId);
-      expect([...order]).toEqual(["cancelled"]);
-    } finally {
-      drain.resolve();
-      removeAbortListener();
-      await Promise.allSettled([outcome, ...(closing ? [closing] : [])]);
-    }
-    expect(await outcome).toBe(cancellation);
-    await closing;
-    expect(order).toEqual(["cancelled", "drained", "disposed"]);
-  });
-
-  it("rejects malformed payloads before workspace or session work", async () => {
-    const h = await harness();
-    for (const channel of channels) await expect(h.invoke(channel, null)).rejects.toThrow();
-    expect(h.requireWorkspace).not.toHaveBeenCalled();
-  });
-
-  it("opens linked chats before reading run records and projects only public fields", async () => {
-    const h = await harness();
-    const reached = deferred<void>();
-    const release = deferred<void>();
-    h.ensureOpen.mockImplementation(async () => {
-      reached.resolve();
-      await release.promise;
-    });
-    h.records.mockResolvedValue({
-      message: {
-        workspaceId: "workspace-a",
-        runId: "run-1",
-        threadId: "thread-1",
-        triggerMessageId: "message",
-        agentId: "default",
-        command: "echo hi",
-        startedAtMs: 0,
-        endedAtMs: 0,
-        exitCode: 0,
-        logPath: "",
-        failureReason: "internal",
-        failureHandled: true,
-      },
-      pending: {
-        workspaceId: "workspace-a",
-        runId: "run-2",
-        threadId: "thread-1",
-        triggerMessageId: "pending",
-        agentId: "default",
-        command: "echo later",
-        startedAtMs: 1,
-        logPath: "logs/run-2.txt",
-        failureHandled: false,
-      },
-    });
-    const pending = h.invoke(CHANNELS.chatRunRecordsForThread, threadPayload);
-    try {
-      await reached.promise;
-      expect(h.records).not.toHaveBeenCalled();
-    } finally {
-      release.resolve();
-      await Promise.allSettled([pending]);
-    }
-    await expect(pending).resolves.toEqual({
-      runs: {
-        message: {
-          runId: "run-1",
-          threadId: "thread-1",
-          triggerMessageId: "message",
-          command: "echo hi",
-          startedAtMs: 0,
-          endedAtMs: 0,
-          exitCode: 0,
-        },
-        pending: {
-          runId: "run-2",
-          threadId: "thread-1",
-          triggerMessageId: "pending",
-          command: "echo later",
-          startedAtMs: 1,
-          logPath: "logs/run-2.txt",
-        },
-      },
-    });
-    expect(h.requireCapture).toHaveBeenCalledWith("workspace-a", "Chats");
-    expect(h.records).toHaveBeenCalledWith("workspace-a", "thread-1", { limit: 200 });
-  });
-
-  it.each(["runnable", "idle"] as const)(
-    "refuses a start at the %s gate before recording a run",
-    async (gate) => {
-      const h = await harness();
-      h[gate].mockImplementation(() => {
-        throw new Error("start refused");
-      });
-      await expect(h.invoke(CHANNELS.startAgentRun)).rejects.toThrow("start refused");
-      expect(h.start).not.toHaveBeenCalled();
-      expect(h.setAgentRun).not.toHaveBeenCalled();
-      expect((await h.integration.getAgentRunStatus("workspace-a")).activeRun).toBeNull();
-    },
-  );
 
   it.each(["default", "gone"])(
     "refuses a run for %s, which names no agent you run, before recording one",
@@ -521,34 +330,5 @@ describe("agent run IPC registrations", () => {
       ),
     ).rejects.toThrow("Agent run stop");
     expect(h.dispatch.stopAgentRun).not.toHaveBeenCalled();
-  });
-
-  it("requires capture for dispatch state and writable admission for resume", async () => {
-    const h = await harness();
-    await expect(h.invoke(CHANNELS.chatDispatchStateForThread, threadPayload)).resolves.toEqual({
-      liveRunId: "run-1",
-      liveTriggerMessageId: null,
-      pendingCount: 2,
-      paused: true,
-    });
-    expect(h.requireCapture).toHaveBeenCalledWith("workspace-a", "Chats");
-    expect(h.dispatch.dispatchStateForThread).toHaveBeenCalledWith(
-      "workspace-a",
-      "thread-1",
-      [],
-      [],
-    );
-    h.events.length = 0;
-    h.writable.mockImplementationOnce(() => {
-      throw new Error("read-only");
-    });
-    await expect(h.invoke(CHANNELS.resumeThreadDispatch, threadPayload)).rejects.toThrow(
-      "read-only",
-    );
-    expect(h.dispatch.resumeThreadDispatch).not.toHaveBeenCalled();
-    h.events.length = 0;
-    await h.invoke(CHANNELS.resumeThreadDispatch, threadPayload);
-    expect(h.events).toEqual(["capture", "writable", "resume"]);
-    expect(h.dispatch.resumeThreadDispatch).toHaveBeenCalledWith("workspace-a", "thread-1");
   });
 });

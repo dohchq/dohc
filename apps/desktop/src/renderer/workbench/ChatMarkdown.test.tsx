@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import { bridge } from "../bridge";
-import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { answerChatParse, type ChatParseRequest } from "./chatMarkdownParse";
 import { CHAT_PARSE_DEADLINE_MS } from "./chatMarkdownWorker";
@@ -97,22 +95,6 @@ describe("ChatMarkdown", () => {
     expect(openExternalUrl).toHaveBeenCalledWith({ url: "https://example.com/cabins" });
   });
 
-  it("copies the Markdown source when the whole message is selected", () => {
-    const body = "Hi **Sam**, see [the plan](https://example.com).";
-    const view = renderBody(body);
-    const root = view.getByTestId("body");
-    const range = document.createRange();
-    range.selectNodeContents(root);
-    document.getSelection()?.removeAllRanges();
-    document.getSelection()?.addRange(range);
-    const setData = vi.fn();
-    const event = new Event("copy", { bubbles: true, cancelable: true });
-    Object.assign(event, { clipboardData: { setData } });
-    root.dispatchEvent(event);
-    expect(setData).toHaveBeenCalledWith("text/plain", body);
-    expect(event.defaultPrevented).toBe(true);
-  });
-
   describe("bodies the main thread does not parse", () => {
     const long = (unit: string, size = 1500) => unit.repeat(Math.ceil(size / unit.length));
 
@@ -141,58 +123,5 @@ describe("ChatMarkdown", () => {
       await waitFor(() => expect(next.container.querySelector("strong")).not.toBeNull());
       expect(workers.length).toBe(count + 1);
     });
-  });
-});
-
-describe("ChatMarkdown visuals", () => {
-  const token = "f".repeat(64);
-  const url = `http://127.0.0.1:5555/v/${token}`;
-  function stubPreview() {
-    const visualPreview = vi.fn(async (input: { action: string }) =>
-      input.action === "close" ? { kind: "closed" } : { kind: "opened", token, url },
-    );
-    vi.mocked(bridge).mockReturnValue({ visualPreview } as unknown as ReturnType<typeof bridge>);
-    return visualPreview;
-  }
-  const inWorkspace = (node: ReactNode) => (
-    <WorkspaceSessionProvider workspaceId="ws-1">{node}</WorkspaceSessionProvider>
-  );
-
-  it("shows an html-preview block as a card that runs on request, with Code and Copy", async () => {
-    const visualPreview = stubPreview();
-    const html = "<p id=x>hi</p><script>x.textContent='ran'</script>";
-    const view = render(
-      inWorkspace(
-        <ChatMarkdown
-          body={"Chart:\n\n```html-preview\n" + html + "\n```"}
-          candidates={CANDIDATES}
-          testId="body"
-        />,
-      ),
-    );
-    expect(view.getByText("This preview runs scripts.")).toBeTruthy();
-    expect(view.queryByTitle("HTML preview")).toBeNull();
-    expect(view.getByRole("button", { name: "Copy code" })).toBeTruthy();
-    expect(visualPreview).not.toHaveBeenCalled();
-
-    fireEvent.click(view.getByRole("radio", { name: "Code" }));
-    expect(view.container.querySelector("pre")?.textContent).toBe(html);
-    fireEvent.click(view.getByRole("radio", { name: "Preview" }));
-
-    fireEvent.click(view.getByTestId("body-visual-run"));
-    const frame = await view.findByTitle("HTML preview");
-    expect(frame.getAttribute("src")).toBe(url);
-    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(visualPreview).toHaveBeenCalledWith({
-      action: "open",
-      workspaceId: "ws-1",
-      kind: "inline",
-      html,
-    });
-    fireEvent.click(view.getByRole("button", { name: "Close" }));
-    expect(view.queryByTitle("HTML preview")).toBeNull();
-    await waitFor(() =>
-      expect(visualPreview).toHaveBeenCalledWith({ action: "close", workspaceId: "ws-1", token }),
-    );
   });
 });

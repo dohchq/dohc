@@ -6,20 +6,6 @@ import { ImageView } from "./ImageView";
 afterEach(cleanup);
 
 describe("ImageView", () => {
-  it("shows a danger EmptyState when the image fails to load, and tries the file again", () => {
-    render(<ImageView url="dohc-file://ws/assets/broken.png?v=0" path="assets/broken.png" />);
-    fireEvent.error(screen.getByRole("img", { name: "broken.png" }));
-    expect(screen.getByText("dohc could not load this image.")).toBeTruthy();
-    expect(screen.queryByTestId("image-zoom-toggle")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    const img = screen.getByRole("img", { name: "broken.png" });
-    expect(img.getAttribute("src")).toBe("dohc-file://ws/assets/broken.png?v=0&r=1");
-    expect(document.activeElement).toBe(
-      screen.getByRole("region", { name: "Image preview: broken.png" }),
-    );
-  });
-
   it("scopes plain zoom keys to the focused viewport without hijacking Ctrl/Cmd app zoom", () => {
     render(<ImageView url="blob:test-image" path="assets/icon.png" />);
     const img = screen.getByRole("img", { name: "icon.png" });

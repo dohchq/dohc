@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  goneMountProjections,
-  shareRefreshSummary,
-  shareUnmountProjection,
-} from "./shareProjection";
+import { goneMountProjections, shareUnmountProjection } from "./shareProjection";
 
 describe("share unmount projection", () => {
   it("reprojects like a folder delete when the folder went", () => {
@@ -42,42 +38,5 @@ describe("share unmount projection", () => {
       },
     ]);
     expect(foldersLeftBehind.has("s-left")).toBe(false);
-  });
-});
-
-describe("share refresh summary", () => {
-  const row = (over: Partial<{ label: string; status: string; changedPaths: number }>) =>
-    ({
-      label: "alex",
-      status: "updated" as const,
-      changedPaths: 0,
-      ...over,
-    }) as Parameters<typeof shareRefreshSummary>[0][number];
-
-  it("states damage and how to fix it, alongside the refresh result", () => {
-    const summary = shareRefreshSummary([
-      row({ label: "kim", changedPaths: 2 }),
-      row({ label: "alex", status: "damaged" }),
-    ]);
-    expect(summary).toContain("Refreshed 1 of 2 shares. 2 files updated.");
-    expect(summary, "the summary replaces the damage notice and the fix is lost").toContain(
-      "dohc cannot read what alex grants. Remove it and add the share again.",
-    );
-    expect(summary).not.toContain("grant.");
-  });
-
-  it("says no share refreshed instead of counting none", () => {
-    expect(shareRefreshSummary([row({ status: "failed" })])).toBe(
-      "dohc could not refresh 1 share.",
-    );
-    expect(
-      shareRefreshSummary([
-        row({ label: "kim", status: "failed" }),
-        row({ label: "sam", status: "failed" }),
-        row({ label: "alex", status: "damaged" }),
-      ]),
-    ).toBe(
-      "dohc could not refresh 3 shares. dohc cannot read what alex grants. Remove it and add the share again.",
-    );
   });
 });

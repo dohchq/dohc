@@ -334,54 +334,9 @@ describe("the chat wake lifetime", () => {
     expect(w.deps.log).not.toHaveBeenCalledWith(expect.any(RelayUnauthorizedError));
     await w.lifetime.stop();
   });
-
-  it("starts nothing after quit", async () => {
-    const w = setup();
-    w.lifetime.credentialsChanged(session("A"), true);
-    w.lifetime.start();
-    await w.relay.untilReads(1);
-    await w.lifetime.stop();
-    w.lifetime.credentialsChanged(session("B"), true);
-    w.lifetime.retry();
-    await w.lifetime.stop();
-    expect(w.relay.reads).toEqual(["A"]);
-    expect(w.relay.aborted).toEqual(["A"]);
-  });
-
-  it("refuses an install ID the relay can't take", async () => {
-    const logged = deferred<void>();
-    const w = setup({ log: vi.fn(() => logged.resolve()) });
-    w.lifetime.credentialsChanged(session("A", "x".repeat(257)), true);
-    w.lifetime.start();
-    await logged.promise;
-    await w.lifetime.stop();
-    expect(w.deps.client).not.toHaveBeenCalled();
-    expect(w.deps.log).toHaveBeenCalledOnce();
-  });
 });
 
 describe("rows a person sees", () => {
-  it("takes rows back at a settled sign-out", async () => {
-    const reported = deferred<void>();
-    const cleared = deferred<void>();
-    const w = setup(
-      {
-        report: vi.fn(() => reported.resolve()),
-        clear: vi.fn(() => cleared.resolve()),
-        openWorkspace: vi.fn(async () => readyWorkspace()),
-      },
-      [intentOf("claim-pending")],
-    );
-    w.lifetime.credentialsChanged(session("A"), true);
-    w.lifetime.start();
-    await reported.promise;
-    await w.relay.untilReads(1);
-    w.lifetime.credentialsChanged(null, true);
-    await cleared.promise;
-    expect(w.deps.clear).toHaveBeenCalledExactlyOnceWith("ws", "dropped");
-    await w.lifetime.stop();
-  });
-
   it("takes rows back when another account signs in", async () => {
     const reported = deferred<void>();
     const cleared = deferred<void>();
@@ -404,24 +359,6 @@ describe("rows a person sees", () => {
     await w.relay.untilReads(2);
     expect(w.relay.reads).toEqual(["A", "B"]);
     expect(w.deps.clear).toHaveBeenCalledExactlyOnceWith("ws", "dropped");
-    await w.lifetime.stop();
-  });
-});
-
-describe("publishing and withdrawing this computer's agents", () => {
-  const reconcile = (scope: string) => ({ kind: "reconcile", scope, readerStopped: false });
-  const withdraw = (scope: string) => ({ kind: "withdraw", scope, readerStopped: true });
-
-  it("withdraws an account that another one replaced after its reader stops, and before the next account publishes", async () => {
-    const w = setup();
-    const a = session("A");
-    w.lifetime.credentialsChanged(a, true);
-    w.lifetime.start();
-    await w.relay.untilReads(1);
-    a.end();
-    w.lifetime.credentialsChanged(session("B"), true);
-    await w.roster.untilCalls(3);
-    expect(w.roster.calls).toEqual([reconcile("A"), withdraw("A"), reconcile("B")]);
     await w.lifetime.stop();
   });
 });

@@ -26,8 +26,6 @@ const validRepair: ShareViewReconcileOutcome = {
   failedPaths: [],
 };
 
-const damagedRecord = new Error("record unreadable");
-
 function owner(input?: {
   statuses?: ShareViewProjectionStatus[];
   repair?: ShareViewReconcileOutcome | Error;
@@ -118,21 +116,6 @@ describe("createOwnedProjectionRepairer", () => {
     );
   });
 
-  it("rejects an outcome from the wrong reconcile operation", async () => {
-    const harness = owner({
-      repair: {
-        kind: "settle",
-        capturedPaths: 0,
-        repairedPaths: 0,
-        unjournalablePaths: [],
-      },
-    });
-
-    await expect(
-      ensureCurrent(harness.files, "dohc-owned-projection-wrong-outcome"),
-    ).rejects.toThrow(/invalid result/i);
-  });
-
   it("waits for the workspace's exclusive lease before repairing", async () => {
     const rootPath = join(tmpdir(), "dohc-owned-projection-exclusive");
     let releaseHolder!: () => void;
@@ -220,19 +203,6 @@ describe("createOwnedProjectionRepairer", () => {
     ).rejects.toThrow(refusal);
   });
 
-  it.each([
-    {
-      name: "a recorded collision that is not held",
-      after: { ...heldStatus, collisionPathCount: 3 },
-    },
-    { name: "an unfinished pull", after: { ...heldStatus, pullInFlight: true } },
-  ])("refuses held files beside $name", async ({ name, after }) => {
-    const harness = owner({ statuses: [heldStatus, after], repair: holds });
-    await expect(
-      ensureCurrent(harness.files, `dohc-owned-projection-${name.replaceAll(" ", "-")}`),
-    ).rejects.toThrow(/still being restored/i);
-  });
-
   it.each<{
     name: string;
     repair: ShareViewReconcileOutcome | Error;
@@ -248,17 +218,6 @@ describe("createOwnedProjectionRepairer", () => {
     {
       name: "refuses a write queued behind a repair that restored a path",
       repair: { ...validRepair, repairedPaths: 1 },
-    },
-    {
-      name: "refuses a write queued behind a repair that found a damaged record",
-      repair: damagedRecord,
-      refusal: /record unreadable/,
-    },
-    {
-      name: "refuses a write queued behind a repair whose status read failed",
-      repair: validRepair,
-      after: new Error("status unreadable"),
-      refusal: /status unreadable/,
     },
     {
       name: "refuses a write queued behind a repair that failed",

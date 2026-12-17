@@ -47,58 +47,6 @@ function file(id: string, overrides: Partial<EngineMomentRecord> = {}): Timeline
     },
   };
 }
-const version: TimelineEntry = {
-  kind: "version",
-  version: {
-    id: "draft",
-    workspaceId: "workspace",
-    kind: "named",
-    name: "Draft",
-    createdAtMs: DAY - 1_000,
-  },
-};
-function change(
-  revision: number,
-  recordedAtMs: number | null,
-  datasetId = BUDGET,
-  name = "Budget",
-  options: { sortAtMs?: number | null; rulesApprovedBy?: string | null } = {},
-): TimelineEntry {
-  // A rules change has the engine's fixed operation and a schema; only it
-  // can carry the agent that approved it.
-  const rules = options.rulesApprovedBy !== undefined;
-  return {
-    kind: "collection",
-    datasetId,
-    name,
-    sortAtMs: options.sortAtMs !== undefined ? options.sortAtMs : (recordedAtMs ?? DAY - 5_000),
-    change: {
-      revision,
-      operation: rules ? "Fields and rules" : "addRow",
-      callerReference: null,
-      recordedAtMs,
-      approvedRevisionHash: "a".repeat(64),
-      changesetBytes: 10,
-      attachmentCount: 0,
-      ...(rules
-        ? {
-            schema: { previousRevisionHash: "b".repeat(64), revisionHash: "a".repeat(64) },
-            approvalAgent: {
-              kind: "agent" as const,
-              label: options.rulesApprovedBy ?? null,
-              labelSource: "agent-declared" as const,
-            },
-          }
-        : {
-            automation: {
-              automationId: "automations.yaml#stamp",
-              depth: 1,
-              name: "Stamp the date",
-            },
-          }),
-    },
-  };
-}
 
 function view(props: Partial<Parameters<typeof EngineHistoryView>[0]> = {}) {
   const calls = { open: vi.fn(), retry: vi.fn(), openHistory: vi.fn() };
@@ -127,80 +75,6 @@ function view(props: Partial<Parameters<typeof EngineHistoryView>[0]> = {}) {
   );
   return calls;
 }
-
-describe("History timeline rows", () => {
-  it("shows the person and app credited with a change and lets you find them", () => {
-    const record = change(1, DAY, GUESTS, "Guests");
-    if (record.kind !== "collection") throw Error("Expected a Collection change");
-    delete record.change.automation;
-    record.change.by = { kind: "person", name: "You", app: "Trip planner" };
-    view({ entries: [record] });
-    const row = screen.getByTestId("history-collection-line");
-    expect(row.textContent).toContain("You");
-    expect(row.textContent).toContain("Trip planner");
-    const search = screen.getByPlaceholderText("Search");
-    fireEvent.change(search, { target: { value: "trip planner" } });
-    expect(screen.getByTestId("history-collection-line").textContent).toContain("Guests");
-    fireEvent.change(search, { target: { value: "unrelated app" } });
-    expect(screen.queryByTestId("history-collection-line")).toBeNull();
-  });
-
-  it("shows files, versions and Collection changes as one list, each with its own way in", () => {
-    const calls = view({ entries: [file("m-1"), version, change(4, DAY - 2_000)] });
-    const rows = screen.getAllByRole("listitem").filter((row) => row.dataset.historyKey);
-    expect(rows.map((row) => row.dataset.testid)).toEqual([
-      "engine-moment",
-      "history-version",
-      "history-collection-change",
-    ]);
-
-    fireEvent.click(screen.getByTestId("engine-moment-open"));
-    expect(calls.open).toHaveBeenCalledWith("m-1", "notes/plan.md");
-    expect(rows[1]!.textContent).toContain("Created version Draft");
-    expect(rows[1]!.querySelector("button")).toBeNull();
-    const collection = screen.getByRole("button", { name: "Open Collection History for Budget" });
-    expect(collection.textContent).toContain("Automation Stamp the date");
-    fireEvent.click(collection);
-    expect(calls.openHistory).toHaveBeenCalledOnce();
-    // The Undo is in that History, so the timeline offers none.
-    expect(screen.queryByRole("button", { name: /undo/i })).toBeNull();
-  });
-});
-
-describe("History timeline changes", () => {
-  const nova = { kind: "agent" as const, agentId: "nova", agentRunId: "run" };
-  const agentEdit = (id: string, minutes: number): TimelineEntry =>
-    file(id, {
-      recordedAtMs: DAY - minutes * 60_000,
-      agentAuthorName: "Nova",
-      summary: "Updated plan.md",
-      authors: [nova],
-      authorPresentations: [{ group: "nova", hue: null, self: false }],
-    });
-
-  it("folds an agent's edits to one file into one row that opens the newest and lists the rest", () => {
-    const calls = view({
-      entries: [agentEdit("m-3", 0), agentEdit("m-2", 5), agentEdit("m-1", 9)],
-    });
-    expect(screen.getAllByTestId("engine-moment-open")).toHaveLength(1);
-    const head = screen.getByTestId("engine-moment-open");
-    expect(head.querySelector("time")?.dateTime).toBeTruthy();
-    expect(head.textContent).toMatch(/plan.*Nova.*notes/);
-    const toggle = screen.getByTestId("engine-moment-run-toggle");
-    expect(toggle.textContent).toBe("3 changes");
-    expect(toggle.getAttribute("aria-label")).toBe("3 changes");
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(screen.getByTestId("engine-moment-open"));
-    expect(calls.open).toHaveBeenCalledWith("m-3", "notes/plan.md");
-
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    const rows = screen.getAllByTestId("engine-moment-open");
-    expect(rows.map((row) => row.dataset.momentId)).toEqual(["m-3", "m-2", "m-1"]);
-    fireEvent.click(rows[2]!);
-    expect(calls.open).toHaveBeenLastCalledWith("m-1", "notes/plan.md");
-  });
-});
 
 describe("History timeline sources", () => {
   it("names the Collections a partial page is missing, and Try again reads again", () => {

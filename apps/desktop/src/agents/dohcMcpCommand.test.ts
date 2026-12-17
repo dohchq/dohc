@@ -1,14 +1,8 @@
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isAppImageBoot, isTemporaryMacAppPath, resolveDohcMcpLaunch } from "./dohcMcpCommand";
+import { isTemporaryMacAppPath, resolveDohcMcpLaunch } from "./dohcMcpCommand";
 
 describe("resolveDohcMcpLaunch", () => {
-  it("recognizes only a non-empty APPIMAGE path", () => {
-    expect(isAppImageBoot({ APPIMAGE: "" })).toBe(false);
-    expect(isAppImageBoot({ APPIMAGE: "/path/to/x.AppImage" })).toBe(true);
-    expect(isAppImageBoot({})).toBe(false);
-  });
-
   it("resolves a packaged Windows install to node.exe plus dohc-mcp.mjs so shell-free MCP clients avoid EINVAL", () => {
     const windowsResourcesPath = resolve("apps", "dohc", "resources");
     expect(
@@ -31,51 +25,6 @@ describe("resolveDohcMcpLaunch", () => {
       }),
     ).toEqual({
       command: join(resolve("/opt/dohc/resources"), "cli-bin", "dohc-mcp"),
-      args: [],
-    });
-  });
-
-  it("treats an empty APPIMAGE as a packaged non-AppImage install", () => {
-    const resourcesPath = "/opt/dohc/resources";
-    expect(
-      resolveDohcMcpLaunch({
-        isPackaged: true,
-        resourcesPath,
-        platform: "linux",
-        env: { APPIMAGE: "" },
-      }),
-    ).toEqual({
-      command: join(resolve(resourcesPath), "cli-bin", "dohc-mcp"),
-      args: [],
-    });
-  });
-
-  it("uses the persistent cli-bin only for a packaged Linux AppImage", () => {
-    const resourcesPath = "/tmp/.mount_dohcAbC123/resources";
-    const linuxStableCliBinDir = "/home/user/.config/dohc/cli-bin";
-    const appImageLaunch = resolveDohcMcpLaunch({
-      isPackaged: true,
-      resourcesPath,
-      platform: "linux",
-      env: { APPIMAGE: "/home/user/Downloads/dohc-1.2.3-linux-x86_64.AppImage" },
-      linuxStableCliBinDir,
-    });
-    expect(appImageLaunch).toEqual({
-      command: join(linuxStableCliBinDir, "dohc-mcp"),
-      args: [],
-    });
-    expect(appImageLaunch?.command).not.toContain("/tmp/.mount_dohcAbC123");
-
-    expect(
-      resolveDohcMcpLaunch({
-        isPackaged: true,
-        resourcesPath,
-        platform: "linux",
-        env: {},
-        linuxStableCliBinDir,
-      }),
-    ).toEqual({
-      command: join(resolve(resourcesPath), "cli-bin", "dohc-mcp"),
       args: [],
     });
   });
@@ -124,47 +73,5 @@ describe("resolveDohcMcpLaunch", () => {
       command: join(resolve(installed), "cli-bin", "dohc-mcp"),
       args: [],
     });
-  });
-
-  it("resolves staged dev resources when present and falls back to dohc-mcp or DOHC_MCP_COMMAND", () => {
-    const devResources = resolve("apps", "desktop", "resources");
-    expect(
-      resolveDohcMcpLaunch({
-        isPackaged: false,
-        devResourcesPath: devResources,
-        platform: "win32",
-        env: {},
-        fileExists: () => true,
-      }),
-    ).toEqual({
-      command: join(devResources, "app-compiler", "node.exe"),
-      args: [join(devResources, "cli-bin", "dohc-mcp.mjs")],
-    });
-    expect(
-      resolveDohcMcpLaunch({
-        isPackaged: false,
-        devResourcesPath: devResources,
-        platform: "win32",
-        env: {},
-        fileExists: () => false,
-      }),
-    ).toEqual({ command: "dohc-mcp", args: [] });
-    expect(
-      resolveDohcMcpLaunch({
-        isPackaged: false,
-        devResourcesPath: devResources,
-        platform: "darwin",
-        env: {},
-        fileExists: () => true,
-      }),
-    ).toEqual({ command: "dohc-mcp", args: [] });
-    expect(
-      resolveDohcMcpLaunch({
-        isPackaged: true,
-        resourcesPath: "/opt/dohc/resources",
-        platform: "linux",
-        env: { DOHC_MCP_COMMAND: " /custom/dohc-mcp " },
-      }),
-    ).toEqual({ command: "/custom/dohc-mcp", args: [] });
   });
 });

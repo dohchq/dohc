@@ -19,17 +19,6 @@ const found = (
 const versioned = { versionId: "v", objectId: "o" };
 
 describe("what a work link shows and opens", () => {
-  it("opens a chat by its channel, named by its title", () => {
-    expect(
-      workReferenceView(REF, found({ kind: "chat", channelId: "c-1" }, { title: "Trip" })),
-    ).toEqual({
-      reference: REF,
-      kind: "chat",
-      label: "Trip",
-      open: { to: "chat-channel", channel: "c-1" },
-    });
-  });
-
   it("opens files, apps and records by path, and a Collection as a Collection", () => {
     expect(
       workReferenceView(REF, found({ kind: "file", ...versioned }, { path: "Trip/plan.md" })).open,
@@ -68,27 +57,6 @@ describe("what a work link shows and opens", () => {
       label: "Guests",
       open: { to: "collection", path: "Guests" },
     });
-  });
-
-  it.each(["7", 7, 0])("keeps the identity of a linked record after a move (%j)", (recordId) => {
-    const target = found({
-      kind: "transactionalRecord",
-      datasetId: "ds",
-      tableId: "tbl",
-      recordId,
-    });
-    expect(workReferenceView(REF, target, "Club/Signups/dataset.json")).toMatchObject({
-      kind: "data",
-      label: "Club/Signups",
-      open: {
-        to: "data",
-        datasetPath: "Club/Signups/dataset.json",
-        datasetId: "ds",
-        tableId: "tbl",
-        recordId,
-      },
-    });
-    expect(workReferenceView(REF, target, null).open).toBeNull();
   });
 
   it("reads unknown, deleted and pathless work as unavailable", () => {

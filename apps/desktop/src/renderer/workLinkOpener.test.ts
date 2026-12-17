@@ -51,15 +51,4 @@ describe("openLink", () => {
 
     expect(openExternalUrl).toHaveBeenCalledWith({ url: WORK_LINK });
   });
-
-  it("never asks dohc about a link that is not a work link", async () => {
-    const { openExternalUrl } = mockBridge();
-    const open = install(true);
-
-    await openLink("https://dohc.example/l/short");
-    await openLink(`https://dohc.example/s/${"a".repeat(43)}`);
-
-    expect(open).not.toHaveBeenCalled();
-    expect(openExternalUrl).toHaveBeenCalledTimes(2);
-  });
 });

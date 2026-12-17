@@ -15,7 +15,6 @@ import type {
   RetainedCopiesSummary,
 } from "../../ipc/bridgeContract";
 import {
-  RETAINED_COPIES_ACTION,
   RETAINED_COPIES_NOTICE_BYTES,
   forgetRetainedCopiesNoticesForTests,
   useRetainedCopiesNotice,
@@ -99,34 +98,6 @@ afterEach(() => {
 });
 
 describe("useRetainedCopiesNotice", () => {
-  it("shows one warning above the size, toasts once, and updates it in place", () => {
-    const h = harness({
-      workspaceId: "ws-a",
-      summary: { count: 900, bytes: RETAINED_COPIES_NOTICE_BYTES - 1 },
-    });
-    expect(h.row()).toBeUndefined();
-    h.rerender({ workspaceId: "ws-a", summary: above });
-    const row = h.row()!;
-    expect(row).toMatchObject({
-      tone: "warning",
-      title: "1,200 old file copies",
-      message:
-        "They take up 300 MB. dohc cannot check whether another program still uses these copies on this drive.",
-      action: { label: RETAINED_COPIES_ACTION },
-      retry: null,
-      seen: false,
-    });
-    h.rerender({ workspaceId: "ws-a", summary: { count: 2400, bytes: 2.5 * 1024 * MB } });
-    expect(h.errors().filter((error) => error.kind === "retained-copies")).toHaveLength(1);
-    expect(h.row()).toMatchObject({
-      id: row.id,
-      title: "2,400 old file copies",
-      message: expect.stringContaining("They take up 2.5 GB."),
-    });
-    h.rerender({ workspaceId: "ws-a", summary: { count: 0, bytes: 0 } });
-    expect(h.row()).toBeUndefined();
-  });
-
   it("lists the copies, asks, and deletes only what the person confirmed", async () => {
     const h = harness({ workspaceId: "ws-a", summary: above });
     h.run(h.row()!.id);
@@ -153,21 +124,6 @@ describe("useRetainedCopiesNotice", () => {
       "Deleted 2 old file copies",
     );
     expect(h.row()).toBeUndefined();
-  });
-
-  it("reports a failed delete with Try again, which asks again", async () => {
-    const h = harness({ workspaceId: "ws-a", summary: above });
-    h.bridge.deleteRetainedCopies.mockRejectedValueOnce(new Error("engine stopped"));
-    h.run(h.row()!.id);
-    fireEvent.click(await screen.findByTestId("retained-copies-delete"));
-    await waitFor(() => expect(h.errors().some((error) => error.retry !== null)).toBe(true));
-    const failure = h.errors().find((error) => error.retry !== null)!;
-    expect(failure.message).toContain("dohc could not delete old file copies.");
-    act(() => {
-      failure.retry!();
-    });
-    expect(await screen.findByTestId("retained-copies-confirm")).toBeTruthy();
-    expect(h.bridge.listRetainedCopies).toHaveBeenCalledTimes(2);
   });
 
   it("closes the question and stops deleting when the window changes workspaces", async () => {

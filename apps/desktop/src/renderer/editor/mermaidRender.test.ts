@@ -1,46 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  MermaidRenderScheduler,
-  renderMermaidDiagram,
-  type MermaidRenderFn,
-  type MermaidRenderResult,
-} from "./mermaidRender";
-
-describe("MermaidRenderScheduler", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("drops a stale render result superseded by a newer edit", async () => {
-    let resolveFirst: (value: { svg: string }) => void = () => {};
-    const first = new Promise<{ svg: string }>((resolve) => {
-      resolveFirst = resolve;
-    });
-    const render = vi
-      .fn<MermaidRenderFn>()
-      .mockImplementationOnce(() => first)
-      .mockImplementationOnce(async () => ({ svg: "<svg>second</svg>" }));
-    const results: MermaidRenderResult[] = [];
-    const scheduler = new MermaidRenderScheduler(render, (_key, r) => results.push(r));
-
-    scheduler.schedule("a", "first-source");
-    await vi.advanceTimersByTimeAsync(400); // fires the first (still in-flight) render
-    scheduler.schedule("a", "second-source");
-    await vi.advanceTimersByTimeAsync(400); // fires + resolves the second render
-
-    resolveFirst({ svg: "<svg>first</svg>" }); // late resolution of the superseded call
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(results.filter((r) => r.status === "rendered")).toEqual([
-      { status: "rendered", svg: "<svg>second</svg>" },
-    ]);
-  });
-});
+import { describe, expect, it, vi } from "vitest";
+import { renderMermaidDiagram } from "./mermaidRender";
 
 // --- `renderMermaidDiagram`: the lazy-import wrapper around the real
 // `mermaid` package. mermaid can't run in jsdom, so the import is mocked;

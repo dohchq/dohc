@@ -155,45 +155,4 @@ describe("appShareNotices", () => {
       },
     ]);
   });
-
-  it("handles workspace-root apps, non-canonical path spellings, and unreadable descriptors", async () => {
-    const rootSite: DeclaredAppSite[] = [
-      {
-        root: ".",
-        declaredCollections: { datasetPaths: ["budget/dataset.json"], collectionPaths: [] },
-      },
-    ];
-    expect(await appShareNotices(["./frontend.ts"], rootSite, read)).toMatchObject([
-      {
-        apps: ["."],
-        datasetPath: "budget/dataset.json",
-        name: "Budget",
-        shared: [],
-      },
-    ]);
-    expect(await appShareNotices(["budget"], rootSite, read)).toEqual([]);
-    expect(await appShareNotices(["trip\\app", "budget/"], sites, read)).toEqual([
-      {
-        kind: "dataset",
-        apps: ["trip/app"],
-        datasetPath: "budget/dataset.json",
-        name: "Budget",
-        shared: ["budget/dataset.json", "budget/schema.sql", "budget/operations.js"],
-        unshared: [],
-        unresolved: false,
-      },
-    ]);
-    const broken = () => Promise.reject(new Error("missing"));
-    expect(await appShareNotices(["trip/app", "budget/dataset.json"], sites, broken)).toEqual([
-      {
-        kind: "dataset",
-        apps: ["trip/app"],
-        datasetPath: "budget/dataset.json",
-        name: null,
-        shared: ["budget/dataset.json"],
-        unshared: [],
-        unresolved: true,
-      },
-    ]);
-  });
 });

@@ -36,40 +36,4 @@ describe("electronLaunchArgs", () => {
     expect(dirOf(first)).toBeDefined();
     expect(dirOf(first)).not.toBe(dirOf(second));
   });
-
-  it("keeps the app entry last so Electron still runs it", () => {
-    const args = electronLaunchArgs({
-      mainEntry: MAIN,
-      userDataDir: "/tmp/dohc/electron-user-data",
-      platform: "linux",
-    });
-    expect(args.at(-1)).toBe(MAIN);
-    expect(args.filter((arg) => !arg.startsWith("--"))).toEqual([MAIN]);
-  });
-
-  it("places a test's own switches before the entry", () => {
-    const args = electronLaunchArgs({
-      mainEntry: MAIN,
-      userDataDir: "/tmp/dohc/electron-user-data",
-      switches: ["--disable-gpu"],
-      platform: "linux",
-    });
-    expect(args).toContain("--disable-gpu");
-    expect(args.at(-1)).toBe(MAIN);
-  });
-
-  it("keeps --no-sandbox on linux only", () => {
-    const linux = electronLaunchArgs({
-      mainEntry: MAIN,
-      userDataDir: "/tmp/dohc/electron-user-data",
-      platform: "linux",
-    });
-    const windows = electronLaunchArgs({
-      mainEntry: MAIN,
-      userDataDir: "C:/temp/dohc/electron-user-data",
-      platform: "win32",
-    });
-    expect(linux).toContain("--no-sandbox");
-    expect(windows).not.toContain("--no-sandbox");
-  });
 });

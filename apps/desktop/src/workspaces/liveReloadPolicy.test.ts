@@ -40,29 +40,36 @@ function ownerGrant(
   } as OwnerGrant;
 }
 
-describe("isSoloPersonalLiveReloadAllowed", () => {
-  const soloRoster: ReachRoster = { kind: "owner", ownerUserId: "u-owner", grants: [] };
-  const ownerCreds = { userId: "u-owner", serverUrl: "https://sync.example/" };
+type PolicyInput = Parameters<typeof isSoloPersonalLiveReloadAllowed>[0];
+const soloRoster: ReachRoster = { kind: "owner", ownerUserId: "u-owner", grants: [] };
+const ownerCreds = { userId: "u-owner", serverUrl: "https://sync.example/" };
+const remote = { serverUrl: "https://sync.example", ownerUserId: "u-owner" };
+const allowed = (input: Partial<PolicyInput> = {}) =>
+  isSoloPersonalLiveReloadAllowed({
+    entry: baseEntry({ remote }),
+    joinedThroughServer: false,
+    credentials: ownerCreds,
+    normalizeServerUrl,
+    roster: soloRoster,
+    rosterListing: emptyListing,
+    rosterFreshness: "fresh",
+    ...input,
+  });
 
-  it("allows a local never-synced personal workspace", () => {
+describe("isSoloPersonalLiveReloadAllowed", () => {
+  it("allows a never-synced home, and a synced or paused one whose signed-in owner shares no edit", () => {
     expect(
-      isSoloPersonalLiveReloadAllowed({
+      allowed({
         entry: baseEntry(),
-        joinedThroughServer: false,
         credentials: null,
-        normalizeServerUrl,
         roster: { kind: "owner", ownerUserId: null, grants: [] },
       }),
     ).toBe(true);
-  });
-
-  it("allows a solo synced personal workspace when owner credentials match and no grant can edit", () => {
     const viewOnlyRoster: ReachRoster = {
       kind: "owner",
       ownerUserId: "u-owner",
       grants: [
-        ownerGrant({ access: "view" }),
-        ownerGrant({ access: "comment" }, { grantId: "g-2" }),
+        ownerGrant({ access: "comment" }),
         ownerGrant(
           {
             access: "view",
@@ -72,74 +79,18 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
         ),
       ],
     };
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: baseEntry({
-          remote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
-        }),
-        joinedThroughServer: false,
-        credentials: ownerCreds,
-        normalizeServerUrl,
-        roster: viewOnlyRoster,
-        rosterListing: emptyListing,
-        rosterFreshness: "fresh",
-      }),
-    ).toBe(true);
+    expect(allowed({ roster: viewOnlyRoster })).toBe(true);
+    expect(allowed({ entry: baseEntry({ pausedRemote: remote }) })).toBe(true);
   });
 
-  it("allows a paused-sync personal workspace when signed in as its owner on the same server", () => {
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: baseEntry({
-          pausedRemote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
-        }),
-        joinedThroughServer: false,
-        credentials: ownerCreds,
-        normalizeServerUrl,
-        roster: soloRoster,
-        rosterListing: emptyListing,
-      }),
-    ).toBe(true);
-  });
-
-  it("blocks synced workspaces when roster freshness is stale/unknown, or when former/ended grants exist", () => {
-    const synced = baseEntry({
-      remote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
-    });
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: synced,
-        joinedThroughServer: false,
-        credentials: ownerCreds,
-        normalizeServerUrl,
-        roster: soloRoster,
-        rosterListing: emptyListing,
-        rosterFreshness: "stale",
-      }),
-    ).toBe(false);
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: synced,
-        joinedThroughServer: false,
-        credentials: ownerCreds,
-        normalizeServerUrl,
-        roster: soloRoster,
-        rosterListing: emptyListing,
-        rosterFreshness: "unknown",
-      }),
-    ).toBe(false);
+  it("blocks a synced home whose roster is stale, unlisted, or lists an ended or former editor", () => {
+    expect(allowed({ rosterFreshness: "stale" })).toBe(false);
+    expect(allowed({ rosterListing: null })).toBe(false);
     // An ordinary revoked Edit grant lands in listing.endedGrants even when roster.formerEditors is empty.
     expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: synced,
-        joinedThroughServer: false,
-        credentials: ownerCreds,
-        normalizeServerUrl,
-        roster: soloRoster,
+      allowed({
         rosterListing: {
-          grants: [],
-          links: [],
-          formerGrants: [],
+          ...emptyListing,
           endedGrants: [
             {
               shareId: "s-revoked",
@@ -155,30 +106,12 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
             },
           ],
         },
-        rosterFreshness: "fresh",
       }),
     ).toBe(false);
     expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: synced,
-        joinedThroughServer: false,
-        credentials: ownerCreds,
-        normalizeServerUrl,
-        roster: soloRoster,
-        rosterListing: null,
-        rosterFreshness: "fresh",
-      }),
-    ).toBe(false);
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: synced,
-        joinedThroughServer: false,
-        credentials: ownerCreds,
-        normalizeServerUrl,
+      allowed({
         roster: {
-          kind: "owner",
-          ownerUserId: "u-owner",
-          grants: [],
+          ...soloRoster,
           formerEditors: [
             {
               grantId: "g-old",
@@ -189,242 +122,74 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
             },
           ],
         } as unknown as ReachRoster,
-        rosterListing: emptyListing,
-        rosterFreshness: "fresh",
       }),
     ).toBe(false);
   });
 
-  it("blocks joined workspaces even when registry kind is personal", () => {
+  it("blocks joined homes, received shares, pending joins, and an unknown or shared-view roster", () => {
+    expect(allowed({ joinedThroughServer: true })).toBe(false);
     expect(
-      isSoloPersonalLiveReloadAllowed({
+      allowed({
         entry: baseEntry({
-          remote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
+          shareView: { shareGrantId: "g-share" } as unknown as RegistryEntry["shareView"],
         }),
-        joinedThroughServer: true,
-        credentials: ownerCreds,
-        normalizeServerUrl,
-        roster: soloRoster,
       }),
     ).toBe(false);
+    expect(allowed({ entry: baseEntry({ joinBootstrapPending: true }) })).toBe(false);
+    expect(
+      allowed({ roster: { kind: "unknown", problem: { kind: "unchecked", next: "Try again." } } }),
+    ).toBe(false);
+    expect(allowed({ roster: { kind: "shared-view" } })).toBe(false);
   });
 
-  it("blocks received share views and join bootstrap pending workspaces", () => {
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: baseEntry({
-          shareView: {
-            shareGrantId: "g-share",
-            workspaceId: "ws-remote",
-            serverUrl: "https://sync.example",
-            access: "edit",
-            granterUserId: "u-other",
-            granterEmail: "other@example.com",
-            sharerName: "Other",
-            label: "Shared",
-            selector: { kind: "workspace" },
-            openedAt: 1,
-          } as unknown as RegistryEntry["shareView"],
-        }),
-        joinedThroughServer: false,
-        credentials: ownerCreds,
-        normalizeServerUrl,
-        roster: soloRoster,
-      }),
-    ).toBe(false);
-
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: baseEntry({ joinBootstrapPending: true }),
-        joinedThroughServer: false,
-        credentials: ownerCreds,
-        normalizeServerUrl,
-        roster: soloRoster,
-      }),
-    ).toBe(false);
-  });
-
-  it("blocks synced workspaces when signed out, signed into another account, or another server", () => {
-    const synced = baseEntry({
-      remote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
-    });
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: synced,
-        joinedThroughServer: false,
-        credentials: null,
-        normalizeServerUrl,
-        roster: soloRoster,
-      }),
-    ).toBe(false);
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: synced,
-        joinedThroughServer: false,
-        credentials: { userId: "u-someone-else", serverUrl: "https://sync.example" },
-        normalizeServerUrl,
-        roster: soloRoster,
-      }),
-    ).toBe(false);
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: synced,
-        joinedThroughServer: false,
-        credentials: { userId: "u-owner", serverUrl: "https://other.example" },
-        normalizeServerUrl,
-        roster: soloRoster,
-      }),
-    ).toBe(false);
-  });
-
-  it("blocks paused-sync workspaces when signed out, on a different account, or on a different server", () => {
-    const paused = baseEntry({
-      pausedRemote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
-    });
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: paused,
-        joinedThroughServer: false,
-        credentials: null,
-        normalizeServerUrl,
-        roster: soloRoster,
-      }),
-    ).toBe(false);
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: paused,
-        joinedThroughServer: false,
-        credentials: { userId: "u-other", serverUrl: "https://sync.example" },
-        normalizeServerUrl,
-        roster: soloRoster,
-      }),
-    ).toBe(false);
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: paused,
-        joinedThroughServer: false,
-        credentials: { userId: "u-owner", serverUrl: "https://other.example" },
-        normalizeServerUrl,
-        roster: soloRoster,
-      }),
-    ).toBe(false);
-  });
-
-  it("blocks synced and paused workspaces when any grant allows file edits or admin role", () => {
-    const editGrants: OwnerGrant[] = [
-      ownerGrant({ access: "edit" }),
-      ownerGrant(
-        {
-          access: "view",
-          memberReach: { role: "admin", level: "view", rules: [] },
-        },
-        { grantId: "g-member" },
-      ),
-      ownerGrant(
-        {
-          access: "view",
-          memberReach: { role: "member", level: "edit", rules: [] },
-        },
-        { grantId: "g-member" },
-      ),
-      ownerGrant(
-        {
-          access: "view",
-          memberReach: { role: "member", level: "view", rules: [["apps/shop", "edit"]] },
-        },
-        { grantId: "g-member" },
-      ),
-    ];
-    for (const grant of editGrants) {
-      expect(grantCanEditFiles(grant)).toBe(true);
+  it.each(["remote", "pausedRemote"] as const)(
+    "blocks a %s home when signed out, as another account, or on another server",
+    (field) => {
+      const entry = baseEntry({ [field]: remote });
+      expect(allowed({ entry, credentials: null })).toBe(false);
       expect(
-        isSoloPersonalLiveReloadAllowed({
-          entry: baseEntry({
-            remote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
-          }),
-          joinedThroughServer: false,
-          credentials: ownerCreds,
-          normalizeServerUrl,
-          roster: { kind: "owner", ownerUserId: "u-owner", grants: [grant] },
-        }),
+        allowed({ entry, credentials: { userId: "u-other", serverUrl: "https://sync.example" } }),
       ).toBe(false);
-    }
-  });
+      expect(
+        allowed({ entry, credentials: { userId: "u-owner", serverUrl: "https://other.example" } }),
+      ).toBe(false);
+    },
+  );
 
-  it("fails closed when the share roster is unknown or shared-view", () => {
-    const synced = baseEntry({
-      remote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
-    });
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: synced,
-        joinedThroughServer: false,
-        credentials: ownerCreds,
-        normalizeServerUrl,
-        roster: { kind: "unknown", problem: { kind: "unchecked", next: "Try again." } },
+  it("blocks a home when any grant allows file edits or the admin role", () => {
+    for (const grant of [
+      ownerGrant({ access: "edit" }),
+      ownerGrant({ access: "view", memberReach: { role: "admin", level: "view", rules: [] } }),
+      ownerGrant({ access: "view", memberReach: { role: "member", level: "edit", rules: [] } }),
+      ownerGrant({
+        access: "view",
+        memberReach: { role: "member", level: "view", rules: [["apps/shop", "edit"]] },
       }),
-    ).toBe(false);
-    expect(
-      isSoloPersonalLiveReloadAllowed({
-        entry: synced,
-        joinedThroughServer: false,
-        credentials: ownerCreds,
-        normalizeServerUrl,
-        roster: { kind: "shared-view" },
-      }),
-    ).toBe(false);
+    ]) {
+      expect(grantCanEditFiles(grant)).toBe(true);
+      expect(allowed({ roster: { ...soloRoster, grants: [grant] } })).toBe(false);
+    }
   });
 });
 
 describe("checkLiveReloadSourceProvenance", () => {
-  it("allows pre-existing local diffs only on never-synced local homes with zero remote changes", () => {
-    expect(
-      checkLiveReloadSourceProvenance({
-        syncedOrPaused: false,
-        matchesApproved: false,
-        baselineRemoteChanges: undefined,
-        beforeCaptureRemoteChanges: 0,
-        afterCaptureRemoteChanges: 0,
-      }),
-    ).toBe("allow");
-  });
+  const check = (input: Partial<Parameters<typeof checkLiveReloadSourceProvenance>[0]>) =>
+    checkLiveReloadSourceProvenance({
+      syncedOrPaused: true,
+      matchesApproved: false,
+      baselineRemoteChanges: undefined,
+      beforeCaptureRemoteChanges: 0,
+      afterCaptureRemoteChanges: 0,
+      ...input,
+    });
 
-  it("refuses and latches pre-existing unreviewed diffs on synced or paused homes even when remoteChangesApplied is 0 (covering upgraded pre-migration stores, downgraded Edit->View grants, and revoked Edit links)", () => {
+  it("allows local diffs on a never-synced home, approved source, and the first edit after a baseline", () => {
+    expect(check({ syncedOrPaused: false })).toBe("allow");
     expect(
-      checkLiveReloadSourceProvenance({
-        syncedOrPaused: true,
-        matchesApproved: false,
-        baselineRemoteChanges: undefined,
-        beforeCaptureRemoteChanges: 0,
-        afterCaptureRemoteChanges: 0,
-      }),
-    ).toBe("needs-review-latched");
-    expect(
-      checkLiveReloadSourceProvenance({
-        syncedOrPaused: true,
-        matchesApproved: false,
-        baselineRemoteChanges: undefined,
-        beforeCaptureRemoteChanges: 3,
-        afterCaptureRemoteChanges: 3,
-      }),
-    ).toBe("needs-review-latched");
-  });
-
-  it("allows starting from approved source on synced/paused homes and rebuilding the very first local edit once baseline is captured", () => {
-    expect(
-      checkLiveReloadSourceProvenance({
-        syncedOrPaused: true,
-        matchesApproved: true,
-        baselineRemoteChanges: undefined,
-        beforeCaptureRemoteChanges: 5,
-        afterCaptureRemoteChanges: 5,
-      }),
+      check({ matchesApproved: true, beforeCaptureRemoteChanges: 5, afterCaptureRemoteChanges: 5 }),
     ).toBe("allow");
-    // First local save arrives with baselineRemoteChanges = 5 (even while live.revision is still undefined).
     expect(
-      checkLiveReloadSourceProvenance({
-        syncedOrPaused: true,
-        matchesApproved: false,
+      check({
         baselineRemoteChanges: 5,
         beforeCaptureRemoteChanges: 5,
         afterCaptureRemoteChanges: 5,
@@ -432,33 +197,24 @@ describe("checkLiveReloadSourceProvenance", () => {
     ).toBe("allow");
   });
 
-  it("refuses and latches if remote changes arrive mid-session, during capture, or cannot be read", () => {
+  it("latches unreviewed diffs on a synced home, and remote changes mid-session, during capture, or unread", () => {
+    expect(check({})).toBe("needs-review-latched");
     expect(
-      checkLiveReloadSourceProvenance({
-        syncedOrPaused: true,
-        matchesApproved: false,
+      check({
         baselineRemoteChanges: 5,
         beforeCaptureRemoteChanges: 6,
         afterCaptureRemoteChanges: 6,
       }),
     ).toBe("needs-review-latched");
     expect(
-      checkLiveReloadSourceProvenance({
-        syncedOrPaused: true,
-        matchesApproved: false,
+      check({
         baselineRemoteChanges: 5,
         beforeCaptureRemoteChanges: 5,
         afterCaptureRemoteChanges: 6,
       }),
     ).toBe("needs-review-latched");
-    expect(
-      checkLiveReloadSourceProvenance({
-        syncedOrPaused: true,
-        matchesApproved: true,
-        baselineRemoteChanges: undefined,
-        beforeCaptureRemoteChanges: null,
-        afterCaptureRemoteChanges: 0,
-      }),
-    ).toBe("needs-review-latched");
+    expect(check({ matchesApproved: true, beforeCaptureRemoteChanges: null })).toBe(
+      "needs-review-latched",
+    );
   });
 });

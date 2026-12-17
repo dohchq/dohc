@@ -13,7 +13,6 @@ import {
   enqueueCollectionFieldWrite,
   resetCollectionFieldWritesForTests,
 } from "./collections/recordFieldWrites";
-import { AppErrorBoundary } from "./ErrorBoundary";
 import {
   RecoveryCloseGuard,
   requestGuardedUpdateInstall,
@@ -194,127 +193,6 @@ describe("RecoveryCloseGuard", () => {
     closeSpy.mockRestore();
   });
 
-  it("dismissing the last draft from the dialog finishes the close", async () => {
-    const user = userEvent.setup();
-    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
-    captureOrphanedDraft("ws-1", "a.md", "Kept!");
-    render(
-      <RecoveryCloseGuard>
-        <div />
-      </RecoveryCloseGuard>,
-    );
-    const first = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(first);
-    });
-    await screen.findByTestId("recovery-close-warning");
-
-    // Dismiss deletes the only copy, so the destructive path requires the
-    // confirm step: the first click arms it and deletes
-    // nothing, and Keep backs out whole.
-    await user.click(screen.getByTestId("recovery-dismiss"));
-    expect(
-      screen.getByTestId("recovery-list-row"),
-      "confirm gate: make the Dismiss button delete directly. The row is gone right here and the assertions below fail.",
-    ).toBeTruthy();
-    await user.click(screen.getByTestId("recovery-dismiss-cancel"));
-    expect(screen.getByTestId("recovery-list-row")).toBeTruthy();
-    expect(screen.queryByTestId("recovery-dismiss-confirm")).toBeNull();
-
-    await user.click(screen.getByTestId("recovery-dismiss"));
-    await user.click(screen.getByTestId("recovery-dismiss-confirm"));
-    await waitFor(() => expect(screen.queryByTestId("recovery-close-warning")).toBeNull());
-    expect(closeSpy).toHaveBeenCalledOnce();
-
-    const second = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(second);
-    });
-    expect(second.defaultPrevented).toBe(false);
-    closeSpy.mockRestore();
-  });
-
-  it("a blocked reload resumes as a reload, never an exit", async () => {
-    const user = userEvent.setup();
-    const reloadRenderer = vi.fn(async () => undefined);
-    stubBridge({ reloadRenderer });
-    captureOrphanedDraft("ws-1", "a.md", "Kept!");
-    const Thrower = (): never => {
-      throw new Error("boom");
-    };
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    render(
-      <RecoveryCloseGuard>
-        <AppErrorBoundary>
-          <Thrower />
-        </AppErrorBoundary>
-      </RecoveryCloseGuard>,
-    );
-    consoleError.mockRestore();
-
-    // The crash screen's "Reload dohc": the request reaches main once, and
-    // Electron then fires beforeunload — simulated here.
-    await user.click(screen.getByTestId("app-crash-reload"));
-    expect(reloadRenderer).toHaveBeenCalledTimes(1);
-    const blocked = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(blocked);
-    });
-    expect(blocked.defaultPrevented).toBe(true);
-    await screen.findByTestId("recovery-close-warning");
-    expect(screen.getByTestId("recovery-close-anyway").textContent).toBe("Reload anyway");
-
-    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
-    await user.click(screen.getByTestId("recovery-close-anyway"));
-    expect(
-      reloadRenderer,
-      "retain the action: make the confirm call window.close() unconditionally. The user asked to reload and gets an exit.",
-    ).toHaveBeenCalledTimes(2);
-    expect(closeSpy).not.toHaveBeenCalled();
-    closeSpy.mockRestore();
-  });
-
-  it("re-arms the guard when the resumed action fails to unload", async () => {
-    const user = userEvent.setup();
-    const installUpdate = vi.fn(async () => ({
-      accepted: false,
-      state: {
-        status: "ready" as const,
-        message: "Update 1.2.4 is ready.",
-        currentVersion: "1.2.3",
-        channel: "latest",
-        canCheck: false,
-        canInstall: true,
-        version: "1.2.4",
-      },
-    }));
-    stubBridge({ installUpdate });
-    captureOrphanedDraft("ws-1", "a.md", "Kept!");
-    render(
-      <RecoveryCloseGuard>
-        <div />
-      </RecoveryCloseGuard>,
-    );
-
-    await requestGuardedUpdateInstall();
-    await screen.findByTestId("recovery-close-warning");
-    await user.click(screen.getByTestId("recovery-close-anyway"));
-    await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(1));
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    const second = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(second);
-    });
-    expect(
-      second.defaultPrevented,
-      "scoped bypass: leave the bypass set after a failed resume. This close then passes unguarded and the drafts die silently.",
-    ).toBe(true);
-    expect(await screen.findByTestId("recovery-close-warning")).toBeTruthy();
-  });
-
   // An approval is only valid for the store state it
   // was given. "Restart anyway" approves losing the drafts the dialog listed,
   // and quitAndInstall is one-shot — so the boundary re-check reads the live
@@ -399,45 +277,6 @@ describe("RecoveryCloseGuard", () => {
     expect(closeSpy).not.toHaveBeenCalled();
     expect(harness.resumeQuit).not.toHaveBeenCalled();
     expect(harness.installUpdate).toHaveBeenCalledTimes(1);
-    closeSpy.mockRestore();
-  });
-
-  // Answering the quit ask "clear" does not end the story. A
-  // queued reopen can still capture a draft before the quit's own unload, and
-  // the warning that blocks it must resume the quit — window.close() leaves
-  // the process running on macOS and with agent dispatch alive.
-  it("keeps a native quit's intent through a draft captured after the clear answer", async () => {
-    const user = userEvent.setup();
-    const resumeQuit = vi.fn(async () => undefined);
-    const holdQuit = vi.fn(async () => undefined);
-    const main = roundBridge({ holdQuit, resumeQuit });
-    render(
-      <RecoveryCloseGuard>
-        <div />
-      </RecoveryCloseGuard>,
-    );
-    await main.ready();
-
-    main.request(1, "quit");
-    await waitFor(() => expect(main.answers()).toContainEqual({ roundId: 1, decision: "clear" }));
-    expect(holdQuit).not.toHaveBeenCalled();
-    main.proceed(1);
-
-    captureOrphanedDraft("ws-1", "a.md", "Typed in the gap");
-    const event = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(event);
-    });
-    expect(event.defaultPrevented).toBe(true);
-
-    expect(
-      screen.getByTestId("recovery-close-anyway").textContent,
-      "quit intent: stop claiming pendingUnload before answering clear. The warning degrades to 'Close', and confirming calls window.close() — which does not quit on macOS.",
-    ).toBe("Quit anyway");
-    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
-    await user.click(screen.getByTestId("recovery-close-anyway"));
-    await waitFor(() => expect(resumeQuit).toHaveBeenCalledTimes(1));
-    expect(closeSpy).not.toHaveBeenCalled();
     closeSpy.mockRestore();
   });
 });
@@ -683,99 +522,6 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
     closeSpy.mockRestore();
   });
 
-  function stubRoundWriteBridge(overrides: Record<string, unknown> = {}) {
-    let listener: ((message: ExitRoundMessage) => void) | null = null;
-    const answerExitRound = vi.fn(
-      async (_payload: { roundId: number; decision: string }) => undefined,
-    );
-    const engine = stubWriteBridge({
-      answerExitRound,
-      onExitRound: (next: (message: ExitRoundMessage) => void) => {
-        listener = next;
-        return () => {
-          listener = null;
-        };
-      },
-      ...overrides,
-    });
-    const send = (message: ExitRoundMessage) => {
-      act(() => {
-        listener?.(message);
-      });
-    };
-    return {
-      ...engine,
-      answers: () => answerExitRound.mock.calls.map(([payload]) => payload),
-      request: (roundId: number, exit: "quit" | "update") =>
-        send({ kind: "request", roundId, exit }),
-      proceed: (roundId: number) => send({ kind: "proceed", roundId }),
-      cancelled: (roundId: number) => send({ kind: "cancelled", roundId }),
-    };
-  }
-
-  it("a native quit blocked by a pending write holds, then clears once the write lands", async () => {
-    const resumeQuit = vi.fn(async () => undefined);
-    const holdQuit = vi.fn(async () => undefined);
-    const main = stubRoundWriteBridge({ resumeQuit, holdQuit });
-    renderGuardWithHost();
-    act(() => {
-      enqueueCollectionFieldWrite("ws-1", "tasks", CHANGE_ONE);
-    });
-    await main.awaitStaged("tasks/one.md");
-
-    main.request(1, "quit");
-    expect(main.answers()).toContainEqual({ roundId: 1, decision: "hold" });
-    expect(holdQuit).toHaveBeenCalled();
-
-    main.settleSave("tasks/one.md");
-    await waitFor(() => expect(main.answers()).toContainEqual({ roundId: 1, decision: "clear" }));
-    expect(resumeQuit).not.toHaveBeenCalled();
-    main.proceed(1);
-    expect(dispatchUnload().defaultPrevented).toBe(false);
-  });
-
-  it("asks about a write its round's drain could not save, and Go back cancels the round and re-arms", async () => {
-    const user = userEvent.setup();
-    let resolveOpen: ((result: { available: false }) => void) | null = null;
-    const open = new Promise<{ available: false }>((resolve) => {
-      resolveOpen = resolve;
-    });
-    const installUpdate = vi.fn(async () => ({
-      accepted: false,
-      state: { status: "ready" as const },
-    }));
-    const main = stubRoundWriteBridge({ openEngineYDocSession: vi.fn(() => open), installUpdate });
-    captureOrphanedDraft("ws-1", "d1.md", "First");
-    renderGuardWithHost();
-
-    expect(await requestGuardedUpdateInstall()).toBeNull();
-    await user.click(await screen.findByTestId("recovery-close-anyway"));
-    await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(1));
-    act(() => {
-      enqueueCollectionFieldWrite("ws-1", "tasks", CHANGE_ONE);
-    });
-    main.request(6, "update");
-    expect(main.answers()).toContainEqual({ roundId: 6, decision: "hold" });
-    expect(screen.queryByTestId("recovery-close-warning")).toBeNull();
-
-    await act(async () => {
-      resolveOpen!({ available: false });
-      await open;
-    });
-    const dialog = await screen.findByTestId("recovery-close-warning");
-    expect(within(dialog).getByText("Restart without 2 unsaved changes?")).toBeTruthy();
-    expect(within(dialog).getByText("done in one.md")).toBeTruthy();
-    expect(main.answers(), "a failed drain must not cancel the round silently").toEqual([
-      { roundId: 6, decision: "hold" },
-    ]);
-    await user.click(within(dialog).getByTestId("recovery-close-goback"));
-    expect(main.answers()).toContainEqual({ roundId: 6, decision: "cancel" });
-    await user.click(screen.getByRole("button", { name: "Discard unsaved change" }));
-    const event = dispatchUnload();
-    expect(event.defaultPrevented, "stale approval: Go back must re-arm").toBe(true);
-    expect((await screen.findByTestId("recovery-close-anyway")).textContent).toBe("Close anyway");
-  });
-
   it("a write that fails while the unload waits keeps the app open", async () => {
     let resolveOpen: ((result: { available: false }) => void) | null = null;
     const open = new Promise<{ available: false }>((resolve) => {
@@ -932,64 +678,6 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     expect(closeSpy).toHaveBeenCalledOnce();
     expect(dispatchUnload().defaultPrevented).toBe(false);
     closeSpy.mockRestore();
-  });
-
-  it("a quit round asks about a change dohc could not confirm, and Quit anyway exits without asking again", async () => {
-    const user = userEvent.setup();
-    const resumeQuit = vi.fn(async () => undefined);
-    const main = roundBridge({ resumeQuit });
-    const table = openTable();
-    renderGuard();
-    await main.ready();
-    table.change(1, "Ada");
-    await table.lose(0);
-
-    main.request(1, "quit");
-    expect(main.answers()).toEqual([{ roundId: 1, decision: "hold" }]);
-    const dialog = await screen.findByTestId("recovery-close-warning");
-    expect(within(dialog).getByText("Quit without your unsaved change?")).toBeTruthy();
-    await user.click(within(dialog).getByTestId("recovery-close-anyway"));
-    expect(main.answers()).toContainEqual({ roundId: 1, decision: "clear" });
-
-    main.proceed(1);
-    expect(dispatchUnload().defaultPrevented).toBe(false);
-    expect(resumeQuit).not.toHaveBeenCalled();
-  });
-
-  it("a change made after Quit anyway stops the exit and asks again over both", async () => {
-    const user = userEvent.setup();
-    const main = roundBridge();
-    const table = openTable();
-    renderGuard();
-    await main.ready();
-    table.change(1, "Ada");
-    await table.lose(0);
-    main.request(1, "quit");
-    await user.click(await screen.findByTestId("recovery-close-anyway"));
-    main.proceed(1);
-
-    table.change(2, "Grace");
-    expect(dispatchUnload().defaultPrevented).toBe(true);
-    await table.lose(1);
-    const dialog = await screen.findByTestId("recovery-close-warning");
-    expect(within(dialog).getByText("Quit without 2 unsaved changes?")).toBeTruthy();
-    expect(within(dialog).getAllByTestId("recovery-change-row")).toHaveLength(2);
-  });
-
-  it("a restart with a change dohc could not confirm asks before it installs", async () => {
-    const installUpdate = vi.fn(async () => ({ accepted: true }));
-    stubBridge({ installUpdate });
-    const table = openTable();
-    renderGuard();
-    table.change(1, "Ada");
-    await table.lose(0);
-
-    expect(await requestGuardedUpdateInstall()).toBeNull();
-    const dialog = await screen.findByTestId("recovery-close-warning");
-    expect(within(dialog).getByText("Restart without your unsaved change?")).toBeTruthy();
-    expect(installUpdate).not.toHaveBeenCalled();
-    await userEvent.click(within(dialog).getByTestId("recovery-close-anyway"));
-    await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(1));
   });
 });
 

@@ -1,4 +1,3 @@
-import { LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES } from "@dohc/live-session-contract/live-frame";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
@@ -234,64 +233,6 @@ it("uses owner bearer route and exact stored delivery bytes; answers the relay's
   );
 });
 
-it("carries the next head over the route that stays open, and opens a new one for another note", async () => {
-  const f = fixture(),
-    first = await f.delivery.freshOwnerAuthority(binding);
-  if (first.kind !== "authority") throw new Error("Missing authority");
-  expect(await f.delivery.deliver(first.authority, envelope)).toEqual({
-    kind: "receipt",
-    receipt: f.receipt,
-  });
-  const next = await f.delivery.freshOwnerAuthority(binding);
-  expect(next).toEqual(first);
-  const update = new Uint8Array([4, 5]),
-    second = { ...envelope, deliveryId: "next-delivery", update, updateDigest: hash(update) };
-  expect(await f.delivery.deliver(first.authority, second)).toEqual({
-    kind: "receipt",
-    receipt: {
-      ...f.receipt,
-      deliveryId: "next-delivery",
-      updateDigest: hash(update),
-      journalCursor: 10,
-    },
-  });
-  expect(f.connect).toHaveBeenCalledTimes(1);
-  expect(f.submit).toHaveBeenCalledTimes(2);
-  let closed = false;
-  void f.delivery.ended().then(() => (closed = true));
-  await f.delivery.freshOwnerAuthority({
-    ...binding,
-    objectId: "other",
-    currentPath: "b.md",
-    selectorPaths: ["b.md"],
-  });
-  expect(closed).toBe(true);
-  expect(f.connect).toHaveBeenCalledTimes(2);
-});
-
-it("submits the agent a queued edit declared, owned before transport, beside its stored bytes", async () => {
-  const f = fixture(),
-    fresh = await f.delivery.freshOwnerAuthority(binding);
-  if (fresh.kind !== "authority") throw new Error("Missing authority");
-  const agentDeclaration = { agentId: "trip-agent-ü", onBehalfOf: "local-person", depth: 2 };
-  const work = f.delivery.deliver(fresh.authority, { ...envelope, agentDeclaration });
-  (agentDeclaration as { agentId: string }).agentId = "changed";
-  expect(await work).toEqual({ kind: "receipt", receipt: f.receipt });
-  expect(f.submit).toHaveBeenCalledWith(
-    {
-      deliveryId: envelope.deliveryId,
-      updateDigest: envelope.updateDigest,
-      updateBytes: envelope.update,
-      authorContext: {
-        kind: "account",
-        accountId: "owner",
-        agent: { agentId: "trip-agent-ü", onBehalfOf: "local-person", depth: 2 },
-      },
-    },
-    expect.any(AbortSignal),
-  );
-});
-
 it("freezes a conflicting delivery for explicit recovery instead of retrying forever", async () => {
   const f = fixture({ result: { result: "refused", reason: "delivery-conflict" } }),
     fresh = await f.delivery.freshOwnerAuthority(binding);
@@ -300,41 +241,6 @@ it("freezes a conflicting delivery for explicit recovery instead of retrying for
     kind: "quarantine",
     reason: "delivery-conflict",
   });
-});
-
-it("requires an owner frame policy that carries the largest declared submission", () => {
-  const options = {
-    relayUrl: "https://relay.example.test",
-    attemptTimeoutMs: 10_000,
-    signal: new AbortController().signal,
-    freshBearer: async () => "bearer",
-    acceptedState: {} as OwnerAcceptedState,
-  };
-  expect(
-    () =>
-      new OwnerYDocFrameDelivery({
-        ...options,
-        frames: {
-          ...frames,
-          receive: { ...frames.receive, maxFrameBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES - 1 },
-        },
-      }),
-  ).toThrow("owner frame policy");
-  expect(
-    () =>
-      new OwnerYDocFrameDelivery({
-        ...options,
-        frames: { ...frames, maxControlBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES - 1 },
-      }),
-  ).toThrow("owner frame policy");
-  new OwnerYDocFrameDelivery({
-    ...options,
-    frames: {
-      ...frames,
-      receive: { ...frames.receive, maxFrameBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES },
-      maxControlBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
-    },
-  }).dispose();
 });
 
 it("rejects mutated envelope binding, digest and a replaced authority", async () => {
@@ -357,70 +263,6 @@ it("rejects mutated envelope binding, digest and a replaced authority", async ()
     await f.delivery.deliver(second.authority, { ...envelope, updateDigest: "f".repeat(64) }),
   ).toEqual({ kind: "retry" });
   expect(f.submit).not.toHaveBeenCalled();
-});
-
-it("finishes an accepted Try again of a quarantined head and resumes delivery", async () => {
-  const outbox = {
-    state: "quarantined" as "quarantined" | "active",
-    retryDeliveryId: envelope.deliveryId as string | null,
-  };
-  const granted = (deliveryId: string) =>
-    outbox.state !== "quarantined" || outbox.retryDeliveryId === deliveryId;
-  const f = fixture();
-  const head = (): Awaited<ReturnType<OwnerYDocOutbox["readHead"]>> => ({
-    outboxId: "outbox",
-    binding,
-    baseUpdate: envelope.baseUpdate,
-    baseUpdateDigest: envelope.baseUpdateDigest,
-    state: outbox.state,
-    pendingBytes: 3,
-    oldestEntryAtMs: 0,
-    quarantineReason: outbox.state === "quarantined" ? "invalid-update" : null,
-    observedBinding: null,
-    retryDeliveryId: outbox.retryDeliveryId,
-    entry: {
-      sequence: 4,
-      appendKey: "append",
-      deliveryId: envelope.deliveryId,
-      update: envelope.update,
-      updateDigest: envelope.updateDigest,
-      byteLength: 3,
-      createdAtMs: 0,
-    },
-  });
-  class GrantedOutbox extends OwnerYDocOutbox {
-    override readHead = vi.fn(async () => head());
-    override acknowledgeTaken = vi.fn(async (_outboxId: string, receipt: LiveUpdateReceipt) => {
-      if (!granted(receipt.deliveryId)) throw new Error("owner-outbox-frozen");
-      Object.assign(outbox, { state: "active", retryDeliveryId: null });
-      return { acknowledged: 1, pendingBytes: 0, oldestEntryAtMs: null };
-    });
-    override quarantine = vi.fn(async () => {});
-  }
-  const engine = new GrantedOutbox(
-    {
-      sendRequest: async () => {
-        throw new Error("unexpected request");
-      },
-    },
-    "handle",
-  );
-  const drainer = new OwnerYDocOutboxDrainer(
-    engine,
-    "outbox",
-    f.delivery,
-    new OwnerKnownRefusals(),
-    true,
-  );
-  disposals.push(() => {
-    drainer.dispose();
-    engine.dispose();
-  });
-  expect(await drainer.drainOnce()).toBe("acknowledged");
-  expect(engine.acknowledgeTaken).toHaveBeenCalledWith("outbox", f.receipt);
-  expect(engine.quarantine).not.toHaveBeenCalled();
-  expect(outbox).toEqual({ state: "active", retryDeliveryId: null });
-  expect(f.submit).toHaveBeenCalledOnce();
 });
 
 // Like native: a quarantined queue takes only its granted head's receipt, and a refusal

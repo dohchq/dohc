@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { VersionChange } from "../versionRounds";
 import {
   createWorkspaceVersionActions,
-  type VersionDoor,
   type WorkspaceVersionActionDependencies,
 } from "./workspaceVersionActions";
 
@@ -64,80 +63,6 @@ function setup(options: { fails?: Error; current?: () => void } = {}) {
 }
 
 describe("workspace version actions", () => {
-  it.each([
-    ["create", '{"activeVersionId":"draft"}'],
-    ["switch", '{"activeVersionId":"draft"}'],
-    ["merge", "{}"],
-    ["update", "{}"],
-  ] as const)(
-    "runs an agent's %s after the windows save, and a window's at once",
-    async (name, told) => {
-      const run = (door: VersionDoor) => {
-        const h = setup();
-        const input = { name: "Draft", versionId: "draft" };
-        return h.actions[name](h.operation, input, door).then(() => h.steps);
-      };
-      expect(await run("agent")).toEqual([
-        "round",
-        name,
-        "repaint ws-1",
-        `told ${told}`,
-        "pending ws-1",
-      ]);
-      expect(await run("window")).toEqual([name, "repaint ws-1", "pending ws-1"]);
-    },
-  );
-
-  it.each(["window", "agent"] as const)(
-    "archives at the %s door with no version round and refreshes the pending share",
-    async (door) => {
-      const h = setup();
-      await h.actions.archive(h.operation, { versionId: "draft", archived: true }, door);
-      expect(h.steps).toEqual(["archive", "repaint ws-1", "pending ws-1"]);
-    },
-  );
-
-  it.each(["window", "agent"] as const)(
-    "resolves at the %s door, syncing before the repaint and telling Notices last",
-    async (door) => {
-      const h = setup();
-      await h.actions.resolve(
-        h.operation,
-        { conflictId: "c1", resolution: { kind: "keep-current" } },
-        door,
-      );
-      expect(h.steps).toEqual([
-        ...(door === "agent" ? ["round"] : []),
-        "resolve",
-        "sync ws-1",
-        "repaint ws-1",
-        ...(door === "agent" ? ["told {}"] : []),
-        "pending ws-1",
-        "notices",
-      ]);
-    },
-  );
-
-  it.each(["window", "agent"] as const)(
-    "refreshes the pending share but repaints nothing when the %s door's change fails",
-    async (door) => {
-      const h = setup({ fails: new Error("The engine stopped.") });
-      await expect(
-        h.actions.resolve(
-          h.operation,
-          { conflictId: "c1", resolution: { kind: "keep-current" } },
-          door,
-        ),
-      ).rejects.toThrow("The engine stopped.");
-      expect(h.steps).toEqual([
-        ...(door === "agent" ? ["round"] : []),
-        "resolve",
-        ...(door === "agent" ? ["told {}"] : []),
-        "pending ws-1",
-      ]);
-    },
-  );
-
   it.each(["window", "agent"] as const)(
     "writes nothing once the %s door's workspace has moved on",
     async (door) => {

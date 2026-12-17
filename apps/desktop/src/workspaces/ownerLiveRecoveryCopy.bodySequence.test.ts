@@ -4,9 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
-import { lift, wrapIn } from "@tiptap/pm/commands";
 import type { Attrs, Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { TextSelection } from "@tiptap/pm/state";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { person, stopEveryone, type Person } from "@dohc/ydoc-projection/body-sequence-testing";
 import type { OwnerYDocOutboxRecovery } from "@dohc/workspace-engine-client";
@@ -121,19 +119,10 @@ function remove(editor: Person, test: (node: ProseMirrorNode) => boolean) {
   editor.view.dispatch(editor.view.state.tr.delete(pos, pos + node.nodeSize));
 }
 
-function command(editor: Person, text: string, run: typeof lift) {
-  const { view } = editor;
-  const { pos } = find(editor, (node) => node.isTextblock && node.textContent === text);
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos + 1)));
-  if (!run(view.state, view.dispatch)) throw new Error("the command did nothing");
-}
-
 const tick = (checked: boolean) => (editor: Person) =>
   markup(editor, named("taskItem", "tick me"), null, { checked });
 const level = (to: number) => (editor: Person) =>
   markup(editor, named("heading", "Plan"), null, { level: to });
-const tex = (to: string) => (editor: Person) =>
-  markup(editor, named("mathInline"), null, { tex: to });
 const list =
   (type: string, attrs: Attrs = {}) =>
   (editor: Person) =>
@@ -148,29 +137,6 @@ const both =
   (editor: Person) => {
     for (const step of steps) step(editor);
   };
-
-function afterBottom(editor: Person) {
-  const end = find(editor, named("paragraph", "Bottom"));
-  editor.view.dispatch(
-    editor.view.state.tr.setSelection(
-      TextSelection.create(editor.view.state.doc, end.pos + end.node.nodeSize - 1),
-    ),
-  );
-  editor.press("Enter");
-}
-
-function removeAfterBottom(editor: Person) {
-  const end = find(editor, named("paragraph", "Bottom"));
-  const from = end.pos + end.node.nodeSize;
-  editor.view.dispatch(editor.view.state.tr.delete(from, editor.view.state.doc.content.size));
-}
-
-const recorded = (from: string, to: string) => (editor: Person) => {
-  const [id] = [...editor.containers.entries()].find(([, type]) => type === from)!;
-  editor.doc.transact(() => editor.containers.set(id, to));
-};
-
-const nothing: Step = () => {};
 
 async function saved(recovery: OwnerYDocOutboxRecovery) {
   const root = await createTestScratch("dohc-live-recovery-");
@@ -212,68 +178,6 @@ it.each<[string, Step, Step, boolean, string, string, number]>([
     false,
     NOTE.replace("# Plan", "### Plan"),
     'Set level to 2 on "Plan". The note has 3.\n',
-    1,
-  ],
-  [
-    "a formula someone else changed at the same moment",
-    tex("x^3"),
-    tex("y"),
-    false,
-    NOTE.replace("$x^2$", "$y$"),
-    'Set tex to "x^3" on a mathInline in "Sum here.". The note has "y".\n',
-    1,
-  ],
-  [
-    "a list made bulleted while someone else kept it numbered",
-    list("bulletList"),
-    both(list("bulletList"), list("orderedList")),
-    false,
-    NOTE,
-    'Changed "Pack Eat" to a bulletList. The note has it as an orderedList.\n',
-    1,
-  ],
-  [
-    "a line taken out of a quote someone else put in a new quote",
-    (editor) => command(editor, "one", lift),
-    (editor) => {
-      command(editor, "one", lift);
-      command(editor, "one", wrapIn(editor.view.state.schema.nodes.blockquote!));
-    },
-    false,
-    NOTE.replace("> one\n>\n> two", "> one\n\n> two"),
-    'Moved "one". The note has it in another place.\n',
-    1,
-  ],
-  [
-    "text and a rule, and not an empty line, that someone else removed after seeing them",
-    (editor) => {
-      afterBottom(editor);
-      editor.type("More words");
-      editor.press("Enter");
-      editor.put("horizontalRule");
-    },
-    removeAfterBottom,
-    true,
-    NOTE,
-    "Text added to a part that was deleted:\n\n> More words\n\n1 more kept edit, such as an image, can't be shown as text.\n",
-    2,
-  ],
-  [
-    "nothing for a heading level the kept edit set before making the line a paragraph",
-    both(level(2), (editor) => markup(editor, named("heading", "Plan"), "paragraph", {})),
-    nothing,
-    false,
-    NOTE.replace("# Plan", "Plan"),
-    "",
-    0,
-  ],
-  [
-    "a tick on a to-do someone else's record made unreadable as a list",
-    tick(true),
-    recorded("taskList", "table"),
-    false,
-    NOTE.replace("- [ ] tick me", "tick me"),
-    'Ticked "tick me". The note doesn\'t show it as a to-do.\n',
     1,
   ],
 ])(

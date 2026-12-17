@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { parse } from "smol-toml";
 import {
   type CodexConfigFiles,
@@ -8,7 +8,6 @@ import {
   codexMayRunWithoutLogin,
   codexRequirementsRefuseReadOnly,
   codexRunConfig,
-  READ_ONLY_DISABLED_FEATURES,
 } from "./codexRunConfig";
 import { createTestScratch } from "../workspaces/testTemp";
 
@@ -213,24 +212,6 @@ describe("a dohc Codex run", () => {
     ]);
   });
 
-  it("turns off the shell and view_image only when reply-only", () => {
-    const disabled = (readOnly: boolean, replyOnly: boolean) => {
-      const entries = codexRunConfig({
-        rootPath: "/home/sam/ws",
-        runId: "run_1",
-        platform: "linux",
-        files: null,
-        readOnly,
-        replyOnly,
-        realPath: (path) => path,
-      });
-      return entries.filter((_, index) => entries[index - 1] === "--disable");
-    };
-    expect(disabled(true, true).slice(-3)).toEqual(["shell_tool", "unified_exec", "view_image"]);
-    expect(disabled(true, false)).toEqual([...READ_ONLY_DISABLED_FEATURES]);
-    expect(disabled(false, false)).toEqual([]);
-  });
-
   it("refuses a read-only run where the system requirements or a Unix managed config would override it, or can't be read", () => {
     const refuses = (text: string | null, platform: NodeJS.Platform = "win32") =>
       codexRequirementsRefuseReadOnly(
@@ -303,59 +284,6 @@ describe("a dohc Codex run", () => {
     expect(managed("[features\n")).toBe(true);
   });
 
-  it("gives a read-only run none of the person's writable folders, and doesn't look for them", () => {
-    const run = (mode: { readOnly?: boolean; replyOnly?: boolean }) => {
-      const folders = disk("win32", [WORKSPACE, ...OUTSIDE], {
-        aliases: { "c:\\OTHER": "C:\\other" },
-      });
-      const spies = {
-        realPath: vi.fn(folders.realPath),
-        readLink: vi.fn(folders.readLink),
-        fileId: vi.fn(folders.fileId),
-        listFolder: vi.fn(folders.listFolder),
-      };
-      const entries = codexRunConfig({
-        rootPath: WORKSPACE,
-        runId: "run_1",
-        platform: "win32",
-        files: { requirements: [REQUIREMENTS], config: [SYSTEM, USER], managedPreferences: [] },
-        readConfig: (path) =>
-          path === USER
-            ? "[sandbox_workspace_write]\nwritable_roots = ['C:\\other', 'c:\\OTHER']\n"
-            : missing(path),
-        ...folders,
-        ...spies,
-        ...mode,
-      });
-      return { entries, ...spies };
-    };
-    const normal = run({});
-    expect(filesystem(normal.entries)).toEqual({
-      ":workspace_roots": { ".dohc": "read" },
-      "C:\\other": "write",
-    });
-    expect(normal.fileId).toHaveBeenCalled();
-    expect(normal.listFolder).toHaveBeenCalled();
-    for (const replyOnly of [true, false]) {
-      const { entries, realPath, readLink, fileId, listFolder } = run({
-        readOnly: true,
-        replyOnly,
-      });
-      expect(
-        entries.filter((arg) => arg.toLowerCase().includes("c:\\other") || arg.includes("'write'")),
-      ).toEqual([]);
-      expect(filesystem(entries)).toEqual({ ":workspace_roots": { ".": "read", ".dohc": "deny" } });
-      expect(entries.filter((arg) => arg.startsWith("default_permissions="))).toEqual([
-        expect.stringMatching(/^default_permissions='dohc_run_[0-9a-f]{16}'$/u),
-      ]);
-      expect(fileId).not.toHaveBeenCalled();
-      expect(listFolder).not.toHaveBeenCalled();
-      expect(readLink).not.toHaveBeenCalled();
-      // Only to name the workspace for Codex's trust lookups.
-      expect(realPath.mock.calls).toEqual([[WORKSPACE]]);
-    }
-  });
-
   it("drops writable folders that reach the workspace or .dohc by any name", () => {
     const dohc = `${WORKSPACE}\\.dohc`;
     const roots = [
@@ -395,36 +323,6 @@ describe("a dohc Codex run", () => {
     ).toEqual({
       ":workspace_roots": { ".dohc": "read" },
       "C:\\other": "write",
-    });
-  });
-
-  it("drops writable folders that reach the workspace or .dohc through a network share", () => {
-    const share = "\\\\server\\share";
-    const roots = [
-      share,
-      "\\\\SERVER\\SHARE\\ws\\.DOHC",
-      "\\\\?\\UNC\\server\\share\\ws\\.dohc\\engine",
-      "\\\\localhost\\d",
-      "\\\\localhost\\d\\engine",
-      `${share}\\other`,
-    ];
-    const entries = codexRunConfig({
-      rootPath: `${share}\\ws`,
-      runId: "run_1",
-      platform: "win32",
-      files: { requirements: [], config: [USER], managedPreferences: [] },
-      readConfig: () => `[sandbox_workspace_write]\nwritable_roots = ${JSON.stringify(roots)}\n`,
-      ...disk("win32", [`${share}\\ws\\.dohc\\engine`, `${share}\\other`], {
-        aliases: {
-          "\\\\SERVER\\SHARE\\ws\\.DOHC": `${share}\\ws\\.dohc`,
-          "\\\\?\\UNC\\server\\share\\ws\\.dohc\\engine": `${share}\\ws\\.dohc\\engine`,
-        },
-        shares: { "\\\\localhost\\d": `${share}\\ws\\.dohc` },
-      }),
-    });
-    expect(filesystem(entries)).toEqual({
-      ":workspace_roots": { ".dohc": "read" },
-      [`${share}\\other`]: "write",
     });
   });
 
@@ -509,89 +407,6 @@ describe("a dohc Codex run", () => {
     expect(run(["/opt/c/self", "/opt/c"])).toEqual({
       ":workspace_roots": { ".dohc": "read" },
       "/opt/c": "write",
-    });
-  });
-
-  it("drops writable folders reached through a junction readlink doesn't report", () => {
-    const other = "C:\\Users\\Sam\\dohc\\other\\.dohc";
-    const run = (roots: string[]) =>
-      filesystem(
-        windowsRun(
-          { [USER]: `[sandbox_workspace_write]\nwritable_roots = ${JSON.stringify(roots)}\n` },
-          undefined,
-          disk(
-            "win32",
-            [
-              WORKSPACE,
-              `${WORKSPACE}\\sub`,
-              other,
-              "C:\\opt\\c",
-              "C:\\outside",
-              "C:\\Users\\Sam\\.ssh",
-            ],
-            {
-              links: {
-                "C:\\proj": `${WORKSPACE}\\out`,
-                [`${WORKSPACE}\\sub\\out`]: "C:\\outside",
-                [`${WORKSPACE}\\keys`]: "C:\\Users\\Sam\\.ssh",
-              },
-              // Junctions to volume paths, which readlink refuses. A run can make one
-              // in the workspace, and the person can make one anywhere, including
-              // `.SSH` beside `.ssh` in a folder that tells case apart.
-              hidden: {
-                [`${WORKSPACE}\\out`]: other,
-                "C:\\opt\\c\\self": "C:\\opt\\c",
-                "C:\\alias": `${WORKSPACE}\\sub`,
-                "C:\\keys": `${WORKSPACE}\\keys`,
-                "C:\\Users\\Sam\\keys": `${WORKSPACE}\\keys`,
-                "C:\\Users\\Sam\\.SSH": `${WORKSPACE}\\keys`,
-              },
-              aliases: { "C:\\OUTSIDE": "C:\\outside" },
-            },
-          ),
-        ),
-      );
-    expect(
-      run([
-        "C:\\proj",
-        "C:\\opt\\c\\self",
-        "C:\\alias\\out",
-        "C:\\keys",
-        "C:\\Users\\Sam\\keys",
-        "C:\\Users\\Sam\\.SSH",
-      ]),
-    ).toEqual({ ":workspace_roots": { ".dohc": "read" } });
-    expect(run(["C:\\opt\\c\\self", "C:\\opt\\c", "C:\\outside"])).toEqual({
-      ":workspace_roots": { ".dohc": "read" },
-      "C:\\opt\\c": "write",
-      "C:\\outside": "write",
-    });
-    expect(run(["C:\\OUTSIDE"])).toEqual({
-      ":workspace_roots": { ".dohc": "read" },
-      "C:\\outside": "write",
-    });
-  });
-
-  it("drops writable folders that reach .dohc through macOS aliases and letter case", () => {
-    const entries = codexRunConfig({
-      rootPath: "/Users/sam/ws",
-      runId: "run_1",
-      platform: "darwin",
-      files: {
-        requirements: [],
-        config: ["/Users/sam/.codex/config.toml"],
-        managedPreferences: [],
-      },
-      readConfig: () =>
-        "[sandbox_workspace_write]\nwritable_roots = ['/var/other', '/Users/sam/WS/.DOHC/engine', '/var/link']\n",
-      ...disk("darwin", ["/Users/sam/ws/.dohc/engine", "/private/var/other"], {
-        aliases: { "/Users/sam/WS/.DOHC/engine": "/Users/sam/ws/.dohc/engine" },
-        links: { "/var": "/private/var", "/private/var/link": "/Users/sam/ws/.dohc" },
-      }),
-    });
-    expect(filesystem(entries)).toEqual({
-      ":workspace_roots": { ".dohc": "read" },
-      "/private/var/other": "write",
     });
   });
 

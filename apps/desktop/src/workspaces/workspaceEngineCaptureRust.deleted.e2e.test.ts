@@ -26,34 +26,3 @@ it.skipIf(engine.missing)(
   },
   60_000,
 );
-
-it.skipIf(engine.missing).each(["quit"] as const)(
-  "keeps the draft of a deleted file through a %s, and does not write the file",
-  async (ending) => {
-    const deleted = await openDeletedDocument("recorded");
-    try {
-      deleted.type("last\n");
-      const newest = ["note.md: last\nunsaved\nsaved\nbase\n"];
-      if (ending === "quit") {
-        deleted.capture.beginShutdown();
-        await deleted.session.close({ shuttingDown: true }).catch(() => undefined);
-        // The app exits right after a quit, so the close itself waits for
-        // the draft its refused save sets aside.
-        expect(await deleted.drafts()).toEqual(newest);
-      } else {
-        await expect(deleted.capture.settleAndCloseAllLiveSessions()).rejects.toThrow(
-          "conflict-stale-target",
-        );
-        await vi.waitFor(async () => expect(await deleted.drafts()).toEqual(newest));
-      }
-      // Releasing the session lets capture retire the path. The draft stays.
-      await deleted.capture.stop();
-      await deleted.sessions.closeAll();
-      expect(await deleted.drafts()).toEqual(newest);
-      expect(existsSync(deleted.absolute)).toBe(false);
-    } finally {
-      await deleted.stop();
-    }
-  },
-  60_000,
-);

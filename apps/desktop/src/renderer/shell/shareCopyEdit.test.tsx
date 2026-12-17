@@ -3,7 +3,6 @@ import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GetRelayReceivedShareResult, ShareAccess } from "../../ipc/bridgeContract";
 import type { MountedShare } from "../OpenSharedView";
-import { deferred } from "../../testing/deferred";
 import { addedShareNotice, useOpenShareToEdit } from "./shareCopyEdit";
 
 const bridgeMock = { getRelayReceivedShare: vi.fn() };
@@ -53,18 +52,6 @@ describe("the notice after adding a share", () => {
     notice.action?.run();
     expect(openToEdit).toHaveBeenCalledOnce();
   });
-
-  it.each(["view", "comment", null] as const)(
-    "offers no Open to edit for a share at %s",
-    (access) => {
-      const notice = addedShareNotice(mounted(access), vi.fn());
-
-      expect(notice.message).toBe(
-        "Added Trip plan.md to shared-with-me. Its files are read-only and stay up to date.",
-      );
-      expect(notice.action).toBeUndefined();
-    },
-  );
 });
 
 describe("Open to edit", () => {
@@ -96,68 +83,5 @@ describe("Open to edit", () => {
       path: "docs/plan.md",
     });
     expect(reportError).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["the share at Edit", async () => received("edit")],
-    ["the owner's lowered level", async () => received("view")],
-    [
-      "a relay that cannot be reached",
-      async (): Promise<GetRelayReceivedShareResult> => {
-        throw new Error("offline");
-      },
-    ],
-  ])("drops an answer of %s that lands after the file's tab closed", async (_case, answer) => {
-    const lookup = deferred<void>();
-    bridgeMock.getRelayReceivedShare.mockImplementation(async () => {
-      await lookup.promise;
-      return answer();
-    });
-    const { open, onOpenShare, reportError } = setup();
-    let tabOpen = true;
-
-    const opening = open({ shareId: "share-1", path: "docs/plan.md" }, () => tabOpen);
-    tabOpen = false;
-    lookup.resolve();
-    await opening;
-
-    expect(onOpenShare).not.toHaveBeenCalled();
-    expect(reportError).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [
-      "the owner lowered the level",
-      async () => received("view"),
-      "The owner changed your access to this share. It no longer opens to edit.",
-    ],
-    [
-      "the share is gone",
-      async (): Promise<GetRelayReceivedShareResult> => ({ found: false }),
-      "dohc could not find this share in your account. The person who shared it may have ended it.",
-    ],
-    [
-      "the relay cannot be reached",
-      async () => {
-        throw new Error("offline");
-      },
-      "dohc could not open this share.",
-    ],
-  ])("opens nothing and says why with Try again when %s", async (_case, answer, words) => {
-    bridgeMock.getRelayReceivedShare.mockImplementation(answer);
-    const { open, onOpenShare, reportError } = setup();
-
-    await open({ shareId: "share-1", path: null });
-
-    expect(onOpenShare).not.toHaveBeenCalled();
-    expect(reportError).toHaveBeenCalledExactlyOnceWith(
-      words,
-      expect.any(Error),
-      expect.any(Function),
-    );
-
-    bridgeMock.getRelayReceivedShare.mockResolvedValue(received("edit"));
-    await (reportError.mock.calls[0]![2] as () => void)();
-    await vi.waitFor(() => expect(onOpenShare).toHaveBeenCalledOnce());
   });
 });

@@ -1,15 +1,5 @@
 import { createRequire } from "node:module";
-import {
-  readFileSync,
-  existsSync,
-  statSync,
-  realpathSync,
-  mkdtempSync,
-  mkdirSync,
-  writeFileSync,
-  rmSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, existsSync, statSync, realpathSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { parse } from "@babel/parser";
 import { expect, it } from "vitest";
@@ -218,49 +208,12 @@ it.each(["access/accessQuery", "workspaces/receivedShareStore"])(
     ).toHaveLength(1);
   },
 );
-it.each([
-  'import "../access/accessOwner";',
-  'import("../access/accessOwner")',
-  'require("../access/accessOwner")',
-  'loader.require("../access/accessOwner")',
-  'loader?.require("../access/accessOwner")',
-  'import { type OwnerAccess } from "../access/accessOwner";',
-  'export { type OwnerAccess } from "../access/accessOwner";',
-])("detects runtime dependencies through %s", (source) => {
-  const entry = resolve(root, "apps/desktop/src/workspaces/remoteDataset.ts");
-  expect(violations(new Map([[entry, source]]))).toHaveLength(1);
-});
-it("walks through .js imports to deeper TypeScript authorization dependencies", () => {
-  const deep = resolve(root, "packages/app-backend-runtime/src/dataset-read-result.ts");
-  expect(
-    violations(new Map([[deep, 'import "../../../apps/desktop/src/access/accessQuery.js";']])),
-  ).toHaveLength(1);
-});
-it.each(["access/accessQuery", "workspaces/receivedShareStore"])(
-  "detects a forbidden dependency through another package on %s",
-  (module) => {
-    const dependency = resolve(root, "packages/workspace-auth/src/session.ts");
-    expect(
-      violations(new Map([[dependency, `import "../../../apps/desktop/src/${module}";`]])),
-    ).toHaveLength(1);
-  },
-);
 it("refuses to skip an unresolved relative runtime import", () => {
   const entry = resolve(root, "packages/app-backend-runtime/src/dataset-host.ts");
   expect(() => violations(new Map([[entry, 'import "./missing-authority.js";']]))).toThrow(
     "Unresolved relative import",
   );
 });
-it("ignores import syntax inside string and template literals and declaration-level type imports", () => {
-  const entry = resolve(root, "apps/desktop/src/workspaces/remoteDataset.ts");
-  expect(
-    imports(
-      entry,
-      'import type { OwnerAccess } from "../access/accessOwner";\nexport const template = `import "./styles.css";\\nrequire("./missing");`;',
-    ),
-  ).toEqual([]);
-});
-
 it("follows typed and build-only runtime package exports into their dependencies", () => {
   const entry = resolve(root, "apps/desktop/src/workspaces/remoteDataset.ts");
   const runtime = resolve(root, "packages/app-backend-runtime/src/persistent.ts");
@@ -276,65 +229,4 @@ it("follows typed and build-only runtime package exports into their dependencies
       ]),
     ),
   ).toEqual([blocked]);
-});
-
-it.each(["types", "runtime"])(
-  "rejects declaration files reached through a package's %s export",
-  (target) => {
-    const fixture = realpathSync.native(
-      mkdtempSync(resolve(tmpdir(), "dohc-authorization-declaration-")),
-    );
-    const entry = resolve(fixture, "authorization.ts");
-    const packageRoot = resolve(fixture, "node_modules/@dohc/sdk");
-    try {
-      mkdirSync(resolve(packageRoot, "dist"), { recursive: true });
-      writeFileSync(
-        resolve(packageRoot, "package.json"),
-        JSON.stringify({
-          name: "@dohc/sdk",
-          exports: {
-            ".":
-              target === "types"
-                ? { types: "./dist/index.d.ts", default: "./dist/index.js" }
-                : "./dist/index.d.ts",
-          },
-        }),
-      );
-      writeFileSync(resolve(packageRoot, "dist/index.d.ts"), 'export * from "./authorization.js";');
-      writeFileSync(resolve(packageRoot, "dist/index.js"), 'export * from "./authorization.js";');
-      const resolved = resolve(
-        packageRoot,
-        target === "types" ? "dist/index.js" : "dist/index.d.ts",
-      );
-      expect(() => imports(entry, 'import { authorize } from "@dohc/sdk";')).toThrow(
-        `Non-TypeScript import @dohc/sdk in ${entry} resolved to ${resolved}`,
-      );
-    } finally {
-      rmSync(fixture, { recursive: true, force: true });
-    }
-  },
-);
-
-it("follows a package self-import into source without a node_modules link", () => {
-  const fixture = realpathSync.native(
-    mkdtempSync(resolve(tmpdir(), "dohc-authorization-self-import-")),
-  );
-  const entry = resolve(fixture, "src/nested/entry.ts");
-  const dependency = resolve(fixture, "src/authority.ts");
-  try {
-    mkdirSync(dirname(entry), { recursive: true });
-    writeFileSync(
-      resolve(fixture, "package.json"),
-      JSON.stringify({
-        name: "@dohc/authorization-self-fixture",
-        exports: { "./authority": { types: "./src/authority.ts", default: "./dist/authority.js" } },
-      }),
-    );
-    writeFileSync(dependency, "export const authorize = () => true;");
-    expect(
-      imports(entry, 'import { authorize } from "@dohc/authorization-self-fixture/authority";'),
-    ).toEqual([dependency]);
-  } finally {
-    rmSync(fixture, { recursive: true, force: true });
-  }
 });

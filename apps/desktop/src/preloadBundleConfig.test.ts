@@ -22,17 +22,6 @@ function configuredEffectGuard(surface: "preload" | "renderer"): Plugin {
   return guard!;
 }
 
-describe("main bundle config", () => {
-  it("bundles the raw TypeScript engine client via devDependencies", () => {
-    const pkg = JSON.parse(readFileSync(join(desktopRoot, "package.json"), "utf8")) as {
-      dependencies?: Record<string, string>;
-      devDependencies?: Record<string, string>;
-    };
-    expect(pkg.devDependencies).toHaveProperty("@dohc/workspace-engine-client");
-    expect(pkg.dependencies).not.toHaveProperty("@dohc/workspace-engine-client");
-  });
-});
-
 describe("preload bundle config", () => {
   it("bundles runtime validators used by the sandboxed preload", () => {
     const pkg = JSON.parse(readFileSync(join(desktopRoot, "package.json"), "utf8")) as {

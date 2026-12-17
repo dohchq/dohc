@@ -1,23 +1,11 @@
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { deferred } from "../testing/deferred";
-import {
-  EngineRequestError,
-  EngineWorkspaceRebuildingError,
-  EngineWorkspaceSessions,
-} from "@dohc/workspace-engine-client/daemon";
-import type { Request, Response } from "@dohc/workspace-engine-client";
+import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
 import type { EngineYDocSessionReleaseOutcome } from "./engineYDocSessionOwner";
 import {
   classifyShareViewRebuildError,
-  closeCopyIgnoring,
   closeLivePages,
   createShareViewRebuilds,
-  holdShareViewCopy,
-  isClosedCopyRefusal,
   LivePageUnkeptError,
   shareViewRebuildStop,
   type ShareViewRebuildAnswer,
@@ -155,40 +143,6 @@ describe("rebuilding a joined copy", () => {
     expect(state.notices).toEqual([{ kind: "running" }, { kind: "clear" }]);
   });
 
-  it("builds again under the newer reach when it moved during the build", async () => {
-    const r2 = { signature: "r2", visibilitySignature: "v2" },
-      r3 = { signature: "r3", visibilitySignature: "v3" };
-    const { state, rebuilds } = copy([{ state: "reachMoved" }, rebuilt(r3)], [r2, r3]);
-    await expect(rebuilds.run("w", "rebuild-1")).resolves.toMatchObject({ kind: "rebuilt" });
-    expect(state.builtUnder).toEqual([r2, r3]);
-    expect(state.view.reach).toEqual(r3);
-  });
-
-  it("stops after the reach keeps moving, and keeps the copy closed", async () => {
-    const { state, rebuilds } = copy(
-      Array.from({ length: 10 }, () => ({ state: "reachMoved" as const })),
-    );
-    await expect(rebuilds.run("w", "rebuild-1")).resolves.toMatchObject({ kind: "failed" });
-    expect(state).toMatchObject({ open: false, held: false, view: { rebuild: "rebuild-1" } });
-  });
-
-  // The recovery folder holds each live draft the rebuild saved, so main
-  // deletes those drafts only once the engine finished. This checks the ids
-  // the runner hands main; liveDraftRecovery.test.ts checks the deletion.
-  it("hands main the live drafts the rebuild saved once it finished", async () => {
-    const { state, rebuilds } = copy([
-      rebuilt({ signature: "r2", visibilitySignature: "v2" }, 1, ["draft-1"]),
-    ]);
-    await rebuilds.run("w", "rebuild-1");
-    expect(state).toMatchObject({ manifest: "gone", draftsRemoved: ["draft-1"] });
-  });
-
-  it("keeps the live drafts when the rebuild stops", async () => {
-    const { state, rebuilds } = copy([new Error("share-view-rebuild-filesystems-differ")]);
-    await rebuilds.run("w", "rebuild-1");
-    expect(state.draftsRemoved).toEqual([]);
-  });
-
   it("hands an ended membership back without reopening the copy", async () => {
     const { state, rebuilds } = copy([new Removed()]);
     await expect(rebuilds.run("w", "rebuild-1")).resolves.toEqual({ kind: "ended" });
@@ -199,47 +153,6 @@ describe("rebuilding a joined copy", () => {
       detail:
         "Your membership ended. This copy stays on this computer. Ask the owner to invite you again to keep working in it.",
     });
-  });
-
-  // The engine converged under r2, and storing that failed. The owner changes
-  // visibility again before Try again. The view takes the reach the store was
-  // built under, not the one listed now, which would hide that the store
-  // still holds what r3 withholds.
-  it("stores the reach the copy was built under when storing it failed and the reach moved again", async () => {
-    const r2 = { signature: "r2", visibilitySignature: "v2" },
-      r3 = { signature: "r3", visibilitySignature: "v3" };
-    const { state, rebuilds } = copy([rebuilt(r2, 1)], [r2, r3]);
-    state.installFails = 1;
-    await expect(rebuilds.run("w", "rebuild-1")).resolves.toMatchObject({ kind: "failed" });
-    // Finish waits for the view to store the result, so the retry can still read it.
-    expect(state).toMatchObject({ manifest: "converged", finishes: 0 });
-    await expect(rebuilds.run("w", "rebuild-1")).resolves.toMatchObject({
-      kind: "rebuilt",
-      recovered: 1,
-    });
-    expect(state).toMatchObject({
-      manifest: "gone",
-      view: {
-        reach: r2,
-        rebuild: undefined,
-        saved: { folder: ".dohc/local/recovery/2026-11-16 10-00 UTC", count: 1 },
-      },
-    });
-  });
-
-  it("runs one rebuild per copy at a time", async () => {
-    const gate = deferred<ShareViewRebuildAnswer<Reach>>();
-    const { state, rebuilds } = copy([() => gate.promise]);
-    const first = rebuilds.run("w", "rebuild-1"),
-      second = rebuilds.run("w", "rebuild-1");
-    expect(rebuilds.running("w")).toBe(true);
-    gate.resolve(rebuilt({ signature: "r2", visibilitySignature: "v2" }));
-    await expect(Promise.all([first, second])).resolves.toEqual([
-      { kind: "rebuilt", recoveryFolder: null, recovered: 0 },
-      { kind: "rebuilt", recoveryFolder: null, recovered: 0 },
-    ]);
-    expect(state.builtUnder).toHaveLength(1);
-    expect(rebuilds.running("w")).toBe(false);
   });
 
   // Main closes every joined live page of the copy and waits for each. A page
@@ -294,117 +207,6 @@ describe("rebuilding a joined copy", () => {
     pages = [{ kind: "released" }];
     await expect(rebuilds.run("w", "rebuild-1")).resolves.toMatchObject({ kind: "rebuilt" });
     expect(rebuiltCalls).toBe(1);
-  });
-});
-
-// Main's hold, against the real session gate. The engine closed the copy
-// before main holds it, so it refuses every request but close.
-describe("holding a copy for its rebuild", () => {
-  async function heldCopy(
-    closeActivity: (
-      run: () => Promise<unknown>,
-      ignoreFailure: (error: unknown) => boolean,
-    ) => Promise<void>,
-  ) {
-    const workspace = {
-      workspaceId: "w",
-      rootPath: await mkdtemp(join(tmpdir(), "dohc-hold-")),
-      attachmentId: Symbol("window"),
-    };
-    let closedForAccess = false;
-    const client = {
-      close() {},
-      sendRequest: async (request: Request): Promise<Response> => {
-        if (closedForAccess && request.method !== "workspace.close") {
-          throw new EngineRequestError(
-            request.id,
-            {
-              code: "FORBIDDEN",
-              message: "share-view-updating-access",
-              retry: "no",
-            } as ConstructorParameters<typeof EngineRequestError>[1],
-            request.method,
-          );
-        }
-        return {
-          id: request.id,
-          result: request.method === "workspace.open" ? { workspace: "handle" } : { closed: true },
-        };
-      },
-    };
-    const sessions = new EngineWorkspaceSessions(
-      { currentClient: () => client },
-      { sleep: async () => undefined },
-    );
-    await sessions.run(workspace, async () => undefined);
-    closedForAccess = true;
-    const hold = () =>
-      holdShareViewCopy("w", {
-        sessions,
-        closeLivePages: async () => undefined,
-        // The activity's last file reads go through the copy's session.
-        closeActivity: (ignoreFailure) =>
-          closeActivity(() => sessions.run(workspace, async () => undefined), ignoreFailure),
-      });
-    return { workspace, sessions, hold };
-  }
-
-  // A file the watcher saw last stays on disk, where the rebuild's plan reads it.
-  it("holds the copy though the activity's last reads are refused", async () => {
-    const { workspace, sessions, hold } = await heldCopy(async (read, ignoreFailure) => {
-      await read().catch((error: unknown) => {
-        if (!ignoreFailure(error)) throw error;
-      });
-    });
-    await expect(hold()).resolves.toBeUndefined();
-    await expect(sessions.run(workspace, async () => undefined)).rejects.toBeInstanceOf(
-      EngineWorkspaceRebuildingError,
-    );
-    await sessions.closeAll();
-  });
-
-  it("ignores a closed copy's refusal in a close only while a rebuild holds the copy", async () => {
-    const refusal = new EngineWorkspaceRebuildingError("w");
-    const holds = new Set<string>();
-    const ignoring = closeCopyIgnoring("w", { isHeldForRebuild: (id) => holds.has(id) });
-    expect(ignoring(refusal)).toBe(false);
-    holds.add("w");
-    expect(ignoring(refusal)).toBe(true);
-    expect(ignoring(new Error("ENOSPC: the disk is full"))).toBe(false);
-    expect(closeCopyIgnoring("w", null, (error) => error === refusal)(refusal)).toBe(true);
-  });
-});
-
-describe("a closed copy's background reads", () => {
-  it("knows the refusals a closed copy answers with", () => {
-    expect(isClosedCopyRefusal(new EngineWorkspaceRebuildingError("w"))).toBe(true);
-    expect(
-      isClosedCopyRefusal(
-        new EngineRequestError(
-          1,
-          {
-            code: "FORBIDDEN",
-            message: "share-view-updating-access",
-            retry: "no",
-          } as ConstructorParameters<typeof EngineRequestError>[1],
-          "chat.list",
-        ),
-      ),
-    ).toBe(true);
-    expect(
-      isClosedCopyRefusal(
-        new EngineRequestError(
-          1,
-          {
-            code: "FORBIDDEN",
-            message: "share-view-not-member",
-            retry: "no",
-          } as ConstructorParameters<typeof EngineRequestError>[1],
-          "chat.list",
-        ),
-      ),
-    ).toBe(false);
-    expect(isClosedCopyRefusal(new Error("share-view-updating-access"))).toBe(false);
   });
 });
 

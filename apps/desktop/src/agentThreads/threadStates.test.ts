@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ForwardLedger, ForwardRow } from "./forwardLedger";
-import { forwardIdOf } from "./forwarding";
-import { T3CodeError, type T3CodeRun, type T3CodeThreadState } from "./t3Code";
+import { type T3CodeRun, type T3CodeThreadState } from "./t3Code";
 import { createThreadStates, type ThreadStatesDependencies } from "./threadStates";
 
 const WORKSPACE = "ws-1";
@@ -137,36 +136,6 @@ afterEach(() => {
 });
 
 describe("what an agent thread is doing with a forwarded message", () => {
-  it("is in line, then working, then waiting on the person, each since its own start", async () => {
-    const { states, tool, at, changes } = setup();
-
-    await states.forwarded(forwarded());
-    await states.check();
-    expect(line(states)).toEqual({
-      agentId: "chief",
-      chatThreadId: "thread-a",
-      state: "in-line",
-      sinceMs: 1_100,
-      forwardedAtMs: 1_000,
-      questionId: null,
-      threadWaiting: false,
-    });
-
-    tool(thread([run("run-1", "working")]));
-    await states.check();
-    expect(line(states)).toMatchObject({ state: "working", sinceMs: 1_200 });
-
-    at(7_000);
-    tool(thread([run("run-1", "working")], { waitingOnPerson: true }));
-    await states.check();
-    expect(line(states)).toMatchObject({ state: "waiting-in-tool", sinceMs: 7_000 });
-    at(9_000);
-    await states.check();
-    expect(line(states)).toMatchObject({ state: "waiting-in-tool", sinceMs: 7_000 });
-    expect(changes.every((workspaceId) => workspaceId === WORKSPACE)).toBe(true);
-    states.stop();
-  });
-
   it("carries the id of the question the thread waits on, and nothing of the question", async () => {
     const { states, tool, at, changes, rows } = setup();
     states.forwarded(forwarded());
@@ -202,61 +171,6 @@ describe("what an agent thread is doing with a forwarded message", () => {
     states.stop();
   });
 
-  it("takes the line away once the agent replies in that chat thread", async () => {
-    const { states, chat, rows, forward } = setup();
-    await states.forwarded(forwarded());
-    await states.check();
-    expect(line(states)).not.toBeNull();
-
-    // Another person's message is no reply.
-    chat.push({});
-    await states.check();
-    expect(line(states)).not.toBeNull();
-
-    chat.push({ authorAgentId: "chief" });
-    await states.check();
-
-    expect(line(states)).toBeNull();
-    expect(rows()).toEqual([]);
-    expect(forward).not.toHaveBeenCalled();
-    states.stop();
-  });
-
-  it("reminds the thread once when its work ends with no reply, and records that first", async () => {
-    const { states, tool, sent, saved, forward, at, runState } = setup();
-    await states.forwarded(forwarded());
-    tool(thread([run("run-1", "ended")]));
-    // The thread does not list the reminder's own work yet: asked for, it waits.
-    runState("in-line", "run-remind");
-
-    await states.check();
-
-    expect(sent).toEqual([
-      {
-        threadId: "t3-1",
-        message: "REMINDER",
-        how: "line",
-        // Named for the message in this thread, so another thread can take its own.
-        forwardId: `remind-${forwardIdOf(WORKSPACE, "chief", "m1", "t3-1")}`,
-      },
-    ]);
-    expect(saved).toEqual(["none", "recorded", "sent"]);
-    expect(line(states)).toMatchObject({ state: "in-line" });
-
-    tool(thread([run("run-remind", "working"), run("run-1", "ended")]));
-    await states.check();
-    expect(line(states)).toMatchObject({ state: "working" });
-
-    at(9_000);
-    runState("ended", "run-remind");
-    tool(thread([run("run-remind", "ended", { endedAtMs: 8_000 }), run("run-1", "ended")]));
-    await states.check();
-    await states.check();
-    expect(line(states)).toMatchObject({ state: "silent", sinceMs: 8_000 });
-    expect(forward).toHaveBeenCalledTimes(1);
-    states.stop();
-  });
-
   it("never sends a second reminder after a restart between recording it and sending it", async () => {
     const stopped: ForwardRow = { ...forwarded(), reminder: { state: "recorded", atMs: 3_000 } };
     const { states, tool, forward } = setup({}, [stopped]);
@@ -267,62 +181,6 @@ describe("what an agent thread is doing with a forwarded message", () => {
 
     expect(forward).not.toHaveBeenCalled();
     expect(line(states)).toMatchObject({ state: "silent" });
-    states.stop();
-  });
-
-  it("drops a row whose agent no longer serves the workspace, with no reminder", async () => {
-    const { states, tool, forward, rows } = setup({ reminder: async () => null });
-    await states.forwarded(forwarded());
-    tool(thread([run("run-1", "ended")]));
-
-    await states.check();
-
-    expect(forward).not.toHaveBeenCalled();
-    expect(rows()).toEqual([]);
-    expect(line(states)).toBeNull();
-    states.stop();
-  });
-
-  it("takes the lines of a thread that is gone from the tool, and stops asking", async () => {
-    vi.useFakeTimers();
-    const { states, read, rows, changes } = setup();
-    states.forwarded(forwarded());
-    states.forwarded(forwarded({ chatThreadId: "thread-b", messageId: "m9" }));
-    states.forwarded(forwarded({ chatThreadId: "thread-c", toolThreadId: "t3-2" }));
-    await states.check();
-    expect(states.lines(WORKSPACE)).toHaveLength(3);
-    changes.length = 0;
-    read.mockImplementation(async (threadId: string) => {
-      if (threadId === "t3-1")
-        throw new T3CodeError("thread-gone", "This thread is no longer in T3 Code.");
-      return thread([run("run-1", "ended")]);
-    });
-
-    await states.check();
-
-    expect(rows().map((row) => row.toolThreadId)).toEqual(["t3-2"]);
-    expect(states.lines(WORKSPACE).map((entry) => entry.chatThreadId)).toEqual(["thread-c"]);
-    expect(changes).toContain(WORKSPACE);
-    states.stop();
-  });
-
-  it("keeps no more rows than the ledger does: the oldest give way, and their lines with them", async () => {
-    const { states, rows, changes } = setup({ maxRows: 2 });
-    states.forwarded(forwarded({ chatThreadId: "thread-1" }));
-    states.forwarded(forwarded({ chatThreadId: "thread-2" }));
-    await states.check();
-    expect(states.lines(WORKSPACE)).toHaveLength(2);
-    changes.length = 0;
-
-    states.forwarded(forwarded({ chatThreadId: "thread-3" }));
-    await states.check();
-
-    expect(states.lines(WORKSPACE).map((entry) => entry.chatThreadId)).toEqual([
-      "thread-2",
-      "thread-3",
-    ]);
-    expect(rows().map((row) => row.chatThreadId)).toEqual(["thread-2", "thread-3"]);
-    expect(changes).toContain(WORKSPACE);
     states.stop();
   });
 

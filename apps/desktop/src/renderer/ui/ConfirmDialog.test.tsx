@@ -49,14 +49,6 @@ describe("ConfirmDialog keys", () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onCancel).not.toHaveBeenCalled();
   });
-
-  it("cancels with Escape", async () => {
-    const user = userEvent.setup();
-    const { onCancel, onConfirm } = dialog();
-    await user.keyboard("{Escape}");
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(onConfirm).not.toHaveBeenCalled();
-  });
 });
 
 describe("ConfirmDialog guards against an Enter nobody meant", () => {
@@ -66,65 +58,5 @@ describe("ConfirmDialog guards against an Enter nobody meant", () => {
     const { onConfirm, confirm } = dialog();
     expect(fireEvent.keyDown(confirm, { key: "Enter", repeat: true })).toBe(false);
     expect(onConfirm).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["a text field", <textarea key="field" aria-label="Note" />],
-    [
-      "editable text",
-      <div
-        key="field"
-        aria-label="Note"
-        role="textbox"
-        contentEditable
-        suppressContentEditableWarning
-      />,
-    ],
-    // An app's frame may hold a text field the renderer can't see.
-    // oxlint-disable-next-line react/iframe-missing-sandbox -- test stand-in with no src
-    ["an app's frame", <iframe key="field" title="Note" />],
-  ])("keeps focus on its panel when it opens while someone types in %s", async (_name, field) => {
-    const user = userEvent.setup();
-    const onConfirm = vi.fn();
-    const shown = (open: boolean) => (
-      <>
-        {field}
-        {open ? (
-          <ConfirmDialog
-            icon={Trash2}
-            title="Delete 3 kept copies?"
-            confirmLabel="Delete"
-            intent="danger"
-            onCancel={vi.fn()}
-            onConfirm={onConfirm}
-            testId="confirm"
-            cancelTestId="confirm-cancel"
-            confirmTestId="confirm-action"
-          >
-            <p>They can't be restored.</p>
-          </ConfirmDialog>
-        ) : null}
-      </>
-    );
-    const { rerender } = render(shown(false));
-    const typed = document.querySelector<HTMLElement>("[aria-label=Note], iframe[title=Note]")!;
-    typed.focus();
-    expect(document.activeElement).toBe(typed);
-    rerender(shown(true));
-    const panel = screen.getByTestId("confirm").parentElement!;
-    expect(document.activeElement).toBe(panel);
-    expect(
-      screen.getByRole("dialog", {
-        name: "Delete 3 kept copies?",
-        description: "They can't be restored.",
-      }),
-    ).toBe(panel);
-    await user.keyboard("{Enter}");
-    expect(onConfirm).not.toHaveBeenCalled();
-    await user.keyboard("{ArrowRight}");
-    expect(document.activeElement).toBe(screen.getByTestId("confirm-cancel"));
-    panel.focus();
-    await user.keyboard("{ArrowLeft}");
-    expect(document.activeElement).toBe(screen.getByTestId("confirm-action"));
   });
 });

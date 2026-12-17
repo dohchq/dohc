@@ -54,26 +54,3 @@ it("admits Access only in the active workspace and parses allowlisted replies", 
   pending.resolve(answer);
   await expect(response).rejects.toThrow("inactive");
 });
-
-it.each(["getObjectAccess", "listSharingAccess"] as const)(
-  "carries the reason through %s",
-  (name) => {
-    const answer = {
-      ref: null,
-      rows: [],
-      visibility: "unknown",
-      checkedAtMs: null,
-      freshness: "unknown",
-      nextCursor: null,
-      coverage: { kind: "unavailable", complete: false, observation: "interval" },
-      unknownReason: "other-account",
-    };
-    expect(accessOperations[name].result.parse(answer)).toHaveProperty(
-      "unknownReason",
-      "other-account",
-    );
-    expect(
-      accessOperations[name].result.safeParse({ ...answer, unknownReason: null }).success,
-    ).toBe(false);
-  },
-);

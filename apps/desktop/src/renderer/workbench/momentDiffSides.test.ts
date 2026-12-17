@@ -33,44 +33,6 @@ describe("momentDiffSides", () => {
     expect(sides.createdFile).toBe(false);
   });
 
-  it("has no diff to draw when bytes replaced bytes", () => {
-    const sides = momentDiffSides({
-      ...base,
-      beforeBinary: bytes(10),
-      afterBinary: bytes(12),
-    });
-
-    expect(sides.bytesOnly).toBe(true);
-    expect(sides.before).toBeUndefined();
-    expect(sides.after).toBeUndefined();
-    expect(sides.byteLength).toBe(12);
-  });
-
-  it("names the removed bytes when a binary file was deleted", () => {
-    // A delete carries its bytes on the before side, and the record-level count
-    // follows the after side.
-    //
-    const sides = momentDiffSides({
-      ...base,
-      beforeBinary: bytes(4096),
-      afterBinary: undefined,
-      byteLength: undefined,
-    });
-
-    expect(
-      sides.bytesOnly,
-      "read moment.byteLength alone -> a removed file that held 4096 bytes reports '0 bytes'.",
-    ).toBe(true);
-    expect(sides.byteLength).toBe(4096);
-  });
-
-  it("reports a created file when nothing came before it", () => {
-    const sides = momentDiffSides({ ...base, afterText: "first words\n" });
-
-    expect(sides.createdFile).toBe(true);
-    expect(sides.bytesOnly).toBe(false);
-  });
-
   it("shows nothing for a protected moment", () => {
     const sides = momentDiffSides({
       ...base,

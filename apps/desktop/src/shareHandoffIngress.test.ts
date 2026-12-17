@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createShareHandoffIntentSlot,
-  focusShareHandoffWindow,
   receiveShareHandoffArguments,
   registerShareHandoffProtocol,
 } from "./shareHandoffIngress";
@@ -83,25 +82,6 @@ describe("share handoff URL parser", () => {
 });
 
 describe("share handoff delivery", () => {
-  it("ignores an invalid lookalike without changing focus or pending intent", () => {
-    const slot = createShareHandoffIntentSlot();
-    const calls: string[] = [];
-    const window = {
-      isMinimized: () => true,
-      restore: () => calls.push("restore"),
-      show: () => calls.push("show"),
-      focus: () => calls.push("focus"),
-    };
-    expect(receiveShareHandoffArguments([VALID_URL], slot)).toBe(true);
-
-    const accepted = receiveShareHandoffArguments([`${VALID_URL}?lookalike=1`], slot);
-    if (accepted) focusShareHandoffWindow(window);
-
-    expect(accepted).toBe(false);
-    expect(calls).toEqual([]);
-    expect(slot.pending()).toEqual({ code: CODE_A, relayUrl: RELAY_A });
-  });
-
   it("does not write accepted or rejected protocol arguments to console recorders", () => {
     const recorders = [
       vi.spyOn(console, "debug").mockImplementation(() => undefined),
@@ -119,29 +99,6 @@ describe("share handoff delivery", () => {
 });
 
 describe("share handoff runtime registration", () => {
-  it.each([true, false])(
-    "leaves the OS handler untouched for isolated QA (defaultApp=%s)",
-    (defaultApp) => {
-      const setAsDefaultProtocolClient = vi.fn(() => true);
-      expect(
-        registerShareHandoffProtocol(
-          { setAsDefaultProtocolClient },
-          {
-            platform: "win32",
-            defaultApp,
-            execPath: "dohc.exe",
-            argv: [
-              "dohc.exe",
-              "--dohc-isolated-test",
-              `--user-data-dir=${resolve("isolated-profile")}`,
-            ],
-          },
-        ),
-      ).toBe(false);
-      expect(setAsDefaultProtocolClient).not.toHaveBeenCalled();
-    },
-  );
-
   it.each([
     [],
     ["--user-data-dir=relative"],

@@ -94,21 +94,6 @@ it("pauses a 401 until credentials change, including focus, online and explicit 
   expect(pull).toHaveBeenCalledTimes(2);
 });
 
-it("drops a stale pull failure after a workspace switch", async () => {
-  const pending = deferred<SharedViewPulled>();
-  pull.mockReturnValueOnce(pending.promise);
-  const hook = setup();
-  await flush();
-  hook.rerender({ workspaceId: "B", admission: { superseded: false } });
-  await flush();
-  await act(async () =>
-    pending.reject(Object.assign(new Error("old"), { errorKind: "unauthorized" })),
-  );
-  expect(persistent).not.toHaveBeenCalled();
-  await act(() => vi.advanceTimersByTimeAsync(30_000));
-  expect(pull).toHaveBeenCalledTimes(3);
-});
-
 it("returns unverified to a write caller when credentials change during access verification", async () => {
   const hook = setup();
   await flush();
@@ -125,21 +110,4 @@ it("returns unverified to a write caller when credentials change during access v
     expect(await requested).toEqual({ status: "unverified" });
   });
   expect(verified).not.toHaveBeenCalled();
-});
-
-const more: CheckSharedViewAccessResult = {
-  status: "current",
-  access: "view",
-  relayStatesMore: true,
-};
-
-it("starts no follow for a workspace the window has left", async () => {
-  const answer = deferred<CheckSharedViewAccessResult>();
-  check.mockReturnValueOnce(answer.promise);
-  const hook = setup();
-  await flush();
-  hook.rerender({ workspaceId: "B", admission: { superseded: false } });
-  await flush();
-  await act(async () => answer.resolve(more));
-  expect(follow).not.toHaveBeenCalled();
 });

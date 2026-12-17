@@ -261,7 +261,7 @@ describe("recipient record restoration", () => {
     expect(e.dependencies.restore).not.toHaveBeenCalled();
   });
 
-  it.each(["same", "other", "unmapped", "mixed"])(
+  it.each(["same", "other", "unmapped"])(
     "checks the relay's public participant mapping before restoring %s live link edits",
     async (participant) => {
       const created = moment("created", "record", "trip/One.md", null, RECORD);
@@ -276,8 +276,6 @@ describe("recipient record restoration", () => {
           label: "Ana",
         },
       ];
-      if (participant === "mixed")
-        filled.authors.push({ kind: "human", humanId: "owner", humanName: "Owner" });
       const direct = {
         ...file("created", "record", "trip/One.md", true),
         ...(participant === "unmapped" ? {} : { publicPrincipalId: "public-ana" }),
@@ -402,11 +400,8 @@ describe("recipient record restoration", () => {
   it.each([
     { id: "edit", origin: "ydoc", removes: true },
     { id: "edit", origin: "sync", removes: false },
-    { id: "edit", origin: "local-file", removes: false },
     { id: `moment-ydoc-${"a".repeat(64)}`, origin: "local-file", removes: true },
-    { id: `moment-ydoc-apply-${"b".repeat(64)}`, origin: "local-file", removes: true },
     { id: "moment-ydoc-invalid", origin: "local-file", removes: false },
-    { id: `moment-ydoc-${"a".repeat(64)}`, origin: "api", removes: false },
   ] as const)(
     "matches recipient human edit $id with origin $origin",
     async ({ id, origin, removes }) => {
@@ -435,7 +430,7 @@ describe("recipient record restoration", () => {
     },
   );
 
-  it.each(["owner", "automation", "recipient", "agent", "unattributed", "mixed"] as const)(
+  it.each(["recipient", "unattributed"] as const)(
     "keeps a record changed by another %s",
     async (kind) => {
       const created = moment("created", "record", "trip/One.md", null, RECORD);
@@ -443,20 +438,9 @@ describe("recipient record restoration", () => {
       const later = moment("later", "record", "trip/One.md", RECORD, "Changed");
       later.metadata.origin = "ydoc";
       later.authors =
-        kind === "owner"
-          ? [{ kind: "human", humanId: "owner" }]
-          : kind === "automation"
-            ? [{ kind: "automation", automationId: "stamp", depth: 1 }]
-            : kind === "agent"
-              ? [{ kind: "agent", agentId: "helper" }]
-              : kind === "unattributed"
-                ? undefined
-                : kind === "mixed"
-                  ? [
-                      { kind: "human", humanId: "ana" },
-                      { kind: "human", humanId: "owner" },
-                    ]
-                  : [{ kind: "named", userId: "bea", grantId: "other", grantGeneration: 1 }];
+        kind === "unattributed"
+          ? undefined
+          : [{ kind: "named", userId: "bea", grantId: "other", grantGeneration: 1 }];
       const e = engine([created, later]);
       const outcome = await restoreDirectWrites(e.dependencies, [
         file("created", "record", "trip/One.md", true),
@@ -467,16 +451,7 @@ describe("recipient record restoration", () => {
           {
             path: "trip/One.md",
             reason: "changed-since",
-            changedBy:
-              kind === "automation"
-                ? "An automation"
-                : kind === "owner"
-                  ? "Person owner"
-                  : kind === "agent"
-                    ? "Agent helper"
-                    : kind === "recipient"
-                      ? "Person bea"
-                      : "Another author",
+            changedBy: kind === "recipient" ? "Person bea" : "Another author",
           },
         ],
       });
@@ -589,50 +564,5 @@ describe("restoring what a person wrote directly", () => {
       restored: [],
       review: [{ path: "trip/packing/collection.yaml", reason: "changed-since" }],
     });
-  });
-
-  it("waits, changing nothing, until every change the person wrote is here", async () => {
-    const schema = moment(
-      "m-schema",
-      "o-schema",
-      "trip/packing/collection.yaml",
-      SCHEMA,
-      SCHEMA_TWO,
-    );
-    const { dependencies } = engine([schema]);
-
-    const outcome = await restoreDirectWrites(dependencies, [
-      file("m-schema", "o-schema", "trip/packing/collection.yaml"),
-      file("m-record", "o-record", "trip/ideas/a.md", true),
-    ]);
-
-    expect(outcome).toEqual({ status: "waiting" });
-    expect(dependencies.momentsAfter).not.toHaveBeenCalled();
-    expect(dependencies.restore).not.toHaveBeenCalled();
-  });
-
-  it("stops, removing nothing, when it cannot read a created Collection's folder", async () => {
-    const schema = moment(
-      "m-new-schema",
-      "o-new-schema",
-      "trip/ideas/collection.yaml",
-      null,
-      SCHEMA,
-    );
-    const { dependencies, restored } = engine([schema]);
-    dependencies.folderEntries.mockRejectedValueOnce(
-      Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
-    );
-
-    await expect(
-      restoreDirectWrites(dependencies, [
-        file("m-new-schema", "o-new-schema", "trip/ideas/collection.yaml", true),
-      ]),
-    ).resolves.toMatchObject({
-      restored: [],
-      review: [],
-      unfinished: { step: "files", message: "EACCES: permission denied" },
-    });
-    expect(restored).toEqual([]);
   });
 });

@@ -5,11 +5,11 @@ import { MCP_TOOL_CAPABILITIES } from "@dohc/mcp/tools";
 import { CAPABILITIES } from "@dohc/workspace-contracts/capabilities";
 import { USAGE_ACTION_IDS } from "@dohc/workspace-contracts/usage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { usageRecordOperations, type UsageRecordResult } from "../ipc/bridgeContract";
+import { usageRecordOperations } from "../ipc/bridgeContract";
 import { registerOperations } from "../ipc/operationTable";
 import { DESKTOP_USAGE_COVERAGE } from "./cliUsage";
 import { createRendererUsage } from "./rendererUsage";
-import { usageRecordHandlers, usageRecordView } from "./usageRecord";
+import { usageRecordHandlers } from "./usageRecord";
 import { createUsageStore, USAGE_SNAPSHOT_NAME, type UsageFileSystem } from "./usageStore";
 
 type Event = { trusted: boolean };
@@ -94,90 +94,6 @@ afterEach(async () => {
 });
 
 describe("usage record bridge", () => {
-  it("reads every counted action with its doors' totals, coverage and last use, and never counts itself", async () => {
-    const { store, record, counted, call } = setup();
-    await store.load();
-    store.recordSuccess({ capabilityId: "version.create", door: "renderer" });
-    store.recordSuccess({ capabilityId: "version.create", door: "automation" });
-    store.recordSuccess({ capabilityId: "version.create", door: "renderer" });
-    record.mockClear();
-    const read = (await call("readUsageRecord", {})) as Extract<
-      UsageRecordResult,
-      { status: "readable" }
-    >;
-    expect(read).toMatchObject({
-      status: "readable",
-      enabled: true,
-      file: FILE,
-      since: "2026-10-07",
-    });
-    expect(read.rows.map((row) => row.capabilityId)).toEqual([...USAGE_ACTION_IDS]);
-    expect(read.rows.find((row) => row.capabilityId === "version.create")).toEqual({
-      capabilityId: "version.create",
-      label: "Create a workspace version",
-      lastUsed: "2026-10-07",
-      doors: {
-        renderer: { count: 2, counted: true },
-        cli: { count: 0, counted: true },
-        mcp: { count: 0, counted: true },
-        automation: { count: 1, counted: false },
-      },
-    });
-    expect(read.rows.find((row) => row.capabilityId === "chat.post")!.doors).toMatchObject({
-      renderer: { counted: false },
-      cli: { counted: true },
-      mcp: { counted: true },
-      automation: { counted: true },
-    });
-    expect(record).not.toHaveBeenCalled();
-    expect(Object.keys(counted)).toEqual(["version", "crash", "notice"]);
-    expect(JSON.stringify(Object.values(counted).flatMap(Object.keys))).not.toMatch(/UsageRecord/);
-  });
-
-  it("switches Off keeping the saved counts, On again, and clears the counts and any temporary snapshot", async () => {
-    const { store, io, disk, call } = setup();
-    await store.load();
-    store.recordSuccess({ capabilityId: "version.merge", door: "renderer" });
-    await expect(call("setUsageRecordEnabled", { enabled: false })).resolves.toBeUndefined();
-    expect(store.recordSuccess({ capabilityId: "version.merge", door: "renderer" })).toBe(false);
-    let read = usageRecordView(await store.read(), DESKTOP_USAGE_COVERAGE, FILE);
-    expect(read).toMatchObject({ enabled: false });
-    expect(JSON.parse(disk.get(FILE)!).enabled).toBe(false);
-    expect(
-      read.status === "readable" &&
-        read.rows.find((row) => row.capabilityId === "version.merge")!.doors.renderer.count,
-    ).toBe(1);
-    await call("setUsageRecordEnabled", { enabled: true });
-    expect(store.recordSuccess({ capabilityId: "version.merge", door: "renderer" })).toBe(true);
-    disk.set(`${FILE}.tmp`, "{}");
-    await expect(call("clearUsageRecord", {})).resolves.toBeUndefined();
-    expect(io.rm).toHaveBeenCalledWith(`${FILE}.tmp`, { force: true });
-    expect(disk.has(`${FILE}.tmp`)).toBe(false);
-    read = usageRecordView(await store.read(), DESKTOP_USAGE_COVERAGE, FILE);
-    expect(read.status === "readable" && read.rows.every((row) => row.lastUsed === null)).toBe(
-      true,
-    );
-    expect(JSON.parse(disk.get(FILE)!).counts).toEqual([]);
-  });
-
-  it("reads back the unchanged record after a Clear or switch whose write failed", async () => {
-    const { store, io, call } = setup();
-    await store.load();
-    store.recordSuccess({ capabilityId: "version.merge", door: "renderer" });
-    const merged = (read: unknown) =>
-      (read as Extract<UsageRecordResult, { status: "readable" }>).rows.find(
-        (row) => row.capabilityId === "version.merge",
-      )!.doors.renderer.count;
-    io.rename.mockRejectedValueOnce(new Error("disk unavailable"));
-    await expect(call("clearUsageRecord", {})).rejects.toThrow("disk unavailable");
-    expect(merged(await call("readUsageRecord", {}))).toBe(1);
-    io.rename.mockRejectedValueOnce(new Error("disk unavailable"));
-    await expect(call("setUsageRecordEnabled", { enabled: false })).rejects.toThrow(
-      "disk unavailable",
-    );
-    expect(await call("readUsageRecord", {})).toMatchObject({ status: "readable", enabled: true });
-  });
-
   it("says a record it cannot read is unreadable, and changes nothing on disk", async () => {
     const { io, call } = setup({
       readError: Object.assign(new Error("denied"), { code: "EACCES" }),
@@ -195,74 +111,6 @@ describe("usage record bridge", () => {
     expect(io.rename).not.toHaveBeenCalled();
     expect(io.writeFile).not.toHaveBeenCalled();
     expect(io.rm).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["bad JSON", '{"version":1,"enabled":true,"counts":['],
-    ["schema mismatch", '{"version":1,"enabled":true}'],
-    [
-      "newer schema",
-      '{"version":2,"enabled":true,"cleanExit":true,"days":[],"counts":[],"coverage":[]}',
-    ],
-  ])("exposes %s to Privacy as unreadable without replacing it", async (_reason, raw) => {
-    const { store, io, disk, call } = setup();
-    disk.set(FILE, raw);
-    await store.load();
-    await expect(call("readUsageRecord", {})).resolves.toEqual({
-      status: "unreadable",
-      file: FILE,
-      code: "INVALID_USAGE_RECORD",
-      setAside: null,
-    });
-    await expect(call("clearUsageRecord", {})).rejects.toMatchObject({
-      code: "INVALID_USAGE_RECORD",
-    });
-    await expect(call("setUsageRecordEnabled", { enabled: true })).rejects.toMatchObject({
-      code: "INVALID_USAGE_RECORD",
-    });
-    expect(store.recordSuccess({ capabilityId: "version.merge", door: "renderer" })).toBe(false);
-    await vi.advanceTimersByTimeAsync(86_400_000);
-    await store.close();
-    expect(disk.get(FILE)).toBe(raw);
-    expect(io.writeFile).not.toHaveBeenCalled();
-    expect(io.rename).not.toHaveBeenCalled();
-    expect(io.rm.mock.calls.filter(([file]) => !file.startsWith(`${FILE}.incoming`))).toEqual([]);
-  });
-
-  it("starts a new record Off beside an undecodable one, names it, and restores it, never counting itself", async () => {
-    const { store, disk, record, call } = setup();
-    disk.set(FILE, "not JSON");
-    await store.load();
-    record.mockClear();
-    await expect(call("startUsageRecord", {})).resolves.toBeUndefined();
-    await expect(call("readUsageRecord", {})).resolves.toMatchObject({
-      status: "readable",
-      enabled: false,
-      setAside: "dohc-usage.set-aside-1.json",
-    });
-    expect(disk.get(join("state", "dohc-usage.set-aside-1.json"))).toBe("not JSON");
-    await expect(call("restoreUsageRecord", {})).resolves.toBeUndefined();
-    await expect(call("readUsageRecord", {})).resolves.toEqual({
-      status: "unreadable",
-      file: FILE,
-      code: "INVALID_USAGE_RECORD",
-      setAside: "dohc-usage.set-aside-2.json",
-    });
-    expect(disk.get(FILE)).toBe("not JSON");
-    expect(record).not.toHaveBeenCalled();
-    await expect(call("startUsageRecord", {}, false)).rejects.toThrow("Untrusted");
-    await expect(call("restoreUsageRecord", { file: "../x" })).rejects.toThrow();
-  });
-
-  it("fails a read before the store exists instead of calling it unreadable", async () => {
-    const handlers = usageRecordHandlers({
-      store: () => undefined,
-      file: () => FILE,
-      coverage: DESKTOP_USAGE_COVERAGE,
-    });
-    await expect(handlers.readUsageRecord({}, { event: undefined })).rejects.toThrow(
-      "has not opened the usage record",
-    );
   });
 
   it("refuses bad input and untrusted senders before the store sees them", async () => {

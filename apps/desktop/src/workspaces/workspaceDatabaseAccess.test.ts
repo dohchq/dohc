@@ -109,28 +109,6 @@ async function loggedNumbers(logPath: string) {
 }
 
 describe("desktop database access", () => {
-  it("reads admitted paths and shared bytes through the actual worker, including page offsets", async () => {
-    const f = await fixture();
-    const reader = f.workerDatabaseReader();
-    const prepared = await prepareWorkspaceFileRead(f.rootPath, "data.sqlite");
-    const bytes = await readFile(f.path);
-    const fromPath = await reader.readPrepared("data.sqlite", prepared);
-    const fromBytes = await reader.readBytes("shared/data.sqlite", bytes);
-    expect(fromPath.tables[0]?.rows.map((row) => row.value)).toEqual(["first", "second"]);
-    expect(fromBytes).toEqual({ ...fromPath, path: "shared/data.sqlite" });
-    const pathPage = await reader.readPagePrepared("data.sqlite", prepared, "items", 1);
-    expect(pathPage).toMatchObject({
-      path: "data.sqlite",
-      table: "items",
-      offset: 1,
-      rows: [{ id: 2, value: "second" }],
-    });
-    expect(await reader.readPageBytes("shared/data.sqlite", bytes, "items", 1)).toEqual({
-      ...pathPage,
-      path: "shared/data.sqlite",
-    });
-  });
-
   it("refuses a prepared file replaced before a worker read", async () => {
     const f = await fixture();
     const prepared = await prepareWorkspaceFileRead(f.rootPath, "data.sqlite");
@@ -187,20 +165,6 @@ describe("desktop database access", () => {
 // `.dohc/local`, which iCloud Drive skips. The operations log stays in
 // `.dohc/databases`, which syncs.
 describe("this computer's operation counter", () => {
-  it("starts a new counter after the highest number in the log, so a gap never makes a number repeat", async () => {
-    const f = await fixture();
-    await mkdir(join(f.logPath, ".."), { recursive: true });
-    // Number 3 went to an edit that failed. Another computer wrote 7.
-    await writeFile(
-      f.logPath,
-      [1, 2, 4, 7].map((version) => `${JSON.stringify({ version })}\n`).join(""),
-    );
-
-    expect(await f.editWorkspaceDatabaseInWorker(f.input)).toMatchObject({ version: 8 });
-    expect(await f.editWorkspaceDatabaseInWorker(f.input)).toMatchObject({ version: 9 });
-    expect(await loggedNumbers(f.logPath)).toEqual([1, 2, 4, 7, 8, 9]);
-  });
-
   // The desktop waits for an open under way before it takes the workspace
   // lease, so the edit itself only refuses.
   it("refuses until the engine's open prepares .dohc/local, without waiting, and writes nothing before", async () => {

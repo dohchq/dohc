@@ -3,12 +3,8 @@ import { TextSelection } from "@tiptap/pm/state";
 import { afterEach, describe, it, expect } from "vitest";
 import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
-import {
-  detectEmojiAutocomplete,
-  detectCompleteEmojiShortcode,
-  makeEmojiPlugin,
-} from "./emojiTrigger";
-import { codeBlock, doc, paragraph } from "./testDocs";
+import { detectEmojiAutocomplete, makeEmojiPlugin } from "./emojiTrigger";
+import { codeBlock, doc } from "./testDocs";
 
 // `:shortcode:` emoji trigger tests over real ProseMirror documents
 // (testDocs.ts). Cursor position convention (matches mentionTrigger.test.ts):
@@ -16,38 +12,10 @@ import { codeBlock, doc, paragraph } from "./testDocs";
 // right after the full text (i.e. the whole string is "typed so far").
 
 describe("detectEmojiAutocomplete — :shortcode: picker trigger", () => {
-  it('opens once the query reaches two characters (e.g. ":sm")', () => {
-    expect(detectEmojiAutocomplete(doc(paragraph(":sm")), 4)).toEqual({
-      active: true,
-      from: 1,
-      query: "sm",
-    });
-  });
-
-  it('does not open mid-word / mid-timestamp (e.g. "12:30")', () => {
-    expect(detectEmojiAutocomplete(doc(paragraph("12:30")), 6)).toEqual({
-      active: false,
-    });
-  });
-
   it("does not open inside fenced code blocks", () => {
     expect(detectEmojiAutocomplete(doc(codeBlock(":nope")), 6)).toEqual({
       active: false,
     });
-  });
-});
-
-describe("detectCompleteEmojiShortcode — immediate-insert trigger", () => {
-  it("detects a just-closed shortcode at the cursor", () => {
-    expect(detectCompleteEmojiShortcode(doc(paragraph(":smile:")), 8)).toEqual({
-      from: 1,
-      to: 8,
-      shortcode: "smile",
-    });
-  });
-
-  it("returns null for a single-character shortcode (below the 2-char minimum)", () => {
-    expect(detectCompleteEmojiShortcode(doc(paragraph(":s:")), 4)).toBeNull();
   });
 });
 

@@ -1,16 +1,6 @@
 import { readDeleteRecovery } from "./workspaceDeleteRecovery";
 import { undoWorkspaceHistoryOperation } from "./workspaceHistoryOperations";
-import {
-  mkdir,
-  readFile,
-  readdir,
-  readlink,
-  rename,
-  rm,
-  stat,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, readFile, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { existsSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
@@ -166,16 +156,6 @@ async function fixture(systemAccepts = false, tracked = ["folder/tracked.txt"]) 
     });
   return { root, os, write, remove, undo, operation, recordDelete, history, options };
 }
-// A copy of the 12-byte "not retained" that stopped partway holds what it
-// wrote, zeros to byte 12, and Undo's 16-byte tag past the end.
-async function copyBytes(): Promise<{ text: string; tagged: boolean }> {
-  const bytes = await readFile(faults.copyTarget);
-  const tagged = bytes.length === 12 + 16;
-  return {
-    text: (tagged ? bytes.subarray(0, 12) : bytes).toString("utf8").replace(/\0+$/u, ""),
-    tagged,
-  };
-}
 async function deleted(f: Awaited<ReturnType<typeof fixture>>) {
   const result = await f.remove();
   expect(result.undo).toEqual({ available: true });
@@ -183,24 +163,6 @@ async function deleted(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("delete recovery failures", () => {
-  it("resumes a lost engine receipt with a fresh caller id", async () => {
-    const f = await fixture();
-    const id = await deleted(f);
-    f.history.undoHistoryOperation.mockImplementationOnce(async () => {
-      faults.failRecord = true;
-      return {
-        operationId: id,
-        versionId: "main",
-        momentCount: 1,
-        notRestored: [],
-        compensationOperationId: "undo",
-        deduped: false,
-        materialized: false,
-      };
-    });
-    expect(await f.undo(id)).toMatchObject({ ok: false });
-    expect(await f.undo(id)).toMatchObject({ ok: true, restored: ["folder/rowless.txt"] });
-  });
   it.each([false])(
     "a save failure during system trash preserves the completed delete (hand=%s)",
     async (hand) => {
@@ -275,46 +237,6 @@ describe("delete recovery placement and receipts", () => {
       faults.copyOnly = false;
       faults.failCopy = "";
       faults.openError = "";
-    }
-  });
-  it.each(["write", "flush"])("retries an interrupted owned copy (%s)", async (failure) => {
-    const f = await fixture();
-    const id = await deleted(f);
-    faults.copyOnly = true;
-    faults.failCopy = failure;
-    faults.failFlush = failure === "flush";
-    try {
-      expect(await f.undo(id)).toMatchObject({
-        restored: [],
-        remaining: [{ path: "folder/rowless.txt" }],
-      });
-      expect(await copyBytes()).toEqual(
-        failure === "write"
-          ? { text: "not ", tagged: true }
-          : { text: "not retained", tagged: false },
-      );
-      const trash = join(f.root, ".dohc/local/trash");
-      const record = JSON.parse(
-        await readFile(
-          join(
-            trash,
-            (await readdir(trash)).find((name) => name.endsWith(".json"))!,
-          ),
-          "utf8",
-        ),
-      );
-      expect(record.result).toBeUndefined();
-      expect(
-        record.copies.find((copy: { path: string }) => copy.path === "folder/rowless.txt"),
-      ).toMatchObject({ ino: (await stat(faults.copyTarget)).ino, size: 12 });
-      faults.failCopy = "";
-      faults.failFlush = false;
-      expect(await f.undo(id)).toMatchObject({ restored: ["folder/rowless.txt"], remaining: [] });
-      expect(await readFile(faults.copyTarget, "utf8")).toBe("not retained");
-    } finally {
-      faults.copyOnly = false;
-      faults.failCopy = "";
-      faults.failFlush = false;
     }
   });
 

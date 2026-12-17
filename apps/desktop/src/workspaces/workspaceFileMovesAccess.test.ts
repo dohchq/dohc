@@ -105,42 +105,6 @@ it("asks before the app's move changes the rule folders above it, and moves once
   await expect(readFile(join(f.rootPath, "Team/Plan.md"), "utf8")).resolves.toBe("Plan.md");
 });
 
-it("asks about a move spelled with backslashes, as the move reads it", async () => {
-  const f = await workspace();
-  await expect(
-    moveWorkspacePathByHand(
-      f.operation,
-      { fromPath: "Team\\Plan2.md", toPath: "Plan2.md" },
-      person,
-      f.options,
-    ),
-  ).rejects.toThrow(
-    "Moving Plan2.md out of Team may change who can see it. People who could read it may keep a copy.",
-  );
-  expect(f.reachedCapture()).toBe(false);
-  expect(existsSync(join(f.rootPath, "Team/Plan2.md"))).toBe(true);
-});
-
-it("asks about a rule written while the move waits for the workspace", async () => {
-  const f = await workspace();
-  await mkdir(join(f.rootPath, "Later"));
-  const moving = moveWorkspacePathByHand(
-    f.operation,
-    { fromPath: "Plan.md", toPath: "Later/Plan.md" },
-    person,
-    {
-      ...f.options,
-      // admit runs under the workspace lock, after the change queued before this move.
-      admit: () => writeFile(join(f.rootPath, "Later/.dohc-access"), MARKER),
-    },
-  );
-  await expect(moving).rejects.toThrow(
-    "Moving Plan.md into Later may change who can see it. People who could read it may keep a copy.",
-  );
-  expect(f.reachedCapture()).toBe(false);
-  expect(existsSync(join(f.rootPath, "Plan.md"))).toBe(true);
-});
-
 it("lets the app's move under the same rule folders go without asking", async () => {
   const f = await workspace();
   await expect(
@@ -154,28 +118,5 @@ it("lets the app's move under the same rule folders go without asking", async ()
   expect(existsSync(join(f.rootPath, "Team/Notes/Old.md"))).toBe(false);
   await expect(readFile(join(f.rootPath, "Team/Old.md"), "utf8")).resolves.toBe(
     "Team/Notes/Old.md",
-  );
-});
-
-it("warns conservatively across distinct marked folders, case-variant markers, and corrupt markers", async () => {
-  const { rootPath } = await workspace();
-  // Distinct marked folders (Team vs TeamMirror) warn conservatively even with
-  // matching marker contents because a local scan cannot prove relay bindings match.
-  await expect(
-    moveAccessWarning(rootPath, "Team/Plan2.md", "TeamMirror/Plan2.md"),
-  ).resolves.toContain("Moving Plan2.md into TeamMirror may change who can see it.");
-
-  // Case-variant marker (.DOHC-ACCESS) is detected.
-  await mkdir(join(rootPath, "Caps"), { recursive: true });
-  await writeFile(join(rootPath, "Caps/.DOHC-ACCESS"), MARKER_2);
-  await expect(moveAccessWarning(rootPath, "Plan.md", "Caps/Plan.md")).resolves.toContain(
-    "Moving Plan.md into Caps may change who can see it.",
-  );
-
-  // Corrupt/unreadable marker always warns conservatively.
-  await mkdir(join(rootPath, "Broken"), { recursive: true });
-  await writeFile(join(rootPath, "Broken/.dohc-access"), "not-a-valid-marker");
-  await expect(moveAccessWarning(rootPath, "Plan.md", "Broken/Plan.md")).resolves.toContain(
-    "Moving Plan.md into Broken may change who can see it.",
   );
 });

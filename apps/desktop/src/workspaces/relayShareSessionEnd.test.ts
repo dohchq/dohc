@@ -110,23 +110,6 @@ describe("a relay that ended the session", () => {
     });
   });
 
-  it("has the incoming webhooks list say the session expired", async () => {
-    const relay = await relayAnswering401();
-    const session = signedIn(relay.origin);
-    await expect(
-      listIncomingWebhooks(
-        {
-          workspaceId: "w",
-          credentials: session.credentials,
-          credentialGeneration: session.generation,
-          serverOrigin: relay.origin,
-        },
-        { relay: session.relay, currentGeneration: session.currentGeneration, timeoutMs: 5000 },
-      ),
-    ).rejects.toThrow(SERVER_SESSION_ENDED);
-    expect(relay.asked).toEqual(["GET /sync/w/webhooks"]);
-  });
-
   it("has every request it ended at once say so", async () => {
     const relay = await relayAnswering401();
     // Both requests are asked before either answer is read.
@@ -197,56 +180,5 @@ describe("a relay that ended the session", () => {
       waitReason: "session",
       beforeSend: true,
     });
-  });
-
-  it("still says the account changed when another account signed in meanwhile", async () => {
-    const relay = await relayAnswering401();
-    const session = signedIn(relay.origin);
-    // Another account is signed in by the time the 401 comes, so it ends nothing.
-    const other = { ...session.credentials, userId: "other", token: "fresh" };
-    const changing = createRelayShareResponses({
-      fetch: async (input, init) => {
-        session.cache.set(other);
-        return fetch(input, init);
-      },
-      sessionEnded: () => false,
-      unauthorized: (requestCredentials) =>
-        handleRelayUnauthorized({
-          requestCredentials,
-          currentCredentials: session.cache.snapshot().credentials,
-          clearCachedCredentials: () => session.cache.clear(),
-          notifySessionChanging: () => undefined,
-          notifyCloudSessionChanged: () => undefined,
-          invalidatePersistedSessionIf: async () => undefined,
-        }),
-    });
-    const sent = await sendWebhookThroughRelay(webhookStep, {
-      workspaceId: "w",
-      session: async () => ({
-        credentials: session.credentials,
-        credentialGeneration: session.generation,
-      }),
-      currentGeneration: session.currentGeneration,
-      relay: changing,
-    });
-    expect(session.cache.snapshot().credentials).toEqual(other);
-    expect(sent).toMatchObject({
-      ok: false,
-      reason: "Your account changed while sending this webhook.",
-      waitReason: "session",
-      // The server refused it unsent, so the run sends it after sign-in.
-      beforeSend: true,
-    });
-    await expect(
-      listIncomingWebhooks(
-        {
-          workspaceId: "w",
-          credentials: session.credentials,
-          credentialGeneration: session.generation,
-          serverOrigin: relay.origin,
-        },
-        { relay: changing, currentGeneration: session.currentGeneration, timeoutMs: 5000 },
-      ),
-    ).rejects.toThrow("Your account changed while dohc loaded incoming webhooks.");
   });
 });

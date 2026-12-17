@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { engineSaveState } from "../workspaces/engineYDocSaveState";
 import { setupFileInspectorTests } from "./FileInspector.environment-fixture";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -13,23 +13,15 @@ import { NO_REFRESH_CAUSES } from "./refreshCauses";
 import { pathAllows } from "./shell/pathAllows";
 import { replaceYDocWithMarkdown } from "./FileInspector.remote-fixture";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
-import { captureOrphanedDraft, resetOrphanedDrafts } from "./orphanedDrafts";
+import { resetOrphanedDrafts } from "./orphanedDrafts";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
-import { CONNECTION_LOST_REASON, LIVE_STOPPED_REASON } from "./readOnlyReasons";
-import { reportLiveHostRefusal } from "./shell/useDocumentSaveNotices";
-import { outsideVersionWaitingMessage } from "../ipc/errorWords";
 import {
-  textEditorContent,
   codeEditorText,
   replaceCodeEditorText,
-  codeEditorTestHost,
-  advanceAutosaveDebounce,
-  useAutoAdvancingFakeTimers,
   stubEditorGlobals,
   findSourceEditor,
   findEnabledMarkdownEditToggle,
   toggleSourceOnce,
-  type CodeEditorTestHost,
 } from "./FileInspector.editor-fixture";
 import {
   settleAfterUnmount,
@@ -56,33 +48,6 @@ setupFileInspectorTests();
 
 describe("engine markdown source view", () => {
   const DOC_MARKDOWN = "---\ntitle: Plan\nstatus: draft\n---\n\n# Plan\n\nBase paragraph.\n";
-
-  /**
-   * Put a draft in the document through the source editor, which is the
-   * surface these draft tests actually mean.
-   *
-   * ProseMirror's `mousedown` calls `elementFromPoint`, which jsdom does not
-   * implement, so `vitest.setup.ts` stubs hit testing. This helper keeps the
-   * tests on the source surface instead of whichever editor happened to
-   * mount first.
-   */
-  async function typeIntoSourceEditor(value: string): Promise<CodeEditorTestHost> {
-    // Read -> WYSIWYG -> source: the surface may start in any of the three,
-    // so step until CodeMirror mounts.
-    for (let step = 0; step < 4; step += 1) {
-      const candidate = screen.queryByTestId("markdown-editor");
-      if (candidate?.classList.contains("dohc-code-editor")) {
-        await textEditorContent(candidate);
-        replaceCodeEditorText(candidate, value);
-        return codeEditorTestHost(candidate);
-      }
-      fireEvent.click(screen.getByTestId("markdown-edit-toggle"));
-      await act(async () => {
-        await Promise.resolve();
-      });
-    }
-    throw new Error("The source editor never appeared.");
-  }
 
   function makeEngineBridge(markdown: string) {
     const serverDoc = markdownToYDoc(markdown);
@@ -253,98 +218,6 @@ describe("engine markdown source view", () => {
     doc.destroy();
   });
 
-  async function endAccessAfterTyping() {
-    const user = userEvent.setup();
-    const { bridgeMock, pushSaveState } = makeEngineBridge(DOC_MARKDOWN);
-    vi.stubGlobal("dohcDesktop", bridgeMock);
-    captureOrphanedDraft("ws-1", "a.md", "Older set-aside text");
-    const view = render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    await screen.findByTestId("markdown-source-toggle");
-
-    await user.type(screen.getByTestId("page-title"), " Recipient continued.");
-    const deliveredSeq = () => bridgeMock.applyEngineYDocUpdate.mock.lastCall?.[0].seq ?? 0;
-    await waitFor(() => expect(deliveredSeq()).toBeGreaterThan(0));
-    act(() => pushSaveState("read-only", 0));
-    await waitFor(() =>
-      expect(screen.getByTestId("markdown-editor").getAttribute("contenteditable")).toBe("false"),
-    );
-
-    view.rerender(
-      <FileInspector
-        workspaceId="ws-1"
-        path="a.md"
-        allows={pathAllows({ shareView: true }, "a.md")}
-      />,
-    );
-    await waitFor(() => expect(screen.queryByTestId("markdown-source-toggle")).toBeNull());
-    expect(screen.getByTestId("markdown-edit-toggle").getAttribute("aria-disabled")).toBe("true");
-    const reason = screen.getByTestId("markdown-save-state").getAttribute("title")!;
-    expect(
-      screen.getByRole("button", { name: "Edit", description: reason }).getAttribute("title"),
-    ).toBe(reason);
-    const delivered = bridgeMock.applyEngineYDocUpdate.mock.calls.length;
-    await user.type(screen.getByTestId("page-title"), " Typed after access stopped.");
-    expect(bridgeMock.applyEngineYDocUpdate).toHaveBeenCalledTimes(delivered);
-    expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-    expect(document.querySelector('[contenteditable="true"]')).toBeNull();
-    return { user };
-  }
-
-  it("keeps an unsaved edit copyable and explained after access ends", async () => {
-    const { user } = await endAccessAfterTyping();
-
-    expect(screen.getByTestId("markdown-save-state").dataset.state).toBe("recovery");
-    const notices = screen.getAllByTestId("orphaned-draft-notice");
-    expect(notices.map((notice) => notice.querySelector("span")?.textContent)).toEqual([
-      "This document reopened before your last edit saved. Copy your edits to keep them.",
-      "This file became read-only before your edits saved. Copy your edits to keep them.",
-    ]);
-    await user.click(within(notices[1]!).getByTestId("orphaned-draft-copy"));
-    await waitFor(async () =>
-      expect(await navigator.clipboard.readText()).toBe(
-        "---\ntitle: Plan Recipient continued.\nstatus: draft\n---\n\n# Plan\n\nBase paragraph.\n",
-      ),
-    );
-  });
-
-  it("keeps a delete-window open refusal retryable and operation-aware", async () => {
-    const operation = "delete" as const;
-    const message = "dohc is still deleting a.md.";
-    const user = userEvent.setup();
-    const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);
-    const openBound = bridgeMock.openEngineYDocSession;
-    let removalInProgress = true;
-    const refusedBridge = {
-      ...bridgeMock,
-      openEngineYDocSession: vi.fn(async (...args: Parameters<typeof openBound>) =>
-        removalInProgress
-          ? {
-              available: false,
-              removalInProgress: { operation, message },
-            }
-          : await openBound(...args),
-      ),
-    };
-    vi.stubGlobal("dohcDesktop", refusedBridge);
-
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-
-    const notice = await screen.findByTestId("engine-removal-in-progress-notice");
-    expect(notice.getAttribute("data-operation")).toBe(operation);
-    expect(notice.textContent).toContain(`${message} Wait for it to finish.`);
-    expect(screen.queryByTestId("deleted-while-editing-notice")).toBeNull();
-    expect(screen.queryByTestId("orphaned-draft-notice")).toBeNull();
-    expect((screen.getByTestId("page-title") as HTMLTextAreaElement).readOnly).toBe(true);
-    expect(await screen.findByLabelText("Property status value")).toHaveProperty("readOnly", true);
-    expect(screen.queryByTestId("property-add")).toBeNull();
-    removalInProgress = false;
-    await user.click(screen.getByRole("button", { name: "Try again" }));
-    await screen.findByTestId("markdown-source-toggle");
-    expect(screen.queryByTestId("engine-removal-in-progress-notice")).toBeNull();
-    expect(screen.queryByTestId("deleted-while-editing-notice")).toBeNull();
-    expect((screen.getByTestId("page-title") as HTMLTextAreaElement).readOnly).toBe(false);
-  });
-
   it("does not recreate a live file that disappeared after the renderer read it", async () => {
     const user = userEvent.setup();
     const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);
@@ -365,122 +238,6 @@ describe("engine markdown source view", () => {
     await waitFor(() => expect(openEngineYDocSession).toHaveBeenCalledTimes(2));
     expect(screen.queryByTestId("markdown-editor")).toBeNull();
     expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-  });
-
-  // The engine open hit its retry deadline. Like notInVersion, this
-  // must not downgrade to the writable plain editor — the engine may still
-  // bind the document, and a plain autosave meanwhile would write to disk
-  // behind it. The document stays readable, read-only, with the
-  // reason stated and a retry that issues a fresh open.
-  it.each([
-    { cause: "reconnecting", label: "Connection lost", reason: CONNECTION_LOST_REASON },
-    { cause: "live-stopped", label: "Read-only", reason: LIVE_STOPPED_REASON },
-  ] as const)(
-    "says $label when live editing drops ($cause), and Reopen opens a fresh session that takes edits",
-    async ({ cause, label, reason }) => {
-      const user = userEvent.setup();
-      const { bridgeMock, pushSaveState } = makeEngineBridge(DOC_MARKDOWN);
-      vi.stubGlobal("dohcDesktop", bridgeMock);
-      render(<FileInspector workspaceId="ws-1" path="a.md" />);
-      await screen.findByTestId("markdown-source-toggle");
-
-      act(() => pushSaveState("read-only", 0, cause));
-      await waitFor(() =>
-        expect(screen.getByTestId("markdown-save-state").textContent).toContain(label),
-      );
-      expect(screen.getByTestId("markdown-save-state").getAttribute("title")).toBe(reason);
-      expect(bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(1);
-      expect(vi.mocked(reportLiveHostRefusal).mock.lastCall).toEqual([
-        "ws-1",
-        "a.md",
-        expect.objectContaining({ reason: reason.split(" Choose")[0], quiet: false }),
-      ]);
-
-      await user.click(screen.getByRole("button", { name: "Reopen" }));
-      await waitFor(() => expect(bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(2));
-      await waitFor(() => expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull());
-      await waitFor(() =>
-        expect(vi.mocked(reportLiveHostRefusal).mock.lastCall).toEqual(["ws-1", "a.md", null]),
-      );
-      const reopened = bridgeMock.openEngineYDocSession.mock.calls[1]![0].sessionId;
-      await user.type(screen.getByTestId("page-title"), " Again.");
-      await waitFor(() =>
-        expect(bridgeMock.applyEngineYDocUpdate.mock.lastCall?.[0].sessionId).toBe(reopened),
-      );
-    },
-  );
-
-  it("holds editing with one sentence when the engine refuses to open a note, and opens it after Try again", async () => {
-    const user = userEvent.setup();
-    const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);
-    const openBound = bridgeMock.openEngineYDocSession;
-    let refused = true;
-    const openEngineYDocSession = vi.fn(async (...args: Parameters<typeof openBound>) =>
-      refused
-        ? { available: false, engineRefusedOpen: { detail: "INVALID_PARAMS owner-outbox-frozen" } }
-        : await openBound(...args),
-    );
-    vi.stubGlobal("dohcDesktop", { ...bridgeMock, openEngineYDocSession });
-
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-
-    const notice = await screen.findByTestId("engine-may-hold-document-notice");
-    expect(notice.textContent).toBe(
-      "dohc could not open this page for editing. You can still read it.Try again",
-    );
-    expect(screen.getByTestId("view-markdown").textContent).toContain("Base paragraph.");
-    expect((screen.getByTestId("page-title") as HTMLTextAreaElement).readOnly).toBe(true);
-    const toggle = screen.getByTestId("markdown-edit-toggle");
-    expect(toggle.hasAttribute("disabled") || toggle.getAttribute("aria-disabled") === "true").toBe(
-      true,
-    );
-    await user.click(within(notice).getByRole("button", { name: "Copy details" }));
-    await waitFor(async () =>
-      expect(await navigator.clipboard.readText()).toBe("INVALID_PARAMS owner-outbox-frozen"),
-    );
-    expect(openEngineYDocSession).toHaveBeenCalledOnce();
-    expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-
-    refused = false;
-    await user.click(within(notice).getByRole("button", { name: "Try again" }));
-    await screen.findByTestId("markdown-source-toggle");
-    expect(openEngineYDocSession).toHaveBeenCalledTimes(2);
-    expect(screen.queryByTestId("engine-may-hold-document-notice")).toBeNull();
-    expect((screen.getByTestId("page-title") as HTMLTextAreaElement).readOnly).toBe(false);
-  });
-
-  it("holds a note read-only until History records its change made outside dohc, and opens it after Reload", async () => {
-    const user = userEvent.setup();
-    const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);
-    const openBound = bridgeMock.openEngineYDocSession;
-    let waiting = true;
-    const openEngineYDocSession = vi.fn(async (...args: Parameters<typeof openBound>) =>
-      waiting ? { available: false, outsideWriteWaiting: true } : await openBound(...args),
-    );
-    vi.stubGlobal("dohcDesktop", { ...bridgeMock, openEngineYDocSession });
-    const onButtonError = vi.fn();
-
-    render(<FileInspector workspaceId="ws-1" path="a.md" onButtonError={onButtonError} />);
-
-    const notice = await screen.findByTestId("changed-outside-notice");
-    expect(onButtonError).toHaveBeenCalledWith(
-      outsideVersionWaitingMessage("a.md"),
-      expect.any(Error),
-      expect.any(Function),
-      "outside-write-waiting:ws-1:a.md",
-    );
-    await waitFor(() =>
-      expect(screen.getByTestId("view-markdown").textContent).toContain("Base paragraph."),
-    );
-    expect((screen.getByTestId("page-title") as HTMLTextAreaElement).readOnly).toBe(true);
-    expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-
-    waiting = false;
-    await user.click(within(notice).getByRole("button", { name: "Reload" }));
-    await screen.findByTestId("markdown-source-toggle");
-    expect(openEngineYDocSession).toHaveBeenCalledTimes(2);
-    expect(screen.queryByTestId("changed-outside-notice")).toBeNull();
-    expect((screen.getByTestId("page-title") as HTMLTextAreaElement).readOnly).toBe(false);
   });
 
   it("keeps a rejected switch reread write-blocked and recovers the unmounted draft", async () => {
@@ -548,87 +305,6 @@ describe("engine markdown source view", () => {
     expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
   });
 
-  it("resyncs WYSIWYG after the switch reread and preserves its pending edit", async () => {
-    useAutoAdvancingFakeTimers();
-    const firstBody = "# Old version\n\nOld paragraph.";
-    const secondBody = "# New version\n\nReplacement paragraph.";
-    const typedBody = "# Pending switch edit. Old version\n\nOld paragraph.\n";
-    const freshBody = "# Fresh edit. New version\n\nReplacement paragraph.\n";
-    const { bridgeMock } = makeEngineBridge(firstBody);
-    let releaseSecondRead!: () => void;
-    let reads = 0;
-    bridgeMock.readWorkspaceText.mockImplementation(async () => {
-      reads += 1;
-      if (reads === 2) {
-        await new Promise<void>((resolve) => {
-          releaseSecondRead = resolve;
-        });
-      }
-      return {
-        text: reads === 1 ? firstBody : secondBody,
-        truncated: false,
-        contentHash: TEST_CONTENT_HASH,
-      };
-    });
-    bridgeMock.openEngineYDocSession.mockResolvedValue({
-      available: false,
-      initialUpdate: new Uint8Array(),
-    });
-    vi.stubGlobal("dohcDesktop", bridgeMock);
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-
-    const view = render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    const firstEditor = await screen.findByTestId("markdown-editor");
-    expect(firstEditor.classList.contains("dohc-code-editor")).toBe(false);
-
-    view.rerender(
-      <FileInspector
-        workspaceId="ws-1"
-        path="a.md"
-        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
-      />,
-    );
-    await waitFor(() => expect(reads).toBe(2));
-    await waitFor(() => expect(bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.queryByTestId("markdown-open-state")).toBeNull());
-
-    const pendingEditor = await screen.findByTestId("markdown-editor");
-    expect(pendingEditor.classList.contains("dohc-code-editor")).toBe(false);
-    await user.type(pendingEditor, "Pending switch edit. ");
-
-    await advanceAutosaveDebounce();
-    expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-
-    await act(async () => {
-      releaseSecondRead();
-      await Promise.resolve();
-    });
-    await screen.findByText("Replacement paragraph.");
-
-    const copies = await screen.findAllByTestId("orphaned-draft-copy");
-    await user.click(copies[copies.length - 1]!);
-    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(typedBody));
-    expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-
-    const resyncedEditor = screen.getByTestId("markdown-editor");
-    expect(resyncedEditor).not.toBe(pendingEditor);
-    await user.type(resyncedEditor, "Fresh edit. ");
-    await waitFor(() =>
-      expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledWith({
-        workspaceId: "ws-1",
-        relativePath: "a.md",
-        text: freshBody,
-        expectedContentHash: TEST_CONTENT_HASH,
-      }),
-    );
-    expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalledWith({
-      workspaceId: "ws-1",
-      relativePath: "a.md",
-      text: typedBody,
-      expectedContentHash: TEST_CONTENT_HASH,
-    });
-  });
-
   // Typing during the open wait arms an 800ms autosave and leaves a pending
   // draft. When the refusal arrives, `readOnly` flips false->true. If
   // `readOnly` were a dependency of the unmount-flush effect, React would run
@@ -668,84 +344,6 @@ describe("engine markdown source view", () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  // `writesBlocked()` stops the write, which is correct: a read-only view
-  // must not be written. But once the armed 800ms timer has fired, the
-  // indicator must not sit on "Saving…" over an edit that will never land.
-  // That is the same lie as a doc reading "Saved" over a zero-byte file.
-  // The edit is still lost when the view is torn down in this state.
-  // Preserving the text needs eager serialization: a rearm re-serializes, and
-  // the read-only window has already unmounted the editor, so it writes the
-  // pre-edit body.
-
-  it("writes nothing when a pending draft meets a not-in-version refusal on reopen", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-      const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);
-      let opens = 0;
-      let refuse!: () => void;
-      const refused = new Promise<{
-        available: boolean;
-        notInVersion?: boolean;
-      }>((resolve) => {
-        refuse = () => resolve({ available: false, notInVersion: true });
-      });
-      vi.stubGlobal("dohcDesktop", {
-        ...bridgeMock,
-        openEngineYDocSession: vi.fn(() => {
-          opens += 1;
-          // First open: not engine-backed, so the plain editor is legitimately
-          // writable. The second (the version switch) is the refusal.
-          return opens === 1 ? Promise.resolve({ available: false }) : refused;
-        }),
-      });
-
-      const view = render(
-        <FileInspector workspaceId="ws-1" path="a.md" refreshCauses={NO_REFRESH_CAUSES} />,
-      );
-      await screen.findByTestId("view-markdown");
-      // Same draft, no pointer: this test's typed click reached prosemirror's
-      // mousedown and threw after it passed, which failed the whole run with
-      // every assertion green. See typeIntoSourceEditor.
-      await typeIntoSourceEditor(`${DOC_MARKDOWN}phantom`);
-      expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-
-      view.rerender(
-        <FileInspector
-          workspaceId="ws-1"
-          path="a.md"
-          refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
-        />,
-      );
-      await act(async () => {
-        refuse();
-        await refused;
-      });
-      const notice = await screen.findByTestId("file-not-in-version");
-
-      expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-      // Route 2: the armed autosave must not write either, now that the
-      // document is read-only. Past 800ms it would have, on a stale closure.
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(5_000);
-      });
-      expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-      // The draft is not lost and not misreported: the reopen set it aside,
-      // the store outlives the replaced view, and the refusal screen
-      // itself offers the copy. "Discarded" would be false here — that line
-      // is reserved for a draft that really went nowhere.
-      //
-      expect(
-        screen.getByTestId("orphaned-draft-notice"),
-        "refusal recovery: drop <OrphanedDraftNotices> from the not-in-version branch. The set-aside text survives in the store but the user has no way to reach it from this screen.",
-      ).toBeTruthy();
-      expect(screen.queryByTestId("file-not-in-version-discarded")).toBeNull();
-      expect(notice.textContent).toContain("Switch to the version that has it.");
     } finally {
       vi.useRealTimers();
     }

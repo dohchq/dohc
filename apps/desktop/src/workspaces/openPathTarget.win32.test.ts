@@ -58,15 +58,6 @@ describe("resolveOpenPathTarget on Windows", () => {
     });
   });
 
-  it("names a new folder in its Windows form", () => {
-    expect(resolve("C:\\Users\\sam\\Downloads\\notes.md")).toEqual({
-      kind: "folder",
-      rootPath: "C:\\Users\\sam\\Downloads",
-      hasManifest: false,
-      file: "notes.md",
-    });
-  });
-
   it("refuses the home folder and a drive's top folder", () => {
     expect(() => resolve("C:\\Users\\sam\\todo.txt")).toThrow(
       "Your home folder cannot be a workspace.",

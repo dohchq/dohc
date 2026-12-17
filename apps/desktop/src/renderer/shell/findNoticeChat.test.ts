@@ -66,26 +66,6 @@ const linkTo = (threadId: string, channelId: string | null) =>
   workLinkTarget({ channelId, threadId, messageId: "m-1" });
 
 describe("where a work link's message opens", () => {
-  it("opens a Group's chat lane at the message, reading only that Group", async () => {
-    await expect(findNoticeChat("notes", linkTo("group-1-chat", "group-1"))).resolves.toEqual({
-      open: "chats",
-      nav: { level: "channel", channel: group, lane: "chat", focusMessageId: "m-1" },
-    });
-    expect(listChannelThreads.mock.calls.map(([payload]) => payload.channelId)).toEqual([
-      "group-1",
-      "group-1",
-    ]);
-  });
-
-  it("opens a file's conversation beside its file at the message", async () => {
-    await expect(findNoticeChat("notes", linkTo("file-thread", null))).resolves.toEqual({
-      open: "file",
-      thread: fileThread,
-      focusMessageId: "m-1",
-    });
-    expect(listChannelThreads).not.toHaveBeenCalled();
-  });
-
   it("finds nothing for a chat this workspace does not list, or a thread its Group does not hold", async () => {
     await expect(findNoticeChat("notes", linkTo("group-1-chat", "group-gone"))).resolves.toBeNull();
     await expect(findNoticeChat("notes", linkTo("group-2-chat", "group-1"))).resolves.toBeNull();

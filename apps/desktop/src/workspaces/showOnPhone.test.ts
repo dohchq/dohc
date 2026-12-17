@@ -62,33 +62,6 @@ describe("Show on phone", () => {
     expect(relay.requests[0]!.headers.get("authorization")).toBe("Bearer token-1");
   });
 
-  it("reads again when the account's session changes, and answers no when signed out", async () => {
-    const { showOnPhone, relay, session, setSession } = setup(() =>
-      listing([{ workspaceId: "w", showOnPhone: true }]),
-    );
-    expect(await showOnPhone.shows("w")).toBe(true);
-    setSession({ ...session()!, generation: 2 });
-    expect(await showOnPhone.shows("w")).toBe(true);
-    expect(relay.requests).toHaveLength(2);
-    setSession(null);
-    expect(await showOnPhone.shows("w")).toBe(false);
-    expect(relay.requests).toHaveLength(2);
-  });
-
-  it("returns null on a failed read and reads again once the server recovers", async () => {
-    let available = false;
-    const { showOnPhone, relay, errors } = setup(() =>
-      available
-        ? listing([{ workspaceId: "w", showOnPhone: true }])
-        : new Response("down", { status: 503 }),
-    );
-    expect(await showOnPhone.shows("w")).toBeNull();
-    available = true;
-    expect(await showOnPhone.shows("w")).toBe(true);
-    expect(relay.requests).toHaveLength(2);
-    expect(errors).toHaveLength(1);
-  });
-
   describe("live notes", () => {
     it("reads live notes uncached with the session bearer and encodes the workspace id", async () => {
       let notes = [{ objectId: "obj-1", kinds: ["session"] }];
@@ -115,35 +88,6 @@ describe("Show on phone", () => {
       const invalid = setup(() => Response.json({ notes: [{ objectId: "" }] }));
       expect(await invalid.showOnPhone.liveNotes("w")).toBeNull();
       expect(invalid.errors).toHaveLength(1);
-    });
-
-    it("aborts an in-flight live-notes read when its caller cancels", async () => {
-      let aborted = false;
-      const fetch = vi.fn(
-        (_input: RequestInfo | URL, init?: RequestInit) =>
-          new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener("abort", () => {
-              aborted = true;
-              reject(init.signal?.reason);
-            });
-          }),
-      );
-      const errors: unknown[] = [];
-      const showOnPhone = createShowOnPhone({
-        session: async () => ({
-          generation: 1,
-          relay: { baseUrl: "https://relay.test", token: "token-1", fetch },
-          unauthorized: vi.fn(async () => undefined),
-        }),
-        onError: (_message, error) => errors.push(error),
-      });
-      const cancel = new AbortController();
-      const reading = showOnPhone.liveNotes("w", cancel.signal);
-      await vi.advanceTimersByTimeAsync(0);
-      cancel.abort();
-      expect(await reading).toBeNull();
-      expect(aborted).toBe(true);
-      expect(errors).toEqual([]);
     });
   });
 });

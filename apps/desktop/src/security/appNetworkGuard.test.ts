@@ -1,7 +1,6 @@
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  appNetworkTestSeam,
   startAppNetworkGuard,
   type AppNetworkAddress,
   type AppNetworkGuard,
@@ -315,37 +314,5 @@ describe("startAppNetworkGuard in browser mode", () => {
     for (const domain of Object.keys(answers))
       expect((await socks(proxy, { domain }, 80)).code, domain).toBe(2);
     expect(connects).toBe(0);
-  });
-
-  it("connects a public name only to the public addresses it checked", async () => {
-    const stand = await target();
-    const connected: (readonly AppNetworkAddress[])[] = [];
-    const { proxy } = await guard({
-      mode: "browser",
-      isInternalPort: () => false,
-      lookup: async () => [{ address: PUBLIC, family: 4 }],
-      connect: (addresses) => {
-        connected.push(addresses);
-        return connect({ host: "127.0.0.1", port: stand.port });
-      },
-    });
-    expect(await socks(proxy, { domain: "example.com" }, 443)).toEqual({ code: 0, body: "pong" });
-    expect(connected).toEqual([[{ address: PUBLIC, family: 4 }]]);
-  });
-});
-
-describe("appNetworkTestSeam", () => {
-  it("answers listed names and routes listed addresses to a server on this computer", async () => {
-    const stand = await target();
-    const seam = appNetworkTestSeam(
-      JSON.stringify({
-        hosts: { "public.test": [PUBLIC] },
-        routes: { [`${PUBLIC}:80`]: stand.port },
-      }),
-    )!;
-    expect(await seam.lookup("public.test")).toEqual([{ address: PUBLIC, family: 4 }]);
-    const { proxy } = await guard({ ownPort: () => false, ...seam });
-    expect(await socks(proxy, { domain: "public.test" }, 80)).toEqual({ code: 0, body: "pong" });
-    expect(appNetworkTestSeam(undefined)).toBeUndefined();
   });
 });

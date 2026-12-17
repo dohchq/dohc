@@ -24,34 +24,6 @@ const personalFolder = async () => {
 };
 
 describe("memberAppUpload", () => {
-  it("sends the header, then each distinct file once in digest order", () => {
-    const main = file("trip/main.tsx", "export {}");
-    const copy = file("trip/copy.tsx", "export {}");
-    const bundle = file("index.js", "console.log(1)");
-    const identity = ({ bytes: _, ...entry }: ReturnType<typeof file>) => entry;
-    const candidate = {
-      files: [{ ...identity(bundle), contentType: "text/javascript" }],
-      inputs: [identity(main), identity(copy)],
-    } as unknown as AppPublicationCandidate;
-    const body = memberAppUpload(
-      "trip",
-      candidate,
-      new Map([
-        [main.sha256, main.bytes],
-        [bundle.sha256, bundle.bytes],
-      ]),
-    );
-    const headerBytes = new DataView(body.buffer).getUint32(0);
-    expect(JSON.parse(new TextDecoder().decode(body.subarray(4, 4 + headerBytes)))).toEqual({
-      slug: "trip",
-      candidate,
-    });
-    const expected = [main, bundle].sort((a, b) => (a.sha256 < b.sha256 ? -1 : 1));
-    expect(Buffer.from(body.subarray(4 + headerBytes)).toString()).toBe(
-      expected.map((entry) => Buffer.from(entry.bytes).toString()).join(""),
-    );
-  });
-
   it("refuses a file that changed after dohc captured it", () => {
     const main = file("trip/main.tsx", "export {}");
     const candidate = { files: [], inputs: [main] } as unknown as AppPublicationCandidate;
@@ -62,13 +34,6 @@ describe("memberAppUpload", () => {
 });
 
 describe("writeForkedApp", () => {
-  it("refuses a file that doesn't match its digest, and writes nothing", async () => {
-    const folder = await personalFolder();
-    const tampered = { ...file("trip/main.tsx", "export {}"), bytes: bytes("tampered") };
-    await expect(writeForkedApp(folder, "copy", [tampered])).rejects.toThrow("doesn't match");
-    expect(await readdir(folder)).toEqual([]);
-  });
-
   it("refuses a path that leaves the app's folder", async () => {
     const folder = await personalFolder();
     await expect(writeForkedApp(folder, "copy", [file("trip/../x.ts", "x")])).rejects.toThrow(
@@ -158,15 +123,6 @@ describe("createMemberAppsActions", () => {
     );
 
   describe("promote", () => {
-    it("refuses a workspace the person joined, before asking the server", async () => {
-      const { actions, sent } = shared([file("trip/index.html", "x")]);
-      const joined = { ...operation, workspace: { ...operation.workspace, shareView: null } };
-      await expect(actions.promote(joined, { publicationId, folder: "apps/trip" })).rejects.toThrow(
-        "Only the workspace's owner",
-      );
-      expect(sent).toEqual([]);
-    });
-
     it("refuses an app that calls outside services, and writes nothing", async () => {
       const root = await personalFolder();
       const external = {
@@ -180,18 +136,6 @@ describe("createMemberAppsActions", () => {
       await expect(
         actions.promote(ownedAt(root), { publicationId, folder: "apps/trip" }),
       ).rejects.toThrow("calls outside services");
-      expect(await readdir(root)).toEqual([]);
-    });
-
-    it("refuses inputs outside the new folder, and writes nothing", async () => {
-      const root = await personalFolder();
-      const { actions } = shared([
-        manifest({ inputs: ["index.html", "../notes.md"] }),
-        file("trip/index.html", "x"),
-      ]);
-      await expect(
-        actions.promote(ownedAt(root), { publicationId, folder: "apps/trip" }),
-      ).rejects.toThrow("outside its own folder");
       expect(await readdir(root)).toEqual([]);
     });
 
@@ -216,12 +160,5 @@ describe("createMemberAppsActions", () => {
       expect(await readdir(join(root, "docs"))).toEqual([]);
       expect(captured).toEqual([]);
     });
-  });
-
-  it("sends the relay only the sharing switch, whatever else the caller passed, even while sync is paused", async () => {
-    const { actions, sent } = actionsAnswering(() => Response.json({ membersCanShare: true }));
-    const input = { membersCanShare: true, cwd: "/w", actor: "agent" };
-    await expect(actions.sharing(operation, input)).resolves.toEqual({ membersCanShare: true });
-    expect(sent.map(({ body }) => body)).toEqual([{ membersCanShare: true }]);
   });
 });

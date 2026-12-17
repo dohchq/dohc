@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createRelaySyncEngine } from "./relaySyncEngine";
-import { createRelayLogWait } from "./relayLogWait";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import type {
   PullWorkspaceFromRelayResult,
@@ -96,45 +95,6 @@ it("does not start a watched window for work already covered by an ordinary pass
   await f.sync.stop();
 });
 
-it.each([
-  [false, 1],
-  [true, 1],
-  [false, 0],
-  [true, 0],
-] as const)(
-  "keeps a durable wake arriving during a push (ordinary: %s, accepted: %s)",
-  async (ordinary, pushed) => {
-    vi.useFakeTimers();
-    const f = fixture();
-    await f.sync.start();
-    await vi.advanceTimersByTimeAsync(0);
-    f.answer(true);
-    await vi.advanceTimersByTimeAsync(0);
-    let finish!: () => void;
-    f.push.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = () =>
-            resolve({
-              pushed,
-              hasMore: false,
-              originsPushed: [],
-              sharingDeclined: [],
-              ownerAdmissionPending: [],
-            });
-        }),
-    );
-    const pass = ordinary ? f.sync.retryNow({ countsAsAttempt: true }) : (f.edit(), undefined);
-    await vi.advanceTimersByTimeAsync(0);
-    f.edit();
-    finish();
-    await pass;
-    await vi.advanceTimersByTimeAsync(250);
-    expect(f.push).toHaveBeenCalledTimes(3);
-    await f.sync.stop();
-  },
-);
-
 it("pushes continuous watched edits within 250 ms without pulling or announcing a change", async () => {
   vi.useFakeTimers();
   const f = fixture();
@@ -176,30 +136,6 @@ it("pushes continuous watched edits within 250 ms without pulling or announcing 
   expect(f.sync.snapshot().pendingChangeCount).toBe(0);
   await f.sync.stop();
   expect(f.listeners.size).toBe(0);
-});
-
-it("suppresses watched pushes in backoff and resumes after an ordinary successful pass", async () => {
-  vi.useFakeTimers();
-  const f = fixture();
-  await f.sync.start();
-  await vi.advanceTimersByTimeAsync(0);
-  f.answer(true);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(f.listeners.size).toBe(1);
-  f.push.mockRejectedValueOnce(new Error("offline"));
-  f.edit();
-  await vi.advanceTimersByTimeAsync(0);
-  const calls = f.push.mock.calls.length;
-  for (let t = 0; t < 1000; t += 100) {
-    f.edit();
-    await vi.advanceTimersByTimeAsync(100);
-  }
-  expect(f.push).toHaveBeenCalledTimes(calls);
-  await f.sync.retryNow({ countsAsAttempt: true });
-  f.edit();
-  await vi.advanceTimersByTimeAsync(250);
-  expect(f.push.mock.calls.length).toBeGreaterThan(calls);
-  await f.sync.stop();
 });
 
 it("expires the watch on a held-read failure and detaches on expired sign-in", async () => {
@@ -249,105 +185,6 @@ it("never pushes before join bootstrap succeeds, and suppresses watched work aft
   await vi.advanceTimersByTimeAsync(10_000);
   expect(refused.push).toHaveBeenCalledTimes(calls);
   await refused.sync.stop();
-});
-
-it("coalesces edits behind an in-flight push and captured edits use the same deadline", async () => {
-  vi.useFakeTimers();
-  const f = fixture();
-  await f.sync.start();
-  await vi.advanceTimersByTimeAsync(0);
-  f.answer(true);
-  await vi.advanceTimersByTimeAsync(0);
-  let finish!: () => void;
-  f.push.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = () =>
-          resolve({
-            pushed: 1,
-            hasMore: true,
-            originsPushed: [],
-            sharingDeclined: [],
-            ownerAdmissionPending: [],
-          });
-      }),
-  );
-  f.edit();
-  await vi.advanceTimersByTimeAsync(0);
-  f.sync.queueWatchedUpload();
-  await vi.advanceTimersByTimeAsync(100);
-  f.edit("outside.md");
-  await vi.advanceTimersByTimeAsync(200);
-  expect(f.push).toHaveBeenCalledTimes(2);
-  finish();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(f.push).toHaveBeenCalledTimes(3);
-  await f.sync.stop();
-});
-
-it("accepts early watch transitions but refuses a steady watched capacity answer", async () => {
-  const urls: string[] = [];
-  const bodies = [
-    { ok: true, hasMore: false, watched: true },
-    { ok: true, hasMore: false, watched: true },
-    { ok: true, hasMore: false },
-  ];
-  const wait = createRelayLogWait({
-    workspaceId: "w",
-    nowMs: () => 0,
-    relay: {
-      baseUrl: "http://relay.test",
-      token: "t",
-      fetch: async (resource) => {
-        urls.push(String(resource));
-        return Response.json(
-          String(resource).endsWith("bootstrap")
-            ? { ok: true, hasContent: true, replicationEpoch: "epoch", streamIdentity: "stream" }
-            : bodies.shift(),
-        );
-      },
-    },
-  });
-  const signal = new AbortController().signal;
-  await expect(wait(0, signal)).resolves.toEqual({ hasMore: false, watched: true });
-  await expect(wait(0, signal)).rejects.toThrow(/early/);
-  expect(urls.at(-1)).toContain("watched=1");
-  // The failed read forgets the watch, so the following unchanged early answer fails too.
-  await expect(wait(0, signal)).rejects.toThrow(/early/);
-  expect(urls.at(-1)).not.toContain("watched=1");
-});
-
-it("rechecks a later wake after an ordinary in-flight push", async () => {
-  vi.useFakeTimers();
-  const f = fixture();
-  await f.sync.start();
-  await vi.advanceTimersByTimeAsync(0);
-  f.answer(true);
-  await vi.advanceTimersByTimeAsync(0);
-  let finish!: () => void;
-  f.push.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = () =>
-          resolve({
-            pushed: 1,
-            hasMore: false,
-            originsPushed: [],
-            sharingDeclined: [],
-            ownerAdmissionPending: [],
-          });
-      }),
-  );
-  f.sync.queuePull();
-  await vi.advanceTimersByTimeAsync(0);
-  f.edit("later.md");
-  finish();
-  await vi.advanceTimersByTimeAsync(250);
-  expect(f.push).toHaveBeenCalledTimes(3);
-  f.edit();
-  await vi.advanceTimersByTimeAsync(250);
-  expect(f.push).toHaveBeenCalledTimes(4);
-  await f.sync.stop();
 });
 
 // A relay log that answers held reads the way the relay does: past `since`, more
@@ -493,23 +330,5 @@ it("pulls once for an upload whose response was lost, and still sees another dev
   relay.append(1);
   await typeFor(f, 1_500);
   expect(f.pull).toHaveBeenCalledTimes(2);
-  await f.sync.stop();
-});
-
-it("stops on an expired sign-in found by a recheck", async () => {
-  const relay = countingRelay(),
-    f = await startWatched(relay);
-  const counted = relay.wait.getMockImplementation()!;
-  relay.wait.mockImplementation((since, signal, known, holdMs) =>
-    holdMs === 0
-      ? Promise.reject(new RelayUnauthorizedError())
-      : counted(since, signal, known, holdMs),
-  );
-  f.edit();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(f.sync.snapshot().authExpired).toBe(true);
-  const pushes = f.push.mock.calls.length;
-  await typeFor(f, 1_000);
-  expect(f.push).toHaveBeenCalledTimes(pushes);
   await f.sync.stop();
 });

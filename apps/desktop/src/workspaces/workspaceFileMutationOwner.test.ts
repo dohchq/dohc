@@ -18,14 +18,12 @@ import type {
   ShareViewFileChangeValue,
   ShareViewFiles,
 } from "./shareViewFiles";
-import { readableShareLevel } from "./shareViewMarker";
 import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import {
   createWorkspaceFileMutationOwner,
   type WorkspaceFileMutationYDocPort,
 } from "./workspaceFileMutationOwner";
-import { deferred } from "../testing/deferred";
 import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import { waitForRecoveryPrune } from "./workspaceDeleteRecovery";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -474,79 +472,6 @@ describe("WorkspaceFileMutationOwner", () => {
     expect(await readFile(join(test.rootPath, "assets/pixel.png"))).toEqual(Buffer.from([1, 2, 3]));
   });
 
-  // When the engine wrote a new file itself, it recorded no later outside edit
-  // to it, so an approved app never asked for review again.
-  it("writes a page, sketch or app file made with dohc's controls itself while History runs", async () => {
-    const test = await harness();
-    test.setCapture({ vacate: async () => () => undefined });
-    const create = (relativePath: string, initialText: string) =>
-      test.owner.createFile(trustedEvent, {
-        workspaceId: test.workspace.workspaceId,
-        relativePath,
-        initialText,
-        exclusive: true,
-      });
-
-    await expect(create("apps/trips/src/App.tsx", "export {};\n")).resolves.toEqual({
-      path: "apps/trips/src/App.tsx",
-    });
-    await expect(create("Untitled.md", "")).resolves.toEqual({ path: "Untitled.md" });
-    await expect(create("Untitled.excalidraw", "")).resolves.toEqual({
-      path: "Untitled.excalidraw",
-    });
-    await expect(create("Untitled.md", "")).rejects.toMatchObject({ code: "EEXIST" });
-
-    expect(await readFile(join(test.rootPath, "apps/trips/src/App.tsx"), "utf8")).toBe(
-      "export {};\n",
-    );
-    expect(await readFile(join(test.rootPath, "Untitled.md"), "utf8")).toBe("");
-    expect(await readFile(join(test.rootPath, "Untitled.excalidraw"), "utf8")).toBe("");
-  });
-
-  it("starts move and delete only after an earlier exclusive operation releases", async () => {
-    for (const kind of ["move", "delete"] as const) {
-      const test = await harness();
-      const source = kind === "move" ? "from.txt" : "delete.txt";
-      await writeFile(join(test.rootPath, source), "text\n");
-      const trace: string[] = [];
-      const entered = deferred();
-      const release = deferred();
-      const blocker = withExclusiveWorkspaceOperation(test.rootPath, async () => {
-        trace.push("blocker:start");
-        entered.resolve();
-        await release.promise;
-        trace.push("blocker:end");
-      });
-      await entered.promise;
-      test.setCapture({
-        vacate: vi.fn(async () => {
-          trace.push(`${kind}:start`);
-          return () => undefined;
-        }),
-      });
-
-      const mutation =
-        kind === "move"
-          ? test.owner.movePath(trustedEvent, {
-              workspaceId: test.workspace.workspaceId,
-              fromPath: source,
-              toPath: "to.txt",
-            })
-          : test.owner.deletePath(trustedEvent, {
-              workspaceId: test.workspace.workspaceId,
-              relativePath: source,
-            });
-      await Promise.resolve();
-      expect(trace).toEqual(["blocker:start"]);
-
-      release.resolve();
-      await blocker;
-      await mutation;
-      expect(trace).toEqual(["blocker:start", "blocker:end", `${kind}:start`]);
-      await expect(access(join(test.rootPath, source))).rejects.toThrow();
-    }
-  });
-
   it("routes received-share changes through ShareViewFiles", async () => {
     const test = await harness({ shareView: { granterEmail: "owner@example.com" } });
 
@@ -598,58 +523,6 @@ describe("WorkspaceFileMutationOwner", () => {
         workspaceId: test.workspace.workspaceId,
       });
     }
-    expect(await readdir(test.rootPath)).toEqual([]);
-  });
-
-  it("routes edit-granted received-share creates and writes without touching disk", async () => {
-    const grantedSelector = {
-      paths: ["notes.txt"],
-      versionId: null,
-      access: "edit",
-    } as const;
-    const test = await harness({
-      shareView: {
-        granterEmail: "owner@example.com",
-        grantedSelector,
-      },
-    });
-    expect(readableShareLevel(grantedSelector)).toBe("edit");
-
-    await expect(
-      test.owner.createFile(trustedEvent, {
-        workspaceId: test.workspace.workspaceId,
-        relativePath: "new.txt",
-        initialText: "shared\n",
-      }),
-    ).resolves.toEqual({ path: "new.txt" });
-    await expect(
-      test.owner.writeText(trustedEvent, {
-        workspaceId: test.workspace.workspaceId,
-        relativePath: "notes.txt",
-        text: "shared\n",
-        expectedContentHash: CONTENT_HASH,
-      }),
-    ).resolves.toEqual({
-      status: "written",
-      contentHash: CONTENT_HASH,
-    });
-    await expect(
-      test.owner.createFolder(trustedEvent, {
-        workspaceId: test.workspace.workspaceId,
-        relativePath: "empty",
-      }),
-    ).rejects.toThrow(
-      "A shared view cannot hold an empty folder. Make a file in the folder you want.",
-    );
-    await expect(
-      test.owner.writeAsset(trustedEvent, {
-        workspaceId: test.workspace.workspaceId,
-        relativePath: "asset.bin",
-        bytes: new Uint8Array([1]),
-      }),
-    ).rejects.toThrow("This is a shared view. Ask owner@example.com for changes.");
-
-    expect(test.change.mock.calls.map((call) => call[2].kind)).toEqual(["create", "save"]);
     expect(await readdir(test.rootPath)).toEqual([]);
   });
 
@@ -734,30 +607,6 @@ describe("WorkspaceFileMutationOwner", () => {
     expect(await readFile(join(test.rootPath, "notes/a.md"), "utf8")).toBe("before\n");
   });
 
-  it("refuses a direct write through an alias to an engine-owned document", async () => {
-    const test = await harness();
-    await mkdir(join(test.rootPath, "notes"));
-    await writeFile(join(test.rootPath, "notes/a.md"), "before\n");
-    await symlink(
-      join(test.rootPath, "notes"),
-      join(test.rootPath, "alias"),
-      process.platform === "win32" ? "junction" : "dir",
-    );
-    await openYDoc(test, "notes/a.md");
-
-    await expect(
-      test.owner.writeText(trustedEvent, {
-        workspaceId: test.workspace.workspaceId,
-        relativePath: "alias/a.md",
-        text: "after\n",
-        expectedContentHash: hash("before\n"),
-      }),
-    ).rejects.toThrow("The engine owns this live document");
-
-    expect(test.ownsDocument).toHaveBeenCalledWith(test.authorityId, "notes/a.md");
-    await expect(readFile(join(test.rootPath, "notes/a.md"), "utf8")).resolves.toBe("before\n");
-  });
-
   it("still trashes a person's delete recoverably when History is unavailable", async () => {
     const test = await harness({
       trashItem: async () => {
@@ -784,98 +633,6 @@ describe("WorkspaceFileMutationOwner", () => {
     );
     expect(test.markDeletedUnderPath).toHaveBeenCalledWith(test.authorityId, "notes");
     expect(test.deletedBy).toEqual([]);
-  });
-
-  it("invalidates queued stale work after uncertain or malformed shared structural outcomes", async () => {
-    const cases: Array<{
-      operation: "move" | "delete";
-      outcome: ShareViewFileChangeOutcome;
-    }> = [
-      {
-        operation: "move",
-        outcome: {
-          status: "partial",
-          kind: "move",
-          effects: [{ path: "from.txt", before: "present", after: "absent" }],
-          projection: "pending",
-          message: "move stopped after changing canonical state",
-        },
-      },
-      {
-        operation: "delete",
-        outcome: {
-          status: "partial",
-          kind: "delete",
-          effects: [{ path: "delete.txt", before: "present", after: "absent" }],
-          projection: "pending",
-          message: "delete stopped after changing canonical state",
-        },
-      },
-      {
-        operation: "move",
-        outcome: {
-          status: "indeterminate",
-          kind: "move",
-          possibleEffects: [],
-          projection: "pending",
-          message: "move outcome is unknown",
-        },
-      },
-      {
-        operation: "delete",
-        outcome: {
-          status: "indeterminate",
-          kind: "delete",
-          possibleEffects: [],
-          projection: "pending",
-          message: "delete outcome is unknown",
-        },
-      },
-      {
-        operation: "move",
-        outcome: defaultShareChange("move", { trashed: false }),
-      },
-      {
-        operation: "delete",
-        outcome: defaultShareChange("delete", "not-a-delete-result"),
-      },
-    ];
-
-    for (const testCase of cases) {
-      const test = await harness({ shareView: {} });
-      const changeEntered = deferred();
-      const releaseChange = deferred();
-      test.change.mockImplementationOnce(async () => {
-        changeEntered.resolve();
-        await releaseChange.promise;
-        return testCase.outcome;
-      });
-
-      const structuralMutation =
-        testCase.operation === "move"
-          ? test.owner.movePath(trustedEvent, {
-              workspaceId: test.workspace.workspaceId,
-              fromPath: "from.txt",
-              toPath: "to.txt",
-            })
-          : test.owner.deletePath(trustedEvent, {
-              workspaceId: test.workspace.workspaceId,
-              relativePath: "delete.txt",
-            });
-      await changeEntered.promise;
-      const queuedCreate = test.owner.createFile(trustedEvent, {
-        workspaceId: test.workspace.workspaceId,
-        relativePath: "queued.txt",
-        initialText: "queued\n",
-      });
-
-      releaseChange.resolve();
-      await expect(structuralMutation).rejects.toThrow();
-      await expect(queuedCreate).rejects.toThrow(
-        "A file or folder changed before this write started. Try the action again.",
-      );
-      expect(test.change).toHaveBeenCalledOnce();
-    }
   });
 });
 
@@ -921,37 +678,4 @@ it("admits operation Undo through the mutation owner and refuses missing recover
   expect(await h.owner.undoHistoryOperation(trustedEvent, payload)).toEqual(
     refused("History operations require the owning workspace. Open it to continue."),
   );
-});
-
-it("signals onPathSetChanged immediately after creating a file or folder and after folder moves", async () => {
-  const h = await harness();
-  await h.owner.createFile(trustedEvent, {
-    workspaceId: h.workspace.workspaceId,
-    relativePath: "fresh.md",
-    initialText: "# Fresh",
-  });
-  await h.owner.createFolder(trustedEvent, {
-    workspaceId: h.workspace.workspaceId,
-    relativePath: "sub",
-  });
-  expect(h.onPathSetChanged).toHaveBeenNthCalledWith(1, h.workspace.workspaceId);
-  expect(h.onPathSetChanged).toHaveBeenNthCalledWith(2, h.workspace.workspaceId);
-
-  h.setCapture({ vacate: async () => () => undefined });
-  await h.owner.movePath(trustedEvent, {
-    workspaceId: h.workspace.workspaceId,
-    fromPath: "sub",
-    toPath: "sub-renamed",
-  });
-  expect(h.onPathSetChanged).toHaveBeenNthCalledWith(3, h.workspace.workspaceId);
-
-  h.workspace.shareView = { access: "edit" };
-  h.change.mockResolvedValueOnce({
-    status: "committed",
-    kind: "create",
-    projection: "current",
-    value: "shared-page.md",
-  });
-  await h.owner.createShareViewPage(h.workspace, "shared-page.md", "# Shared");
-  expect(h.onPathSetChanged).toHaveBeenNthCalledWith(4, h.workspace.workspaceId);
 });

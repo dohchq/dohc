@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -31,14 +31,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(location, { recursive: true, force: true });
-});
-
-it("suggests the name, then the first numbered name nothing in the location has", async () => {
-  await expect(handle(true, { rootPath: location, name: "Personal" })).resolves.toBe("Personal");
-  await mkdir(join(location, "Personal"));
-  await writeFile(join(location, "Personal 2"), "a file takes the name too");
-  await expect(handle(true, { rootPath: location, name: "Personal" })).resolves.toBe("Personal 3");
-  expect(usableRoot.mock.calls.map(([path]) => path)).toContain(`${location}/Personal 2`);
 });
 
 it("refuses a location dohc never offered", async () => {

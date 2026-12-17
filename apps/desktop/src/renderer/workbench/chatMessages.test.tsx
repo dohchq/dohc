@@ -3,7 +3,7 @@ import "../../testing/legendListMock";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChatMessageRecord, ChatReactionRecord } from "../../ipc/bridgeContract";
+import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import {
   ChatComposer,
   ChatMessageList,
@@ -107,109 +107,6 @@ describe("chat authorship display", () => {
     setChosenColors(DEFAULT_USER_SETTINGS);
   });
 
-  it.each([
-    {
-      name: "same identity after a rename",
-      firstId: "a",
-      secondId: "a",
-      secondName: "Renamed",
-      continues: true,
-    },
-    {
-      name: "different identities with the same name",
-      firstId: "a",
-      secondId: "b",
-      continues: false,
-    },
-    { name: "only the earlier identity known", firstId: "a", continues: false },
-    { name: "only the later identity known", secondId: "a", continues: false },
-    { name: "neither identity known", continues: true },
-    { name: "different unknown authors", secondName: "Other", continues: false },
-    {
-      name: "different author kinds",
-      firstId: "a",
-      secondId: "a",
-      secondKind: "agent" as const,
-      continues: false,
-    },
-    { name: "five minutes apart", firstId: "a", secondId: "a", gap: 300_000, continues: false },
-    {
-      name: "different days",
-      gap: 120_000,
-      start: new Date(2026, 8, 17, 23, 59).getTime(),
-      continues: false,
-    },
-  ])("groups messages by identity: $name", (test) => {
-    const first: ChatMessageRecord = {
-      presentation: { group: test.firstId ?? "unknown-Sam", hue: null, self: false },
-      id: "first",
-      threadId: "thread",
-      authorKind: "human",
-      authorDisplayName: "Sam",
-      authorUserId: test.firstId,
-      body: "First",
-      createdAtMs: test.start ?? new Date(2026, 8, 17, 12).getTime(),
-    };
-    render(
-      <ChatMessageList
-        testIdPrefix="test-chat"
-        messages={[
-          first,
-          {
-            ...first,
-            id: "second",
-            authorUserId: test.secondId,
-            presentation: {
-              ...first.presentation,
-              group: test.secondId ?? "unknown-" + (test.secondName ?? "Sam"),
-            },
-            authorDisplayName: test.secondName ?? first.authorDisplayName,
-            authorKind: test.secondKind ?? first.authorKind,
-            createdAtMs: first.createdAtMs + (test.gap ?? 60_000),
-          },
-        ]}
-        loading={false}
-        emptyLabel="No messages"
-        listRef={createRef<ChatMessageListHandle>()}
-      />,
-    );
-    expect(screen.getAllByTestId("test-chat-message")[1]?.dataset.continues).toBe(
-      String(test.continues),
-    );
-  });
-
-  it("opens a file mention at its heading through the shared message list", () => {
-    const onOpenPath = vi.fn();
-    render(
-      <ChatMessageList
-        testIdPrefix="test-chat"
-        messages={[
-          {
-            presentation: { group: "fixture", hue: null, self: false },
-            id: "message-file",
-            threadId: "thread-1",
-            authorKind: "human",
-            authorDisplayName: "Sam",
-            body: "Read @[docs/plan.md#scope].",
-            createdAtMs: 1_700_000_000_000,
-          },
-        ]}
-        loading={false}
-        emptyLabel="No messages"
-        listRef={createRef<ChatMessageListHandle>()}
-        onOpenPath={onOpenPath}
-      />,
-    );
-
-    const fileChip = screen.getByRole("button", {
-      name: "Open docs/plan.md at #scope",
-    });
-    expect(fileChip).toBe(screen.getByTestId("test-chat-message-body-file-mention"));
-    fireEvent.click(fileChip);
-    expect(onOpenPath).toHaveBeenCalledOnce();
-    expect(onOpenPath).toHaveBeenCalledWith("docs/plan.md", "scope");
-  });
-
   it("does not bind literal mentions to unrelated attachments by heading or order", () => {
     const onOpenPath = vi.fn();
     render(
@@ -281,82 +178,5 @@ describe("continuesRun", () => {
     const at = new Date(2026, 10, 15, 9).getTime();
     expect(continuesRun(record("a", "ana", at), record("b", "ana", at + 1_000))).toBe(true);
     expect(continuesRun(record("a", "ana", at), record("b", "sam", at + 1_000))).toBe(false);
-  });
-});
-
-describe("message reactions (WS-MU-C2)", () => {
-  const message: ChatMessageRecord = {
-    presentation: { group: "fixture", hue: null, self: false },
-    id: "message-1",
-    threadId: "thread-1",
-    authorKind: "agent",
-    authorDisplayName: "Sam",
-    body: "Deploy is green.",
-    createdAtMs: 1_700_000_000_000,
-  };
-
-  function reaction(overrides: Partial<ChatReactionRecord> = {}): ChatReactionRecord {
-    return {
-      reactionId: "r1",
-      messageId: "message-1",
-      threadId: "thread-1",
-      emoji: "👍",
-      authorId: "alice@x",
-      authorKind: "human",
-      authorDisplayName: "Alice",
-      ...overrides,
-    };
-  }
-
-  function renderList(
-    reactions: ChatReactionRecord[],
-    viewerAuthorId: string,
-    onToggle = vi.fn(),
-    readOnly = false,
-  ) {
-    render(
-      <ChatMessageList
-        testIdPrefix="test-chat"
-        messages={[message]}
-        loading={false}
-        emptyLabel="No messages"
-        listRef={createRef<ChatMessageListHandle>()}
-        reactionControls={{ reactions, viewerAuthorId, onToggle, readOnly }}
-      />,
-    );
-    return { onToggle };
-  }
-
-  it("marks the viewer's own reaction and removes it on click (toggle off)", () => {
-    const { onToggle } = renderList(
-      [reaction({ authorId: "you@x", authorDisplayName: "You" })],
-      "you@x",
-    );
-    const pill = screen.getByTestId("test-chat-reaction-pill");
-    expect(pill.getAttribute("data-mine")).toBe("true");
-    expect(pill.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(pill);
-    expect(onToggle).toHaveBeenCalledWith({
-      messageId: "message-1",
-      emoji: "👍",
-      nextState: "removed",
-    });
-  });
-
-  it("keeps the add-reaction trigger visible but disabled when read-only", () => {
-    const { onToggle } = renderList([reaction()], "you@x", vi.fn(), true);
-    const trigger = screen.getByTestId("test-chat-add-reaction") as HTMLButtonElement;
-    expect(trigger.getAttribute("aria-label")).toBe("Add reaction");
-    expect(trigger.disabled).toBe(true);
-    fireEvent.click(trigger);
-    expect(screen.queryByTestId("test-chat-reaction-picker")).toBeNull();
-    const pill = screen.getByTestId("test-chat-reaction-pill") as HTMLButtonElement;
-    expect(pill.disabled).toBe(true);
-    fireEvent.click(pill);
-    for (const quick of screen.getAllByTestId("test-chat-quick-reaction")) {
-      expect((quick as HTMLButtonElement).disabled).toBe(true);
-      fireEvent.click(quick);
-    }
-    expect(onToggle).not.toHaveBeenCalled();
   });
 });

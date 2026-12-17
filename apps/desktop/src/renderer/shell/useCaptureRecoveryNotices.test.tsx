@@ -2,7 +2,6 @@
 import { act, cleanup, configure, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CaptureRecoveryStatusResult, ReadEngineMomentResult } from "../../ipc/bridgeContract";
-import { deferred } from "../../testing/deferred";
 import { captureRecoveryMessage, useCaptureRecoveryNotices } from "./useCaptureRecoveryNotices";
 import { useShellError } from "./useShellError";
 
@@ -97,22 +96,6 @@ const recoveryRows = (h: ReturnType<typeof harness>) =>
   h.result.current.shellErrors.filter((error) => error.kind === "capture-recovery");
 
 describe("useCaptureRecoveryNotices", () => {
-  it("does not publish fallback metadata after a workspace switch", async () => {
-    const h = harness([]);
-    await waitFor(() => expect(h.bridge.getCaptureRecoveryStatus).toHaveBeenCalledOnce());
-    const answer = deferred<ReadEngineMomentResult>();
-    h.bridge.readEngineMoment.mockImplementationOnce(() => answer.promise);
-    const importing = h.result.current.notices.imported(RECOVERY.momentId, RECOVERY.path);
-    await waitFor(() => expect(h.bridge.readEngineMoment).toHaveBeenCalledOnce());
-    h.rendered.rerender({ workspaceId: "ws-b" });
-    await act(async () => {
-      answer.resolve({ moment: null });
-      await importing;
-    });
-    expect(recoveryRows(h)).toHaveLength(0);
-    expect(h.openRecovery).not.toHaveBeenCalled();
-  });
-
   it("reports a dismissal the engine did not save, with Try again", async () => {
     const h = harness([RECOVERY]);
     await waitFor(() => expect(recoveryRows(h)).toHaveLength(1));

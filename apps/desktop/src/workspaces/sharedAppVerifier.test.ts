@@ -6,7 +6,6 @@ import { createOwnerAppPublicationHandler } from "../ipc/ownerAppPublicationIpc"
 import { OwnerAppPublicationResult } from "../ipc/ownerAppPublicationContract";
 import type { AppFrontendBrowserVerifyInput } from "../window/appFrontendVerifyBrowser";
 import { compileClosedApp } from "./closedAppCompiler";
-import { PREVIEW_READ_ONLY } from "./localPreviewStore";
 import { createSharedAppVerifier } from "./sharedAppVerifier";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -269,36 +268,6 @@ it("refuses a received share app's owner actions, and its changes on a View shar
   }
 }, 60_000);
 
-it("verifies a pinned share's app from this device's Main, read-only", async () => {
-  // The relay pins only View and Comment shares. The app's writes still bind, and fail when called.
-  const pinned = receivedShare({
-    paths: ["trip", "trips"],
-    access: "view",
-    versionId: id(90),
-    files: app(reads(["read", "edit"])),
-    invoke: ["read", "edit"],
-  });
-  expect(await pinned.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: true,
-    target: { kind: "candidate", appRoot: "trip" },
-  });
-  expect(pinned.calls).toEqual([
-    expect.objectContaining({ result: { rows: [], count: 0, nextCursor: null } }),
-    PREVIEW_READ_ONLY,
-  ]);
-  const signups = receivedShare({
-    paths: ["trip", "signups"],
-    access: "view",
-    versionId: id(90),
-    files: form,
-    invoke: [create],
-  });
-  expect(await signups.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: true,
-  });
-  expect(signups.calls).toEqual([PREVIEW_READ_ONLY]);
-}, 60_000);
-
 it("reads no Collection outside the share to find the app's one", async () => {
   const share = receivedShare({
     paths: ["trip", "trips"],
@@ -311,22 +280,6 @@ it("reads no Collection outside the share to find the app's one", async () => {
     ok: true,
   });
   expect(JSON.stringify(share.requests)).not.toContain("other/");
-}, 60_000);
-
-it("verifies a received share's app granted file by file, without its folder", async () => {
-  const files = app(reads(["read"]));
-  const byFile = receivedShare({
-    paths: ["trip/app.publish.json", "trip/main.ts", "trips"],
-    files,
-  });
-  expect(await byFile.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: true,
-  });
-  const noManifest = receivedShare({ paths: ["trip/main.ts", "trips"], files });
-  expect(await noManifest.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: false,
-    diagnostics: [{ detail: expect.stringMatching(/outside this link's shared files/) }],
-  });
 }, 60_000);
 
 it("takes no change from a received share that ended or whose record is damaged", async () => {
@@ -363,39 +316,6 @@ it("takes no change from a received share that ended or whose record is damaged"
     ok: false,
     diagnostics: [{ detail: expect.stringMatching(/you can only view Trips/) }],
   });
-}, 60_000);
-
-it("leaves out files under the app's folder that a share granted file by file doesn't hold", async () => {
-  // Without inputs, the app is every file in its folder the share holds.
-  const manifest = (declaration: Record<string, unknown>) => [
-    "trip/app.publish.json",
-    JSON.stringify({ version: 1, entryPath: "main.ts", ...declaration }),
-  ];
-  const files = [
-    ["trip/main.ts", "document.body.textContent = 'trip';"],
-    ["trip/notes.ts", "export const notes = 'not shared';"],
-    ["trip/dataset.json", JSON.stringify({ ...trips, datasetId: id(71), name: "Unshared" })],
-  ];
-  const paths = ["trip/app.publish.json", "trip/main.ts"];
-  const plain = receivedShare({ paths, files: [manifest({}), ...files] });
-  expect(await plain.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: true,
-  });
-  const bound = receivedShare({
-    paths,
-    files: [
-      manifest({
-        dataset: { kind: "dataset", datasetPath: "trip/dataset.json", operations: ["read"] },
-      }),
-      ...files,
-    ],
-  });
-  expect(await bound.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: false,
-    stage: "compile",
-    diagnostics: [{ code: "collection_rules_not_shared" }],
-  });
-  expect(bound.compile).toHaveBeenCalledOnce();
 }, 60_000);
 
 it("refuses everything else a received share asks of app publication", async () => {

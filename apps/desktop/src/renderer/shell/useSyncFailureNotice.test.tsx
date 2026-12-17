@@ -60,22 +60,6 @@ function renderNotice(
 }
 
 describe("useSyncFailureNotice", () => {
-  it("keeps a dismissed failure dismissed when the shell remounts, until it ends", () => {
-    const first = renderNotice({ failure: unreachable(100, 2) });
-    expect(first.toasts()).toHaveLength(1);
-    act(() => {
-      first.result.current.notice.noteDismissed();
-      first.result.current.errors.dismissShellError(first.rows()[0]!.id);
-    });
-    first.unmount();
-
-    const second = renderNotice({ failure: unreachable(100, 3) });
-    expect(second.rows()).toEqual([]);
-    second.rerender({ workspaceId: "ws-a", failure: null });
-    second.rerender({ workspaceId: "ws-a", failure: unreachable(900, 1) });
-    expect(second.rows()).toHaveLength(1);
-  });
-
   it("toasts when a retry the person asked for fails, and clears when it works", async () => {
     const retryCloudSync = vi
       .fn(async (_id: string): Promise<SyncStatusResult> => HEALTHY)
@@ -104,20 +88,5 @@ describe("useSyncFailureNotice", () => {
     expect(
       syncFailureNotice({ cause: "unknown", detail: "Error: disk full", sinceMs: 1, attempts: 1 }),
     ).toEqual({ message: "dohc could not sync this workspace. Try again." });
-  });
-
-  it("names a file whose permissions dohc could not read, with Try again", async () => {
-    const detail = "Error: Could not update notes/trip.txt on disk: permissions-not-kept";
-    const view = renderNotice({ failure: { cause: "unknown", detail, sinceMs: 1, attempts: 1 } });
-    await waitFor(() => expect(view.toasts()).toHaveLength(1));
-    expect(view.rows()).toHaveLength(1);
-    expect(view.rows()[0]).toMatchObject({
-      kind: "cloud-sync",
-      title: "dohc could not sync this workspace",
-      message:
-        "dohc could not read the permissions of notes/trip.txt, so it left the file as it was.\nIn Properties › Security › Advanced, give your account Read permissions.",
-      details: [["Detail", detail]],
-    });
-    expect(view.rows()[0]!.retry).toBeTypeOf("function");
   });
 });

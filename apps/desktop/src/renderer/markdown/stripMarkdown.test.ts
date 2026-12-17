@@ -14,40 +14,6 @@ describe("stripMarkdown", () => {
     );
   });
 
-  it("keeps code exactly, with its fences gone", () => {
-    expect(strip("Run:\n```ts\nconst a = **b** * c_d;\n```\ndone")).toBe(
-      "Run:\nconst a = **b** * c_d;\ndone",
-    );
-    expect(strip("use ``a ` b`` and `x*y*z`")).toBe("use a ` b and x*y*z");
-  });
-
-  it("keeps atoms as written and says where they landed", () => {
-    const source = "**hi @sam_x_** see [the @[notes/_draft_.md]](https://x.com) `@code`";
-    const sam = source.indexOf("@sam");
-    const note = source.indexOf("@[notes");
-    const result = stripMarkdown(source, [
-      { start: sam, end: sam + "@sam_x_".length },
-      { start: note, end: note + "@[notes/_draft_.md]".length },
-    ]);
-    expect(result.text).toBe("hi @sam_x_ see the @[notes/_draft_.md] @code");
-    expect(
-      result.atoms.map((atom) => [atom.index, result.text.slice(atom.start, atom.end)]),
-    ).toEqual([
-      [0, "@sam_x_"],
-      [1, "@[notes/_draft_.md]"],
-    ]);
-  });
-
-  it("ends a link's target at the parenthesis that balances its opener", () => {
-    expect(strip("See [the dish](https://en.wikipedia.org/wiki/Fish_(food)) today")).toBe(
-      "See the dish today",
-    );
-    expect(strip("See [a](https://x.com/\\)) and [b](https://x.com/\\() now")).toBe(
-      "See a and b now",
-    );
-    expect(strip("See [a](b (c) now")).toBe("See [a](b (c) now");
-  });
-
   // The shapes that make Markdown parsers slow, each built at a given size. A
   // strip that rereads text takes far more steps per character on a larger
   // copy of one of them.

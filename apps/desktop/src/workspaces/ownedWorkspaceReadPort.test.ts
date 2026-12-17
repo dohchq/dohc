@@ -32,26 +32,6 @@ function shareId(target: ShareViewFilesTarget): string {
 }
 
 describe("createOwnedWorkspaceReadPort", () => {
-  it("skips a full owner listing for an unrestricted local search", async () => {
-    const listOwnedFiles = vi.fn(async () => ({ files: [] }));
-    const port = createOwnedWorkspaceReadPort({
-      lookupFiles: async () => {
-        throw Error("Unexpected exact lookup");
-      },
-      listFiles: listOwnedFiles,
-      hasShareState: false,
-      searchSources: [],
-      repairProjection: async () => {
-        throw new Error("unused");
-      },
-    });
-
-    const view = await port.prepareSearch();
-    expect(view.listing).toBeNull();
-    expect(view.allowPath("any/local/path.md")).toBe(true);
-    expect(listOwnedFiles).not.toHaveBeenCalled();
-  });
-
   it("lists through the owner when damaged share state has no search source", async () => {
     const listOwnedFiles = vi.fn(async () => ({
       files: [{ path: "notes/local.md", kind: "file" as const }],

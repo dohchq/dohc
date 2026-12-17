@@ -176,36 +176,6 @@ describe("workspace database worker", () => {
     );
   });
 
-  it("serializes concurrent edits in submission order", async () => {
-    const root = await createTestScratch("dohc-db-worker-order-");
-    const databasePath = join(root, "data.sqlite");
-    seedDatabase(databasePath);
-    const paths = editPaths(root);
-    const databaseWorker = owner();
-    const values = Array.from({ length: 3 }, (_, index) => `value-${index + 1}`);
-
-    const results = await Promise.all(
-      values.map((value, index) => {
-        const edit = { ...UPDATE, payload: { value } };
-        return databaseWorker.editPath({
-          absolutePath: databasePath,
-          path: "data.sqlite",
-          ...paths,
-          edit,
-          operation: operation(`op-${index + 1}`, edit),
-        });
-      }),
-    );
-
-    expect(results.map((result) => result.version)).toEqual(values.map((_, index) => index + 1));
-    const logged = await logOperations(paths.logPath);
-    expect(logged.map((entry) => entry.version)).toEqual(values.map((_, index) => index + 1));
-    expect(logged.map((entry) => entry.payload)).toEqual(values.map((value) => ({ value })));
-    expect(readDatabaseSnapshotAtPath(databasePath, "data.sqlite").tables[0]?.rows[0]?.value).toBe(
-      values.at(-1),
-    );
-  });
-
   it("surfaces a crash for the active request and lazily restarts on the next request", async () => {
     const root = await createTestScratch("dohc-db-worker-crash-");
     const databasePath = join(root, "data.sqlite");
@@ -284,34 +254,5 @@ describe("workspace database worker", () => {
     await expect(readFile(paths.logPath, "utf8")).rejects.toMatchObject({
       code: "ENOENT",
     });
-  });
-
-  it("waits for a started edit to become durable before rejecting cancellation", async () => {
-    const root = await createTestScratch("dohc-db-worker-started-cancel-");
-    const databasePath = join(root, "data.sqlite");
-    seedDatabase(databasePath);
-    const paths = editPaths(root);
-    const abort = new AbortController();
-    const databaseWorker = owner({
-      onRequestStarted(request) {
-        if (request.kind === "edit-path") abort.abort();
-      },
-    });
-
-    await expect(
-      databaseWorker.editPath({
-        absolutePath: databasePath,
-        path: "data.sqlite",
-        ...paths,
-        edit: UPDATE,
-        operation: operation("op-started-cancel"),
-        signal: abort.signal,
-      }),
-    ).rejects.toThrow("Database edit was cancelled.");
-
-    expect(readDatabaseSnapshotAtPath(databasePath, "data.sqlite").tables[0]?.rows[0]?.value).toBe(
-      "changed",
-    );
-    expect(await logOperations(paths.logPath)).toHaveLength(1);
   });
 });

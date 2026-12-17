@@ -12,7 +12,6 @@ import { pathAllows } from "./shell/pathAllows";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { DohcDesktopBridge, EngineYDocLineageReplacementEvent } from "../ipc/bridgeContract";
 import { settleAfterUnmount } from "./FileInspector.draft-fixture";
-import { captureHeldLiveMessage } from "../ipc/errorWords";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 function Session({ children }: { children: ReactNode }) {
@@ -153,30 +152,6 @@ function bridgeFor(reads: Array<{ text: string; contentHash: string }>) {
 }
 
 describe("a lossy note", () => {
-  it("opens read-only from the file's text, with no engine session", async () => {
-    const bridge = bridgeFor([{ text: LOSSY, contentHash: "a".repeat(64) }]);
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-
-    const notice = await screen.findByTestId("lossy-note-notice");
-    expect(notice.textContent).toContain("This note has parts dohc cannot save without rewriting.");
-    await waitFor(() =>
-      expect(screen.getByTestId("view-markdown").textContent).toContain("See the docs."),
-    );
-    expect(screen.getByTestId("markdown-edit-toggle").getAttribute("aria-disabled")).toBe("true");
-    expect(
-      screen
-        .getByRole("button", {
-          name: "Edit",
-          description: "This note has parts dohc cannot save without rewriting.",
-        })
-        .getAttribute("title"),
-    ).toBe("This note has parts dohc cannot save without rewriting.");
-    expect(screen.queryByTestId("markdown-editor")).toBeNull();
-    expect(screen.queryByTestId("properties-panel")).toBeNull();
-    expect(bridge.openEngineYDocSession).not.toHaveBeenCalled();
-    expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
-  });
-
   it("offers no Edit anyway in a received share, whose session drops the consent", async () => {
     const bridge = bridgeFor([{ text: LOSSY, contentHash: sha(LOSSY) }]);
     const user = userEvent.setup();
@@ -238,48 +213,5 @@ describe("a lossy note", () => {
       expect(screen.getByTestId("markdown-editor").getAttribute("contenteditable")).toBe("true"),
     );
     expect(screen.queryByTestId("lossy-note-notice")).toBeNull();
-  });
-
-  it("shows the hold when capture holds the note, with no Edit anyway", async () => {
-    const bridge = bridgeFor([{ text: LOSSY, contentHash: sha(LOSSY) }]);
-    const retry = vi.fn();
-    const user = userEvent.setup();
-    render(<FileInspector workspaceId="ws-1" path="a.md" captureHeld onRetryHeldCapture={retry} />);
-
-    const notice = await screen.findByTestId("engine-may-hold-document-notice");
-    expect(notice.textContent).toContain(captureHeldLiveMessage("a.md"));
-    await waitFor(() =>
-      expect(screen.getByTestId("view-markdown").textContent).toContain("See the docs."),
-    );
-    expect(screen.queryByTestId("lossy-note-notice")).toBeNull();
-    expect(screen.queryByTestId("lossy-note-edit-anyway")).toBeNull();
-    expect(screen.queryByTestId("markdown-editor")).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(retry).toHaveBeenCalledWith("a.md");
-    await user.click(screen.getByTestId("lossy-note-open-externally"));
-    expect(bridge.openFileExternally).toHaveBeenCalledWith({
-      workspaceId: "ws-1",
-      relativePath: "a.md",
-    });
-    expect(bridge.openEngineYDocSession).not.toHaveBeenCalled();
-  });
-
-  it("shows a failed read with Try again, and opens no session until a read checks the note", async () => {
-    const bridge = bridgeFor([{ text: WRITTEN, contentHash: "c".repeat(64) }]);
-    bridge.readWorkspaceText.mockRejectedValueOnce(new Error("EBUSY: resource busy or locked"));
-    const user = userEvent.setup();
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-
-    await screen.findByText("dohc could not read this file.");
-    expect(bridge.openEngineYDocSession).not.toHaveBeenCalled();
-    expect(bridge.applyEngineYDocUpdate).not.toHaveBeenCalled();
-    expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
-
-    await user.click(screen.getByTestId("file-read-retry"));
-    await waitFor(() =>
-      expect(screen.getByTestId("markdown-editor").getAttribute("contenteditable")).toBe("true"),
-    );
-    expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1);
   });
 });

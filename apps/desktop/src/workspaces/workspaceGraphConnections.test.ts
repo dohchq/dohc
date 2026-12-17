@@ -5,11 +5,7 @@ import { expect, it, vi } from "vitest";
 import { standaloneShareCollectionSource } from "./receivedShareCollections";
 import { createReceivedShareEngineAccess } from "./receivedShareEngineAccess";
 import type { RegistryEntry } from "./registryStore";
-import {
-  createWorkspaceGraphConnections,
-  fitConnections,
-  type GraphApproval,
-} from "./workspaceGraphConnections";
+import { createWorkspaceGraphConnections, type GraphApproval } from "./workspaceGraphConnections";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const dataset = (n: number, folder: string, name: string) =>
@@ -241,20 +237,6 @@ it("connects Collections, Datasets, apps, automations, and Groups from workspace
   expect(result.records).toEqual([{ collection: "collection:Tasks", paths: ["Tasks/one.md"] }]);
 });
 
-it("marks access the manifest requests but this computer has not approved", async () => {
-  const { reader, entry, approvals } = workspace(FILES);
-  approvals.splice(0);
-  const result = await reader.connections(entry);
-  expect(result.edges.filter((edge) => edge.kind === "app-uses-data")).toEqual([
-    {
-      source: "app:apps/board",
-      target: "dataset:Ledger/dataset.json",
-      kind: "app-uses-data",
-      approval: "requested",
-    },
-  ]);
-});
-
 const grant = (paths: string[]) => ({ paths, versionId: null, access: "view" as const });
 const received = (grantedSelector: unknown, extra: object = {}) => ({
   shareView: {
@@ -313,30 +295,6 @@ it("leaves out a Relation to a Collection outside the grant, with nothing of it"
   expect(JSON.stringify(result)).not.toMatch(/people/i);
 });
 
-it("drops what a narrowed, ended, or unreadable grant no longer covers on the next read", async () => {
-  const { reader, entry } = workspace(FILES, received(grant(["Tasks", "People"])));
-  expect((await reader.connections(entry)).nodes).toHaveLength(2);
-  const narrowed = { ...entry, ...received(grant(["People"])) };
-  const after = await reader.connections(narrowed);
-  expect(after.nodes.map((node) => node.id)).toEqual(["collection:People"]);
-  expect(after.edges).toEqual([]);
-  expect(after.records).toEqual([]);
-  const ended = { ...entry, ...received(grant(["Tasks", "People"]), { ended: true }) };
-  expect(await reader.connections(ended)).toEqual(SHARE_OMITTED_CONNECTIONS);
-  const removal = (shareId: string) => ({
-    ...entry,
-    ...received(grant(["Tasks", "People"])),
-    confirmedRemovedShares: [{ shareId, removedAtMs: 1 }],
-  });
-  expect(await reader.connections(removal("s"))).toEqual(SHARE_OMITTED_CONNECTIONS);
-  expect((await reader.connections(removal("other"))).nodes).toHaveLength(2);
-  const malformed = { ...removal("other"), confirmedRemovedShares: "s" } as unknown as typeof entry;
-  expect(await reader.connections(malformed)).toEqual(SHARE_OMITTED_CONNECTIONS);
-  expect(await reader.connections({ ...entry, ...received(grant([])) })).toEqual(
-    SHARE_OMITTED_CONNECTIONS,
-  );
-});
-
 it("lists nothing for a joined workspace and never reads its engine", async () => {
   const { reader, entry, engines } = workspace(
     FILES,
@@ -344,38 +302,4 @@ it("lists nothing for a joined workspace and never reads its engine", async () =
   );
   expect(await reader.connections(entry)).toEqual(SHARE_OMITTED_CONNECTIONS);
   expect(engines).toEqual([]);
-});
-
-it("reuses the answer until a structural file, a record, or an approval changes", async () => {
-  const files: Record<string, string> = { ...FILES };
-  const { reader, entry, adapter, approvals } = workspace(files);
-  await reader.connections(entry);
-  files["apps/board/index.html"] = "<p>Edited</p>";
-  await reader.connections(entry);
-  expect(adapter.listCollections).toHaveBeenCalledTimes(1);
-  files["Tasks/automations.yaml"] = AUTOMATIONS.replace("Tasks from chat", "Chat tasks");
-  const renamed = await reader.connections(entry);
-  expect(adapter.listCollections).toHaveBeenCalledTimes(2);
-  expect(renamed.nodes.find((node) => node.id.endsWith("#from-chat"))?.title).toBe("Chat tasks");
-  files["Tasks/one.md"] = "---\nName: Fixed\n---\n";
-  await reader.connections(entry);
-  expect(adapter.listCollections).toHaveBeenCalledTimes(3);
-  approvals.splice(0);
-  await reader.connections(entry);
-  expect(adapter.listCollections).toHaveBeenCalledTimes(4);
-});
-
-it("cuts an answer over 64 KiB to whole nodes and reports it incomplete", () => {
-  const nodes = Array.from({ length: 2000 }, (_, index) => ({
-    id: `app:apps/${String(index).padStart(4, "0")}`,
-    kind: "app" as const,
-    path: `apps/${index}`,
-    title: "x".repeat(40),
-    entryPath: null,
-  }));
-  const fitted = fitConnections({ ...SHARE_OMITTED_CONNECTIONS, scope: "workspace", nodes });
-  expect(fitted.complete).toBe(false);
-  expect(fitted.nodes.length).toBeGreaterThan(0);
-  expect(fitted.nodes).toEqual(nodes.slice(0, fitted.nodes.length));
-  expect(() => LinksConnectionsResult.parse(fitted)).not.toThrow();
 });

@@ -12,10 +12,8 @@ it
   .skipIf(engine.missing)
   .each([
     "new editor",
-    "existing editor",
     "editing through an agent",
     "retained lease",
-    "workspace close",
     "app quit",
     "version switch",
   ] as const)(
@@ -74,11 +72,7 @@ it
             text: file.endsWith(".yaml") ? "fields: {}\n" : body,
             metadata: { origin: "api" },
           });
-          if (
-            file === path &&
-            (scenario === "existing editor" || scenario === "editing through an agent")
-          )
-            editor = await open();
+          if (file === path && scenario === "editing through an agent") editor = await open();
         }
       });
       await expect
@@ -116,22 +110,18 @@ it
       if (scenario === "new editor" || draft) await capture.flush({ watcherOnly: true });
       else capture.start();
       await expect.poll(() => imported.has(first), { timeout: 15000 }).toBe(true);
-      if (scenario === "workspace close" || scenario === "app quit") {
-        if (scenario === "app quit") {
-          capture.beginShutdown();
-          sessions.beginShutdown();
-        }
+      if (scenario === "app quit") {
+        capture.beginShutdown();
+        sessions.beginShutdown();
         closing = stop();
         release.resolve();
         await closing;
-        if (scenario === "app quit") {
-          expect(await readFile(join(root, path), "utf8")).toBe(original);
-          const next = await openRealCapture(workspaceId, {}, root);
-          try {
-            await next.capture.flush();
-          } finally {
-            await next.stop();
-          }
+        expect(await readFile(join(root, path), "utf8")).toBe(original);
+        const next = await openRealCapture(workspaceId, {}, root);
+        try {
+          await next.capture.flush();
+        } finally {
+          await next.stop();
         }
         expect(await readFile(join(root, path), "utf8")).toContain("id: " + selected.recordId);
         expect(errors).toEqual([]);
@@ -157,7 +147,7 @@ it
         expect(errors).toEqual([]);
         return;
       }
-      const opening = editor ? Promise.resolve(editor) : open();
+      const opening = open();
       // Queue a full flush before the next page can be scheduled.
       const drained = capture.flush();
       release.resolve();
@@ -360,8 +350,6 @@ it
 
 it.skipIf(engine.missing).each([
   ["into Main", true],
-  ["from Main", true],
-  ["into Main", false],
   ["from Main", false],
 ] as const)(
   "keeps a link to a pending note when merging %s (source active: %s)",

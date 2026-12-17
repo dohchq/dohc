@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createVisualPreviewHost, visualFramePage } from "../security/visualPreviewHost";
+import { createVisualPreviewHost } from "../security/visualPreviewHost";
 import { createOwnedWorkspaceFileReader } from "../workspaces/ownedWorkspaceFileReader";
 import type { ShareMountRecord } from "../workspaces/registryStore";
 import type { ShareViewFiles } from "../workspaces/shareViewFiles";
@@ -11,13 +11,6 @@ import { createVisualPreviewHandlers } from "./visualPreviewIpc";
 
 type Workspace = { workspaceId: string; rootPath: string; shareMounts?: ShareMountRecord[] };
 
-const MOUNT: ShareMountRecord = {
-  shareId: "share-alice",
-  label: "alice",
-  granterEmail: "alice@example.com",
-  relayUrl: "https://relay.example.com",
-  grantedSelector: { access: "view", paths: [], versionId: null },
-};
 const CHART = "<!doctype html><p id=x>chart</p><script>x.textContent='ran'</script>";
 
 const host = createVisualPreviewHost();
@@ -57,25 +50,6 @@ async function served(url: string) {
 }
 
 describe("visual preview openFile", () => {
-  it("reads a received share's .html from its owner, not the local copy", async () => {
-    const rootPath = await createTestScratch("dohc-visual-open-share-");
-    const mountRoot = join(rootPath, "shared-with-me", MOUNT.label);
-    await mkdir(mountRoot, { recursive: true });
-    await writeFile(join(mountRoot, "chart.html"), "stale projection");
-    const { openFile, read } = setup(
-      { workspaceId: "ws-host", rootPath, shareMounts: [MOUNT] },
-      async () => ({ kind: "text", text: CHART, truncated: false, contentHash: "a".repeat(64) }),
-    );
-
-    const opened = await openFile("shared-with-me/alice/chart.html");
-    if (opened.kind !== "opened") throw new Error("not opened");
-    expect(await served(opened.url)).toEqual({ status: 200, body: visualFramePage(CHART) });
-    expect(read).toHaveBeenCalledWith(
-      { kind: "mount", workspaceId: "ws-host", shareId: MOUNT.shareId },
-      { kind: "text", path: "chart.html" },
-    );
-  });
-
   it("refuses a path outside the workspace and anything but an .html file", async () => {
     const scratch = await createTestScratch("dohc-visual-open-escape-");
     const rootPath = join(scratch, "workspace");

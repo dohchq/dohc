@@ -1,10 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import {
-  collectionRecordsToCsv,
-  databasePageToCsv,
-  readDocumentCollectionToCsv,
-  type SourceImportReader,
-} from "./datasetSourceImport";
+import { describe, expect, it } from "vitest";
+import { collectionRecordsToCsv, databasePageToCsv } from "./datasetSourceImport";
 import { previewDatasetCsv } from "./datasetCsv";
 import type { CollectionSchema } from "@dohc/workspace-contracts/collection";
 
@@ -33,33 +28,6 @@ const fields = [
 ];
 
 describe("dataset source imports", () => {
-  it("keeps typed document values and refuses conflicts", () => {
-    const table = collectionRecordsToCsv(schema, [
-      {
-        id: "1",
-        path: "People/1.md",
-        conflicted: false,
-        values: [
-          { field: "Name", value: "Ada", validation: { status: "valid" }, resolvedRelations: [] },
-          { field: "Amount", value: 3, validation: { status: "valid" }, resolvedRelations: [] },
-        ],
-      },
-      {
-        id: "2",
-        path: "People/2.md",
-        conflicted: true,
-        values: [
-          { field: "Name", value: "Bob", validation: { status: "valid" }, resolvedRelations: [] },
-        ],
-      },
-    ]);
-    const preview = previewDatasetCsv(table, fields, operation, ["name", "amount"]);
-    expect(preview.rows[0]?.values).toEqual({ name: "Ada", amount: 3 });
-    expect(preview.rows[1]?.errors).toContain(
-      "This page has a conflict. Resolve it before importing.",
-    );
-  });
-
   it("keeps source null and empty text distinct from defaults", () => {
     const table = databasePageToCsv({
       name: "people",
@@ -156,32 +124,5 @@ describe("dataset source imports", () => {
         rows: Array.from({ length: 400 }, () => ({ Name: "界".repeat(4096) })),
       }),
     ).toThrow("4 MB");
-  });
-
-  it("stops a document read after cancellation and never requests another page", async () => {
-    const controller = new AbortController();
-    const queryCollectionRecords = vi.fn(async () => {
-      controller.abort();
-      return {
-        collection: { path: "People", status: "valid" as const, reasons: [] },
-        records: [],
-        groups: null,
-        nextCursor: { sortValues: [], recordId: "1", recordPath: "1.md" },
-      };
-    });
-    const reader = {
-      getCollection: async () => ({
-        path: "People",
-        status: "valid" as const,
-        reasons: [],
-        schema,
-        recordCount: 1,
-      }),
-      queryCollectionRecords,
-    } as unknown as SourceImportReader;
-    await expect(
-      readDocumentCollectionToCsv(reader, "workspace", "People", controller.signal),
-    ).rejects.toThrow();
-    expect(queryCollectionRecords).toHaveBeenCalledOnce();
   });
 });

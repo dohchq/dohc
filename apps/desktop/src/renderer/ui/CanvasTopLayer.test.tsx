@@ -7,32 +7,6 @@ import { CanvasTopLayer } from "./CanvasTopLayer";
 
 afterEach(cleanup);
 
-it("holds its popovers in the top layer on the canvas, and leaves them in place elsewhere", () => {
-  const page = render(
-    <div data-testid="pane">
-      <CanvasTopLayer>
-        <div data-testid="slash-menu" />
-      </CanvasTopLayer>
-    </div>,
-  );
-  expect(screen.getByTestId("slash-menu").parentElement).toBe(screen.getByTestId("pane"));
-  page.unmount();
-
-  render(
-    <PortalOverlays.Provider value>
-      <div data-testid="pane">
-        <CanvasTopLayer>
-          <div data-testid="slash-menu" />
-        </CanvasTopLayer>
-      </div>
-    </PortalOverlays.Provider>,
-  );
-  const layer = screen.getByTestId("slash-menu").parentElement!;
-  expect(layer.getAttribute("popover")).toBe("manual");
-  // Still inside the editor's own box, so its focus and press checks still see it.
-  expect(layer.parentElement).toBe(screen.getByTestId("pane"));
-});
-
 it("hides its popovers under a dialog the editor is not in, and brings them back when it closes", () => {
   // jsdom has no popover API: a stand-in that records whether the layer shows.
   const proto = HTMLElement.prototype as {

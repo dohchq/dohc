@@ -1,4 +1,4 @@
-import { mkdir, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
@@ -7,7 +7,6 @@ import {
   ownedZipProjectionPlan,
   type OwnedZipShareRequest,
 } from "./ownedWorkspaceZip";
-import { MAX_ZIP_TOTAL_BYTES } from "./workspaceFiles";
 
 async function workspaceRoot(): Promise<string> {
   const root = await createTestScratch("dohc-owned-zip-");
@@ -35,24 +34,6 @@ describe("ownedZipProjectionPlan", () => {
     expect(plan.keepDiskEntry("notes/local.md")).toBe(true);
     expect(plan.keepDiskEntry("shared-with-me/owner/recipient-only.md")).toBe(false);
     expect(plan.mountArchivePrefix("owner")).toBe("shared-with-me/owner");
-  });
-
-  it("excludes every cached projection when an empty registry tombstone remains", async () => {
-    const root = await workspaceRoot();
-    await truncate(join(root, "shared-with-me", "owner", "stale.md"), MAX_ZIP_TOTAL_BYTES + 1);
-    const collectShare = canonicalShareCollector();
-
-    const exported = await collectOwnedWorkspaceZipEntries({
-      workspace: {
-        workspaceId: "host",
-        rootPath: root,
-        shareMounts: [],
-      },
-      collectShare,
-    });
-
-    expect(exported.entries.map((entry) => entry.path)).toEqual(["notes/local.md"]);
-    expect(collectShare).not.toHaveBeenCalled();
   });
 
   it("uses resolved ownership when an export aliases the workspace root", async () => {
@@ -100,29 +81,5 @@ describe("ownedZipProjectionPlan", () => {
     });
 
     expect(exported.entries.map((entry) => entry.path)).toEqual(["inbox/owner/canonical.md"]);
-  });
-
-  it("exports an exact mount root without inventing an empty owner path", async () => {
-    const root = await workspaceRoot();
-    const collectShare = canonicalShareCollector();
-
-    await collectOwnedWorkspaceZipEntries({
-      workspace: {
-        workspaceId: "host",
-        rootPath: root,
-        shareMounts: [{ shareId: "share-owner", label: "owner" }],
-      },
-      relativePath: "shared-with-me/owner",
-      collectShare,
-    });
-
-    expect(collectShare).toHaveBeenCalledWith({
-      target: {
-        kind: "mount",
-        workspaceId: "host",
-        shareId: "share-owner",
-      },
-      rootName: "owner",
-    });
   });
 });

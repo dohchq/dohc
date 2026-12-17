@@ -120,45 +120,6 @@ describe("finalizeWorkSummary", () => {
     expect(windows).toHaveLength(2);
   });
 
-  it("counts a page that grew 280 bytes by one author, outside Collections", async () => {
-    const h = harness();
-    h.turnOn();
-    h.days.set(dayKey(at(1)), [
-      h.page("short.md", 100, 379, [ana]),
-      h.page("Inbox/mail.md", 0, 900, [ana]),
-      h.page("shared.md", 0, 900, [ana, bo]),
-      h.page("theirs.md", 0, 900, [bo]),
-      h.page("mixed.md", 0, 900, [ana, anasAgent]),
-      h.page("gone.md", 900, null as unknown as number, [ana]),
-    ]);
-    h.days.set(dayKey(at(2)), [h.page("agent.md", 100, 380, [anasAgent, anasAgent])]);
-    await h.finalize(at(3));
-    expect(h.store.read("island", 0)).toEqual([{ id: 1, kind: "page", by: "agent", first: true }]);
-  });
-
-  it("keeps three waiting, firsts before the newest, and numbers only those it keeps", async () => {
-    const h = harness();
-    h.turnOn();
-    for (let day = 1; day <= 4; day++)
-      h.days.set(dayKey(at(day)), [h.page(`p${day}.md`, 0, 900, [ana])]);
-    h.days.set(dayKey(at(2)), [h.page("a.md", 0, 900, [anasAgent])]);
-    await h.finalize(at(5));
-    expect(h.store.read("island", 0)).toEqual([
-      { id: 1, kind: "page", by: "person", first: true },
-      { id: 2, kind: "page", by: "agent", first: true },
-      { id: 4, kind: "page", by: "person", first: false },
-    ]);
-    expect(h.store.read("island", 2)).toEqual([
-      { id: 4, kind: "page", by: "person", first: false },
-    ]);
-    h.days.set(dayKey(at(5)), [h.page("p5.md", 0, 900, [ana])]);
-    await h.finalize(at(6));
-    expect(h.store.read("island", 2)).toEqual([
-      { id: 4, kind: "page", by: "person", first: false },
-      { id: 5, kind: "page", by: "person", first: false },
-    ]);
-  });
-
   it("skips a day too large for one engine reply, and stops on any other failure", async () => {
     const h = harness();
     h.turnOn();

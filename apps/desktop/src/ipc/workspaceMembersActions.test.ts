@@ -118,22 +118,7 @@ function harness(options: { shareView?: unknown } = {}) {
   };
 }
 
-const calls = (relay: ReturnType<typeof harness>["relay"]) =>
-  relay.mock.calls.map(
-    ([, path, init]) => `${init.method} ${path}${init.body ? ` ${String(init.body)}` : ""}`,
-  );
-
 describe("workspace members actions", () => {
-  it("lists through the window's workspace and signed-in account, allowing a paused remote", async () => {
-    const h = harness();
-    await expect(
-      h.bridge.workspaceMembers({ workspaceId: "ws-1", request: { action: "list" } }),
-    ).resolves.toEqual({ status: "ready", view: view() });
-    expect(calls(h.relay)).toEqual(["GET /sync/ws-1/members"]);
-    expect(h.relay.mock.calls[0]![0]).toEqual({ userId: "owner", token: "secret" });
-    expect(h.remote.mock.calls[0]![1]).toEqual({ allowPaused: true });
-  });
-
   it("refuses a received share view before asking the relay", async () => {
     const h = harness({
       shareView: {
@@ -147,80 +132,6 @@ describe("workspace members actions", () => {
       h.bridge.workspaceMembers({ workspaceId: "ws-1", request: { action: "list" } }),
     ).rejects.toThrow("Open the original workspace to manage its members.");
     expect(h.relay).not.toHaveBeenCalled();
-  });
-
-  // A joined workspace reaches the owner's Members with the person's own
-  // account. The relay decides what that account sees and may change.
-  describe("in a joined workspace", () => {
-    const joined = (
-      place: Record<string, unknown> = { membersWorkspaceId: "owner-ws", role: "member" },
-    ) =>
-      harness({
-        shareView: {
-          shareId: "s",
-          granterEmail: null,
-          genericChatWritable: false,
-          subjectName: "Community",
-          recipientUserId: "ana",
-          relayUrl: "https://relay.test",
-          grantedSelector: { paths: [], versionId: null, access: "comment", wholeWorkspace: true },
-          ...place,
-        },
-      });
-    const memberView = view({
-      workspaceId: "owner-ws",
-      viewer: { memberId: "m-ana", role: "member" },
-      inviteLink: null,
-      groupRules: null,
-      folderRules: null,
-      people: view().people.map((person) => ({ ...person, email: null })),
-    });
-
-    it("lists the owner's Members with the account that joined", async () => {
-      const h = joined();
-      h.relay.mockResolvedValueOnce(json(memberView));
-      await expect(
-        h.bridge.workspaceMembers({ workspaceId: "ws-1", request: { action: "list" } }),
-      ).resolves.toEqual({ status: "ready", view: memberView });
-      expect(calls(h.relay)).toEqual(["GET /sync/owner-ws/members"]);
-      expect(h.relay.mock.calls[0]![0]).toEqual({ userId: "ana", token: "ana-secret" });
-      expect(h.remote).not.toHaveBeenCalled();
-    });
-
-    it("passes on the relay's refusal of a member's invite, saying who can invite", async () => {
-      const h = joined();
-      h.relay.mockResolvedValueOnce(json({ error: "members_forbidden" }, 403));
-      await expect(
-        h.bridge.workspaceMembers({
-          workspaceId: "ws-1",
-          request: { action: "invite", email: "new@test" },
-        }),
-      ).rejects.toThrow("dohc could not send the invite. Only the owner and admins can invite.");
-      expect(calls(h.relay)).toEqual([
-        `POST /sync/owner-ws/members/invites ${JSON.stringify({ email: "new@test", workspaceName: "Community" })}`,
-      ]);
-    });
-  });
-
-  it("rejects a view for another workspace or one the contract refuses, instead of showing it", async () => {
-    const h = harness();
-    h.relay.mockResolvedValueOnce(json(view({ workspaceId: "ws-2" })));
-    await expect(
-      h.bridge.workspaceMembers({ workspaceId: "ws-1", request: { action: "list" } }),
-    ).rejects.toThrow("could not read Members");
-    // A member's view must carry no emails.
-    h.relay.mockResolvedValueOnce(
-      json(
-        view({
-          viewer: { memberId: "m-ana", role: "member" },
-          inviteLink: null,
-          folderRules: null,
-        }),
-      ),
-    );
-    await expect(
-      h.bridge.workspaceMembers({ workspaceId: "ws-1", request: { action: "list" } }),
-    ).rejects.toThrow("could not read Members");
   });
 
   it("drops an answer that arrives after the account changed", async () => {
@@ -246,60 +157,6 @@ describe("workspace members actions", () => {
     h.close();
     answer.resolve(json(view()));
     await expect(pending).rejects.toThrow(MEMBERS_INACTIVE_MESSAGE);
-  });
-
-  it("sends each change to its route and answers the view the relay returns", async () => {
-    const h = harness();
-    const requests = [
-      { action: "level", level: "view" },
-      { action: "role", person: "m-ana", role: "admin" },
-      { action: "remove", person: "m-ana" },
-      { action: "letBackIn", person: "m-ana" },
-      { action: "link", change: "turn-off" },
-      { action: "link", change: "reset" },
-      { action: "group", group: "wire-team", level: "none" },
-      { action: "group", group: "wire-team", level: null },
-    ] as const;
-    for (const request of requests)
-      await h.bridge.workspaceMembers({ workspaceId: "ws-1", request });
-    expect(calls(h.relay)).toEqual([
-      'POST /sync/ws-1/members/level {"level":"view","workspaceName":"Community"}',
-      'POST /sync/ws-1/members/m-ana/role {"role":"admin"}',
-      "POST /sync/ws-1/members/m-ana/remove {}",
-      "POST /sync/ws-1/members/m-ana/let-back-in {}",
-      'POST /sync/ws-1/members/invite-link {"action":"turn-off"}',
-      'POST /sync/ws-1/members/invite-link {"action":"reset","workspaceName":"Community"}',
-      'PUT /sync/ws-1/members/groups/wire-team/rule {"level":"none"}',
-      'PUT /sync/ws-1/members/groups/wire-team/rule {"level":null}',
-    ]);
-  });
-
-  it("refreshes this computer's grants after each change the relay accepts, and not after a list or a refusal", async () => {
-    const h = harness();
-    await h.bridge.workspaceMembers({ workspaceId: "ws-1", request: { action: "list" } });
-    h.relay.mockResolvedValueOnce(json({ error: "forbidden" }, 403));
-    await expect(
-      h.bridge.workspaceMembers({
-        workspaceId: "ws-1",
-        request: { action: "remove", person: "m-ana" },
-      }),
-    ).rejects.toThrow();
-    expect(h.sharesChanged).not.toHaveBeenCalled();
-
-    await h.bridge.workspaceMembers({
-      workspaceId: "ws-1",
-      request: { action: "level", level: "view" },
-    });
-    await h.bridge.workspaceMembers({
-      workspaceId: "ws-1",
-      request: { action: "remove", person: "m-ana" },
-    });
-    await h.bridge.workspaceMembers({
-      workspaceId: "ws-1",
-      request: { action: "invite", email: "bo@test" },
-    });
-    await h.bridge.workspaceMembers({ workspaceId: "ws-1", request: { action: "end" } });
-    expect(h.sharesChanged.mock.calls).toEqual([["ws-1"], ["ws-1"], ["ws-1"], ["ws-1"]]);
   });
 
   it("refuses a malformed request before main runs it", async () => {

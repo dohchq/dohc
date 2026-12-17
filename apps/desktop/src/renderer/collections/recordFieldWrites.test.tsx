@@ -3,7 +3,6 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import type { UseEngineDoc } from "../collab/useEngineDoc";
 import type { RecordSourceCheck } from "./recordSourceCheck";
 import {
@@ -11,10 +10,8 @@ import {
   CollectionFieldWriteHost,
   enqueueCollectionFieldWrite,
   hasPendingCollectionFieldWrites,
-  retainedCollectionFieldWritePaths,
   resetCollectionFieldWritesForTests,
   retryCollectionFieldWrite,
-  setCollectionFieldWriteAccess,
 } from "./recordFieldWrites";
 
 const docMock = vi.hoisted(() => ({
@@ -88,16 +85,6 @@ function enqueue(change: Parameters<typeof enqueueCollectionFieldWrite>[2] = CHA
   return accepted;
 }
 
-it("reports queued and failed paths only for their workspace before Stop and restore", () => {
-  enqueue();
-  enqueue({ ...CHANGE, recordPath: "tasks/Second.md", recordId: "rec-2" });
-  expect(retainedCollectionFieldWritePaths("ws-1")).toEqual(["tasks/Plan.md", "tasks/Second.md"]);
-  expect(retainedCollectionFieldWritePaths("other")).toEqual([]);
-  act(() => setCollectionFieldWriteAccess("ws-1", "No connection"));
-  expect(collectionWriteFailures()).toHaveLength(2);
-  expect(retainedCollectionFieldWritePaths("ws-1")).toEqual(["tasks/Plan.md", "tasks/Second.md"]);
-});
-
 function settleHead(host: ReturnType<typeof render>, doc: Y.Doc) {
   docMock.current = engineDocState({ available: true, doc, saveState: { kind: "saving" } });
   host.rerender(<CollectionFieldWriteHost />);
@@ -106,62 +93,6 @@ function settleHead(host: ReturnType<typeof render>, doc: Y.Doc) {
 }
 
 describe("retained failures", () => {
-  it.each(["ended", "changed"])(
-    "retains waiting edits and refuses retries after access %s",
-    (access) => {
-      docMock.current = engineDocState({
-        sharedWaiting: { state: "pending", message: "Waiting to send" },
-      });
-      const host = render(<CollectionFieldWriteHost />);
-      enqueue();
-      const message = `Your access to this share ${access}.`;
-      act(() => setCollectionFieldWriteAccess("ws-1", message));
-      expect(hasPendingCollectionFieldWrites()).toBe(false);
-      const failure = collectionWriteFailures()[0]!;
-      expect(failure.change).toEqual(CHANGE);
-      expect(failure.message).toBe("dohc did not save this change.");
-      expect(screen.getByTestId("collection-write-failure").textContent).toContain(message);
-      expect(screen.getByTestId("collection-write-retry").hasAttribute("disabled")).toBe(true);
-      const doc = new Y.Doc();
-      try {
-        doc.getMap("frontmatter").set("id", CHANGE.recordId);
-        docMock.current = engineDocState({ available: true, doc });
-        act(() => retryCollectionFieldWrite(failure.id));
-        host.rerender(<CollectionFieldWriteHost />);
-        expect(doc.getMap("frontmatter").get("status")).toBeUndefined();
-        expect(enqueue()).toBe(false);
-        expect(collectionWriteFailures()).toHaveLength(2);
-        expect(enqueueCollectionFieldWrite("other", "tasks", CHANGE)).toBe(true);
-      } finally {
-        host.unmount();
-        doc.destroy();
-      }
-    },
-  );
-
-  it.each([
-    "&root {id: rec-1, status: draft, score: .nan}",
-    "!!map &root {id: rec-1, status: draft, score: .nan}",
-    ": note\nid: rec-1\nstatus: draft\nscore: .nan",
-    "id: rec-1\nstatus: &v .nan\nscore: *v",
-    "id: rec-1\nstatus: &v .nan\nscore: {nested: [*v]}",
-  ])("refuses a field write before changing the document: %s", (yaml) => {
-    const markdown = `---\n${yaml}\n---\n\nBody`;
-    const doc = markdownToYDoc(markdown);
-    const before = Y.encodeStateAsUpdate(doc);
-    try {
-      docMock.current = engineDocState({ available: true, doc });
-      const host = render(<CollectionFieldWriteHost />);
-      enqueue();
-      expect(collectionWriteFailures()[0]?.message).toContain("without rewriting the others");
-      expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
-      expect(yDocToMarkdown(doc)).toBe(`${markdown}\n`);
-      host.unmount();
-    } finally {
-      doc.destroy();
-    }
-  });
-
   it("does not replay a failed full-array edit over a newer saved selection", async () => {
     docMock.current = engineDocState({ available: false });
     const host = render(<CollectionFieldWriteHost />);

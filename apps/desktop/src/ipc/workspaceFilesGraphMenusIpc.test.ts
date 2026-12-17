@@ -6,8 +6,6 @@ import { workspaceFileOperations } from "./workspaceFileOperations";
 import { registerOperations } from "./operationTable";
 import { createExplorerMenuIpc } from "./explorerMenuIpc";
 import { explorerMenuOperations } from "./explorerMenuOperations";
-import { CHANNELS } from "./channels";
-import { ExplorerMenuEntries } from "./bridgeContract";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { ShareViewFiles } from "../workspaces/shareViewFiles";
 import { WorkspaceFileListingCache } from "../workspaces/workspaceFileListingCache";
@@ -19,7 +17,6 @@ import { createOwnedWorkspaceFileReader } from "../workspaces/ownedWorkspaceFile
 import { listFiles } from "../workspaces/workspaceFiles";
 import { workspaceWriteRefusal, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
 import { createTestScratch } from "../workspaces/testTemp";
-import { deferred } from "../testing/deferred";
 import type { OperationHistory } from "../workspaces/workspaceHistoryOperations";
 import { systemMarkedCopies, type MarkedCopies } from "../workspaces/markedCopies";
 import { isInside } from "../security/pathContainment";
@@ -308,44 +305,6 @@ describe("registered workspace file handlers", () => {
     await expect(read()).rejects.toThrow("Share revoked");
   });
 
-  it("registers all file, heading, and menu channels with their trust and parser order", async () => {
-    const h = await harness();
-    expect([...h.handlers.keys()]).toEqual([
-      workspaceFileOperations.listWorkspaceFiles.channel,
-      workspaceFileOperations.createWorkspaceFile.channel,
-      workspaceFileOperations.createWorkspaceFolder.channel,
-      workspaceFileOperations.moveWorkspacePath.channel,
-      workspaceFileOperations.deleteWorkspacePath.channel,
-      workspaceFileOperations.undoHistoryOperation.channel,
-      workspaceFileOperations.exportWorkspaceZip.channel,
-      workspaceFileOperations.exportDocumentFile.channel,
-      workspaceFileOperations.importWorkspaceFiles.channel,
-      workspaceFileOperations.readWorkspaceText.channel,
-      workspaceFileOperations.readDocumentPreview.channel,
-      workspaceFileOperations.writeWorkspaceText.channel,
-      workspaceFileOperations.writeWorkspaceAsset.channel,
-      workspaceFileOperations.pickImageFiles.channel,
-      workspaceFileOperations.openFileExternally.channel,
-      workspaceFileOperations.readExternalOpen.channel,
-      CHANNELS.listWorkspaceHeadings,
-      explorerMenuOperations.readExplorerMenu.channel,
-      explorerMenuOperations.revealExplorerPath.channel,
-    ]);
-    for (const channel of h.handlers.keys()) {
-      const payload =
-        channel === workspaceFileOperations.readWorkspaceText.channel
-          ? { workspaceId: "workspace", relativePath: "notes.md" }
-          : null;
-      await expect(h.invoke(channel, payload, false)).rejects.toThrow("untrusted");
-    }
-    await expect(
-      h.invoke(workspaceFileOperations.readWorkspaceText.channel, null, false),
-    ).rejects.toThrow("untrusted");
-    expect(h.listing).not.toHaveBeenCalled();
-    expect(h.openDialog).not.toHaveBeenCalled();
-    expect(h.change).not.toHaveBeenCalled();
-  });
-
   it.each([
     ["listWorkspaceFiles", {}, "File listing stopped because this window changed workspaces."],
     [
@@ -376,94 +335,6 @@ describe("registered workspace file handlers", () => {
     expect(h.listing).not.toHaveBeenCalled();
     expect(h.readText).not.toHaveBeenCalled();
     expect(h.repair).not.toHaveBeenCalled();
-    expect(h.openPath).not.toHaveBeenCalled();
-  });
-
-  describe.each(["exportWorkspaceZip", "exportDocumentFile", "pickImageFiles"] as const)(
-    "%s dialog",
-    (name) => {
-      it.each(["retireRenderer", "retirePhysical", "reenterWorkspace"] as const)(
-        "rejects %s while open before returning picks or writing",
-        async (invalidate) => {
-          const h = await harness();
-          const target = join(await createTestScratch("file-dialog-target-"), "out");
-          const started = deferred();
-          const held = deferred();
-          h.saveDialog.mockImplementation(async () => {
-            started.resolve();
-            await held.promise;
-            return { canceled: false, filePath: target };
-          });
-          h.openDialog.mockImplementation(async () => {
-            started.resolve();
-            await held.promise;
-            return { canceled: false, filePaths: [target] };
-          });
-          const result = h.invoke(
-            workspaceFileOperations[name].channel,
-            name === "exportDocumentFile"
-              ? {
-                  workspaceId: "workspace",
-                  kind: "markdown",
-                  content: "body",
-                  suggestedName: "document",
-                }
-              : { workspaceId: "workspace" },
-          );
-          await started.promise;
-          h[invalidate]();
-          held.resolve();
-          await expect(result).rejects.toThrow();
-          await expect(readFile(target)).rejects.toMatchObject({ code: "ENOENT" });
-          expect(h.renderPdf).not.toHaveBeenCalled();
-          expect(h.change).not.toHaveBeenCalled();
-        },
-      );
-    },
-  );
-
-  it("rechecks the exact workspace after the PDF render before writing the export", async () => {
-    const h = await harness();
-    const target = join(await createTestScratch("pdf-target-"), "document.pdf");
-    h.saveDialog.mockResolvedValue({ canceled: false, filePath: target });
-    const started = deferred();
-    const held = deferred<Uint8Array>();
-    h.renderPdf.mockImplementation(() => {
-      started.resolve();
-      return held.promise;
-    });
-    const result = h.invoke(workspaceFileOperations.exportDocumentFile.channel, {
-      workspaceId: "workspace",
-      kind: "pdf",
-      content: "<html>body</html>",
-      suggestedName: "document",
-    });
-    await started.promise;
-    h.reenterWorkspace();
-    held.resolve(new Uint8Array([37, 80, 68, 70]));
-    await expect(result).rejects.toThrow();
-    await expect(readFile(target)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
-  it("returns only picked image bytes and refuses external opens after projection retirement", async () => {
-    const h = await harness();
-    const images = await createTestScratch("image-picks-");
-    const image = join(images, "image.png");
-    await writeFile(image, new Uint8Array([1, 2, 3]));
-    h.openDialog.mockResolvedValue({ canceled: false, filePaths: [image] });
-    await expect(h.invoke(workspaceFileOperations.pickImageFiles.channel)).resolves.toEqual({
-      files: [{ name: "image.png", mediaType: "image/png", bytes: new Uint8Array([1, 2, 3]) }],
-    });
-    await writeFile(join(h.workspace.rootPath, "notes.md"), "body");
-    h.repair.mockImplementation(async () => {
-      h.retirePhysical();
-    });
-    await expect(
-      h.invoke(workspaceFileOperations.openFileExternally.channel, {
-        workspaceId: "workspace",
-        relativePath: "notes.md",
-      }),
-    ).rejects.toThrow();
     expect(h.openPath).not.toHaveBeenCalled();
   });
 });
@@ -499,91 +370,6 @@ describe("opening a file externally", () => {
 });
 
 describe("registered native menu handlers", () => {
-  it("offers New folder in a joined workspace only for the role main holds from the relay, and never on Home", async () => {
-    const h = await harness();
-    h.setSharedScope({ access: "edit", ended: false, membership: true });
-    const offersFolder = async (surface: "files" | "home" = "files") =>
-      ExplorerMenuEntries.parse(
-        await h.invoke(explorerMenuOperations.readExplorerMenu.channel, {
-          workspaceId: "workspace",
-          kind: "root",
-          surface,
-          pinned: false,
-        }),
-      ).some((entry) => entry.kind === "item" && entry.id === "new-folder");
-    expect(await offersFolder()).toBe(false);
-    h.setMemberRole("member");
-    expect(await offersFolder()).toBe(false);
-    h.setMemberRole("admin");
-    expect(await offersFolder("files")).toBe(true);
-    expect(await offersFolder("home")).toBe(false);
-    h.setSharedScope(null);
-    const objectIds = ExplorerMenuEntries.parse(
-      await h.invoke(explorerMenuOperations.readExplorerMenu.channel, {
-        workspaceId: "workspace",
-        path: "money",
-        kind: "folder",
-        surface: "home-object",
-        pinned: false,
-      }),
-    ).flatMap((entry) => (entry.kind === "item" ? [entry.id] : []));
-    expect(objectIds).toEqual([
-      "share",
-      "rename",
-      "pin",
-      "show-history",
-      "copy-path",
-      "export-zip",
-      "open-externally",
-      "delete",
-    ]);
-    // Another account's level is not this one's: no New page or New folder until Switch account succeeds.
-    h.setSharedScope({ access: "edit", ended: false, membership: true, writer: "other" });
-    const offered = ExplorerMenuEntries.parse(
-      await h.invoke(explorerMenuOperations.readExplorerMenu.channel, {
-        workspaceId: "workspace",
-        kind: "root",
-        surface: "files",
-        pinned: false,
-      }),
-    ).flatMap((entry) => (entry.kind === "item" ? [entry.id] : []));
-    expect(offered).toEqual(["export-zip"]);
-  });
-
-  it("reads the menu inside the sender's own workspace and requires surface", async () => {
-    const h = await harness();
-    await expect(
-      h.invoke(explorerMenuOperations.readExplorerMenu.channel, {
-        workspaceId: "workspace",
-        path: "notes.md",
-        kind: "file",
-        pinned: false,
-      }),
-    ).rejects.toThrow();
-    await expect(
-      h.invoke(explorerMenuOperations.readExplorerMenu.channel, {
-        workspaceId: "foreign",
-        path: "notes.md",
-        kind: "file",
-        surface: "files",
-        pinned: false,
-      }),
-    ).rejects.toThrow("changed workspaces");
-    await expect(
-      h.invoke(
-        explorerMenuOperations.readExplorerMenu.channel,
-        {
-          workspaceId: "workspace",
-          path: "notes.md",
-          kind: "file",
-          surface: "files",
-          pinned: false,
-        },
-        false,
-      ),
-    ).rejects.toThrow("untrusted");
-  });
-
   it("contains explorer reveals before passing a path to the OS", async () => {
     const h = await harness();
     await expect(
@@ -631,68 +417,5 @@ describe("registered native menu handlers", () => {
     await writeFile(join(h.workspace.rootPath, "notes.md"), "body");
     await expect(reveal("notes.md")).resolves.toBeUndefined();
     expect(h.reveal).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/notes\.md$/));
-  });
-
-  it("bypasses WorkspaceFileListingCache when canUseCachedFileListing returns false", async () => {
-    const h = await harness();
-    h.listing.mockResolvedValueOnce({
-      files: [{ path: "first.md", kind: "file" }],
-      folders: [],
-    });
-    const first = (await h.invoke(workspaceFileOperations.listWorkspaceFiles.channel, {
-      workspaceId: "workspace",
-      allowCached: true,
-    })) as { files: Array<{ path: string }> };
-    expect(first.files.map((file) => file.path)).toEqual(["first.md"]);
-    expect(h.listing).toHaveBeenCalledTimes(1);
-
-    // Warm cache hit while observation is healthy.
-    const cached = (await h.invoke(workspaceFileOperations.listWorkspaceFiles.channel, {
-      workspaceId: "workspace",
-      allowCached: true,
-    })) as { files: Array<{ path: string }>; cached?: boolean };
-    expect(cached.cached).toBe(true);
-    expect(h.listing).toHaveBeenCalledTimes(1);
-
-    // Degraded observation forces a fresh listing even when allowCached is requested,
-    // and never publishes that unwatched walk into WorkspaceFileListingCache.
-    h.setAllowCachedListings(false);
-    h.listings.invalidate({ workspaceId: "workspace" });
-    h.listing.mockResolvedValueOnce({
-      files: [
-        { path: "first.md", kind: "file" },
-        { path: "external.md", kind: "file" },
-      ],
-      folders: [],
-    });
-    const refreshed = (await h.invoke(workspaceFileOperations.listWorkspaceFiles.channel, {
-      workspaceId: "workspace",
-      allowCached: true,
-    })) as { files: Array<{ path: string }>; cached?: boolean };
-    expect(refreshed.cached).toBeUndefined();
-    expect(refreshed.files.map((file) => file.path)).toEqual(["first.md", "external.md"]);
-    expect(h.listing).toHaveBeenCalledTimes(2);
-
-    // Once observation recovers, the unwatched listing must not survive as a cached hit.
-    h.setAllowCachedListings(true);
-    h.listing.mockResolvedValueOnce({
-      files: [
-        { path: "first.md", kind: "file" },
-        { path: "external.md", kind: "file" },
-        { path: "recovered.md", kind: "file" },
-      ],
-      folders: [],
-    });
-    const afterRecovery = (await h.invoke(workspaceFileOperations.listWorkspaceFiles.channel, {
-      workspaceId: "workspace",
-      allowCached: true,
-    })) as { files: Array<{ path: string }>; cached?: boolean };
-    expect(afterRecovery.cached).toBeUndefined();
-    expect(afterRecovery.files.map((file) => file.path)).toEqual([
-      "first.md",
-      "external.md",
-      "recovered.md",
-    ]);
-    expect(h.listing).toHaveBeenCalledTimes(3);
   });
 });

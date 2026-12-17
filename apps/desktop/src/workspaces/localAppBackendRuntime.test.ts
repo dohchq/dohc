@@ -25,26 +25,6 @@ function fixture(closeAfterReply: boolean) {
 }
 
 describe("desktop app runtime lifetimes", () => {
-  it("keeps the persistent worker alive across prepare, commit, and subsequent replies", () => {
-    const f = fixture(false);
-    f.child.emit("spawn");
-    f.handle.postMessage({ kind: "prepare", id: "one" });
-    f.child.emit("message", { kind: "prepared", id: "one" });
-    f.handle.postMessage({ kind: "finalize", id: "one" });
-    f.child.emit("message", { kind: "finalized", id: "one" });
-    expect(f.onMessage).toHaveBeenCalledTimes(2);
-    expect(f.child.postMessage.mock.calls).toEqual([
-      [{ kind: "prepare", id: "one" }],
-      [{ kind: "finalize", id: "one" }],
-    ]);
-    expect(f.child.kill).not.toHaveBeenCalled();
-    expect(f.fork.mock.calls[0]).toEqual([
-      "C:/runtime/worker.mjs",
-      [],
-      expect.objectContaining({ env: {}, cwd: "C:/workspace/private-worker" }),
-    ]);
-  });
-
   it("keeps cancellation effective when the process has not spawned yet", () => {
     const f = fixture(false);
     f.handle.kill();

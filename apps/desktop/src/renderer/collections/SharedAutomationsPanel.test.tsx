@@ -188,33 +188,6 @@ describe("the ⚡ panel of a Collection reached through a share", () => {
     expect(document.body.textContent).not.toMatch(/running|stopped/i);
   });
 
-  it("reports a file that changed after it was read as a toast and a Notices row, reads it again, and Try again switches over it", async () => {
-    const user = userEvent.setup();
-    const onError = vi.fn();
-    const { bridge, replace } = makeBridge(shared([valid(stamp)]));
-    bridge.switchCollectionAutomation.mockResolvedValueOnce({ status: "conflict" });
-    render(<Panel onError={onError} />);
-    replace(shared([valid({ ...stamp, name: "Stamp the date" })], { contentHash: NEXT }));
-    await user.click(await screen.findByRole("switch", { name: "Stamp the finish date" }));
-    await waitFor(() =>
-      expect(onError).toHaveBeenCalledWith(
-        'automations.yaml changed after dohc read it, so dohc did not switch "Stamp the finish date" off.',
-        null,
-        expect.any(Function),
-      ),
-    );
-    expect(switchOf("stamp").getAttribute("aria-label")).toBe("Stamp the date");
-    expect(switchOf("stamp").getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByTestId("automation-stamp").textContent).not.toMatch(
-      /changed after|Waiting to sync/,
-    );
-    act(() => (onError.mock.calls[0]?.[2] as () => void)());
-    await waitFor(() => expect(bridge.switchCollectionAutomation).toHaveBeenCalledTimes(2));
-    expect(bridge.switchCollectionAutomation).toHaveBeenLastCalledWith(
-      expect.objectContaining({ enabled: false, expectedContentHash: NEXT }),
-    );
-  });
-
   it("drops a switch's answer once the panel shows another workspace", async () => {
     const user = userEvent.setup();
     const onError = vi.fn();

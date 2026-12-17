@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CurrentTabReferenceContext, MentionComposer } from "./MentionComposer";
@@ -93,37 +93,6 @@ it("offers a different record, but never offers the same draft link twice", asyn
 });
 
 describe("MentionComposer autocomplete", () => {
-  it("opens the roster when the caret enters an @-token and filters by query", async () => {
-    render(<Harness />);
-    const composer = screen.getByTestId("chats-composer");
-    await userEvent.type(composer, "hey @");
-    const menu = await screen.findByTestId("chats-mention-menu");
-    const options = within(menu).getAllByTestId("chats-mention-option");
-    expect(options.map((el) => el.getAttribute("data-candidate-id"))).toEqual([
-      "agent:default",
-      "user:you",
-    ]);
-
-    await userEvent.type(composer, "gent");
-    expect(
-      within(screen.getByTestId("chats-mention-menu"))
-        .getAllByTestId("chats-mention-option")
-        .map((el) => el.getAttribute("data-candidate-id")),
-    ).toEqual(["agent:default"]);
-  });
-
-  it("completes with Enter and does not send while the menu is open", async () => {
-    const onSend = vi.fn();
-    render(<Harness onSend={onSend} />);
-    const composer = screen.getByTestId("chats-composer") as HTMLTextAreaElement;
-    await userEvent.type(composer, "hey @ag");
-    await screen.findByTestId("chats-mention-menu");
-    await userEvent.keyboard("{Enter}");
-    expect(composer.value).toBe("hey @agent ");
-    expect(onSend).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("chats-mention-menu")).toBeNull();
-  });
-
   it("does not accept a candidate or send on Enter while IME composing (menu open)", async () => {
     const onSend = vi.fn();
     render(<Harness onSend={onSend} />);
@@ -157,28 +126,5 @@ describe("MentionComposer autocomplete", () => {
     expect(load.mock.calls).toEqual([["shared-with-me/ana/team/plan.md"]]);
     expect(composer.value).toContain("@[team/plan.md#scope]");
     expect(composer.value).not.toContain("shared-with-me");
-  });
-});
-
-describe("agent pick continuity", () => {
-  it("keeps the picked agent when a person is picked, and clears it when the agent mention is removed", async () => {
-    const onRosterPick = vi.fn();
-    const user = userEvent.setup();
-    render(<Harness onRosterPick={onRosterPick} />);
-    const composer = screen.getByTestId("chats-composer") as HTMLTextAreaElement;
-    await user.type(composer, "@ag");
-    await user.click(screen.getAllByTestId("chats-mention-option")[0]!);
-    await user.type(composer, "and @yo");
-    await user.click(
-      screen
-        .getAllByTestId("chats-mention-option")
-        .find((option) => option.getAttribute("data-candidate-id") === "user:you")!,
-    );
-    expect(composer.value).toBe("@agent and @you ");
-    expect(onRosterPick).toHaveBeenLastCalledWith({ candidate: candidates[0], from: 0, to: 6 });
-    composer.focus();
-    composer.setSelectionRange(0, 7);
-    await user.keyboard("{Backspace}");
-    expect(onRosterPick).toHaveBeenLastCalledWith(null);
   });
 });

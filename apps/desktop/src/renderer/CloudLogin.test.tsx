@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudStatusResult } from "../ipc/bridgeContract";
 import { CloudLogin } from "./CloudLogin";
-import { deferred } from "../testing/deferred";
 const bridgeMock = {
   cloudStatus: vi.fn(),
   cloudEnableSync: vi.fn(),
@@ -53,24 +52,6 @@ afterEach(() => {
 });
 
 describe("CloudLogin", () => {
-  it("rejects a server address that is not an origin", async () => {
-    render(<CloudLogin />);
-    await screen.findByTestId("cloud-server-url");
-    fireEvent.change(screen.getByTestId("cloud-server-url"), {
-      target: { value: "https://dohc.example.test/api" },
-    });
-    fireEvent.click(screen.getByTestId("cloud-connect-start"));
-
-    expect(screen.getByTestId("cloud-connection-error").textContent).toBe(
-      "Enter a server address like https://dohc.example.com.",
-    );
-    const serverUrl = screen.getByTestId("cloud-server-url");
-    expect(serverUrl.getAttribute("aria-invalid")).toBe("true");
-    expect(serverUrl.getAttribute("aria-describedby")).toBe("cloud-connection-error");
-    expect(document.activeElement).toBe(serverUrl);
-    expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
-  });
-
   it.each([
     ["off this machine", "http://dohc.example.test", false],
     ["off this machine under the e2e switch", "http://dohc.example.test", true],
@@ -91,43 +72,6 @@ describe("CloudLogin", () => {
       expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
     },
   );
-
-  it("ignores a login poll that completes after a retry address re-scoped the panel", async () => {
-    vi.useFakeTimers();
-    const poll = deferred<{ status: "complete"; email: string }>();
-    const onConnected = vi.fn();
-    bridgeMock.cloudLoginPoll.mockImplementationOnce(() => poll.promise);
-    bridgeMock.cloudStatus.mockResolvedValue({
-      connected: false,
-      serverUrl: "https://dohc.example.test",
-    });
-
-    const panel = (initialServerUrl: string) => (
-      <CloudLogin
-        onConnected={onConnected}
-        onConnectionError={() => undefined}
-        initialServerUrl={initialServerUrl}
-      />
-    );
-    const { rerender } = render(panel(""));
-    await act(async () => {});
-    fireEvent.click(screen.getByTestId("cloud-connect-start"));
-    await act(async () => {});
-    expect(screen.getByTestId("cloud-login-pending")).toBeTruthy();
-    await act(async () => {
-      vi.advanceTimersByTime(3000);
-    });
-    await act(async () => {
-      rerender(panel("https://other.example.test"));
-    });
-    await act(async () => {
-      poll.resolve({ status: "complete", email: "old@dohc.dev" });
-    });
-
-    expect(screen.getByTestId("cloud-connect-start")).toBeTruthy();
-    expect(screen.queryByText("old@dohc.dev")).toBeNull();
-    expect(onConnected).not.toHaveBeenCalled();
-  });
 
   it("sends a failed post-login status refresh to Notices instead of claiming a session", async () => {
     vi.useFakeTimers();

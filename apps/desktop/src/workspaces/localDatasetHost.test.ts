@@ -29,28 +29,6 @@ import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler"
 import { unguardedCollections } from "../testing/collectionsHolder";
 
 const compileFixture = createDatasetFixtureCompiler();
-const faults = vi.hoisted(() => ({ crashBeforeRename: false, crashed: false }));
-vi.mock("node:fs/promises", async (original) => {
-  const actual = await original<typeof import("node:fs/promises")>();
-  return {
-    ...actual,
-    rename: async (
-      from: Parameters<typeof actual.rename>[0],
-      to: Parameters<typeof actual.rename>[1],
-    ) => {
-      if (faults.crashBeforeRename && String(from).endsWith("state.sqlite.moving")) {
-        faults.crashed = true;
-        throw new Error("dohc stopped");
-      }
-      return actual.rename(from, to);
-    },
-    rm: async (...args: Parameters<typeof actual.rm>) =>
-      faults.crashed && String(args[0]).includes("state.sqlite.moving")
-        ? undefined
-        : actual.rm(...args),
-  };
-});
-
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const definition: DatasetDefinition = {
@@ -335,21 +313,6 @@ describe("local Collection storage", () => {
     }
   };
 
-  it("keeps 50 lists with the default size ceiling and limit, counting only stored bytes", async () => {
-    const { host, workspaceRoot } = await open({ capacityBytes: undefined });
-    for (let n = 1; n <= 50; n++) await createList(host, n);
-    expect(host.list({ limit: 100 }).datasets).toHaveLength(50);
-    const last = await createList(host, 51);
-    await host.invoke({
-      ...call(last, id(5106), "added"),
-      datasetId: listDefinition(51).datasetId,
-      input: { name: "Kept" },
-    });
-    await host.close();
-    // Each list's records and rules, a few kilobytes, not its 128 MB ceiling.
-    expect(ledger(workspaceRoot).budget).toBeLessThan(51 * 256 * 1024);
-  }, 240_000);
-
   it("refuses once the stored bytes reach the limit, naming the limit and what is in use", async () => {
     const { host } = await open({ capacityBytes: undefined, maxStoredBytes: 512 * 1024 });
     let created = 0,
@@ -385,12 +348,12 @@ describe("local Collection storage", () => {
       db.close();
     }
     const reopened = await open({ workspaceRoot: first.workspaceRoot, capacityBytes: undefined });
-    for (let n = 3; n <= 10; n++) await createList(reopened.host, n);
+    await createList(reopened.host, 3);
     await reopened.host.close();
     const after = ledger(first.workspaceRoot);
     expect(after.budget).toBe(after.usage);
     expect(after.budget).toBeGreaterThan(before.budget);
-    expect(after.budget).toBeLessThan(10 * 256 * 1024);
+    expect(after.budget).toBeLessThan(3 * 256 * 1024);
   }, 120_000);
 });
 

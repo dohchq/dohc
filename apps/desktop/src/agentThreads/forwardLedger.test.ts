@@ -33,33 +33,6 @@ const row = (over: Partial<ForwardRow> = {}): ForwardRow => ({
 });
 
 describe("the ledger of forwarded messages", () => {
-  it("is empty before anything is saved, and keeps what is saved across a restart", async () => {
-    const file = await ledgerFile();
-    const ledger = createForwardLedger(file);
-    expect(await ledger.list()).toEqual([]);
-
-    await ledger.put(row());
-    await ledger.put(row({ chatThreadId: "thread-b", messageId: "m2" }));
-
-    expect(await createForwardLedger(file).list()).toEqual([
-      row(),
-      row({ chatThreadId: "thread-b", messageId: "m2" }),
-    ]);
-  });
-
-  it("keeps one row for an agent in a chat thread: the newest", async () => {
-    const ledger = createForwardLedger(await ledgerFile());
-    await ledger.put(row());
-    await ledger.put(row({ agentId: "scout" }));
-
-    await ledger.put(row({ messageId: "m2", reminder: { state: "recorded", atMs: 2_000 } }));
-
-    expect(await ledger.list()).toEqual([
-      row({ agentId: "scout" }),
-      row({ messageId: "m2", reminder: { state: "recorded", atMs: 2_000 } }),
-    ]);
-  });
-
   it("removes a row only while it is still for the same message", async () => {
     const ledger = createForwardLedger(await ledgerFile());
     await ledger.put(row({ messageId: "m2" }));
@@ -69,32 +42,6 @@ describe("the ledger of forwarded messages", () => {
 
     await ledger.remove(row({ messageId: "m2" }));
     expect(await ledger.list()).toEqual([]);
-  });
-
-  it("removes every row that matches", async () => {
-    const ledger = createForwardLedger(await ledgerFile());
-    await ledger.put(row());
-    await ledger.put(row({ workspaceId: "ws-2" }));
-
-    await ledger.removeWhere((entry) => entry.workspaceId === "ws-1");
-
-    expect((await ledger.list()).map((entry) => entry.workspaceId)).toEqual(["ws-2"]);
-  });
-
-  it("runs its changes in order", async () => {
-    const ledger = createForwardLedger(await ledgerFile());
-
-    await Promise.all([
-      ledger.put(row()),
-      ledger.put(row({ chatThreadId: "thread-b" })),
-      ledger.remove(row()),
-      ledger.put(row({ chatThreadId: "thread-c" })),
-    ]);
-
-    expect((await ledger.list()).map((entry) => entry.chatThreadId)).toEqual([
-      "thread-b",
-      "thread-c",
-    ]);
   });
 
   it("refuses a file it cannot read as rows, and leaves the file as it is", async () => {

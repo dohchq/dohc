@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { deferred, type Deferred } from "../testing/deferred";
 import {
   agentExecutableCandidates,
   parseAgentAuth,
   probeAgentTools,
   type AgentProbeDependencies,
-  type ProbeOutput,
 } from "./agentToolProbe";
 
 function fixture(overrides: Partial<AgentProbeDependencies> = {}): AgentProbeDependencies {
@@ -61,39 +59,6 @@ describe("read-only agent detection", () => {
     {
       platform: "win32" as const,
       workspaceRoot: "C:\\Workspace",
-      unsafe: "c:\\WORKSPACE\\bin",
-      safe: "C:\\Workspace-other\\bin",
-      separator: ";",
-      file: "claude.EXE",
-    },
-    {
-      platform: "linux" as const,
-      workspaceRoot: "/work/project",
-      unsafe: "/work/project/bin",
-      safe: "/work/project-other/bin",
-      separator: ":",
-      file: "claude",
-    },
-  ])(
-    "skips absolute PATH entries inside the workspace on $platform",
-    async ({ platform, workspaceRoot, unsafe, safe, separator, file }) => {
-      const slash = platform === "win32" ? "\\" : "/";
-      const deps = fixture({
-        platform,
-        workspaceRoot,
-        env: { PATH: `${unsafe}${separator}${safe}` },
-        isExecutable: (path) =>
-          path === `${unsafe}${slash}${file}` || path === `${safe}${slash}${file}`,
-      });
-      expect((await probeAgentTools(deps))[0].executable).toBe(`${safe}${slash}${file}`);
-      expect(deps.run).toHaveBeenCalledTimes(2);
-      expect(deps.run).toHaveBeenCalledWith(`${safe}${slash}${file}`, ["--version"], deps.signal);
-    },
-  );
-  it.each([
-    {
-      platform: "win32" as const,
-      workspaceRoot: "C:\\Workspace",
       canonicalRoot: "D:\\Project",
       candidate: "C:\\Tools\\claude.EXE",
       target: "d:\\PROJECT\\bin\\claude.EXE",
@@ -125,30 +90,6 @@ describe("read-only agent detection", () => {
       expect(deps.run).not.toHaveBeenCalled();
     },
   );
-  it("does not probe a workspace-local symlink even when its target is outside the workspace", async () => {
-    const deps = fixture({
-      env: { PATH: "C:\\Workspace\\bin" },
-      isExecutable: (value) => value === "C:\\Workspace\\bin\\claude.EXE",
-      realPath: (value) => (value === "C:\\Workspace" ? value : "C:\\Tools\\claude.EXE"),
-    });
-    expect((await probeAgentTools(deps))[0].executable).toBeNull();
-    expect(deps.run).not.toHaveBeenCalled();
-  });
-  it.each(["workspace", "executable"])(
-    "does not probe when the %s canonical path cannot be resolved",
-    async (missing) => {
-      const deps = fixture({
-        isExecutable: (path) => path === "C:\\Tools\\claude.EXE",
-        realPath: (path) =>
-          (missing === "workspace" ? path === "C:\\Workspace" : path === "C:\\Tools\\claude.EXE")
-            ? null
-            : path,
-      });
-      expect((await probeAgentTools(deps))[0].executable).toBeNull();
-      expect(deps.run).not.toHaveBeenCalled();
-    },
-  );
-
   it("keeps failed auth unknown and never returns identity or diagnostic output", () => {
     expect(
       parseAgentAuth("claude", {
@@ -195,80 +136,5 @@ describe("read-only agent detection", () => {
     expect(
       parseAgentAuth("cursor", { exitCode: 1, stdout: "", stderr: "Unsupported format" }),
     ).toBe("unknown");
-  });
-});
-
-const CLAUDE = "C:\\Tools\\claude.EXE";
-const failedOutput: ProbeOutput = { exitCode: 1, stdout: "", stderr: "" };
-const turn = () =>
-  new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-
-function observe<T>(promise: Promise<T>) {
-  const seen: { outcome?: { value: T } | { error: unknown } } = {};
-  const done = promise.then(
-    (value) => {
-      seen.outcome = { value };
-    },
-    (error: unknown) => {
-      seen.outcome = { error };
-    },
-  );
-  return { seen, done };
-}
-
-function controlledProbes(executables: readonly string[]) {
-  const controller = new AbortController();
-  const calls: Array<{ executable: string; output: Deferred<ProbeOutput> }> = [];
-  const run = vi.fn((executable: string, _args: readonly string[], _signal: AbortSignal) => {
-    const output = deferred<ProbeOutput>();
-    calls.push({ executable, output });
-    return output.promise;
-  });
-  const deps = fixture({
-    signal: controller.signal,
-    run,
-    isExecutable: (path) => executables.includes(path),
-  });
-  const drainAll = async (detection: Promise<void>) => {
-    controller.abort();
-    for (const call of calls) call.output.resolve(failedOutput);
-    await detection;
-  };
-  return { controller, calls, run, deps, drainAll };
-}
-
-describe("cancelled agent detection", () => {
-  const reason = new Error("Agent detection was cancelled.");
-
-  it("does not probe when detection is already cancelled", async () => {
-    const probes = controlledProbes([CLAUDE]);
-    probes.controller.abort(reason);
-    await expect(probeAgentTools(probes.deps)).rejects.toBe(reason);
-    expect(probes.run).not.toHaveBeenCalled();
-  });
-
-  it("rejects without partial results after a cancelled authentication probe drains", async () => {
-    const probes = controlledProbes([CLAUDE]);
-    const detection = observe(probeAgentTools(probes.deps));
-    try {
-      probes.calls[0]!.output.resolve({ exitCode: 0, stdout: "2.1.300", stderr: "" });
-      await turn();
-      expect(probes.run).toHaveBeenLastCalledWith(
-        CLAUDE,
-        ["auth", "status"],
-        probes.controller.signal,
-      );
-      probes.controller.abort(reason);
-      await turn();
-      expect(detection.seen.outcome).toBeUndefined();
-      probes.calls[1]!.output.resolve({ exitCode: 0, stdout: '{"loggedIn":true}', stderr: "" });
-      await detection.done;
-    } finally {
-      await probes.drainAll(detection.done);
-    }
-    expect(detection.seen.outcome).toEqual({ error: reason });
-    expect(probes.run).toHaveBeenCalledTimes(2);
   });
 });

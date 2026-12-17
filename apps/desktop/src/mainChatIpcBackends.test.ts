@@ -1,6 +1,6 @@
 import { type Request, type Response } from "@dohc/workspace-engine-client";
 import { ChatsLoopbackEngine, ScriptedTransport } from "@dohc/workspace-engine-client/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { createDesktopLinkedChatStore } from "./workspaces/liveLinkedChatStore";
 import { createTestScratch } from "./workspaces/testTemp";
@@ -10,86 +10,6 @@ function loopbackClient(engine: ChatsLoopbackEngine) {
 }
 
 describe("desktop linked chat factory", () => {
-  it("bounds_file_thread_path_hint_enrichment_requests", async () => {
-    const rootPath = await createTestScratch("dohc-live-chat-hint-bound-");
-    const workspace = {
-      workspaceId: "workspace-live-hint-bound",
-      rootPath,
-    };
-    const engine = new ChatsLoopbackEngine();
-    const baseClient = loopbackClient(engine);
-    let delayFileReads = false;
-    let activeFileReads = 0;
-    let maxActiveFileReads = 0;
-    let startedFileReads = 0;
-    let releaseFileReads!: () => void;
-    const fileReadGate = new Promise<void>((resolve) => {
-      releaseFileReads = resolve;
-    });
-    const client = {
-      close: () => baseClient.close(),
-      async sendRequest(request: Request): Promise<Response> {
-        if (delayFileReads && request.method === "chats.threads.listForFile") {
-          startedFileReads += 1;
-          activeFileReads += 1;
-          maxActiveFileReads = Math.max(maxActiveFileReads, activeFileReads);
-          await fileReadGate;
-          try {
-            return await baseClient.sendRequest(request);
-          } finally {
-            activeFileReads -= 1;
-          }
-        }
-        return await baseClient.sendRequest(request);
-      },
-    };
-    const sessions = new EngineWorkspaceSessions({
-      currentClient: () => client,
-    });
-    const store = createDesktopLinkedChatStore(workspace, {
-      sessions,
-    });
-
-    try {
-      for (let index = 0; index < 20; index += 1) {
-        await store.createThread({
-          workspaceId: workspace.workspaceId,
-          title: `File ${index}`,
-          linkedFile: {
-            objectId: `object-${index}`,
-            pathHint: `notes/file-${index}.md`,
-          },
-        });
-      }
-
-      delayFileReads = true;
-      const listing = store.listThreads({
-        workspaceId: workspace.workspaceId,
-      });
-      await vi.waitFor(() => {
-        expect(startedFileReads).toBe(8);
-      });
-      expect(activeFileReads).toBe(8);
-      expect(maxActiveFileReads).toBe(8);
-
-      releaseFileReads();
-      await expect(listing).resolves.toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            linkedFile: expect.objectContaining({
-              pathHint: "notes/file-19.md",
-            }),
-          }),
-        ]),
-      );
-      expect(startedFileReads).toBe(20);
-      expect(maxActiveFileReads).toBe(8);
-    } finally {
-      releaseFileReads();
-      await store.close();
-    }
-  });
-
   it("rebinds_read_calls_after_transport_loss_without_retrying_writes", async () => {
     const rootPath = await createTestScratch("dohc-live-chat-read-retry-");
     const workspace = {

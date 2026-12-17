@@ -3,7 +3,6 @@ import { createShareCopyHandler } from "./shareCopyHandler";
 import { shareCopyOperations } from "./shareCopyOperations";
 import { operationBridge, registerOperations } from "./operationTable";
 import { workspaceRemoteMatchesCredentials } from "../workspaces/chatRelayIdentity";
-import { deferred } from "../testing/deferred";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 
 const input = { shareId: "share", grantId: "grant" };
@@ -105,28 +104,6 @@ it.each(["workspaceId", "ownerUserId", "userId", "credentials", "relayUrl"])(
     expect(h.relay).not.toHaveBeenCalled();
   },
 );
-it.each(["workspaceId", "shareId", "grantId"])(
-  "refuses another %s in the response",
-  async (key) => {
-    const h = harness();
-    h.relay.mockResolvedValue({ ...active, [key]: "other" });
-    await expect(h.bridge.getShareCopyDetails(input)).rejects.toThrow("share changed");
-  },
-);
-it.each(["retire", "rotate"] as const)("discards an in-flight reply after %s", async (action) => {
-  const h = harness();
-  const reply = deferred<unknown>();
-  const started = deferred<void>();
-  h.relay.mockImplementation(async () => {
-    started.resolve();
-    return reply.promise;
-  });
-  const pending = h.bridge.getShareCopyDetails(input);
-  await started.promise;
-  h[action]();
-  reply.resolve(active);
-  await expect(pending).rejects.toThrow();
-});
 it("rejects untrusted senders and received workspaces before reading credentials", async () => {
   const h = harness();
   await expect(

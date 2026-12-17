@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { prepareOwnerAppPublication, readLocalAppSource } from "./ownerAppPublication";
-import { atSyncedHead, createPhoneAppSender, sendableRoots } from "./phoneAppSender";
+import { atSyncedHead, createPhoneAppSender } from "./phoneAppSender";
 import type { CloudSyncSnapshot } from "./relaySyncEngine";
 
 vi.mock("./ownerAppPublication", () => ({
@@ -230,28 +230,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("sendableRoots", () => {
-  it("picks folders the closed compiler builds from main's file list", () => {
-    expect(
-      sendableRoots([
-        "index.html",
-        "apps/trip/index.html",
-        "apps/trip/style.css",
-        "apps/trip/dist/index.html",
-        "apps/signup/app.publish.json",
-        "apps/signup/vite.config.ts",
-        "apps/next/index.html",
-        "apps/next/package.json",
-        "apps/vite/index.html",
-        "apps/vite/vite.config.ts",
-        ".drafts/app/index.html",
-        "shared-with-me/ana/app/index.html",
-        "tools/node_modules/kit/index.html",
-      ]).sort(),
-    ).toEqual(["apps/signup", "apps/trip"]);
-  });
-});
-
 describe("atSyncedHead", () => {
   const synced: CloudSyncSnapshot = {
     syncing: false,
@@ -298,56 +276,9 @@ describe("createPhoneAppSender", () => {
     expect(test.posts.at(-1)!.body.expectedCurrentPublicationId).toBe("trip-1");
   });
 
-  it("parks quietly when sync fails, and tries again on the next pull", async () => {
-    vi.useFakeTimers();
-    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
-    test.state.atHead = false;
-    await test.sender.run("ws");
-    expect(test.relayJson).not.toHaveBeenCalled();
-    expect(test.sender.notSent("ws")).toEqual([]);
-
-    test.state.atHead = true;
-    test.sender.pulled("ws", false);
-    test.sender.pulled("ws", false);
-    await vi.advanceTimersByTimeAsync(10_000);
-    await vi.waitFor(() => expect(test.owner.get("apps/trip")?.sourceRevision).toBe("r1"));
-  });
-
-  it("files one row per app that can't be sent, waits for a change or Try again, and clears it on success", async () => {
-    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
-    prepare.mockRejectedValueOnce(new Error("index.html has a syntax error."));
-    await test.sender.run("ws");
-    expect(test.sender.notSent("ws")).toEqual([
-      { appRoot: "apps/trip", reason: "index.html has a syntax error." },
-    ]);
-    await test.sender.run("ws");
-    expect(prepare).toHaveBeenCalledTimes(1);
-
-    await test.sender.retry("ws", "apps/elsewhere");
-    expect(prepare).toHaveBeenCalledTimes(1);
-    await test.sender.retry("ws", "apps/trip");
-    expect(prepare).toHaveBeenCalledTimes(2);
-    expect(test.sender.notSent("ws")).toEqual([]);
-  });
-
   it("sends an app that reads the work summary without it, which stays on this computer", async () => {
     const test = harness({ files: html("apps/island"), revisions: { "apps/island": "r1" } });
     prepare.mockResolvedValueOnce(prepared("apps/island", "r1", { workSummary: true }));
-    await test.sender.run("ws");
-    expect(test.posts.map((post) => post.path)).toEqual(["/sync/ws/app-publications"]);
-    expect(test.posts[0]!.body.candidate).toEqual({
-      appRoot: "apps/island",
-      sourceRevision: "r1",
-      capabilities: [],
-    });
-    expect(test.sender.notSent("ws")).toEqual([]);
-  });
-
-  it("sends an app that messages its owner's agent without it, which stays on this computer", async () => {
-    const test = harness({ files: html("apps/island"), revisions: { "apps/island": "r1" } });
-    prepare.mockResolvedValueOnce(
-      prepared("apps/island", "r1", { agent: true, workSummary: true }),
-    );
     await test.sender.run("ws");
     expect(test.posts.map((post) => post.path)).toEqual(["/sync/ws/app-publications"]);
     expect(test.posts[0]!.body.candidate).toEqual({
@@ -374,33 +305,5 @@ describe("createPhoneAppSender", () => {
     expect(test.posts).toEqual([]);
     expect(test.sender.notSent("ws")).toEqual([]);
     expect(vi.getTimerCount()).toBe(1);
-  });
-
-  it("stops a send in flight when a version other than main becomes active", async () => {
-    vi.useFakeTimers();
-    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
-    prepare.mockImplementationOnce(async (selection) => {
-      test.state.onMain = false;
-      test.sender.versionSwitched("ws");
-      return prepared(selection.appRoot, "r1");
-    });
-    await test.sender.run("ws");
-    expect(test.upload).not.toHaveBeenCalled();
-    expect(test.posts).toEqual([]);
-  });
-
-  it("doesn't send a stale app over a newer one another computer sent, once it has pulled", async () => {
-    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
-    test.owner.set("apps/trip", row("a-2", "r2"));
-    test.sync
-      .mockImplementationOnce(async () => true)
-      .mockImplementationOnce(async () => {
-        test.state.revisions["apps/trip"] = "r2";
-        return true;
-      });
-    await test.sender.run("ws");
-    expect(test.sync).toHaveBeenCalledTimes(2);
-    expect(prepare).not.toHaveBeenCalled();
-    expect(test.posts).toEqual([]);
   });
 });

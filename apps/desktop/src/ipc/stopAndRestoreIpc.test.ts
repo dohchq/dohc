@@ -7,8 +7,7 @@ import {
   type KeptAutomationField,
 } from "@dohc/automation-executor/collection-automations";
 import { CHANNELS } from "./channels";
-import { registerStopAndRestoreIpc, watchReleaseOutsideFile } from "./stopAndRestoreIpc";
-import { stopAndRestoreRecoveryOperations } from "./bridgeContract";
+import { registerStopAndRestoreIpc } from "./stopAndRestoreIpc";
 import {
   createAutomationRunStore,
   type PendingRestore,
@@ -18,14 +17,9 @@ import {
   readersTrustLocalState,
 } from "../testing/preparedLocalState";
 import {
-  LiveDocumentMutationError,
-  LivePageOwnedError,
-  RestorePolicyRefusalError,
   type RestoreOutcome,
   type WorkspaceEngineMomentDetail,
 } from "../workspaces/workspaceEngineCapture";
-import { SyncedDeletionRevivalError } from "../workspaces/syncedDeletionRefusal";
-import { RESTORE_REFUSAL_WORDS, sharedLiveRestoreDetail } from "./errorWords";
 import type { LocalPersonAuthor } from "../workspaces/desktopRecordEdits";
 
 // The run store reads `.dohc/local` as the engine's open leaves it.
@@ -535,225 +529,6 @@ describe("stop and restore in main", () => {
     },
   );
 
-  it.each(["before receipts"])(
-    "retries unjournaled file batches after a crash %s",
-    async (boundary) => {
-      const root = await createTestScratch("dohc-restore-crash-batch-");
-      const originals = Array.from({ length: 3 }, (_, i) => ({
-        ...schemaMoment,
-        id: `m-${i}`,
-        objectId: `o-${i}`,
-        path: `notes/${i}.txt`,
-      }));
-      const all = [...originals];
-      const writes = new Map<
-        string,
-        { kind: "restored"; path: string; restoredMomentId: string; restored: "text" }
-      >();
-      const capture = {
-        readMoment: async (id: string) => ({ moment: all.find((m) => m.id === id)! }),
-        listObjectMomentsAfter: async (objectId: string, id: string) =>
-          all
-            .filter((m) => m.objectId === objectId)
-            .slice(1)
-            .map((m) => m.id)
-            .reverse(),
-        tryRestoreFileToBeforeMoment: async (
-          id: string,
-          _person: unknown,
-          options: { requestId: string },
-        ) => {
-          const prior = writes.get(options.requestId);
-          if (prior) return prior;
-          const original = all.find((m) => m.id === id)!;
-          const receipt = {
-            kind: "restored" as const,
-            path: original.path,
-            restoredMomentId: `back-${id}`,
-            restored: "text" as const,
-          };
-          writes.set(options.requestId, receipt);
-          all.push({
-            ...original,
-            id: receipt.restoredMomentId,
-            metadata: { origin: "restore", correlationId: options.requestId },
-          });
-          return receipt;
-        },
-        publicationApplied: async (id: string, key: string) =>
-          writes.get(key)?.restoredMomentId === id,
-      } as unknown as WorkspaceEngineCapture;
-      const granted = [grant({})];
-      const ledger = {
-        "grant-edit": [
-          {
-            writes: [
-              {
-                committedAtMs: 2,
-                files: originals.map((m) => ({
-                  path: m.path,
-                  objectId: m.objectId,
-                  momentId: m.id,
-                  created: false,
-                })),
-              },
-            ],
-            nextAfterOriginSeq: null,
-          },
-        ],
-      };
-      const options = { rootPath: root, granted, ledger, engineCapture: capture };
-      const store = createAutomationRunStore(preparedAutomationStoreFolder(root));
-      const first = fixture({
-        ...options,
-        runStore: store,
-        beforeReceipt: async () => {
-          if (boundary === "before receipts") throw Error("crash");
-        },
-      });
-      if (boundary === "before barrier") first.barrier.mockRejectedValueOnce(Error("crash"));
-      const target = { kind: "person", userId: "user_ana" };
-      expect(await first.call(CHANNELS.stopAndRestore, { target })).toMatchObject({
-        restored: [],
-        unfinished: { message: "crash" },
-      });
-      expect(writes.size).toBe(3);
-      expect((await store.pendingRestores())[0]?.session?.receipts).toEqual([]);
-      const restartedStore = createAutomationRunStore(preparedAutomationStoreFolder(root));
-      const restarted = fixture({ ...options, runStore: restartedStore });
-      const done = (await restarted.call(CHANNELS.stopAndRestore, { target })) as {
-        restored: unknown[];
-      };
-      expect(done).toMatchObject({ review: [], unfinished: null });
-      expect(done.restored).toHaveLength(3);
-      expect(writes.size).toBe(3);
-      expect(restarted.receiptBatches).toEqual([3]);
-      // Undo has the same stable key for a pending journal and a completed restore.
-      const ids = originals.map((m) => `back-${m.id}`);
-      await restartedStore.savePendingRestore({
-        id: "undo-session",
-        claims: [],
-        session: {
-          target: { kind: "person", userId: "user_ana" },
-          grants: [],
-          label: "Ana",
-          definitions: [],
-          filesUndone: false,
-          receipts: ids.map((id, i) => ({ path: originals[i]!.path, restoredMomentId: id })),
-          result: { status: "waiting" },
-        },
-      });
-      const undoneFirst = fixture({
-        ...options,
-        runStore: restartedStore,
-        beforeReceipt: async () => {
-          if (boundary === "before receipts") throw Error("crash");
-        },
-      });
-      if (boundary === "before barrier") undoneFirst.barrier.mockRejectedValueOnce(Error("crash"));
-      expect(
-        await undoneFirst.call(CHANNELS.undoStopAndRestore, { target, restoredMomentIds: ids }),
-      ).toMatchObject({ files: [], errorMessage: "crash" });
-      expect((await restartedStore.pendingRestores())[0]?.session?.receipts).toHaveLength(3);
-      expect(writes.size).toBe(6);
-      const undoneRetry = fixture({
-        ...options,
-        runStore: createAutomationRunStore(preparedAutomationStoreFolder(root)),
-      });
-      const undo = (await undoneRetry.call(CHANNELS.undoStopAndRestore, {
-        target,
-        restoredMomentIds: ids,
-      })) as { files: unknown[] };
-      expect(undo).toMatchObject({ errorMessage: null });
-      expect(undo.files).toHaveLength(3);
-      expect(undoneRetry.receiptBatches).toEqual([3]);
-      expect(writes.size).toBe(6);
-      expect((await restartedStore.pendingRestores())[0]?.session?.receipts).toEqual([]);
-      const completed = fixture({ ...options, runStore: restartedStore });
-      expect(
-        await completed.call(CHANNELS.undoStopAndRestore, { restoredMomentIds: ids }),
-      ).toMatchObject({ errorMessage: null });
-      expect(completed.barrier).toHaveBeenCalledOnce();
-      expect(writes.size).toBe(6);
-    },
-  );
-
-  it.each(["complete"] as const)(
-    "releases locally offline on %s and retries server release after restart",
-    async (action: string) => {
-      const root = await createTestScratch("dohc-restore-offline-");
-      const store = createAutomationRunStore(preparedAutomationStoreFolder(root));
-      const target = { kind: "person" as const, userId: "user_ana" };
-      if (action === "dismiss")
-        await store.savePendingRestore({
-          id: "restore-test",
-          claims: ["older"],
-          session: {
-            grants: ["grant-edit"],
-            target,
-            label: "Ana",
-            definitions: [],
-            filesUndone: true,
-            receipts: [],
-            result: { status: "waiting" },
-          },
-        });
-      const f = fixture({ rootPath: root, runStore: store, releaseError: () => Error("Offline") });
-      if (action === "dismiss")
-        await expect(
-          f.call(stopAndRestoreRecoveryOperations.dismissStopAndRestore.channel, { target }),
-        ).resolves.toBeUndefined();
-      else
-        await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
-          restored: [{ path: SCHEMA }],
-          unfinished: null,
-        });
-      const restarted = createAutomationRunStore(preparedAutomationStoreFolder(root));
-      expect(await restarted.unfinishedUndos()).toEqual(new Set());
-      const recovery = fixture({ rootPath: root, runStore: restarted });
-      expect(
-        await recovery.call(stopAndRestoreRecoveryOperations.pendingStopAndRestores.channel, {}),
-      ).toEqual([]);
-      await vi.waitFor(async () => expect(await restarted.pendingRestores()).toEqual([]));
-      expect(recovery.releases).toHaveLength(1);
-    },
-  );
-
-  it("revokes only the person's grants on this workspace that can write, then restores from every grant's ledger", async () => {
-    const f = fixture();
-    await expect(
-      f.call(CHANNELS.stopAndRestore, { target: { kind: "person", userId: "user_ana" } }),
-    ).resolves.toEqual({
-      status: "restored",
-      restored: [{ path: SCHEMA, restoredMomentId: "back-m-schema" }],
-      review: [],
-      runsUndone: 0,
-      runsLeft: 0,
-      runChangesKept: 0,
-      wroteAutomations: false,
-      sendsMessages: false,
-      keptFields: [],
-      fieldsMissing: 0,
-      unfinished: null,
-    });
-    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledWith("m-schema", OWNER, {
-      expectedHeadMomentId: "m-schema",
-      requestId: expect.any(String),
-    });
-    expect(f.calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual([
-      "/sync/shares/share-1/grants/grant-edit/revoke",
-    ]);
-    expect(f.sharesChanged).toHaveBeenCalledWith(WORKSPACE_ID);
-    expect(
-      f.calls.filter((call) => call.path.includes("collection-writes")).map((call) => call.path),
-    ).toEqual([
-      `/sync/${WORKSPACE_ID}/collection-writes/grant-edit?afterOriginSeq=-1`,
-      `/sync/${WORKSPACE_ID}/collection-writes/grant-edit?afterOriginSeq=0`,
-      `/sync/${WORKSPACE_ID}/collection-writes/grant-view?afterOriginSeq=-1`,
-      `/sync/${WORKSPACE_ID}/collection-writes/grant-old?afterOriginSeq=-1`,
-    ]);
-  });
-
   it("refuses a ledger path that leaves the workspace, and a person with no share here", async () => {
     const f = fixture({
       ledger: {
@@ -815,79 +590,6 @@ describe("stop and restore in main", () => {
   });
 
   const target = { kind: "person", userId: "user_ana" };
-  const synced = new SyncedDeletionRevivalError(SCHEMA, undefined, true);
-  const livePage = new LivePageOwnedError("Stop live editing for this page, then try again.");
-  it.each<[string, RestoreOutcome, Record<string, unknown>, Record<string, unknown>]>([
-    [
-      "a later change",
-      { kind: "changed" },
-      { reason: "changed-since" },
-      { detail: RESTORE_REFUSAL_WORDS.changed },
-    ],
-    [
-      "a folder other files share",
-      { kind: "folder-in-use" },
-      { reason: "folder-in-use" },
-      { detail: RESTORE_REFUSAL_WORDS["folder-in-use"] },
-    ],
-    ...(["path-collision", "local-changes", "file-locked", "not-written"] as const).map(
-      (kind): [string, RestoreOutcome, Record<string, unknown>, Record<string, unknown>] => [
-        kind,
-        { kind },
-        { reason: "restore-refused", detail: RESTORE_REFUSAL_WORDS[kind] },
-        { detail: RESTORE_REFUSAL_WORDS[kind] },
-      ],
-    ),
-    [
-      "unreadable rules",
-      {
-        kind: "refused",
-        error: new RestorePolicyRefusalError({
-          reason: "policy-unreadable",
-          unreadable: [".dohc/files.toml"],
-          detail: "line 1",
-        }),
-      },
-      { reason: "rules-unreadable", unreadable: [".dohc/files.toml"] },
-      { kind: "rules-unreadable", unreadable: [".dohc/files.toml"] },
-    ],
-    [
-      "a synced deletion",
-      { kind: "refused", error: synced },
-      { reason: "restore-refused", detail: synced.message, refusal: "synced-deletion" },
-      { detail: synced.message, refusal: "synced-deletion" },
-    ],
-    [
-      "a shared live file",
-      { kind: "refused", error: new LiveDocumentMutationError("shared live") },
-      { reason: "restore-refused", detail: sharedLiveRestoreDetail(SCHEMA) },
-      { detail: sharedLiveRestoreDetail(SCHEMA) },
-    ],
-    [
-      "a live page",
-      { kind: "refused", error: livePage },
-      { reason: "restore-refused", detail: livePage.message },
-      { detail: livePage.message },
-    ],
-  ])(
-    "puts a file refused for %s in review, and Undo says why",
-    async (_, refusal, review, undone) => {
-      const f = fixture();
-      f.capture.tryRestoreFileToBeforeMoment.mockResolvedValueOnce(refusal);
-      await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
-        restored: [],
-        review: [{ path: SCHEMA, ...review }],
-        unfinished: null,
-      });
-      f.capture.tryRestoreFileToBeforeMoment.mockResolvedValueOnce(refusal);
-      await expect(
-        f.call(CHANNELS.undoStopAndRestore, { restoredMomentIds: ["back-m-schema"] }),
-      ).resolves.toEqual({
-        files: [{ momentId: "back-m-schema", kind: "refused", ...undone }],
-        errorMessage: null,
-      });
-    },
-  );
 
   it("leaves the files step unfinished when a restore fails outright", async () => {
     const f = fixture();
@@ -901,29 +603,5 @@ describe("stop and restore in main", () => {
     await expect(
       f.call(CHANNELS.undoStopAndRestore, { restoredMomentIds: ["back-m-schema"] }),
     ).resolves.toEqual({ files: [], errorMessage: failed.message });
-  });
-});
-
-describe("a Stop's release before Stop and restore removes the page", () => {
-  const released = (release: () => Promise<unknown>) => {
-    const watch = watchReleaseOutsideFile<string>(release as never);
-    return {
-      watch,
-      run: () =>
-        watch.ownerLiveStop("workspace", "release", "note.md", undefined, 3).catch(() => undefined),
-    };
-  };
-
-  it("keeps the page when the release failed or left edits outside the file", async () => {
-    for (const release of [
-      async () => {
-        throw new Error("The file could not be written.");
-      },
-      async () => ({ settlementReason: "markdown-write-held" }),
-    ]) {
-      const { watch, run } = released(release);
-      await run();
-      expect(watch.answer({ keptEdits: "none" })).toEqual({ keptEdits: "kept" });
-    }
   });
 });

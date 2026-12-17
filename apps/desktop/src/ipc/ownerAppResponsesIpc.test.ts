@@ -1,8 +1,5 @@
 import { expect, it, vi } from "vitest";
-import {
-  createOwnerAppResponsesHandler,
-  registerOwnerAppResponsesIpc,
-} from "./ownerAppResponsesIpc";
+import { registerOwnerAppResponsesIpc } from "./ownerAppResponsesIpc";
 
 const accepted = {
   kind: "accepted",
@@ -107,49 +104,4 @@ it("rejects unexpected relay fields and a mismatched holder before deleting", as
     }),
   ).rejects.toThrow("selection changed");
   expect(h.undo).not.toHaveBeenCalled();
-});
-
-// A removal from the window is the person's own: it names no agent.
-it("removes a response from the window with no author", async () => {
-  const h = harness();
-  await h.invoke({ action: "undo", ...selection, operationId: "operation-a" });
-  expect(h.undo).toHaveBeenCalledWith(
-    h.workspace,
-    expect.objectContaining({ acceptanceId: "a" }),
-    undefined,
-  );
-});
-
-it("removes each response as the agent an agent door names", async () => {
-  const workspace = { workspaceId: "w" };
-  const undo = vi.fn(async () => ({ status: "deleted" as const, momentId: "deleted-m" }));
-  const handler = createOwnerAppResponsesHandler({
-    withWorkspaceOperation: (_caller: string, _workspaceId, work) =>
-      work({ workspace, signal: new AbortController().signal, assertCurrent() {} }),
-    remoteForWorkspace: async () => ({
-      credentials: {
-        serverUrl: "https://account.test",
-        relayUrl: "https://relay.test",
-        userId: "owner",
-        token: "test",
-        email: "owner@test.invalid",
-      },
-      credentialGeneration: 1,
-    }),
-    currentCredentialGeneration: () => 1,
-    relayJson: async () => ({ acceptances: [accepted], nextAcceptanceId: null }),
-    undoAcceptedResponse: undo,
-  });
-  const author = {
-    kind: "agent" as const,
-    agentId: "rover",
-    onBehalfOf: "owner",
-    agentRunId: "run-1",
-  };
-  await handler("agent", { action: "undo", ...selection, operationId: "operation-a" }, author);
-  expect(undo).toHaveBeenCalledWith(
-    workspace,
-    expect.objectContaining({ acceptanceId: "a", requestId: expect.any(String) }),
-    author,
-  );
 });

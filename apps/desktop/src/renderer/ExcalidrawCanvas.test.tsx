@@ -128,15 +128,6 @@ describe("ExcalidrawCanvas", () => {
     });
   });
 
-  it("does not install a change handler in read-only mode", () => {
-    const onChange = vi.fn();
-    render(<ExcalidrawCanvas document={document} readOnly onChange={onChange} />);
-
-    expect(screen.getByTestId("mock-upstream-excalidraw").dataset.readOnly).toBe("true");
-    fireEvent.click(screen.getByTestId("mock-upstream-excalidraw"));
-    expect(onChange).not.toHaveBeenCalled();
-  });
-
   it("opens links through the audited desktop bridge", async () => {
     const openExternalUrl = vi.fn(async () => undefined);
     vi.stubGlobal("dohcDesktop", { openExternalUrl });

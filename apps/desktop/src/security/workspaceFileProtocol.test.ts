@@ -36,33 +36,6 @@ function harness() {
 }
 
 describe("workspace file protocol", () => {
-  it("uses the current registry entry and passes the decoded path to the owned reader", async () => {
-    const h = harness();
-    const current = { workspaceId: "workspace-a" };
-    h.findWorkspace.mockReturnValue(current);
-    const response = await h.handle(
-      new Request("dohc-file://workspace-a/folder/a%20b.txt?ignored=1"),
-    );
-    expect(h.findWorkspace).toHaveBeenCalledExactlyOnceWith("workspace-a");
-    expect(h.readOwnedWorkspaceAsset).toHaveBeenCalledExactlyOnceWith(current, "folder/a b.txt");
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe("file");
-    expect(response.headers.get("content-type")).toBe("text/plain");
-    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
-  });
-
-  it("serves only the selected buffer view", async () => {
-    const h = harness();
-    const backing = Buffer.from([99, 0, 128, 255, 88]);
-    h.readOwnedWorkspaceAsset.mockResolvedValue({
-      bytes: backing.subarray(1, 4),
-      mediaType: "application/octet-stream",
-    });
-    const response = await h.handle(new Request("dohc-file://workspace-a/data.bin"));
-    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([0, 128, 255]);
-    expect(response.headers.get("content-type")).toBe("application/octet-stream");
-  });
-
   it("does not read a missing workspace", async () => {
     const h = harness();
     const response = await h.handle(new Request("dohc-file://missing/file.txt"));

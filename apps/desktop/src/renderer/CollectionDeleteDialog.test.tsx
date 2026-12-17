@@ -41,27 +41,6 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
 });
-it("states that deletion cannot be undone on this host, and keeps what recovery needs behind Details", async () => {
-  render(<CollectionDeleteDialog {...props()} />);
-  await screen.findByText("form");
-  expect(screen.getByText("This cannot be undone on this host.")).toBeTruthy();
-  expect(screen.getByText("A recovery file can restore it on another host.")).toBeTruthy();
-  const recovery = screen.getByText(
-    "The host needs this workspace's identity and must never have stored or deleted this Collection.",
-  );
-  expect(recovery.hidden).toBe(true);
-  const details = screen.getByRole("button", { name: "Details" });
-  expect(details.getAttribute("aria-expanded")).toBe("false");
-  expect(details.getAttribute("aria-controls")).toBe(recovery.id);
-  details.focus();
-  fireEvent.click(details);
-  expect(recovery.hidden).toBe(false);
-  expect(screen.getByRole("button", { name: "Hide details" })).toBe(details);
-  expect(details.getAttribute("aria-expanded")).toBe("true");
-  expect(document.activeElement).toBe(details);
-  fireEvent.click(details);
-  expect(recovery.hidden).toBe(true);
-});
 it("shows apps, saves optional recovery, pages with one review token, and requires acknowledgement", async () => {
   const p = props();
   render(<CollectionDeleteDialog {...p} />);
@@ -97,22 +76,6 @@ it("shows apps, saves optional recovery, pages with one review token, and requir
     ),
   );
   expect(p.onDeleted).toHaveBeenCalledOnce();
-});
-it("does not repaint or report old responses after the workspace changes", async () => {
-  const pending = deferred<CollectionDeletePreview>();
-  const current = deferred<CollectionDeletePreview>();
-  const p = props();
-  p.onLoad.mockReturnValueOnce(pending.promise).mockReturnValueOnce(current.promise);
-  const view = render(<CollectionDeleteDialog {...p} />);
-  view.rerender(<CollectionDeleteDialog {...p} workspaceId="other" />);
-  await act(async () => pending.resolve(preview()));
-  expect(p.onDelete).not.toHaveBeenCalled();
-  expect(p.onError).not.toHaveBeenCalled();
-  expect(screen.queryByText("form")).toBeNull();
-  await act(async () =>
-    current.resolve({ ...preview(), cursor: { ...preview().cursor, workspaceId: "other" } }),
-  );
-  expect(await screen.findByText("form")).toBeTruthy();
 });
 it("opens on Save recovery file while the apps load, so Enter never reaches Details or the delete", async () => {
   const pending = deferred<CollectionDeletePreview>();

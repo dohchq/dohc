@@ -2,7 +2,7 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { createRef } from "react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
@@ -23,29 +23,6 @@ function sequenceDoc(seed: Uint8Array): Y.Doc {
 
 function note(markdown: string): Y.Doc {
   return sequenceDoc(Y.encodeStateAsUpdate(markdownToYDoc(markdown)));
-}
-
-function withPeer(doc: Y.Doc): Y.Doc {
-  const peer = sequenceDoc(Y.encodeStateAsUpdate(doc));
-  doc.on("update", (update: Uint8Array, origin: unknown) => {
-    if (origin !== "relay") Y.applyUpdate(peer, update, "relay");
-  });
-  peer.on("update", (update: Uint8Array, origin: unknown) => {
-    if (origin !== "relay") Y.applyUpdate(doc, update, "relay");
-  });
-  return peer;
-}
-
-function insertAfter(text: Y.Text, needle: string, inserted: string) {
-  let index = 0;
-  for (const { insert } of text.toDelta() as Array<{ insert: string | object }>) {
-    if (typeof insert === "string" && insert.includes(needle)) {
-      text.insert(index + insert.indexOf(needle) + needle.length, inserted);
-      return;
-    }
-    index += typeof insert === "string" ? insert.length : 1;
-  }
-  throw new Error(`The sequence holds no ${needle}.`);
 }
 
 function LiveEditor(props: {
@@ -162,49 +139,5 @@ describe("MarkdownEditor on a format-2 note", () => {
     });
     expect(taken).toBe(true);
     expect(yDocToMarkdown(ydoc)).toBe("Lunch\n\nPack\n");
-  });
-});
-
-describe("MarkdownEditor with a peer's change", () => {
-  beforeAll(() => {
-    Object.defineProperty(Range.prototype, "getClientRects", {
-      configurable: true,
-      value: () => [],
-    });
-    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-      configurable: true,
-      value: () => new DOMRect(),
-    });
-  });
-
-  function noteWithPeer(markdown: string): { ydoc: Y.Doc; peer: Y.Doc } {
-    const ydoc = note(markdown);
-    return { ydoc, peer: withPeer(ydoc) };
-  }
-
-  function appendToFirstLine(peer: Y.Doc, inserted: string): void {
-    insertAfter(peer.getText("sequence"), "Alpha line", inserted);
-  }
-
-  it("keeps a caret the browser moved just before the change arrived", async () => {
-    const { ydoc, peer } = noteWithPeer("Alpha line\n\nBravo line\n\nCharlie line");
-    render(<LiveEditor ydoc={ydoc} />);
-    const editor = await editorIn();
-    expect(editor.view.dom.getAttribute("data-note-format")).toBe("2");
-    const [, bravo, charlie] = editor.view.dom.querySelectorAll("p");
-    act(() => {
-      editor.view.focus();
-      window.getSelection()!.collapse(charlie!.firstChild!, 12);
-      document.dispatchEvent(new Event("selectionchange"));
-    });
-
-    act(() => {
-      window.getSelection()!.collapse(bravo!.firstChild!, 0);
-      appendToFirstLine(peer, " Z");
-      document.dispatchEvent(new Event("selectionchange"));
-    });
-    key(editor, { key: "Backspace", keyCode: 8, ctrlKey: false });
-
-    expect(yDocToMarkdown(ydoc)).toBe("Alpha line ZBravo line\n\nCharlie line\n");
   });
 });

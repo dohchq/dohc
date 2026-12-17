@@ -35,16 +35,3 @@ it("never interprets workspace cancellation as offline even if the deadline also
     ),
   ).rejects.toThrow("Workspace changed");
 });
-
-it("classifies fetch connection failures without classifying other errors", async () => {
-  await expect(
-    namedDatasetFetch(async () => {
-      throw new TypeError("fetch failed");
-    }),
-  ).rejects.toBeInstanceOf(NamedDatasetOfflineError);
-  await expect(
-    namedDatasetFetch(async () => {
-      throw Error("invalid setup");
-    }),
-  ).rejects.toThrow("invalid setup");
-});

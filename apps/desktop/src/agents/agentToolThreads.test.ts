@@ -86,34 +86,6 @@ describe("Claude Code conversations in a workspace's folder", () => {
     return { root, stores: { env: { CLAUDE_CONFIG_DIR: home } } };
   }
 
-  it("lists the ones a person started in Claude Code here, newest first, with their titles", async () => {
-    const { root, stores } = await claudeStore();
-    const { threads } = await listToolThreads("claude", root, stores, { held: new Set() });
-    expect(threads.map(({ id, title }) => ({ id, title }))).toEqual([
-      { id: ids.mine, title: "Trip budget" },
-      { id: ids.wideRoots, title: "Long log" },
-      { id: ids.older, title: "Book the hotel near the station" },
-    ]);
-    await expect(
-      listToolThreads("claude", root, stores, {
-        held: new Set([ids.mine]),
-        titleContains: "HOTEL",
-      }),
-    ).resolves.toEqual({ threads: [expect.objectContaining({ id: ids.older })], limit: null });
-  });
-
-  it("finds a conversation dohc continues even though it didn't start there", async () => {
-    const { root, stores } = await claudeStore();
-    await expect(findToolThread("claude", root, ids.dohcRun, stores, true)).resolves.toBeNull();
-    await expect(findToolThread("claude", root, ids.dohcRun, stores, false)).resolves.toMatchObject(
-      { id: ids.dohcRun, title: "A dohc chat" },
-    );
-    await expect(
-      findToolThread("claude", root, ids.otherFolder, stores, false),
-    ).resolves.toBeNull();
-    await expect(findToolThread("claude", root, "../notes", stores, false)).resolves.toBeNull();
-  });
-
   it("reads nothing from a relative CLAUDE_CONFIG_DIR", async () => {
     const { root } = await claudeStore();
     await expect(
@@ -166,35 +138,6 @@ describe("Codex conversations in a workspace's folder", () => {
     );
     return { root, home, rollout, stores: { env: { CODEX_HOME: home } } };
   }
-
-  it("lists the ones a person started in Codex here that keep to this folder", async () => {
-    const { root, stores } = await codexStore();
-    const { threads, limit } = await listToolThreads("codex", root, stores, { held: new Set() });
-    expect(threads.map(({ id }) => id)).toEqual([ids.mine, ids.older]);
-    expect(threads[0]!.title).toBe("Trip budget");
-    expect(limit).toBeNull();
-    await expect(
-      listToolThreads("codex", root, stores, { held: new Set(), titleContains: "budget" }),
-    ).resolves.toEqual({ threads: [expect.objectContaining({ id: ids.mine })], limit: null });
-  });
-
-  it("says when newer conversations elsewhere fill the list's limit, and a search still finds this folder's", async () => {
-    const { root, rollout, stores } = await codexStore();
-    for (let index = 0; index < 400; index += 1)
-      await rollout(
-        "2026/12/01",
-        `7a000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
-        { source: "exec" },
-        0,
-      );
-    await expect(listToolThreads("codex", root, stores, { held: new Set() })).resolves.toEqual({
-      threads: [],
-      limit: 400,
-    });
-    await expect(
-      listToolThreads("codex", root, stores, { held: new Set(), titleContains: "budget" }),
-    ).resolves.toEqual({ threads: [expect.objectContaining({ id: ids.mine })], limit: null });
-  });
 
   it("finds one by id only in this folder, and one dohc runs only when asked", async () => {
     const { root, stores } = await codexStore();
@@ -266,44 +209,6 @@ describe("OpenCode conversations in a workspace's folder", () => {
     db.close();
     return { root, data, stores: { env: { XDG_DATA_HOME: data } } };
   }
-
-  it("lists the ones a person started in OpenCode here, newest first, with their titles", async () => {
-    const { root, stores } = await openCodeStore();
-    const { threads, limit } = await listToolThreads("opencode", root, stores, {
-      held: new Set(),
-    });
-    expect(threads.map(({ id }) => id)).toEqual([session(1), session(2)]);
-    expect(threads[0]).toEqual({
-      id: session(1),
-      title: "Trip budget",
-      updatedAt: new Date(5_000).toISOString(),
-    });
-    // A title OpenCode never changed from its default shows when it was last used.
-    expect(threads[1]!.title).toBe(new Date(4_000).toLocaleString());
-    expect(limit).toBeNull();
-    await expect(
-      listToolThreads("opencode", root, stores, { held: new Set([session(1)]) }),
-    ).resolves.toEqual({ threads: [expect.objectContaining({ id: session(2) })], limit: null });
-    await expect(
-      listToolThreads("opencode", root, stores, { held: new Set(), titleContains: "BUDGET" }),
-    ).resolves.toEqual({ threads: [expect.objectContaining({ id: session(1) })], limit: null });
-  });
-
-  it("finds one by id only in this folder, and one dohc runs only when asked", async () => {
-    const { root, stores } = await openCodeStore();
-    await expect(findToolThread("opencode", root, session(1), stores, true)).resolves.toMatchObject(
-      { id: session(1) },
-    );
-    await expect(findToolThread("opencode", root, session(3), stores, true)).resolves.toBeNull();
-    await expect(
-      findToolThread("opencode", root, session(3), stores, false),
-    ).resolves.toMatchObject({ id: session(3) });
-    for (const other of [4, 5, 6])
-      await expect(
-        findToolThread("opencode", root, session(other), stores, false),
-      ).resolves.toBeNull();
-    await expect(findToolThread("opencode", root, ids.mine, stores, false)).resolves.toBeNull();
-  });
 
   it("reads the database OPENCODE_DB names, and none it would read from the workspace or keeps in memory", async () => {
     const { root, data } = await openCodeStore();

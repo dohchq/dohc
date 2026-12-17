@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, posix, sep, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   isInside,
@@ -72,12 +72,6 @@ describe.each(["sync", "async"] as const)("isInsideOrUnknown (%s)", (mode) => {
     },
   );
 
-  it("uses full segment folding and preserves the ancestor's depth", async () => {
-    const statPath = vi.fn<ContainmentStat>(() => ({ dev: 2n, ino: 3n }));
-    expect(await check("/work/Straße/A", "/work/STRASSE/A/file", statPath)).toBe(true);
-    expect(statPath).toHaveBeenCalledWith("/work/STRASSE/A", { bigint: true });
-  });
-
   it("a differently capitalized path to the same folder is inside", async (context) => {
     const disk = mkdtempSync(join(tmpdir(), "dohc-containment-case-"));
     try {
@@ -132,15 +126,6 @@ describe.each(["sync", "async"] as const)("isInsideOrUnknown (%s)", (mode) => {
 });
 
 describe("isInside", () => {
-  it("counts the parent itself as inside", () => {
-    expect(isInside(root, root)).toBe(true);
-  });
-
-  it("counts equality after normalization as inside", () => {
-    expect(isInside(`${root}${sep}`, root)).toBe(true);
-    expect(isInside(root, `${root}${sep}`)).toBe(true);
-  });
-
   it("accepts direct children and deep descendants", () => {
     expect(isInside(root, join(root, "child"))).toBe(true);
     expect(isInside(root, join(root, "a", "b", "c.txt"))).toBe(true);

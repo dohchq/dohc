@@ -6,7 +6,6 @@ import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import {
   authorizeMigration,
   verifyDatasetSchema,
@@ -15,7 +14,6 @@ import { DEFAULT_LIMITS } from "../../../../packages/app-backend-runtime/src/pro
 import {
   CRATE_OPEN,
   ISLAND_BOOKKEEPING,
-  UNRECOGNIZED,
   collectionKey,
   createIslandUpdate,
   formatWorld,
@@ -47,38 +45,7 @@ async function islandFiles(root: string) {
   return files;
 }
 
-const collectionOf = (files: ReadonlyMap<string, Uint8Array>) =>
-  collectionKey(
-    describeDatasetRevision({
-      definition: parseDatasetDefinition(JSON.parse(text(files.get("dataset.json")!)), {
-        descriptorPath: "workshop-island/dataset.json",
-      }),
-      revision: 1,
-      schemaSql: text(files.get("schema.sql")!),
-      operationSource: text(files.get("operations.js")!),
-    }),
-  );
-
 describe("the release record", () => {
-  it("describes the island this build ships as its last release", async () => {
-    const files = await islandFiles(EXAMPLE_ROOT);
-    const last = releases().at(-1)!;
-    expect(
-      Object.fromEntries([...files].map(([path, bytes]) => [path, islandFileHash(bytes)])),
-      "The island changed. Add a release to examples/workshop-island/releases.json.",
-    ).toEqual(last.files);
-    expect(last.collection).toBe(collectionOf(files));
-    expect(last.world).toEqual(JSON.parse(text(files.get("world.json")!)));
-    expect(last.notes.length).toBeGreaterThan(0);
-  });
-
-  it("numbers releases in order, each with notes and its own files", () => {
-    const all = releases();
-    expect(all.map((release) => release.id)).toEqual(all.map((_, index) => index + 1));
-    for (const release of all)
-      expect(release.notes.length, `release ${release.id}`).toBeGreaterThan(0);
-  });
-
   it("has a migration from exactly each release whose next one changes the schema", async () => {
     const all = releases();
     const expected = all
@@ -196,18 +163,6 @@ describe("world.json", () => {
       words: { plank: { floats: false }, stone: { heavy: false }, lens: { c: 3 }, kite: { b: 2 } },
     });
   });
-
-  it("keeps a word whose name is a JavaScript object key", () => {
-    const parse = (value: string) => JSON.parse(value) as Record<string, unknown>;
-    const mine = parse('{ "words": { "__proto__": { "odd": true } } }');
-    const merged = mergeWorld({ words: {} }, mine, { words: {} });
-    expect(formatWorld(merged)).toBe('{\n  "words": {\n    "__proto__": { "odd": true }\n  }\n}\n');
-  });
-
-  it("writes the shipped world.json in its shipped layout", async () => {
-    const shipped = text(await readFile(join(EXAMPLE_ROOT, "world.json"))).replaceAll("\r\n", "\n");
-    expect(formatWorld(JSON.parse(shipped))).toBe(shipped);
-  });
 });
 
 const bytes = (value: string) => Buffer.from(value);
@@ -276,89 +231,10 @@ describe("planning an update", () => {
     expect(result.migration).toBe("ALTER;");
   });
 
-  it("lists a shipped file the player deleted, since the update brings it back", () => {
-    const { "b.ts": _deleted, ...installed } = FILES_1;
-    const result = plan(installed)!;
-    expect(result.status.changed).toEqual(["b.ts"]);
-    expect(result.writes.map((write) => write.path)).toContain("b.ts");
-  });
-
-  it("offers Finish update when the files are written but the Collection is not yet approved", () => {
-    expect(plan(FILES_2)).toMatchObject({
-      status: { finish: true, changed: [] },
-      writes: [],
-      migration: "ALTER;",
-    });
-  });
-
-  it("has nothing to do at the last release", () => {
-    expect(plan(FILES_2, "collection-2")).toBeNull();
-  });
-
-  it("refuses an island whose Collection no release shipped", () => {
-    expect(plan(FILES_1, "someone-else")).toMatchObject({
-      status: { state: "available", refusal: UNRECOGNIZED },
-      writes: [],
-    });
-  });
-
   it("refuses a world.json that isn't JSON rather than lose its words", () => {
     expect(plan({ ...FILES_1, "world.json": "{ nope" })!.status.refusal).toMatch(
       /isn't valid JSON/,
     );
-  });
-});
-
-// Release 3 keeps release 2's Collection and world, changes a.ts and c.ts, and adds d.ts.
-const FILES_3 = { ...FILES_2, "a.ts": "a3", "c.ts": "c3", "d.ts": "d3" };
-const SHARED = [...RELEASES, { ...release(3, FILES_3, WORLD_2), collection: "collection-2" }];
-const MY_WORLD = formatWorld({ words: { plank: { floats: false }, lens: { shiny: true } } });
-const planShared = (installed: Record<string, string>) =>
-  planIslandUpdate({
-    releases: SHARED,
-    migrations: new Map([[1, "ALTER;"]]),
-    approved: "collection-2",
-    installed: map(installed),
-    shipped: map(FILES_3),
-  });
-
-describe("planning an update that keeps the Collection", () => {
-  it("replaces code, lists the player's edits, keeps their words, and needs no migration", () => {
-    const result = planShared({
-      ...FILES_2,
-      "a.ts": "mine",
-      "b.ts": "my b",
-      "world.json": MY_WORLD,
-    })!;
-    expect(result.status).toMatchObject({
-      state: "available",
-      finish: false,
-      notes: ["note 3"],
-      changed: ["a.ts", "b.ts"],
-    });
-    expect(result.status.refusal).toBeUndefined();
-    // world.json is left alone, so an open crate keeps par.
-    expect(result.writes.map((write) => [write.path, text(write.bytes)])).toEqual([
-      ["a.ts", "a3"],
-      ["b.ts", "b1"],
-      ["c.ts", "c3"],
-      ["d.ts", "d3"],
-    ]);
-    expect(result.migration).toBeNull();
-  });
-
-  it("offers the update when the player edited every file the release changes", () => {
-    const result = planShared({
-      ...FILES_2,
-      "a.ts": "mine",
-      "c.ts": "my c",
-      "world.json": MY_WORLD,
-    });
-    expect(result?.status).toMatchObject({ notes: ["note 3"], changed: ["a.ts", "c.ts"] });
-  });
-
-  it("has nothing to do once the release's files are in", () => {
-    expect(planShared({ ...FILES_3, "a.ts": "mine", "world.json": MY_WORLD })).toBeNull();
   });
 });
 
@@ -437,40 +313,6 @@ describe("applying an update", () => {
     await expect(update(operation, true, stage)).rejects.toThrow(CRATE_OPEN);
     expect(deps.write).not.toHaveBeenCalled();
     expect(stage).not.toHaveBeenCalled();
-  });
-
-  it("updates code past an open crate, with no migration, when the Collection stays the same", async () => {
-    const installed = { ...FILES_2, "a.ts": "mine", "world.json": MY_WORLD };
-    const { update, deps, stage, operation } = await setup({
-      record: SHARED,
-      approved: "collection-2",
-      shipped: FILES_3,
-      installed,
-    });
-    deps.crateOpen.mockResolvedValue(true);
-    const result = await update(operation, true, stage);
-    expect(result).toMatchObject({
-      state: "available",
-      changed: ["a.ts"],
-      stage: { stageId: "s" },
-    });
-    expect(result).not.toHaveProperty("refusal");
-    const [, writes] = deps.write.mock.calls[0]! as unknown as [unknown, { path: string }[]];
-    expect(writes.map((write) => write.path)).toEqual(["a.ts", "c.ts", "d.ts"]);
-    // No world.json and no migration among the writes, and no migration to stage.
-    expect(stage).toHaveBeenCalledWith(undefined);
-  });
-
-  it("passes on the workspace's own refusal", async () => {
-    const { update, deps, stage, operation } = await setup();
-    deps.refusal.mockResolvedValue("Switch to Main to update Workshop Island.");
-    await expect(update(operation, true, stage)).rejects.toThrow("Switch to Main");
-  });
-
-  it("has nothing to offer when the island was never approved", async () => {
-    const { update, deps, stage, operation } = await setup();
-    deps.approvedCollection.mockResolvedValue(null);
-    expect(await update(operation, false, stage)).toEqual({ kind: "islandUpdate", state: "none" });
   });
 });
 

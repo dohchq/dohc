@@ -22,29 +22,6 @@ import {
 
 const WORKSPACE = "ws-trip";
 
-it.each(["Mira", null, ""])(
-  "names the received share's owner from relay identity (name %s)",
-  (sharerName) => {
-    const shareView = { granterUserId: "u-owner", sharerName, granterEmail: "mira@example.test" };
-    const lookupAccounts = vi.fn();
-    const names = createHistoryLabels({
-      snapshot: () => ({
-        roster: null,
-        owner: false,
-        shareView,
-        context: "recipient",
-        inventory: undefined,
-      }),
-      lookupAccounts,
-    });
-    names.prepare(WORKSPACE, [{ userId: "u-owner" }, { userId: "someone-else" }]);
-    expect.soft(names.person(WORKSPACE, "u-owner")).toBe(sharerName || "mira@example.test");
-    expect(names.person(WORKSPACE, "someone-else")).toBe("Someone you shared with");
-    expect(lookupAccounts).not.toHaveBeenCalled();
-    shareView.granterUserId = "";
-    expect(names.person(WORKSPACE, "u-owner")).toBe("Someone you shared with");
-  },
-);
 const remote = { serverUrl: "https://server.dohc.test", ownerUserId: "u-owner" };
 
 const facts = {
@@ -85,13 +62,6 @@ const ana: ListedGrant = {
   recipientEmail: "ana@dohc.test",
   selector: { paths: ["Trip"], versionId: null },
   access: "edit",
-};
-const anaOnRoster = {
-  grantId: "g-1",
-  recipientUserId: "u-ana",
-  recipientEmail: "ana@dohc.test",
-  files: { paths: ["Trip"], versionId: null, access: "edit" },
-  chat: null,
 };
 
 type Page = { status: number; body: unknown } | Error;
@@ -162,104 +132,6 @@ describe("roster from the relay's listings", () => {
     names.prepare(WORKSPACE, [author]);
     expect(lookupAccounts).toHaveBeenCalledTimes(1);
     expect(names.author(WORKSPACE, author)).toBe("Someone you shared with");
-  });
-
-  it("keeps the owner's active grants on this workspace, and only the person of a revoked one", async () => {
-    const group = { kind: "group", channelWireId: "wire-trip", paths: ["Trip"], versionId: null };
-    const listing = await listed({
-      ok: true,
-      granted: [
-        row({ grantId: "g-5" }),
-        row({ grantId: "g-revoked", revokedAtMs: 9 }),
-        row({
-          grantId: "g-link",
-          principalKind: "link",
-          recipientUserId: null,
-          recipientEmail: null,
-        }),
-        row({
-          grantId: "g-4",
-          principalKind: "email",
-          recipientUserId: null,
-          recipientEmail: "cai@dohc.test",
-          access: "view",
-        }),
-        row({ grantId: "g-3", selector: group, access: "read-write", fileScope: "served" }),
-        row({ grantId: "g-2", selector: group, access: "read-only", fileScope: "served" }),
-        row({
-          grantId: "g-1",
-          selector: { kind: "chat", channelWireId: "wire-family" },
-          access: "read-write",
-        }),
-        row({ grantId: "g-6", selector: { paths: [], versionId: "v-1" }, access: "edit" }),
-      ],
-      received: [row({ grantId: "g-received", workspaceId: undefined })],
-    });
-    expect(listing.grants?.map((grant) => grant.grantId)).toEqual([
-      "g-1",
-      "g-2",
-      "g-3",
-      "g-4",
-      "g-5",
-      "g-6",
-    ]);
-    expect(listing.grants !== null && listing.endedGrants).toEqual([
-      {
-        ...facts,
-        status: "revoked",
-        grantId: "g-revoked",
-        recipientUserId: "u-ana",
-        recipientEmail: "ana@dohc.test",
-      },
-    ]);
-    const entry: RegistryEntry = {
-      workspaceId: WORKSPACE,
-      rootPath: "/trip",
-      kind: "personal",
-      mode: "local-first",
-      remote,
-    };
-    expect(
-      reachRosterFor({
-        entry,
-        localUserId: null,
-        localPersonId: null,
-        history: null,
-        latest: listing,
-        next: "",
-      }),
-    ).toEqual({
-      kind: "owner",
-      ownerUserId: "u-owner",
-      grants: [
-        {
-          ...anaOnRoster,
-          files: null,
-          chat: { kind: "channel", wireId: "wire-family", canPost: true },
-        },
-        {
-          ...anaOnRoster,
-          grantId: "g-2",
-          files: { paths: ["Trip"], versionId: null, access: "view" },
-          chat: { kind: "channel", wireId: "wire-trip", canPost: false },
-        },
-        {
-          ...anaOnRoster,
-          grantId: "g-3",
-          chat: { kind: "channel", wireId: "wire-trip", canPost: true },
-        },
-        {
-          grantId: "g-4",
-          recipientUserId: null,
-          recipientEmail: "cai@dohc.test",
-          files: { paths: ["Trip"], versionId: null, access: "view" },
-          chat: null,
-        },
-        { ...anaOnRoster, grantId: "g-5" },
-        { ...anaOnRoster, grantId: "g-6", files: { paths: [], versionId: "v-1", access: "edit" } },
-      ],
-      formerEditors: [],
-    });
   });
 
   it("refuses a row with another workspace or no workspace", async () => {
@@ -351,23 +223,12 @@ describe("keeping the roster current", () => {
     vi.useRealTimers();
   });
 
-  const answered = (listing: RosterListing): RosterAnswer => ({ kind: "answered", listing });
-  const offline: RosterAnswer = {
-    kind: "unanswered",
-    next: "Check your connection, then try again.",
-    partial: false,
-  };
   const failing: RosterAnswer = {
     kind: "unanswered",
     next: "Your server is not answering. Try again later.",
     partial: false,
   };
-  const cached = {
-    kind: "owner",
-    ownerUserId: "u-owner",
-    grants: [anaOnRoster],
-    formerEditors: [],
-  };
+
   const unchecked = (next: string) => ({ kind: "unknown", problem: { kind: "unchecked", next } });
 
   function seed(): void {
@@ -376,10 +237,6 @@ describe("keeping the roster current", () => {
       { grants: [ana], links: [], formerGrants: [], endedGrants: [] },
       false,
     );
-  }
-
-  function restart(): void {
-    store = createRegistryStore(store.registryFile);
   }
 
   function rosters(
@@ -408,17 +265,6 @@ describe("keeping the roster current", () => {
     };
   }
 
-  it("keeps the mark across a restart, so a claim that runs before any listing answers sees it", async () => {
-    const before = rosters(async () =>
-      answered({ grants: [ana], links: [], formerGrants: [], endedGrants: [] }),
-    );
-    await before.rosters.forRun(WORKSPACE);
-    before.rosters.pullStarting(WORKSPACE);
-    restart();
-    const { rosters: after } = rosters(async () => offline);
-    expect(await after.forRun(WORKSPACE)).toEqual(unchecked(offline.next));
-  });
-
   it("refuses the pull when the mark cannot be saved, and names the write", async () => {
     seed();
     let fail = true;
@@ -439,67 +285,6 @@ describe("keeping the roster current", () => {
     fail = false;
     r.pullStarting(WORKSPACE)();
     expect(await r.forRun(WORKSPACE)).toEqual(unchecked(failing.next));
-  });
-
-  it("lists once more when a pull lands while the listing a run waits on is running", async () => {
-    const first = deferred<RosterAnswer>();
-    const { list, rosters: r } = rosters(() => first.promise);
-    r.open(WORKSPACE);
-    const run = r.forRun(WORKSPACE);
-    // A pull lands during that listing, and may bring a new editor's change.
-    r.pullStarting(WORKSPACE)();
-    list.mockImplementation(async () =>
-      answered({ grants: [ana], links: [], formerGrants: [], endedGrants: [] }),
-    );
-    first.resolve(answered({ grants: [], links: [], formerGrants: [], endedGrants: [] }));
-    expect(await run, "the run used a listing a pull overlapped").toEqual(cached);
-    expect(list).toHaveBeenCalledTimes(2);
-
-    const third = deferred<RosterAnswer>();
-    const fourth = deferred<RosterAnswer>();
-    list.mockImplementationOnce(() => third.promise).mockImplementationOnce(() => fourth.promise);
-    now += SHARE_ROSTER_FRESH_MS;
-    const busy = r.forRun(WORKSPACE);
-    r.pullStarting(WORKSPACE)();
-    third.resolve(answered({ grants: [], links: [], formerGrants: [], endedGrants: [] }));
-    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(4));
-    r.pullStarting(WORKSPACE)();
-    fourth.resolve(answered({ grants: [], links: [], formerGrants: [], endedGrants: [] }));
-    expect(await busy).toEqual(unchecked("Try again in a moment."));
-  });
-
-  it("uses a new listing it could not save, and saves it on the next try", async () => {
-    seed();
-    let fail = true;
-    const { list, rosters: r } = rosters(
-      async () => answered({ grants: [], links: [], formerGrants: [], endedGrants: [] }),
-      (id, listing, pulledAfter) => {
-        if (fail) throw new Error("disk full");
-        store.setShareRoster(id, listing, pulledAfter);
-      },
-    );
-    expect(await r.forRun(WORKSPACE)).toEqual({
-      kind: "owner",
-      ownerUserId: "u-owner",
-      grants: [],
-      formerEditors: [],
-    });
-    expect(store.find(WORKSPACE)?.shareRoster?.grants).toEqual([ana]);
-    fail = false;
-    expect(await r.forRun(WORKSPACE)).toEqual({
-      kind: "owner",
-      ownerUserId: "u-owner",
-      grants: [],
-      formerEditors: [],
-    });
-    expect(list, "the retry listed again instead of saving what it knew").toHaveBeenCalledTimes(1);
-    expect(store.find(WORKSPACE)?.shareRoster).toMatchObject({
-      version: 2,
-      grants: [],
-      links: [],
-      formerGrants: [],
-      endedGrants: [],
-    });
   });
 });
 

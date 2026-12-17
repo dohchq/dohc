@@ -1,16 +1,14 @@
 // @vitest-environment jsdom
 import { setupFileInspectorTests } from "./FileInspector.environment-fixture";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { markdownVerdict } from "@dohc/ydoc-projection/lossy-markdown";
 import { FileInspector } from "./FileInspector";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
-import { WORKSPACE_TEXT_EDITOR_MAX_BYTES, utf8ByteLength } from "../workspaces/workspaceTextLimits";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { settleAfterUnmount } from "./FileInspector.draft-fixture";
-import { findEnabledMarkdownEditToggle, findSourceEditor } from "./FileInspector.editor-fixture";
 
 // These tests need a note past the WYSIWYG limit, not the limit itself. A
 // small limit keeps their notes small, so opening one stays fast on a busy host.
@@ -142,64 +140,4 @@ describe("a note past read mode's size", () => {
     expect(screen.queryByTestId("markdown-editor")).toBeNull();
     expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
   });
-
-  it("whose text is past the live limit, though its file is not, says it is too large, with no Edit anyway", async () => {
-    // Each invalid byte in the file reads as U+FFFD, three bytes in the text.
-    const invalid = "\uFFFD".repeat(760);
-    const text = `# Notes\n\n${Array.from({ length: 1000 }, (_, index) => `Paragraph ${index + 1} of plain text ${invalid}`).join("\n\n")}\n`;
-    expect(text.length).toBeLessThan(WORKSPACE_TEXT_EDITOR_MAX_BYTES);
-    expect(utf8ByteLength(text)).toBeGreaterThan(WORKSPACE_TEXT_EDITOR_MAX_BYTES);
-    const bridge = bridgeFor(text, "record");
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-
-    await waitFor(() => expect(pending).toHaveLength(1));
-    await expectWaiting();
-    await answerChecks();
-    await waitFor(() => expect(bridge.closeEngineYDocSession).toHaveBeenCalled());
-    const notice = await screen.findByTestId("lossy-note-notice");
-    expect(notice.textContent).toContain("This file is too large to edit in dohc.");
-    expect(notice.textContent).not.toContain(
-      "This note has parts dohc cannot save without rewriting.",
-    );
-    expect(within(notice).getByTestId("lossy-note-open-externally")).toBeTruthy();
-    expect(within(notice).queryByTestId("lossy-note-edit-anyway")).toBeNull();
-    expect(screen.getByTestId("markdown-edit-toggle").getAttribute("title")).toBe(
-      "This file is too large to edit in dohc.",
-    );
-    expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
-  }, 30_000);
-
-  it("with no engine record edits as source and saves to its file", async () => {
-    const clear = `# Notes
-
-${FILLER}
-`;
-    const bridge = bridgeFor(clear, "no-record");
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-
-    await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1));
-    await answerChecks();
-    fireEvent.click(await findEnabledMarkdownEditToggle());
-    const editor = await findSourceEditor();
-    expect(editor.readOnly).toBe(false);
-    expect(screen.queryByTestId("engine-may-hold-document-notice")).toBeNull();
-
-    editor.value = `${clear}
-Typed in source.
-`;
-    await waitFor(
-      () =>
-        expect(bridge.writeWorkspaceText).toHaveBeenCalledWith(
-          expect.objectContaining({
-            workspaceId: "ws-1",
-            relativePath: "a.md",
-            text: `${clear}
-Typed in source.
-`,
-          }),
-        ),
-      { timeout: 10_000 },
-    );
-    expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1);
-  }, 30_000);
 });

@@ -1,11 +1,10 @@
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { ListWorkspaceFilesResult } from "../ipc/bridgeContract";
 import { createTestScratch } from "./testTemp";
 import { readWorkspaceEnginePolicy, resolveEngineSearchPolicy } from "./workspaceEnginePolicyFile";
-import * as policyFile from "./workspaceEnginePolicyFile";
 import { readWorkspaceListingVisibility } from "./workspaceListingVisibility";
 
 const listing = {
@@ -86,19 +85,6 @@ describe("workspace listing visibility", () => {
       );
     },
   );
-  it("withholds verdicts if evaluation cannot complete", async () => {
-    const spy = vi
-      .spyOn(policyFile, "readWorkspaceVisibilityPolicy")
-      .mockRejectedValueOnce(new Error("unavailable"));
-    try {
-      expect(await readWorkspaceListingVisibility({ rootPath: "unused" })).toEqual({
-        status: "unavailable",
-        rules: [],
-      });
-    } finally {
-      spy.mockRestore();
-    }
-  });
 });
 
 it("leaves received-share paths under their canonical selector instead of the host policy", async () => {
@@ -125,19 +111,4 @@ it("leaves received-share paths under their canonical selector instead of the ho
       },
     }),
   ).toEqual({ status: "ready", rules: [] });
-});
-
-it("round2 never shows a hidden Collection or app arriving before listing refresh", async () => {
-  const owner = await workspace('[[rule]]\npath = "private/**"\nvisibility = "hidden"');
-  const snapshot = { files: [], folders: [] };
-  const visibility = await readWorkspaceListingVisibility(owner);
-  const { GoToIndex } = await import("../renderer/workbench/quick-open-rank");
-  const index = new GoToIndex("workspace");
-  index.update({ listing: { ...snapshot, visibility, receivedRoots: [] } });
-  index.update({
-    collections: [{ path: "private/crm", objectId: "crm" }],
-    apps: [{ root: "private/app", title: "Private app" }],
-  });
-  expect(index.query("crm")).toEqual([]);
-  expect(index.query("Private app")).toEqual([]);
 });

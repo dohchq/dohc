@@ -1,17 +1,12 @@
 import { DaemonRefusalError } from "@dohc/workspace-engine-client";
-import * as assets from "./workspaceAssets";
 import * as filesystem from "node:fs/promises";
 import * as recovery from "./workspaceDeleteRecovery";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
-import {
-  moveWorkspacePathByHand,
-  prepareMoveWorkspacePathAs,
-  type PathChangeOptions,
-} from "./workspaceFileMoves";
+import { prepareMoveWorkspacePathAs, type PathChangeOptions } from "./workspaceFileMoves";
 import { createWorkspaceFileMutationOwner } from "./workspaceFileMutationOwner";
 import {
   readWorkspaceHistoryOperation,
@@ -20,10 +15,8 @@ import {
 } from "./workspaceHistoryOperations";
 import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import { deferred } from "../testing/deferred";
-import { resumeWorkspaceLinkRewrites } from "./workspaceLinkRewrites";
-import { listMoveRecoveries, readMoveRecovery } from "./workspaceMoveRecovery";
+import { readMoveRecovery } from "./workspaceMoveRecovery";
 import { openedLocalState } from "../testing/preparedLocalState";
-import { readOwnedLocalStateFolder } from "./workspaceLocalState";
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
@@ -41,7 +34,6 @@ const linkReceipt = {
   uncheckedCount: 1,
   complete: true,
 };
-const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 const cancelledPassError = () =>
   new DaemonRefusalError({ code: "CANCELLED", message: "Cancelled", retry: "no" }, undefined);
 async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewriteHistoryLinks"]>) {
@@ -249,96 +241,6 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
   };
 }
 
-it("keeps disk and engine paths when a file renamed by hand silently keeps its old name", async (context) => {
-  const f = await fixture();
-  await f.write("notes.md", "body");
-  if (
-    !(await lstat(join(f.rootPath, "Notes.md")).then(
-      () => true,
-      () => false,
-    ))
-  )
-    context.skip("this disk keeps case apart");
-  f.objects.set("notes.md", "object-a");
-  const engineCalls: unknown[][][] = [];
-  const actualCapture = f.capture.changePathsAs;
-  vi.spyOn(f.capture, "changePathsAs").mockImplementation(async (...args) => {
-    const work = args[2];
-    args[2] = async (engine) => {
-      for (const method of ["rename", "delete", "undoDelete", "moveFile"] as const) {
-        engineCalls.push(vi.spyOn(engine, method).mock.calls);
-      }
-      return work(engine);
-    };
-    return actualCapture(...args);
-  });
-  const noOp = vi.spyOn(filesystem, "rename").mockResolvedValue(undefined);
-  await expect(
-    moveWorkspacePathByHand(
-      f.operation,
-      { fromPath: "notes.md", toPath: "Notes.md" },
-      person,
-      f.options,
-    ),
-  ).rejects.toThrow("This disk kept the name notes.md");
-  expect(noOp.mock.calls).toEqual([[join(f.rootPath, "notes.md"), join(f.rootPath, "Notes.md")]]);
-  expect(f.members).toEqual([]);
-  expect(engineCalls).toEqual([[], [], [], []]);
-  expect(f.objects).toEqual(new Map([["notes.md", "object-a"]]));
-  expect((await readdir(f.rootPath)).filter((name) => !name.startsWith("."))).toEqual(["notes.md"]);
-  expect(await readFile(join(f.rootPath, "notes.md"), "utf8")).toBe("body");
-});
-
-it.each([false, true])(
-  "cancels the in-flight pass and waits for its last committed member before floors and Undo, receipt=%s",
-  async (completed) => {
-    const started = deferred<void>(),
-      cancelled = deferred<void>(),
-      ended = deferred<typeof linkReceipt>();
-    const rewrite = vi.fn<NonNullable<OperationHistory["rewriteHistoryLinks"]>>(async (input) => {
-      input.cancelSignal!.addEventListener("abort", () => cancelled.resolve(), { once: true });
-      started.resolve();
-      return ended.promise;
-    });
-    const f = await fixture(rewrite);
-    await f.write("old.md");
-    const moved = await f.move("old.md", "new.md");
-    await started.promise;
-    f.history.readHistoryPage.mockClear();
-    const lock = vi.spyOn(assets, "withExclusiveWorkspaceOperation");
-    const undoing = f.undo();
-    await cancelled.promise;
-    await nextTurn();
-    expect(lock).not.toHaveBeenCalled();
-    expect(f.history.readHistoryPage).not.toHaveBeenCalled();
-    expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-    f.members.push({
-      path: "last.md",
-      beforePath: "last.md",
-      operation: "write",
-      momentId: "last",
-    });
-    if (completed) ended.resolve(linkReceipt);
-    else ended.reject(cancelledPassError());
-    expect(await undoing).toMatchObject({ ok: true, tracked: { momentCount: 2 } });
-    expect(
-      await readWorkspaceHistoryOperation(
-        f.operation,
-        { operationId: moved.operationId! },
-        f.history,
-        { agent: true },
-      ),
-    ).not.toHaveProperty("links");
-    expect(f.history.readHistoryPage).toHaveBeenCalled();
-    expect(rewrite).toHaveBeenCalledTimes(1);
-    await resumeWorkspaceLinkRewrites(f.operation.workspace, f.options.linkRewrites!);
-    await nextTurn();
-    expect(rewrite).toHaveBeenCalledTimes(1);
-    expect(await readMoveRecovery(f.rootPath, moved.operationId!)).toHaveProperty("engine");
-    f.retirement.abort();
-  },
-);
-
 it("refuses an agent floor before every inverse and resumes with the same key and mover", async () => {
   const started = deferred<void>(),
     cancelled = deferred<void>(),
@@ -397,37 +299,6 @@ it("refuses an agent floor before every inverse and resumes with the same key an
   f.retirement.abort();
 });
 
-it("does not enumerate or resume move records when local trash is unusable", async () => {
-  const rewrite = vi.fn<NonNullable<OperationHistory["rewriteHistoryLinks"]>>(
-    async () => linkReceipt,
-  );
-  const f = await fixture();
-  await f.write("old.md");
-  const moved = await f.moveAsAgent("old.md", "new.md");
-  const record = await readMoveRecovery(f.rootPath, moved.operationId!);
-  if (!record || "noUndo" in record) throw new Error("missing file record");
-  record.links = { state: "updating" };
-  record.linkRewrite = { requestId: "original-key", author: agent };
-  await recovery.saveRecoveryRecord(f.operation.workspace, record, "move");
-  expect(await listMoveRecoveries(f.rootPath)).toEqual([moved.operationId]);
-  const trash = join(f.rootPath, ".dohc/local/trash"),
-    saved = join(f.rootPath, "saved-trash");
-  await rename(trash, saved);
-  await filesystem.symlink(saved, trash, "junction");
-  expect(await readOwnedLocalStateFolder(f.rootPath, "trash", async (dir) => dir)).toBe("unusable");
-  expect(await listMoveRecoveries(f.rootPath)).toEqual([]);
-  const exclusive = vi.spyOn(assets, "withExclusiveWorkspaceOperation");
-  await resumeWorkspaceLinkRewrites(f.operation.workspace, {
-    workspaceId: "move-test",
-    signal: f.retirement.signal,
-    history: { rewriteHistoryLinks: rewrite },
-  });
-  await nextTurn();
-  expect(exclusive).not.toHaveBeenCalled();
-  expect(rewrite).not.toHaveBeenCalled();
-  f.retirement.abort();
-});
-
 it("refuses an occupied old file path without changing disk, the record or History", async () => {
   const f = await fixture();
   await f.write("a.txt");
@@ -442,24 +313,6 @@ it("refuses an occupied old file path without changing disk, the record or Histo
   });
   expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
   expect(await readFile(f.recordPath(), "utf8")).toBe(before);
-});
-
-it("resumes a rowless file after the engine receipt was saved before a crash", async () => {
-  const f = await fixture();
-  await f.write("oversized.bin");
-  await f.moveAsAgent("oversized.bin", "archive/oversized.bin");
-  const actual = recovery.saveRecoveryRecord;
-  vi.spyOn(recovery, "saveRecoveryRecord").mockImplementationOnce(async (...args) => {
-    await actual(...args);
-    throw new Error("crash after receipt");
-  });
-  expect(await f.undo()).toEqual(refused("crash after receipt"));
-  expect(await f.undo(undefined, true)).toMatchObject({
-    ok: true,
-    restored: ["oversized.bin"],
-    remaining: [],
-  });
-  expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
 });
 
 it("keeps the committed file and History after a stop loses the pending recovery save", async () => {

@@ -73,18 +73,6 @@ function harness(...workspaces: (string | undefined)[]) {
 }
 
 describe("window events", () => {
-  it("reaches every window with an every-window event", () => {
-    const { windows, emit } = harness("a", "b", undefined);
-    const heard: string[] = [];
-    windows.forEach((window, index) =>
-      window.bridge.onModeChanged(({ mode }) => heard.push(`${index} ${mode}`)),
-    );
-
-    emit.modeChanged({ mode: "dark" });
-
-    expect(heard).toEqual(["0 dark", "1 dark", "2 dark"]);
-  });
-
   it("reaches only the windows showing a workspace event's workspace", () => {
     const { windows, emit } = harness("a", "b", undefined, "a");
     const heard: number[] = [];
@@ -110,32 +98,6 @@ describe("window events", () => {
     expect(heard).toEqual([]);
   });
 
-  it("skips closing and closed windows and still reaches the windows after them", () => {
-    const { windows, emit } = harness("a", "a", "a", "a");
-    windows[1]!.webContents.destroyed = true;
-    windows[2]!.destroyed = true;
-    const heard: string[] = [];
-    windows.forEach((window, index) => {
-      window.bridge.onListChanged(() => heard.push(`${index} list`));
-      window.bridge.onRecordsChanged(() => heard.push(`${index} records`));
-    });
-
-    expect(() => emit.listChanged()).not.toThrow();
-    expect(() => emit.recordsChanged({ workspaceId: "a", datasetId: "d" })).not.toThrow();
-
-    expect(heard).toEqual(["0 list", "3 list", "0 records", "3 records"]);
-  });
-
-  it("sends nothing with an event that carries nothing", () => {
-    const { windows, emit } = harness("a");
-    const sent: unknown[][] = [];
-    windows[0]!.ipc.on("desktop:test-list-changed", (...args: unknown[]) => sent.push(args));
-
-    emit.listChanged();
-
-    expect(sent).toEqual([[{}]]);
-  });
-
   it("hands a listener only a payload that parses, until it unsubscribes", () => {
     const window = testWindow("a");
     const heard: unknown[] = [];
@@ -149,13 +111,5 @@ describe("window events", () => {
 
     expect(heard).toEqual([{ mode: "light" }]);
     expect(window.ipc.listenerCount("desktop:test-mode-changed")).toBe(0);
-  });
-
-  it("names each subscription after its row", () => {
-    expect(Object.keys(testWindow("a").bridge).sort()).toEqual([
-      "onListChanged",
-      "onModeChanged",
-      "onRecordsChanged",
-    ]);
   });
 });

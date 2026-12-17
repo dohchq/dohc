@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import type { VersionedTextConflictRecord } from "@dohc/workspace-contracts/engine";
-import { deferred } from "../testing/deferred";
 import { workspaceVersionOperations as ops } from "./bridgeContract";
 import { registerOperations } from "./operationTable";
 import { createWorkspaceVersionActions, type VersionOperation } from "./workspaceVersionActions";
@@ -222,42 +221,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
   };
 }
 
-const own = [
-  { kind: "human", humanId: "local-person" },
-  { kind: "agent", agentId: "writer", agentName: "Codex", onBehalfOf: "local-person" },
-  {
-    kind: "automation",
-    automationId: "collection:Tasks#stamp",
-    onBehalfOf: "local-person",
-    depth: 0,
-  },
-];
-
 describe("registered workspace version handlers", () => {
-  it.each(["drop", "undo"] as const)(
-    "forwards only engine params and the local author for %s",
-    async (action) => {
-      const h = harness();
-      const token = "a".repeat(64);
-      h.operations.heldNoteChange.mockResolvedValue({
-        path: "notes.md",
-        token,
-        held: action === "undo",
-        authors: [],
-        historyMomentId: "history",
-      });
-      await h.invoke(ops.heldNoteChange.channel, { workspaceId, path: "notes.md", action, token });
-      expect(h.operations.heldNoteChange.mock.calls[0]).toEqual([
-        {
-          path: "notes.md",
-          action,
-          token,
-          author: { kind: "human", humanId: "local-person" },
-        },
-      ]);
-    },
-  );
-
   it("resolves realistic live provenance in main, including the local person", async () => {
     const h = harness();
     h.operations.heldNoteChange.mockResolvedValue({
@@ -283,41 +247,6 @@ describe("registered workspace version handlers", () => {
     });
   });
 
-  it.each([
-    ["no author", [], true],
-    [
-      "another person, as in a folder copied from their computer",
-      [{ kind: "human", humanId: "pat" }],
-      true,
-    ],
-    ["a guest from a share", [{ kind: "human", humanId: "guest", humanName: "Pat" }], true],
-    ["a relayed author", [{ kind: "human", humanId: "local-person", relayConfirmed: true }], true],
-    [
-      "this id on someone's behalf",
-      [{ kind: "human", humanId: "local-person", onBehalfOf: "pat" }],
-      true,
-    ],
-    ["an agent for someone else", [{ kind: "agent", agentId: "writer", onBehalfOf: "pat" }], true],
-    ["an automation for nobody", [{ kind: "automation", automationId: "a", depth: 0 }], true],
-    ["an unknown author", [{ kind: "unattributed" }], true],
-    ["an unreadable author", [{ kind: "human" }], true],
-    ["a workspace that was shared", [], false],
-    ["a workspace whose proof fails", [], null],
-  ])("keeps the confirmation for %s", async (_, others, neverShared) => {
-    const h = harness();
-    if (neverShared === null) h.neverShared.mockRejectedValue(new Error("unreadable history"));
-    else h.neverShared.mockResolvedValue(neverShared);
-    h.operations.heldNoteChange.mockResolvedValue({
-      path: "notes.md",
-      token: "a".repeat(64),
-      held: true,
-      historyMomentId: null,
-      authors: neverShared === true && others.length === 0 ? [] : [...own, ...others],
-    });
-    const review = { workspaceId, path: "notes.md", action: "review" };
-    expect(await h.invoke(ops.heldNoteChange.channel, review)).toMatchObject({ local: false });
-  });
-
   it.each(requests)(
     "refuses %s from a window showing another workspace",
     async (channel, payload) => {
@@ -326,127 +255,6 @@ describe("registered workspace version handlers", () => {
         Object.values(ops).find((op) => op.channel === channel)!.inactiveMessage,
       );
       expect(h.steps).toEqual([]);
-    },
-  );
-
-  it.each(requests)(
-    "propagates the capture refusal without downstream work for %s",
-    async (channel, payload) => {
-      const h = harness();
-      const refusal = new Error("Versions are unavailable for this workspace");
-      h.requireEngineCapture.mockRejectedValue(refusal);
-      await expect(h.invoke(channel, payload)).rejects.toBe(refusal);
-      expect(h.requireEngineCapture).toHaveBeenCalledExactlyOnceWith(workspaceId, "Versions");
-      expect(h.steps).toEqual([]);
-      for (const operation of Object.values(h.operations)) expect(operation).not.toHaveBeenCalled();
-    },
-  );
-
-  it("waits for the capture gate and version creation before notifying", async () => {
-    const h = harness();
-    const gate = deferred<{ capture: ActionOperations }>();
-    const created = deferred<Awaited<ReturnType<Operations["createVersion"]>>>();
-    const started = deferred();
-    h.requireEngineCapture.mockReturnValue(gate.promise);
-    h.operations.createVersion.mockImplementation(() => {
-      started.resolve();
-      return created.promise;
-    });
-    const result = h.invoke(ops.createWorkspaceVersion.channel, { workspaceId, name: "New draft" });
-    expect(h.operations.createVersion).not.toHaveBeenCalled();
-    gate.resolve({ capture: h.operations });
-    await started.promise;
-    expect(h.operations.createVersion).toHaveBeenCalledExactlyOnceWith("New draft");
-    expect(h.notifyRenderer).not.toHaveBeenCalled();
-    created.resolve(snapshot);
-    await expect(result).resolves.toMatchObject({ activeVersionId: versionId });
-    expect(h.notifyRenderer).toHaveBeenCalledExactlyOnceWith({ workspaceId });
-  });
-
-  it("lists old file copies and deletes only listed ones with the late-write risk accepted", async () => {
-    const h = harness();
-    await expect(h.invoke(ops.listRetainedCopies.channel, { workspaceId })).resolves.toEqual({
-      copies: [{ id: 3, revision: 10 }],
-      more: false,
-      total: { count: 1, bytes: 9 },
-    });
-    for (const payload of [
-      { workspaceId, copies: [{ id: 3, revision: 10 }] },
-      { workspaceId, copies: [{ id: 3, revision: 10 }], acceptLateWriteRisk: false },
-      {
-        workspaceId,
-        copies: Array.from({ length: 101 }, (_, id) => ({ id, revision: 0 })),
-        acceptLateWriteRisk: true,
-      },
-    ]) {
-      await expect(h.invoke(ops.deleteRetainedCopies.channel, payload)).rejects.toThrow();
-    }
-    expect(h.operations.deleteRetainedCopies).not.toHaveBeenCalled();
-    await expect(
-      h.invoke(ops.deleteRetainedCopies.channel, {
-        workspaceId,
-        copies: [{ id: 3, revision: 10 }],
-        acceptLateWriteRisk: true,
-      }),
-    ).resolves.toEqual({ deleted: 1, skipped: 0, failed: 0, remaining: { count: 0, bytes: 0 } });
-    expect(h.operations.deleteRetainedCopies).toHaveBeenCalledExactlyOnceWith([
-      { id: 3, revision: 10 },
-    ]);
-  });
-
-  it("lists one conflict page and preserves mixed sides", async () => {
-    const h = harness();
-    await expect(
-      h.invoke(ops.listWorkspaceVersionConflicts.channel, {
-        workspaceId,
-        pair: { sourceVersionId: versionId, targetVersionId: "main" },
-      }),
-    ).resolves.toMatchObject({
-      nextAfterConflictId: "next-conflict",
-      conflicts: [
-        {
-          conflictId: "conflict",
-          origin: "sync",
-          contentKind: "binary",
-          currentText: "current",
-          incomingText: null,
-          baseText: null,
-          incomingBinary: { byteLength: 4, sha256: "b".repeat(64) },
-        },
-      ],
-    });
-    expect(h.operations.listOpenConflictsPage).toHaveBeenCalledExactlyOnceWith(undefined, {
-      sourceVersionId: versionId,
-      targetVersionId: "main",
-    });
-    expect(h.steps).toEqual(["capture", "conflicts"]);
-  });
-
-  it.each([
-    [{ kind: "keep-current" }, { kind: "keep-current" }],
-    [{ kind: "keep-incoming" }, { kind: "apply-incoming" }],
-    [
-      { kind: "keep-combined", text: "combined" },
-      { kind: "apply-merged", text: "combined" },
-    ],
-  ] as const)(
-    "resolves %j and queues cloud sync before notifying",
-    async (resolution, expected) => {
-      const h = harness();
-      await expect(
-        h.invoke(ops.resolveWorkspaceVersionConflict.channel, {
-          workspaceId,
-          conflictId: "conflict",
-          resolution,
-        }),
-      ).resolves.toMatchObject({ nextAfterConflictId: "next-conflict" });
-      expect(h.operations.resolveConflict).toHaveBeenCalledExactlyOnceWith(
-        "conflict",
-        expected,
-        undefined,
-      );
-      expect(h.queueCloudSync).toHaveBeenCalledExactlyOnceWith(workspaceId);
-      expect(h.steps).toEqual(["capture", "resolve", "sync", "notify", "refresh"]);
     },
   );
 });

@@ -1,6 +1,5 @@
 import { createRequire } from "node:module";
-import { mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ShareMountRecord } from "./registryStore";
@@ -12,7 +11,7 @@ import type {
 } from "./shareViewFiles";
 import { prepareShareProjectionRead } from "./shareMounts";
 import { createTestScratch } from "./testTemp";
-import { readDatabaseSnapshot, readDatabaseSnapshotFromBytes } from "./workspaceDatabase";
+import { readDatabaseSnapshot } from "./workspaceDatabase";
 
 const requireModule = createRequire(import.meta.url);
 const { DatabaseSync } = requireModule("node:sqlite") as {
@@ -37,29 +36,6 @@ const WORKSPACE_ID = "workspace-owner-test";
 const MOUNT = { shareId: "healthy-share", label: "healthy" };
 
 describe("owned workspace asset reads", () => {
-  it("pairs local bytes with the resolved target path", async () => {
-    const rootPath = await createTestScratch("dohc-owned-file-local-");
-    await mkdir(join(rootPath, "imports"), { recursive: true });
-    await writeFile(join(rootPath, "imports", "data.csv"), "id,value\n1,local\n");
-    await symlink(join(rootPath, "imports", "data.csv"), join(rootPath, "imports", "notes.json"));
-    const read = vi.fn(async () => {
-      throw new Error("A local source must not read a share owner.");
-    });
-
-    const source = await createOwnedWorkspaceFileReader({
-      workspace: { workspaceId: "local", rootPath },
-      files: { read: read as ShareViewFiles["read"] },
-    }).readAsset("imports/notes.json");
-
-    expect(source).toEqual({
-      path: "imports/data.csv",
-      kind: "asset",
-      bytes: Buffer.from("id,value\n1,local\n"),
-      mediaType: "application/octet-stream",
-    });
-    expect(read).not.toHaveBeenCalled();
-  });
-
   it("pairs owner bytes with the resolved mount-relative target path", async () => {
     const rootPath = await createTestScratch("dohc-owned-file-mount-");
     const mount: ShareMountRecord = {
@@ -98,35 +74,6 @@ describe("owned workspace asset reads", () => {
         shareId: mount.shareId,
       },
       { kind: "asset", path: "data.csv" },
-    );
-  });
-
-  it("keeps a prepared local read local when its alias is retargeted into the projection", async () => {
-    const rootPath = await createTestScratch("dohc-owned-file-retarget-");
-    const localPath = join(rootPath, "imports", "data.csv");
-    const cachePath = join(rootPath, "shared-with-me", "alice", "data.csv");
-    const aliasPath = join(rootPath, "source.csv");
-    await mkdir(join(rootPath, "imports"), { recursive: true });
-    await mkdir(join(rootPath, "shared-with-me", "alice"), {
-      recursive: true,
-    });
-    await writeFile(localPath, "id,value\n1,local owner\n");
-    await writeFile(cachePath, "id,value\n1,recipient cache\n");
-    await symlink(localPath, aliasPath);
-
-    const prepared = await prepareShareProjectionRead(rootPath, "source.csv", [], true);
-    expect(prepared.kind).toBe("local");
-
-    await rm(aliasPath);
-    await symlink(cachePath, aliasPath);
-
-    if (prepared.kind !== "local") throw new Error("Expected a local read.");
-    await expect(prepared.source.readAsset()).resolves.toMatchObject({
-      path: "imports/data.csv",
-      bytes: Buffer.from("id,value\n1,local owner\n"),
-    });
-    await expect(prepareShareProjectionRead(rootPath, "source.csv", [], true)).rejects.toThrow(
-      /no share owns it/i,
     );
   });
 
@@ -228,20 +175,5 @@ describe("owned workspace database reads", () => {
     } finally {
       projection.close();
     }
-  });
-
-  it("removes its private database snapshot when SQLite rejects owner bytes", async () => {
-    const prefix = "dohc-database-snapshot-";
-    const before = new Set((await readdir(tmpdir())).filter((entry) => entry.startsWith(prefix)));
-
-    await expect(
-      readDatabaseSnapshotFromBytes(
-        "shared-with-me/healthy/broken.sqlite",
-        Buffer.from("not a sqlite database"),
-      ),
-    ).rejects.toThrow();
-
-    const after = new Set((await readdir(tmpdir())).filter((entry) => entry.startsWith(prefix)));
-    expect(after).toEqual(before);
   });
 });

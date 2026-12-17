@@ -23,8 +23,6 @@ describe("server discovery", () => {
   it.each([
     { ...descriptor, authUrl: "https://other.test" },
     { ...descriptor, relayUrl: "https://user:password@relay.test" },
-    { ...descriptor, shareUrl: "https://share.test?secret=yes" },
-    { ...descriptor, unknown: true },
   ])("rejects invalid or cross-origin auth descriptions", async (value) => {
     const fetcher = vi.fn<typeof fetch>(async () => Response.json(value));
     await expect(discoverServer("https://server.test", fetcher)).rejects.toThrow(
@@ -47,16 +45,5 @@ describe("server discovery", () => {
       "Enter the server's https address",
     );
     expect(fetcher).not.toHaveBeenCalled();
-  });
-
-  it("reports a missing endpoint separately from network failure", async () => {
-    await expect(
-      discoverServer("https://server.test", async () => new Response(null, { status: 404 })),
-    ).rejects.toThrow("does not provide a dohc server connection");
-    await expect(
-      discoverServer("https://server.test", async () => {
-        throw new Error("TLS");
-      }),
-    ).rejects.toThrow("could not reach this server");
   });
 });

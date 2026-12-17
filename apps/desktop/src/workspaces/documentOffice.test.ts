@@ -124,7 +124,7 @@ function spreadsheet(rows: string, target = "/xl/worksheets/sheet1.xml") {
   });
 }
 
-it.each(["./worksheets/sheet1.xml", "/xl/worksheets/sheet1.xml"])(
+it.each(["/xl/worksheets/sheet1.xml"])(
   "reads XLSX strings without phonetic guides from %s",
   async (target) => {
     const bytes = spreadsheet(

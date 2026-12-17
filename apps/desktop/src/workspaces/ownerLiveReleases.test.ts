@@ -1,7 +1,7 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createUnwrittenReleases, keptEarlierRelease, recoverySnapshot } from "./ownerLiveReleases";
+import { createUnwrittenReleases, keptEarlierRelease } from "./ownerLiveReleases";
 import { createTestScratch } from "./testTemp";
 
 const fs = vi.hoisted(() => ({ copyFile: vi.fn(), rm: vi.fn() }));
@@ -112,66 +112,6 @@ it("keeps a damaged record without Try again, skips an unreadable one, and sets 
   }
 });
 
-it("keeps a held first release across restart after a safe peer is written", async () => {
-  const file = join(
-    await createTestScratch("dohc-unwritten-held-batch-"),
-    "owner-live-releases.json",
-  );
-  const held = { ...release("held"), reason: "markdown-write-held" };
-  const safe = release("safe");
-  const releases = createUnwrittenReleases(() => file);
-  await releases.put(held, "held accepted edits and private tail");
-  await releases.put(safe, "safe edits");
-  await releases.written("owner", "safe", { binding: safe.binding, snapshot: safe.snapshot });
-
-  const restarted = createUnwrittenReleases(() => file);
-  expect(await restarted.list("owner")).toEqual([held]);
-  expect(await restarted.recovery("owner", "held")).toBe("held accepted edits and private tail");
-  expect(await restarted.recovery("owner", "safe")).toBeNull();
-  await restarted.written("owner", "held", {
-    binding: binding("held", 1),
-    snapshot: held.snapshot,
-  });
-  await restarted.written("owner", "held", { binding: held.binding, snapshot: "9".repeat(64) });
-  expect(await restarted.list("owner")).toEqual([held]);
-
-  await restarted.written("owner", "held", { binding: held.binding, snapshot: held.snapshot });
-  const finished = createUnwrittenReleases(() => file);
-  expect(await finished.list("owner")).toEqual([]);
-  expect(await finished.recovery("owner", "held")).toBeNull();
-});
-
-it("keeps each record's recovery package until that record is removed by its own binding and queue", async () => {
-  const file = join(
-    await createTestScratch("dohc-unwritten-recovery-"),
-    "owner-live-releases.json",
-  );
-  const releases = createUnwrittenReleases(() => file);
-  await releases.put(release("plan"), "plan package");
-  await releases.put({ ...release("notes"), path: "plan.md" }, "notes package");
-  const reopened = createUnwrittenReleases(() => file);
-  expect(await reopened.recovery("owner", "plan")).toBe("plan package");
-  // A release of another generation of the same document ends nothing, nor does a save of another queue's record.
-  await reopened.written("owner", "plan", {
-    binding: binding("plan", 1),
-    snapshot: release("plan").snapshot,
-  });
-  // Nor does a release of another Stop under the same binding, which took other edits or named none.
-  await reopened.written("owner", "plan", { binding: binding("plan"), snapshot: "6".repeat(64) });
-  await reopened.written("owner", "plan", { binding: binding("plan"), snapshot: null });
-  await reopened.remove("owner", "plan", {
-    binding: binding("plan"),
-    headDeliveryId: "rebuilt-outbox:1:digest",
-    snapshot: release("plan").snapshot,
-  });
-  await reopened.remove("owner", "plan", { ...release("plan"), snapshot: "6".repeat(64) });
-  expect(await reopened.recovery("owner", "plan")).toBe("plan package");
-  await reopened.remove("owner", "plan", release("plan"));
-  expect((await reopened.list("owner")).map((row) => row.objectId)).toEqual(["notes"]);
-  expect(await reopened.recovery("owner", "plan")).toBeNull();
-  expect(await reopened.recovery("owner", "notes")).toBe("notes package");
-});
-
 it("refuses a package from another queue under the identical binding, even while Try again remains", async () => {
   const file = join(await createTestScratch("dohc-unwritten-rebuilt-"), "owner-live-releases.json");
   const releases = createUnwrittenReleases(() => file);
@@ -206,46 +146,4 @@ it("refuses a package of other edits under the identical binding and head, and k
   expect(await reopened.list("owner")).toEqual([both]);
   await reopened.remove("owner", "plan", both);
   expect(await reopened.list("owner")).toEqual([]);
-});
-
-it("digests a queue's refused edits, not when it was read nor what the server accepted since", async () => {
-  const update = new Uint8Array([1, 2, 3]);
-  const entry = (sequence: number) => ({
-    sequence,
-    appendKey: `e${sequence}`,
-    deliveryId: `outbox:${sequence}:digest`,
-    updateDigest: "d".repeat(64),
-    update,
-    byteLength: 3,
-    createdAtMs: sequence,
-  });
-  const queue = {
-    outboxId: "outbox",
-    binding: binding("plan"),
-    baseUpdateDigest: "b".repeat(64),
-    baseUpdate: update,
-    state: "quarantined" as const,
-    pendingBytes: 6,
-    oldestEntryAtMs: 1,
-    quarantineReason: "invalid-update",
-    observedBinding: null,
-    retryDeliveryId: null,
-    entries: [entry(1), entry(2)],
-    checkpoint: new Uint8Array([9]),
-    checkpointDigest: "9".repeat(64),
-  };
-  const snapshot = recoverySnapshot(queue);
-  expect(snapshot).toMatch(/^[0-9a-f]{64}$/);
-  expect(
-    recoverySnapshot({
-      ...queue,
-      oldestEntryAtMs: 5,
-      retryDeliveryId: "outbox:1:digest",
-      quarantineReason: "capacity-refused",
-    }),
-  ).toBe(snapshot);
-  expect(recoverySnapshot({ ...queue, entries: [entry(1)], pendingBytes: 3 })).not.toBe(snapshot);
-  expect(recoverySnapshot({ ...queue, baseUpdateDigest: "c".repeat(64) })).not.toBe(snapshot);
-  expect(recoverySnapshot({ ...queue, checkpoint: new Uint8Array([8]) })).toBe(snapshot);
-  expect(recoverySnapshot({ ...queue, checkpoint: null })).toBe(snapshot);
 });

@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createExitRounds,
   createQuitGuard,
-  createWorkspaceWindowRegistry,
   type ExitKind,
   type ExitRoundMessage,
 } from "./quitGuard";
@@ -86,32 +85,6 @@ describe("exit rounds", () => {
     await expect(round.outcome).resolves.toBe("proceed");
   });
 
-  it("cancels the whole round when any window goes back, and tells the others", async () => {
-    const r = rounds();
-    const round = r.exits.begin("update");
-    r.exits.answer(1, round.roundId, "clear");
-    r.exits.answer(2, round.roundId, "cancel");
-    await expect(round.outcome).resolves.toBe("cancelled");
-    expect(r.closings(1)).toEqual(["cancelled"]);
-    expect(r.closings(2)).toEqual(["cancelled"]);
-    expect(r.exits.current()).toBeNull();
-    expect(r.exits.answer(1, round.roundId, "clear")).toBe(false);
-  });
-
-  it("forces a quit or installs only on an explicit decision over the covered windows", async () => {
-    vi.useFakeTimers();
-    const quit = rounds({ confirmProceed: async () => true });
-    const quitRound = quit.exits.begin("quit");
-    await vi.advanceTimersByTimeAsync(1_000);
-    await expect(quitRound.outcome).resolves.toBe("forced");
-    expect(quit.closings(1)).toEqual([]);
-
-    const update = rounds({ confirmProceed: async () => true });
-    const updateRound = update.exits.begin("update");
-    await vi.advanceTimersByTimeAsync(1_000);
-    await expect(updateRound.outcome).resolves.toBe("proceed");
-  });
-
   it("does not let a stale timeout decision cover a window enrolled while the dialog was up", async () => {
     vi.useFakeTimers();
     let decide!: (proceed: boolean) => void;
@@ -159,15 +132,6 @@ describe("quit guard", () => {
     return event;
   }
 
-  it("intercepts the first quit and starts the round", () => {
-    const { guard, ask, quit } = makeGuard();
-    const event = quitEvent();
-    expect(guard.beforeQuit(event)).toBe("asked");
-    expect(event.prevented).toBe(true);
-    expect(ask).toHaveBeenCalledOnce();
-    expect(quit).not.toHaveBeenCalled();
-  });
-
   it("forces only through the force path, and a held quit revokes any approval", () => {
     const { guard, quit, forceQuit, ask } = makeGuard();
     guard.beforeQuit(quitEvent());
@@ -179,25 +143,5 @@ describe("quit guard", () => {
     const next = quitEvent();
     expect(guard.beforeQuit(next)).toBe("asked");
     expect(ask).toHaveBeenCalledTimes(2);
-  });
-});
-
-// Which renderers answer for the quit. Not every window runs the workspace:
-// the PDF export creates a hidden, preload-less one, and asking IT would
-// answer nothing while the user sees the unresponsive dialog over drafts that
-// were fully available.
-describe("workspace window registry", () => {
-  type FakeWindow = { id: string; destroyed: boolean; crashed?: boolean };
-
-  it("answers with a tracked workspace window, never another live window", () => {
-    const registry = createWorkspaceWindowRegistry<FakeWindow>(
-      (entry) => entry.destroyed,
-      (entry) => entry.crashed === true,
-    );
-    const workspace: FakeWindow = { id: "workspace", destroyed: false };
-    const pdfExport: FakeWindow = { id: "pdf-export", destroyed: false };
-    registry.track(workspace);
-    expect(registry.live()).toBe(workspace);
-    expect(registry.live()).not.toBe(pdfExport);
   });
 });

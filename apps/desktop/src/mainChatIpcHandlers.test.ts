@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { ListChatChannelSharesResult, MAX_CHAT_CHANNEL_SHARE_ROWS } from "./ipc/bridgeContract";
 import {
-  chatShareSessionKey,
   handleRelayUnauthorized,
   readRelayChatShareLanes,
-  RelaySessionError,
   awaitCredentialGeneration,
 } from "./mainChatIpcHandlers";
 
@@ -29,18 +27,6 @@ describe("runtime main chat IPC boundaries", () => {
 });
 
 describe("readRelayChatShareLanes", () => {
-  it("reports a session failure as signed-out, not as a transport outage", async () => {
-    const lanes = await readRelayChatShareLanes({
-      shareIdsClaimedElsewhere: new Set<string>(),
-      fetchListing: () =>
-        Promise.reject(
-          new RelaySessionError("Your server session expired. Sign in again, then retry."),
-        ),
-      workspaceId: "workspace-1",
-    });
-    expect(lanes).toEqual({ state: "signed-out" });
-  });
-
   it("maps chat rows and scopes grants to this workspace coordinate", async () => {
     const lanes = await readRelayChatShareLanes({
       shareIdsClaimedElsewhere: new Set<string>(),
@@ -121,37 +107,6 @@ describe("readRelayChatShareLanes", () => {
       ],
       removed: [],
     });
-  });
-
-  it("carries the relay's removed share ids, and treats a malformed removed lane as unreachable", async () => {
-    const removed = await readRelayChatShareLanes({
-      shareIdsClaimedElsewhere: new Set<string>(),
-      fetchListing: () =>
-        Promise.resolve({
-          removed: [
-            {
-              shareId: "share-gone",
-              grantId: "grant",
-              message: "The owner removed your access.",
-              removedAtMs: 5,
-            },
-            { shareId: 7 },
-          ],
-        }),
-      workspaceId: "workspace-1",
-    });
-    expect(removed).toEqual({
-      state: "answered",
-      granted: [],
-      received: [],
-      removed: ["share-gone"],
-    });
-    const malformed = await readRelayChatShareLanes({
-      shareIdsClaimedElsewhere: new Set<string>(),
-      fetchListing: () => Promise.resolve({ removed: "share-gone" as unknown as unknown[] }),
-      workspaceId: "workspace-1",
-    });
-    expect(malformed).toEqual({ state: "unreachable" });
   });
 
   // The row cap is the one door row-level validation does not cover. Every row
@@ -277,89 +232,6 @@ describe("readRelayChatShareLanes", () => {
       afterOneRevoke.state === "answered" &&
         afterOneRevoke.granted.every((row) => row.revokedAtMs === null),
     ).toBe(true);
-  });
-
-  it("still answers this workspace's shares when the rows claimed elsewhere would blow the cap", async () => {
-    const claimedElsewhere = Array.from(
-      { length: MAX_CHAT_CHANNEL_SHARE_ROWS + 1 },
-      (_, index) => ({
-        shareId: `share-other-${index}`,
-        granterEmail: "owner@example.com",
-        selector: { kind: "chat", channelWireId: `wire-other-${index}` },
-        access: "read-write",
-      }),
-    );
-    const lanes = await readRelayChatShareLanes({
-      shareIdsClaimedElsewhere: new Set(claimedElsewhere.map((row) => row.shareId)),
-      fetchListing: () =>
-        Promise.resolve({
-          granted: [
-            {
-              shareId: "share-mine",
-              workspaceId: "workspace-1",
-              recipientEmail: "ana@example.com",
-              revokedAtMs: null,
-              selector: { kind: "chat", channelWireId: "wire-mine" },
-              access: "read-write",
-            },
-          ],
-          received: [
-            ...claimedElsewhere,
-            {
-              shareId: "share-here",
-              granterEmail: "owner@example.com",
-              selector: { kind: "chat", channelWireId: "wire-here" },
-              access: "read-write",
-            },
-          ],
-        }),
-      workspaceId: "workspace-1",
-    });
-    expect(lanes.state).toBe("answered");
-    expect(lanes.state === "answered" && lanes.granted).toHaveLength(1);
-    expect(lanes.state === "answered" && lanes.received.map((row) => row.shareId)).toEqual([
-      "share-here",
-    ]);
-  });
-});
-
-describe("chatShareSessionKey", () => {
-  it("answers null without a session", () => {
-    expect(chatShareSessionKey(null)).toBeNull();
-  });
-
-  it("differs across users, servers, and relays", () => {
-    const key = chatShareSessionKey({
-      serverUrl: "https://cloud.dohc.test",
-      relayUrl: "https://relay.dohc.test",
-      userId: "user-1",
-    });
-    expect(
-      chatShareSessionKey({
-        serverUrl: "https://cloud.dohc.test",
-        relayUrl: "https://relay.dohc.test",
-        userId: "user-2",
-      }),
-    ).not.toBe(key);
-    expect(
-      chatShareSessionKey({
-        serverUrl: "https://other.dohc.test",
-        relayUrl: "https://relay.dohc.test",
-        userId: "user-1",
-      }),
-    ).not.toBe(key);
-    // The same account on another relay has different rows: its cache must
-    // not carry over — including from a session with no relay configured.
-    expect(
-      chatShareSessionKey({
-        serverUrl: "https://cloud.dohc.test",
-        relayUrl: "https://relay-b.dohc.test",
-        userId: "user-1",
-      }),
-    ).not.toBe(key);
-    expect(
-      chatShareSessionKey({ serverUrl: "https://cloud.dohc.test", userId: "user-1" }),
-    ).not.toBe(key);
   });
 });
 

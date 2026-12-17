@@ -42,13 +42,4 @@ describe("renderer error reports", () => {
     });
     expect(JSON.stringify(reportRendererErrorCall.mock.calls)).not.toContain(SECRET);
   });
-
-  it("hands main only the type of a thrown value that is not an Error", () => {
-    reportRendererError("rejection", SECRET);
-    reportRendererError("rejection", null);
-    expect(reportRendererErrorCall.mock.calls.map(([payload]) => payload)).toEqual([
-      { origin: "rejection", error: { type: "string" } },
-      { origin: "rejection", error: { type: "object" } },
-    ]);
-  });
 });

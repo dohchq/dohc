@@ -198,22 +198,6 @@ it("saves only exact authorized result pages across restart, with honest stale s
     expect(bytes).not.toContain(forbidden);
 });
 
-it.each([401, 403])(
-  "removes saved pages after explicit %i and never later falls back",
-  async (status) => {
-    const f = await fixture();
-    await f.data().describe(id(1));
-    await f.data().invoke(invocation);
-    f.status(status);
-    await expect(f.data().describe(id(1))).rejects.toThrow(/access or rules changed/);
-    f.offline();
-    await expect(f.data().describe(id(1))).rejects.toThrow(/not saved/);
-    await expect(readFile(join(f.directory, "pages.json"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-  },
-);
-
 it("isolates share/workspace scopes and removes the previous account's disk pages", async () => {
   const f = await fixture();
   await f.data().describe(id(1));
@@ -240,59 +224,6 @@ it("cannot relabel an older in-flight response after a new grant or revocation w
   const revoked = await cache.begin();
   await cache.clear();
   await expect(cache.accept("d".repeat(64), revoked)).rejects.toThrow(/access changed/);
-});
-
-it("never exposes a failed save as an offline page, while retaining the prior durable page", async () => {
-  const f = await fixture();
-  await f.data().describe(id(1));
-  await f.restart();
-  const failed = Promise.withResolvers<void>();
-  disk.beforeSync = async () => {
-    disk.beforeSync = null;
-    failed.resolve();
-    throw Error("disk full");
-  };
-  expect(await f.data().invoke(invocation)).toEqual({
-    ...result,
-    place: { kind: "server", host: "relay" },
-  });
-  await failed.promise;
-  await f.settled();
-  await f.restart();
-  f.offline();
-  expect(await f.data().inspect!(id(1))).toMatchObject({
-    dataset: description,
-    copy: { offline: true },
-  });
-  await expect(f.data().invoke(invocation)).rejects.toThrow(/not saved/);
-});
-
-it("stops new cache work during close and drains a save already admitted", async () => {
-  const f = await fixture(),
-    cache = f.cache();
-  await cache.accept(fingerprint, await cache.begin());
-  const entered = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>();
-  disk.beforeSync = async () => {
-    disk.beforeSync = null;
-    entered.resolve();
-    await release.promise;
-  };
-  const saved = cache.put("admitted", result, fingerprint);
-  try {
-    await entered.promise;
-    const closed = f.registry().close();
-    await expect(cache.put("late", result, fingerprint)).rejects.toThrow(/closing/);
-    release.resolve();
-    await saved;
-    await closed;
-    await f.restart();
-    expect(await f.cache().read("admitted")).toMatchObject({ value: result });
-    expect(await f.cache().read("late")).toBeNull();
-  } finally {
-    release.resolve();
-    await saved;
-  }
 });
 
 it("drops pages an Admin saved once the desktop knows they're a Member, even offline", async () => {

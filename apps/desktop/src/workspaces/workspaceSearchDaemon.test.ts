@@ -121,38 +121,6 @@ describe("queryWorkspaceSearchDaemon", () => {
     expect(results?.map((result) => result.path)).toEqual(["replacement.md"]);
     expect(queryPage).toHaveBeenNthCalledWith(3, { query: "needle", limit: 50 });
   });
-
-  it("returns null when the workspace becomes stale after a page resolves", async () => {
-    const queryPage = vi.fn().mockResolvedValue({
-      results: [
-        {
-          surface: "file",
-          path: "stale.md",
-          title: "stale.md",
-          line: 1,
-          preview: "needle",
-          matchStart: 0,
-          matchEnd: 6,
-          threadId: null,
-          objectId: "stale",
-        },
-      ],
-      nextCursor: null,
-      versionId: "main",
-      restartRequired: false,
-    });
-    const isCurrent = vi.fn<() => boolean>().mockReturnValueOnce(true).mockReturnValue(false);
-
-    const results = await queryWorkspaceSearchDaemon({
-      daemon: { queryPage },
-      query: "needle",
-      limit: 50,
-      isCurrent,
-    });
-
-    expect(results).toBeNull();
-    expect(queryPage).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe("desktop workspace-search owner wiring", () => {

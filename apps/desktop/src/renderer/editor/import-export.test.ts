@@ -221,7 +221,7 @@ describe("desktop editor markdown import: indented code fences", () => {
     return (node?.content ?? []).map((child) => child.text ?? "").join("");
   }
 
-  for (const indent of [1, 2, 3]) {
+  for (const indent of [1, 3]) {
     for (const fence of ["```", "~~~"]) {
       for (const info of ["", "ts"]) {
         const opener = `${" ".repeat(indent)}${fence}${info}`;

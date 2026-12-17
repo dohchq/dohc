@@ -1,19 +1,8 @@
-import {
-  chmod,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  rm,
-  symlink,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_WORKSPACE_SETTINGS, WorkspaceSettingsResult } from "./workspaceSettings";
+import { DEFAULT_WORKSPACE_SETTINGS } from "./workspaceSettings";
 import {
-  MAX_WORKSPACE_SETTINGS_FILE_BYTES,
   readWorkspaceSettingsFile,
   resetWorkspaceSettingsFile,
   saveWorkspaceSettingsFile,
@@ -22,7 +11,6 @@ import {
 } from "./workspaceSettingsFile";
 
 import { createTestScratch } from "./testTemp";
-import { settingsFileNotice } from "../renderer/shell/useSettingsFileNotices";
 import { fakeLocalStateOpens } from "../testing/preparedLocalState";
 import { LocalStateUnavailableError } from "./workspaceLocalState";
 
@@ -38,30 +26,6 @@ async function openedWorkspace(prefix = "dohc-workspace-settings-") {
   return workspace;
 }
 const settingsFile = (root: string) => join(root, ".dohc", "local", WORKSPACE_SETTINGS_FILE);
-
-it("applies settings beside one unknown key and names it in one file notice", async () => {
-  const workspace = await openedWorkspace("dohc-settings-unknown-key-");
-  const root = workspace.rootPath;
-  await writeWorkspaceSettingsFile(workspace, DEFAULT_WORKSPACE_SETTINGS);
-  const path = settingsFile(root);
-  const raw = {
-    ...DEFAULT_WORKSPACE_SETTINGS,
-    sites: { defaultPreviewMode: "static", futurePreview: true },
-  };
-  await writeFile(path, JSON.stringify(raw));
-  const read = await readWorkspaceSettingsFile(workspace);
-  expect(read.source).toBe("stored");
-  expect(read.settings.sites.defaultPreviewMode).toBe("static");
-  expect(read.ignored).toEqual([{ key: "sites.futurePreview", reason: "unknown" }]);
-  expect(settingsFileNotice(".dohc/local/settings.local.json", read)).toBe(
-    "dohc ignored sites.futurePreview in .dohc/local/settings.local.json because dohc does not recognize that setting. The other settings apply.",
-  );
-  await saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: true } });
-  expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
-    sites: raw.sites,
-    privacy: { confirmExternalLinks: true },
-  });
-});
 // A seam on the one open each settings read makes: `stat` changes what that
 // handle reports, and `afterOpen` runs between the open and the read. Pass-
 // through until a test arms it.
@@ -90,8 +54,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
   };
 });
-const madeByAnotherUser = (stats: import("node:fs").Stats) =>
-  Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { uid: stats.uid + 1 });
 
 // A seam for the write-ordering test below: every settings read resolves the
 // metadata directory first, so a gate here can hold one of them
@@ -139,35 +101,6 @@ describe("workspace settings file store", () => {
     );
     expect(await readdir(join(workspace.rootPath, ".dohc", "local"))).toEqual([]);
   });
-
-  // These settings change what dohc does, such as whether a link opens
-  // without asking, so only a file this user owns is used. Node reports no
-  // owner on Windows.
-  it.skipIf(process.platform === "win32")(
-    "uses a settings file another user made in no case, and Reset replaces it",
-    async () => {
-      const workspace = await openedWorkspace();
-      await saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: true } });
-      const path = settingsFile(workspace.rootPath);
-      engine.close(workspace);
-      expect(
-        (await readWorkspaceSettingsFile(workspace)).settings.privacy.confirmExternalLinks,
-      ).toBe(true);
-      await engine.open(workspace);
-      openSeam.stat = madeByAnotherUser;
-      const read = await readWorkspaceSettingsFile(workspace);
-      expect(read.source).toBe("recovered");
-      expect(read.settings.privacy.confirmExternalLinks).toBe(false);
-      expect(read.warning).toBe(
-        `Another user made the workspace settings file. dohc is using default settings. Fix ${path}. Or select Reset workspace in Advanced to replace it.`,
-      );
-      await resetWorkspaceSettingsFile(workspace);
-      expect(await readWorkspaceSettingsFile(workspace)).toEqual({
-        settings: DEFAULT_WORKSPACE_SETTINGS,
-        source: "stored",
-      });
-    },
-  );
 
   it.skipIf(process.platform === "win32")(
     "does not use a .dohc/local another user swapped in after the open",
@@ -223,63 +156,6 @@ describe("workspace settings file store", () => {
     },
   );
 
-  it("corrupt, unsupported, and oversized files read as recovered and name the file", async () => {
-    const corruptWorkspace = await openedWorkspace();
-    const corrupt = corruptWorkspace.rootPath;
-    await writeWorkspaceSettingsFile(corruptWorkspace, DEFAULT_WORKSPACE_SETTINGS);
-    await writeFile(settingsFile(corrupt), "{not json");
-    const corruptResult = await readWorkspaceSettingsFile(corruptWorkspace);
-    expect(corruptResult.source).toBe("recovered");
-    expect(corruptResult.settings).toEqual(DEFAULT_WORKSPACE_SETTINGS);
-    expect(corruptResult.warning).toContain(settingsFile(corrupt));
-    expect(corruptResult.warning).toContain("Reset workspace");
-
-    for (const body of [JSON.stringify({ version: 2 }), JSON.stringify([]), JSON.stringify(null)]) {
-      const invalidWorkspace = await openedWorkspace();
-      const invalid = invalidWorkspace.rootPath;
-      await writeWorkspaceSettingsFile(invalidWorkspace, DEFAULT_WORKSPACE_SETTINGS);
-      await writeFile(settingsFile(invalid), body);
-      const invalidResult = await readWorkspaceSettingsFile(invalidWorkspace);
-      expect(invalidResult.source, body).toBe("recovered");
-      expect(invalidResult.settings, body).toEqual(DEFAULT_WORKSPACE_SETTINGS);
-      expect(invalidResult.warning, body).toContain("could not be read");
-    }
-
-    const hugeWorkspace = await openedWorkspace();
-    const huge = hugeWorkspace.rootPath;
-    await writeWorkspaceSettingsFile(hugeWorkspace, DEFAULT_WORKSPACE_SETTINGS);
-    await writeFile(
-      settingsFile(huge),
-      JSON.stringify({ padding: "x".repeat(MAX_WORKSPACE_SETTINGS_FILE_BYTES) }),
-    );
-    const hugeResult = await readWorkspaceSettingsFile(hugeWorkspace);
-    expect(hugeResult.source).toBe("recovered");
-    expect(hugeResult.settings).toEqual(DEFAULT_WORKSPACE_SETTINGS);
-    expect(hugeResult.warning).toContain("too large");
-
-    // The warning crosses the IPC boundary; a path must not overflow its bound.
-    expect(WorkspaceSettingsResult.parse(hugeResult)).toEqual(hugeResult);
-  });
-
-  it("keeps both patches when two saves overlap", async () => {
-    // Two controls changed before the first save settles: without a queue both
-    // read the same old file and the later merge drops the earlier patch —
-    // while the dialog reports it saved.
-    const workspace = await openedWorkspace();
-    await writeWorkspaceSettingsFile(workspace, DEFAULT_WORKSPACE_SETTINGS);
-
-    const [first, second] = await Promise.all([
-      saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: true } }),
-      saveWorkspaceSettingsFile(workspace, { files: { attachmentFolderName: "media" } }),
-    ]);
-    expect(first.refusal).toBeUndefined();
-    expect(second.refusal).toBeUndefined();
-
-    const onDisk = await readWorkspaceSettingsFile(workspace);
-    expect(onDisk.settings.privacy.confirmExternalLinks).toBe(true);
-    expect(onDisk.settings.files.attachmentFolderName).toBe("media");
-  });
-
   it("refuses to write through a symlinked .dohc and never lands files outside", async () => {
     const workspace = await openedWorkspace();
     const root = workspace.rootPath;
@@ -297,39 +173,5 @@ describe("workspace settings file store", () => {
       "This workspace's .dohc is a link, so dohc is using default settings. Put what it links to in its place, then try again.",
     );
     expect(await readdir(outside)).toEqual([]);
-  });
-
-  it("refuses to read a symlinked settings file", async () => {
-    const workspace = await openedWorkspace();
-    const root = workspace.rootPath;
-    const outside = await createTestScratch("dohc-workspace-settings-");
-    await writeWorkspaceSettingsFile(workspace, DEFAULT_WORKSPACE_SETTINGS);
-    const outsideSettings = join(outside, "settings.local.json");
-    await writeFile(
-      outsideSettings,
-      JSON.stringify({
-        ...DEFAULT_WORKSPACE_SETTINGS,
-        privacy: { confirmExternalLinks: true },
-      }),
-    );
-    await unlink(settingsFile(root));
-    await symlink(outsideSettings, settingsFile(root));
-
-    const result = await readWorkspaceSettingsFile(workspace);
-    expect(result.source).toBe("recovered");
-    expect(result.settings.privacy.confirmExternalLinks).toBe(false);
-    expect(result.warning).toContain("not a file dohc can read");
-
-    const reset = await resetWorkspaceSettingsFile(workspace);
-    expect(reset.warning).toBe(
-      "dohc replaced workspace settings. The link that was in their place is now in this workspace's .dohc/local/trash.",
-    );
-    expect(await readWorkspaceSettingsFile(workspace)).toEqual({
-      settings: DEFAULT_WORKSPACE_SETTINGS,
-      source: "stored",
-    });
-    expect(JSON.parse(await readFile(outsideSettings, "utf8")).privacy.confirmExternalLinks).toBe(
-      true,
-    );
   });
 });

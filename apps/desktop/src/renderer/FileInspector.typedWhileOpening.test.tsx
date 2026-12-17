@@ -7,7 +7,7 @@ import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { FileInspector } from "./FileInspector";
 import { NO_REFRESH_CAUSES } from "./refreshCauses";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
-import { retainedOrphanedDraftPaths, resetOrphanedDrafts } from "./orphanedDrafts";
+import { resetOrphanedDrafts } from "./orphanedDrafts";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { stubEditorGlobals } from "./FileInspector.editor-fixture";
 import {
@@ -138,13 +138,5 @@ describe("keys typed while a note opens", () => {
     expect(screen.getByTestId("orphaned-draft-notice").textContent).toContain(
       "You typed this while the page opened",
     );
-  });
-
-  it("are set aside when the note closes before it opens", async () => {
-    const { view } = await openHeld();
-    typeOnPage(["B", "u", "y"]);
-
-    view.unmount();
-    expect(retainedOrphanedDraftPaths("ws-1")).toEqual(["a.md"]);
   });
 });

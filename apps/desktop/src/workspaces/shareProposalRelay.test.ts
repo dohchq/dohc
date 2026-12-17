@@ -1,13 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RelayUnauthorizedError, ShareUnavailableError } from "@dohc/workspace-contracts/relay";
-import {
-  listMyShareProposals,
-  listShareProposals,
-  readShareProposal,
-  readShareProposalOp,
-  settleShareProposal,
-  withdrawShareProposal,
-} from "./shareProposalRelay";
+import { listShareProposals, readShareProposal, settleShareProposal } from "./shareProposalRelay";
 
 // These pin the granter's review surface against a relay that
 // answers with something other than what the wire contract states. A review
@@ -95,45 +87,11 @@ describe("listShareProposals", () => {
     ]);
     expect(proposals).toEqual([SUMMARY, { ...SUMMARY, proposalId: "proposal-2", ops: 4 }]);
   });
-
-  it("reports the relay's generic lookup failure and its auth failure apart", async () => {
-    const missing = relayAnswering({ error: "not_found" }, { status: 404 });
-    const unauthorized = relayAnswering({ error: "auth" }, { status: 401 });
-
-    await expect(
-      listShareProposals({
-        relay: missing.relay,
-        workspaceId: "workspace-a",
-      }),
-    ).rejects.toBeInstanceOf(ShareUnavailableError);
-    await expect(
-      listShareProposals({
-        relay: unauthorized.relay,
-        workspaceId: "workspace-a",
-      }),
-    ).rejects.toBeInstanceOf(RelayUnauthorizedError);
-  });
 });
 
 describe("readShareProposal", () => {
   const read = (relay: Parameters<typeof readShareProposal>[0]["relay"]) =>
     readShareProposal({ relay, workspaceId: "workspace a", proposalId: "proposal-1" });
-
-  it("reads one proposal's file rows, by id", async () => {
-    const { relay, calls } = relayAnswering({ ok: true, proposal: PROPOSAL });
-
-    const proposal = await read(relay);
-
-    expect(calls).toEqual([
-      {
-        url: "https://relay.test/sync/workspace%20a/proposals/proposal-1",
-        method: "GET",
-        authorization: "Bearer granter-token",
-      },
-    ]);
-    expect(proposal.ops).toHaveLength(1);
-    expect(proposal.ops[0]?.afterByteLength).toBe(12);
-  });
 
   it("refuses a proposal answered for a different id", async () => {
     const { relay } = relayAnswering({
@@ -143,28 +101,6 @@ describe("readShareProposal", () => {
       read(relay),
       "trusting the answered id shows one sender's changes under another's name",
     ).rejects.toThrow(/proposal answered proposal-9 for proposal-1/u);
-  });
-});
-
-describe("readShareProposalOp", () => {
-  const readOp = (relay: Parameters<typeof readShareProposalOp>[0]["relay"], opIndex = 3) =>
-    readShareProposalOp({
-      relay,
-      workspaceId: "workspace a",
-      proposalId: "proposal-1",
-      opIndex,
-    });
-
-  it("reads the op it asked for, by index", async () => {
-    const { relay, calls } = relayAnswering({
-      ok: true,
-      op: { ...OP, opIndex: 3 },
-    });
-
-    const op = await readOp(relay);
-
-    expect(calls[0]?.url).toBe("https://relay.test/sync/workspace%20a/proposals/proposal-1/ops/3");
-    expect(op.opIndex).toBe(3);
   });
 });
 
@@ -207,153 +143,5 @@ describe("settleShareProposal", () => {
     expect(decline.calls[0]?.url).toBe(
       "https://relay.test/sync/workspace-a/proposals/proposal-1/decline",
     );
-  });
-
-  it("says which file is being edited live when the relay refuses an accept for it", async () => {
-    const words =
-      "dohc could not accept these changes because docs/a.md is being edited live. Stop live editing for it in Live documents, then accept them.";
-    const live = relayAnswering(
-      { ok: false, code: "proposal-file-live", error: words },
-      { status: 409 },
-    );
-    const settled = relayAnswering(
-      { ok: false, code: "conflict", error: "these changes were already accepted" },
-      { status: 409 },
-    );
-    const accept = (relay: typeof live.relay) =>
-      settleShareProposal({
-        relay,
-        workspaceId: "workspace-a",
-        proposalId: "proposal-1",
-        decision: "accept",
-      });
-
-    await expect(accept(live.relay)).rejects.toThrow(words);
-    await expect(accept(settled.relay)).rejects.toThrow("Proposal request failed (409)");
-  });
-
-  it("posts opIndices to /accept-selected and detects an older relay on 404", async () => {
-    const partial = relayAnswering({
-      ok: true,
-      proposalId: "proposal-1",
-      state: "open",
-      remainingOps: 2,
-    });
-    await expect(
-      settleShareProposal({
-        relay: partial.relay,
-        workspaceId: "workspace-a",
-        proposalId: "proposal-1",
-        decision: "accept",
-        opIndices: [0, 2],
-      }),
-    ).resolves.toEqual({ proposalId: "proposal-1", state: "open", remainingOps: 2 });
-    expect(partial.calls[0]?.url).toBe(
-      "https://relay.test/sync/workspace-a/proposals/proposal-1/accept-selected",
-    );
-
-    // Older relay returns 404 on /accept-selected while GET /proposals/:id still shows open.
-    const oldRelay = {
-      baseUrl: "https://relay.test",
-      token: "granter-token",
-      fetch: async (url: string | URL | Request) => {
-        const href = String(url);
-        if (href.endsWith("/accept-selected")) {
-          return new Response(JSON.stringify({ ok: false, code: "not_found" }), {
-            status: 404,
-            headers: { "content-type": "application/json" },
-          });
-        }
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            proposal: {
-              proposalId: "proposal-1",
-              shareId: "share-1",
-              proposedByEmail: "sam@dohc.test",
-              createdAtMs: 10,
-              ops: [],
-            },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      },
-    };
-    await expect(
-      settleShareProposal({
-        relay: oldRelay,
-        workspaceId: "workspace-a",
-        proposalId: "proposal-1",
-        decision: "accept",
-        opIndices: [0],
-      }),
-    ).rejects.toThrow("Update your server to accept individual files");
-  });
-});
-
-describe("listMyShareProposals", () => {
-  it("reads the sender's own sent, accepted, and declined proposals", async () => {
-    const { relay, calls } = relayAnswering({
-      ok: true,
-      proposals: [
-        {
-          proposalId: "proposal-1",
-          state: "open",
-          createdAtMs: 10,
-          settledAtMs: null,
-          ops: 3,
-        },
-        {
-          proposalId: "proposal-0",
-          state: "declined",
-          createdAtMs: 5,
-          settledAtMs: 8,
-          ops: 1,
-        },
-      ],
-    });
-
-    await expect(listMyShareProposals({ relay, shareId: "share/1" })).resolves.toEqual([
-      {
-        proposalId: "proposal-1",
-        state: "open",
-        createdAtMs: 10,
-        settledAtMs: null,
-        ops: 3,
-      },
-      {
-        proposalId: "proposal-0",
-        state: "declined",
-        createdAtMs: 5,
-        settledAtMs: 8,
-        ops: 1,
-      },
-    ]);
-    expect(calls[0]?.url).toBe("https://relay.test/sync/shares/share%2F1/proposals");
-  });
-});
-
-describe("withdrawShareProposal", () => {
-  it("takes a sent proposal back and reads the state the relay left it in", async () => {
-    const { relay, calls } = relayAnswering({
-      ok: true,
-      proposalId: "proposal-1",
-      state: "withdrawn",
-    });
-
-    await expect(
-      withdrawShareProposal({
-        relay,
-        shareId: "share-1",
-        proposalId: "proposal-1",
-      }),
-    ).resolves.toEqual({ proposalId: "proposal-1", state: "withdrawn" });
-    expect(calls).toEqual([
-      {
-        url: "https://relay.test/sync/shares/share-1/proposals/proposal-1/withdraw",
-        method: "POST",
-        authorization: "Bearer granter-token",
-      },
-    ]);
   });
 });

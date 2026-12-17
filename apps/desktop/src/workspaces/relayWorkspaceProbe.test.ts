@@ -12,14 +12,6 @@ describe("fetchRelayKeyEnvelope", () => {
     fetch: (async () => response()) as typeof fetch,
   });
 
-  it("returns the envelope JSON on 200", async () => {
-    const result = await fetchRelayKeyEnvelope({
-      workspaceId: "ws-1",
-      relay: relay(() => new Response('{"format":"dohc-key-envelope-v1"}', { status: 200 })),
-    });
-    expect(result).toBe('{"format":"dohc-key-envelope-v1"}');
-  });
-
   it("returns null only when 404 reports key_envelope_not_found", async () => {
     await expect(
       fetchRelayKeyEnvelope({

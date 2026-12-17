@@ -20,7 +20,7 @@ async function ownerOverSocket(latencyMs = 0) {
   return relay.computer({ latencyMs });
 }
 
-async function measure(run: () => Promise<unknown>, trips: string[], times = 20) {
+async function measure(run: () => Promise<unknown>, trips: string[], times: number) {
   const requests = new Set<string>(),
     durations: number[] = [];
   for (let index = 0; index < times; index++) {
@@ -37,23 +37,28 @@ async function measure(run: () => Promise<unknown>, trips: string[], times = 20)
   };
 }
 
-async function edits(latencyMs = 0) {
+async function edits(latencyMs = 0, times = 3) {
   const owner = await ownerOverSocket(latencyMs);
   await owner.write(id(5), { values: { [id(4)]: "First" } });
   await owner.read();
   let name = 0;
   // A record edit in a table: the change, then the table's read that shows it.
-  const edit = await measure(async () => {
-    await owner.write(id(7), { id: 1, name: `Name ${++name}` });
-    expect(await owner.read()).toMatchObject({
-      result: [{ id: 1, name: `Name ${name}` }],
-      copy: { offline: false },
-    });
-  }, owner.trips);
+  const edit = await measure(
+    async () => {
+      await owner.write(id(7), { id: 1, name: `Name ${++name}` });
+      expect(await owner.read()).toMatchObject({
+        result: [{ id: 1, name: `Name ${name}` }],
+        copy: { offline: false },
+      });
+    },
+    owner.trips,
+    times,
+  );
   // An app operation: one change, with no read after it.
   const operation = await measure(
     () => owner.write(id(5), { values: { [id(4)]: "Added" } }),
     owner.trips,
+    times,
   );
   return { edit, operation };
 }
@@ -139,7 +144,7 @@ it("shows a change whose journal the copy did not apply, in the read just after 
 it.runIf(roundTripMs > 0)(
   "prints how long a change takes",
   async () => {
-    console.log(JSON.stringify({ roundTripMs, ...(await edits(roundTripMs)) }));
+    console.log(JSON.stringify({ roundTripMs, ...(await edits(roundTripMs, 20)) }));
   },
   300_000,
 );

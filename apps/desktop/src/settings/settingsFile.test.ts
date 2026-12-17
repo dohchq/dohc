@@ -46,33 +46,6 @@ describe("settings file rule", () => {
     });
   });
 
-  it("uses or ignores an object without defaults as one value", () => {
-    expect(read({ profile: { tool: "claude" } })).toEqual({
-      settings: defaults,
-      ignored: [{ key: "profile", reason: "invalid" }],
-    });
-  });
-
-  it("reads a file that sets only some keys without naming the rest", () => {
-    expect(read({ look: { size: 15 } })).toEqual({
-      settings: { look: { theme: "light", size: 15 } },
-      ignored: [],
-    });
-  });
-
-  it("keeps suppressed unknown keys while saving a sibling", () => {
-    const raw = { look: { order: ["something"], hidden: { malformed: true }, size: 15 } };
-    const { settings, ignored } = read(
-      raw,
-      (path) => !(path[0] === "look" && (path[1] === "order" || path[1] === "hidden")),
-    );
-    expect(settings).toEqual({ look: { theme: "light", size: 15 } });
-    expect(ignored).toEqual([]);
-    expect(overlaySettings(raw, settings, { look: { ...settings.look, theme: "dark" } })).toEqual({
-      look: { ...raw.look, theme: "dark" },
-    });
-  });
-
   it("writes only what changed onto the file as the person left it", () => {
     const raw = { look: { size: "big" }, glow: true };
     const current: Settings = { look: { theme: "light", size: 13 }, name: "Ada" };

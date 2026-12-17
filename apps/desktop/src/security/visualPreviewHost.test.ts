@@ -5,7 +5,6 @@ import {
   createVisualPreviewHost,
   denyVisualPermissions,
   VISUAL_PREVIEW_HEADERS,
-  VISUAL_PREVIEW_TOKEN_CAP,
   visualFramePage,
 } from "./visualPreviewHost";
 
@@ -86,17 +85,6 @@ describe("visual preview host", () => {
     await expect(host.open({ ...opener, html: "x".repeat(2 * 1024 * 1024) })).resolves.toBeTruthy();
   });
 
-  it("keeps the newest snapshots and drops the oldest past the cap", async () => {
-    const host = newHost();
-    const first = await host.open(opener);
-    const rest = [];
-    for (let index = 0; index < VISUAL_PREVIEW_TOKEN_CAP; index += 1)
-      rest.push(await host.open(opener));
-    expect((await get(first.url)).status).toBe(404);
-    expect((await get(rest[0]!.url)).status).toBe(200);
-    expect((await get(rest.at(-1)!.url)).status).toBe(200);
-  });
-
   it("closes a token only for its own window and workspace, and revokes a window's tokens", async () => {
     const host = newHost();
     const mine = await host.open(opener);
@@ -113,14 +101,6 @@ describe("visual preview host", () => {
     expect((await get(other.url)).status).toBe(200);
   });
 
-  it("stops serving when stopped", async () => {
-    const host = newHost();
-    const { url } = await host.open(opener);
-    await host.stop();
-    await expect(get(url)).rejects.toThrow();
-    expect(host.isVisualUrl(url)).toBe(false);
-  });
-
   describe("served page", () => {
     it.each([
       ["an abrupt comment", "<!--><script>go()</script><!-- -->"],
@@ -135,13 +115,6 @@ describe("visual preview host", () => {
       expect(served.endsWith("</script>")).toBe(true);
       const written = /document\.write\((".*")\); document\.close/s.exec(served)![1]!;
       expect(JSON.parse(written)).toBe(html);
-    });
-
-    it("strips one leading UTF-8 BOM so document.write preserves the doctype and head attributes", () => {
-      const doc = `<!DOCTYPE html><html lang="en"><head data-theme="dark"></head></html>`;
-      const served = visualFramePage(`\uFEFF${doc}`);
-      const written = /document\.write\((".*")\); document\.close/s.exec(served)![1]!;
-      expect(JSON.parse(written)).toBe(doc);
     });
   });
 

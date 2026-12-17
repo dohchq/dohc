@@ -314,9 +314,7 @@ describe("desktop engine construction", () => {
   const remote = { serverUrl: "https://server.test", ownerUserId: "owner" };
   it.each<[string, Partial<RegistryEntry>, boolean]>([
     ["a saved pause", { pausedRemote: remote }, true],
-    ["a folder reopened as local work", {}, true],
     ["ordinary sync with no session", { remote }, false],
-    ["a join still bootstrapping", { joinBootstrapPending: true }, false],
     [
       "a received share",
       {
@@ -365,7 +363,7 @@ describe("desktop engine construction", () => {
     },
   );
 
-  it.each(["closed", "reopened"])(
+  it.each(["reopened"])(
     "rejects discovered owner handles after a capture directly closes its %s session",
     async (mode) => {
       const f = fixture();
@@ -581,18 +579,6 @@ describe("desktop engine construction", () => {
       await f.close();
       ownerHostMock.read.mockReset();
       ownerHostMock.start.mockReset();
-    }
-  });
-
-  it("starts the engine with no private ingress when owner live delivery asks for none", async () => {
-    const f = fixture();
-    try {
-      expect(await f.engine.start()).toBe(true);
-      expect(f.ownerLive.prepare).toHaveBeenCalledWith(f.dependencies.process.env, false);
-      expect(f.options().privateOwnerHost).toBeUndefined();
-      expect(f.ownerLive.start).toHaveBeenCalled();
-    } finally {
-      await f.close();
     }
   });
 

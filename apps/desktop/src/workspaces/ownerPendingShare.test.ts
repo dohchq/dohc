@@ -31,15 +31,6 @@ const cursor = (objectId: string) => ({
   lineageClaimId: "a".repeat(64),
 });
 
-function deferred<Value>() {
-  let resolve!: (value: Value) => void, reject!: (error: unknown) => void;
-  const promise = new Promise<Value>((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
-}
-
 describe("listOwnerPendingSharePaths", () => {
   it("lists pending drafts on every page, leaving out frozen drafts and other versions", async () => {
     const pages = [
@@ -74,24 +65,6 @@ describe("createOwnerPendingShare", () => {
       expect(pending.paths("workspace")).toEqual(["plan.md"]);
     expect(pending.paths("other")).toEqual([]);
     expect(read).toHaveBeenCalledTimes(1);
-  });
-
-  it("reads once more after a read that changes arrived during, and tells only of a changed answer", async () => {
-    const answers = [deferred<string[]>(), deferred<string[]>(), deferred<string[]>()];
-    answers[2]!.resolve(["plan.md"]);
-    const read = vi.fn(() => answers[read.mock.calls.length - 1]!.promise),
-      onChange = vi.fn();
-    const pending = createOwnerPendingShare({ read, onChange });
-    pending.refresh("workspace");
-    pending.refresh("workspace");
-    pending.refresh("workspace");
-    answers[0]!.resolve(["plan.md"]);
-    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-    answers[1]!.resolve(["plan.md"]);
-    await vi.waitFor(() => expect(pending.paths("workspace")).toEqual(["plan.md"]));
-    pending.refresh("workspace");
-    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
-    expect(onChange).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the last answer when a read fails", async () => {

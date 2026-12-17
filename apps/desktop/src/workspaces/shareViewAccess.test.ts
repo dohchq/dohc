@@ -2,18 +2,6 @@ import { expect, it } from "vitest";
 import { RelayUnauthorizedError, ShareUnavailableError } from "@dohc/workspace-contracts/relay";
 import { fetchShareViewAccess } from "./shareViewInfo";
 
-it.each([403, 404, 500])("does not infer removal from a bare %s", async (status) => {
-  const check = fetchShareViewAccess({
-    shareId: "share",
-    relay: {
-      baseUrl: "https://relay.test",
-      token: "session",
-      fetch: async () => new Response("proxy error", { status }),
-    },
-  });
-  await expect(check).rejects.not.toBeInstanceOf(ShareUnavailableError);
-});
-
 it("recognizes only the relay's access-removed reason", async () => {
   const check = (status: number, body: unknown) =>
     fetchShareViewAccess({

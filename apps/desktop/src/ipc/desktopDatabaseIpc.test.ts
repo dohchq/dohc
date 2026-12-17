@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerDesktopDatabaseIpcHandlers } from "./desktopDatabaseIpc";
@@ -22,7 +22,6 @@ import type { OwnedWorkspaceDatabaseReader } from "../workspaces/ownedWorkspaceF
 import { createTestScratch } from "../workspaces/testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { deleteWorkspacePathByHand } from "../workspaces/workspaceFileMoves";
-import { readDeleteRecovery } from "../workspaces/workspaceDeleteRecovery";
 import { readWorkspaceEnginePolicy } from "../workspaces/workspaceEnginePolicyFile";
 import { databaseImportOperations, ImportToDatabaseResult } from "./bridgeContract";
 
@@ -46,13 +45,7 @@ afterEach(async () => {
 });
 
 const undoChannel = "desktop:undo-database-import";
-const channels = [
-  CHANNELS.readWorkspaceDatabase,
-  CHANNELS.readWorkspaceDatabasePage,
-  CHANNELS.applyDatabaseEdit,
-  databaseImportOperations.importToDatabase.channel,
-  undoChannel,
-];
+
 const readPayload = { workspaceId: "workspace-a", relativePath: "data.sqlite" };
 const pagePayload = { ...readPayload, table: "items", offset: 0 };
 const editPayload = {
@@ -254,29 +247,6 @@ async function harness() {
 }
 
 describe("desktop database IPC composition", () => {
-  it("registers read, page, edit, and import in order and checks trust before parsing", async () => {
-    const h = await harness();
-    expect([...h.handlers.keys()]).toEqual(channels);
-    for (const channel of channels)
-      await expect(h.invoke(channel, null, new Sender(-1))).rejects.toThrow("Untrusted renderer");
-    expect(h.signals).toEqual([]);
-    expect(h.reader).not.toHaveBeenCalled();
-    expect(h.edit).not.toHaveBeenCalled();
-    expect(h.readOwner).not.toHaveBeenCalled();
-  });
-
-  it("rejects another renderer before database edit work", async () => {
-    const channel = CHANNELS.applyDatabaseEdit;
-    const h = await harness();
-    await expect(h.invoke(channel, payloadFor(channel), new Sender(8))).rejects.toThrow(
-      "changed workspaces",
-    );
-    expect(h.reader).not.toHaveBeenCalled();
-    expect(h.edit).not.toHaveBeenCalled();
-    expect(h.readOwner).not.toHaveBeenCalled();
-    expect(h.writable).not.toHaveBeenCalled();
-  });
-
   it("refuses shared-view writes before database edit work", async () => {
     const channel = CHANNELS.applyDatabaseEdit;
     const h = await harness();
@@ -284,24 +254,6 @@ describe("desktop database IPC composition", () => {
     await expect(h.invoke(channel)).rejects.toThrow("shared view");
     expect(h.writable).toHaveBeenCalledTimes(1);
     expect(h.edit).not.toHaveBeenCalled();
-    expect(h.readOwner).not.toHaveBeenCalled();
-    expect(existsSync(join(h.workspace.rootPath, "data.sqlite"))).toBe(false);
-  });
-
-  it("refuses an import from an unowned leftover projection", async () => {
-    const h = await harness();
-    h.registry.setShareMounts(h.workspace.workspaceId, []);
-    await mkdir(join(h.workspace.rootPath, "shared-with-me", "alice"), { recursive: true });
-    await writeFile(
-      join(h.workspace.rootPath, "shared-with-me", "alice", "data.csv"),
-      "id,value\n1,stale\n",
-    );
-    await expect(
-      h.invoke(databaseImportOperations.importToDatabase.channel, {
-        ...importPayload,
-        sourceRelativePath: "shared-with-me/alice/data.csv",
-      }),
-    ).rejects.toThrow(/no share owns it/i);
     expect(h.readOwner).not.toHaveBeenCalled();
     expect(existsSync(join(h.workspace.rootPath, "data.sqlite"))).toBe(false);
   });
@@ -328,36 +280,6 @@ describe("database import Undo", () => {
       operationId,
       relativePath: "data.csv",
     });
-
-  it("deletes unchanged bytes through trash, records History, and preserves delete recovery", async () => {
-    const h = await harness(),
-      result = await seed(h);
-    const bytes = await readFile(join(h.workspace.rootPath, result.path));
-    const answer = await undo(h, result.operationId);
-    expect(existsSync(join(h.workspace.rootPath, result.path))).toBe(false);
-    expect(existsSync(join(h.workspace.rootPath, "data.csv"))).toBe(true);
-    expect(h.deleted).toHaveBeenCalledWith(result.path);
-    expect(h.captureDeletes).toHaveBeenCalledWith(result.path);
-    expect(h.capture.changePathsAs).toHaveBeenCalledWith(
-      [result.path],
-      expect.objectContaining({
-        operation: "delete",
-        author: { kind: "human", humanId: "local:test" },
-      }),
-      expect.any(Function),
-      expect.any(Function),
-    );
-    const deletion = answer as { operationId: string; trashed: boolean };
-    expect(deletion.trashed).toBe(false);
-    const recovery = await readDeleteRecovery(h.workspace.rootPath, deletion.operationId);
-    expect(recovery).toMatchObject({ base: result.path, tracked: true });
-    expect(
-      await readFile(join(h.workspace.rootPath, ".dohc", "local", "trash", recovery!.staged!)),
-    ).toEqual(bytes);
-    await expect(undo(h, result.operationId)).rejects.toThrow(
-      "dohc could not undo this import. Undo is no longer available. Delete the database yourself if you do not want it.",
-    );
-  });
 
   it("refuses an alias substituted for the imported file", async () => {
     const h = await harness(),

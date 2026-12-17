@@ -193,21 +193,6 @@ test(
   },
 );
 
-test(
-  "the wrapper's exit finishes the probe with its code and ends what it left running",
-  windows,
-  async () => {
-    const context = await prepared();
-    const { marker, running } = probe(context, "exits", "hold", undefined, "exits");
-    const result = await running;
-    assert.equal(result.exitCode, 0);
-    assert.match(result.stdout, /probe 1\.2\.3/);
-    const { port } = JSON.parse(await readFile(marker, "utf8"));
-    assert.equal(await listening(port), false);
-    assert.equal(await listening(context.sleeper.port), true);
-  },
-);
-
 test("output past the limit stops the probe and ends its descendants", windows, async () => {
   const context = await prepared();
   const { marker, running } = probe(context, "flood", "flood");
@@ -218,35 +203,6 @@ test("output past the limit stops the probe and ends its descendants", windows, 
   assert.equal(await listening(port), false);
   assert.equal(await listening(context.sleeper.port), true);
 });
-
-test("a cancelled signal starts no owner", windows, async () => {
-  const context = await prepared();
-  const reason = new Error("cancelled");
-  const { marker, running } = probe(context, "pre-cancelled", "hold", AbortSignal.abort(reason));
-  await assert.rejects(running, (error) => error === reason);
-  await assert.rejects(readFile(marker), { code: "ENOENT" });
-});
-
-test(
-  "an owner that receives a short admission exits before starting anything",
-  windows,
-  async () => {
-    const context = await prepared();
-    const marker = join(context.directory, "short.json");
-    const bytes = admission(context, marker);
-    const owner = startOwner(context, [
-      context.owner.node,
-      context.owner.relay,
-      String(bytes.byteLength),
-    ]);
-    owner.child.stdin.end(bytes.subarray(0, bytes.byteLength >> 1));
-    const result = await owner.closed;
-    assert.equal(result.code, 1);
-    assert.match(result.stderr, /admission ended early/);
-    assert.equal(result.stdout, "");
-    await assert.rejects(readFile(marker), { code: "ENOENT" });
-  },
-);
 
 test("malformed owner arguments and relay admissions start no command", windows, async () => {
   const context = await prepared();

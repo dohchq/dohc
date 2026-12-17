@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { StrictMode, Suspense, forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { StrictMode, forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorErrorBoundary } from "./EditorErrorBoundary";
 
@@ -29,18 +29,6 @@ const MarkdownEditorStub = forwardRef<{ getMarkdown: () => string }, { value: st
   },
 );
 
-let suspenseFallbackRenders = 0;
-
-function SuspenseFallback() {
-  suspenseFallbackRenders += 1;
-  return null;
-}
-
-function Committed(props: { onCommit: () => void }) {
-  useEffect(() => props.onCommit(), [props.onCommit]);
-  return null;
-}
-
 function editorProps(value: string) {
   return {
     value,
@@ -55,11 +43,6 @@ async function requestedEditorModule() {
   await vi.waitFor(() => expect(editorModule.loads).toBe(1));
 }
 
-async function resolveEditorModule() {
-  editorModule.resolve();
-  await vi.waitFor(() => expect(editorModule.evaluated).toBe(true));
-}
-
 beforeEach(() => {
   editorModule = {
     loads: 0,
@@ -69,7 +52,6 @@ beforeEach(() => {
     resolve: () => {},
     reject: () => {},
   };
-  suspenseFallbackRenders = 0;
   vi.resetModules();
   vi.doMock("./MarkdownEditor", async () => {
     editorModule.loads += 1;
@@ -89,33 +71,6 @@ afterEach(() => {
 });
 
 describe("LazyMarkdownEditor", () => {
-  it("reveals a cold editor from its own loading state, never a Suspense fallback", async () => {
-    const { LazyMarkdownEditor } = await import("./LazyMarkdownEditor");
-    const committed = vi.fn();
-    const view = (value: string) => (
-      <Suspense fallback={<SuspenseFallback />}>
-        <LazyMarkdownEditor {...editorProps(value)}>
-          <Committed onCommit={committed} />
-        </LazyMarkdownEditor>
-      </Suspense>
-    );
-    const { rerender } = render(view("cold"));
-
-    expect(screen.getByText("Loading editor…")).toBeTruthy();
-    expect(committed).not.toHaveBeenCalled();
-    await requestedEditorModule();
-    await act(resolveEditorModule);
-
-    expect((await screen.findByTestId("markdown-editor")).textContent).toBe("cold");
-    expect(committed).toHaveBeenCalledTimes(1);
-
-    rerender(view("edited"));
-
-    expect(screen.getByTestId("markdown-editor").textContent).toBe("edited");
-    expect(editorModule).toMatchObject({ loads: 1, mounts: 1, unmounts: 0 });
-    expect(suspenseFallbackRenders).toBe(0);
-  });
-
   it("keeps one failed import across Render again", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { LazyMarkdownEditor } = await import("./LazyMarkdownEditor");

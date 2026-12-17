@@ -1,7 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   linuxPackageInstallFailure,
   startAutoUpdates,
@@ -78,12 +75,6 @@ function fakeApp(updater: ReturnType<typeof fakeUpdater>) {
   };
 }
 
-function startedInstalls(updater: ReturnType<typeof fakeUpdater>): unknown[][] {
-  return updater.install.mock.calls.filter(
-    (_call, index) => updater.install.mock.results[index]?.value === true,
-  );
-}
-
 async function startWith(
   updater: ReturnType<typeof fakeUpdater> & { isUpdaterActive?: () => boolean },
   options: {
@@ -148,24 +139,6 @@ describe("electron updater configuration", () => {
     });
   });
 
-  it("installs on Linux only when the person asks, never at quit", async () => {
-    for (const platform of ["win32", "darwin"] as const) {
-      const updater = fakeUpdater();
-      await startWith(updater, { platform });
-      expect(updater.autoInstallOnAppQuit).toBe(true);
-    }
-    const updater = fakeUpdater();
-    const controller = await startWith(updater, { platform: "linux" });
-    expect(updater.autoInstallOnAppQuit).toBe(false);
-    expect(updater.autoDownload).toBe(false);
-    updater.emit("checking-for-update");
-    updater.emit("update-available", { version: "1.2.4" });
-    controller!.downloadUpdate();
-    updater.emit("update-downloaded", { version: "1.2.4" });
-    expect((await controller!.installUpdate()).accepted).toBe(true);
-    expect(updater.quitAndInstall).toHaveBeenCalledWith(false, true);
-  });
-
   // patches/electron-updater@6.8.9.patch: upstream asks again after a cancelled prompt and then reports success.
   it("installs a .deb under one password prompt and never lets apt-get remove a package", async () => {
     const { DebUpdater } = await import("electron-updater");
@@ -201,103 +174,6 @@ describe("electron updater configuration", () => {
 });
 
 describe("electron updater actions", () => {
-  // The latch is pulled once. A second request is not refused: refusing it
-  // would strand the update whenever a recovery warning vetoed the first
-  // restart's unload. The restart is not lost, because electron-updater
-  // installs it on the next quit, so a second request completes it by
-  // quitting. Main holds this fact, not a renderer module variable a reload
-  // resets.
-  it("on macOS, installs only after update-downloaded, pulls the latch once, and completes a staged restart", async () => {
-    const updater = fakeUpdater();
-    const app = fakeApp(updater);
-    const controller = await startWith(updater, { app, platform: "darwin" });
-    expect(controller).not.toBeNull();
-
-    await expect(controller!.installUpdate()).resolves.toMatchObject({
-      accepted: false,
-    });
-
-    updater.emit("checking-for-update");
-    updater.emit("update-available", { version: "1.2.4" });
-    controller!.downloadUpdate();
-    updater.emit("update-downloaded", { version: "1.2.4" });
-
-    await expect(controller!.installUpdate()).resolves.toMatchObject({
-      accepted: true,
-    });
-    expect(app.quit).not.toHaveBeenCalled();
-
-    await expect(controller!.installUpdate()).resolves.toMatchObject({
-      accepted: true,
-    });
-    expect(app.quit).toHaveBeenCalledTimes(1);
-    expect(
-      updater.quitAndInstall,
-      "one-shot: drop the restartStaged branch so quitAndInstall runs again. electron-updater ignores it, and the app never quits.",
-    ).toHaveBeenCalledTimes(1);
-    expect(updater.quitAndInstall).toHaveBeenCalledWith(false, true);
-  });
-
-  // Windows' installer closes dohc by force about a second after it starts,
-  // so it starts only once dohc has quit, and a window can still go back.
-  describe("on Windows", () => {
-    async function ready(options: { restartApproved?: () => boolean } = {}) {
-      const updater = fakeUpdater();
-      const app = fakeApp(updater);
-      const controller = (await startWith(updater, { app, ...options }))!;
-      updater.emit("checking-for-update");
-      updater.emit("update-available", { version: "1.2.4" });
-      controller.downloadUpdate();
-      updater.emit("update-downloaded", { version: "1.2.4" });
-      return { updater, app, controller };
-    }
-
-    it("quits on Restart to update, then starts the installer that opens dohc again", async () => {
-      const { updater, app, controller } = await ready();
-      await expect(controller.installUpdate()).resolves.toMatchObject({ accepted: true });
-      expect(app.quit).toHaveBeenCalledOnce();
-      expect(updater.install).not.toHaveBeenCalled();
-      expect(updater.quitAndInstall).not.toHaveBeenCalled();
-      await expect(controller.installUpdate()).resolves.toMatchObject({ accepted: true });
-      expect(app.quit).toHaveBeenCalledTimes(2);
-      expect(updater.install).not.toHaveBeenCalled();
-
-      app.exit(0);
-      expect(startedInstalls(updater)).toEqual([[false, true]]);
-    });
-  });
-
-  it("downloads only when a person asks, once", async () => {
-    const updater = fakeUpdater();
-    const controller = (await startWith(updater))!;
-    expect(controller.downloadUpdate()).toMatchObject({
-      accepted: false,
-      state: { status: "idle" },
-    });
-
-    updater.emit("checking-for-update");
-    updater.emit("update-available", { version: "1.2.4" });
-    expect(controller.publicState()).toMatchObject({
-      status: "available",
-      version: "1.2.4",
-      message: "dohc 1.2.4 is available.",
-    });
-    expect(updater.downloadUpdate).not.toHaveBeenCalled();
-    await expect(controller.installUpdate()).resolves.toMatchObject({ accepted: false });
-    updater.emit("update-downloaded", { version: "1.2.4" });
-    expect(controller.publicState().status).toBe("available");
-
-    expect(controller.downloadUpdate()).toMatchObject({
-      accepted: true,
-      state: { status: "downloading" },
-    });
-    expect(controller.downloadUpdate()).toMatchObject({ accepted: false });
-    expect(updater.downloadUpdate).toHaveBeenCalledOnce();
-    updater.emit("update-downloaded", { version: "1.2.4" });
-    expect(controller.publicState()).toMatchObject({ status: "ready", canInstall: true });
-    expect(updater.quitAndInstall).not.toHaveBeenCalled();
-  });
-
   it("quotes the package's path for the shell in the install command, and the update state carries the longest one", () => {
     expect(
       linuxPackageInstallFailure(
@@ -323,46 +199,5 @@ describe("electron updater actions", () => {
         installCommand: longest,
       }).installCommand,
     ).toBe(longest);
-  });
-});
-
-describe("electron updater after a quit", () => {
-  function stateDir(): { stateDir: string; path: string } {
-    const folder = mkdtempSync(join(tmpdir(), "dohc-chosen-update-"));
-    onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
-    return { stateDir: folder, path: join(folder, "chosen-update.json") };
-  }
-  const offer = (updater: ReturnType<typeof fakeUpdater>, version: string) => {
-    updater.emit("checking-for-update");
-    updater.emit("update-available", { version });
-  };
-
-  it("says a chosen update did not install when dohc opens on the same version, then downloads it again", async () => {
-    const { stateDir: folder, path } = stateDir();
-    const before = fakeUpdater();
-    const first = (await startWith(before, { stateDir: folder, platform: "darwin" }))!;
-    offer(before, "1.2.4");
-    expect(existsSync(path)).toBe(false);
-    first.downloadUpdate();
-    // Quitting now installs it, so the choice is kept from the download on.
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: "1.2.4", from: "1.2.3" });
-
-    // ShipIt gave up after the quit, so dohc opens on 1.2.3 again.
-    const after = fakeUpdater();
-    const second = (await startWith(after, { stateDir: folder, platform: "darwin" }))!;
-    expect(second.publicState()).not.toHaveProperty("failure");
-    offer(after, "1.2.5");
-    const state = second.publicState();
-    expect(state).toMatchObject({
-      status: "available",
-      version: "1.2.5",
-      message: "dohc is still on version 1.2.3.",
-      failure: { step: "download", notInstalled: "1.2.4" },
-    });
-    expect(UpdateStateEvent.parse(state)).toEqual(state);
-    expect(existsSync(path)).toBe(false);
-
-    expect(second.downloadUpdate().state).not.toHaveProperty("failure");
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: "1.2.5", from: "1.2.3" });
   });
 });

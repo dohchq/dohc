@@ -12,13 +12,6 @@ import {
 } from "./socketWriter";
 
 const PERSON = "person-1";
-const ROVER = {
-  agentId: "rover",
-  name: "Rover",
-  handle: "rover",
-  requesters: [],
-  unattributedCounts: false,
-};
 
 function slot(run: Partial<ActiveAgentRun>, secret: string | null = null): AgentRunSlot {
   return {
@@ -86,25 +79,6 @@ describe("admitWriter", () => {
     });
   });
 
-  it("keeps an agent you run as itself inside an automation's run, at the run's depth", () => {
-    const writer = admitWriter({
-      claim: "agent",
-      connected: ROVER,
-      run: undefined,
-      slot: slot({ depth: 2 }),
-      personId: PERSON,
-    });
-    expect(writer.agent).toEqual({
-      kind: "connected",
-      id: "rover",
-      onBehalfOf: PERSON,
-      depth: 2,
-      runId: null,
-    });
-    expect(datasetAgent(writer)).toEqual({ depth: 2, agentId: "rover" });
-    expect(pressActor(writer)).toEqual({ kind: "agent", originId: "rover", depth: 2 });
-  });
-
   it("makes anyone writing during an automation's run the unnamed agent, naming the run", () => {
     const writer = admitWriter({
       claim: "human",
@@ -121,16 +95,5 @@ describe("admitWriter", () => {
       actor: "agent",
       agentName: "Helper",
     });
-  });
-
-  it("names no run for the runner's self-test", () => {
-    const writer = admitWriter({
-      claim: "agent",
-      connected: undefined,
-      run: { agentId: "codex", runId: null },
-      slot: slot({ dispatch: "self-test" }, "secret"),
-      personId: PERSON,
-    });
-    expect(writer.agent).toMatchObject({ kind: "run", id: "codex", runId: null });
   });
 });

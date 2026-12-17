@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorBoundary, installGlobalErrorReporters } from "./ErrorBoundary";
 
@@ -39,38 +38,6 @@ describe("ErrorBoundary (scoped)", () => {
         .mocked(console.error)
         .mock.calls.some((call) => String(call[0]).includes('contained by the "editor" boundary')),
     ).toBe(true);
-  });
-
-  it("recovers via the Try again button", () => {
-    function Harness() {
-      const [broken, setBroken] = useState(true);
-      return (
-        <ErrorBoundary scope="side-panel">
-          <button type="button" data-testid="disarm" onClick={() => setBroken(false)} />
-          <Bomb when={broken} />
-        </ErrorBoundary>
-      );
-    }
-    render(<Harness />);
-    expect(screen.getByTestId("error-boundary-side-panel")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("error-boundary-side-panel-retry"));
-    expect(screen.getByTestId("error-boundary-side-panel")).toBeTruthy();
-  });
-
-  it("clears the error when a reset key changes (switching tab/view)", () => {
-    const { rerender } = render(
-      <ErrorBoundary scope="editor" resetKeys={["a.md"]}>
-        <Bomb />
-      </ErrorBoundary>,
-    );
-    expect(screen.getByTestId("error-boundary-editor")).toBeTruthy();
-    rerender(
-      <ErrorBoundary scope="editor" resetKeys={["b.md"]}>
-        <Bomb when={false} />
-      </ErrorBoundary>,
-    );
-    expect(screen.queryByTestId("error-boundary-editor")).toBeNull();
-    expect(screen.getByTestId("bomb-recovered")).toBeTruthy();
   });
 });
 

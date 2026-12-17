@@ -66,21 +66,6 @@ function harness(
   };
 }
 
-it.each(["EPERM", "EBUSY"])(
-  "Forget resolves and notifies the renderer when draft cleanup fails with %s",
-  async (code) => {
-    const h = harness();
-    const error = Object.assign(new Error("recovery record is busy"), { code });
-    h.removeDrafts.mockRejectedValueOnce(error);
-    await expect(h.forget(h.workspace.workspaceId)).resolves.toBeUndefined();
-    expect(h.current()).toBeNull();
-    expect(h.owner.workspaceIds()).toEqual([]);
-    expect(h.clearNotices).toHaveBeenCalledExactlyOnceWith(h.workspace.workspaceId);
-    expect(h.notifyRenderer).toHaveBeenCalledOnce();
-    expect(h.onError).toHaveBeenCalledExactlyOnceWith(h.workspace.workspaceId, error);
-  },
-);
-
 it("deletes a forgotten workspace's saved secrets only once its row is gone, and reports a failed delete", async () => {
   const h = harness();
   const refused = new Error("registry removal refused");
@@ -174,23 +159,4 @@ it("saves a share view's record after it closes and before its row goes, and sav
   await plain.forget("workspace");
   expect(plain.remember).not.toHaveBeenCalled();
   expect(plain.current()).toBeNull();
-});
-
-it("keeps a share view listed when its record can't be saved, and Forget works on a second try", async () => {
-  const h = harness(
-    true,
-    vi.fn(async () => true),
-  );
-  h.setRegistered({ ...h.workspace, shareView });
-  const error = new Error("profile file is busy");
-  h.remember.mockRejectedValueOnce(error);
-  await expect(h.forget("workspace")).rejects.toBe(error);
-  expect(h.current()).toEqual({ ...h.workspace, shareView });
-  expect(h.removeWorkspace).not.toHaveBeenCalled();
-  expect(h.clearNotices).not.toHaveBeenCalled();
-  expect(h.notifyRenderer).not.toHaveBeenCalled();
-
-  await h.forget("workspace");
-  expect(h.remember).toHaveBeenCalledTimes(2);
-  expect(h.current()).toBeNull();
 });

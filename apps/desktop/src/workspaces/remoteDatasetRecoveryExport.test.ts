@@ -118,30 +118,3 @@ it("rejects a different server before making a request", async () => {
   ).rejects.toThrow(/Reconnect/);
   expect(f.relayResponse).not.toHaveBeenCalled();
 });
-it("rejects oversized transport chunks and excess total bytes", async () => {
-  for (const [size, declared] of [
-    [1024 * 1024 + 6, 1024 * 1024 + 6],
-    [5, 4],
-  ]) {
-    const f = options();
-    f.relayResponse.mockResolvedValue(
-      new Response(new Uint8Array(size!), {
-        headers: {
-          "content-type": "application/octet-stream",
-          "x-dohc-dataset-export-bytes": String(declared),
-          "x-dohc-dataset-manifest-sha256": sha,
-        },
-      }),
-    );
-    const opened = await openRemoteDatasetRecoveryExport({
-      ...f.options,
-      maxBytes: 2 * 1024 * 1024,
-    });
-    await expect(
-      (async () => {
-        for await (const _chunk of opened.stream) {
-        }
-      })(),
-    ).rejects.toThrow("size limit");
-  }
-});

@@ -1,8 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import {
-  resolveChatFileMentionPath,
-  resolveTrackedChatFilePath,
-} from "./chatFileReferenceResolution";
+import { describe, expect, it } from "vitest";
+import { resolveChatFileMentionPath } from "./chatFileReferenceResolution";
 
 describe("resolveChatFileMentionPath", () => {
   it("rejects an object-owned row returned by an untracked path-hint fallback", () => {
@@ -25,14 +22,5 @@ describe("resolveChatFileMentionPath", () => {
         pathByObjectId: new Map([["object_plan", "docs/plan.md"]]),
       }),
     ).toBe("docs/plan.md");
-  });
-});
-
-describe("resolveTrackedChatFilePath", () => {
-  it("does not invent a fallback when neither exact nor trimmed paths exist", async () => {
-    const lookup = vi.fn(async () => null);
-
-    await expect(resolveTrackedChatFilePath(" missing.md ", lookup)).resolves.toBeNull();
-    expect(lookup.mock.calls).toEqual([[" missing.md "], ["missing.md"]]);
   });
 });

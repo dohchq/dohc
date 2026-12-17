@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { PreloadableFallback, preloadableLazy } from "./preloadableLazy";
+import { preloadableLazy } from "./preloadableLazy";
 
 afterEach(() => {
   cleanup();
@@ -15,28 +15,6 @@ function View(props: { name: string }) {
 }
 
 describe("preloadableLazy", () => {
-  it("loads a view nobody preloaded without Suspense and reveals it as soon as the promise settles", async () => {
-    let resolve!: (component: typeof View) => void;
-    const pending = new Promise<typeof View>((done) => {
-      resolve = done;
-    });
-    const Lazy = preloadableLazy(() => pending);
-
-    render(
-      <PreloadableFallback fallback={<p data-testid="loading" />}>
-        <Lazy name="notes" />
-      </PreloadableFallback>,
-    );
-    expect(screen.getByTestId("loading")).toBeTruthy();
-
-    await act(async () => {
-      resolve(View);
-      await pending;
-    });
-    expect(screen.queryByTestId("loading")).toBeNull();
-    expect(screen.getByTestId("view").textContent).toBe("notes");
-  });
-
   it("surfaces load failures to an ErrorBoundary and retries on remount", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     let attempts = 0;

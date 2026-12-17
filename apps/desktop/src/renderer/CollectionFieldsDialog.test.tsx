@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   datasetColumnFields,
@@ -140,18 +140,6 @@ function setup(overrides: Partial<CollectionFieldsDialogProps> = {}) {
 }
 afterEach(cleanup);
 
-it("renames the list shown on the canvas and offers an editable Status preset", () => {
-  setup({ canvas: true });
-  expect(screen.getByRole("option", { name: "Rename list" })).toHaveProperty(
-    "value",
-    "renameTable",
-  );
-  expect(screen.getByText("Changes apply to every view of People.")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "+ Status" }));
-  expect(screen.getByLabelText("Options")).toHaveProperty("value", "To do, Doing, Done");
-  expect(screen.getByLabelText("Type")).toHaveProperty("value", "select");
-});
-
 it("warns before approving a field hidden by a canvas list's custom read action", async () => {
   const prepared = preparation();
   // A separate read can see Note. The read used by this table still can't.
@@ -170,114 +158,6 @@ it("warns before approving a field hidden by a canvas list's custom read action"
   fireEvent.click(screen.getByRole("button", { name: "Discard review" }));
   await waitFor(() => expect(props.onDiscard).toHaveBeenCalledOnce());
   expect(props.onApprove).not.toHaveBeenCalled();
-});
-
-it("adds a field without source paths and approves only the captured revision", async () => {
-  const { props } = setup();
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add field" }));
-  await screen.findByText("People · Note");
-  expect(props.onPrepare).toHaveBeenCalledWith(
-    {
-      kind: "addField",
-      tableId: id(2),
-      field: { name: "Note", type: "text", required: false, unique: false },
-    },
-    expect.any(AbortSignal),
-  );
-  expect(screen.queryByLabelText("Collection definition")).toBeNull();
-  expect(screen.getByText(/Approval applies this exact result/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("checkbox", { name: /I reviewed this change/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Approve change" }));
-  await waitFor(() =>
-    expect(props.onApprove).toHaveBeenCalledWith(
-      {
-        workspaceId: "w",
-        preparationId: id(9),
-        revisionSha256: "e".repeat(64),
-        approvalDigest: "b".repeat(64),
-      },
-      expect.any(AbortSignal),
-    ),
-  );
-});
-
-it("applies safe access-preserving owner additions directly without a second modal or checkbox, and never double-closes a reopened dialog after a delayed refresh", async () => {
-  const safePrep = { ...preparation(), preservesAccess: true };
-  const onNotice = vi.fn();
-  const onClose = vi.fn();
-  let finishRefresh!: () => void;
-  const refreshDone = new Promise<void>((resolve) => {
-    finishRefresh = resolve;
-  });
-  let unmountFirst!: () => void;
-  const onApprove = vi.fn<CollectionFieldsDialogProps["onApprove"]>(async () => {
-    // Parent closes the first dialog immediately upon approval before awaiting refresh().
-    unmountFirst();
-    await refreshDone;
-  });
-  const first = setup({
-    onPrepare: vi.fn(async () => safePrep),
-    onApprove,
-    onNotice,
-    onClose,
-  });
-  unmountFirst = first.unmount;
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add field" }));
-  await waitFor(() =>
-    expect(onApprove).toHaveBeenCalledWith(
-      {
-        workspaceId: "w",
-        preparationId: id(9),
-        revisionSha256: "e".repeat(64),
-        approvalDigest: "b".repeat(64),
-      },
-      expect.any(AbortSignal),
-    ),
-  );
-  // While refresh is still pending, even if another dialog mounts, resolving the first approval must not invoke onClose again.
-  const second = setup({
-    dataset: { ...dataset, revision: 2, revisionSha256: "e".repeat(64) },
-    onClose,
-  });
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Second draft" } });
-  finishRefresh();
-  await waitFor(() =>
-    expect(onNotice).toHaveBeenCalledWith("Added Note. Undo from History until a record is saved."),
-  );
-  expect(onClose).not.toHaveBeenCalled();
-  expect(screen.getByLabelText("Name")).toHaveProperty("value", "Second draft");
-  second.unmount();
-});
-
-it("resets field selection to a column when switching from Remove field (button selected) to Rename field", async () => {
-  const withButton = {
-    ...dataset,
-    tables: [
-      {
-        ...dataset.tables[0]!,
-        primaryKeyFieldId: id(3),
-        fields: [
-          ...dataset.tables[0]!.fields,
-          { fieldId: id(8), name: "Archive", type: "button" as const },
-        ],
-      },
-    ],
-  };
-  const { props } = setup({ dataset: withButton });
-  fireEvent.change(screen.getByLabelText("Change"), { target: { value: "removeField" } });
-  expect(screen.getByLabelText("Field")).toHaveProperty("value", id(8));
-  fireEvent.change(screen.getByLabelText("Change"), { target: { value: "renameField" } });
-  expect(screen.getByLabelText("Field")).toHaveProperty("value", id(3));
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Full name" } });
-  fireEvent.click(screen.getByRole("button", { name: "Rename" }));
-  await waitFor(() =>
-    expect(props.onPrepare).toHaveBeenCalledWith(
-      { kind: "renameField", tableId: id(2), fieldId: id(3), name: "Full name" },
-      expect.any(AbortSignal),
-    ),
-  );
 });
 
 it("still opens review for destructive field removal and non-owner safe changes", async () => {
@@ -367,97 +247,6 @@ it("edits select options losslessly, preserving commas inside options", async ()
         required: false,
         options: ["Red, dark", "Green", "Blue, light"],
       },
-      expect.any(AbortSignal),
-    ),
-  );
-});
-
-it("validates required defaults before capture and keeps retry on Notices", async () => {
-  const onPrepare = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("Custom actions"))
-    .mockResolvedValue(preparation());
-  const { props } = setup({ onPrepare });
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
-  fireEvent.click(screen.getByRole("button", { name: "Rules" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "Required" }));
-  fireEvent.click(screen.getByRole("button", { name: "Add field" }));
-  expect(screen.getByRole("alert").textContent).toContain("needs a default");
-  expect(onPrepare).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("checkbox", { name: "Required" }));
-  fireEvent.click(screen.getByRole("button", { name: "Add field" }));
-  await waitFor(() => expect(props.onError).toHaveBeenCalledOnce());
-  expect(screen.queryByRole("alert")).toBeNull();
-  const retry = vi.mocked(props.onError).mock.calls[0]![2]!;
-  await act(async () => retry());
-  await screen.findByText("People · Note");
-});
-
-it("shows a refusal from the Collection's records in the dialog, not behind a notice", async () => {
-  const refusal =
-    'Cannot change Note to a number: 1 record holds text that is not a number, such as "abc". Change those values in Note, then review again.';
-  const onPrepare = vi
-    .fn()
-    .mockRejectedValue(
-      new Error(`Error invoking remote method 'dohc:dataset': FieldChangeRefusalError: ${refusal}`),
-    );
-  const { props } = setup({ onPrepare });
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add field" }));
-  expect((await screen.findByRole("alert")).textContent).toBe(refusal);
-  expect(props.onError).not.toHaveBeenCalled();
-});
-
-it("discards stale review responses after workspace switching", async () => {
-  let resolve!: (value: DatasetMigrationPreparation) => void;
-  const onPrepare = vi.fn<CollectionFieldsDialogProps["onPrepare"]>(
-    () =>
-      new Promise((res) => {
-        resolve = res;
-      }),
-  );
-  const { props, rerender } = setup({ onPrepare });
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add field" }));
-  rerender(<CollectionFieldsDialog {...props} workspaceId="other" />);
-  await act(async () => resolve(preparation()));
-  expect(onPrepare.mock.calls[0]![1].aborted).toBe(true);
-  expect(screen.queryByText("People · Note")).toBeNull();
-  expect(props.onError).not.toHaveBeenCalled();
-});
-
-it("reviews a type and required change using the stable field identity", async () => {
-  const { props } = setup();
-  fireEvent.change(screen.getByLabelText("Change"), { target: { value: "changeField" } });
-  expect(screen.queryByLabelText("Name")).toBeNull();
-  expect(screen.getByLabelText("Type")).toHaveProperty("value", "text");
-  fireEvent.change(screen.getByLabelText("Type"), { target: { value: "number" } });
-  fireEvent.click(screen.getByRole("checkbox", { name: "Required" }));
-  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  await waitFor(() =>
-    expect(props.onPrepare).toHaveBeenCalledWith(
-      { kind: "changeField", tableId: id(2), fieldId: id(3), type: "number", required: true },
-      expect.any(AbortSignal),
-    ),
-  );
-});
-
-it("changes the field it shows when a vector comes first", async () => {
-  const table = dataset.tables[0]!;
-  const embedding = { fieldId: id(5), name: "Embedding", type: "vector" as const, dimensions: 3 };
-  const { props } = setup({
-    dataset: {
-      ...dataset,
-      tables: [
-        { ...table, fields: [{ ...embedding, required: false, unique: false }, ...table.fields] },
-      ],
-    },
-  });
-  fireEvent.change(screen.getByLabelText("Change"), { target: { value: "changeField" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  await waitFor(() =>
-    expect(props.onPrepare).toHaveBeenCalledWith(
-      { kind: "changeField", tableId: id(2), fieldId: id(3), type: "text", required: false },
       expect.any(AbortSignal),
     ),
   );

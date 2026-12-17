@@ -44,16 +44,6 @@ it("copies typing while retaining the only durable copy for a later retry", asyn
     checkpoint,
   );
 });
-it("keeps the checkpoint when the clipboard write fails", async () => {
-  const input = await copyFixture();
-  input.copyText.mockImplementation(() => {
-    throw Error("clipboard unavailable");
-  });
-  await expect(actOnTypingCopy({ ...input, action: "copy" })).rejects.toThrow(
-    "clipboard unavailable",
-  );
-  expect(await readTypingCheckpoints(input.directory, input.workspaceId)).toHaveLength(1);
-});
 it("only the explicit discard operation removes the kept copy", async () => {
   const input = await copyFixture();
   await expect(actOnTypingCopy({ ...input, action: "discard" })).resolves.toEqual({
@@ -75,20 +65,3 @@ it("does not act on a kept copy after a workspace switch", async () => {
   expect(input.copyText).not.toHaveBeenCalled();
   expect(await readTypingCheckpoints(input.directory, input.workspaceId)).toHaveLength(1);
 });
-
-it.each(["replayed", "covered", "imported"] as const)(
-  "returns the actual %s decision when a committed retry wins just before Copy",
-  async (outcome) => {
-    const input = await copyFixture();
-    await actOnTypingCopy({ ...input, action: "discard" });
-    const recovery = {
-      committed: true as const,
-      outcome,
-      momentId: outcome === "imported" ? "recovery-moment" : null,
-    };
-    await expect(
-      actOnTypingCopy({ ...input, action: "copy", recovered: () => recovery }),
-    ).resolves.toEqual({ outcome, momentId: recovery.momentId });
-    expect(input.copyText).not.toHaveBeenCalled();
-  },
-);

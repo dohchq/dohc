@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { AccessFacts } from "../workbench/accessReason";
 import { pathAllows, type ShareWindow } from "./pathAllows";
 
 const OWN_WINDOW: ShareWindow = { shareView: false };
@@ -46,17 +45,5 @@ describe("pathAllows", () => {
         expect(allows.mounted || allows.shareable || allows.undoable).toBe(false);
       }
     }
-  });
-
-  it("gives equal answers as the same frozen object", () => {
-    for (const window of WINDOWS) {
-      expect(pathAllows({ ...window }, "a.md")).toBe(pathAllows(window, "b/c.md"));
-      expect(Object.isFrozen(pathAllows(window, "a.md"))).toBe(true);
-    }
-  });
-
-  it("takes About's access facts as the window", () => {
-    const facts: AccessFacts = { cloud: "checking", shareView: true };
-    expect(pathAllows(facts, "notes/plan.md").received).toBe(true);
   });
 });

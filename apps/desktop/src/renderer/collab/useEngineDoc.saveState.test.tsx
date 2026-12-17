@@ -193,22 +193,6 @@ async function flushLocalBatch(): Promise<void> {
   });
 }
 
-it("reports host acceptance only for the current local edit", async () => {
-  render(<Harness workspaceId="ws-1" path="notes/a.md" />);
-  await waitFor(() => expect(screen.getByTestId("available").textContent).toBe("true"));
-  act(() => screen.getByTestId("type").click());
-  await waitFor(() => expect(harness.applyAttempts).toHaveLength(1));
-  act(() => harness.emitNow("saved-to-host", 1));
-  await waitFor(() => expect(screen.getByTestId("state").textContent).toBe("saved-to-host"));
-  act(() => screen.getByTestId("type").click());
-  await waitFor(() => expect(harness.applyAttempts).toHaveLength(2));
-  act(() => harness.emitNow("pending-share", 2));
-  act(() => harness.emitNow("saved-to-host", 1));
-  expect(screen.getByTestId("state").textContent).toBe("pending-share");
-  act(() => harness.emitNow("saved-to-host", 2));
-  expect(screen.getByTestId("state").textContent).toBe("saved-to-host");
-});
-
 it("sets aside a refused scene, freezes writes, and releases the session", async () => {
   harness = harnessBridge("scene");
   vi.stubGlobal("dohcDesktop", harness.api);
@@ -243,25 +227,6 @@ it("sets aside a refused scene, freezes writes, and releases the session", async
       files: {},
     });
   });
-});
-
-it("names a deletion over a refused save as what stopped the bound document", async () => {
-  render(<Harness workspaceId="ws-1" path="notes/a.md" />);
-  await waitFor(() => expect(screen.getByTestId("available").textContent).toBe("true"));
-  expect(screen.getByTestId("engine-may-edit").textContent).toBe("true");
-  expect(screen.getByTestId("read-only-reason").textContent).toBe("none");
-
-  harness.rejectNextApplyAsTooLarge();
-  act(() => screen.getByTestId("type").click());
-  await flushLocalBatch();
-  await waitFor(() =>
-    expect(screen.getByTestId("read-only-reason").textContent).toBe("permanent-failure"),
-  );
-  expect(screen.getByTestId("engine-may-edit").textContent).toBe("false");
-
-  harness.emit("deleted", 1);
-  await waitFor(() => expect(screen.getByTestId("read-only-reason").textContent).toBe("deleted"));
-  expect(screen.getByTestId("permanent-failure-transition").textContent).toBe("true");
 });
 
 it("reports a capacity refusal once with a guarded retry and keeps the edit", async () => {

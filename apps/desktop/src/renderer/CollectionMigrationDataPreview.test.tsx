@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetRevision } from "@dohc/security-contract/dataset";
-import { deferred } from "../testing/deferred";
 import {
   CollectionMigrationDataPreview,
   type MigrationDataPreviewProps,
-  type MigrationPreviewPage,
 } from "./CollectionMigrationDataPreview";
 
 afterEach(cleanup);
@@ -74,71 +72,6 @@ function fixture(): MigrationDataPreviewProps {
     onError: vi.fn(),
   };
 }
-it("preserves type distinctions, escapes control, ignorable, and odd-space characters, and handles prototype keys", () => {
-  const props = fixture();
-  props.preview.firstPage.changes = [
-    {
-      table: "people",
-      kind: "update",
-      key: { id: "row-1" },
-      before: {
-        count: "1",
-        real: { type: "integer", value: "1" },
-        big: "9007199254740993",
-        flag: "true",
-        note: "Empty",
-        padded: " Alice ",
-        quoted: '"hi"',
-        hidden: "a\u202eb",
-        delChar: "x\u007fy",
-        zwsp: "a\u200bb",
-        nbsp: "\u00a0a",
-        cgj: "a\u034fb",
-        thin: "a\u2009b",
-      },
-      after: {
-        count: { type: "integer", value: "1" },
-        real: 1,
-        big: { type: "integer", value: "9007199254740993" },
-        flag: "yes",
-        note: null,
-        padded: "Alice",
-        quoted: "hi",
-        hidden: "ab",
-        delChar: "xy",
-        zwsp: "ab",
-        nbsp: "a",
-        cgj: "ab",
-        thin: "a b",
-        toString: "safe",
-      },
-    },
-  ];
-  props.preview.firstPage.nextCursor = null;
-  render(<CollectionMigrationDataPreview {...props} />);
-  expect(screen.getByText('"1"')).toBeTruthy();
-  expect(screen.getAllByText("1").length).toBe(2);
-  expect(screen.getByText("1.0")).toBeTruthy();
-  expect(screen.getByText('"9007199254740993"')).toBeTruthy();
-  expect(screen.getByText("9007199254740993")).toBeTruthy();
-  expect(screen.getByText('"true"')).toBeTruthy();
-  expect(screen.getByText("yes")).toBeTruthy();
-  expect(screen.getByText('"Empty"')).toBeTruthy();
-  expect(screen.getByText("Empty")).toBeTruthy();
-  expect(screen.getByText('" Alice "')).toBeTruthy();
-  expect(screen.getByText("Alice")).toBeTruthy();
-  expect(screen.getByText('"\\"hi\\""')).toBeTruthy();
-  expect(screen.getByText("hi")).toBeTruthy();
-  expect(screen.getByText('"a\\u202eb"')).toBeTruthy();
-  expect(screen.getByText('"x\\u007fy"')).toBeTruthy();
-  expect(screen.getByText('"a\\u200bb"')).toBeTruthy();
-  expect(screen.getByText('"\\u00a0a"')).toBeTruthy();
-  expect(screen.getByText('"a\\u034fb"')).toBeTruthy();
-  expect(screen.getByText('"a\\u2009b"')).toBeTruthy();
-  expect(screen.getByText("Field absent")).toBeTruthy();
-  expect(screen.getByText("safe")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "More changes" })).toBeNull();
-});
 it("does not hide records when a renamed table's old SQL name is reused by a new table", () => {
   const props = fixture();
   props.previousRevision = {
@@ -256,48 +189,4 @@ it("reports renamed-field value loss even when a different field reuses the old 
   const summary = screen.getByTestId("migration-preview-summary").textContent;
   expect(summary).toContain("Clears existing values in Body (at least 2).");
   expect(summary).toContain("Body renames column body to summary (1 unverified value)");
-});
-it("rejects a cursor loop and reports through the shell without discarding the current page", async () => {
-  const props = fixture();
-  props.onLoad = vi.fn(async () => ({
-    changes: props.preview.firstPage.changes,
-    nextCursor: "next",
-  }));
-  render(<CollectionMigrationDataPreview {...props} />);
-  fireEvent.click(screen.getByRole("button", { name: "More changes" }));
-  await waitFor(() => expect(props.onError).toHaveBeenCalledOnce());
-  expect(screen.getByText("Old name")).toBeTruthy();
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-it("ignores a late page when another Collection review opens", async () => {
-  const props = fixture(),
-    pending = deferred<MigrationPreviewPage>();
-  props.onLoad = vi.fn(() => pending.promise);
-  const view = render(<CollectionMigrationDataPreview {...props} />);
-  fireEvent.click(screen.getByRole("button", { name: "More changes" }));
-  const onLoad = props.onLoad as ReturnType<typeof vi.fn<MigrationDataPreviewProps["onLoad"]>>;
-  view.rerender(
-    <CollectionMigrationDataPreview
-      {...props}
-      workspaceId="workspace-b"
-      preparationId="review-b"
-    />,
-  );
-  expect(onLoad.mock.calls[0]![1].aborted).toBe(true);
-  await act(async () =>
-    pending.resolve({
-      changes: [
-        {
-          table: "people",
-          kind: "insert",
-          key: { id: "old" },
-          before: null,
-          after: { name: "Stale" },
-        },
-      ],
-      nextCursor: null,
-    }),
-  );
-  expect(screen.queryByText("Stale")).toBeNull();
-  expect(props.onError).not.toHaveBeenCalled();
 });

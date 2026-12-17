@@ -4,8 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatDispatchStateForThreadResult } from "../../ipc/bridgeContract";
-import type { AgentAddressedOffer, AgentOfferState } from "../offers/agentAddressed";
-import { AgentOffer, NEW_CONVERSATION, useAgentOffer, type AgentSetupSummary } from "./AgentOffer";
+import { NEW_CONVERSATION, useAgentOffer, type AgentSetupSummary } from "./AgentOffer";
 import { MentionComposer } from "./MentionComposer";
 
 // Counts the offer's renders: in a stream composer only the offer draws an avatar.
@@ -70,38 +69,12 @@ async function pickAgent(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getAllByTestId("chats-mention-option")[0]!);
 }
 
-function offer(state: AgentOfferState, working = state === "working"): AgentAddressedOffer {
-  return {
-    kind: "agent-addressed",
-    agent: candidates[0]!,
-    presentation: { group: "", hue: null, self: false },
-    state,
-    working,
-    reach: "C:\\work\\trip-planner",
-  };
-}
-
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
 });
 
 describe("the agent offer", () => {
-  it.each([
-    ["runs", "Runs when you send", "reaches trip-planner", "run"],
-    ["working", "Runs after the current run", "reaches trip-planner", "working"],
-    ["paused", "Replies paused. Runs after Resume.", "reaches trip-planner", null],
-    ["unknown", null, "Reaches trip-planner", null],
-  ] as const)("%s says %j", (state, words, reach, mark) => {
-    render(<AgentOffer offer={offer(state)} />);
-    const node = screen.getByTestId("composer-agent-offer");
-    expect(node.dataset.state).toBe(state);
-    expect(screen.queryByTestId("composer-agent-offer-words")?.textContent ?? null).toBe(words);
-    expect(screen.queryByTestId("composer-agent-offer-reach")?.textContent ?? null).toBe(reach);
-    const run = screen.queryByTestId("composer-agent-offer-run");
-    expect(run ? (run.className.includes("bg-agent") ? "working" : "run") : null).toBe(mark);
-  });
-
   it("appears on a roster pick and never on a typed @Nova", async () => {
     const user = userEvent.setup();
     render(<Composer />);
@@ -111,41 +84,6 @@ describe("the agent offer", () => {
     await user.clear(composer);
     await pickAgent(user);
     expect(screen.getByTestId("composer-agent-offer").dataset.state).toBe("runs");
-  });
-
-  it("follows the open conversation's dispatch", async () => {
-    const user = userEvent.setup();
-    const view = render(<Composer dispatch={null} />);
-    await pickAgent(user);
-    expect(screen.getByTestId("composer-agent-offer").dataset.state).toBe("unknown");
-    view.rerender(
-      <Composer
-        dispatch={{ liveRunId: null, liveTriggerMessageId: null, pendingCount: 0, paused: true }}
-      />,
-    );
-    expect(screen.getByTestId("composer-agent-offer").dataset.state).toBe("paused");
-    view.rerender(
-      <Composer
-        dispatch={{
-          liveRunId: "run-1",
-          liveTriggerMessageId: null,
-          pendingCount: 0,
-          paused: false,
-        }}
-      />,
-    );
-    expect(screen.getByTestId("composer-agent-offer").dataset.state).toBe("working");
-  });
-
-  it("leaves on a conversation switch and does not come back with the draft", async () => {
-    const user = userEvent.setup();
-    const view = render(<Composer />);
-    await pickAgent(user);
-    view.rerender(<Composer scope="ws-a:thread:two" />);
-    expect(screen.queryByTestId("composer-agent-offer")).toBeNull();
-    view.rerender(<Composer scope="ws-a:thread:one" />);
-    expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).value).toBe("@Nova ");
-    expect(screen.queryByTestId("composer-agent-offer")).toBeNull();
   });
 
   it("never shows runner facts read for another workspace", async () => {

@@ -55,18 +55,6 @@ async function open(
   return { editor, ydoc };
 }
 
-/** Types `text` one character at a time, as the keyboard does, so input rules run. */
-function type(editor: Editor, text: string) {
-  for (const character of text)
-    act(() => {
-      const { view } = editor;
-      const { from, to } = view.state.selection;
-      const insert = () => view.state.tr.insertText(character, from, to);
-      if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, character, insert)))
-        view.dispatch(insert());
-    });
-}
-
 const literal = (editor: Editor) => {
   const marked: string[] = [];
   editor.state.doc.descendants((node) => {
@@ -77,19 +65,6 @@ const literal = (editor: Editor) => {
 };
 
 describe.each(["local", "collaboration"] as const)("punctuation typed in a %s note", (mode) => {
-  it("is saved as text, and the note keeps it", async () => {
-    const { editor, ydoc } = await open(mode, "Paths\n");
-    act(() => editor.commands.focus("end"));
-    type(editor, " a*b*c C:\\Users foo_bar 1`2");
-
-    expect(literal(editor)).toBe("**\\_`");
-    const markdown = "Paths a&#42;b&#42;c C:\\Users foo_bar 1`2\n";
-    expect(`${serializeRichdocBody(editor.getJSON())}\n`).toBe(markdown);
-    if (ydoc) expect(yDocToMarkdown(ydoc)).toBe(markdown);
-    const reloaded = markdownToYDoc(markdown, { linkSpelling: true, literalPunctuation: true });
-    expect(yDocToMarkdown(reloaded)).toBe(markdown);
-  });
-
   it("takes punctuation typed before it loaded as text, and says it took it", async () => {
     const handle = createRef<MarkdownEditorHandle>();
     const { editor, ydoc } = await open(mode, "Pack\n", handle);

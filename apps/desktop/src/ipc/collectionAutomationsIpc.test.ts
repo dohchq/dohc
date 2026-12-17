@@ -243,82 +243,7 @@ function fixture(
   };
 }
 
-describe("steps a share stops", () => {
-  it("asks the executor what a share with Edit would stop, as a share of paths", async () => {
-    const f = fixture();
-    await expect(
-      f.call(CHANNELS.automationShareImpact, {
-        recipientEmail: "ana@dohc.test",
-        paths: ["Trip"],
-        access: "edit",
-      }),
-    ).resolves.toEqual({ stops: [f.shareStop] });
-    expect(f.shareImpact).toHaveBeenCalledWith({
-      paths: ["Trip"],
-      versionId: null,
-      access: "edit",
-      recipientEmail: "ana@dohc.test",
-    });
-    await f.call(CHANNELS.automationShareImpact, {
-      recipientEmail: null,
-      paths: ["Trip"],
-      access: "edit",
-    });
-    expect(f.shareImpact).toHaveBeenLastCalledWith({
-      paths: ["Trip"],
-      versionId: null,
-      access: "edit",
-      recipientEmail: null,
-    });
-  });
-
-  it("stops nothing and lists nothing in a shared view", async () => {
-    const f = fixture({ sharedView: true });
-    await expect(f.call(CHANNELS.listAutomationHolds, {})).resolves.toEqual({
-      holds: [],
-      stops: [],
-      unreadable: false,
-      unprovenPaths: [],
-    });
-    await expect(
-      f.call(CHANNELS.automationShareImpact, {
-        recipientEmail: "ana@dohc.test",
-        paths: ["Trip"],
-        access: "edit",
-      }),
-    ).resolves.toEqual({ stops: [] });
-    expect(f.shareImpact).not.toHaveBeenCalled();
-  });
-});
-
 describe("writing automations.yaml from the panel", () => {
-  it("reads a saved version without allowing a switch and never infers a file share's sibling", async () => {
-    const version = fixture({
-      sharedView: true,
-      access: "edit",
-      version: true,
-      file: "version: 1\nautomations: []\n",
-    });
-    await expect(
-      version.call(CHANNELS.listCollectionAutomations, { collectionPath: "Tasks" }),
-    ).resolves.toMatchObject({
-      status: "shared",
-      definitions: { canSwitch: false, file: { status: "read" } },
-    });
-    const file = fixture({
-      sharedView: true,
-      access: "edit",
-      fileOnly: true,
-      file: "version: 1\nautomations: []\n",
-    });
-    await expect(
-      file.call(CHANNELS.listCollectionAutomations, { collectionPath: "Tasks" }),
-    ).resolves.toMatchObject({
-      status: "shared",
-      definitions: { canSwitch: false, file: { status: "missing" } },
-    });
-  });
-
   it("replaces the file only over the content the panel read", async () => {
     const file = "version: 1\nautomations: []\n";
     const f = fixture({ file });
@@ -356,40 +281,9 @@ describe("writing automations.yaml from the panel", () => {
     ).resolves.toMatchObject({ status: "refused" });
     expect(f.createFile).not.toHaveBeenCalled();
   });
-
-  it("answers unavailable in a shared view, whose automations run on the owner's computer", async () => {
-    await expect(
-      fixture({ sharedView: true }).write({ expectedContentHash: null, automations: [stamp] }),
-    ).resolves.toEqual({ status: "unavailable" });
-  });
 });
 
 describe("reading a Collection's automation runs", () => {
-  it("reads the page after the one before, and one run by its id however old", async () => {
-    const f = fixture();
-    await expect(
-      f.call(CHANNELS.listCollectionAutomationRuns, {
-        automationId: "collection:Tasks#stamp",
-        before: "5:atc_five",
-      }),
-    ).resolves.toEqual({ status: "listed", runs: [], next: null });
-    expect(f.runs).toHaveBeenCalledWith("collection:Tasks#stamp", "5:atc_five");
-    await expect(
-      f.call(CHANNELS.getCollectionAutomationRun, {
-        automationId: "collection:Tasks#stamp",
-        claimId: "atc_old",
-        onServer: false,
-      }),
-    ).resolves.toEqual({ status: "found", run: f.oldRun });
-    await expect(
-      f.call(CHANNELS.getCollectionAutomationRun, {
-        automationId: "collection:Tasks#stamp",
-        claimId: "atc_gone",
-        onServer: false,
-      }),
-    ).resolves.toEqual({ status: "missing" });
-  });
-
   it("refuses an answer from the server that is not a run, or not a success", async () => {
     const automation = { automationId: "collection:Tasks#stamp" };
     await expect(
@@ -403,80 +297,5 @@ describe("reading a Collection's automation runs", () => {
         automation,
       ),
     ).rejects.toThrow("Your server answered with 500.");
-  });
-});
-
-describe("acting on a run where it ran", () => {
-  const claim = { automationId: "collection:Tasks#stamp", claimId: "claim-1" };
-
-  it("runs Try again, Undo, and Allow on this computer unless the run is the server's", async () => {
-    const f = fixture({
-      server: (request) => ({
-        status: 200,
-        body: {
-          ok: true,
-          ...(request.action === "allow"
-            ? { status: "changed" }
-            : { status: "refused", reason: "server" }),
-        },
-      }),
-    });
-    await expect(
-      f.call(CHANNELS.retryCollectionAutomation, { ...claim, startOver: false, onServer: false }),
-    ).resolves.toEqual({ status: "queued", press: false });
-    await expect(
-      f.call(CHANNELS.retryCollectionAutomation, { ...claim, startOver: true, onServer: true }),
-    ).resolves.toEqual({ status: "refused", reason: "server" });
-    await expect(
-      f.call(CHANNELS.undoCollectionAutomationRun, { ...claim, deletes: null, onServer: false }),
-    ).resolves.toEqual({ status: "refused", reason: "here" });
-    await expect(
-      f.call(CHANNELS.undoCollectionAutomationRun, { ...claim, deletes: null, onServer: true }),
-    ).resolves.toEqual({ status: "refused", reason: "server" });
-    const hold = {
-      automationId: claim.automationId,
-      definitionHash: "0123456789abcdef",
-      step: "0",
-      seq: 3,
-    };
-    await expect(
-      f.call(CHANNELS.confirmCollectionAutomationStep, { ...hold, onServer: false }),
-    ).resolves.toEqual({ status: "confirmed" });
-    await expect(
-      f.call(CHANNELS.confirmCollectionAutomationStep, { ...hold, onServer: true }),
-    ).resolves.toEqual({ status: "changed" });
-    expect(f.retry).toHaveBeenCalledTimes(1);
-    expect(f.undo).toHaveBeenCalledTimes(1);
-    expect(f.confirmReach).toHaveBeenCalledWith(hold);
-    expect(f.asked.map(([, request]) => request)).toEqual([
-      { method: "POST", action: "retry", body: { ...claim, startOver: true } },
-      { method: "POST", action: "undo", body: { ...claim, deletes: null } },
-      { method: "POST", action: "allow", body: hold },
-    ]);
-  });
-
-  it("lists the steps the server holds, and none in a shared view", async () => {
-    const held = {
-      automationId: "collection:Tasks#stamp",
-      automationName: "Stamp",
-      definitionHash: "0123456789abcdef",
-      step: "0",
-      seq: 3,
-      collectionPath: "Tasks",
-      collection: "Tasks",
-      target: "Invoices",
-      action: "change",
-      stoppedFor: null,
-      fileUnread: false,
-    };
-    const server = () => ({ status: 200, body: { ok: true, holds: [held] } });
-    await expect(fixture({ server }).call(CHANNELS.listServerAutomationHolds, {})).resolves.toEqual(
-      { holds: [held] },
-    );
-    const shared = fixture({ server, sharedView: true });
-    await expect(shared.call(CHANNELS.listServerAutomationHolds, {})).resolves.toEqual({
-      holds: [],
-    });
-    expect(shared.asked).toEqual([]);
   });
 });

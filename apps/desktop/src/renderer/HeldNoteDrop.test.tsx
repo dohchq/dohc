@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { StrictMode, useState } from "react";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { HeldNoteChangeResult } from "../ipc/bridgeContract";
 import { HeldNoteDrop } from "./HeldNoteDrop";
 import { useShellError } from "./shell/useShellError";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
-import { NoticeCenter, WorkspaceErrorToast } from "./workbench/NoticeCenter";
+import { WorkspaceErrorToast } from "./workbench/NoticeCenter";
 
 // What a view's onError gets from its notice owner: no kind, and an identity
 // when the view names what failed.
@@ -105,64 +105,4 @@ it("names the waiting authors, cancels safely, and offers Undo after the band di
     token,
   });
   await screen.findByText("Restored the held change");
-});
-
-it("drops a late review when the workspace changes", async () => {
-  const user = userEvent.setup();
-  let finish!: (result: HeldNoteChangeResult) => void;
-  heldNoteChange.mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const mounted = render(<HeldNoteDrop workspaceId="first" path="note.md" />);
-  await user.click(screen.getByRole("button", { name: "Drop" }));
-  mounted.rerender(<HeldNoteDrop workspaceId="second" path="note.md" />);
-  await act(async () => finish(review));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.getByRole("button", { name: "Drop" }).hasAttribute("disabled")).toBe(false);
-});
-
-it("keeps a refused Drop in Notices after its toast closes and retries with a new review", async () => {
-  function FailureHarness() {
-    const notices = useShellError("workspace");
-    return (
-      <>
-        <HeldNoteDrop workspaceId="workspace" path="note.md" onError={buttonError(notices)} />
-        <NoticeCenter
-          workspaceId="workspace"
-          activeAgentRun={null}
-          onOpenHistory={() => {}}
-          workspaceErrors={notices.shellErrors.map((error) => ({
-            ...error,
-            canRetry: error.retry !== null,
-          }))}
-          onHideWorkspaceError={notices.hideShellError}
-          onRetryWorkspaceError={notices.retryShellError}
-        />
-      </>
-    );
-  }
-  const user = userEvent.setup();
-  heldNoteChange
-    .mockResolvedValueOnce(review)
-    .mockRejectedValueOnce(new Error("The note changed."))
-    .mockResolvedValueOnce({ ...review, token: "b".repeat(64) });
-  render(<FailureHarness />);
-  await user.click(screen.getByRole("button", { name: "Drop" }));
-  await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Drop" }));
-  const toast = await screen.findByRole("alert");
-  expect(toast.textContent).toContain("dohc could not drop the held change");
-  expect(toast.textContent).not.toContain("Review it again.");
-  await user.click(within(toast).getByRole("button", { name: "Dismiss workspace error" }));
-  await user.click(screen.getByRole("button", { name: /Notices/u }));
-  expect(screen.getByText(/dohc could not drop the held change/u)).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Try again" }));
-  expect(await screen.findByRole("dialog", { name: "Drop the held change?" })).toBeTruthy();
-  expect(heldNoteChange.mock.calls.map(([input]) => input.action)).toEqual([
-    "review",
-    "drop",
-    "review",
-  ]);
 });

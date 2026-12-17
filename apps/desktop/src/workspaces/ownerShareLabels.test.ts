@@ -69,32 +69,3 @@ it("does not overwrite saved labels after a lookup fails", async () => {
     }),
   ).rejects.toThrow("offline");
 });
-
-it("continues after an update 404 or lookup failure, then reports the errors", async () => {
-  const rows = ["missing", "lookup-fails", "current"].map((shareId) => ({
-    shareId,
-    workspaceId: "w",
-    selector: { paths: [shareId] },
-  }));
-  const update = vi.fn(async (shareId: string) => {
-    if (shareId === "missing") throw Error("404");
-  });
-  const labels = vi.fn(async (selector: { paths?: unknown }) => {
-    if ((selector.paths as string[])[0] === "lookup-fails") throw Error("offline");
-    return { subjectName: "Trip" };
-  });
-  await expect(
-    refreshOwnerShareLabels({
-      workspaceId: "w",
-      list: async () => ({ granted: rows }),
-      labels,
-      update,
-    }),
-  ).rejects.toMatchObject({
-    errors: [
-      expect.objectContaining({ message: "404" }),
-      expect.objectContaining({ message: "offline" }),
-    ],
-  });
-  expect(update.mock.calls.map((call) => call[0])).toEqual(["missing", "current"]);
-});

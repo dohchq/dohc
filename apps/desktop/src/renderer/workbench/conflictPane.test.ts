@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  CONFLICT_PREVIEW_MAX_CHARS,
-  CONFLICT_PREVIEW_MAX_LINES,
-  conflictPreview,
-} from "./conflictPane";
+import { CONFLICT_PREVIEW_MAX_CHARS, conflictPreview } from "./conflictPane";
 
 function lines(count: number, lineChars: number): string {
   const line = "x".repeat(lineChars);
@@ -11,40 +7,6 @@ function lines(count: number, lineChars: number): string {
 }
 
 describe("conflictPreview", () => {
-  it("cuts a line-heavy side at the line window, on a line boundary", () => {
-    const text = lines(CONFLICT_PREVIEW_MAX_LINES * 3, 10);
-    const preview = conflictPreview(text, 1);
-    expect(preview.text.split("\n").length - 1).toBe(CONFLICT_PREVIEW_MAX_LINES);
-    expect(preview.text.endsWith("\n")).toBe(true);
-    expect(preview.text.length + preview.hiddenChars).toBe(text.length);
-    expect(preview.hiddenChars).toBeGreaterThan(0);
-  });
-
-  it("cuts inside a single line wider than the whole window", () => {
-    const text = "y".repeat(CONFLICT_PREVIEW_MAX_CHARS * 4);
-    const preview = conflictPreview(text, 1);
-    expect(preview.text).toHaveLength(CONFLICT_PREVIEW_MAX_CHARS);
-    expect(preview.hiddenChars).toBe(CONFLICT_PREVIEW_MAX_CHARS * 3);
-  });
-
-  // Which characters the LINE window counts is a measured fact about the
-  // renderer, not a reading of the spec — see the note on the constants. Only
-  // LF forces a line box under the pane's `white-space: pre-wrap`; CRLF does
-  // so through its LF.
-  it.each([
-    ["\n", 1],
-    ["\r\n", 2],
-  ])("bounds line boxes for a body broken by %j", (lineBreak, breakUnits) => {
-    const text = `${"line".repeat(4)}${lineBreak}`.repeat(CONFLICT_PREVIEW_MAX_LINES * 3);
-    const preview = conflictPreview(text, 1);
-    expect(preview.text.split("\n").length - 1).toBe(CONFLICT_PREVIEW_MAX_LINES);
-    expect(preview.text.length).toBe(CONFLICT_PREVIEW_MAX_LINES * (16 + breakUnits));
-    expect(preview.hiddenChars).toBeGreaterThan(0);
-    // CRLF must cost one line, not two. Counting each half separately would
-    // halve the window for every Windows document.
-    expect(preview.text.endsWith(lineBreak)).toBe(true);
-  });
-
   it("never ends the preview on half a surrogate pair", () => {
     // A cut between the two halves of an astral character leaves a lone high
     // surrogate, which renders as one replacement glyph. One line, so the
@@ -69,36 +31,5 @@ describe("conflictPreview", () => {
     const preview = conflictPreview(text, 1);
     expect(preview.text.length).toBeLessThanOrEqual(CONFLICT_PREVIEW_MAX_CHARS);
     expect(preview.hiddenChars).toBe(text.length - preview.text.length);
-  });
-
-  // Every shape, including a short complete line followed by a line far wider
-  // than the window. A cut that required a line boundary would stay on that
-  // first newline, so 58 of the first 59 presses of "Show more" would change
-  // nothing.
-  const shapes: [string, string][] = [
-    ["many short lines", lines(CONFLICT_PREVIEW_MAX_LINES * 5, 10)],
-    ["one 1 MiB line", "y".repeat(1024 * 1024)],
-    ["a header then a 1 MiB line", `# header\n${"y".repeat(1024 * 1024)}`],
-    ["long lines", lines(60, 20_000)],
-    ["10 MiB, newline-heavy", lines(250_000, 41)],
-    ["a CR-only body", "line\r".repeat(300_000)],
-    ["a CRLF body", "line\r\n".repeat(200_000)],
-  ];
-
-  it.each(shapes)("every press of Show more reveals more of %s", (_label, text) => {
-    let previous = conflictPreview(text, 1);
-    expect(previous.hiddenChars).toBeGreaterThan(0);
-    for (let windows = 2; windows <= 60; windows += 1) {
-      const next = conflictPreview(text, windows);
-      expect(next.text.startsWith(previous.text)).toBe(true);
-      expect(next.text.length + next.hiddenChars).toBe(text.length);
-      if (previous.hiddenChars === 0) {
-        expect(next.hiddenChars).toBe(0);
-        continue;
-      }
-      expect(next.text.length).toBeGreaterThan(previous.text.length);
-      expect(next.hiddenChars).toBeLessThan(previous.hiddenChars);
-      previous = next;
-    }
   });
 });

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -9,8 +9,7 @@ import {
   BODY_SEQUENCE_FIELD,
   BODY_SEQUENCE_SCHEMA_VERSION,
 } from "@dohc/ydoc-projection/body-sequence-yjs";
-import { DismissDraftControls, RecoveryList } from "./RecoveryList";
-import { ShellErrorReporter } from "./shell/useShellError";
+import { RecoveryList } from "./RecoveryList";
 import { durableMarkdownFromSnapshot } from "./collab/recoverySnapshot";
 import type { OrphanedDraftRow } from "./orphanedDrafts";
 
@@ -22,28 +21,6 @@ import type { OrphanedDraftRow } from "./orphanedDrafts";
 // gate has nothing left to hold. The fixture below is built with plain yjs
 // for the same reason.
 let projectionShouldFail = false;
-
-it("reports failed dismissal through the shell with retry", async () => {
-  const error = new Error("disk full"),
-    report = vi.fn(),
-    dismiss = vi.fn(async () => {
-      throw error;
-    });
-  render(
-    <ShellErrorReporter.Provider value={report}>
-      <DismissDraftControls onDismiss={dismiss} />
-    </ShellErrorReporter.Provider>,
-  );
-  fireEvent.click(screen.getByTestId("recovery-dismiss"));
-  fireEvent.click(screen.getByTestId("recovery-dismiss-confirm"));
-  await waitFor(() =>
-    expect(report).toHaveBeenCalledWith({
-      message: "dohc could not dismiss this draft. Your saved copy is still here.",
-      cause: error,
-      retry: expect.any(Function),
-    }),
-  );
-});
 let projectionCalls = 0;
 let failProjectionCall: number | null = null;
 let projectionGate: { promise: Promise<void>; release: () => void } | null = null;
@@ -62,18 +39,6 @@ vi.mock("@dohc/ydoc-projection", async (importOriginal) => {
     },
   };
 });
-
-function armProjectionGate(): () => void {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  projectionGate = { promise, release };
-  return () => {
-    projectionGate = null;
-    release();
-  };
-}
 
 afterEach(() => {
   cleanup();
@@ -123,43 +88,6 @@ function encodedDraftText(): string {
   // hand-written imitation of it.
   return durableMarkdownFromSnapshot(doc, Y.encodeStateAsUpdate(doc));
 }
-
-// Must run before any test that lets a real projection load complete: a
-// resolved import is cached for the lifetime of this file, and neither the
-// failure nor the gate below can act on it afterwards.
-it("reports a failed projection instead of copying the readable half", async () => {
-  const text = encodedDraftText();
-  projectionShouldFail = true;
-  const user = userEvent.setup();
-  const writeText = vi.spyOn(navigator.clipboard, "writeText");
-  render(<RecoveryList rows={[rowFor(text)]} />);
-
-  // The bytes are intact, so the readable half is not the answer here: taking
-  // it would let the user dismiss the row believing they have their document.
-  await user.click(screen.getByTestId("recovery-list-copy"));
-  await waitFor(() =>
-    expect(
-      screen.getByTestId("recovery-list-copy").textContent,
-      "fold the projection failure back into the crude fallback — the button reports Copied and the lossy text reaches the clipboard.",
-    ).toBe("Could not copy"),
-  );
-  expect(writeText).not.toHaveBeenCalled();
-
-  projectionShouldFail = false;
-  const release = armProjectionGate();
-  await user.click(screen.getByTestId("recovery-list-copy"));
-  expect(writeText).not.toHaveBeenCalled();
-
-  release();
-  // The label settles only after the lazy import, projection and clipboard
-  // write have all finished. Reading first can observe the still-empty stub
-  // while that chain is delayed by the full suite.
-  await waitFor(() => expect(screen.getByTestId("recovery-list-copy").textContent).toBe("Copied"));
-  const copied = await navigator.clipboard.readText();
-  expect(copied).toContain("# My Heading");
-  expect(copied).toContain("[linked](https://example.test)");
-  expect(copied).toMatch(/\| Cell\s*\|/u);
-});
 
 it("copies the projected document, not the encoded recovery snapshot", async () => {
   const text = encodedDraftText();

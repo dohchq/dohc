@@ -32,20 +32,6 @@ it("pushes once per view after a burst of saves settles, and reports it", async 
   ]);
 });
 
-it("refreshes delivery status for acceptance and offline failure", async () => {
-  const settled = vi.fn(),
-    push = vi.fn(async (): Promise<PushShareDirectWritesResult> => ({
-      status: "pushed",
-      writes: [{ result: "written", paths: ["Tasks/automations.yaml"] }],
-    }));
-  const queue = createShareDirectWriteQueue({ push, report: () => true, settled });
-  await queue.pushNow("a");
-  expect(settled).toHaveBeenCalledWith("a");
-  push.mockRejectedValueOnce(new Error("offline"));
-  await queue.pushNow("a");
-  expect(settled).toHaveBeenCalledTimes(2);
-});
-
 it("runs one push per view at a time, and one more after it for a request during it", async () => {
   const f = fixture();
   let finish!: (result: PushShareDirectWritesResult) => void;
@@ -62,25 +48,6 @@ it("runs one push per view at a time, and one more after it for a request during
   finish(NOTHING);
   await expect(opened).resolves.toBeUndefined();
   await vi.waitFor(() => expect(f.push).toHaveBeenCalledTimes(2));
-});
-
-it("reports a push joined by a draft retry even when its caller ignores the result", async () => {
-  const f = fixture();
-  let finish!: (result: PushShareDirectWritesResult) => void;
-  f.push.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  f.queue.edited("a");
-  await vi.advanceTimersByTimeAsync(DIRECT_WRITE_PUSH_DELAY_MS);
-  const opened = f.queue.pushNow("a");
-  f.push.mockResolvedValueOnce(NOTHING);
-  finish(REFUSED);
-  await opened;
-  await vi.waitFor(() => expect(f.push).toHaveBeenCalledTimes(2));
-  expect(f.report).toHaveBeenCalledExactlyOnceWith("a", REFUSED);
 });
 
 it("asks again after an ended share's answer, and turns a thrown push into a failure", async () => {

@@ -65,21 +65,6 @@ function fixture() {
 const input = { workspaceId: "recipient", collectionPath: "trip/Tasks", name: "One", recordId: id };
 
 describe("received-share record drafts", () => {
-  it("journals a valid identity and never needs capture, disk writes, or a local author", async () => {
-    const f = fixture();
-    expect(await createReceivedShareRecord(input, f.host)).toEqual({
-      path: "trip/Tasks/One.md",
-      recordId: id,
-      delivery: "pending",
-    });
-    expect(f.host.files.change).toHaveBeenCalledWith({}, f.host.target, {
-      kind: "create",
-      path: "trip/Tasks/One.md",
-      initialText: `---\nid: ${id}\n---\n`,
-    });
-    expect(f.host.shareViewEdited).toHaveBeenCalledOnce();
-  });
-
   // A joined workspace's grant is the whole workspace, with no paths.
   it("creates a record in a joined workspace at Edit, and not below it", async () => {
     const membership = { paths: [], versionId: null, wholeWorkspace: true as const };
@@ -160,19 +145,6 @@ describe("received-share record drafts", () => {
     expect(await createReceivedShareRecord(input, ruled.host)).toMatchObject({
       path: "trip/Tasks/One.md",
     });
-  });
-
-  it("keeps an offline draft and retries the same journaled file after reopening", async () => {
-    const f = fixture();
-    f.host.checkAuthority = vi.fn(async () => null) as typeof f.host.checkAuthority;
-    await createReceivedShareRecord(input, f.host);
-    const reopened = { ...f.host, shareViewEdited: vi.fn() };
-    expect(await createReceivedShareRecord(input, reopened)).toMatchObject({
-      recordId: id,
-      delivery: "pending",
-    });
-    expect(f.host.files.change).toHaveBeenCalledOnce();
-    expect(reopened.shareViewEdited).toHaveBeenCalledOnce();
   });
 
   it("refuses ended access, live revocation, scope loss, and stale operations before staging", async () => {

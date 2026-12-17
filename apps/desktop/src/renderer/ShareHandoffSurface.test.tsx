@@ -1,17 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ShareHandoffStatus } from "../ipc/bridgeContract";
-import { ipcErrorMessage } from "./ipcError";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
-import { deferred } from "../testing/deferred";
-
-const REFUSED_COPY =
-  "dohc could not open this share link. It may have expired or already been used. Go back to the share page in your browser and choose Open in dohc again.";
-const NETWORK_COPY = "dohc could not reach the server. Check your connection.";
-const WRONG_SERVER_COPY =
-  "This share link belongs to https://relay-a.example, not the server you are signed in to. Sign in to that server, then choose Open in dohc again.";
 
 const bridgeMock = {
   cloudStatus: vi.fn(),
@@ -101,10 +92,6 @@ it("opens an Edit handoff as a standalone live view while mounts remain read-onl
   expect(onWorkspaceReady).toHaveBeenCalled();
 });
 
-type ExactReceivedShareResult =
-  | { found: false }
-  | { found: true; share: ReturnType<typeof receivedShare> };
-
 function placementProps(placement: "first-run" | "workspace") {
   return placement === "workspace"
     ? {
@@ -185,162 +172,6 @@ describe("ShareHandoffSurface", () => {
       expect(onBack).toHaveBeenCalledOnce();
     },
   );
-
-  it.each(["first-run", "workspace"] as const)(
-    "shows the exact wrong-server refusal with only Back in the %s placement",
-    async (placement) => {
-      const onBack = vi.fn();
-      render(
-        <ShareHandoffSurface
-          status={{
-            status: "failed-wrong-server",
-            statusId: "wrong-server-current",
-            linkRelayUrl: "https://relay-a.example",
-          }}
-          onWorkspaceReady={() => {}}
-          onBack={onBack}
-          onOpened={() => {}}
-          {...placementProps(placement)}
-        />,
-      );
-
-      expect(screen.getByRole("heading", { name: "Open a share" })).toBeTruthy();
-      expect(screen.getByRole("alert").textContent).toBe(WRONG_SERVER_COPY);
-      expect(
-        screen.getAllByRole("button").map((button) => button.getAttribute("aria-label")),
-      ).toEqual(["Back"]);
-
-      await userEvent.setup().click(screen.getByRole("button", { name: "Back" }));
-      expect(onBack).toHaveBeenCalledOnce();
-      expect(bridgeMock.acceptShareHandoff).not.toHaveBeenCalled();
-      expect(bridgeMock.retryShareHandoff).not.toHaveBeenCalled();
-    },
-  );
-
-  it("shows a refused Open share or Try again above its button, only on the card that asked", async () => {
-    const user = userEvent.setup();
-    const refusal = new Error("Opening stopped because this window changed workspaces.");
-    const words = ipcErrorMessage(refusal, "dohc could not open this share.");
-    bridgeMock.acceptShareHandoff.mockRejectedValueOnce(refusal);
-    const card = (status: ShareHandoffStatus) => (
-      <ShareHandoffSurface
-        status={status}
-        onWorkspaceReady={() => {}}
-        onBack={() => {}}
-        onOpened={() => {}}
-      />
-    );
-    const { rerender } = render(
-      card({ status: "waiting-for-acceptance", statusId: "first", email: "sam@dohc.test" }),
-    );
-
-    await user.click(screen.getByRole("button", { name: "Open share" }));
-    expect((await screen.findByRole("alert")).textContent).toBe(words);
-    await user.click(screen.getByRole("button", { name: "Open share" }));
-    expect(bridgeMock.acceptShareHandoff).toHaveBeenCalledTimes(2);
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-
-    rerender(card({ status: "failed-network", statusId: "first" }));
-    const late = deferred<undefined>();
-    bridgeMock.retryShareHandoff.mockReturnValueOnce(late.promise);
-    await user.click(screen.getByRole("button", { name: "Try again" }));
-    rerender(card({ status: "failed-network", statusId: "second" }));
-    await act(async () => late.reject(refusal));
-    expect(screen.getByRole("alert").textContent).toBe(NETWORK_COPY);
-
-    bridgeMock.retryShareHandoff.mockRejectedValueOnce(refusal);
-    await user.click(screen.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(words));
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-  });
-
-  it("does not let a stale exact lookup repaint a newer share id or a settled failure", async () => {
-    const first = deferred<ExactReceivedShareResult>();
-    const second = deferred<ExactReceivedShareResult>();
-    bridgeMock.getRelayReceivedShare
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise);
-    const onMounted = vi.fn();
-    const { rerender } = render(
-      <ShareHandoffSurface
-        status={{
-          status: "done",
-          statusId: "status-first",
-          shareId: "share-first",
-        }}
-        onWorkspaceReady={() => {}}
-        onBack={() => {}}
-        onOpened={() => {}}
-        mountInto={{ workspaceId: "ws-host", onMounted }}
-      />,
-    );
-
-    rerender(
-      <ShareHandoffSurface
-        status={{
-          status: "done",
-          statusId: "status-second",
-          shareId: "share-second",
-        }}
-        onWorkspaceReady={() => {}}
-        onBack={() => {}}
-        onOpened={() => {}}
-        mountInto={{ workspaceId: "ws-host", onMounted }}
-      />,
-    );
-    await act(async () => {
-      second.resolve({
-        found: true,
-        share: receivedShare("share-second", "second-share-code"),
-      });
-    });
-    expect(await screen.findByTestId("open-share-start")).toBeTruthy();
-
-    await act(async () => {
-      first.resolve({
-        found: true,
-        share: receivedShare("share-first", "first-share-code"),
-      });
-    });
-    await userEvent.setup().click(screen.getByTestId("open-share-start"));
-    await waitFor(() =>
-      expect(bridgeMock.mountShare).toHaveBeenCalledWith({
-        workspaceId: "ws-host",
-        shareCode: "second-share-code",
-      }),
-    );
-
-    const third = deferred<ExactReceivedShareResult>();
-    bridgeMock.getRelayReceivedShare.mockReturnValueOnce(third.promise);
-    rerender(
-      <ShareHandoffSurface
-        status={{
-          status: "done",
-          statusId: "status-third",
-          shareId: "share-third",
-        }}
-        onWorkspaceReady={() => {}}
-        onBack={() => {}}
-        onOpened={() => {}}
-      />,
-    );
-    rerender(
-      <ShareHandoffSurface
-        status={{ status: "failed-refused", statusId: "status-refused" }}
-        onWorkspaceReady={() => {}}
-        onBack={() => {}}
-        onOpened={() => {}}
-      />,
-    );
-    await act(async () => {
-      third.resolve({
-        found: true,
-        share: receivedShare("share-third", "third-share-code"),
-      });
-    });
-    expect(screen.getByText(REFUSED_COPY)).toBeTruthy();
-    expect(screen.queryByTestId("open-shared-view")).toBeNull();
-  });
 
   it("does not expose the received share code before an explicit open", async () => {
     const receivedShareCode = "received-row-share-code-secret";

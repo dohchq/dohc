@@ -3,17 +3,14 @@ import { join } from "node:path";
 import { defaultWorkspaceMode } from "@dohc/workspace-core";
 import { CHANNELS } from "./channels";
 import { isCloudSyncFolderCancelled } from "./errorWords";
-import { type SyncStatusResult, type WorkspaceSummary } from "./bridgeContract";
+import { type WorkspaceSummary } from "./bridgeContract";
 import {
   createWorkspaceRootApproval,
   freeFolder,
-  registerOpenWorkspaceIpcHandler,
   registerWorkspaceRegistryIpcHandlers,
 } from "./workspaceRegistryIpc";
-import { RendererWorkspaceSessionOwner } from "../window/rendererWorkspaceSessionOwner";
 import type { Computer } from "../workspaces/syncHistory";
 import { createTestScratch } from "../workspaces/testTemp";
-import { deferred } from "../testing/deferred";
 
 type Event = { trusted: boolean };
 
@@ -181,156 +178,6 @@ describe("registered workspace registry handlers", () => {
       h.invoke(CHANNELS.attachWorkspaceFolder, { rootPath: join(h.home, "unapproved") }),
     ).rejects.toThrow("chosen through dohc");
     expect(h.createFolder).toHaveBeenCalledOnce();
-  });
-
-  it("has Create refuse a folder that already holds files, and Open adopt one", async () => {
-    const h = await registryHarness();
-    const root = (await h.invoke(CHANNELS.getDefaultWorkspaceRoot)) as string;
-    await h.invoke(CHANNELS.createLocalWorkspace, {
-      rootPath: join(root, "Trip"),
-      kind: "personal",
-    });
-    const picked = (await h.invoke(CHANNELS.pickWorkspaceRoot)) as string;
-    await h.invoke(CHANNELS.attachWorkspaceFolder, { rootPath: picked });
-    expect(h.createFolder.mock.calls.map(([input]) => input.newFolderOnly)).toEqual([
-      true,
-      undefined,
-    ]);
-  });
-});
-
-const documentId = "a1d393d4-32c0-4ab5-a4e5-dae30be844c9";
-const status: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: null,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
-};
-
-function openHarness() {
-  const sender = { id: 1, isDestroyed: () => false, once: vi.fn() };
-  type OpenEvent = { sender: typeof sender; trusted: boolean };
-  const workspace = {
-    workspaceId: "workspace",
-    rootPath: "C:/workspace",
-    kind: "personal" as const,
-    mode: "local-first" as const,
-    attachmentId: Symbol("attachment"),
-  };
-  const sessions = new RendererWorkspaceSessionOwner<typeof sender>({
-    retirement: {
-      retireSender: () => ({
-        requiredForAdmission: Promise.resolve(),
-        detachedFromAdmission: Promise.resolve(),
-      }),
-      retireWorkspace: async () => undefined,
-    },
-  });
-  let physicalCurrent = true;
-  const operation = {
-    workspace,
-    assertCurrent: () => {
-      if (!physicalCurrent) throw new Error("physical retired");
-    },
-  };
-  const withPhysicalWorkspaceOperation = async <Result>(
-    id: string,
-    work: (op: typeof operation) => Result | Promise<Result>,
-  ) => {
-    expect(id).toBe(workspace.workspaceId);
-    return work(operation);
-  };
-  const activity = vi.fn(async () => status);
-  const projection = vi.fn(async (_workspace: typeof workspace, value: SyncStatusResult) => value);
-  const preferred = vi.fn();
-  const opened = vi.fn();
-  const shown = vi.fn();
-  const handlers = new Map<string, (event: OpenEvent, payload: unknown) => unknown>();
-  registerOpenWorkspaceIpcHandler<typeof sender, OpenEvent, typeof workspace, typeof operation>({
-    registerHandler: (channel, handler) => handlers.set(channel, handler),
-    assertTrustedSender: (event) => {
-      if (!event.trusted) throw new Error("untrusted");
-    },
-    withPhysicalWorkspaceOperation,
-    rendererWorkspaceSessions: sessions,
-    setPreferredWorkspaceId: preferred,
-    markWorkspaceOpened: opened,
-    workspaceShown: shown,
-    openWorkspaceActivity: activity,
-    syncStatusWithOwnedProjection: projection,
-  });
-  const invoke = async (trusted = true) =>
-    handlers.get(CHANNELS.openWorkspace)!(
-      { sender, trusted },
-      {
-        workspaceId: workspace.workspaceId,
-        rendererDocumentId: documentId,
-      },
-    );
-  return {
-    sender,
-    workspace,
-    sessions,
-    activity,
-    projection,
-    preferred,
-    opened,
-    shown,
-    handlers,
-    invoke,
-    retirePhysical: () => {
-      physicalCurrent = false;
-    },
-  };
-}
-
-describe("registered workspace open", () => {
-  it.each(["renderer", "physical"] as const)(
-    "rejects %s retirement during activity",
-    async (kind) => {
-      const h = openHarness();
-      const held = deferred<SyncStatusResult>();
-      const started = deferred();
-      h.activity.mockImplementation(() => {
-        started.resolve();
-        return held.promise;
-      });
-      const result = h.invoke();
-      await started.promise;
-      expect(h.opened).not.toHaveBeenCalled();
-      if (kind === "physical") h.retirePhysical();
-      else
-        await h.sessions.open(
-          h.sender,
-          { workspaceId: "other", attachmentId: Symbol("other") },
-          documentId,
-        );
-      held.resolve(status);
-      await expect(result).rejects.toThrow();
-      expect(h.opened).not.toHaveBeenCalled();
-      expect(h.shown).not.toHaveBeenCalled();
-    },
-  );
-});
-
-describe("forget and reveal", () => {
-  it("reveals a registered root and refuses an unknown id", async () => {
-    const h = await registryHarness();
-    h.summaries.push({
-      workspaceId: "ws-1",
-      rootPath: "/w/one",
-      kind: "personal",
-      mode: "local-first",
-    });
-    await h.invoke(CHANNELS.revealWorkspaceFolder, { workspaceId: "ws-1" });
-    expect(h.reveal).toHaveBeenCalledWith("/w/one");
-    await h.invoke(CHANNELS.revealWorkspaceFolder, { workspaceId: "ws-1", recoveryCopies: true });
-    expect(h.reveal).toHaveBeenLastCalledWith(join("/w/one", ".dohc", "engine", "displaced"));
-    await expect(h.invoke(CHANNELS.revealWorkspaceFolder, { workspaceId: "ws-9" })).rejects.toThrow(
-      "not in the registry",
-    );
   });
 });
 

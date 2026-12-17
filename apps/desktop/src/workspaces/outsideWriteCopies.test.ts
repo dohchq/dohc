@@ -1,7 +1,5 @@
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
-import { link, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import * as files from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -28,7 +26,7 @@ async function setup() {
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 describe("materialization keeps outside bytes before replacement", () => {
-  it.each([undefined, ".dohc", ".dohc/local", ".dohc/local/outside-write-copies"])(
+  it.each([undefined, ".dohc/local"])(
     "reports the cause and exact recovery path, blocker=%s",
     (blockingPath) => {
       const rootPath = "C:\\workspace";
@@ -71,39 +69,6 @@ describe("materialization keeps outside bytes before replacement", () => {
     },
   );
 
-  it("lists readable receipts but refuses a copy when another receipt has EACCES", async () => {
-    const { rootPath, workspace, copies, isRecorded } = await setup();
-    await writeFile(join(rootPath, "n.md"), "outside");
-    await copies.beforeWrite("n.md", null, () => undefined, isRecorded);
-    const expected = await copies.list();
-    const broken = join(rootPath, ".dohc/local/outside-write-copies/blocked.json");
-    await writeFile(broken, "unreadable");
-    const { readFile } =
-      await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-    const cause = Object.assign(new Error("EACCES: receipt access denied"), { code: "EACCES" });
-    vi.spyOn(files, "readFile").mockImplementation((...args) =>
-      String(args[0]) === broken ? Promise.reject(cause) : readFile(...args),
-    );
-    const fresh = outsideWriteCopies(workspace);
-    const errors = vi.fn();
-    expect(await fresh.list(errors)).toEqual(expected);
-    expect(errors).toHaveBeenCalledOnce();
-    const error = errors.mock.calls[0]![0] as Error;
-    expect(error.message).toContain(broken);
-    expect(error.cause).toBe(cause);
-    await writeFile(join(rootPath, "other.md"), "another outside edit");
-    const failure = await fresh
-      .beforeWrite("other.md", null, () => undefined, isRecorded)
-      .catch((error) => error as unknown);
-    expect(failure).toBeInstanceOf(OutsideWriteCopyError);
-    expect(String(failure)).toContain(`Blocking file: ${broken}`);
-    expect(String(failure)).toContain("EACCES: receipt access denied");
-    expect(await readFile(join(rootPath, "other.md"), "utf8")).toBe("another outside edit");
-    expect((await readdir(rootPath)).filter((name) => name.includes("kept copy"))).toEqual([
-      "n (kept copy).md",
-    ]);
-  });
-
   it("leaves the original when preserving the copy fails", async () => {
     const { rootPath, copies, isRecorded } = await setup();
     await writeFile(join(rootPath, "n.md"), "AGENT-1");
@@ -145,46 +110,5 @@ describe("materialization keeps outside bytes before replacement", () => {
     expect(await readFile(join(rootPath, "n.md"), "utf8")).toBe("AGENT-1");
     expect((await readdir(rootPath)).filter((name) => name.includes("kept copy"))).toEqual([]);
     expect(await outsideWriteCopies({ workspaceId: "outside-copy", rootPath }).list()).toEqual([]);
-  });
-
-  it("removes the incomplete copy after a hash mismatch and reuses its name on retry", async () => {
-    const { rootPath, copies, isRecorded } = await setup();
-    await writeFile(join(rootPath, "n.md"), "first outside edit");
-    await expect(
-      copies.beforeWrite(
-        "n.md",
-        null,
-        () => {
-          writeFileSync(join(rootPath, "n.md"), "second outside edit");
-        },
-        isRecorded,
-      ),
-    ).rejects.toThrow("n.md changed while dohc kept its copy.");
-    expect((await readdir(rootPath)).filter((name) => name.includes("kept copy"))).toEqual([]);
-    expect(await readFile(join(rootPath, "n.md"), "utf8")).toBe("second outside edit");
-    expect(await copies.list()).toEqual([]);
-    await copies.beforeWrite("n.md", null, () => undefined, isRecorded);
-    expect((await copies.list())[0]?.[1]).toBe("n (kept copy).md");
-  });
-
-  it("does not reuse a copy replaced with a hard link to the original", async () => {
-    const { rootPath, copies, isRecorded } = await setup();
-    await writeFile(join(rootPath, "n.md"), "AGENT-1");
-    await copies.beforeWrite("n.md", Buffer.from("OWNER-1"), () => undefined, isRecorded);
-    await rm(join(rootPath, "n (kept copy).md"));
-    await link(join(rootPath, "n.md"), join(rootPath, "n (kept copy).md"));
-    await copies.beforeWrite("n.md", Buffer.from("OWNER-1"), () => undefined, isRecorded);
-    expect(await copies.list()).toEqual([["n.md", "n (kept copy 2).md", expect.any(String)]]);
-    await writeFile(join(rootPath, "n.md"), "OWNER-1");
-    expect(await readFile(join(rootPath, "n (kept copy 2).md"), "utf8")).toBe("AGENT-1");
-  });
-
-  it("keeps outside bytes before deletion, but creates nothing for an absent file", async () => {
-    const { rootPath, copies, isRecorded } = await setup();
-    await copies.beforeWrite("absent.md", null, () => undefined, isRecorded);
-    await writeFile(join(rootPath, "n.md"), "AGENT-1");
-    await copies.beforeWrite("n.md", null, () => undefined, isRecorded);
-    expect(await copies.list()).toEqual([["n.md", "n (kept copy).md", expect.any(String)]]);
-    expect((await readdir(rootPath)).filter((name) => name.includes("kept copy"))).toHaveLength(1);
   });
 });

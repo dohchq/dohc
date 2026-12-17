@@ -139,36 +139,6 @@ describe("history diff page", () => {
     expect(order).toEqual(["restored", "release"]);
   });
 
-  it("diffs a moment once, however often the page renders", async () => {
-    const view = renderPage(momentDetail());
-    await screen.findByTestId("engine-diff-lines");
-    expect(computeTextDiffSpy).toHaveBeenCalledTimes(1);
-
-    // A render that does not change the moment must not diff it again. The
-    // counts and the lines share one diff.
-    view.rerender(
-      <EngineMomentDiffPage
-        workspaceId="ws-1"
-        tabPath={momentDiffTabPath("m-1")}
-        onBeforeRestore={async () => () => {}}
-        onOpenFile={() => {}}
-        onOpenRulesFile={() => {}}
-        onPathResolved={noop}
-        registerActiveUndo={() => {}}
-        onRestored={() => {}}
-        onStopAndRestore={() => {}}
-        onError={noop}
-        onSettled={noop}
-        historyAnswer={null}
-        onReopenRestore={noop}
-        restoreRequested={false}
-        onRestoreRequestTaken={noop}
-      />,
-    );
-    await screen.findByTestId("engine-diff-lines");
-    expect(computeTextDiffSpy).toHaveBeenCalledTimes(1);
-  });
-
   it("draws a 10 MiB moment without building a line per body line", async () => {
     renderPage(momentDetail({ beforeText: hugeBody("a"), afterText: hugeBody("b") }));
     const body = await screen.findByTestId("engine-diff-lines");

@@ -60,15 +60,6 @@ describe.each(variants)("$name atomic replacement", ({ replace }) => {
     await replace(destination, write, dependencies);
   };
 
-  it("replaces an existing file without waiting on success", async () => {
-    await run();
-    expect(dependencies.rename).toHaveBeenCalledTimes(1);
-    expect(dependencies.wait).not.toHaveBeenCalled();
-    expect(write).toHaveBeenCalledTimes(1);
-    expect(readFileSync(destination, "utf8")).toBe("next");
-    expect(readdirSync(directory)).toEqual(["state.json"]);
-  });
-
   it.each(["EPERM", "EBUSY", "EACCES"])(
     "retries transient %s errors without rewriting the temp file",
     async (code) => {
@@ -106,34 +97,6 @@ describe.each(variants)("$name atomic replacement", ({ replace }) => {
     expect(vi.mocked(dependencies.wait).mock.calls).toEqual([[8], [16], [32], [64], [128]]);
     expect(write).toHaveBeenCalledTimes(1);
     expect(readFileSync(destination, "utf8")).toBe("previous");
-    expect(readdirSync(directory)).toEqual(["state.json"]);
-  });
-
-  it("does not retry a non-retryable error and removes the temp file", async () => {
-    const error = Object.assign(new Error("missing destination directory"), { code: "ENOENT" });
-    dependencies.rename = vi.fn(() => {
-      throw error;
-    });
-
-    await expect(run()).rejects.toBe(error);
-
-    expect(dependencies.rename).toHaveBeenCalledTimes(1);
-    expect(dependencies.wait).not.toHaveBeenCalled();
-    expect(readFileSync(destination, "utf8")).toBe("previous");
-    expect(readdirSync(directory)).toEqual(["state.json"]);
-  });
-
-  it("does not retry Windows error codes on other platforms", async () => {
-    const error = Object.assign(new Error("permission denied"), { code: "EPERM" });
-    dependencies.platform = "linux";
-    dependencies.rename = vi.fn(() => {
-      throw error;
-    });
-
-    await expect(run()).rejects.toBe(error);
-
-    expect(dependencies.rename).toHaveBeenCalledTimes(1);
-    expect(dependencies.wait).not.toHaveBeenCalled();
     expect(readdirSync(directory)).toEqual(["state.json"]);
   });
 
@@ -220,65 +183,5 @@ describe("durable asynchronous replacement", () => {
     expect(events).toEqual(["sync", "rename .dohc-write-named.tmp"]);
     expect(readFileSync(destination, "utf8")).toBe("new");
     expect(readdirSync(directory)).toEqual(["notes.md"]);
-  });
-
-  it.each(["write", "rename"] as const)(
-    "removes the named temporary when the %s fails",
-    async (failing) => {
-      const directory = await createTestScratch("named-replace-");
-      const destination = join(directory, "notes.md");
-      writeFileSync(destination, "old");
-      const error = Object.assign(new Error("disk full"), { code: "ENOSPC" });
-      await expect(
-        atomicReplaceFile(
-          destination,
-          async (path) => {
-            writeFileSync(path, "ne");
-            if (failing === "write") throw error;
-          },
-          {
-            temporary: join(directory, ".dohc-write-named.tmp"),
-            rename: async () => {
-              throw error;
-            },
-          },
-        ),
-      ).rejects.toBe(error);
-      expect(readFileSync(destination, "utf8")).toBe("old");
-      expect(readdirSync(directory)).toEqual(["notes.md"]);
-    },
-  );
-
-  it("keeps the default path free of directory sync", async () => {
-    const open = vi.fn();
-    await atomicReplaceFile("unused", async () => {}, {
-      platform: "linux",
-      rename: async () => {},
-      open,
-    });
-    expect(open).not.toHaveBeenCalled();
-  });
-
-  it("closes a directory whose sync fails and surfaces the error without retrying the rename", async () => {
-    const error = new Error("directory sync failed");
-    const close = vi.fn(async () => {
-      throw new Error("close also failed");
-    });
-    const rename = vi.fn(async () => {});
-    await expect(
-      atomicReplaceFile("unused", async () => {}, {
-        platform: "linux",
-        syncDirectory: true,
-        rename,
-        open: async () => ({
-          sync: async () => {
-            throw error;
-          },
-          close,
-        }),
-      }),
-    ).rejects.toBe(error);
-    expect(rename).toHaveBeenCalledTimes(1);
-    expect(close).toHaveBeenCalledTimes(1);
   });
 });

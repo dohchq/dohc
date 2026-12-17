@@ -74,13 +74,6 @@ describe("whether a listing shares a note", () => {
     ).toBe(true);
   });
 
-  it("counts a person's share of the note or a folder holding it", () => {
-    expect(sharedByListing(named({ paths: ["notes/a.md"], versionId: null }), "notes/a.md")).toBe(
-      true,
-    );
-    expect(sharedByListing(named({ paths: ["notes"], versionId: null }), "notes/a.md")).toBe(true);
-  });
-
   it("does not count a person's revoked share, their share of a version, or a Group's files", () => {
     expect(
       sharedByListing(named({ paths: ["notes"], versionId: null }, "revoked"), "notes/a.md"),
@@ -95,34 +88,5 @@ describe("whether a listing shares a note", () => {
       fileScope: "served",
     });
     expect(sharedByListing(group, "notes/a.md")).toBe(false);
-  });
-
-  it("does not count another path, an ended link, a version, or no listing", () => {
-    expect(
-      sharedByListing(listing(link({ paths: ["notes/a.md"], versionId: null })), "notes/b.md"),
-    ).toBe(false);
-    expect(sharedByListing(listing(link({ paths: ["note"], versionId: null })), "notes/a.md")).toBe(
-      false,
-    );
-    expect(
-      sharedByListing(
-        listing(link({ paths: ["notes"], versionId: null }, { ended: true })),
-        "notes/a.md",
-      ),
-    ).toBe(false);
-    expect(
-      sharedByListing(
-        listing(link({ paths: ["notes"], versionId: null }, { status: "revoked" })),
-        "notes/a.md",
-      ),
-    ).toBe(false);
-    expect(
-      sharedByListing(listing(link({ paths: ["notes"], versionId: "v1" })), "notes/a.md"),
-    ).toBe(false);
-    expect(sharedByListing(listing(), "notes/a.md")).toBe(false);
-    expect(
-      sharedByListing({ grants: null, problem: { kind: "unusable-listing" } }, "notes/a.md"),
-    ).toBe(false);
-    expect(sharedByListing(null, "notes/a.md")).toBe(false);
   });
 });

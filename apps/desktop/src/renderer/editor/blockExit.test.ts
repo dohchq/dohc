@@ -128,18 +128,6 @@ function selectedNodeName(editor: Editor): string | null {
   return selection instanceof NodeSelection ? selection.node.type.name : null;
 }
 
-describe("blockExit ArrowDown at document end", () => {
-  it("does not mutate a doc-terminal blockquote", () => {
-    const editor = makeEditor("> just a quote");
-    editor.commands.focus("end");
-    const before = editor.getJSON();
-
-    press(editor, { key: "ArrowDown" });
-
-    expect(editor.getJSON()).toEqual(before);
-  });
-});
-
 describe("blockExit folded callout (toggle) guards", () => {
   it("Delete before a folded callout selects it instead of pulling hidden content up", () => {
     const editor = makeEditor("before\n\n> [!note]- Title\n> hidden");

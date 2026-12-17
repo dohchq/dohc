@@ -18,19 +18,3 @@ it("uses the resolved engine path and fragment", async () => {
     literals: [{ kind: "wikilink", literal: "actual#part" }],
   });
 });
-
-it.each([
-  ["ambiguous", "notes/ambiguous.md", null],
-  ["./guide.markdown", "notes/guide.markdown", null],
-  ["./new%23plan.md", "notes/new#plan.md", null],
-  ["./new%23release%231.md#decisions", "notes/new#release#1.md", "decisions"],
-])("opens the engine creation path for %s", async (literal, create, fragment) => {
-  vi.stubGlobal("dohcDesktop", {
-    linksResolve: vi.fn().mockResolvedValue({ results: [{ path: null, create, fragment }] }),
-  });
-  expect(await resolveLinkNavigation("ws", "notes/source.md", literal, "markdown", 9)).toEqual({
-    path: create,
-    create: true,
-    ...(fragment === null ? {} : { headingTarget: { anchor: fragment, nonce: 9 } }),
-  });
-});

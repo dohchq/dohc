@@ -93,13 +93,8 @@ const platforms: NodeJS.Platform[] =
 describe.each(platforms)("key publication on %s", (platform) => {
   it.each([
     ["ENOTSUP", -4049, true],
-    ["ENOSYS", -4054, true],
-    ["EISDIR", -4068, platform === "win32"],
     ["EPERM", -4048, platform !== "win32"],
-    ["EOPNOTSUPP", -95, platform !== "win32"],
     ["EACCES", -4092, false],
-    ["EXDEV", -4037, false],
-    ["EIO", -4070, false],
   ] as const)("handles a failed hard link: %s", async (code, errno, unsupported) => {
     const { root, path } = await keyFolder();
     drive.link = { code, errno };

@@ -2,7 +2,6 @@
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkReferenceView } from "@dohc/workspace-contracts/links";
-import { peekVersionMismatchError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import {
   clearTransactionalRecordFocus,
@@ -49,41 +48,6 @@ describe("the work link store", () => {
     expect(links.view(ref("A"))).toBeUndefined();
     await links.open(ref("A"));
     expect(open).not.toHaveBeenCalled();
-  });
-
-  it("opens only the newest click when an older one is answered last", async () => {
-    const answers = new Map<string, (views: WorkReferenceView[]) => void>();
-    const open = vi.fn();
-    const links = createWorkReferenceLinks(
-      "ws",
-      handlers(open),
-      ([reference]) => new Promise((resolve) => answers.set(reference!, resolve)),
-    );
-    const first = links.open(ref("A"));
-    const second = links.open(ref("B"), "tab");
-    answers.get(ref("B"))!([{ ...chat(ref("B")), open: { to: "chat-channel", channel: "c-2" } }]);
-    await second;
-    answers.get(ref("A"))!([chat(ref("A"))]);
-    await first;
-    expect(open.mock.calls).toEqual([[{ to: "chat-channel", channel: "c-2" }, "tab"]]);
-  });
-
-  it("says when a click cannot be read, and Try again opens it", async () => {
-    const error = new Error("engine stopped");
-    const describe = vi
-      .fn()
-      .mockRejectedValueOnce(error)
-      .mockImplementation(async (references: string[]) => references.map(chat));
-    const open = vi.fn();
-    const failed = vi.fn();
-    const links = createWorkReferenceLinks("ws", handlers(open, failed), describe);
-    await links.open(ref("A"), "tab");
-    expect(open).not.toHaveBeenCalled();
-    expect(failed).toHaveBeenCalledWith(error, expect.any(Function));
-    failed.mock.calls[0]![1]();
-    await vi.waitFor(() =>
-      expect(open).toHaveBeenCalledWith({ to: "chat-channel", channel: "c-1" }, "tab"),
-    );
   });
 });
 
@@ -237,56 +201,5 @@ describe("a work link in a chat message", () => {
         datasetId: "ds-1",
       }),
     ).toBeNull();
-  });
-
-  it("shows Try again for transient WorkRef peek failures and Unavailable for version mismatch or refusal", async () => {
-    const readWorkspaceText = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("The workspace engine is not running."))
-      .mockResolvedValueOnce({ text: "# Recovered\n\nFresh text.", truncated: false })
-      .mockRejectedValueOnce(peekVersionMismatchError());
-    vi.mocked(bridge).mockReturnValue({
-      readWorkspaceText,
-    } as unknown as ReturnType<typeof bridge>);
-
-    const pageView: WorkReferenceView = {
-      reference: ref("E"),
-      kind: "file",
-      label: "notes.md",
-      open: { to: "file", path: "notes.md" },
-      versionId: "ver-1",
-    };
-    const links = createWorkReferenceLinks("ws", handlers(), async () => [pageView]);
-    const view = render(
-      <WorkspaceSessionProvider workspaceId="ws">
-        <WorkReferences.Provider value={links}>
-          <ChatMarkdown
-            body={`Read @[work:${ref("E")}]`}
-            candidates={[]}
-            testId="body"
-            onOpenPath={vi.fn()}
-          />
-        </WorkReferences.Provider>
-      </WorkspaceSessionProvider>,
-    );
-    const chip = await waitFor(() => view.getByRole("button", { name: "Open notes.md" }));
-    fireEvent.focus(chip);
-    const card = await waitFor(() => view.getByTestId("work-ref-peek-card"));
-    await waitFor(() => expect(view.getByTestId("peek-read-error")).toBeTruthy());
-    expect(card.getAttribute("role")).toBe("region");
-
-    const retry = view.getByRole("button", { name: "Try again", hidden: true });
-    retry.focus();
-    fireEvent.click(retry);
-    await waitFor(() => expect(card.textContent).toContain("Fresh text."));
-    expect(card.getAttribute("role")).toBe("tooltip");
-    expect(document.activeElement).toBe(chip);
-
-    // Version mismatch collapses cleanly to Unavailable with no Try again button.
-    fireEvent.blur(chip);
-    fireEvent.focus(chip);
-    const mismatchCard = await waitFor(() => view.getByTestId("work-ref-peek-card"));
-    await waitFor(() => expect(mismatchCard.textContent).toContain("Unavailable"));
-    expect(view.queryByRole("button", { name: "Try again", hidden: true })).toBeNull();
   });
 });

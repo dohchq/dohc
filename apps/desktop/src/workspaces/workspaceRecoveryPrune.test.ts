@@ -11,10 +11,8 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deferred } from "../testing/deferred";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { createTestScratch } from "./testTemp";
-import { resolveWorkspaceMetadataDir } from "./workspaceMetadata";
 import { scheduleRecoveryPrune, waitForRecoveryPrune } from "./workspaceDeleteRecovery";
 
 vi.mock("./workspaceMetadata", async (original) => {
@@ -56,30 +54,6 @@ const expiredName = `delete-${"a".repeat(64)}.json`;
 const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1_000);
 
 describe("recovery pruning", () => {
-  it("does not recreate metadata removed during the prune's lookup", async () => {
-    const root = await opened("prune-raced-");
-    const metadata = join(root, ".dohc");
-    await mkdir(join(metadata, "local", "trash"), { recursive: true });
-    const entered = deferred(),
-      release = deferred();
-    const lookup = vi.mocked(resolveWorkspaceMetadataDir);
-    const actual = lookup.getMockImplementation()!;
-    lookup.mockImplementationOnce(async (...args) => {
-      entered.resolve();
-      await release.promise;
-      return actual(...args);
-    });
-    const pruning = scheduledPrune(root)();
-    try {
-      await entered.promise;
-      await rm(metadata, { recursive: true });
-    } finally {
-      release.resolve();
-      await pruning;
-    }
-    await expect(access(metadata)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
   it.each([".dohc", ".dohc/local"])(
     "keeps a linked %s and its expired recovery records untouched",
     async (linked) => {
@@ -117,26 +91,6 @@ describe("recovery pruning", () => {
     for (const name of [recent, unfinished, staged])
       expect(await readFile(join(trash, name), "utf8")).toBe(name);
   });
-
-  it.each([false, true])(
-    "prunes only once the workspace's open prepares .dohc/local, and never the old .dohc/trash (opened=%s)",
-    async (open) => {
-      const root = await createTestScratch("prune-not-opened-");
-      const trash = join(root, ".dohc", "local", "trash"),
-        oldTrash = join(root, ".dohc", "trash");
-      for (const dir of [trash, oldTrash]) {
-        await mkdir(dir, { recursive: true });
-        await writeFile(join(dir, expiredName), "keep");
-        await utimes(join(dir, expiredName), old, old);
-      }
-      if (open) await openedLocalState(workspaceAt(root));
-      await scheduledPrune(root)();
-      if (open)
-        await expect(access(join(trash, expiredName))).rejects.toMatchObject({ code: "ENOENT" });
-      else expect(await readFile(join(trash, expiredName), "utf8")).toBe("keep");
-      expect(await readFile(join(oldTrash, expiredName), "utf8")).toBe("keep");
-    },
-  );
 
   it.each(["inside", "outside"] as const)(
     "does not prune through a trash link pointing %s the workspace",

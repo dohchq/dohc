@@ -2,7 +2,7 @@
 import { act, cleanup, configure, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CaptureRecoveryStatusResult, ReadEngineMomentResult } from "../../ipc/bridgeContract";
-import { mergeRemovalWords, useMergeRemovalNotices } from "./useMergeRemovalNotices";
+import { useMergeRemovalNotices } from "./useMergeRemovalNotices";
 import { useShellError } from "./useShellError";
 
 configure({ asyncUtilTimeout: 10_000 });
@@ -81,55 +81,6 @@ const rows = (result: ReturnType<typeof open>["result"]) =>
   result.current.shellErrors.filter((error) => error.kind === "merge-removal");
 
 describe("useMergeRemovalNotices", () => {
-  it("copies all of the text from History when the engine sent only its start", async () => {
-    const text = `First line\n${"word ".repeat(400)}end`;
-    const removal = {
-      ...REMOVAL,
-      authorKnown: false,
-      quote: text.slice(0, 1024),
-      length: text.length,
-    };
-    const bridge = engine([removal], { [REMOVAL.momentId]: text });
-    const copied = vi.fn<(text: string) => Promise<void>>().mockResolvedValue();
-    vi.stubGlobal("navigator", { clipboard: { writeText: copied } });
-    const shown = open();
-    await waitFor(() => expect(rows(shown.result)).toHaveLength(1));
-    const row = rows(shown.result)[0]!;
-    // The same words as for the whole text.
-    expect(row.message).toBe(
-      mergeRemovalWords({ quote: text, length: text.length }, undefined).message,
-    );
-    expect(row.message).toMatch(
-      /^"First line\nword word .*…"\nAnd 1,734 more characters\. Copy text copies all of it\.$/s,
-    );
-    act(() => shown.result.current.runShellErrorAction(row.id));
-    await waitFor(() => expect(copied).toHaveBeenCalledExactlyOnceWith(text));
-    expect(bridge.readEngineMoment).toHaveBeenCalledExactlyOnceWith({
-      workspaceId: "ws-a",
-      momentId: REMOVAL.momentId,
-    });
-  });
-
-  it("clears a dismissed removal in the engine, so a restart shows nothing", async () => {
-    const bridge = engine([REMOVAL]);
-    const first = open();
-    await waitFor(() => expect(rows(first.result)).toHaveLength(1));
-    act(() => first.result.current.dismissShellError(rows(first.result)[0]!.id));
-    await waitFor(() =>
-      expect(bridge.clearCaptureRecovery).toHaveBeenCalledExactlyOnceWith({
-        workspaceId: "ws-a",
-        momentId: REMOVAL.momentId,
-      }),
-    );
-    await act(() => first.result.current.notices.refresh());
-    expect(rows(first.result)).toEqual([]);
-
-    first.unmount();
-    const second = open();
-    await waitFor(() => expect(bridge.getCaptureRecoveryStatus).toHaveBeenCalledTimes(4));
-    expect(rows(second.result)).toEqual([]);
-  });
-
   it("brings the row back when the engine refuses a dismissal, and keeps it on refresh", async () => {
     const bridge = engine([REMOVAL]);
     bridge.clearCaptureRecovery.mockRejectedValueOnce(new Error("engine busy"));

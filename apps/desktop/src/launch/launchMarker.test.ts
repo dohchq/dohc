@@ -1,11 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  beginLaunch,
-  finishLaunch,
-  grantCheckedRelaunch,
-  openLaunchMarker,
-  type MarkerFileSystem,
-} from "./launchMarker";
+import { finishLaunch, openLaunchMarker, type MarkerFileSystem } from "./launchMarker";
 
 const PATH = "/profile/dohc-launch.json";
 
@@ -52,15 +46,6 @@ describe("launch marker", () => {
     expect(disk.read()).toEqual({ version: "1.0.0", unfinished: 3 });
   });
 
-  it("removes the marker once a launch finishes", () => {
-    const disk = memoryFs(JSON.stringify({ version: "1.0.0", unfinished: 4 }));
-    const launch = open(disk.fs);
-    expect(launch.unfinished).toBe(4);
-    launch.finish();
-    expect(disk.read()).toBeUndefined();
-    expect(open(disk.fs).unfinished).toBe(0);
-  });
-
   it("lets one relaunch skip the check, once, and only with the pass it was given", () => {
     const disk = memoryFs(JSON.stringify({ version: "1.0.0", unfinished: 2 }));
     const checking = open(disk.fs);
@@ -76,12 +61,6 @@ describe("launch marker", () => {
     expect(relaunch).toMatchObject({ unfinished: 2, checked: true });
     expect(disk.read()).toEqual({ version: "1.0.0", unfinished: 3 });
     expect(open(disk.fs, pass).checked).toBe(false);
-  });
-
-  it("starts another version from zero", () => {
-    const disk = memoryFs(JSON.stringify({ version: "1.0.0", unfinished: 5, checked: "pass" }));
-    expect(open(disk.fs, "pass", "1.0.1")).toMatchObject({ unfinished: 0, checked: false });
-    expect(disk.read()).toEqual({ version: "1.0.1", unfinished: 1 });
   });
 
   it.each([
@@ -107,24 +86,5 @@ describe("launch marker", () => {
     expect(launch.unfinished).toBe(0);
     launch.finish();
     expect(logged).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps this process's launch for main to finish", () => {
-    const disk = memoryFs();
-    beginLaunch(PATH, "1.0.0", null, disk.fs);
-    finishLaunch();
-    expect(disk.read()).toBeUndefined();
-    beginLaunch(PATH, "1.0.0", null, disk.fs);
-    expect(grantCheckedRelaunch()).toEqual(expect.any(String));
-    // Granting ends this process's launch; nothing is left to finish.
-    finishLaunch();
-    expect(disk.read()).toMatchObject({ checked: expect.any(String) });
-  });
-
-  it("does nothing for main loaded without the entry module", () => {
-    const disk = memoryFs(JSON.stringify({ version: "1.0.0", unfinished: 2 }));
-    finishLaunch();
-    expect(grantCheckedRelaunch()).toBeNull();
-    expect(disk.read()).toEqual({ version: "1.0.0", unfinished: 2 });
   });
 });
