@@ -6195,7 +6195,12 @@ const automationHosts = createAutomationHosts({
   },
   startedHere: (workspaceId, startAfterMs, floorMs) =>
     automationScheduler.startedHere(workspaceId, startAfterMs, floorMs),
-  hostChanged: (workspaceId) => collectionAutomationsOf(workspaceId)?.hostChanged(),
+  hostChanged: (workspaceId) => {
+    collectionAutomationsOf(workspaceId)?.hostChanged();
+    // Whether this computer takes shared Button presses follows the host. A home opened before
+    // sync was on stopped its press loop, so start it again when the host changes.
+    withWorkspaceAttachment({ workspaceId }, (lease) => lease.state.relayedPresses)?.start();
+  },
   // The release waits until the engine here claims no more Group messages,
   // and carries what it decided so the next host claims each one once.
   finishHere: async (workspaceId, stillHandingOver) => {
