@@ -186,10 +186,12 @@ export function createLocalDatasetApps(options: {
       (capability) => request.datasetId && capability.datasetId === request.datasetId,
     );
     if (!cap) throw new Error("App access is not permitted.");
+    // A preview is an App too, so it never reaches the owner's files through the owner's identity.
     if (options.preview)
       return {
         caller: { kind: "owner", userId: options.ownerId },
-        principalKey: options.ownerId,
+        principalKey: `${options.ownerId}:app-preview:${context.publicationId}`,
+        appId: context.publicationId,
         authorityToken: `preview:${context.publicationId}:${context.authorityRevision}`,
         operationCeiling: {
           readOnlyOnly: true,

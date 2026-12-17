@@ -85,6 +85,7 @@ import { createLocalUnconnectedApps, localUnconnectedAppStorage } from "./localU
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { createDatasetAttempts } from "@dohc/app-backend-runtime/dataset-attempts";
 import {
+  attachesOthersFiles,
   createDatasetBlobStore,
   moveInlineDatasetFiles,
   stageDatasetFile,
@@ -357,9 +358,6 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
   const automationContexts = new WeakSet<LocalDatasetAutomationContext>();
   const agentContexts = new WeakSet<AgentContext>();
   const intakeContexts = new WeakSet<IntakeContext>();
-  // The owner, or the owner's agent: both reach every file the owner can.
-  const ownerAuthority = (context: LocalContext) =>
-    context === owner || agentContexts.has(context as AgentContext);
   const pending = new Map<
     string,
     {
@@ -1031,7 +1029,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             .get(workspaceId, request.datasetId, fileId, Date.now());
           if (
             row &&
-            (ownerAuthority(context) ||
+            (attachesOthersFiles(request.authority) ||
               JSON.parse(String(row.key))[2] === request.authority.principalKey)
           )
             files.push(parseAppBackendFile(JSON.parse(String(row.metadata))));
@@ -1055,7 +1053,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                 .get(workspaceId, request.datasetId, fileId);
               if (
                 !current ||
-                (!ownerAuthority(context) &&
+                (!attachesOthersFiles(request.authority) &&
                   JSON.parse(String(current.key))[2] !== request.authority.principalKey)
               )
                 throw new Error("This Collection file is unavailable.");

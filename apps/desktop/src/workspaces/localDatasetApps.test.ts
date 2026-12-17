@@ -8,7 +8,10 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { verifyAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
-import { checkStagingRules } from "../../../../packages/app-backend-runtime/src/dataset-staging.test-helper";
+import {
+  checkAttachRules,
+  checkStagingRules,
+} from "../../../../packages/app-backend-runtime/src/dataset-staging.test-helper";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { JournalDb } from "@dohc/app-backend-runtime/journal";
 import {
@@ -469,70 +472,66 @@ describe("local approved dataset apps", () => {
     );
   });
 
-  it("does not let another app attach a staged upload even when it knows its ID", async () => {
-    const f = await fixture();
-    const upload = {
-      authorityRevision: f.published.authorityRevision,
-      idempotencyKey: "same-key",
-      name: "receipt.pdf",
-      contentType: "application/pdf",
-      byteLength: 5,
-      bytes: Buffer.from("%PDF-"),
-    };
-    const first = (await f.host.apps.request(f.published.publicationId, "upload", upload)) as {
-      file: { fileId: string };
-    };
-    const other = await f.host.apps.activate(
-      await f.prepareApp("other"),
-      new AbortController().signal,
-    );
-    const own = (await f.host.apps.request(other.publicationId, "upload", {
-      ...upload,
-      authorityRevision: other.authorityRevision,
-    })) as { file: { fileId: string } };
-    expect(own.file.fileId).not.toBe(first.file.fileId);
-    const input = f.invocation();
-    input.authorityRevision = other.authorityRevision;
-    input.input.values[id(5)] = first.file.fileId;
-    await expect(f.host.apps.request(other.publicationId, "invoke", input)).rejects.toThrow();
-    const attach = f.invocation("First app", "attach-first");
-    attach.input.values[id(5)] = first.file.fileId;
-    await f.host.apps.request(f.published.publicationId, "invoke", attach);
-    await expect(
-      f.host.apps.request(other.publicationId, "invoke", {
-        ...input,
-        idempotencyKey: "steal-attached",
-      }),
-    ).rejects.toThrow();
+  it("keeps the relay's attach rule: an app attaches only its own uploads", async () => {
+    let run: LocalDatasetAgent | null = null;
+    const f = await fixture(() => run);
     const native = { datasetId: id(1), revision: 1, revisionSha256: f.revision.revisionSha256 };
-    const ownerUpload = await f.host.upload({
-      ...native,
-      idempotencyKey: "owner-file",
-      name: "receipt.pdf",
-      contentType: "application/pdf",
-      bytes: Buffer.from("%PDF-"),
-    });
-    await f.host.action({
-      ...native,
-      operationId: id(6),
-      idempotencyKey: "owner-attach",
-      input: { values: { [id(4)]: "Owner", [id(5)]: ownerUpload.file.fileId } },
-    });
-    input.input.values[id(5)] = ownerUpload.file.fileId;
-    await expect(
-      f.host.apps.request(other.publicationId, "invoke", {
-        ...input,
-        idempotencyKey: "steal-owner-attached",
-      }),
-    ).rejects.toThrow();
-    expect(
-      await f.host.action({
-        ...native,
-        operationId: id(6),
-        idempotencyKey: "owner-reuse-app",
-        input: { values: { [id(4)]: "Owner reuse", [id(5)]: first.file.fileId } },
-      }),
-    ).toMatchObject({ replayed: false });
+    const activate = async (root: string) =>
+      f.host.apps.activate(await f.prepareApp(root), new AbortController().signal);
+    const apps = {
+      app: f.published,
+      other: await activate("other"),
+      appAgent: await activate("agent-app"),
+    };
+    const bytes = Buffer.from("%PDF-");
+    const meta = { name: "receipt.pdf", contentType: "application/pdf" };
+    // The app the owner's agent drives runs during the agent's run, and only then.
+    const during = async <T>(caller: string, work: () => Promise<T>) => {
+      run = caller === "appAgent" ? { depth: 1 } : null;
+      try {
+        return await work();
+      } finally {
+        run = null;
+      }
+    };
+    await checkAttachRules(
+      {
+        upload: (uploader, idempotencyKey) =>
+          during(uploader, async () => {
+            const uploaded = (
+              uploader === "owner"
+                ? await f.host.upload({ ...native, ...meta, idempotencyKey, bytes })
+                : await f.host.apps.request(apps[uploader].publicationId, "upload", {
+                    ...meta,
+                    authorityRevision: apps[uploader].authorityRevision,
+                    idempotencyKey,
+                    byteLength: bytes.byteLength,
+                    bytes,
+                  })
+            ) as { file: { fileId: string } };
+            return uploaded.file.fileId;
+          }),
+        attach: (caller, fileId, idempotencyKey) =>
+          during(caller, async () => {
+            const values = { [id(4)]: caller, [id(5)]: fileId };
+            if (caller === "owner" || caller === "agent")
+              return f.host.action({
+                ...native,
+                operationId: id(6),
+                idempotencyKey,
+                input: { values },
+                ...(caller === "agent" ? { agent: { depth: 1 } } : {}),
+              });
+            return (await f.host.apps.request(apps[caller].publicationId, "invoke", {
+              authorityRevision: apps[caller].authorityRevision,
+              operation: "submit",
+              idempotencyKey,
+              input: { values },
+            })) as { replayed: boolean };
+          }),
+      },
+      /App operation failed\./,
+    );
     // Every upload held the same bytes, so the workspace stores them once, named by their hash,
     // until the Collection's delete commits.
     const stored = async () =>

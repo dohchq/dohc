@@ -10,6 +10,7 @@ import {
   appBackendLimit,
   type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
+import type { DatasetAuthority } from "./dataset-host.js";
 
 const CHUNK = 1024 * 1024;
 const readAsync = promisify(read);
@@ -304,6 +305,11 @@ export function datasetBlobPath(root: string, workspaceId: string, sha256: strin
 
 /** The most expired uploads one sweep deletes, so a sweep stays short inside a transaction. */
 export const STAGED_FILE_SWEEP = 128;
+
+/** Only the Owner with no App, directly or through their agent, attaches files others uploaded. */
+export function attachesOthersFiles(authority: Pick<DatasetAuthority, "caller" | "appId">) {
+  return authority.caller.kind === "owner" && authority.appId === undefined;
+}
 
 /**
  * One participant's unsubmitted uploads to one Collection, in the host's own

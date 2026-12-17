@@ -505,6 +505,15 @@ Shared datasets have one configured writer; unavailable hosts cannot accept
 offline shared writes. Cross-dataset transactions are unsupported.
 See the [runtime contract](../../packages/app-backend-runtime/README.md).
 
+A write attaches a file only when its caller may reach it. The Owner with no
+App, directly or through their agent, attaches any of the Collection's staged or
+attached files. Every other caller, an Owner's App included, attaches only
+files it uploaded itself, so an App that edits a record should leave
+out attachment fields it does not change. Both hosts apply this one rule
+(`attachesOthersFiles` in `dataset-blobs.ts`), which relies on the shared host
+refusing App access whose authority names no App. Both run the same
+[attach cases](../../packages/app-backend-runtime/src/dataset-staging.test-helper.ts).
+
 A published app hears that its Collections changed through a held read:
 `/sync/link/app-publications/<id>/backend/events` for a link, and
 `/sync/<workspace>/app-publications/<id>/backend/events` for a Workspace
