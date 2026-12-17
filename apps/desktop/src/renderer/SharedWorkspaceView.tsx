@@ -271,17 +271,25 @@ function View(props: SharedWorkspaceViewProps) {
   useEffect(() => {
     if (!ready) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let collections = false;
     const stop = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== workspaceId) return;
       if (!event.pathSetChanged && !event.paths?.length) return;
+      // A Collection added or changed after the view opened needs the list
+      // that opens it as a Collection, not as its descriptor file.
+      collections ||= !event.paths || event.paths.some(isDatasetDescriptor);
       clearTimeout(timer);
-      timer = setTimeout(() => void reloadFiles(), 150);
+      timer = setTimeout(() => {
+        void reloadFiles();
+        if (collections && !damaged) void reloadDatasets();
+        collections = false;
+      }, 150);
     });
     return () => {
       stop();
       clearTimeout(timer);
     };
-  }, [ready, workspaceId, reloadFiles]);
+  }, [ready, damaged, workspaceId, reloadFiles, reloadDatasets]);
   const filesFailed = files.error;
   useEffect(() => {
     if (filesFailed)
@@ -314,8 +322,10 @@ function View(props: SharedWorkspaceViewProps) {
       if (ended) return "ended";
       const background = trigger !== "manual";
       const retry = () => void refreshRef.current();
+      // A pull can bring a new Collection, which opens from the list of Collections.
+      const reload = () => Promise.all([reloadFiles(), reloadDatasets()]);
       const repaint = async () => {
-        await reloadFiles();
+        await reload();
         if (!admission.superseded) setEpoch((n) => n + 1);
       };
       if (!background) setRefreshing(true);
@@ -359,7 +369,7 @@ function View(props: SharedWorkspaceViewProps) {
         }
         setExcluded(outcome.status === "ended" ? [] : outcome.unjournalablePaths);
         // A live session already shows what the pull wrote.
-        if (outcome.shownLive) await reloadFiles();
+        if (outcome.shownLive) await reload();
         else if (outcome.changedPaths > 0) await repaint();
         if (!background) await reloadSkipped().catch(NOOP);
         if (outcome.status === "ended") return "ended";
@@ -373,7 +383,18 @@ function View(props: SharedWorkspaceViewProps) {
         if (!background && !admission.superseded) setRefreshing(false);
       }
     },
-    [ready, admission, damaged, ended, workspaceId, view, endedRefusal, reloadFiles, reloadSkipped],
+    [
+      ready,
+      admission,
+      damaged,
+      ended,
+      workspaceId,
+      view,
+      endedRefusal,
+      reloadFiles,
+      reloadDatasets,
+      reloadSkipped,
+    ],
   );
   refreshRef.current = refreshShareView;
 
