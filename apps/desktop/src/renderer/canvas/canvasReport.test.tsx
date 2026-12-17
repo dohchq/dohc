@@ -84,4 +84,10 @@ describe("a widget's heading", () => {
     expect(widgetHeading({ ...list, name: "Tasks" }, undefined)).toBe("Tasks");
     expect(widgetHeading(list, "Tasks")).toBe("Tasks");
   });
+
+  it("names an app once it reads its title, and never as its folder before", () => {
+    const app = { kind: "app", path: "Apps/club-shop" } as const;
+    expect(widgetHeading(app, undefined)).toBe("");
+    expect(widgetHeading(app, "Club orders")).toBe("Club orders");
+  });
 });
