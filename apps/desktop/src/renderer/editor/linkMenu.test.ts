@@ -382,4 +382,38 @@ describe("LinkMenu — a scroll around the link", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
     editor.destroy();
   });
+
+  it("gives the keys back to the note when a scroll closes it, so the next click lands", () => {
+    const element = document.body.appendChild(document.createElement("div"));
+    const editor = new Editor({
+      element,
+      extensions: [StarterKit.configure({ link: { openOnClick: false, linkOnPaste: false } })],
+      content: "<p>the plan</p>",
+    });
+    let caret = { left: 40, right: 40, top: 300, bottom: 316 };
+    vi.spyOn(editor.view, "coordsAtPos").mockImplementation(() => caret);
+    const onDismiss = vi.fn();
+    const state: LinkMenuState = {
+      open: true,
+      from: 1,
+      to: 9,
+      url: "",
+      hasLink: false,
+      x: 40,
+      y: 322,
+      maxHeight: 140,
+      placement: "below",
+    };
+    const { container } = render(
+      createElement(LinkMenu, { editor, state, onDismiss, openWorkspaceLink: vi.fn() }),
+    );
+    container.querySelector("input")!.focus();
+
+    caret = { left: 40, right: 40, top: -100, bottom: -84 };
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(editor.view.dom);
+    editor.destroy();
+    element.remove();
+  });
 });
