@@ -12465,9 +12465,11 @@ function registerIpcHandlers(): AgentDoors {
           if (!diffAppCapabilities(approved, prepared.candidate).unchanged)
             return { kind: "needs-review" as const };
           const matchesApproved = prepared.candidate.sourceRevision === approved.sourceRevision;
+          const currentEntry = findWorkspace(workspaceId);
           if (
+            !currentEntry ||
             checkLiveReloadSourceProvenance({
-              initial: after === undefined,
+              syncedOrPaused: Boolean(currentEntry.remote || currentEntry.pausedRemote),
               matchesApproved,
               baselineRemoteChanges,
               beforeCaptureRemoteChanges,

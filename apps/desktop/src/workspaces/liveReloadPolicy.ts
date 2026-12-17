@@ -83,19 +83,20 @@ export function isSoloPersonalLiveReloadAllowed(input: {
  * synced change never builds and runs unreviewed.
  */
 export function checkLiveReloadSourceProvenance(input: {
-  initial: boolean;
+  syncedOrPaused: boolean;
   matchesApproved: boolean;
   baselineRemoteChanges: number | undefined;
   beforeCaptureRemoteChanges: number | null;
   afterCaptureRemoteChanges: number | null;
 }): "allow" | "needs-review-latched" {
   const {
-    initial,
+    syncedOrPaused,
     matchesApproved,
     baselineRemoteChanges,
     beforeCaptureRemoteChanges,
     afterCaptureRemoteChanges,
   } = input;
+  const initial = baselineRemoteChanges === undefined;
   if (
     beforeCaptureRemoteChanges === null ||
     afterCaptureRemoteChanges === null ||
@@ -106,10 +107,10 @@ export function checkLiveReloadSourceProvenance(input: {
   ) {
     return "needs-review-latched";
   }
-  if (baselineRemoteChanges !== undefined && beforeCaptureRemoteChanges !== baselineRemoteChanges) {
+  if (!initial && beforeCaptureRemoteChanges !== baselineRemoteChanges) {
     return "needs-review-latched";
   }
-  if (initial && !matchesApproved && beforeCaptureRemoteChanges > 0) {
+  if (initial && !matchesApproved && (syncedOrPaused || beforeCaptureRemoteChanges > 0)) {
     return "needs-review-latched";
   }
   return "allow";

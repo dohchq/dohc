@@ -277,11 +277,12 @@ a solo synced personal home verified against the fresh relay roster), so no one
 else's edit runs unreviewed with the owner's access. Joined workspaces, received
 shares, and synced workspaces with any edit/admin member, edit link, or ended
 grant refuse live reload. In addition, every live-reload build checks the
-engine's `remoteChangesApplied` counter before and after capturing source:
-pre-existing unreviewed diffs on a workspace that has ever applied remote
-changes (including from a downgraded grant or revoked edit link) and any remote
-pull arriving during live reload latch `needs-review` so only locally authored
-edits after approval rebuild automatically. Each clean build of the saved source
+engine's `remoteChangesApplied` counter before and after capturing source: on
+any synced or paused-sync home (including pre-migration stores whose counter
+starts at zero), live reload starts only when the app matches its approved
+source and latches `needs-review` if a pre-existing unreviewed diff exists or if
+any remote pull arrives during live reload, so only locally authored edits after
+approval rebuild automatically. Each clean build of the saved source
 then runs in that view in a new session,
 with its own origin and policy, bound to the approved publication: every request
 still checks that approval. A build that needs different capabilities, outside

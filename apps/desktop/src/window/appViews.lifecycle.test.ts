@@ -18,6 +18,7 @@ import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
 import { type AppLaunchActions } from "../workspaces/localAppLaunch";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
+import { checkLiveReloadSourceProvenance } from "../workspaces/liveReloadPolicy";
 import { appNetworkDestination } from "../security/appNetworkGuard";
 import {
   appFileInside,
@@ -1031,61 +1032,89 @@ it("live reload moves the owner's Main tab to a new session for each clean build
   expect(sent()).toContainEqual({ kind: "approval-ended", viewId: "tab" });
 });
 
-it("latches needs-review when remote provenance blocks a live reload session so later local edits cannot bypass review", async () => {
+it("rebuilds the first local edit after an unchanged initial build, then latches needs-review once remote changes move", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   cleanups.push(async () => void vi.useRealTimers());
-  const seenBaselines: Array<number | undefined> = [];
-  const results: LiveLaunch[] = [
-    { kind: "unchanged", remoteChanges: 4 },
-    { kind: "needs-review", latch: true },
-  ];
-  const liveLaunch = vi.fn(
-    async (
-      input: Parameters<NonNullable<Parameters<typeof registerAppViews>[0]["liveLaunch"]>>[0],
-    ) => {
-      seenBaselines.push(input.baselineRemoteChanges);
+  let remoteChanges = 4;
+  let sourceRevision = "approved-rev";
+  const seenCalls: Array<{ after: string | undefined; baseline: number | undefined }> = [];
+  const f = fixture({
+    liveReloadAllowed: () => true,
+    liveLaunch: async (input) => {
+      seenCalls.push({ after: input.after, baseline: input.baselineRemoteChanges });
       input.onSelected(["app/main.tsx"]);
-      return results.shift() ?? { kind: "unchanged" as const };
+      const verdict = checkLiveReloadSourceProvenance({
+        syncedOrPaused: true,
+        matchesApproved: sourceRevision === "approved-rev",
+        baselineRemoteChanges: input.baselineRemoteChanges,
+        beforeCaptureRemoteChanges: remoteChanges,
+        afterCaptureRemoteChanges: remoteChanges,
+      });
+      if (verdict !== "allow") return { kind: "needs-review", latch: true };
+      if (sourceRevision === (input.after ?? "approved-rev")) {
+        return { kind: "unchanged", remoteChanges };
+      }
+      return {
+        kind: "launched",
+        launch: (await f.launch(undefined, "approved", {})) as never,
+        sourceRevision,
+        remoteChanges,
+      };
     },
-  );
-  const f = fixture({ liveLaunch, liveReloadAllowed: () => true });
+  });
   const opened = (await f.open("latched", true)) as { url: string };
   f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
-  app.emit(
-    "web-contents-created",
-    {},
-    Object.assign(new EventEmitter(), {
-      id: nextId++,
-      hostWebContents: f.owner,
-      session: f.isolated,
-      getType: () => "webview",
-      isDestroyed: () => false,
-      close: vi.fn(),
-      setWindowOpenHandler: vi.fn(),
-      setWebRTCIPHandlingPolicy: vi.fn(),
-      loadURL: vi.fn(async () => {}),
-      navigationHistory: { clear: vi.fn() },
-      debugger: fakeDebugger(),
-    }),
-  );
+  const guest = Object.assign(new EventEmitter(), {
+    id: nextId++,
+    hostWebContents: f.owner,
+    session: f.isolated,
+    getType: () => "webview",
+    isDestroyed: () => false,
+    close: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
+    loadURL: vi.fn(async () => {}),
+    navigationHistory: { clear: vi.fn() },
+    debugger: fakeDebugger(),
+  });
+  app.emit("web-contents-created", {}, guest);
 
+  // 1. Initial turn-on matches approved source and records baseline = 4 while live.revision stays undefined.
   await f.invoke({ action: "liveReload", workspaceId: "w", viewId: "latched", on: true });
   await vi.advanceTimersByTimeAsync(0);
-  expect(seenBaselines).toEqual([undefined]);
+  expect(seenCalls).toEqual([{ after: undefined, baseline: undefined }]);
+  expect(guest.loadURL).not.toHaveBeenCalled();
 
-  // First file change triggers a build with baselineRemoteChanges = 4, which latches needs-review.
+  // 2. First local save arrives with after = undefined and baseline = 4 -> MUST rebuild, not latch!
+  sourceRevision = "local-edit-1";
   f.manager.filesChanged("w", ["app/main.tsx"]);
   await vi.advanceTimersByTimeAsync(300);
-  expect(seenBaselines).toEqual([undefined, 4]);
+  expect(seenCalls).toEqual([
+    { after: undefined, baseline: undefined },
+    { after: undefined, baseline: 4 },
+  ]);
+  expect(guest.loadURL).toHaveBeenCalledOnce();
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    kind: "live-reloaded",
+    viewId: "latched",
+  });
+
+  // 3. A remote sync change arrives (remoteChanges -> 5) -> latches needs-review.
+  remoteChanges = 5;
+  sourceRevision = "remote-edit-2";
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(seenCalls).toHaveLength(3);
   expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
     kind: "live-needs-review",
     viewId: "latched",
   });
 
-  // A subsequent local edit on top of the latched state does not even invoke liveLaunch again.
+  // 4. Subsequent local edit on top of the latched state does not invoke liveLaunch again.
+  sourceRevision = "local-edit-3";
   f.manager.filesChanged("w", ["app/main.tsx"]);
   await vi.advanceTimersByTimeAsync(300);
-  expect(liveLaunch).toHaveBeenCalledTimes(2);
+  expect(seenCalls).toHaveLength(3);
   expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
     kind: "live-needs-review",
     viewId: "latched",

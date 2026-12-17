@@ -377,10 +377,10 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
 });
 
 describe("checkLiveReloadSourceProvenance", () => {
-  it("allows pre-existing local diffs when zero remote changes have ever been applied", () => {
+  it("allows pre-existing local diffs only on never-synced local homes with zero remote changes", () => {
     expect(
       checkLiveReloadSourceProvenance({
-        initial: true,
+        syncedOrPaused: false,
         matchesApproved: false,
         baselineRemoteChanges: undefined,
         beforeCaptureRemoteChanges: 0,
@@ -389,10 +389,19 @@ describe("checkLiveReloadSourceProvenance", () => {
     ).toBe("allow");
   });
 
-  it("refuses and latches pre-existing unreviewed diffs when remote changes exist (covering downgraded Edit->View grants and revoked Edit links)", () => {
+  it("refuses and latches pre-existing unreviewed diffs on synced or paused homes even when remoteChangesApplied is 0 (covering upgraded pre-migration stores, downgraded Edit->View grants, and revoked Edit links)", () => {
     expect(
       checkLiveReloadSourceProvenance({
-        initial: true,
+        syncedOrPaused: true,
+        matchesApproved: false,
+        baselineRemoteChanges: undefined,
+        beforeCaptureRemoteChanges: 0,
+        afterCaptureRemoteChanges: 0,
+      }),
+    ).toBe("needs-review-latched");
+    expect(
+      checkLiveReloadSourceProvenance({
+        syncedOrPaused: true,
         matchesApproved: false,
         baselineRemoteChanges: undefined,
         beforeCaptureRemoteChanges: 3,
@@ -401,19 +410,20 @@ describe("checkLiveReloadSourceProvenance", () => {
     ).toBe("needs-review-latched");
   });
 
-  it("allows starting from approved source on a multi-device owner workspace and rebuilding subsequent local edits", () => {
+  it("allows starting from approved source on synced/paused homes and rebuilding the very first local edit once baseline is captured", () => {
     expect(
       checkLiveReloadSourceProvenance({
-        initial: true,
+        syncedOrPaused: true,
         matchesApproved: true,
         baselineRemoteChanges: undefined,
         beforeCaptureRemoteChanges: 5,
         afterCaptureRemoteChanges: 5,
       }),
     ).toBe("allow");
+    // First local save arrives with baselineRemoteChanges = 5 (even while live.revision is still undefined).
     expect(
       checkLiveReloadSourceProvenance({
-        initial: false,
+        syncedOrPaused: true,
         matchesApproved: false,
         baselineRemoteChanges: 5,
         beforeCaptureRemoteChanges: 5,
@@ -425,7 +435,7 @@ describe("checkLiveReloadSourceProvenance", () => {
   it("refuses and latches if remote changes arrive mid-session, during capture, or cannot be read", () => {
     expect(
       checkLiveReloadSourceProvenance({
-        initial: false,
+        syncedOrPaused: true,
         matchesApproved: false,
         baselineRemoteChanges: 5,
         beforeCaptureRemoteChanges: 6,
@@ -434,7 +444,7 @@ describe("checkLiveReloadSourceProvenance", () => {
     ).toBe("needs-review-latched");
     expect(
       checkLiveReloadSourceProvenance({
-        initial: false,
+        syncedOrPaused: true,
         matchesApproved: false,
         baselineRemoteChanges: 5,
         beforeCaptureRemoteChanges: 5,
@@ -443,7 +453,7 @@ describe("checkLiveReloadSourceProvenance", () => {
     ).toBe("needs-review-latched");
     expect(
       checkLiveReloadSourceProvenance({
-        initial: true,
+        syncedOrPaused: true,
         matchesApproved: true,
         baselineRemoteChanges: undefined,
         beforeCaptureRemoteChanges: null,
