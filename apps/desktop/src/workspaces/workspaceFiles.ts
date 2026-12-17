@@ -928,11 +928,11 @@ async function copyWithoutOverwrite(
 // never wire renderer input straight into here as strings.
 // `skips` holds what the drag-in screen already left out.
 // The size of a file over `maxFileBytes`, or null. A file this can't read is
-// left for the copy to report.
-async function sizeOverLimit(path: string, maxFileBytes: number | undefined) {
+// left for the copy to report. A picked file's link is followed, as its copy is.
+async function sizeOverLimit(path: string, maxFileBytes: number | undefined, follow = false) {
   if (maxFileBytes === undefined) return null;
   try {
-    const info = await lstat(path);
+    const info = await (follow ? stat(path) : lstat(path));
     return info.isFile() && info.size > maxFileBytes ? info.size : null;
   } catch {
     return null;
@@ -962,7 +962,7 @@ export async function copyIntoWorkspace(
       continue;
     }
     if (typeof source === "string" || source.entries === null) {
-      const bytes = await sizeOverLimit(sourcePath, maxFileBytes);
+      const bytes = await sizeOverLimit(sourcePath, maxFileBytes, typeof source === "string");
       if (bytes !== null) {
         skips.add(name, "too-large-for-canvas", bytes);
         continue;

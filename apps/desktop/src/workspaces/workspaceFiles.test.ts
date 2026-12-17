@@ -376,6 +376,7 @@ describe("copyIntoWorkspace", () => {
     await writeFile(join(outside, "scan.pdf"), "");
     await truncate(join(outside, "scan.pdf"), big);
     await writeFile(join(outside, "note.md"), "fine");
+    await symlink(join(outside, "scan.pdf"), join(outside, "alias.pdf"), "file");
     await mkdir(join(outside, "Fair"));
     await writeFile(join(outside, "Fair", "video.mov"), "");
     await truncate(join(outside, "Fair", "video.mov"), big);
@@ -383,17 +384,21 @@ describe("copyIntoWorkspace", () => {
 
     const picked = await copyIntoWorkspace(
       root,
-      [join(outside, "scan.pdf"), join(outside, "note.md")],
+      [join(outside, "scan.pdf"), join(outside, "alias.pdf"), join(outside, "note.md")],
       undefined,
       undefined,
       MAX_CANVAS_FILE_BYTES,
     );
     expect(picked).toEqual({
       imported: ["note.md"],
-      skipped: 1,
-      skippedSources: [{ path: "scan.pdf", reason: "too-large-for-canvas", bytes: big }],
+      skipped: 2,
+      skippedSources: [
+        { path: "scan.pdf", reason: "too-large-for-canvas", bytes: big },
+        { path: "alias.pdf", reason: "too-large-for-canvas", bytes: big },
+      ],
     });
     expect(existsSync(join(root, "scan.pdf"))).toBe(false);
+    expect(existsSync(join(root, "alias.pdf"))).toBe(false);
 
     const dropped = await importDroppedPaths(
       root,

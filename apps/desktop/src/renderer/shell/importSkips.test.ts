@@ -22,10 +22,12 @@ describe("a file too large for a canvas", () => {
     ]);
   });
 
-  it("never shows a size that reads as the limit", () => {
+  it("shows a size that rounds to the limit in bytes", () => {
     const { lines } = importSkipLines(1, [
-      { path: "scan.pdf", reason: "too-large-for-canvas", bytes: 10 * 1024 * 1024 + 30_000 },
+      { path: "scan.pdf", reason: "too-large-for-canvas", bytes: 10 * 1024 * 1024 + 1 },
     ]);
-    expect(lines[0]).toContain("scan.pdf is 10.03 MB");
+    expect(lines[0]).toContain(
+      "scan.pdf is 10,485,761 bytes, and a canvas holds files up to 10 MB",
+    );
   });
 });

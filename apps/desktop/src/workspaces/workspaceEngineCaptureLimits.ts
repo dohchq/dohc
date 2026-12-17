@@ -21,12 +21,11 @@ export const MAX_CANVAS_FILE_BYTES = Math.min(
   MAX_ENGINE_CAPTURE_BINARY_BYTES,
 );
 
-// A file's size beside a limit, with a second decimal when one would read as
-// the limit itself.
+// A file's size beside a limit. A size that rounds to the limit shows in bytes.
 function sizeOver(bytes: number, limit: number): string {
   const shown = formatSize(bytes);
-  return shown === formatSize(limit) || shown === `${limit / BYTES_PER_MB}.0 MB`
-    ? `${(bytes / BYTES_PER_MB).toFixed(2)} MB`
+  return shown === `${(limit / BYTES_PER_MB).toFixed(1)} MB`
+    ? `${bytes.toLocaleString("en-US")} bytes`
     : shown;
 }
 
