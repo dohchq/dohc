@@ -99,17 +99,17 @@ it.each(["text"])("replays a keyed %s restore without reversing a later edit", a
     expectedHeadMomentId: changed.moment.id,
     requestId: "restore/saved-session-file",
   };
-  const first = await engine.restoreFileToBeforeMoment(changed.moment.id, RESTORER, options);
+  const first = await engine.tryRestoreFileToBeforeMoment(changed.moment.id, RESTORER, options);
   const newer = await store.writeTextFile({ ...target, text: "teammate" });
   await write(root, target.path, "teammate");
   await expect(
-    engine.restoreFileToBeforeMoment(changed.moment.id, RESTORER, {
+    engine.tryRestoreFileToBeforeMoment(changed.moment.id, RESTORER, {
       ...options,
       requestId: "another-session",
     }),
-  ).rejects.toMatchObject({ name: "RestoreHeadChangedError" });
+  ).resolves.toEqual({ kind: "changed" });
   expect(
-    await engine.restoreFileToBeforeMoment(
+    await engine.tryRestoreFileToBeforeMoment(
       changed.moment.id,
       { kind: "human", humanId: "another-owner" },
       options,

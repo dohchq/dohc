@@ -2,6 +2,7 @@ import { readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { waitForPathMoments } from "./waitForPathMoments";
+import { RESTORE_REFUSAL_WORDS } from "../ipc/errorWords";
 import { engine, openRealCapture } from "./workspaceEngineCaptureRust.fixture";
 
 it.skipIf(engine.missing)(
@@ -61,7 +62,7 @@ it.skipIf(engine.missing)(
       await waitForPathMoments(capture, path, 4);
 
       await expect(capture.restoreFileToBeforeMoment(original!.id, person)).rejects.toThrow(
-        "A different file now uses this path",
+        RESTORE_REFUSAL_WORDS["path-collision"],
       );
       expect(await readFile(file, "utf8")).toBe("Sunday at two\n");
       const removed = await capture.restoreFileToBeforeMoment(replacement!.id, person);

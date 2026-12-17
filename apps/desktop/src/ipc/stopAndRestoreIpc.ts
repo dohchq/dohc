@@ -17,18 +17,17 @@ import {
 } from "@dohc/automation-executor/automation-run-store";
 import type { ServerRuns } from "../automations/serverRuns";
 import {
-  LiveDocumentMutationError,
   LivePageOwnedError,
-  RestoreFolderInUseError,
-  RestoreHeadChangedError,
-  RestoreLocalChangesError,
   RestorePolicyRefusalError,
+  type RestoreOutcome,
+  type RestoreRefusal,
   type WorkspaceEngineCapture,
 } from "../workspaces/workspaceEngineCapture";
 import {
   restoreDirectWrites,
   UndoRunsStopped,
   type DirectWriteFile,
+  type StopAndRestoreDependencies,
   type UndoneRuns,
 } from "../workspaces/stopAndRestore";
 import type { LocalPersonAuthor } from "../workspaces/desktopRecordEdits";
@@ -43,7 +42,12 @@ import {
 } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 import { registerOperations } from "./operationTable";
-import { isSharedLiveFileRefusal, readError, sharedLiveRestoreDetail } from "./errorWords";
+import {
+  isSharedLiveFileRefusal,
+  readError,
+  RESTORE_REFUSAL_WORDS,
+  sharedLiveRestoreDetail,
+} from "./errorWords";
 import { createOwnerRelayShareHandler } from "./ownerRelayShareHandler";
 import { isLiveStopWaiting, liveStopWaitingError } from "./liveEditingStop";
 import { isOwnerReleaseWaiting } from "../workspaces/ownerLiveStop";
@@ -89,6 +93,33 @@ function refusalDetail(error: Error): string {
   return error instanceof RestorePolicyRefusalError
     ? (readError(error).words ?? error.message)
     : error.message;
+}
+
+type RefusalAnswer = Extract<
+  Awaited<ReturnType<StopAndRestoreDependencies["restore"]>>,
+  { kind: "refused" | "rules-unreadable" }
+>;
+
+// Stop and restore's answer for a refusal other than a changed file or a shared folder.
+function stopAndRestoreRefusal(
+  refusal: Exclude<RestoreRefusal, { kind: "changed" | "folder-in-use" }>,
+): RefusalAnswer {
+  if (refusal.kind !== "refused")
+    return { kind: "refused", detail: RESTORE_REFUSAL_WORDS[refusal.kind] };
+  const { error } = refusal;
+  if (error instanceof RestorePolicyRefusalError && error.reason === "policy-unreadable")
+    return { kind: "rules-unreadable", unreadable: [...error.unreadable] };
+  return {
+    kind: "refused",
+    detail: refusalDetail(error),
+    ...(error instanceof SyncedDeletionRevivalError
+      ? { refusal: "synced-deletion" as const }
+      : error instanceof LivePageOwnedError
+        ? { refusal: "live-page-owned" as const }
+        : isSharedLiveFileRefusal(error)
+          ? { refusal: "shared-live" as const }
+          : {}),
+  };
 }
 
 // Stop and restore (ADR 0013) in main. The renderer names a person or an
@@ -195,7 +226,7 @@ export function registerStopAndRestoreIpc<
       WorkspaceEngineCapture,
       | "readMoment"
       | "listObjectMomentsAfter"
-      | "restoreFileToBeforeMoment"
+      | "tryRestoreFileToBeforeMoment"
       | "findRestoreReceipt"
       | "publicationApplied"
     >;
@@ -943,9 +974,9 @@ export function registerStopAndRestoreIpc<
               },
               reviewPath: (path) =>
                 dependencies.hasOtherWorkspaceWindow?.(event.sender, workspaceId)
-                  ? "Open in another window. Close that window and try again."
+                  ? RESTORE_REFUSAL_WORDS["other-window"]
                   : input.reviewPaths?.includes(path)
-                    ? "Changed on this device since the last saved version."
+                    ? RESTORE_REFUSAL_WORDS["local-changes"]
                     : null,
               moment: async (momentId) => {
                 const detail = await capture.readMoment(momentId);
@@ -961,54 +992,17 @@ export function registerStopAndRestoreIpc<
                 capture.listObjectMomentsAfter(objectId, momentId),
               assertCurrent: () => operation.assertCurrent(),
               restore: async (momentId, expectedHeadMomentId, aloneInFolder) => {
-                try {
-                  const { path, restoredMomentId } = await capture.restoreFileToBeforeMoment(
-                    momentId,
-                    person,
-                    {
-                      requestId: restoreRequestId(id, momentId),
-                      expectedHeadMomentId,
-                      ...(aloneInFolder ? { aloneInFolder: true } : {}),
-                    },
-                  );
+                const outcome = await capture.tryRestoreFileToBeforeMoment(momentId, person, {
+                  requestId: restoreRequestId(id, momentId),
+                  expectedHeadMomentId,
+                  ...(aloneInFolder ? { aloneInFolder: true } : {}),
+                });
+                if (outcome.kind === "restored") {
+                  const { path, restoredMomentId } = outcome;
                   return { kind: "restored", receipt: { path, restoredMomentId } };
-                } catch (error) {
-                  if (error instanceof RestoreHeadChangedError) return { kind: "changed" };
-                  if (error instanceof RestoreLocalChangesError)
-                    return { kind: "refused", detail: error.message };
-                  if (error instanceof RestoreFolderInUseError) return { kind: "folder-in-use" };
-                  if (
-                    error instanceof RestorePolicyRefusalError &&
-                    error.reason === "policy-unreadable"
-                  ) {
-                    return { kind: "rules-unreadable", unreadable: [...error.unreadable] };
-                  }
-                  if (error instanceof LiveDocumentMutationError && isSharedLiveFileRefusal(error))
-                    return {
-                      kind: "refused",
-                      detail: refusalDetail(error),
-                      refusal: "shared-live",
-                    };
-                  if (error instanceof LivePageOwnedError)
-                    return {
-                      kind: "refused",
-                      detail: refusalDetail(error),
-                      refusal: "live-page-owned",
-                    };
-                  if (
-                    error instanceof LiveDocumentMutationError ||
-                    error instanceof RestorePolicyRefusalError ||
-                    error instanceof SyncedDeletionRevivalError
-                  )
-                    return {
-                      kind: "refused",
-                      detail: refusalDetail(error),
-                      ...(error instanceof SyncedDeletionRevivalError
-                        ? { refusal: "synced-deletion" as const }
-                        : {}),
-                    };
-                  throw error;
                 }
+                if (outcome.kind === "changed" || outcome.kind === "folder-in-use") return outcome;
+                return stopAndRestoreRefusal(outcome);
               },
               stopLiveEditing: async (path, objectId) => {
                 try {
@@ -1158,53 +1152,45 @@ export function registerStopAndRestoreIpc<
         paths.set(receipt.restoredMomentId, receipt.path);
       for (const momentId of [...ids].reverse()) {
         operation.assertCurrent();
-        let path: string | undefined;
-        try {
-          const detail = await capture.readMoment(momentId);
-          path = detail?.moment.path;
-          if (dependencies.hasOtherWorkspaceWindow?.(event.sender, operation.workspace.workspaceId))
-            throw new RestoreLocalChangesError(
-              path ?? "",
-              "Open in another window. Close that window and try again.",
-            );
-          if (path && input.reviewPaths?.includes(path)) throw new RestoreLocalChangesError(path);
-          const receipt = await capture.restoreFileToBeforeMoment(momentId, person, {
-            expectedHeadMomentId: momentId,
-            requestId: restoreRequestId(`undo:${operation.workspace.workspaceId}`, momentId),
-          });
+        const path = (await capture.readMoment(momentId))?.moment.path;
+        const outcome: RestoreOutcome = dependencies.hasOtherWorkspaceWindow?.(
+          event.sender,
+          operation.workspace.workspaceId,
+        )
+          ? { kind: "other-window" }
+          : path && input.reviewPaths?.includes(path)
+            ? { kind: "local-changes" }
+            : await capture.tryRestoreFileToBeforeMoment(momentId, person, {
+                expectedHeadMomentId: momentId,
+                requestId: restoreRequestId(`undo:${operation.workspace.workspaceId}`, momentId),
+              });
+        if (outcome.kind === "restored") {
+          const { path: restoredPath, restoredMomentId } = outcome;
           await receipts.add({
             momentId,
             kind: "restored",
-            receipt: { path: receipt.path, restoredMomentId: receipt.restoredMomentId },
+            receipt: { path: restoredPath, restoredMomentId },
           });
-        } catch (error) {
-          if (
-            !(
-              error instanceof RestorePolicyRefusalError ||
-              error instanceof LiveDocumentMutationError ||
-              error instanceof SyncedDeletionRevivalError ||
-              error instanceof RestoreHeadChangedError ||
-              error instanceof RestoreLocalChangesError ||
-              error instanceof RestoreFolderInUseError
-            )
-          )
-            throw error;
-          await receipts.add(
-            error instanceof RestorePolicyRefusalError && error.reason === "policy-unreadable"
-              ? { momentId, kind: "rules-unreadable", unreadable: [...error.unreadable] }
-              : {
-                  momentId,
-                  kind: "refused",
-                  detail:
-                    path && isSharedLiveFileRefusal(error)
-                      ? sharedLiveRestoreDetail(path)
-                      : refusalDetail(error).slice(0, 500),
-                  ...(error instanceof SyncedDeletionRevivalError
-                    ? { refusal: "synced-deletion" as const }
-                    : {}),
-                },
-          );
+          continue;
         }
+        const answer: RefusalAnswer =
+          outcome.kind === "changed" || outcome.kind === "folder-in-use"
+            ? { kind: "refused", detail: RESTORE_REFUSAL_WORDS[outcome.kind] }
+            : stopAndRestoreRefusal(outcome);
+        // Undo's saved answer names only a synced deletion, within 500 characters.
+        await receipts.add(
+          answer.kind === "rules-unreadable"
+            ? { momentId, ...answer }
+            : {
+                momentId,
+                kind: "refused",
+                detail:
+                  path && answer.refusal === "shared-live"
+                    ? sharedLiveRestoreDetail(path)
+                    : answer.detail.slice(0, 500),
+                ...(answer.refusal === "synced-deletion" ? { refusal: answer.refusal } : {}),
+              },
+        );
       }
       await receipts.flush();
       if (pending?.session?.undoingFiles && !pending.session.intents?.length) {
