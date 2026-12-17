@@ -53,7 +53,20 @@ export function CloudUsageRow(props: { sessionKey: string | null }) {
   });
   const usage = read.value;
   if (!usage) return null;
-  const full = usage.storageLimitBytes !== null && usage.storageBytes >= usage.storageLimitBytes;
+  const storageFull =
+    usage.storageLimitBytes !== null && usage.storageBytes >= usage.storageLimitBytes;
+  const homesFull = usage.workspaceLimit !== null && usage.workspaces >= usage.workspaceLimit;
+  const appsFull =
+    usage.publicationLimit !== null &&
+    usage.publicationLimit > 0 &&
+    usage.publications >= usage.publicationLimit;
+  const limitNotice = storageFull
+    ? PLAN_LIMIT_REACHED
+    : homesFull
+      ? "You've reached your plan's home limit. Your existing work stays readable and exportable."
+      : appsFull
+        ? "You've reached your plan's published app limit. Your existing work stays readable and exportable."
+        : null;
   const billingUrl = usage.billingUrl;
   return (
     <SettingRow
@@ -61,7 +74,7 @@ export function CloudUsageRow(props: { sessionKey: string | null }) {
       description={
         <span className="flex flex-col gap-1">
           <span data-testid="cloud-usage-summary">{usageSummary(usage)}</span>
-          {full ? <span data-testid="cloud-usage-limit">{PLAN_LIMIT_REACHED}</span> : null}
+          {limitNotice ? <span data-testid="cloud-usage-limit">{limitNotice}</span> : null}
         </span>
       }
       testId="settings-row-usage"
@@ -69,7 +82,11 @@ export function CloudUsageRow(props: { sessionKey: string | null }) {
       {billingUrl ? (
         <SecondaryButton
           data-testid="cloud-manage-plan"
-          onClick={() => void bridge().openExternalUrl({ url: billingUrl })}
+          onClick={() =>
+            void bridge()
+              .openExternalUrl({ url: billingUrl })
+              .catch(() => undefined)
+          }
           className="flex items-center gap-2"
         >
           <ExternalLink size={12} aria-hidden />

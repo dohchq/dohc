@@ -1,5 +1,6 @@
 import {
   commitHostedSettlement,
+  settlementCommitted,
   settlementReplacesUnacceptedSave,
   settlementResponseIdentifier,
 } from "./hostedSettlement";
@@ -7,6 +8,7 @@ import { admitIncomingWebhookOpsInTransaction } from "./incomingWebhooks";
 import { indexWorkReferenceSnapshot } from "./workReferenceSchema";
 import { registerWorkReferencesInTransaction, updateWorkReferenceScopes } from "./workReferences";
 import { type StorageContext } from "./context";
+import { assertAccountStorageQuota } from "./accountPlans";
 import { enforceWorkspaceIdentityInTransaction, assertWorkspaceQuota } from "./workspaces";
 import {
   type SyncRelayLogInput,
@@ -341,19 +343,49 @@ export function appendLogBatchInTransaction(
     newOps[index] = stored;
     deletedCopies.set(stored, tombstone.record);
   }
-  addedLogBytes = newOps.reduce(
-    (bytes, op) =>
-      bytes +
-      Buffer.byteLength(op.payloadJson) +
-      (op.admittedAuthorSnapshot === undefined
-        ? 0
-        : Buffer.byteLength(JSON.stringify(op.admittedAuthorSnapshot))) +
-      (op.settlementAdmission === undefined
-        ? 0
-        : Buffer.byteLength(JSON.stringify(op.settlementAdmission))),
+  const opBytes = (op: SyncRelayLogInput) =>
+    Buffer.byteLength(op.payloadJson) +
+    (op.admittedAuthorSnapshot === undefined
+      ? 0
+      : Buffer.byteLength(JSON.stringify(op.admittedAuthorSnapshot))) +
+    (op.settlementAdmission === undefined
+      ? 0
+      : Buffer.byteLength(JSON.stringify(op.settlementAdmission)));
+  const isDeleteMoment = (payloadJson: string) => {
+    try {
+      return asRecord(JSON.parse(payloadJson))?.operation === "delete";
+    } catch {
+      return false;
+    }
+  };
+  const isAccountQuotaExempt = (op: SyncRelayLogInput) => {
+    if (
+      op.settlementAdmission !== undefined ||
+      op.relayAdmission === "refused" ||
+      op.opKind === REFUSED_OP_KIND ||
+      op.opKind === MESSAGE_TOMBSTONE_OP_KIND ||
+      op.opKind === "conflict.resolve" ||
+      op.opKind === "workspace.init" ||
+      op.opKind.startsWith("live.audit.")
+    )
+      return true;
+    return (
+      op.opKind === "moment.append" &&
+      (settlementCommitted(op) ||
+        ydocRecovery(op.payloadJson) !== null ||
+        isDeleteMoment(op.payloadJson))
+    );
+  };
+  addedLogBytes = newOps.reduce((bytes, op) => bytes + opBytes(op), 0);
+  const accountAddedLogBytes = newOps.reduce(
+    (bytes, op) => (isAccountQuotaExempt(op) ? bytes : bytes + opBytes(op)),
     0,
   );
-  if (!input.quotaExempt) assertWorkspaceQuota(storage, input.workspaceId, addedLogBytes);
+  if (!input.quotaExempt) {
+    assertWorkspaceQuota(storage, input.workspaceId, addedLogBytes);
+    if (accountAddedLogBytes > 0)
+      assertAccountStorageQuota(storage, input.workspaceId, accountAddedLogBytes);
+  }
 
   // Data-integrity gate: a log op must never be made
   // durable while it references a blob the relay does not hold. The blob

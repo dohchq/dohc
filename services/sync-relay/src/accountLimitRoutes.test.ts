@@ -9,6 +9,7 @@ import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeleti
 import { ACCOUNT_LIMIT_MESSAGE, type AccountLimits } from "./storage/accountPlans";
 import type { StorageContext } from "./storage/context";
 import {
+  chatMessageAppend,
   claimWorkspace,
   closeTestStorages,
   json,
@@ -75,6 +76,8 @@ describe("account plan route", () => {
     expect(conflict.status).toBe(409);
     expect(await json(conflict)).toMatchObject({ code: "conflict", storedUpdatedAtMs: 10 });
     expect((await send("DELETE", undefined, { query: "?updatedAtMs=9" })).status).toBe(409);
+    expect((await send("DELETE", undefined, { query: "?updatedAtMs=10" })).status).toBe(409);
+    expect((await send("DELETE", undefined, { query: "?updatedAtMs=20" })).status).toBe(200);
     expect((await send("DELETE", undefined, { query: "?updatedAtMs=20" })).status).toBe(200);
     expect((await send("PUT", { ...plus, updatedAtMs: 15 })).status).toBe(409);
     expect(await json(await send("GET"))).toEqual({
@@ -105,6 +108,20 @@ describe("account plan route", () => {
       (await send("PUT", { ...plus, planName: "x".repeat(1100), updatedAtMs: 1 })).status,
     ).toBe(413);
     expect((await send("POST", { ...plus, updatedAtMs: 1 })).status).toBe(405);
+    // DELETE requires an explicit non-negative safe integer revision.
+    for (const [body, query] of [
+      [undefined, ""],
+      [undefined, "?updatedAtMs="],
+      [undefined, "?updatedAtMs=abc"],
+      [undefined, "?updatedAtMs=-1"],
+      ["null", ""],
+      [[], ""],
+      [{ updatedAtMs: null }, ""],
+      [{ updatedAtMs: "20" }, ""],
+      [{ updatedAtMs: 20, extra: true }, ""],
+    ] as const) {
+      expect((await send("DELETE", body, { query })).status).toBe(400);
+    }
   });
 
   it("tells billing a deleted account is gone, on every method", async () => {
@@ -114,7 +131,7 @@ describe("account plan route", () => {
     for (const [method, body] of [
       ["GET", undefined],
       ["PUT", { ...plus, updatedAtMs: 30 }],
-      ["DELETE", undefined],
+      ["DELETE", { updatedAtMs: 30 }],
     ] as const) {
       const response = await send(method, body);
       expect(response.status).toBe(404);
@@ -179,7 +196,7 @@ describe("account usage and refusals", () => {
     expect(await json(owner)).toEqual({
       ok: false,
       code: "quota_exceeded",
-      error: ACCOUNT_LIMIT_MESSAGE,
+      error: "This account has reached its storage limit.",
       limit: { scope: "account", unit: "bytes", limit: 400, actual: expect.any(Number) },
     });
     const recipient = await h(
@@ -197,13 +214,46 @@ describe("account usage and refusals", () => {
     expect(used).toBeLessThan(400);
   });
 
-  it("refuses a workspace past the account's limit, with the limit for its owner", async () => {
+  it("applies account storage limits to new chat appends while keeping maintenance ops working", async () => {
+    const { h } = await relay({ storageQuotaBytes: 512 });
+    const postLog = (originSeq: number, opKind: string, payload: Record<string, unknown>) =>
+      h(
+        request(
+          "owner",
+          "/sync/w/log",
+          jsonBody({
+            originId: "laptop",
+            ops: [{ originSeq, opKind, payload, recordedAtMs: 100 + originSeq }],
+          }),
+        ),
+      );
+    const chat = chatMessageAppend("m1", "t1", "x".repeat(600), { authorUserId: "owner" });
+    const blocked = await postLog(0, chat.opKind, chat.payload);
+    expect(blocked.status).toBe(413);
+    expect(await json(blocked)).toMatchObject({
+      code: "quota_exceeded",
+      error: "This account has reached its storage limit.",
+      limit: { scope: "account", unit: "bytes", limit: 512 },
+    });
+    // An exempt delete moment still succeeds even at/over the account storage cap.
+    const del = await postLog(0, "moment.append", {
+      objectId: "obj-1",
+      momentId: "m-del",
+      versionId: "main",
+      operation: "delete",
+      recordedAtMs: 101,
+    });
+    expect(del.status).toBe(200);
+  });
+
+  it("refuses a workspace past the account's limit, with a unit-specific message for its owner", async () => {
     const { h } = await relay({ maxWorkspaces: 1 });
     const response = await h(
       request("owner", "/sync/workspaces", jsonBody({ workspaceId: "second" })),
     );
     expect(response.status).toBe(413);
     expect(await json(response)).toMatchObject({
+      error: "This account has reached its home limit.",
       limit: { scope: "account", unit: "workspaces", limit: 1, actual: 1 },
     });
     await claimWorkspace(h, "owner", "w");

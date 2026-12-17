@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render as renderRow, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CloudAccountUsage, CloudAccountUsageResult } from "../../ipc/bridgeContract";
+import type { CloudAccountUsageResult } from "../../ipc/bridgeContract";
+import { CloudAccountUsage } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CloudUsageRow, PLAN_LIMIT_REACHED, formatStorage } from "./CloudUsageRow";
@@ -124,6 +125,21 @@ describe("the account usage row", () => {
       await first.promise;
     });
     expect(screen.getByTestId("cloud-usage-summary").textContent).toContain("1 of 3 homes");
+  });
+
+  it("shows a calm notice at home or app limits and rejects non-http billing URLs", async () => {
+    expect(
+      CloudAccountUsage.safeParse({ ...USAGE, billingUrl: "javascript:alert(1)" }).success,
+    ).toBe(false);
+    expect(
+      CloudAccountUsage.safeParse({ ...USAGE, billingUrl: "https://billing.example.test/" })
+        .success,
+    ).toBe(true);
+    bridgeMock.readServerAccountUsage.mockResolvedValueOnce(
+      available({ workspaces: 3, workspaceLimit: 3 }),
+    );
+    render(<CloudUsageRow sessionKey="relay|sam" />);
+    expect((await screen.findByTestId("cloud-usage-limit")).textContent).toContain("home limit");
   });
 });
 

@@ -39,6 +39,26 @@ async function readBody(request: Request): Promise<unknown> {
 }
 const tooLarge = new Error("too large");
 
+/** Reads a required DELETE revision from `?updatedAtMs=` or a JSON object body `{ updatedAtMs }`. */
+function parseDeleteUpdatedAtMs(url: URL, body: unknown): number | string {
+  const query = url.searchParams.get("updatedAtMs");
+  if (query !== null) {
+    if (!/^(?:0|[1-9]\d*)$/.test(query)) return "updatedAtMs must be a non-negative integer.";
+    const parsed = Number(query);
+    if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_MS)
+      return "updatedAtMs must be a non-negative integer.";
+    return parsed;
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body))
+    return "Send a JSON object.";
+  const fields = body as Record<string, unknown>;
+  if (Object.keys(fields).some((key) => key !== "updatedAtMs"))
+    return "DELETE accepts only updatedAtMs.";
+  const value = fields.updatedAtMs;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > MAX_MS)
+    return "updatedAtMs must be a non-negative integer.";
+  return value;
+}
 /** Reads a PUT body, or says what is wrong with it. */
 function parsePlan(body: unknown): StoredAccountPlan | string {
   if (body === null || typeof body !== "object" || Array.isArray(body))
@@ -106,11 +126,8 @@ export function createAccountPlanRoute(options: { storage: SyncRelayStorage; key
       if (typeof parsed === "string") return bad(parsed);
       plan = parsed;
     } else if (request.method === "DELETE") {
-      const given =
-        url.searchParams.get("updatedAtMs") ?? (body as { updatedAtMs?: unknown }).updatedAtMs;
-      const updatedAtMs = given === undefined ? Date.now() : Number(given);
-      if (!Number.isSafeInteger(updatedAtMs) || updatedAtMs < 0 || updatedAtMs > MAX_MS)
-        return bad("updatedAtMs must be a non-negative integer.");
+      const updatedAtMs = parseDeleteUpdatedAtMs(url, body);
+      if (typeof updatedAtMs === "string") return bad(updatedAtMs);
       plan = {
         planName: null,
         storageQuotaBytes: null,

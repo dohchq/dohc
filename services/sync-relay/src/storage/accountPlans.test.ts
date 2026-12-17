@@ -107,29 +107,57 @@ describe("account plans", () => {
     }
   });
 
-  it("lets a downgraded account read, sync history, and collect garbage, and pauses new uploads", async () => {
+  it("lets a downgraded account read, delete, settle, and collect garbage, and pauses new uploads and chat", async () => {
     const { storage, put, plan } = await account();
     plan("Plus", { storageQuotaBytes: 1000 }, 1);
     put("home", bytes("a", 400));
     put("work", bytes("b", 400));
     plan("Free", { storageQuotaBytes: 100 }, 2);
     expect(storage.getBlob("home", sha(bytes("a", 400)))).not.toBeNull();
-    const ops = await parseAuthenticatedLogOps(
+    // Exempt maintenance ops (file delete, settlement audit) still succeed when over storage quota.
+    const deleteOps = await parseAuthenticatedLogOps(
       [
         {
           originSeq: 0,
-          opKind: "ydoc.update",
-          payload: { authorContext: { kind: "account", accountId: "ana" } },
+          opKind: "moment.append",
+          payload: {
+            objectId: "obj-1",
+            momentId: "mom-del-1",
+            versionId: "main",
+            operation: "delete",
+            recordedAtMs: 1,
+          },
           recordedAtMs: 1,
         },
       ],
       "ana",
       () => "ana@dohc.test",
     );
-    storage.appendLogBatch({ workspaceId: "home", originId: "laptop", ops });
+    storage.appendLogBatch({ workspaceId: "home", originId: "laptop", ops: deleteOps });
     expect(
       storage.fetchLogPage({ workspaceId: "home", sinceRelaySeq: 0, limit: 10 }).rows,
     ).toHaveLength(1);
+    // New content-bearing chat ops are refused once the account is over its storage quota.
+    const chatOps = await parseAuthenticatedLogOps(
+      [
+        {
+          originSeq: 1,
+          opKind: "chat.message.append",
+          payload: {
+            threadId: "t1",
+            messageId: "m1",
+            body: "x".repeat(200),
+            authorContext: { kind: "account", accountId: "ana" },
+          },
+          recordedAtMs: 2,
+        },
+      ],
+      "ana",
+      () => "ana@dohc.test",
+    );
+    expect(() =>
+      storage.appendLogBatch({ workspaceId: "home", originId: "laptop", ops: chatOps }),
+    ).toThrow(SyncRelayQuotaExceededError);
     expect(() => put("home", bytes("c", 10))).toThrow(SyncRelayQuotaExceededError);
     await storage.collectUnreferencedBlobs("work", { nowMs: Number.MAX_SAFE_INTEGER });
     expect(storage.getBlob("work", sha(bytes("b", 400)))).toBeNull();
@@ -160,6 +188,10 @@ describe("account plans", () => {
       ok: false,
       storedUpdatedAtMs: 10,
     });
+    // Equal-revision cancellation cannot overwrite a live plan at the same timestamp.
+    expect(plan(null, {}, 10)).toEqual({ ok: false, storedUpdatedAtMs: 10 });
+    expect(plan(null, {}, 20)).toMatchObject({ ok: true });
+    // Repeating the identical tombstone at the same timestamp is idempotent.
     expect(plan(null, {}, 20)).toMatchObject({ ok: true });
     expect(readAccountUsage(storage, "ana")).toMatchObject({
       planName: null,

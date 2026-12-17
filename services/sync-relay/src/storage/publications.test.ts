@@ -1379,4 +1379,100 @@ describe("the account's publication limit", () => {
       f.storage.reactivateAppPublication({ ...read, expectedAuthorityRevision: 2, nowMs: 40 }),
     );
   });
+
+  it("frees publication quota when a link is rotated or revoked, or when workspace membership ends", () => {
+    const f = fixture({ maxPublications: 1 });
+    f.storage.createLinkGrant({
+      grant: {
+        grantId: "link-g",
+        shareId: owner.shareId,
+        principalKind: "link",
+        principalUserId: null,
+        principalEmail: null,
+        access: "view",
+        generation: 1,
+        status: "active",
+        createdAtMs: 2,
+        revokedAtMs: null,
+        parentGrantId: null,
+      },
+      credential: {
+        credentialId: "cred-1",
+        grantId: "link-g",
+        secretHash: "1".repeat(64),
+        secretSealed: null,
+        generation: 1,
+        mintedAtMs: 2,
+        retiredAtMs: null,
+      },
+    });
+    const linkOwner = { ...owner, grantId: "link-g", generation: 1 };
+    f.storage.publishAppPublication(app("app", linkOwner));
+    expect(usage(f)).toBe(1);
+    // Rotating the link supersedes generation 1 so republishing on generation 2 fits the limit.
+    const rotated = f.storage.rotateLinkGrant({
+      shareId: owner.shareId,
+      grantId: "link-g",
+      rotatedAtMs: 20,
+      expectedDependentGrantIds: [],
+      guard: () => {},
+      mintCredential: () => ({
+        credentialId: "cred-2",
+        secretHash: "2".repeat(64),
+        secretSealed: null,
+      }),
+    });
+    expect(rotated.ok).toBe(true);
+    if (!rotated.ok) throw new Error("expected rotateLinkGrant to succeed");
+    expect(rotated.grant.generation).toBe(2);
+    expect(usage(f)).toBe(0);
+    f.storage.publishAppPublication(
+      app("app", { ...linkOwner, generation: rotated.grant.generation }),
+    );
+    expect(usage(f)).toBe(1);
+    // Revoking the grant frees the slot for a replacement share.
+    f.storage.revokeShareGrant({
+      shareId: owner.shareId,
+      grantId: "link-g",
+      revokedAtMs: 30,
+    });
+    expect(usage(f)).toBe(0);
+    const second = addShare(f.storage, "w", "second");
+    f.storage.publishAppPublication(app("app", { ...owner, ...second, generation: 1 }));
+    expect(usage(f)).toBe(1);
+    // Revoking the whole share frees the slot too.
+    f.storage.revokeShare(second.shareId, 40);
+    expect(usage(f)).toBe(0);
+    // A Workspace Publication counts while membership is active and stops counting once membership ends.
+    const invited = f.storage.members.invite({
+      workspaceId: "w",
+      actorUserId: "owner",
+      workspaceName: "Team",
+      email: "member@dohc.test",
+      recipientUserId: "reader",
+      newMemberId: () => "mem-1",
+      newGrantId: () => "mem-grant-1",
+      newShareId: () => "ws-share-1",
+      nowMs: 50,
+    });
+    expect(invited.ok).toBe(true);
+    const base = request("app");
+    f.storage.publishAppPublication({
+      workspaceId: "w",
+      shareId: "ws-share-1",
+      ownerUserId: "owner",
+      candidate: base.candidate,
+      blobs: base.blobs,
+      limits,
+      nowMs: 51,
+    });
+    expect(usage(f)).toBe(1);
+    const ended = f.storage.members.end({
+      workspaceId: "w",
+      actorUserId: "owner",
+      nowMs: 60,
+    });
+    expect(ended.ok).toBe(true);
+    expect(usage(f)).toBe(0);
+  });
 });

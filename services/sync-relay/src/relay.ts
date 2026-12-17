@@ -474,9 +474,10 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
         key: options.publicationFeedKey,
       })
     : undefined;
-  const accountPlans = accounts.accountPlanKey
-    ? createAccountPlanRoute({ storage, key: accounts.accountPlanKey })
-    : undefined;
+  const accountPlans =
+    (accounts.accountPlanKey?.length ?? 0) >= 32
+      ? createAccountPlanRoute({ storage, key: accounts.accountPlanKey! })
+      : undefined;
   const fetchHandler = async (request: Request): Promise<Response> => {
     const entry = relayEntryPattern(
       request.headers.get("authorization"),

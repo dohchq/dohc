@@ -356,7 +356,13 @@ export function CloudSyncSettings(props: {
       ) : (
         connectRow
       )}
-      {status.connected ? <CloudUsageRow sessionKey={status.sessionKey ?? null} /> : null}
+      {status.connected ? (
+        <CloudUsageRow
+          sessionKey={
+            status.sessionKey ? `${status.sessionKey}|${sync.workspaceSynced ? "1" : "0"}` : null
+          }
+        />
+      ) : null}
       {phoneServer ? <PhoneConnectRow serverOrigin={phoneServer} /> : null}
       {/* Main refuses to enroll a shared view: it syncs through its share. */}
       {props.sharedView ? null : (

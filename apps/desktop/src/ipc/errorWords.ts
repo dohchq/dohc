@@ -184,7 +184,7 @@ const ENGINE_CODE_WORDS = {
   SHARE_OPERATION_REJECTED: "This change is outside what was shared.",
   PAYLOAD_TOO_LARGE: TOO_LARGE,
   QUOTA_EXCEEDED:
-    "This reached a limit on your server. Your existing work stays readable and exportable, and new uploads are paused.",
+    "This reached a limit on your server. Your existing work stays readable and exportable.",
   RELAY_NO_PROGRESS: UNREADABLE_ANSWER,
   BLOB_MISSING: CONTENT_MISSING,
   BLOB_REFERENCE_MISSING: CONTENT_MISSING,

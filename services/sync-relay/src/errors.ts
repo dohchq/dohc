@@ -263,12 +263,21 @@ export function errorBody(code: RelayErrorCode): Response {
  * is unexpected (SQLite, the auth database): the server log shows only its
  * `serverLogLine` and `serverLogSite`, and the answer is a generic 500, never its message.
  */
+function ownerQuotaMessage(limit: QuotaLimit, fallback: string): string {
+  if (limit.scope !== "account") return fallback;
+  if (limit.unit === "bytes") return "This account has reached its storage limit.";
+  if (limit.unit === "workspaces") return "This account has reached its home limit.";
+  return limit.limit === 0
+    ? "Publishing apps is not enabled on this plan."
+    : "This account has reached its published app limit.";
+}
+
 export function errorResponse(error: unknown, { owner = false } = {}): Response {
   if (error instanceof RelayError) {
     return jsonResponse(
       {
         ok: false,
-        error: error.message,
+        error: owner && error.limit ? ownerQuotaMessage(error.limit, error.message) : error.message,
         code: error.code,
         ...(error.sessionHost === undefined ? {} : { sessionHost: error.sessionHost }),
         ...(error.path === undefined ? {} : { path: error.path }),

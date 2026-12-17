@@ -4389,7 +4389,14 @@ export const CloudAccountUsage = z.object({
   workspaceLimit: USAGE_COUNT.nullable(),
   publications: USAGE_COUNT,
   publicationLimit: USAGE_COUNT.nullable(),
-  billingUrl: z.string().url().nullable(),
+  billingUrl: z
+    .string()
+    .url()
+    .refine((value) => {
+      const protocol = new URL(value).protocol;
+      return protocol === "https:" || protocol === "http:";
+    }, "billingUrl must use http or https")
+    .nullable(),
 });
 export type CloudAccountUsage = z.infer<typeof CloudAccountUsage>;
 

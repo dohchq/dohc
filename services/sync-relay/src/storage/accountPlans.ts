@@ -52,12 +52,24 @@ export const ACCOUNT_STORAGE_BYTES_SQL =
 const WORKSPACES_SQL = `SELECT count(*) AS n FROM sync_relay_workspaces w WHERE w.owner_user_id=?
   AND NOT EXISTS (SELECT 1 FROM sync_relay_intake_scopes i WHERE i.workspace_id=w.workspace_id)`;
 // Each app live on a link or to workspace members counts once, however many versions it keeps.
-// A phone-only Owner Publication, a member's app and an app the operator took down don't count.
+// A phone-only Owner Publication, a member's app, a revoked/rotated grant, an ended membership
+// and an app the operator took down don't count.
 const PUBLICATIONS_SQL = `SELECT count(*) AS n FROM (SELECT DISTINCT p.workspace_id,p.audience,p.share_id,p.grant_id,p.grant_generation,
     CASE WHEN json_valid(CAST(b.content AS TEXT)) THEN json_extract(CAST(b.content AS TEXT),'$.appRoot') END
   FROM sync_relay_app_publications p
   JOIN sync_relay_blobs b ON b.workspace_id=p.workspace_id AND b.sha256=p.manifest_sha256
   WHERE p.owner_user_id=? AND p.active=1 AND p.audience<>'owner'
+    AND (
+      (p.audience='link' AND EXISTS (
+        SELECT 1 FROM sync_relay_share_grants g
+        WHERE g.grant_id=p.grant_id AND g.share_id=p.share_id
+          AND g.status='active' AND g.revoked_at_ms IS NULL AND g.generation=p.grant_generation
+      ))
+      OR (p.audience='workspace' AND EXISTS (
+        SELECT 1 FROM sync_relay_workspace_memberships wm
+        WHERE wm.workspace_id=p.workspace_id AND wm.share_id=p.share_id
+      ))
+    )
     AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)
     AND NOT EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns t WHERE t.publication_id=p.publication_id))`;
 
@@ -106,11 +118,7 @@ export function writeAccountPlan(
     const same = (Object.keys(plan) as (keyof StoredAccountPlan)[]).every(
       (key) => stored[key] === plan[key],
     );
-    const tombstone = plan.planName === null;
-    if (
-      plan.updatedAtMs < stored.updatedAtMs ||
-      (plan.updatedAtMs === stored.updatedAtMs && !same && !tombstone)
-    )
+    if (plan.updatedAtMs < stored.updatedAtMs || (plan.updatedAtMs === stored.updatedAtMs && !same))
       return { ok: false, storedUpdatedAtMs: stored.updatedAtMs };
   }
   storage.db
@@ -169,17 +177,13 @@ const refuse = (unit: "bytes" | "workspaces" | "publications", limit: number, ac
   });
 
 /**
- * The workspace quota, then its owner's storage limit, inside the write's
- * transaction. Only writes that add content check the account: logs,
- * settlement and keys keep to the workspace quota, so an account over its
- * limit can still read, export, move and settle what it has.
+ * Checks the owner's account storage limit inside the write's transaction.
  */
-export function assertContentQuota(
+export function assertAccountStorageQuota(
   storage: StorageContext,
   workspaceId: string,
   addedBytes: number,
 ): void {
-  assertWorkspaceQuota(storage, workspaceId, addedBytes);
   if (addedBytes <= 0) return;
   const owner = storage.db
     .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id=?")
@@ -189,6 +193,21 @@ export function assertContentQuota(
   if (limit === null) return;
   const used = count(storage, ACCOUNT_STORAGE_BYTES_SQL, owner);
   if (used + addedBytes > limit) throw refuse("bytes", limit, used);
+}
+
+/**
+ * The workspace quota, then its owner's storage limit, inside the write's
+ * transaction. Settlement, deletes, conflict resolution and recovery bypass
+ * the account cap so an account over its limit can still read, export,
+ * delete and settle what it has.
+ */
+export function assertContentQuota(
+  storage: StorageContext,
+  workspaceId: string,
+  addedBytes: number,
+): void {
+  assertWorkspaceQuota(storage, workspaceId, addedBytes);
+  assertAccountStorageQuota(storage, workspaceId, addedBytes);
 }
 
 /** Refuses a new workspace past the account's limit. */
