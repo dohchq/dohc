@@ -2003,6 +2003,7 @@ export function createSyncRelayHandler({
       // Phones released with Direct messages read this list for New message; answer like the removed routes
       // rather than with a 401, which would sign them out.
       if (
+        request.method === "GET" &&
         resolvePhoneCapableAccountSession &&
         !request.headers.has("cookie") &&
         /^Bearer [^\s]+$/.test(request.headers.get("authorization") ?? "")
