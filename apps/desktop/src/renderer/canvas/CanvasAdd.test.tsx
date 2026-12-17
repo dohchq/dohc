@@ -8,6 +8,7 @@ import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasAdd } from "./CanvasAdd";
 import { importCanvasFiles } from "./canvasImport";
+import { sourceName } from "./canvasReport";
 import type { CanvasContext, Point, Source } from "./types";
 
 const api = vi.hoisted(() => ({
@@ -177,8 +178,11 @@ it("starts a blank table, board or calendar from an empty home and places it", a
       path: "Tasks/dataset.json",
       datasetId: definition.datasetId,
       tableId: table!.tableId,
+      name: "Tasks",
       ...(view && { view: { kind: view, field: table!.fields[2]!.fieldId } }),
     });
+    // A failure to place it names the list, not its dataset.json.
+    expect(sourceName(vi.mocked(ctx.open).mock.calls[0]![0] as Source)).toBe("Tasks");
     expect(ctx.refresh).toHaveBeenCalled();
     cleanup();
     vi.clearAllMocks();
@@ -288,7 +292,9 @@ it("offers the live app and addressed tables, hiding shared apps and unavailable
     path: "orders/dataset.json",
     datasetId: "stock",
     tableId: "item",
+    name: "Items",
   });
+  expect(sourceName(vi.mocked(ctx.open).mock.calls[0]![0] as Source)).toBe("Items");
   expect(close).toHaveBeenCalledOnce();
 });
 

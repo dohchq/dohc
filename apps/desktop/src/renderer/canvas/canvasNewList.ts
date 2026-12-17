@@ -113,6 +113,7 @@ export async function createList(workspaceId: string, plan: ListPlan): Promise<T
     path: base === "." ? "dataset.json" : `${base}/dataset.json`,
     datasetId: definition.datasetId,
     tableId: definition.tables[0]!.tableId,
+    name: definition.tables[0]!.name,
     ...(kind !== "table" && { view: { kind, ...(field && { field }) } }),
   };
 }
