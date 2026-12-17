@@ -1718,16 +1718,9 @@ function claimNextIncomingWebhookDelivery(
       const isPaused = Number(row.paused) === 1;
       const isShared = targetShared(storage, input.workspaceId, input.ownerUserId, row);
       if (isPaused || isShared) {
-        const reason = isShared ? SHARE_PAUSE_REASON : "Webhook is paused.";
-        if (isShared && !isPaused) {
-          storage.db
-            .prepare(
-              `UPDATE sync_relay_incoming_webhooks
-                  SET paused = 1, pause_reason = ?,
-                      updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
-                WHERE webhook_id = ?`,
-            )
-            .run(SHARE_PAUSE_REASON, now, now, webhookId);
+        if (isShared) {
+          pauseIncomingWebhookInTx(storage, webhookId, SHARE_PAUSE_REASON, now);
+          continue;
         }
         storage.db
           .prepare(
@@ -1745,7 +1738,7 @@ function claimNextIncomingWebhookDelivery(
                     updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
               WHERE delivery_id = ?`,
           )
-          .run(reason, now, now, now, deliveryId);
+          .run("Webhook is paused.", now, now, now, deliveryId);
         continue;
       }
 
