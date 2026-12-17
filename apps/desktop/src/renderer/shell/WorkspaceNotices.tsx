@@ -505,20 +505,6 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     [reportShellError],
   );
 
-  const trustWorkspaceRef = useRef<() => void>(() => undefined);
-  const trustWorkspace = useCallback(() => {
-    const askedFor = workspaceId;
-    void bridge()
-      .requestWorkspaceTrust({ workspaceId: askedFor })
-      .catch((cause: unknown) => {
-        if (live.current === askedFor)
-          reportShellError("dohc could not trust this workspace.", cause, () =>
-            trustWorkspaceRef.current(),
-          );
-      });
-  }, [workspaceId, reportShellError]);
-  trustWorkspaceRef.current = trustWorkspace;
-
   const activeChatNavControllers = useRef(new Set<AbortController>());
   useEffect(
     () => () => {
@@ -573,7 +559,6 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     reportShellFailure,
     clearKind,
     clearIdentity,
-    trustWorkspace,
     openChatNav,
   );
 

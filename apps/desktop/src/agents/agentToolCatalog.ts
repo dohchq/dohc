@@ -177,11 +177,6 @@ export function launchCommandHint(launch: AgentLaunch | null): string {
 }
 export type AgentToolId = "claude" | "codex" | "opencode" | "cursor";
 
-// What a person reads when Restricted Mode holds an agent back: main's
-// notice and the band in Chats.
-export const AGENTS_RESTRICTED_MESSAGE =
-  "In Restricted Mode, dohc does not start agents in this workspace.";
-
 // dohc checks a tool's minVersion in Settings and again before each run.
 export function supportsAgentProfile(tool: AgentToolId, version: string | null): boolean {
   const card = profileCard(tool);

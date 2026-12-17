@@ -11,7 +11,7 @@ import type { ShareViewSelector } from "./shareViewInfo";
 import { storedShareViewReach } from "./shareViewReach";
 import { recordedShareSelector } from "./shareViewRecords";
 import { receivedReferencePin, type ReceivedReferencePin } from "./workspaceFileReferenceScopes";
-import { folderIdentity } from "./workspaceTrust";
+import { folderIdentity } from "./folderIdentity";
 
 // Share views the person forgot on this computer. Forget keeps the folder.
 // When the person opens that folder again, it opens as the same share, and

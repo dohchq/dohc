@@ -13,7 +13,6 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
-  trustOpenWorkspace,
   seedWorkspaceManifest,
   type TempWorkspace,
   openSettings,
@@ -57,7 +56,6 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
     };
     desktop = await launchDesktopApp({ workspace: temp, env });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     // No runner is set up yet, so there is no agent channel: adding the
     // agent is the opt-in that creates it.
@@ -189,7 +187,6 @@ test("picking the agent in a group's post says it runs when you send, and the of
     const command = await seedRunnerSettings(temp, "report");
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
     await (
@@ -243,7 +240,6 @@ test("the agent dispatches a fresh successful run for each human message", async
     await seedRunnerSettings(temp, "report");
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
 
@@ -277,7 +273,6 @@ test("Stop in the agent's chat ends its live run and returns to the composer", a
     await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
 
@@ -304,7 +299,6 @@ test("Resume and Stop in an open post start and end its agent's run", async () =
     await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
 
@@ -343,7 +337,6 @@ test("a person's reaction and their agent's same reaction stand side by side", a
     await seedRunnerSettings(temp, "react");
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
 
@@ -381,7 +374,6 @@ test("an agent's reply in Notices opens its conversation at the reply, washed an
     await seedRunnerSettings(temp, "report");
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
 
@@ -556,7 +548,6 @@ test("a dispatched run's credential stays out of its log, History, and chat", as
     await seedRunnerSettings(temp, "write-report");
     desktop = await launchDesktopApp({ workspace: temp, env: { FAKE_RUNNER_RUN_FILE: runFile } });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
 
@@ -645,7 +636,6 @@ test("an agent's question with choices is a poll; picking one answers it and the
     await seedRunnerSettings(temp, "ask");
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
     const shoot = async (name: string) => {
@@ -717,7 +707,6 @@ test("multiple polls batch into one paginated dock with free-form answers, notes
     await seedRunnerSettings(temp, "multi-ask");
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
     const shoot = async (name: string) => {
@@ -805,7 +794,6 @@ test("an agent's open question shows Answer, which starts the reply that answers
     await seedRunnerSettings(temp, "ask");
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
     const shoot = async (name: string) => {
@@ -862,7 +850,6 @@ test("a runner that exits silently says why under the message and posts a notice
     await seedRunnerSettings(temp, "silent-fail");
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
 
@@ -1029,7 +1016,6 @@ test("Check in Settings gets the agent's reply without posting in its chat", asy
     desktop = await launchDesktopApp({ workspace: temp });
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
-    await trustOpenWorkspace(desktop);
     await openSettings(page);
     await page.getByTestId(settingsNavPin("agents")).click();
     await page.getByTestId("agent-row").click();
@@ -1054,7 +1040,6 @@ test("failed agent checks stay readable above Settings and remain in Notices", a
     desktop = await launchDesktopApp({ workspace: temp, env: await installFakeAgentTools(temp) });
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
-    await trustOpenWorkspace(desktop);
     await openSettings(page);
     await page.getByTestId(settingsNavPin("agents")).click();
     await page.getByTestId("agent-row").click();

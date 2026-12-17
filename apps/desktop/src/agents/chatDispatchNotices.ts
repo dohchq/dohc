@@ -41,8 +41,7 @@ export function createChatDispatchNotices(publish: (event: ChatDispatchNoticesEv
       revision += 1;
       publish(snapshot(workspaceId));
     },
-    // Takes back a notice whose cause ended, such as Restricted Mode once
-    // the workspace is trusted, or one chat's pause once it resumes.
+    // Takes back a notice whose cause ended, such as one chat's pause once it resumes.
     clear(workspaceId: string, reason: ChatDispatchNotice["reason"], threadId?: string) {
       const notices = workspaces.get(workspaceId);
       if (!notices?.delete(noticeKey(reason, threadId))) return;

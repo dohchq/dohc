@@ -114,8 +114,8 @@ export interface ChatThreadView {
   retryRun: () => Promise<void>;
   // Sends a reply once, even after the view closed, and never again. True
   // when it saved. Only while the view still shows the conversation it was
-  // sent from, in the same visit, does it show the reply, open the trust
-  // dialog, say what failed and read again.
+  // sent from, in the same visit, does it show the reply, say what failed
+  // and read again.
   answer: (send: ChatThreadAnswer, words: ChatThreadAnswerWords) => Promise<boolean>;
   busy: { stopping: boolean; resuming: boolean; retrying: boolean };
   reactions: {
@@ -229,9 +229,6 @@ export function useChatThreadView(input: {
   retryWords: string;
   onError: (message: string, cause?: unknown, retry?: () => void) => void;
   onThreadRead?: () => void;
-  // An answer asks an agent that Restricted Mode holds. The shell opens
-  // main's trust dialog for the workspace named.
-  onAgentWaitsForTrust?: (workspaceId: string) => void;
   // A question this view showed open, now answered.
   onResolved?: (decision: ChatDecisionRecord) => void;
 }): ChatThreadView {
@@ -250,7 +247,6 @@ export function useChatThreadView(input: {
     reactions,
     onError,
     onThreadRead: input.onThreadRead,
-    onAgentWaitsForTrust: input.onAgentWaitsForTrust,
     onResolved: input.onResolved,
   };
   const latest = useRef(callbacks);
@@ -625,7 +621,6 @@ export function useChatThreadView(input: {
           if (asked.has(decision.messageId)) latest.current.onResolved?.(decision);
       };
       if (!("failure" in result)) {
-        if (result.waitsForTrust) latest.current.onAgentWaitsForTrust?.(workspaceId);
         settle(
           { message: result.message, decisions: result.decision ? [result.decision] : [] },
           result.resolved ?? [],

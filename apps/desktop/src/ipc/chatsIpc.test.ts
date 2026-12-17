@@ -358,7 +358,6 @@ function fixture(
   const ensureGroupFolder = vi.fn(
     async (_workspace: RegistryEntry, _folderPath: string): Promise<void> => undefined,
   );
-  const agentWaitsForTrust = vi.fn(async (_workspaceId: string, _messageId: string) => false);
   const rememberRunModel = vi.fn(
     async (
       _workspaceId: string,
@@ -491,7 +490,6 @@ function fixture(
     notifyRenderer,
     automationCollectionOf: () => () => null,
     ensureGroupFolder,
-    agentWaitsForTrust,
     rememberRunModel,
     liveThreadIdForWorkspace: liveThreadIdForWorkspace ?? (() => null),
     createJoinedWorkspaceGroup,
@@ -532,7 +530,6 @@ function fixture(
     projectChatBookmarks,
     desktopChatBookmarks,
     notifyRenderer,
-    agentWaitsForTrust,
     rememberRunModel,
     pushShareViewChat,
     createJoinedWorkspaceGroup,

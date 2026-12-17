@@ -42,6 +42,9 @@ export const RETIRED_CAPABILITY_IDS: readonly string[] = [
   "direct.read",
   "direct.send",
   "direct.block",
+  "workspace.trust.read",
+  "workspace.trust.request",
+  "workspace.trust.restrict",
 ];
 
 export interface CapabilityMetadata {
@@ -447,15 +450,6 @@ const LISTED_CAPABILITIES = {
   ),
   "collection.copies.left.remove": capability(
     "Try again to remove the offline Collection copies an account change left.",
-  ),
-  "workspace.trust.read": capability(
-    "Read whether this computer trusts the admitted workspace to run its apps' code.",
-  ),
-  "workspace.trust.request": capability(
-    "Show main's dialog that asks the person to trust the admitted workspace.",
-  ),
-  "workspace.trust.restrict": capability(
-    "Put the admitted workspace in Restricted Mode and stop its app commands.",
   ),
   "window.old.read": capability(
     "Read whether this window was left showing a workspace it can no longer edit, and whether another window shows it.",

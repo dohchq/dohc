@@ -143,9 +143,6 @@ export function ChatsViewLane(props: {
   // Agent replies are paused on this computer, which holds each request
   // instead of the busy agent.
   dispatchPaused?: boolean;
-  // A sent message asks an agent that Restricted Mode holds. The shell opens
-  // main's trust dialog for the workspace named.
-  onAgentWaitsForTrust?: (workspaceId: string) => void;
   workspacePath?: string;
   // An agent DM's unsent message and poll, kept with the tab's other drafts.
   // The text is a store, so a keystroke renders only the composer.
@@ -194,7 +191,6 @@ export function ChatsViewLane(props: {
     retryWords: `dohc could not start ${props.agentName ?? "your agent"}'s run again.`,
     onError,
     onThreadRead: props.onThreadRead,
-    onAgentWaitsForTrust: props.onAgentWaitsForTrust,
   });
   const { show, refresh, stop, resume, retryRun, readAgain, answer: sendAnswer } = view;
   const { loading, failed, gone, dispatch, firstUnreadMessageId } = view;

@@ -48,7 +48,6 @@ function setup() {
       ),
     }),
   });
-  const trust = vi.fn();
   const openChat = vi.fn();
   const mount = (workspaceId = "a", ready = true) =>
     renderHook(
@@ -60,14 +59,13 @@ function setup() {
           errors.reportShellFailure,
           errors.clearKind,
           errors.clearIdentity,
-          trust,
           openChat,
         );
         return errors;
       },
       { initialProps: { workspaceId, ready } },
     );
-  return { store, register, dismiss, retryWakes, mount, listeners, removed, trust, openChat };
+  return { store, register, dismiss, retryWakes, mount, listeners, removed, openChat };
 }
 const AGENT_DM = {
   id: "agent-dm",
@@ -132,17 +130,6 @@ it("waits for workspace admission and ignores late registration, events, and err
   expect(hook.result.current.shellErrors).toHaveLength(1);
   hook.unmount();
   act(() => h.removed.at(-1)!(h.store.register("b")));
-});
-
-it("does not open the trust dialog from a row left by another workspace", async () => {
-  const h = setup();
-  h.store.report("a", notice("restricted"));
-  const hook = h.mount();
-  await act(async () => {});
-  const row = hook.result.current.shellErrors[0]!;
-  hook.rerender({ workspaceId: "b", ready: true });
-  act(() => row.action!.run());
-  expect(h.trust).not.toHaveBeenCalled();
 });
 
 it("includes both channel and thread in the budget-paused notice target and preserves focusThreadId when Open runs on a single-thread channel", async () => {

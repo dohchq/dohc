@@ -26,7 +26,7 @@ import {
 import { createTestScratch } from "../workspaces/testTemp";
 import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";
 import { workspaceSummariesFrom } from "../workspaces/workspaceSummaryProjection";
-import { createWorkspaceTrust, folderIdentity } from "../workspaces/workspaceTrust";
+import { folderIdentity } from "../workspaces/folderIdentity";
 
 type Event = { trusted: boolean };
 const computer = { installId: "install-here", label: "This Mac" };
@@ -105,7 +105,6 @@ async function harness(home: string) {
       removeDrafts: async () => undefined,
       onError: () => undefined,
     }),
-    trust: createWorkspaceTrust({ file: join(profile, "workspace-trust.json") }),
     forgottenShareViews,
     clearNotices: () => undefined,
     notifyRenderer: () => undefined,
@@ -137,7 +136,6 @@ async function harness(home: string) {
       registry.register(workspace);
     },
     forgottenShareViews,
-    trustNewWorkspace: async () => undefined,
     refreshNativeWorkspaceSurfaces: () => undefined,
     desktopMarks: { mark: () => undefined, measureSince: () => undefined },
   });

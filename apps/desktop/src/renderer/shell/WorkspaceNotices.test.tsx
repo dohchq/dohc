@@ -76,7 +76,6 @@ type Answers = {
   readCollectionCopiesLeft: () => Promise<CollectionCopiesLeft>;
   readUsageRecord: () => Promise<UsageRecordResult>;
   retryFileObservation: (input: { workspaceId: string }) => Promise<SyncStatusResult>;
-  requestWorkspaceTrust: (input: { workspaceId: string }) => Promise<{ workspaceId: string }>;
   cloudStopSync: () => Promise<{ workspaceId: string; status: SyncStatusResult }>;
   registerChatDispatchNotices: (input: {
     workspaceId: string;
@@ -117,20 +116,16 @@ let draftsChanged: ((event: LiveDraftRecoveryChangedEvent) => void) | null;
 let usageRecordStopped: (() => void) | null;
 let chatDispatchListener: ((event: ChatDispatchNoticesEvent) => void) | null;
 let bridgeSpies: {
-  requestWorkspaceTrust: ReturnType<typeof vi.fn>;
   retryFileObservation: ReturnType<typeof vi.fn>;
   cloudStopSync: ReturnType<typeof vi.fn>;
 };
 
 function stubBridge(): void {
-  const requestWorkspaceTrust = vi.fn((input: { workspaceId: string }) =>
-    answers.requestWorkspaceTrust(input),
-  );
   const retryFileObservation = vi.fn((input: { workspaceId: string }) =>
     answers.retryFileObservation(input),
   );
   const cloudStopSync = vi.fn(() => answers.cloudStopSync());
-  bridgeSpies = { requestWorkspaceTrust, retryFileObservation, cloudStopSync };
+  bridgeSpies = { retryFileObservation, cloudStopSync };
   const named: Record<string, unknown> = {
     platform: "win32",
     listLiveDraftRecovery: vi.fn((input: { workspaceId: string }) =>
@@ -147,7 +142,6 @@ function stubBridge(): void {
     readCollectionCopiesLeft: vi.fn(() => answers.readCollectionCopiesLeft()),
     readUsageRecord: vi.fn(() => answers.readUsageRecord()),
     retryFileObservation,
-    requestWorkspaceTrust,
     cloudStopSync,
     registerChatDispatchNotices: vi.fn((input: { workspaceId: string }) =>
       answers.registerChatDispatchNotices(input),
@@ -214,7 +208,6 @@ beforeEach(() => {
       setAside: null,
     }),
     retryFileObservation: async () => SYNCED,
-    requestWorkspaceTrust: async ({ workspaceId }) => ({ workspaceId }),
     cloudStopSync: async () => ({
       workspaceId: HOME_A.workspaceId,
       status: {
@@ -552,7 +545,7 @@ describe("WorkspaceNotices", () => {
     ).toBeTruthy();
   });
 
-  it("routes paused-agent notices with channel and focusThreadId on both title click and Open, and handles restricted Trust workspace and Pause sync", async () => {
+  it("routes paused-agent notices with channel and focusThreadId on both title click and Open, and handles Pause sync", async () => {
     const user = userEvent.setup();
     const onOpenTarget = vi
       .fn()
@@ -624,11 +617,6 @@ describe("WorkspaceNotices", () => {
             threadId: "thread-2",
             message: "Replies paused after budget limit.",
           },
-          {
-            id: "n-restricted",
-            reason: "restricted",
-            message: "Trust this workspace so agents can reply.",
-          },
         ],
       }),
     );
@@ -658,20 +646,8 @@ describe("WorkspaceNotices", () => {
     const center3 = await openNotices(user);
     expect(await within(center3).findByText("Room not on stage.")).toBeTruthy();
 
-    // Restricted notice Trust workspace button calls requestWorkspaceTrust.
-    const restrictedRow = within(center3)
-      .getByText("Trust this workspace so agents can reply.")
-      .closest("li")!;
-    await user.click(within(restrictedRow).getByRole("button", { name: "Trust workspace" }));
-    await waitFor(() =>
-      expect(bridgeSpies.requestWorkspaceTrust).toHaveBeenCalledWith({
-        workspaceId: HOME_A.workspaceId,
-      }),
-    );
-
     // Pausing sync from Collection updates are waiting invokes onSyncPaused.
-    const center4 = await openNotices(user);
-    const waitingRow = within(center4).getByText("Collection updates are waiting").closest("li")!;
+    const waitingRow = within(center3).getByText("Collection updates are waiting").closest("li")!;
     await user.click(within(waitingRow).getByRole("button", { name: "Pause sync" }));
     await waitFor(() => expect(onSyncPaused).toHaveBeenCalledOnce());
   });

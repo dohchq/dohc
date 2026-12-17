@@ -12,7 +12,6 @@ let open = "workspace-a";
 let chat = inMemoryChat();
 const onError = vi.fn();
 const onThreadRead = vi.fn();
-const onAgentWaitsForTrust = vi.fn();
 const onResolved = vi.fn();
 
 function wrapper(props: { children: ReactNode }) {
@@ -74,7 +73,6 @@ function answering(withPosts = false) {
         scope: { lane: props.lane, withPosts },
         retryWords: "dohc could not start your agent's run again.",
         onError,
-        onAgentWaitsForTrust,
         onResolved,
       }),
     { wrapper, initialProps: { workspaceId: open, lane: "channel-1" } },
@@ -121,7 +119,6 @@ beforeEach(() => {
   vi.stubGlobal("dohcDesktop", chat.port);
   onError.mockReset();
   onThreadRead.mockReset();
-  onAgentWaitsForTrust.mockReset();
   onResolved.mockReset();
   chat.addThread("thread-1", "channel-1");
   chat.post("thread-1", "first");
@@ -364,9 +361,8 @@ describe("useChatThreadView", () => {
 describe("useChatThreadView answer", () => {
   const reply = { threadId: "thread-1", body: "Yes", resolves: [{ messageId: "first" }] };
 
-  it("shows the reply and its question answered, asks for trust, and reads again", async () => {
+  it("shows the reply and its question answered, and reads again", async () => {
     chat.ask("thread-1", "first");
-    chat.nextSend({ waitsForTrust: true });
     const { result } = answering();
     await waitFor(() => expect(states(result.current.shown)).toEqual({ first: "open" }));
     const reads = chat.calls("listChannelThreads").length;
@@ -378,7 +374,6 @@ describe("useChatThreadView answer", () => {
     expect(chat.calls("sendChatMessage")).toEqual([{ workspaceId: "workspace-a", ...reply }]);
     expect(ids(result.current.shown)).toEqual(["first", "sent-1"]);
     expect(states(result.current.shown)).toEqual({ first: "resolved" });
-    expect(onAgentWaitsForTrust).toHaveBeenCalledExactlyOnceWith("workspace-a");
     expect(onResolved).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ messageId: "first", resolvedByMessageId: "sent-1" }),
     );
@@ -481,7 +476,7 @@ describe("useChatThreadView answer", () => {
   it("never shows an answer that lands after the view moved to another workspace", async () => {
     withWorkspaceB();
     chat.ask("thread-1", "first");
-    chat.nextSend({ waitsForTrust: true, stillOpen: ["first"] });
+    chat.nextSend({ stillOpen: ["first"] });
     const { result, rerender } = answering();
     await waitFor(() => expect(ids(result.current.shown)).toEqual(["first"]));
     const release = chat.hold("sendChatMessage");
@@ -496,13 +491,11 @@ describe("useChatThreadView answer", () => {
     expect(await answered).toBe(true);
     expect(ids(result.current.shown)).toEqual(["from-b"]);
     expect(onError).not.toHaveBeenCalled();
-    expect(onAgentWaitsForTrust).not.toHaveBeenCalled();
   });
 
   it("acts on an answer that lands after the conversation switched away and back", async () => {
     chat.addThread("thread-2", "channel-2");
     chat.post("thread-2", "elsewhere");
-    chat.nextSend({ waitsForTrust: true });
     const { result, rerender } = answering();
     await waitFor(() => expect(ids(result.current.shown)).toEqual(["first"]));
     const release = chat.hold("sendChatMessage");
@@ -515,16 +508,14 @@ describe("useChatThreadView answer", () => {
     // The reply saved before its answer came back, so the read on return shows it.
     rerender({ workspaceId: "workspace-a", lane: "channel-1" });
     await waitFor(() => expect(ids(result.current.shown)).toEqual(["first", "sent-1"]));
-    expect(onAgentWaitsForTrust).not.toHaveBeenCalled();
     await act(async () => release());
     expect(await answered).toBe(true);
-    expect(onAgentWaitsForTrust).toHaveBeenCalledExactlyOnceWith("workspace-a");
     expect(ids(result.current.shown)).toEqual(["first", "sent-1"]);
   });
 
   it("does nothing once the view closed, whatever the answer", async () => {
     chat.ask("thread-1", "first");
-    chat.nextSend({ waitsForTrust: true, stillOpen: ["first"] });
+    chat.nextSend({ stillOpen: ["first"] });
     const { result, unmount } = answering();
     await waitFor(() => expect(ids(result.current.shown)).toEqual(["first"]));
     const release = chat.hold("sendChatMessage");
@@ -543,7 +534,6 @@ describe("useChatThreadView answer", () => {
     expect(await saved).toBe(true);
     expect(await failed).toBe(false);
     expect(onError).not.toHaveBeenCalled();
-    expect(onAgentWaitsForTrust).not.toHaveBeenCalled();
     expect(onResolved).not.toHaveBeenCalled();
     expect(chat.calls("listChannelThreads")).toHaveLength(reads);
   });

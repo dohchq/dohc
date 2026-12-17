@@ -9,7 +9,7 @@ import {
   FOLDER_CHANGED,
 } from "./createWorkspaceFolder";
 import { createTestScratch } from "./testTemp";
-import { folderIdentity } from "./workspaceTrust";
+import { folderIdentity } from "./folderIdentity";
 
 // Runs between New workspace's emptiness check and its manifest write, where
 // a sync client or another program can change the folder.

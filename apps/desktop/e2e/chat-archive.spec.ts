@@ -14,7 +14,6 @@ import {
   openChatsView,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
-  trustOpenWorkspace,
   openSettings,
 } from "./helpers/workspace";
 
@@ -35,7 +34,6 @@ test("archives a chat from its menu, keeps it archived when a message arrives, a
     desktop = await launchDesktopApp({ workspace: temp, env: await installFakeAgentTools(temp) });
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
-    await trustOpenWorkspace(desktop);
     await page.emulateMedia({ reducedMotion: "reduce" });
     const panel = await openChatsView(page);
 
@@ -141,7 +139,6 @@ test("asks before removing the agent automations wake, and manages archived agen
     desktop = await launchDesktopApp({ workspace: temp, env: await installFakeAgentTools(temp) });
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
-    await trustOpenWorkspace(desktop);
     await page.emulateMedia({ reducedMotion: "reduce" });
     await expect
       .poll(

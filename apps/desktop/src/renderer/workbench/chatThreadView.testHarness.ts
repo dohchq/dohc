@@ -41,10 +41,9 @@ const IDLE: ChatDispatchStateForThreadResult = {
   paused: false,
 };
 
-// How the next send turns out: it asks an agent Restricted Mode holds, it
-// saved while a later step failed, or the named questions stayed open.
+// How the next send turns out: it saved while a later step failed, or the
+// named questions stayed open.
 interface NextSend {
-  waitsForTrust?: true;
   failure?: string;
   stillOpen?: readonly string[];
 }
@@ -243,7 +242,6 @@ export function inMemoryChat(workspaceId = "workspace-a") {
           };
         return {
           message: { ...message },
-          ...(shape.waitsForTrust ? { waitsForTrust: true as const } : {}),
           ...(decision ? { decision: { ...decision } } : {}),
           resolved,
           ...failed,

@@ -56,7 +56,6 @@ export interface PendingSaved {
   thread?: ChannelThreadRecord;
   viewerAuthorId?: string;
   decision?: ChatDecisionRecord;
-  waitsForTrust?: boolean;
   failure?: string;
 }
 
@@ -429,15 +428,12 @@ export const groupRows = (conversation: string, channelId: string) => (row: Pend
 const failedWords = (row: PendingSend) =>
   row.maySent ? `${chatWords.notSent} ${chatWords.maySend}` : (row.reason ?? chatWords.notSent);
 
-export function PendingSendNotices(props: {
-  onAgentWaitsForTrust?: (workspaceId: string) => void;
-}) {
+export function PendingSendNotices() {
   const store = usePendingSends();
   const report = useContext(ShellErrorReporter);
   const clear = useContext(ShellNoticeClear);
   const filed = useRef(new Set<string>());
   usePendingSaved((saved) => {
-    if (saved.waitsForTrust) props.onAgentWaitsForTrust?.(store.workspaceId);
     if (saved.failure)
       report?.({
         message: "Sent your message. dohc could not show it yet.",

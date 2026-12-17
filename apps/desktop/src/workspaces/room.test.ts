@@ -138,7 +138,6 @@ describe("whether an agent may build on the canvas", () => {
     const state = {
       home: {} as RoomWorkspace | null,
       version: "main" as string | null,
-      trusted: true,
       lookups: [] as string[],
     };
     const check = createCanvasBuildCheck({
@@ -147,22 +146,15 @@ describe("whether an agent may build on the canvas", () => {
         state.lookups.push("version");
         return state.version;
       },
-      assertTrusted: async () => {
-        state.lookups.push("trust");
-        if (!state.trusted) throw new Error("restricted");
-        return () => {
-          if (!state.trusted) throw new Error("restricted");
-        };
-      },
       ...overrides,
     });
     return {
       state,
-      check: (trusted?: () => void) => check(HOME, WIRE, trusted),
+      check: () => check(HOME, WIRE),
     };
   }
 
-  it("allows a trusted local home on Main with a private Room", async () => {
+  it("allows a local home on Main with a private Room", async () => {
     const { check } = host();
     await expect(check().then((still) => still())).resolves.toBeUndefined();
   });
@@ -170,31 +162,12 @@ describe("whether an agent may build on the canvas", () => {
   it.each([
     ["a synced home", { remote, shareRoster: roster() }],
     ["a paused synced home", { pausedRemote: remote, shareRoster: roster() }],
-  ])("refuses %s even when its Room is private, before a run's lookups", async (_, home) => {
+  ])("refuses %s even when its Room is private, before lookups", async (_, home) => {
     const { state, check } = host();
     state.home = home;
     expect(() => assertPrivateRoom(home, WIRE)).not.toThrow();
-    await expect(check(() => {})).rejects.toThrow(
-      new CanvasBuildRefusal("Choose a private local home."),
-    );
+    await expect(check()).rejects.toThrow(new CanvasBuildRefusal("Choose a private local home."));
     expect(state.lookups).toEqual([]);
-    const still = await check();
-    expect(state.lookups).toEqual(["version", "trust"]);
-    expect(still).toThrow(new CanvasBuildRefusal("Choose a private local home."));
-    state.version = "branch";
-    await expect(check()).rejects.toThrow("Open the owning home on Main and ask again.");
-  });
-
-  it("uses a trust check the caller already holds instead of looking again", async () => {
-    const { state, check } = host();
-    let trusted = true;
-    const still = await check(() => {
-      if (!trusted) throw new Error("no longer trusted");
-    });
-    expect(state.lookups).toEqual(["version"]);
-    still();
-    trusted = false;
-    expect(still).toThrow("no longer trusted");
   });
 
   it("refuses a home on a branch, and one whose engine isn't running", async () => {
@@ -217,18 +190,8 @@ describe("whether an agent may build on the canvas", () => {
     await expect(check()).rejects.toBe(failure);
   });
 
-  it("refuses a home in Restricted Mode", async () => {
+  it("checks the home and privacy again at the moment of the build", async () => {
     const { state, check } = host();
-    state.trusted = false;
-    await expect(check()).rejects.toThrow("restricted");
-  });
-
-  it("checks trust, the home and privacy again at the moment of the build", async () => {
-    const { state, check } = host();
-    const revoked = await check();
-    state.trusted = false;
-    expect(revoked).toThrow("restricted");
-    state.trusted = true;
     const synced = await check();
     state.home = { remote, shareRoster: roster() };
     expect(synced).toThrow("Choose a private local home.");

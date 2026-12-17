@@ -269,8 +269,6 @@ export function registerChatsIpcHandlers<
   subscribeChatWrites(workspaceId: string, listener: () => void): () => void;
   // One pull of a joined workspace, which brings a Group the relay created.
   pullJoinedWorkspace(workspaceId: string): Promise<unknown>;
-  // Whether the person's message asks an agent that Restricted Mode holds.
-  agentWaitsForTrust(workspaceId: string, messageId: string): Promise<boolean>;
   // Keeps the model picked for the run a message starts, on this computer only.
   rememberRunModel(
     workspaceId: string,
@@ -302,7 +300,6 @@ export function registerChatsIpcHandlers<
     notifyRenderer,
     ensureGroupFolder,
     automationCollectionOf,
-    agentWaitsForTrust,
     rememberRunModel,
     liveThreadIdForWorkspace,
     createJoinedWorkspaceGroup,
@@ -541,13 +538,6 @@ export function registerChatsIpcHandlers<
     return GetChatThreadRevisionResult.parse({ revision });
   };
 
-  async function waitsForTrust(
-    workspaceId: string,
-    messageId: string,
-  ): Promise<{ waitsForTrust?: true }> {
-    return (await agentWaitsForTrust(workspaceId, messageId)) ? { waitsForTrust: true } : {};
-  }
-
   // A send holds the sending window's workspace operation itself. Once
   // `onSaved` hears the store holds its message, a later failure answers with
   // that message's ids and the failure instead of rejecting, so the window
@@ -669,7 +659,6 @@ export function registerChatsIpcHandlers<
         // A question another reply answered first comes back as it left it.
         ...(resolved.length > 0 ? { resolved } : {}),
         ...(resolveFailures.length > 0 ? { resolveFailures } : {}),
-        ...(await waitsForTrust(scope.workspace.workspaceId, message.id)),
       });
     });
   // Try again after an answer whose reply saved but whose question stayed
@@ -1326,7 +1315,6 @@ export function registerChatsIpcHandlers<
         ),
         viewerAuthorId: started.message.authorUserId ?? localInstallationId(),
         ...(await askedDecision(store, workspace.workspaceId, input, started.message)),
-        ...(await waitsForTrust(workspace.workspaceId, started.message.id)),
       });
     });
   const markChatThreadRead: ChatHandler<"markChatThreadRead"> = async (input) => {

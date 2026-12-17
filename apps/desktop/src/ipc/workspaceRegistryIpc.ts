@@ -7,7 +7,6 @@ import {
 import type {
   CreatedWorkspace,
   createWorkspaceFolderWithFreshness,
-  FreshWorkspaceFolder,
 } from "../workspaces/createWorkspaceFolder";
 import type { ForgottenShareViews } from "../workspaces/forgottenShareViews";
 import type { Computer } from "../workspaces/syncHistory";
@@ -106,10 +105,6 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
   // Registers a folder Open folder chose, as the share the person forgot in
   // it when this computer saved one.
   forgottenShareViews: Pick<ForgottenShareViews, "reopen">;
-  // New workspace's one default: a workspace made from nothing starts
-  // trusted, in the folder that creation made. Every other way in starts in
-  // Restricted Mode.
-  trustNewWorkspace(workspace: CreatedWorkspace, fresh: FreshWorkspaceFolder): Promise<unknown>;
   refreshNativeWorkspaceSurfaces(): void;
   desktopMarks: {
     mark(name: string): void;
@@ -137,7 +132,6 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
     closeWindowOf,
     registerPhysicalWorkspace,
     forgottenShareViews,
-    trustNewWorkspace,
     refreshNativeWorkspaceSurfaces,
     desktopMarks,
   } = dependencies;
@@ -208,7 +202,7 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
     desktopMarks.mark("workspace-create-start");
     // Create refuses a folder that already holds files, or a workspace:
     // Open an existing folder adopts one. Creation says whether it made this one.
-    const { workspace: created, fresh } = await createWorkspaceFolder({
+    const { workspace: created } = await createWorkspaceFolder({
       rootPath,
       homeDir: effectiveHome(),
       stateDir: stateDir(),
@@ -221,13 +215,6 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
     // persisted into the registry, or every later registry read would throw
     // and the app would launch to a permanent blank window.
     const summary = WorkspaceSummary.parse(created);
-    // Before registering, so no window shows the workspace before its trust.
-    // Restricted Mode is what a failed write leaves, and one click undoes it.
-    if (fresh) {
-      await trustNewWorkspace(created, fresh).catch((error: unknown) => {
-        console.warn("[desktop] could not trust a new workspace", error);
-      });
-    }
     registerPhysicalWorkspace(created);
     refreshNativeWorkspaceSurfaces();
     return summary;

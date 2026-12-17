@@ -932,11 +932,6 @@ export function isWorkspaceUpdatingError(error: unknown): boolean {
   );
 }
 
-/** Main refused to run an app's code because the workspace is in Restricted Mode. */
-export function isWorkspaceRestricted(error: unknown): boolean {
-  return parse(error).name === "WorkspaceRestrictedError";
-}
-
 export function isPathTaken(error: unknown): boolean {
   return parse(error).code === "EEXIST";
 }

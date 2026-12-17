@@ -33,7 +33,6 @@ export function AgentsMcpSettings(props: {
   onOpenSettingsFile: () => void;
   sharedView?: boolean;
   sessionRecorderOn: boolean | undefined;
-  trust?: { trusted: boolean | null; asking: boolean; onTrust: () => void };
 }) {
   const { workspaceId, sharedView, sessionRecorderOn, onError } = props;
   const [status, setStatus] = useState<AgentRunStatusResult | null>(null);
@@ -192,7 +191,6 @@ export function AgentsMcpSettings(props: {
         onOpenSettingsFile={props.onOpenSettingsFile}
         onError={onError}
         {...(props.onClearError ? { onClearError: props.onClearError } : {})}
-        {...(props.trust ? { trust: props.trust } : {})}
         {...(props.onNotice ? { onNotice: props.onNotice } : {})}
         run={{
           activeRun: status?.activeRun

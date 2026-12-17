@@ -74,7 +74,6 @@ async function shownWorkspace(shareView: typeof shared | null) {
         throw error;
       },
     }),
-    trust: { restrict: async () => undefined },
     forgottenShareViews: { remember: async () => undefined },
     clearNotices: () => undefined,
     notifyRenderer: () => undefined,
