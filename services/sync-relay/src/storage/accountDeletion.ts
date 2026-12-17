@@ -4,7 +4,6 @@ import {
 } from "@dohc/workspace-auth/accountDeletion";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import { normalizeEmail } from "@dohc/workspace-auth/signUp";
-import { notifyDesktopReadiness } from "../desktopReadinessChanges";
 import { noticeIdFrom } from "./notices";
 import { accountEmail, retireRuleEmail } from "./accountEmails";
 import { CHAT_WAKE_RETRIES } from "./chatWakes";
@@ -203,7 +202,6 @@ export function fenceAccount(
           .prepare("INSERT OR IGNORE INTO sync_relay_ended_shares VALUES(?,?,?)")
           .run(shareId, String(recipient.principal_user_id), Date.now());
       revokeShareInTransaction(storage, shareId, Date.now());
-      notifyDesktopReadiness(storage, { shareId });
     }
     const heldShareIds = storage.db
       .prepare(
@@ -220,7 +218,6 @@ export function fenceAccount(
         "UPDATE sync_relay_share_grants SET status='revoked',revoked_at_ms=?,generation=generation+1 WHERE status='active' AND (principal_user_id=? OR lower(principal_email)=?)",
       )
       .run(Date.now(), userId, normalizeEmail(email));
-    for (const shareId of heldShareIds) notifyDesktopReadiness(storage, { shareId });
     dropEndedWorkspaceInvitesInTransaction(storage, normalizeEmail(email));
     // Only an address this account verified could have matched a rule. An
     // unverified sign-up must not retire the real holder's address.

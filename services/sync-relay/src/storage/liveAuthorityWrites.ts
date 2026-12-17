@@ -41,6 +41,30 @@ const WRITES = "sync_relay_live_authority_writes";
 /** This connection's count of writes to those tables. Each write transaction compares it. */
 export const LIVE_AUTHORITY_WRITE_COUNT = `(SELECT count FROM temp.${WRITES})`;
 
+/**
+ * The tables a waiting open's check (`namedDesktopLive.ts`) reads that can
+ * narrow it, the Share or Workspace a row names, and the columns an update
+ * must touch. The check's other tables cannot narrow a waiting open alone.
+ */
+const READINESS_WRITES: ReadonlyArray<readonly [table: string, key: string, columns?: string]> = [
+  [
+    "sync_relay_shares",
+    "SELECT 'share', $.share_id",
+    "share_id, workspace_id, granter_user_id, selector_json",
+  ],
+  ["sync_relay_share_grants", "SELECT 'share', $.share_id"],
+  ["sync_relay_workspace_memberships", "SELECT 'share', $.share_id"],
+  ["sync_relay_workspace_members", "SELECT 'workspace', $.workspace_id"],
+  ["sync_relay_access_rules", "SELECT 'workspace', $.workspace_id"],
+  ["sync_relay_workspaces", "SELECT 'workspace', $.workspace_id", "workspace_id, owner_user_id"],
+  // A rule's person entries match the verified email.
+  [
+    "sync_relay_account_emails",
+    "SELECT 'share', share_id FROM sync_relay_share_grants WHERE principal_user_id = $.user_id AND status = 'active'",
+  ],
+];
+const READINESS = "sync_relay_readiness_writes";
+
 /** Temp triggers count every such write made on this connection, so a write classed as changing no live authority is checked. */
 export function watchLiveAuthorityWrites(db: SqliteDb): void {
   db.exec(`CREATE TEMP TABLE ${WRITES} (count INTEGER NOT NULL)`);
@@ -52,4 +76,26 @@ export function watchLiveAuthorityWrites(db: SqliteDb): void {
         BEGIN UPDATE ${WRITES} SET count = count + 1; END`);
     }
   }
+  // No constraints: a trigger takes the conflict policy of the write that
+  // fired it, so a conflict here could fail that write. Waking dedupes keys.
+  db.exec(`CREATE TEMP TABLE ${READINESS} (kind TEXT, id TEXT)`);
+  for (const [table, key, columns] of READINESS_WRITES) {
+    const add = (row: string) => `INSERT INTO ${READINESS} ${key.replaceAll("$.", `${row}.`)};`;
+    const trigger = `CREATE TEMP TRIGGER ${READINESS}_${table}`;
+    db.exec(`${trigger}_insert AFTER INSERT ON ${table} BEGIN ${add("NEW")} END;
+      ${trigger}_update AFTER UPDATE ${columns ? `OF ${columns} ` : ""}ON ${table} BEGIN ${add("OLD")} ${add("NEW")} END;
+      ${trigger}_delete AFTER DELETE ON ${table} BEGIN ${add("OLD")} END`);
+  }
+}
+
+/** Takes the Shares and Workspaces this transaction wrote to, inside it, so a rollback keeps none. */
+export function drainReadinessWrites(
+  db: SqliteDb,
+): Array<{ shareId: string } | { workspaceId: string }> {
+  return db
+    .prepare(`DELETE FROM temp.${READINESS} RETURNING kind, id`)
+    .all()
+    .map((row) =>
+      row.kind === "share" ? { shareId: String(row.id) } : { workspaceId: String(row.id) },
+    );
 }

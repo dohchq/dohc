@@ -1,12 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES } from "@dohc/live-session-contract/live-frame";
-import { parseAccessRule } from "@dohc/security-contract/access-rules";
+import { folderMarkerText, parseAccessRule } from "@dohc/security-contract/access-rules";
 import { createNamedDesktopLive } from "./namedDesktopLive";
 import { createNamedFrameChanges } from "./namedLiveFrameHost";
 import { fixture as ticketFixture, binding, scope } from "./liveTickets.test-helper";
-import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
-import type { StorageContext } from "./storage/context";
-import { RELAY_EXCHANGE_KEY } from "./testing";
+import { moment, RELAY_EXCHANGE_KEY, sha256 } from "./testing";
 
 // A workspace member's desktop open on a server that hosts members'
 // documents: it enrolls the document once, before any wait, and a refusal
@@ -201,134 +199,43 @@ it("enrolls a member's document once before waiting for its host, then admits on
   expect(f.enroll).toHaveBeenCalledTimes(1);
 });
 
-// A change that narrows or ends the member's grant wakes the open, which
-// re-checks and refuses now rather than at its request timeout (5 s).
-it.each([
-  [
-    "the members' level drops to View",
-    (f: Awaited<ReturnType<typeof fixture>>) =>
-      f.storage.members.setLevel({
-        workspaceId: scope.workspaceId,
-        actorUserId: "owner-1",
-        level: "view",
-        workspaceName: undefined,
-        newShareId: () => "unused-share",
-        nowMs: 7,
-      }),
-  ],
-  [
-    "the owner removes the member",
-    (f: Awaited<ReturnType<typeof fixture>>) =>
-      f.storage.members.remove({
-        workspaceId: scope.workspaceId,
-        actorUserId: "owner-1",
-        memberId: "member-entry",
-        nowMs: 7,
-      }),
-  ],
-  [
-    "the member leaves",
-    (f: Awaited<ReturnType<typeof fixture>>) =>
-      f.storage.members.leave({ workspaceId: scope.workspaceId, userId: "member-1", nowMs: 7 }),
-  ],
-  [
-    "the owner ends membership",
-    (f: Awaited<ReturnType<typeof fixture>>) =>
-      f.storage.members.end({
-        workspaceId: scope.workspaceId,
-        actorUserId: "owner-1",
-        nowMs: 7,
-      }),
-  ],
-  [
-    "the owner sets a View rule on the page's folder",
-    (f: Awaited<ReturnType<typeof fixture>>) =>
-      f.storage.changeFolderRule({
-        workspaceId: scope.workspaceId,
-        actorUserId: "owner-1",
-        change: { kind: "create", folder: "docs", rule: parseAccessRule("members: view\n")! },
-        nowMs: 7,
-      }),
-  ],
-] as const)("refuses a member's waiting open at once when %s", async (_, change) => {
+// A change that narrows the member's access wakes the open, which re-checks
+// and refuses now rather than at its request timeout (5 s). Each kind of
+// change and the waits it wakes: desktopReadinessChanges.test.ts.
+//
+// ADR 0017: a tool that copies a folder can write the marker after the
+// folder's files. When the owner's computer captures it, the page's folder
+// joins the rule, though no rule operation ran and the marker is another path.
+it("refuses a member's waiting open at once when the owner's computer captures a View rule's marker in the page's folder", async () => {
   const f = await fixture();
-  let status: number | undefined;
-  void f.post("open").then((response) => (status = response.status));
-  await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
-  expect(change(f)).toMatchObject({ ok: true });
-  await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
-  expect(f.tickets.mint).toHaveBeenCalledTimes(1);
-});
-
-// Deleting an account ends the shares it owns and the grants it holds.
-it.each([
-  ["the owner", "owner-1", "owner@example.test"],
-  ["the member", "member-1", "sam@example.test"],
-] as const)(
-  "refuses a member's waiting open at once when %s deletes their account",
-  async (_, userId, email) => {
-    const f = await fixture();
-    const storage = f.storage as StorageContext;
-    initializeAccountDeletion(storage, "k".repeat(32));
-    let status: number | undefined;
-    void f.post("open").then((response) => (status = response.status));
-    await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
-    expect(fenceAccount(storage, "k".repeat(32), userId, email).phase).toBe("fenced");
-    await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
-    expect(f.tickets.mint).toHaveBeenCalledTimes(1);
-  },
-);
-
-// A folder rule replaces the members' level, so clearing an Edit rule over
-// View members narrows them. The cleared marker's delete moment has no path.
-it("refuses a View member's waiting open at once when the owner clears an Edit rule on the page's folder", async () => {
-  const f = await fixture({ level: "view" });
   const created = f.storage.changeFolderRule({
     workspaceId: scope.workspaceId,
     actorUserId: "owner-1",
-    change: { kind: "create", folder: "docs", rule: parseAccessRule("members: edit\n")! },
+    change: { kind: "create", folder: "plans", rule: parseAccessRule("members: view\n")! },
     nowMs: 7,
   });
   if (!created.ok) throw new Error(created.reason);
   let status: number | undefined;
   void f.post("open").then((response) => (status = response.status));
   await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
-  expect(
-    f.storage.changeFolderRule({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      change: { kind: "clear", ruleId: created.ruleId, revision: created.revision },
-      nowMs: 8,
-    }),
-  ).toMatchObject({ ok: true });
-  await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
-  expect(f.tickets.mint).toHaveBeenCalledTimes(1);
-});
-
-// Admins pass folder rules, and at member level Edit both roles hold the same
-// grant, so the demotion changes no grant row yet still wakes the open.
-it("refuses an Admin's waiting open at once when they become a Member under a View folder rule", async () => {
-  const f = await fixture();
-  expect(
-    f.storage.changeFolderRule({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      change: { kind: "create", folder: "docs", rule: parseAccessRule("members: view\n")! },
-      nowMs: 7,
-    }),
-  ).toMatchObject({ ok: true });
-  const role = (next: "admin" | "member") =>
-    f.storage.members.setRole({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      memberId: "member-entry",
-      role: next,
-    });
-  expect(role("admin")).toEqual({ ok: true });
-  let status: number | undefined;
-  void f.post("open").then((response) => (status = response.status));
-  await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
-  expect(role("member")).toEqual({ ok: true });
+  const marker = folderMarkerText(created.ruleId, created.revision);
+  f.storage.putBlob({
+    workspaceId: scope.workspaceId,
+    sha256: sha256(marker),
+    content: new TextEncoder().encode(marker),
+    createdAtMs: 8,
+  });
+  const { payload, ...op } = moment("docs/.dohc-access", marker, {
+    originSeq: f.storage.maxOriginSeq(scope.workspaceId, "owner-desktop") + 1,
+    objectId: "copied-marker",
+  });
+  f.storage.appendLogBatch({
+    workspaceId: scope.workspaceId,
+    originId: "owner-desktop",
+    ops: [{ ...op, payloadJson: JSON.stringify(payload) }],
+  });
+  // The marker took effect: a new open is refused.
+  expect((await f.post("open")).status).toBe(404);
   await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
   expect(f.tickets.mint).toHaveBeenCalledTimes(1);
 });
