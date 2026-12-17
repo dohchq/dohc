@@ -1281,7 +1281,7 @@ function Desk({
       const name =
         source.kind === "file"
           ? fileDisplayName(source.path)
-          : names[appKey(layout.id, card.id)] || (source.kind === "table" ? source.name : sourceName(source));
+          : widgetHeading(source, names[appKey(layout.id, card.id)]);
       if (name) alsoOn.set(card.reference, { name, canvases: [] });
     }
     if (!alsoOn.size) return [];
