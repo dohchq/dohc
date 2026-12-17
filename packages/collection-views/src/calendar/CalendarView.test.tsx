@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CalendarView } from "./CalendarView";
 import { indexedValue, makeRecord, makeSchema } from "../testSupport";
@@ -17,42 +17,22 @@ const sameDay = Array.from({ length: 6 }, (_, index) =>
 const undated = makeRecord("rec-undated", [indexedValue("title", "Someday")]);
 
 // The month view fits as many entries in a day as its week row holds 20 px rows.
-// jsdom lays nothing out, so each week row reports `rowHeight` and each inner row 20 px.
-let rowHeight = 60;
+// jsdom lays nothing out, so each week row reports 60 px and each inner row 20 px.
 const boundingRect = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect");
-let resized: ((height: number) => void) | null = null;
 
 beforeEach(() => {
-  rowHeight = 60;
   Element.prototype.getBoundingClientRect = function (this: Element) {
     const height = this.classList.contains("rbc-month-row")
-      ? rowHeight
+      ? 60
       : this.classList.contains("rbc-row")
         ? 20
         : 0;
     return DOMRect.fromRect({ width: 0, height });
   };
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      constructor(private callback: ResizeObserverCallback) {}
-      observe() {
-        resized = (height) =>
-          this.callback(
-            [{ contentRect: { height } } as ResizeObserverEntry],
-            this as unknown as ResizeObserver,
-          );
-      }
-      disconnect() {
-        resized = null;
-      }
-    },
-  );
 });
 
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
   if (boundingRect) Object.defineProperty(Element.prototype, "getBoundingClientRect", boundingRect);
 });
 
@@ -71,25 +51,6 @@ describe("CalendarView", () => {
     fireEvent.click(screen.getByRole("button", { name: "+5 more" }));
     expect(screen.getByRole("radio", { name: "Week" }).getAttribute("aria-checked")).toBe("true");
     expect(onNavigate).toHaveBeenLastCalledWith(new Date(2026, 2, 11));
-  });
-
-  it("fits a day's entries again when the card grows", async () => {
-    render(
-      <CalendarView
-        schema={schema}
-        records={sameDay}
-        dateField="due"
-        defaultDate={new Date(2026, 2, 1)}
-      />,
-    );
-    expect(screen.getByRole("button", { name: "+5 more" })).toBeTruthy();
-    // The first size the observer reports is the one the calendar opened at.
-    act(() => resized?.(400));
-    expect(screen.getByRole("button", { name: "+5 more" })).toBeTruthy();
-    rowHeight = 200;
-    act(() => resized?.(800));
-    await waitFor(() => expect(screen.queryByRole("button", { name: /more$/ })).toBeNull());
-    expect(screen.getByText("Task 5")).toBeTruthy();
   });
 
   it("closes the undated list on Escape without letting an ancestor see it", () => {

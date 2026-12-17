@@ -5,7 +5,7 @@
   background: color-mix(in srgb, var(--cv-ink) 9%, transparent);
 }
 /* Search grows downward as results arrive, so its input stays put while typing. */
-[data-dohc-modal]:has(> .cv-add:not(.cv-library)) {
+[data-dohc-modal]:has(> .cv-add.cv-search) {
   justify-content: flex-start;
   padding-top: min(12vh, 96px);
 }

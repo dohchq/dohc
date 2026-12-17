@@ -951,8 +951,14 @@ function Desk({
       });
     };
     const count = running.filter((v) => v.canvas === canvas).length;
-    // Until runs have loaded, an agent may be working here. Ask rather than guess.
-    if (count || status.value === undefined || runFor(record))
+    // While run state is loading or failed, an agent may be working here. Ask rather than guess.
+    if (
+      count ||
+      status.value === undefined ||
+      status.pending ||
+      status.error !== null ||
+      runFor(record)
+    )
       setConfirm({
         title: `Settle “${record.layout.title}”?`,
         detail:
@@ -1813,7 +1819,7 @@ function Desk({
             <>
               <button
                 className="cv-icon"
-                title={bridge().platform === "darwin" ? "Search  ⌘K" : "Search  Ctrl+K"}
+                title="Search  Ctrl+K"
                 aria-label="Search"
                 onClick={() => show("find")}
               >
@@ -1975,7 +1981,6 @@ function Desk({
                   required
                   pattern=".*\S.*"
                   title="Enter a name."
-                  onFocus={(e) => e.currentTarget.select()}
                   maxLength={64}
                   aria-label="Canvas name"
                   placeholder="Canvas name"

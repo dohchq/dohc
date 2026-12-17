@@ -36,7 +36,6 @@ export function CanvasArtwork({
           src={assetUrl(workspaceId, image)}
           alt=""
           loading="lazy"
-          decoding="async"
           onError={() => setFailed(image)}
         />
       ) : kind === "table" ? (

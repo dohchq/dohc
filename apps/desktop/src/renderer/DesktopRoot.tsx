@@ -110,11 +110,9 @@ function RegistryRetryButton(props: { retry: () => Promise<void> }) {
   );
 }
 
-// A workspace in a storage mode desktop cannot open. A failed Open another
-// workspace reaches a notice with Try again.
-function UnsupportedMode(props: { workspace: Workspace }) {
+function useOpenWorkspaceManager() {
   const reportFailure = useContext(ShellErrorReporter);
-  const manageWorkspaces = (): void => {
+  return function manageWorkspaces(): void {
     void bridge()
       .openWorkspaceManager()
       .catch((error: unknown) =>
@@ -125,10 +123,13 @@ function UnsupportedMode(props: { workspace: Workspace }) {
         }),
       );
   };
+}
+
+function UnsupportedMode(props: { workspace: Workspace }) {
   return (
     <UnsupportedWorkspaceModeScreen
       workspace={props.workspace}
-      onManageWorkspaces={manageWorkspaces}
+      onManageWorkspaces={useOpenWorkspaceManager()}
     />
   );
 }
@@ -139,17 +140,7 @@ function UnsupportedMode(props: { workspace: Workspace }) {
 function UpdatingAccess(props: { workspace: Workspace }) {
   const reportFailure = useContext(ShellErrorReporter);
   const clearNotice = useContext(ShellNoticeClear);
-  const manageWorkspaces = (): void => {
-    void bridge()
-      .openWorkspaceManager()
-      .catch((error: unknown) =>
-        reportFailure?.({
-          message: "dohc could not open the workspace manager.",
-          cause: error,
-          retry: manageWorkspaces,
-        }),
-      );
-  };
+  const manageWorkspaces = useOpenWorkspaceManager();
   const workspaceId = props.workspace.workspaceId;
   const showFolder = (): void => {
     void bridge()

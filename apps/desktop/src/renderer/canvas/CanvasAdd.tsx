@@ -348,6 +348,9 @@ export function CanvasAdd({
     [ctx.files],
   );
   const needle = filter.trim().toLowerCase();
+  useLayoutEffect(() => {
+    if (results.current) results.current.scrollTop = 0;
+  }, [needle]);
   const browsing = section === "Files";
   const library = section === "Library";
   const showMarkdown = library && !spotlight && "markdown md note".includes(needle);
@@ -394,6 +397,7 @@ export function CanvasAdd({
       );
     }
     for (const item of [...(apps.value ?? []), ...(tables.value ?? [])]) {
+      if (spotlight && hidden(item.source.path)) continue;
       if (section === "Apps" && item.source.kind !== "app") continue;
       if ((section === "Table" || layout) && item.source.kind !== "table") continue;
       if (layout && item.source.kind === "table") {
@@ -546,7 +550,7 @@ export function CanvasAdd({
       onClose={savingList ? undefined : close}
       panelProps={{
         ...dialogPanel(spotlight ? "Search" : "Add to canvas"),
-        className: spotlight || selected ? "cv-add" : "cv-add cv-library",
+        className: selected ? "cv-add" : spotlight ? "cv-add cv-search" : "cv-add cv-library",
       }}
     >
       {(!spotlight || selected) && (

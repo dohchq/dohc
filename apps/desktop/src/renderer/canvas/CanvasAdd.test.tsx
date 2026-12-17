@@ -558,8 +558,11 @@ it("keeps results in place while typing and while the workspace changes", async 
   );
   const { rerender } = render(view(1));
   const order = (await screen.findByText("Place order")).closest("button");
+  const list = order!.closest(".cv-add-results")!;
+  list.scrollTop = 240;
   fireEvent.change(screen.getByLabelText("Search library"), { target: { value: "place" } });
   expect(screen.getByText("Place order").closest("button")).toBe(order);
+  expect(list.scrollTop).toBe(0);
   expect(api.listSites).toHaveBeenCalledOnce();
   rerender(view(2));
   expect(screen.getByText("Place order").closest("button")).toBe(order);
@@ -569,6 +572,22 @@ it("keeps results in place while typing and while the workspace changes", async 
 });
 
 it("opens nothing on Enter in an empty search and hides what a deleted canvas held", async () => {
+  api.listSites.mockResolvedValueOnce({
+    sites: [
+      {
+        root: "orders",
+        authority: { kind: "workspace" },
+        title: "Place order",
+        sourceFiles: ["orders/app.publish.json"],
+      },
+      {
+        root: "canvas-shop/expenses",
+        authority: { kind: "workspace" },
+        title: "Deleted expenses",
+        sourceFiles: ["canvas-shop/expenses/index.html"],
+      },
+    ],
+  });
   const ctx = context();
   ctx.canvasTitles = new Map([
     [folder, ctx.title],
@@ -592,6 +611,7 @@ it("opens nothing on Enter in an empty search and hides what a deleted canvas he
   expect(screen.getByText("intro.md")).toBeTruthy();
   expect(screen.queryByText("Shop")).toBeNull();
   expect(screen.queryByText("receipts.md")).toBeNull();
+  expect(screen.queryByText("Deleted expenses")).toBeNull();
   fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
   expect(jump).not.toHaveBeenCalled();
   expect(ctx.open).not.toHaveBeenCalled();

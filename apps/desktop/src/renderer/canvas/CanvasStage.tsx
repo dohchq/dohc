@@ -258,7 +258,8 @@ export function CanvasStage(props: Props) {
     const card = target.closest<HTMLElement>(".cv-card");
     const p = card && placements.find((item) => item.id === card.dataset.cvId);
     if (target.closest('[role="menu"]')) return;
-    if (!hand && event.button === 0 && p && p.id !== activeId) props.onFocus(p.id);
+    if (!hand && event.button === 0 && p && target !== card && p.id !== activeId)
+      props.onFocus(p.id);
     if (expandedId || (event.button !== 0 && event.button !== 1)) return;
     const grip = target.closest<HTMLElement>(".cv-grip");
     const edge = target.closest<HTMLElement>("[data-cv-edge]")?.dataset.cvEdge as Edge | undefined;
@@ -624,7 +625,7 @@ export function CanvasStage(props: Props) {
                         : "Drag or use arrows to move · Alt + arrows to resize · Double-click or press Enter to expand"
                     }
                     onDoubleClick={() => {
-                      if (travel.current <= 4) props.onExpand(p.id);
+                      if (expanded || travel.current <= 4) props.onExpand(p.id);
                     }}
                   >
                     <div className="cv-title" id={`cv-title-${p.id}`}>

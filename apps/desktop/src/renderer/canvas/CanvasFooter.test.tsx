@@ -131,9 +131,10 @@ const tabs = ["Shop", "Print fair", "Stock"].map((title) => ({
   actions: () => [],
 }));
 
-function setup() {
+function setup(focusMode = false) {
   // jsdom has no layout to scroll the current tab into.
-  Element.prototype.scrollIntoView = vi.fn();
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
   render(
     <CanvasFooter
       ctx={{ title: "Shop" } as CanvasContext}
@@ -147,17 +148,17 @@ function setup() {
       creating={false}
       add={vi.fn()}
       expanded={false}
-      focusMode={false}
+      focusMode={focusMode}
       toggleFocus={vi.fn()}
     >
       {null}
     </CanvasFooter>,
   );
-  return screen.getByRole("navigation", { name: "Open canvases" });
+  return { nav: screen.getByRole("navigation", { name: "Open canvases" }), scrollIntoView };
 }
 
 it("scrolls an overflowing tab row sideways with a mouse wheel", () => {
-  const nav = setup();
+  const { nav } = setup();
   Object.defineProperties(nav, {
     scrollWidth: { value: 900, configurable: true },
     clientWidth: { value: 300, configurable: true },
@@ -184,4 +185,20 @@ it("keeps the drop marker while dragging over a tab's own label", () => {
   expect(fair!.dataset.drop).toBe("after");
   leave(document.body);
   expect(fair!.dataset.drop).toBeUndefined();
+});
+
+it("scrolls the current tab back into view when the focus-mode strip collapses", () => {
+  const { nav, scrollIntoView } = setup(true);
+  const strip = nav.closest(".cv-strip")!;
+  scrollIntoView.mockClear();
+  fireEvent.pointerLeave(strip);
+  expect(scrollIntoView).toHaveBeenCalledOnce();
+  // Leaving while another tab holds focus keeps that tab in view until focus leaves the strip.
+  scrollIntoView.mockClear();
+  const fair = screen.getByRole("button", { name: "Print fair" });
+  fair.focus();
+  fireEvent.pointerLeave(strip);
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  fireEvent.blur(fair, { relatedTarget: document.body });
+  expect(scrollIntoView).toHaveBeenCalledOnce();
 });

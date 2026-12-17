@@ -126,7 +126,7 @@ export function revealMenuRow(
   else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
 }
 export const MENU_SEPARATOR_LINE = "mx-1.5 my-1 h-px bg-line";
-export const MENU_SECTION = "dohc-section-label truncate px-2 pb-1 pt-1.5";
+export const MENU_SECTION = "dohc-section-label px-2 pb-1 pt-1.5";
 /** The entrance: 130ms, rising 4px from the trigger's side, a 60ms fade under reduced motion. */
 export const MENU_ENTER = "dohc-menu-in";
 /** The custom properties MENU_ENTER reads: where the list starts, toward its trigger. */
@@ -570,7 +570,7 @@ export function Menu(props: {
                 aria-labelledby={labelId}
                 className={sectionIndex > 0 ? "mt-1" : undefined}
               >
-                <div id={labelId} className={MENU_SECTION} title={section.label}>
+                <div id={labelId} className={MENU_SECTION}>
                   {section.label}
                 </div>
                 {sectionRows}

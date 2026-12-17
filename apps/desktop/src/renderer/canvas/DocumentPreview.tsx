@@ -276,7 +276,8 @@ function Pdf({ bytes, failure }: { bytes: Uint8Array; failure: (message: string)
   const [width, resize] = useState(0);
 
   useLayoutEffect(() => {
-    const element = area.current!;
+    const element = area.current;
+    if (!element) return;
     resize(element.clientWidth);
     let timer: ReturnType<typeof setTimeout>;
     const observer = new ResizeObserver(() => {
@@ -288,7 +289,7 @@ function Pdf({ bytes, failure }: { bytes: Uint8Array; failure: (message: string)
       clearTimeout(timer);
       observer.disconnect();
     };
-  }, []);
+  }, [error]);
 
   useEffect(() => {
     const instance = new Worker(new URL("./documentPdf.worker.ts", import.meta.url), {

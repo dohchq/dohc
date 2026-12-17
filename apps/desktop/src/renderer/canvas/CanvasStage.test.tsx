@@ -255,7 +255,7 @@ it("raises without reparenting the guest, previews in world units, and saves onl
   expect(app.querySelector("webview")).toBe(view);
 });
 
-it("expands on a stationary double-click but not after a quick drag of the title", () => {
+it("expands on a stationary double-click, ignores one after a quick drag, and still restores after keyboard expand", () => {
   const { app, grip, stage, move } = setup();
   fireEvent.pointerDown(grip, press);
   fireEvent.pointerMove(stage, next);
@@ -263,16 +263,21 @@ it("expands on a stationary double-click but not after a quick drag of the title
   fireEvent.doubleClick(grip);
   expect(move).toHaveBeenCalledOnce();
   expect(app.hasAttribute("data-cv-expanded")).toBe(false);
+  fireEvent.keyDown(grip, { key: "Enter" });
+  expect(app.hasAttribute("data-cv-expanded")).toBe(true);
+  fireEvent.doubleClick(grip);
+  expect(app.hasAttribute("data-cv-expanded")).toBe(false);
   doubleClick(grip, stage);
   expect(app.hasAttribute("data-cv-expanded")).toBe(true);
 });
 
-it("pans from the paper showing inside a card instead of ignoring the press", () => {
-  const { app, stage, move, onCamera } = setup();
+it("pans from the paper showing inside a card without raising it", () => {
+  const { app, stage, move, onCamera, onFocus } = setup();
   fireEvent.pointerDown(app, press);
   expect(stage.hasAttribute("data-cv-panning")).toBe(true);
   fireEvent.pointerUp(stage, next);
   expect(move).not.toHaveBeenCalled();
+  expect(onFocus).not.toHaveBeenCalled();
   expect(onCamera).toHaveBeenLastCalledWith({ ...initial, x: 130, y: -96 });
 });
 

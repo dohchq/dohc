@@ -167,3 +167,56 @@ it("keeps the chosen sheet while a saved change reads again, and clamps when she
   view.rerender(preview("home", "Fair.xlsx", 2));
   expect(await screen.findByRole("table", { name: "Expenses" })).toBeTruthy();
 });
+
+it("re-attaches PDF resize observation and renders after a fixed revision clears an error", async () => {
+  let width = 0;
+  const widthDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get: () => width,
+  });
+  const observed: Element[] = [];
+  const renderCalls: unknown[] = [];
+  const readDocumentPreview = vi
+    .fn()
+    .mockResolvedValueOnce({ kind: "pdf", bytes: new Uint8Array([1]) })
+    .mockResolvedValueOnce({ kind: "pdf", bytes: new Uint8Array([2]) });
+  vi.stubGlobal("dohcDesktop", { readDocumentPreview });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe(element: Element) {
+        observed.push(element);
+      }
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal(
+    "Worker",
+    class {
+      onmessage?: (event: { data: { error: string } | { pages: number } }) => void;
+      postMessage(message: { bytes?: Uint8Array; page?: number }) {
+        if ("bytes" in message && message.bytes) {
+          this.onmessage?.({
+            data: message.bytes[0] === 1 ? { error: "Corrupt PDF." } : { pages: 2 },
+          });
+        } else {
+          renderCalls.push(message);
+        }
+      }
+      terminate() {}
+    },
+  );
+  try {
+    const view = render(preview("home", "Broken.pdf", 0));
+    expect(await screen.findByText("Corrupt PDF.")).toBeTruthy();
+    width = 600;
+    view.rerender(preview("home", "Broken.pdf", 1));
+    await waitFor(() => expect(renderCalls).toHaveLength(1));
+    expect(observed).toHaveLength(2);
+    expect(observed[1]).not.toBe(observed[0]);
+  } finally {
+    if (widthDescriptor)
+      Object.defineProperty(HTMLElement.prototype, "clientWidth", widthDescriptor);
+  }
+});

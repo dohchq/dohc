@@ -128,6 +128,7 @@ export function CanvasFooter({
   add: (section?: QuickSection) => void;
   children: ReactNode;
 }) {
+  const strip = useRef<HTMLDivElement>(null);
   const current = useRef<HTMLButtonElement>(null);
   const currentIndex = tabs.findIndex((tab) => tab.id === id);
   const plus = useRef<HTMLButtonElement>(null);
@@ -174,10 +175,22 @@ export function CanvasFooter({
     { label: "Table", icon: Table2, run: () => add("Table") },
     { label: "From device", icon: FileUp, run: () => void importCanvasFiles(ctx) },
   ];
+  function revealCurrent(focus: Node | null, ignoreMenu = false) {
+    if (!focusMode || (!ignoreMenu && menu)) return;
+    if (focus && focus !== current.current && strip.current?.contains(focus)) return;
+    current.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
   function renderStrip() {
     if (tabs.length < 2) return null;
     return (
-      <div className="cv-strip">
+      <div
+        ref={strip}
+        className="cv-strip"
+        onPointerLeave={() => revealCurrent(document.activeElement)}
+        onBlur={(e) => {
+          if (!e.currentTarget.matches(":hover")) revealCurrent(e.relatedTarget);
+        }}
+      >
         {picker}
         <nav className="cv-tabs" aria-label="Open canvases" ref={scrollTabsWithWheel}>
           {tabs.map((tab, index) => {
@@ -263,7 +276,10 @@ export function CanvasFooter({
             width={245}
             at={menu.at}
             fromKeyboard={menu.keyboard}
-            onOpenChange={() => setMenu(undefined)}
+            onOpenChange={() => {
+              setMenu(undefined);
+              if (!strip.current?.matches(":hover")) revealCurrent(document.activeElement, true);
+            }}
             items={target.actions()}
           />
         )}

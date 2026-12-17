@@ -95,8 +95,9 @@ const textButtonClass =
   "rounded-md border border-line bg-transparent px-3 py-1.5 text-xs text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
 const DAY_FORMATS = { dateFormat: "d", dayFormat: "d eee" };
 // The library drills into a Day view this calendar does not offer, so +N more did nothing.
-// It opens that day's week instead.
-const drillToWeek = () => "week" as const;
+// In month view, open that day's week instead.
+const drillToWeek = (_date: Date, currentView: string) =>
+  currentView === "month" ? ("week" as const) : null;
 const iconButtonClass =
   "grid size-6 place-items-center rounded-md text-subtle transition-colors duration-75 hover:bg-hover hover:text-ink";
 
@@ -201,33 +202,6 @@ export function CalendarView({
       document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [undatedOpen]);
-  // The month view counts how many entries fit a day only when the window resizes. A canvas card
-  // that grows or shrinks draws it again, once the height settles, so +N more matches the space.
-  const empty = records.length === 0 && !onNavigate && !onNewRecord;
-  const frameRef = useRef<HTMLDivElement>(null);
-  const shownView = useRef(view);
-  shownView.current = view;
-  const [fitted, setFitted] = useState(0);
-  useEffect(() => {
-    const frame = frameRef.current;
-    if (!frame || typeof ResizeObserver === "undefined") return;
-    let bucket: number | null = null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const observer = new ResizeObserver(([entry]) => {
-      const next = Math.round((entry?.contentRect.height ?? 0) / 32);
-      const changed = bucket !== null && next !== bucket;
-      bucket = next;
-      // The week view sizes itself; drawing it again would lose its scroll position.
-      if (!changed || shownView.current !== "month") return;
-      clearTimeout(timer);
-      timer = setTimeout(() => setFitted((count) => count + 1), 120);
-    });
-    observer.observe(frame);
-    return () => {
-      clearTimeout(timer);
-      observer.disconnect();
-    };
-  }, [empty]);
   const [ownDate, setOwnDate] = useState(() => defaultDate ?? new Date());
   const placed = useRef(date !== undefined || defaultDate !== undefined);
   const shown = date ?? ownDate;
@@ -314,7 +288,7 @@ export function CalendarView({
     if (nearest) navigate(nearest);
   }, [events, nearest, navigate, recordsPending]);
 
-  if (empty) {
+  if (records.length === 0 && !onNavigate && !onNewRecord) {
     return <div className="px-5 py-6 text-sm text-muted">No records in this Collection yet.</div>;
   }
 
@@ -412,9 +386,8 @@ export function CalendarView({
           ))}
         </div>
       </div>
-      <div ref={frameRef} className="min-h-0 flex-1">
+      <div className="min-h-0 flex-1">
         <DnDCalendar
-          key={fitted}
           localizer={localizer}
           events={events}
           date={shown}
