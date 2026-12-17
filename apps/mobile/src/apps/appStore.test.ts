@@ -260,6 +260,21 @@ describe("teardown", () => {
     }
   });
 
+  it("keeps a replaced running owner app open past thirty minutes while a newer owner version replaces it", async () => {
+    const owned = { ...version(A, true, "events/signup", "owner"), name: "signup" };
+    const { server, runner, apps } = await running(owned);
+    const originalNow = Date.now;
+    const base = originalNow();
+    try {
+      Date.now = () => base + 45 * 60_000;
+      server.on("POST", "/sync/ws-1/ops/apps", page([version(B, true, "events/signup", "owner")]));
+      await apps.refresh();
+      expect(runner.state()?.publicationId).toBe(A);
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
   it("keeps another workspace's app when this workspace's store stops", async () => {
     const { runner, signIn, server } = await running();
     createWorkspaceApps({

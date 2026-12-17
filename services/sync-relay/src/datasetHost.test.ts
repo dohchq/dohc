@@ -1798,17 +1798,15 @@ it("refuses a phone launch of a Member app once it is withdrawn, taken down, or 
   expect((await run("memberApps", {})).memberApps).toMatchObject([
     { approved: false, consent: "none" },
   ]);
-  // Allowed again in the browser, it still waits for the phone's own approval.
-  f.allow(owner, app);
-  expect((await run("memberApps", {})).memberApps).toMatchObject([
-    { approved: false, consent: "current" },
-  ]);
   await expect(
     run("appLaunch", { publicationId: app, authorityRevision: 1 }),
   ).rejects.toMatchObject(changed);
+  // Allowed again in the browser, it is already ready on the phone without a duplicate approval.
+  f.allow(owner, app);
+  expect((await run("memberApps", {})).memberApps).toMatchObject([
+    { approved: true, consent: "current" },
+  ]);
   await expect(f.invoke(reopened, id(6), {}, app, "republished")).rejects.toThrow();
-
-  await allow(app);
   const last = await open(app);
   disableAppPublication(f.storage, { publicationId: app, reason: "Abuse", nowMs: 30 });
   await expect(f.invoke(last, id(6), {}, app, "taken-down")).rejects.toThrow();

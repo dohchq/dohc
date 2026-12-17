@@ -7,7 +7,6 @@ import type { AppBackendAuth } from "./appBackendAuthority";
 import type { RelayDatasetHost } from "./datasetHost";
 import type { StorageContext } from "./storage/context";
 import { activateOwnerPublication } from "./storage/publications";
-import { phoneAppApproval } from "./storage/phoneApps";
 import {
   appendLog,
   claimWorkspace,
@@ -377,7 +376,7 @@ it("lists, reviews and shows the source of the owner's published apps, and nothi
         createdAtMs: 2_000,
         appRoot: "docs/app",
         sourceRevision: "1".repeat(64),
-        approved: false,
+        approved: true,
       },
     ],
     nextCursor: null,
@@ -387,7 +386,8 @@ it("lists, reviews and shows the source of the owner's published apps, and nothi
     audience: "link",
     authorityRevision: 1,
     capabilities: [capability],
-    approval: null,
+    approval: { approvalId: "direct", approvedAtMs: 2_000 },
+    revocable: false,
     sources: [
       { path: "docs/app/index.ts", byteLength: source.byteLength },
       { path: "docs/app/lost.ts", byteLength: 3 },
@@ -443,7 +443,7 @@ it("lists, reviews and shows the source of the owner's published apps, and nothi
     expect((await r.op("phone:ana", operation, args)).status, operation).toBe(404);
 });
 
-it("resolves a canvas app only to its approved phone version and stops on revoke", async () => {
+it("resolves a canvas app to its current owner version directly and stops when withdrawn", async () => {
   const r = await relay();
   const path = "docs/app/app.publish.json";
   const reference = "W".repeat(43);
@@ -472,11 +472,11 @@ it("resolves a canvas app only to its approved phone version and stops on revoke
     expect(answer.status).toBe(200);
     return PHONE_READS.workReferences.parse(answer.body.result).references[reference];
   };
-  const id = await r.publishOwner("1".repeat(64));
-  r.activateOwner(id);
   await r.approve(); // A link publication with the same root cannot substitute.
   expect(await resolve()).toBeNull();
-  expect((await r.approve(1, id)).status).toBe(200);
+  const id = await r.publishOwner("1".repeat(64), null, [capability]);
+  expect(await resolve()).toBeNull(); // Pending until activated.
+  r.activateOwner(id);
   expect(await resolve()).toMatchObject({
     kind: "app",
     appRoot: "docs/app",
@@ -489,29 +489,31 @@ it("resolves a canvas app only to its approved phone version and stops on revoke
   r.setLocal(true);
   expect(await resolve()).toBeNull();
   r.setLocal(false);
-  expect(await r.redeem(await r.grantFor(1, id), id)).toBeTruthy();
-  expect((await r.op("phone:ana", "appRevoke", { publicationId: id })).body.result).toEqual({
-    revoked: true,
-  });
+  const running = (await r.redeem(await r.grantFor(1, id), id))!;
+  expect(running).toBeTruthy();
+  expect((await r.withdraw(id)).status).toBe(200);
   expect(await resolve()).toBeNull();
+  expect(await r.descriptor(running, id)).toBe(404);
 });
 
-it("keeps the approved private app running through rapid uploads, then retires it when its update is approved", async () => {
+it("launches updated private apps directly, keeps running launches alive, and restores earlier versions atomically", async () => {
   const r = await relay();
   const first = await r.publishOwner("1".repeat(64), null, [capability]);
   const review = (id: string) => r.op("phone:ana", "appReview", { publicationId: id });
   const launch = (id: string) =>
     r.op("phone:ana", "appLaunch", { publicationId: id, authorityRevision: 1 });
-  expect((await r.approve(1, first)).status).toBe(404);
+  expect((await launch(first)).status).toBe(404);
   r.activateOwner(first);
-  expect((await review(first)).body.result).not.toHaveProperty("capabilityChange");
-  expect((await launch(first)).status).toBe(409);
+  expect((await review(first)).body.result).toMatchObject({
+    approval: { approvalId: "direct", approvedAtMs: 2_000 },
+    revocable: false,
+  });
+  expect((await launch(first)).status).toBe(200);
   expect(
     (await r.op("user:ana", "appApprove", { publicationId: first, authorityRevision: 1 })).status,
   ).toBe(404);
-  const firstLaunch = await r.launch(first);
+  const firstLaunch = (await r.redeem(await r.grantFor(1, first), first))!;
   expect(await r.descriptor(firstLaunch, first)).toBe(200);
-  const unusedGrant = await r.grantFor(1, first);
 
   const second = await r.publishOwner("2".repeat(64), first, [capability]);
   expect(await r.ownerPage()).toMatchObject({
@@ -521,21 +523,15 @@ it("keeps the approved private app running through rapid uploads, then retires i
     ]),
   });
   r.activateOwner(second);
-  expect((await launch(first)).status).toBe(200);
-  expect((await review(second)).body.result.capabilityChange).toEqual({
-    unchanged: true,
-    previousPublicationId: first,
-    addedDatasetIds: [],
-    changedDatasetIds: [],
-    addedOperationNames: {},
-  });
+  // Existing launch of the replaced version stays alive while new launches open the current version.
+  expect(await r.descriptor(firstLaunch, first)).toBe(200);
+  expect((await launch(first)).status).toBe(404);
+  expect((await launch(second)).status).toBe(200);
+
   const changed = { ...capability, revisionSha256: "f".repeat(64) };
   const third = await r.publishOwner("3".repeat(64), second, [changed]);
   r.activateOwner(third);
   expect((await r.uploadOwner("4".repeat(64), first)).status).toBe(409);
-  expect((await review(second)).status).toBe(404);
-  expect((await launch(third)).status).toBe(409);
-  expect((await launch(first)).status).toBe(200);
   expect(await r.descriptor(firstLaunch, first)).toBe(200);
   expect(r.ended).toEqual([]);
   expect(await r.ownerPage()).toMatchObject({
@@ -550,43 +546,60 @@ it("keeps the approved private app running through rapid uploads, then retires i
   expect((await r.op("phone:ana", "apps", {})).body.result.apps).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
-        publicationId: first,
+        publicationId: third,
         audience: "owner",
         approved: true,
         createdAtMs: 2_000,
       }),
-      expect.objectContaining({
-        publicationId: third,
-        audience: "owner",
-        approved: false,
-        createdAtMs: 2_000,
-      }),
     ]),
   );
-  expect((await review(third)).body.result.capabilityChange).toEqual({
-    unchanged: false,
-    previousPublicationId: first,
-    addedDatasetIds: [],
-    changedDatasetIds: [capability.datasetId],
-    addedOperationNames: {},
+  // Previous versions remain restorable and review diffs them against the current owner version.
+  expect((await review(third)).body.result.previousVersions).toEqual(
+    expect.arrayContaining([expect.objectContaining({ publicationId: first })]),
+  );
+  expect((await review(first)).body.result).toMatchObject({
+    restorable: true,
+    expectedApprovedPublicationId: third,
+    approval: null,
+    capabilityChange: {
+      unchanged: false,
+      previousPublicationId: third,
+      addedDatasetIds: [],
+      changedDatasetIds: [capability.datasetId],
+      addedOperationNames: {},
+    },
   });
-  expect((await review(r.publicationId)).body.result).not.toHaveProperty("capabilityChange");
+  const thirdLaunch = (await r.redeem(await r.grantFor(1, third), third, "b".repeat(48)))!;
+  expect(await r.descriptor(thirdLaunch, third)).toBe(200);
+  // Restoring `first` atomically demotes `third` and ends `third`'s launches.
+  const restored = await r.op("phone:ana", "appApprove", {
+    publicationId: first,
+    authorityRevision: 1,
+    expectedApprovedPublicationId: third,
+  });
+  expect(restored.status).toBe(200);
+  expect(r.ended).toEqual(expect.arrayContaining([digest(thirdLaunch)]));
+  expect(await r.descriptor(thirdLaunch, third)).toBe(404);
   expect(
-    (await r.op("phone:ana-second", "appApprove", { publicationId: first, authorityRevision: 1 }))
-      .status,
+    await r.descriptor((await r.redeem(await r.grantFor(1, first), first, "c".repeat(48)))!, first),
   ).toBe(200);
-  expect((await r.approve(1, third)).status).toBe(200);
-  expect(r.ended).toEqual([digest(firstLaunch)]);
-  expect(await r.descriptor(firstLaunch, first)).toBe(404);
-  expect(await r.redeem(unusedGrant, first)).toBeNull();
+  // Restored `third` is now retained and can be restored back (A -> B -> A).
+  expect((await review(third)).body.result).toMatchObject({
+    restorable: true,
+    expectedApprovedPublicationId: first,
+  });
   expect(
-    phoneAppApproval(r.storage, { userId: "ana", workspaceId: "trip", publicationId: first }),
-  ).toBeNull();
+    (
+      await r.op("phone:ana", "appApprove", {
+        publicationId: third,
+        authorityRevision: 1,
+        expectedApprovedPublicationId: first,
+      })
+    ).status,
+  ).toBe(200);
   expect(
-    (await r.op("phone:ana-second", "appApprove", { publicationId: first, authorityRevision: 1 }))
-      .status,
-  ).toBe(404);
-  expect(await r.descriptor(await r.launch(third), third)).toBe(200);
+    await r.descriptor((await r.redeem(await r.grantFor(1, third), third, "d".repeat(48)))!, third),
+  ).toBe(200);
 });
 
 it("lists and launches an app that requests nothing in the workspace, and serves it only its files", async () => {
@@ -601,14 +614,14 @@ it("lists and launches an app that requests nothing in the workspace, and serves
     createdAtMs: 2_000,
     appRoot: "docs/other",
     sourceRevision: "1".repeat(64),
-    approved: false,
+    approved: true,
   });
   expect((await r.op("phone:ana", "appReview", { publicationId: app })).body.result).toMatchObject({
     authorityRevision: 1,
     capabilities: [],
-    approval: null,
+    approval: { approvalId: "direct", approvedAtMs: 2_000 },
   });
-  const launchId = await r.launch(app);
+  const launchId = (await r.redeem(await r.grantFor(1, app), app))!;
   const described = await r.shareWeb("descriptor", { launchId, app });
   expect(described.status).toBe(200);
   expect(await described.json()).toEqual({
@@ -672,26 +685,29 @@ it("takes approval only from a phone, for one revision, and needs it again after
       .status,
   ).toBe(404);
   expect((await owner("reactivate", 2)).status).toBe(200);
-  // Reactivating moved the revision, so the old approval no longer covers the app.
+  // Reactivating moved the revision: stale revision 1 is refused, while revision 3 launches directly.
   expect((await r.op("phone:ana", "apps", {})).body.result.apps[0]).toMatchObject({
     authorityRevision: 3,
-    approved: false,
+    approved: true,
   });
-  // The old approval is no longer one to revoke.
   expect(
     (await r.op("phone:ana", "appReview", { publicationId: r.publicationId })).body.result,
-  ).toMatchObject({ approval: null, revocable: false });
+  ).toMatchObject({ approval: { approvalId: "direct" }, revocable: false });
   expect((await r.approve(1)).status).toBe(409);
+  expect(
+    (await r.op("phone:ana", "appLaunch", { publicationId: r.publicationId, authorityRevision: 1 }))
+      .status,
+  ).toBe(409);
   expect(
     (await r.op("phone:ana", "appLaunch", { publicationId: r.publicationId, authorityRevision: 3 }))
       .status,
-  ).toBe(409);
+  ).toBe(200);
   const again = (await r.approve(3)).body.result;
   expect(again.approvalId).not.toBe(first.approvalId);
   expect(
     (await r.op("phone:ana", "appRevoke", { publicationId: r.publicationId })).body.result,
   ).toEqual({ revoked: true });
-  expect((await r.op("phone:ana", "apps", {})).body.result.apps[0]?.approved).toBe(false);
+  expect((await r.op("phone:ana", "apps", {})).body.result.apps[0]?.approved).toBe(true);
 });
 
 it("redeems a grant once, within 30 seconds, for its own publication and a current phone sign-in", async () => {
@@ -890,7 +906,7 @@ it("shows a Member the workspace's official apps, never the owner's link apps, a
     )
     .run(r.publicationId);
   expect((await r.op("phone:cara", "apps", {})).body.result).toEqual({
-    apps: [expect.objectContaining({ publicationId: r.publicationId, approved: false })],
+    apps: [expect.objectContaining({ publicationId: r.publicationId, approved: true })],
     nextCursor: null,
   });
   expect(
@@ -898,14 +914,6 @@ it("shows a Member the workspace's official apps, never the owner's link apps, a
       await r.op("phone:cara", "appSource", {
         publicationId: r.publicationId,
         path: "docs/app/index.ts",
-      })
-    ).status,
-  ).toBe(200);
-  expect(
-    (
-      await r.op("phone:cara", "appApprove", {
-        publicationId: r.publicationId,
-        authorityRevision: 1,
       })
     ).status,
   ).toBe(200);
@@ -920,4 +928,25 @@ it("shows a Member the workspace's official apps, never the owner's link apps, a
   expect(r.ended).toEqual([digest(launchId)]);
   expect(await r.descriptor(launchId)).toBe(404);
   expect((await r.op("phone:cara", "apps", {})).status).toBe(404);
+});
+
+it("renews an active phone launch past thirty minutes, expires idle launches, and caps at twelve hours", async () => {
+  const r = await relay();
+  const active = (await r.redeem(await r.grantFor()))!;
+  // Active calls extend the launch past its initial 30m30s window.
+  for (let step = 0; step < 3; step++) {
+    r.tick(20 * 60_000);
+    expect(await r.descriptor(active)).toBe(200);
+  }
+  // Idle for 31 minutes expires it.
+  r.tick(31 * 60_000);
+  expect(await r.descriptor(active)).toBe(404);
+  // Continuous activity still stops at the 12-hour hard cap.
+  const capped = (await r.redeem(await r.grantFor()))!;
+  for (let step = 0; step < 35; step++) {
+    r.tick(20 * 60_000);
+    expect(await r.descriptor(capped)).toBe(200);
+  }
+  r.tick(25 * 60_000);
+  expect(await r.descriptor(capped)).toBe(404);
 });

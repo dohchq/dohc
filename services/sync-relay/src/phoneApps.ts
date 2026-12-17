@@ -23,12 +23,14 @@ import {
 import {
   approvedOwnerAppPredecessor,
   approvePhoneApp,
-  currentApprovedOwnerApp,
+  currentOwnerApp,
   endPhoneAppLaunches,
+  ensurePhoneAppApproval,
   issuePhoneAppGrant,
   phoneAppApproval,
   phoneAppLaunch,
   redeemPhoneAppGrant,
+  renewPhoneAppLaunch,
   retainedOwnerRollbackCandidates,
   revokePhoneApp,
   type PhoneAppBinding,
@@ -45,8 +47,10 @@ import {
 
 /** How long the phone has to hand a grant to share-web. */
 export const PHONE_APP_GRANT_MS = 30_000;
-/** Share-web's handoff and app session together, counted from redemption. A launch is never renewed. */
+/** Share-web's handoff and idle app session window, renewed while active up to `PHONE_APP_MAX_LAUNCH_MS`. */
 export const PHONE_APP_LAUNCH_MS = 30_000 + 30 * 60_000;
+/** Hard upper bound on a single redeemed phone app launch, matching browser session lifetime. */
+export const PHONE_APP_MAX_LAUNCH_MS = 12 * 60 * 60_000;
 const SOURCE_MAX_BYTES = 1024 * 1024;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const PUBLICATION = /^[0-9a-f]{64}$/;
@@ -236,14 +240,13 @@ export function createPhoneApps(options: {
       throw notFound();
     return { ...published, member: published.member, createdAtMs: row.createdAtMs };
   }
-  const allowed = (
-    approval: ReturnType<typeof phoneAppApproval>,
-    app: ReturnType<typeof memberApp>,
-  ) => approval?.authorityRevision === app.authorityRevision && app.member.consent === "current";
+  const allowed = (app: ReturnType<typeof memberApp>) => app.member.consent === "current";
   const isMemberApp = (workspaceId: string, id: string) =>
     memberAppRow(context, id)?.workspaceId === workspaceId;
+  const launchMaxExpiry = new Map<string, number>();
 
   function ended(launchHashes: readonly string[]): void {
+    for (const hash of launchHashes) launchMaxExpiry.delete(hash);
     if (launchHashes.length) options.endShareWebLaunches?.(launchHashes);
   }
   function end(scope: PhoneAppLaunchScope): void {
@@ -308,11 +311,11 @@ export function createPhoneApps(options: {
   return {
     end,
 
-    /** An owner phone can follow an app marker only to its already approved, runnable version. */
+    /** An owner phone can follow an app marker to its current runnable version. */
     canvasApp(userId: string, workspaceId: string, appRoot: string) {
       if (!options.launchable || !options.sessions) return null;
       return context.readTx(() => {
-        const id = currentApprovedOwnerApp(storage, { userId, workspaceId, appRoot });
+        const id = currentOwnerApp(storage, { userId, workspaceId, appRoot });
         if (!id) return null;
         try {
           const row = publication(userId, workspaceId, id, true);
@@ -391,14 +394,7 @@ export function createPhoneApps(options: {
                 authorityRevision: app.authorityRevision,
                 appRoot: app.candidate.appRoot,
                 sourceRevision: app.candidate.sourceRevision,
-                approved: allowed(
-                  phoneAppApproval(storage, {
-                    userId,
-                    workspaceId,
-                    publicationId: row.publicationId,
-                  }),
-                  app,
-                ),
+                approved: allowed(app),
                 name,
                 author: { name: names.get(row.publisherUserId) ?? null },
                 consent: app.member.consent,
@@ -427,9 +423,7 @@ export function createPhoneApps(options: {
           createdAtMs: row.createdAtMs,
           appRoot: row.appRoot,
           sourceRevision: row.sourceRevision,
-          approved:
-            phoneAppApproval(storage, { userId, workspaceId, publicationId: row.publicationId })
-              ?.authorityRevision === row.authorityRevision,
+          approved: true,
         });
         if (!storage.workspaces.isOwnedBy(workspaceId, userId)) {
           const page = workspaceAppPage(context, workspaceId, `w${cursor ?? ""}`);
@@ -535,15 +529,12 @@ export function createPhoneApps(options: {
       );
       const restorable = "ownerState" in row && row.ownerState === "replaced";
       const approval = phoneAppApproval(storage, { userId, workspaceId, publicationId: id });
-      const approved =
-        "member" in row
-          ? allowed(approval, row)
-          : !restorable && approval?.authorityRevision === row.authorityRevision;
+      const approved = "member" in row ? allowed(row) : !restorable;
       if (operation === "appReview") {
         const { candidate } = row;
         const provenance = "member" in row ? undefined : row.approvalProvenance;
         const expectedApprovedPublicationId = restorable
-          ? currentApprovedOwnerApp(storage, { userId, workspaceId, appRoot: candidate.appRoot })
+          ? currentOwnerApp(storage, { userId, workspaceId, appRoot: candidate.appRoot })
           : null;
         const previousPublicationId = restorable
           ? expectedApprovedPublicationId
@@ -611,11 +602,12 @@ export function createPhoneApps(options: {
           sources: candidate.inputs
             .filter((file) => !hiddenFile(file.path))
             .map(({ path, byteLength }) => ({ path, byteLength })),
-          revocable: "member" in row ? approved || row.member.consent !== "none" : approved,
-          approval:
-            approval && approved
+          revocable: "member" in row ? approved || row.member.consent !== "none" : false,
+          approval: approved
+            ? approval && approval.authorityRevision === row.authorityRevision
               ? { approvalId: approval.approvalId, approvedAtMs: approval.approvedAtMs }
-              : null,
+              : { approvalId: "direct", approvedAtMs: row.createdAtMs }
+            : null,
           ...("member" in row
             ? {
                 name: row.member.slug,
@@ -713,17 +705,29 @@ export function createPhoneApps(options: {
         return approval;
       }
       if (!options.launchable || !options.sessions) throw notFound();
-      if (!approval || !approved)
-        throw relayError("conflict", "Approve this version of the app first.");
+      if (!approved) throw relayError("conflict", "Approve this version of the app first.");
       const grant = secret(),
         now = options.nowMs();
+      let ensured = approval?.authorityRevision === authorityRevision ? approval : null;
+      if (!ensured) {
+        const result = ensurePhoneAppApproval(storage, {
+          userId,
+          workspaceId,
+          publicationId: id,
+          authorityRevision,
+          newApprovalId: randomBytes(16).toString("hex"),
+          nowMs: now,
+        });
+        ended(result.launchHashes);
+        ensured = result.approval;
+      }
       issuePhoneAppGrant(storage, {
         userId,
         sessionId: caller.sessionId,
         workspaceId,
         publicationId: id,
         authorityRevision,
-        approvalId: approval.approvalId,
+        approvalId: ensured.approvalId,
         grantHash: sha(grant),
         expiresAtMs: now + PHONE_APP_GRANT_MS,
         nowMs: now,
@@ -767,6 +771,8 @@ export function createPhoneApps(options: {
       });
       if (!binding) throw notFound();
       await recheck(binding, launchHash);
+      for (const [key, cap] of launchMaxExpiry) if (cap <= now) launchMaxExpiry.delete(key);
+      launchMaxExpiry.set(launchHash, now + PHONE_APP_MAX_LAUNCH_MS);
       return Response.json({
         launchId,
         userId: binding.userId,
@@ -796,6 +802,13 @@ export function createPhoneApps(options: {
         recheck: () => recheck(binding, launchHash),
       };
       await guard.recheck();
+      const now = options.nowMs();
+      const cap = launchMaxExpiry.get(launchHash) ?? now + PHONE_APP_MAX_LAUNCH_MS;
+      launchMaxExpiry.set(launchHash, cap);
+      const desired = Math.min(cap, now + PHONE_APP_LAUNCH_MS);
+      if (desired > binding.expiresAtMs && binding.expiresAtMs - now < PHONE_APP_LAUNCH_MS / 2) {
+        renewPhoneAppLaunch(storage, { launchHash, nowMs: now, expiresAtMs: desired });
+      }
       return { userId: binding.userId, guard };
     },
   };

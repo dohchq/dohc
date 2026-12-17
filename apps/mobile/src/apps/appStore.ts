@@ -18,8 +18,8 @@ import { cachedList, views, type ReadCache, type ReadProblem } from "../server/w
 // sign-in change, a workspace change and Show on phone off (appTeardown). The workspace's store ends it on Revoke,
 // before it sends, and when a complete catalog read no longer lists it approved: a revoke on another phone or a
 // withdrawn publication shows here at the next read, every 15 s while it runs. The server has already cut its access.
-// An owner's app that a catalog lists another version of in its place keeps running until it closes, for at most
-// REPLACED_KEPT_MS from its launch, so a revoke from another phone still closes it.
+// An owner's app that a catalog lists another version of in its place keeps running until it closes or the server
+// rejects its launch on recheck (e.g. revoke, sign-out, withdrawal, or session cap).
 
 /** Whose a launch is: the sign-in and workspace it was made for, and its app. */
 export interface AppScope {
@@ -36,8 +36,6 @@ export interface RunningApp extends AppScope, AppLaunch {
   readonly startedAtMs: number;
   readonly startedAt: number;
 }
-
-export const REPLACED_KEPT_MS = 30 * 60_000;
 
 export interface AppRunner {
   state(): RunningApp | null;
@@ -350,8 +348,6 @@ export function createWorkspaceApps(options: {
         const listed = apps.find((app) => app.publicationId === running?.publicationId);
         const replaced =
           running !== null &&
-          Math.max(Date.now() - running.startedAtMs, performance.now() - running.startedAt) <
-            REPLACED_KEPT_MS &&
           apps.some((app) => app.audience === "owner" && app.appRoot === running.appRoot);
         if (running && mine()(running) && (listed ? !listed.approved : !replaced))
           runner.end((scope) => scope === running);

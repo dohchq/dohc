@@ -534,12 +534,10 @@ function placeOwnerPublication(
   nowMs: number,
 ): void {
   storage.db
-    .prepare(`UPDATE sync_relay_app_publications AS p SET owner_state=CASE WHEN publication_id=?1 THEN ?2 ELSE 'replaced' END
+    .prepare(`UPDATE sync_relay_app_publications AS p
+    SET owner_state=CASE WHEN publication_id=?1 THEN ?2 ELSE 'replaced' END
     WHERE workspace_id=?3 AND owner_user_id=?4 AND audience='owner' AND app_root=?5 AND active=1
-    AND (publication_id=?1 OR owner_state='pending' OR (?2='current' AND owner_state='current' AND NOT EXISTS (
-      SELECT 1 FROM ${PHONE_APP_APPROVALS} a WHERE a.publication_id=p.publication_id
-      AND a.workspace_id=p.workspace_id AND a.user_id=p.owner_user_id AND a.authority_revision=p.authority_revision
-    )))`)
+    AND (publication_id=?1 OR owner_state='pending' OR (?2='current' AND owner_state='current'))`)
     .run(publicationId, state, owner.workspaceId, owner.ownerUserId, appRoot);
   if (state === "current") clearUnsentApp(storage, owner.workspaceId, appRoot);
   reclaimOwnerPublications(storage, owner.workspaceId, nowMs);

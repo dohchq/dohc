@@ -1,6 +1,7 @@
 import { useNavigation, useRouter } from "expo-router";
 import { useCallback, useRef } from "react";
 import { useAccountStores } from "../account/AccountProvider";
+import { currentApp } from "../home/homeModel";
 import { collectionRequest, sessionEnded, type LoadRequest } from "./appNavigation";
 import type { RunningApp } from "./appStore";
 
@@ -30,13 +31,25 @@ export function useAppRequests(app: RunningApp, leaving: AbortSignal) {
       busy.current = true;
       try {
         if (ended) {
-          const listed = apps
-            .state()
-            .apps?.find((each) => each.publicationId === app.publicationId);
+          await apps.check().catch(() => undefined);
+          if (!current()) return;
+          const catalog = apps.state().apps ?? [];
+          const listed = app.appRoot
+            ? currentApp(catalog, {
+                publicationId: app.publicationId,
+                appRoot: app.appRoot,
+                audience: "owner",
+              })
+            : catalog.find((each) => each.publicationId === app.publicationId);
           // Otherwise the app stops, and its review says so.
-          if (listed?.approved && Date.now() - app.startedAtMs >= REOPEN_AFTER_MS)
-            await apps.open({ ...listed, name: app.name }, leaving);
-          else runner.stop();
+          if (listed?.approved && Date.now() - app.startedAtMs >= REOPEN_AFTER_MS) {
+            try {
+              const shown = await apps.open({ ...listed, name: app.name }, leaving);
+              if (!shown && current()) runner.stop();
+            } catch {
+              if (current()) runner.stop();
+            }
+          } else runner.stop();
           return;
         }
         if (!asked || !collections) return;
