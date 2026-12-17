@@ -7,7 +7,11 @@ import {
 import { badRequest, notFound, relayError } from "./errors";
 import type { SyncRelayStorage } from "./storage";
 import { SyncRelayQuotaExceededError } from "./storage/errors";
-import { sealWorkspaceSecret, type WorkspaceSecretKeyring } from "./workspaceSecretCrypto";
+import {
+  sealWorkspaceSecret,
+  unsealWorkspaceSecret,
+  type WorkspaceSecretKeyring,
+} from "./workspaceSecretCrypto";
 
 export const WORKSPACE_SECRET_MAX_BODY_BYTES = 16 * 1024;
 export const WORKSPACE_SECRET_BUCKET_CAPACITY = 20;
@@ -112,18 +116,50 @@ export function createWorkspaceSecretRoutes(options: {
           allowedHosts,
           keyId: keyring.activeId,
           nowMs: options.nowMs(),
-          seal: (generation) =>
-            sealWorkspaceSecret({
-              plaintext: input.value,
-              keyring,
-              workspaceId: route.workspaceId,
-              ownerUserId,
-              name: input.name,
-              usage: input.usage,
-              allowedHosts,
-              generation,
-              keyId: keyring.activeId,
-            }),
+          ...(input.mode === "update-hosts"
+            ? {
+                expectedGeneration: input.expectedGeneration,
+                expectedCreatedAtMs: input.expectedCreatedAtMs,
+                reseal: (existing, nextGeneration) => {
+                  const plaintext = unsealWorkspaceSecret({
+                    sealed: existing.sealedValue,
+                    keyring,
+                    workspaceId: route.workspaceId,
+                    ownerUserId,
+                    name: input.name,
+                    usage: existing.usage,
+                    allowedHosts: existing.allowedHosts,
+                    generation: existing.generation,
+                    keyId: existing.keyId,
+                  });
+                  if (plaintext === null) return null;
+                  return sealWorkspaceSecret({
+                    plaintext,
+                    keyring,
+                    workspaceId: route.workspaceId,
+                    ownerUserId,
+                    name: input.name,
+                    usage: "http-header",
+                    allowedHosts,
+                    generation: nextGeneration,
+                    keyId: keyring.activeId,
+                  });
+                },
+              }
+            : {
+                seal: (generation) =>
+                  sealWorkspaceSecret({
+                    plaintext: input.value,
+                    keyring,
+                    workspaceId: route.workspaceId,
+                    ownerUserId,
+                    name: input.name,
+                    usage: input.usage,
+                    allowedHosts,
+                    generation,
+                    keyId: keyring.activeId,
+                  }),
+              }),
         });
         if (!result.ok) {
           switch (result.reason) {
@@ -140,6 +176,24 @@ export function createWorkspaceSecretRoutes(options: {
                 "workspace_secret_not_found",
                 404,
                 `Secret ${input.name} no longer exists.`,
+              );
+            case "wrong-usage":
+              return secretErrorResponse(
+                "workspace_secret_wrong_usage",
+                400,
+                `Allowed websites can only be updated on API key secrets, not ${input.name}.`,
+              );
+            case "stale":
+              return secretErrorResponse(
+                "workspace_secret_stale",
+                409,
+                `Secret ${input.name} changed since you opened it. Close and reopen it to try again.`,
+              );
+            case "unseal-failed":
+              return secretErrorResponse(
+                "workspace_secret_unseal_failed",
+                500,
+                `Could not open existing secret ${input.name} to update allowed websites. Use Replace to enter a new value.`,
               );
             case "limit-reached":
               return secretErrorResponse(

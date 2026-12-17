@@ -124,6 +124,13 @@ export class WorkspaceSecretNotFoundError extends Error {
   }
 }
 
+export class WorkspaceSecretStaleError extends Error {
+  constructor(name: string) {
+    super(`Secret ${name} changed since you opened it. Close and reopen it to try again.`);
+    this.name = "WorkspaceSecretStaleError";
+  }
+}
+
 export interface LocalWorkspaceSecretStore {
   canKeep(): boolean;
   list(workspaceId: string): Promise<WorkspaceSecretSummary[]>;
@@ -239,8 +246,20 @@ export function createLocalWorkspaceSecretStore(options: {
         if (input.mode === "create" && existing) {
           throw new WorkspaceSecretConflictError(input.name);
         }
-        if (input.mode === "replace" && !existing) {
+        if ((input.mode === "replace" || input.mode === "update-hosts") && !existing) {
           throw new WorkspaceSecretNotFoundError(input.name);
+        }
+        if (input.mode === "update-hosts" && existing!.usage !== "http-header") {
+          throw new Error(
+            `Allowed websites can only be edited on API key secrets, not ${input.name}.`,
+          );
+        }
+        if (
+          input.mode === "update-hosts" &&
+          (existing!.generation !== input.expectedGeneration ||
+            existing!.createdAtMs !== input.expectedCreatedAtMs)
+        ) {
+          throw new WorkspaceSecretStaleError(input.name);
         }
         const count = Object.keys(data.entries).length;
         if (!existing && count >= MAX_WORKSPACE_SECRETS) {
@@ -250,14 +269,24 @@ export function createLocalWorkspaceSecretStore(options: {
         const createdAtMs = existing ? existing.createdAtMs : now;
         const updatedAtMs = Math.max(createdAtMs, now);
         const generation = existing ? existing.generation + 1 : 1;
-        data.entries[input.name] = {
-          usage: input.usage,
-          allowedHosts: input.usage === "http-header" ? [...input.allowedHosts] : [],
-          value: input.value,
-          generation,
-          createdAtMs,
-          updatedAtMs,
-        };
+        data.entries[input.name] =
+          input.mode === "update-hosts"
+            ? {
+                usage: "http-header",
+                allowedHosts: [...input.allowedHosts],
+                value: existing!.value,
+                generation,
+                createdAtMs,
+                updatedAtMs,
+              }
+            : {
+                usage: input.usage,
+                allowedHosts: input.usage === "http-header" ? [...input.allowedHosts] : [],
+                value: input.value,
+                generation,
+                createdAtMs,
+                updatedAtMs,
+              };
         await writeFileAtomic(workspaceId, data);
         return summarizeEntries(data.entries);
       }),

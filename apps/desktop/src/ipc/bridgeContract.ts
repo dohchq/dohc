@@ -8529,6 +8529,22 @@ export const scheduleHostOperations = {
     result: ScheduleHostResult,
     guard: "trusted-sender",
   },
+  // Starts a handover to another of the owner's computers or server.
+  chooseScheduleHost: {
+    capabilityId: "automation.host.choose",
+    scope: "workspace",
+    handlerCheck: {
+      check: "scheduleHostHandlers.currentRendererSession",
+      reason: "The sender must show this workspace; relay calls run without a workspace lease.",
+    },
+    channel: "desktop:choose-schedule-host",
+    payload: ScheduleHostWorkspace.extend({
+      installId: z.string().min(1).max(256),
+      generation: z.number().int().nonnegative(),
+    }),
+    result: ScheduleHostResult,
+    guard: "trusted-sender",
+  },
   // Ends a handover without the old computer, or moves a workspace that never
   // synced to this computer, at generation 0. A run can repeat if the old
   // computer is still on.

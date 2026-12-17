@@ -412,6 +412,13 @@
     "desktop:drawing-read",
     "desktop:apply-automation-change",
     "desktop:edit-history",
-    "desktop:native-edit-history"
+    "desktop:native-edit-history",
+    "desktop:choose-schedule-host",
+    "desktop:copy-local-workspace-secrets-to-server",
+    "desktop:list-incoming-webhooks",
+    "desktop:create-incoming-webhook",
+    "desktop:update-incoming-webhook",
+    "desktop:rotate-incoming-webhook",
+    "desktop:delete-incoming-webhook"
   ]
 }

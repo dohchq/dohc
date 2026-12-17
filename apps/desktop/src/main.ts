@@ -485,12 +485,15 @@ import { workspaceSearchHandlers } from "./ipc/workspaceSearchIpc";
 import { scheduleHostHandlers } from "./ipc/scheduleHostIpc";
 import { workspaceSecretsHandlers } from "./ipc/workspaceSecretsIpc";
 import { workspaceSecretsOperations } from "./ipc/workspaceSecretsOperations";
+import { incomingWebhooksHandlers } from "./ipc/incomingWebhooksIpc";
+import { incomingWebhooksOperations } from "./ipc/incomingWebhooksOperations";
 import {
   createLocalWorkspaceSecretStore,
   type LocalWorkspaceSecretStore,
   WorkspaceSecretStorageUnavailableError,
   WorkspaceSecretVaultCorruptError,
 } from "./workspaces/localWorkspaceSecretStore";
+import { copyLocalWorkspaceSecrets } from "./workspaces/copyLocalWorkspaceSecrets";
 import {
   createLocalHttpApprovalStore,
   type LocalHttpApprovalStore,
@@ -512,6 +515,8 @@ import type { AutomationHttpWebhookExecutor } from "@dohc/automation-executor/co
 import {
   MAX_WORKSPACE_SECRETS,
   WorkspaceSecretSummary,
+  type CopyLocalWorkspaceSecretsInput,
+  type CopyLocalWorkspaceSecretsResult,
   type WorkspaceSecretsState,
   type WorkspaceSecretWriteInput,
 } from "@dohc/workspace-contracts/workspace-secrets";
@@ -6276,11 +6281,58 @@ async function workspaceSecretsState(
   const uses = collectionAutomationsOf(workspaceId)?.secretUses();
   const localCopies =
     state.storage === "server" && (await localWorkspaceSecrets().hasSaved(workspaceId));
+  let localCopyNames: string[] | undefined;
+  if (localCopies && localWorkspaceSecrets().canKeep()) {
+    try {
+      const saved = await localWorkspaceSecrets().list(workspaceId);
+      if (saved.length > 0) localCopyNames = saved.map((entry) => entry.name);
+    } catch {
+      // Corrupt or unreadable local vault: keep localCopies: true so the owner can delete it.
+    }
+  }
   return {
     ...state,
     ...(uses ? { uses: Object.fromEntries(uses) } : {}),
     ...(localCopies ? { localCopies: true as const } : {}),
+    ...(localCopyNames ? { localCopyNames } : {}),
   };
+}
+
+async function copyLocalWorkspaceSecretsToServer(
+  workspaceId: string,
+  input: CopyLocalWorkspaceSecretsInput,
+): Promise<CopyLocalWorkspaceSecretsResult> {
+  const entry = findWorkspace(workspaceId);
+  if (entry === null || entry.shareView !== undefined) {
+    throw new Error("Workspace secrets are only available in workspaces you own.");
+  }
+  if (entry.remote === undefined && entry.pausedRemote === undefined) {
+    throw new Error("Turn on sync before copying local secrets to your server.");
+  }
+  const syncPaused = entry.remote === undefined && entry.pausedRemote !== undefined;
+  const { credentials, credentialGeneration } = await remoteForWorkspace(entry, {
+    allowPaused: true,
+  });
+  return copyLocalWorkspaceSecrets({
+    workspaceId,
+    input,
+    syncPaused,
+    credentials,
+    credentialGeneration,
+    currentGeneration: () => credentialCacheGeneration,
+    normalizeServerUrl,
+    store: localWorkspaceSecrets(),
+    requestRelay: (path, init) =>
+      relayShareResponseWithCredentials(credentials, path, {
+        ...init,
+        signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
+      }),
+    relay: relayShareResponses,
+    onComplete: () => {
+      collectionAutomationsOf(workspaceId)?.rosterChanged();
+    },
+    refreshState: () => workspaceSecretsState(workspaceId),
+  });
 }
 
 async function readWorkspaceSecrets(
@@ -6293,13 +6345,8 @@ async function readWorkspaceSecrets(
     await localWorkspaceSecrets().clearWorkspace(workspaceId);
     return readWorkspaceSecrets(workspaceId);
   }
-  if (entry.remote === undefined && entry.pausedRemote !== undefined) {
-    const message =
-      "Sync is paused for this workspace. Resume sync to view or change its server secrets.";
-    if (mutation) throw new Error(message);
-    return { kind: "unavailable", storage: "server", message };
-  }
-  if (entry.remote === undefined) {
+  const syncPaused = entry.remote === undefined && entry.pausedRemote !== undefined;
+  if (entry.remote === undefined && entry.pausedRemote === undefined) {
     const store = localWorkspaceSecrets();
     if (!store.canKeep()) {
       if (mutation) throw new WorkspaceSecretStorageUnavailableError();
@@ -6328,7 +6375,9 @@ async function readWorkspaceSecrets(
   let credentials: CloudSessionCredentials;
   let credentialGeneration: number;
   try {
-    ({ credentials, credentialGeneration } = await remoteForWorkspace(entry));
+    ({ credentials, credentialGeneration } = await remoteForWorkspace(entry, {
+      allowPaused: true,
+    }));
   } catch (error) {
     const message =
       error instanceof Error
@@ -6366,7 +6415,15 @@ async function readWorkspaceSecrets(
       typeof rawLimit === "number" && Number.isInteger(rawLimit) && rawLimit >= 1
         ? rawLimit
         : MAX_WORKSPACE_SECRETS;
-    return { kind: "ready", storage: "server", secrets, limit };
+    return {
+      kind: "ready",
+      storage: "server",
+      secrets,
+      limit,
+      serverUrl: credentials.serverUrl,
+      ...(credentials.email ? { accountEmail: credentials.email } : {}),
+      ...(syncPaused ? { syncPaused: true as const } : {}),
+    };
   };
   if (mutation) {
     const answer =
@@ -6375,18 +6432,26 @@ async function readWorkspaceSecrets(
             method: "PUT",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(
-              mutation.secret.usage === "http-header"
+              mutation.secret.mode === "update-hosts"
                 ? {
-                    mode: mutation.secret.mode,
-                    usage: mutation.secret.usage,
-                    value: mutation.secret.value,
+                    mode: "update-hosts",
+                    usage: "http-header",
                     allowedHosts: mutation.secret.allowedHosts,
+                    expectedGeneration: mutation.secret.expectedGeneration,
+                    expectedCreatedAtMs: mutation.secret.expectedCreatedAtMs,
                   }
-                : {
-                    mode: mutation.secret.mode,
-                    usage: mutation.secret.usage,
-                    value: mutation.secret.value,
-                  },
+                : mutation.secret.usage === "http-header"
+                  ? {
+                      mode: mutation.secret.mode,
+                      usage: mutation.secret.usage,
+                      value: mutation.secret.value,
+                      allowedHosts: mutation.secret.allowedHosts,
+                    }
+                  : {
+                      mode: mutation.secret.mode,
+                      usage: mutation.secret.usage,
+                      value: mutation.secret.value,
+                    },
             ),
           })
         : await requestRelay(`${basePath}/${encodeURIComponent(mutation.name)}`, {
@@ -13682,6 +13747,23 @@ function registerIpcHandlers(): AgentDoors {
         changeWorkspaceSecrets(workspaceId, { kind: "delete", name }),
       clearLocalWorkspaceSecrets: (workspaceId) =>
         changeWorkspaceSecrets(workspaceId, { kind: "clear-local" }),
+      copyLocalWorkspaceSecretsToServer: (workspaceId, input) =>
+        copyLocalWorkspaceSecretsToServer(workspaceId, input),
+    }),
+  );
+
+  registerOperations(
+    operationBoundary,
+    incomingWebhooksOperations,
+    incomingWebhooksHandlers<WebContents, IpcMainInvokeEvent>({
+      currentRendererSession: (sender) => rendererWorkspaceSessions.current(sender),
+      listIncomingWebhooks: (workspaceId) => listIncomingWebhooksState(workspaceId),
+      createIncomingWebhook: (workspaceId, input) => createIncomingWebhookState(workspaceId, input),
+      updateIncomingWebhook: (workspaceId, input) => updateIncomingWebhookState(workspaceId, input),
+      rotateIncomingWebhook: (workspaceId, webhookId) =>
+        rotateIncomingWebhookState(workspaceId, webhookId),
+      deleteIncomingWebhook: async (workspaceId, webhookId) =>
+        (await deleteIncomingWebhookState(workspaceId, webhookId)).state,
     }),
   );
 

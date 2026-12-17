@@ -78,6 +78,7 @@ import { accessOperations } from "./accessOperations";
 import { memberOperations } from "./memberOperations";
 import { workspaceFileOperations } from "./workspaceFileOperations";
 import { workspaceSecretsOperations } from "./workspaceSecretsOperations";
+import { incomingWebhooksOperations } from "./incomingWebhooksOperations";
 import {
   inboxDesktopOperations,
   inboxReadOperations,
@@ -146,6 +147,7 @@ export const OPERATION_TABLES = [
   personalAgentsOperations,
   scheduleHostOperations,
   workspaceSecretsOperations,
+  incomingWebhooksOperations,
   inboxReadOperations,
   inboxWriteOperations,
   inboxDesktopOperations,

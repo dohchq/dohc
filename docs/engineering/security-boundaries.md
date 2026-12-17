@@ -860,17 +860,23 @@ Storage follows the workspace's sync mode:
   other code running as the same user, so the GCM seal is what detects edits. OS keychain
   storage keeps values out of workspace files and API responses; it does not defend
   against arbitrary code running as the same OS user, and it does not detect a rollback to
-  an older copy of a vault or approval file. Turning on sync later does not copy local
-  secrets to the server; the owner enters them on the server directly, and Settings offers
-  to delete the copies left on this computer. Removing or forgetting a workspace deletes
-  its vault and approval file after the owner confirms and the workspace leaves the list;
-  a failed delete is logged and leaves only an unused file. Pausing sync on a
-  synced workspace keeps its server binding and refuses secret reads or changes until sync
-  resumes instead of switching to local keychain storage.
+  an older copy of a vault or approval file. Turning on sync later does not automatically
+  copy local secrets to the server; Settings offers an explicit owner-confirmed copy to the
+  destination server (disclosing that the server operator can unseal server secrets,
+  skipping existing server names, and keeping the local copies until the owner separately
+  deletes them). Removing or forgetting a workspace deletes its vault and approval file
+  after the owner confirms and the workspace leaves the list; a failed delete is logged and
+  leaves only an unused file. Pausing sync on a synced workspace keeps its server binding
+  (never falling back to local keychain storage) so the owner can still inspect or update
+  server secrets while sync is paused, while webhook dispatches and new HTTP step approvals
+  remain paused until sync resumes.
 - **Synced workspaces** seal secrets on `sync-relay` in `sync_relay_workspace_secrets`
   using AES-256-GCM (12-byte random nonce, key derived via HKDF-SHA256 with info
   `dohc-workspace-secret-seal-v1`, recorded `key_id`, and AAD binding workspace, owner,
-  secret name, usage, allowed hosts, generation, and key ID). The keyring comes from
+  secret name, usage, allowed hosts, generation, and key ID). Updating an `http-header`
+  secret's `allowedHosts` (`mode: "update-hosts"`) unseals and reseals the existing value
+  under the new AAD atomically without requiring the owner to re-enter the key, preserving
+  `createdAtMs` and incrementing `generation`. The keyring comes from
   `DOHC_RELAY_SECRET_KEYS` (`id:key,id:key`, each key at least 32 bytes): its first key
   seals, and every listed key opens. `DOHC_RELAY_LINK_KEY` always opens rows sealed under
   `relay-link-v1`, and seals only when `DOHC_RELAY_SECRET_KEYS` is unset. At startup with

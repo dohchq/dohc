@@ -10,7 +10,11 @@ import { CanvasLive } from "./CanvasLive";
 import type { CanvasContext, Placement } from "./types";
 
 // A probe that stands in for the table only in the render-count test.
-const probe = vi.hoisted(() => ({ on: false, views: [] as unknown[] }));
+const probe = vi.hoisted(() => ({
+  on: false,
+  views: [] as unknown[],
+  onOpenScheduleSettings: undefined as (() => void) | undefined,
+}));
 vi.mock("../shell/lazyViews", async (actual) => {
   const real = await actual<typeof import("../shell/lazyViews")>();
   const Table = real.LazyTransactionalCollection;
@@ -19,6 +23,7 @@ vi.mock("../shell/lazyViews", async (actual) => {
     LazyTransactionalCollection: (props: ComponentProps<typeof Table>) => {
       if (!probe.on) return <Table {...props} />;
       probe.views.push(props.placementView);
+      probe.onOpenScheduleSettings = props.onOpenScheduleSettings;
       return null;
     },
   };
@@ -34,6 +39,7 @@ beforeAll(async () => {
 afterEach(() => {
   probe.on = false;
   probe.views = [];
+  probe.onOpenScheduleSettings = undefined;
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -306,4 +312,33 @@ it("re-renders a table widget only for its source, view and width", () => {
   );
   expect(probe.views.at(-1)).toMatchObject({ value: { search: "jam" } });
   expect(probe.views).toHaveLength(3);
+});
+
+it("routes schedule settings from a table widget to Automations instead of Agents", () => {
+  probe.on = true;
+  const openSettings = vi.fn();
+  const ctx = {
+    workspaceId: "home",
+    revision: 1,
+    open: vi.fn(),
+    report: vi.fn(),
+    notice: vi.fn(),
+    refresh: vi.fn(),
+    openSettings,
+  } as unknown as CanvasContext;
+  const placement: Placement = {
+    id: "slot",
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+    source: {
+      kind: "table",
+      path: "orders/dataset.json",
+      datasetId: "stock",
+      tableId: "item",
+    },
+  };
+  render(<CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />);
+  expect(probe.onOpenScheduleSettings).toBeTypeOf("function");
+  probe.onOpenScheduleSettings?.();
+  expect(openSettings).toHaveBeenCalledExactlyOnceWith("automations");
 });

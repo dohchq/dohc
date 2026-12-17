@@ -153,34 +153,61 @@ export type WorkspaceSecretSummary = z.output<typeof WorkspaceSecretSummary>;
 const WorkspaceSecretWriteMode = z.enum(["create", "replace"]);
 export type WorkspaceSecretWriteMode = z.output<typeof WorkspaceSecretWriteMode>;
 
-export const WorkspaceSecretWriteInput = z.discriminatedUnion("usage", [
+const HttpHeaderValueField = z
+  .string()
+  .refine(
+    validateSecretHeaderValue,
+    `Header secret must be printable ASCII up to ${MAX_HTTP_HEADER_SECRET_BYTES} bytes with no line breaks or tabs.`,
+  );
+
+const HttpHeaderWriteInput = z.discriminatedUnion("mode", [
   z
     .object({
       name: WorkspaceSecretName,
-      mode: WorkspaceSecretWriteMode,
+      mode: z.literal("create"),
       usage: z.literal("http-header"),
-      value: z
-        .string()
-        .refine(
-          validateSecretHeaderValue,
-          `Header secret must be printable ASCII up to ${MAX_HTTP_HEADER_SECRET_BYTES} bytes with no line breaks or tabs.`,
-        ),
+      value: HttpHeaderValueField,
       allowedHosts: WorkspaceSecretAllowedHosts,
     })
     .strict(),
   z
     .object({
       name: WorkspaceSecretName,
-      mode: WorkspaceSecretWriteMode,
-      usage: z.literal("http-url"),
-      value: z
-        .string()
-        .refine(
-          (value) => validateSecretHttpUrl(value) !== null,
-          `Webhook URL secret must be a public HTTPS URL (port 443, no IP or local host, up to ${MAX_HTTP_URL_SECRET_BYTES} bytes).`,
-        ),
+      mode: z.literal("replace"),
+      usage: z.literal("http-header"),
+      value: HttpHeaderValueField,
+      allowedHosts: WorkspaceSecretAllowedHosts,
     })
     .strict(),
+  z
+    .object({
+      name: WorkspaceSecretName,
+      mode: z.literal("update-hosts"),
+      usage: z.literal("http-header"),
+      allowedHosts: WorkspaceSecretAllowedHosts,
+      expectedGeneration: z.number().int().min(1),
+      expectedCreatedAtMs: z.number().int().min(0),
+    })
+    .strict(),
+]);
+
+const HttpUrlWriteInput = z
+  .object({
+    name: WorkspaceSecretName,
+    mode: WorkspaceSecretWriteMode,
+    usage: z.literal("http-url"),
+    value: z
+      .string()
+      .refine(
+        (value) => validateSecretHttpUrl(value) !== null,
+        `Webhook URL secret must be a public HTTPS URL (port 443, no IP or local host, up to ${MAX_HTTP_URL_SECRET_BYTES} bytes).`,
+      ),
+  })
+  .strict();
+
+export const WorkspaceSecretWriteInput = z.discriminatedUnion("usage", [
+  HttpHeaderWriteInput,
+  HttpUrlWriteInput,
 ]);
 export type WorkspaceSecretWriteInput = z.output<typeof WorkspaceSecretWriteInput>;
 
@@ -209,7 +236,30 @@ export const WorkspaceSecretsState = z.discriminatedUnion("kind", [
       limit: z.number().int().min(1),
       uses: z.record(z.string(), z.array(WorkspaceSecretUse)).optional(),
       localCopies: z.literal(true).optional(),
+      localCopyNames: z.array(WorkspaceSecretName).optional(),
+      syncPaused: z.literal(true).optional(),
+      serverUrl: z.string().min(1).optional(),
+      accountEmail: z.string().min(1).optional(),
     })
     .strict(),
 ]);
 export type WorkspaceSecretsState = z.output<typeof WorkspaceSecretsState>;
+
+export const CopyLocalWorkspaceSecretsInput = z
+  .object({
+    expectedServerUrl: z.string().min(1),
+    expectedAccountEmail: z.string().min(1).optional(),
+    names: z.array(WorkspaceSecretName).min(1).max(MAX_WORKSPACE_SECRETS),
+  })
+  .strict();
+export type CopyLocalWorkspaceSecretsInput = z.output<typeof CopyLocalWorkspaceSecretsInput>;
+
+export const CopyLocalWorkspaceSecretsResult = z
+  .object({
+    state: WorkspaceSecretsState,
+    copied: z.array(WorkspaceSecretName),
+    skipped: z.array(WorkspaceSecretName),
+    failed: z.array(z.object({ name: WorkspaceSecretName, error: z.string().min(1) }).strict()),
+  })
+  .strict();
+export type CopyLocalWorkspaceSecretsResult = z.output<typeof CopyLocalWorkspaceSecretsResult>;

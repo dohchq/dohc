@@ -378,4 +378,122 @@ describe("workspace secrets relay routes", () => {
     purgeAccountRows(storage, "owner", "owner@dohc.test", fenced.manifest!);
     expect(countRows(storagePath(storage), "sync_relay_workspace_secrets")).toBe(0);
   });
+
+  it("reseals an http-header secret on mode=update-hosts without re-entering its value and rejects http-url", async () => {
+    const { storage, handler } = await setup();
+    const created = await handler(
+      request("owner", "/sync/ws-1/secrets/API_KEY", {
+        ...jsonBody({
+          mode: "create",
+          usage: "http-header",
+          value: "sk_live_original",
+          allowedHosts: ["api.example.com"],
+        }),
+        method: "PUT",
+      }),
+    );
+    expect(created.status).toBe(200);
+    const createdBody = (await created.json()) as {
+      secret: { createdAtMs: number; generation: number };
+    };
+
+    const widened = await handler(
+      request("owner", "/sync/ws-1/secrets/API_KEY", {
+        ...jsonBody({
+          mode: "update-hosts",
+          usage: "http-header",
+          allowedHosts: ["api.example.com", "extra.example.com"],
+          expectedGeneration: createdBody.secret.generation,
+          expectedCreatedAtMs: createdBody.secret.createdAtMs,
+        }),
+        method: "PUT",
+      }),
+    );
+    expect(widened.status).toBe(200);
+    expect(await widened.json()).toMatchObject({
+      ok: true,
+      secret: {
+        name: "API_KEY",
+        usage: "http-header",
+        allowedHosts: ["api.example.com", "extra.example.com"],
+        generation: 2,
+        createdAtMs: createdBody.secret.createdAtMs,
+      },
+    });
+    const stored = storage.readWorkspaceSecretForExecution("ws-1", "API_KEY");
+    expect(stored).not.toBeNull();
+    const keyring = workspaceSecretKeyring({ linkKey: LINK_KEY })!;
+    expect(
+      unsealWorkspaceSecret({
+        sealed: stored!.sealedValue,
+        keyring,
+        workspaceId: "ws-1",
+        ownerUserId: "owner",
+        name: "API_KEY",
+        usage: "http-header",
+        allowedHosts: ["api.example.com", "extra.example.com"],
+        generation: 2,
+        keyId: stored!.keyId,
+      }),
+    ).toBe("sk_live_original");
+
+    // A replacement key with narrower hosts must reject a stale update-hosts dialog.
+    const replaced = await handler(
+      request("owner", "/sync/ws-1/secrets/API_KEY", {
+        ...jsonBody({
+          mode: "replace",
+          usage: "http-header",
+          value: "sk_live_replacement",
+          allowedHosts: ["new.example.com"],
+        }),
+        method: "PUT",
+      }),
+    );
+    expect(replaced.status).toBe(200);
+    const staleUpdate = await handler(
+      request("owner", "/sync/ws-1/secrets/API_KEY", {
+        ...jsonBody({
+          mode: "update-hosts",
+          usage: "http-header",
+          allowedHosts: ["api.example.com", "extra.example.com"],
+          expectedGeneration: 2,
+          expectedCreatedAtMs: createdBody.secret.createdAtMs,
+        }),
+        method: "PUT",
+      }),
+    );
+    expect(staleUpdate.status).toBe(409);
+    expect(await staleUpdate.json()).toMatchObject({ code: "workspace_secret_stale" });
+    expect(
+      storage.readWorkspaceSecretForExecution("ws-1", "API_KEY")?.summary.allowedHosts,
+    ).toEqual(["new.example.com"]);
+
+    const urlSecret = await handler(
+      request("owner", "/sync/ws-1/secrets/HOOK_LINK", {
+        ...jsonBody({
+          mode: "create",
+          usage: "http-url",
+          value: "https://hooks.slack.com/services/A/B/C",
+        }),
+        method: "PUT",
+      }),
+    );
+    expect(urlSecret.status).toBe(200);
+    const urlSecretBody = (await urlSecret.json()) as {
+      secret: { createdAtMs: number; generation: number };
+    };
+    const badHostUpdate = await handler(
+      request("owner", "/sync/ws-1/secrets/HOOK_LINK", {
+        ...jsonBody({
+          mode: "update-hosts",
+          usage: "http-header",
+          allowedHosts: ["hooks.slack.com"],
+          expectedGeneration: urlSecretBody.secret.generation,
+          expectedCreatedAtMs: urlSecretBody.secret.createdAtMs,
+        }),
+        method: "PUT",
+      }),
+    );
+    expect(badHostUpdate.status).toBe(400);
+  });
 });

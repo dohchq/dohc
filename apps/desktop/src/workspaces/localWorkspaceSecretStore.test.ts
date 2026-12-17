@@ -7,6 +7,7 @@ import {
   createLocalWorkspaceSecretStore,
   WorkspaceSecretConflictError,
   WorkspaceSecretNotFoundError,
+  WorkspaceSecretStaleError,
   WorkspaceSecretStorageUnavailableError,
   WorkspaceSecretVaultCorruptError,
   WorkspaceSecretVaultOutdatedError,
@@ -295,5 +296,83 @@ describe("localWorkspaceSecretStore", () => {
       }),
     ).rejects.toBeInstanceOf(WorkspaceSecretStorageUnavailableError);
     expect(await store.readSecretForExecution("ws-1", "HOOK_URL")).toBeNull();
+  });
+
+  it("updates allowedHosts on an http-header secret without changing its value or createdAtMs", async () => {
+    const dir = await tempDir();
+    let now = 1000;
+    const store = createLocalWorkspaceSecretStore({
+      dir,
+      cipher: fakeCipher(true),
+      nowMs: () => now,
+    });
+    await store.set("ws-1", {
+      name: "API_TOKEN",
+      mode: "create",
+      usage: "http-header",
+      value: "tok_original_value",
+      allowedHosts: ["api.example.com"],
+    });
+    await store.set("ws-1", {
+      name: "HOOK_URL",
+      mode: "create",
+      usage: "http-url",
+      value: "https://hooks.slack.com/services/A/B/C",
+    });
+
+    now = 2500;
+    const updated = await store.set("ws-1", {
+      name: "API_TOKEN",
+      mode: "update-hosts",
+      usage: "http-header",
+      allowedHosts: ["api.example.com", "hooks.example.com"],
+      expectedGeneration: 1,
+      expectedCreatedAtMs: 1000,
+    });
+    expect(updated.find((s) => s.name === "API_TOKEN")).toEqual({
+      name: "API_TOKEN",
+      usage: "http-header",
+      allowedHosts: ["api.example.com", "hooks.example.com"],
+      generation: 2,
+      createdAtMs: 1000,
+      updatedAtMs: 2500,
+    });
+    const loaded = await store.readSecretForExecution("ws-1", "API_TOKEN");
+    expect(loaded?.value).toBe("tok_original_value");
+    expect(loaded?.summary.allowedHosts).toEqual(["api.example.com", "hooks.example.com"]);
+
+    // Replacing the secret with narrower allowedHosts rejects a stale update-hosts request.
+    now = 3000;
+    await store.set("ws-1", {
+      name: "API_TOKEN",
+      mode: "replace",
+      usage: "http-header",
+      value: "tok_replacement_value",
+      allowedHosts: ["new.example.com"],
+    });
+    await expect(
+      store.set("ws-1", {
+        name: "API_TOKEN",
+        mode: "update-hosts",
+        usage: "http-header",
+        allowedHosts: ["api.example.com", "extra.example.com"],
+        expectedGeneration: 2,
+        expectedCreatedAtMs: 1000,
+      }),
+    ).rejects.toBeInstanceOf(WorkspaceSecretStaleError);
+    expect((await store.readSecretForExecution("ws-1", "API_TOKEN"))?.summary.allowedHosts).toEqual(
+      ["new.example.com"],
+    );
+
+    await expect(
+      store.set("ws-1", {
+        name: "HOOK_URL",
+        mode: "update-hosts",
+        usage: "http-header",
+        allowedHosts: ["hooks.slack.com"],
+        expectedGeneration: 1,
+        expectedCreatedAtMs: 1000,
+      }),
+    ).rejects.toThrow("API key secrets");
   });
 });

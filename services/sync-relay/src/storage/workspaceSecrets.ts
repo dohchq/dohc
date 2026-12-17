@@ -26,7 +26,16 @@ export type UpsertWorkspaceSecretResult =
       readonly limit: number;
       readonly count: number;
     }
-  | { readonly ok: false; readonly reason: "already-exists" | "not-found" | "unauthorized" };
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "already-exists"
+        | "not-found"
+        | "unauthorized"
+        | "wrong-usage"
+        | "stale"
+        | "unseal-failed";
+    };
 
 export type DeleteWorkspaceSecretResult =
   | { readonly ok: true; readonly deleted: boolean; readonly secrets: WorkspaceSecretSummary[] }
@@ -202,11 +211,23 @@ export function upsertWorkspaceSecret(
     readonly workspaceId: string;
     readonly ownerUserId: string;
     readonly name: string;
-    readonly mode: WorkspaceSecretWriteMode;
+    readonly mode: WorkspaceSecretWriteMode | "update-hosts";
     readonly usage: WorkspaceSecretUsage;
     readonly allowedHosts: readonly string[];
+    readonly expectedGeneration?: number;
+    readonly expectedCreatedAtMs?: number;
     readonly keyId: string;
-    readonly seal: (generation: number) => string;
+    readonly seal?: (generation: number) => string;
+    readonly reseal?: (
+      existing: {
+        readonly usage: WorkspaceSecretUsage;
+        readonly allowedHosts: string[];
+        readonly generation: number;
+        readonly keyId: string;
+        readonly sealedValue: string;
+      },
+      nextGeneration: number,
+    ) => string | null;
     readonly nowMs: number;
   },
 ): UpsertWorkspaceSecretResult {
@@ -218,7 +239,7 @@ export function upsertWorkspaceSecret(
     }
     const existing = storage.db
       .prepare(
-        `SELECT generation, created_at_ms, storage_bytes
+        `SELECT usage, allowed_hosts_json, sealed_value, key_id, generation, created_at_ms, storage_bytes
            FROM sync_relay_workspace_secrets
            WHERE workspace_id = ? AND name = ?`,
       )
@@ -227,8 +248,20 @@ export function upsertWorkspaceSecret(
     if (input.mode === "create" && existing) {
       return { ok: false, reason: "already-exists" };
     }
-    if (input.mode === "replace" && !existing) {
+    if ((input.mode === "replace" || input.mode === "update-hosts") && !existing) {
       return { ok: false, reason: "not-found" };
+    }
+    if (input.mode === "update-hosts" && String(existing!.usage) !== "http-header") {
+      return { ok: false, reason: "wrong-usage" };
+    }
+    if (
+      input.mode === "update-hosts" &&
+      (input.expectedGeneration === undefined ||
+        input.expectedCreatedAtMs === undefined ||
+        Number(existing!.generation) !== input.expectedGeneration ||
+        Number(existing!.created_at_ms) !== input.expectedCreatedAtMs)
+    ) {
+      return { ok: false, reason: "stale" };
     }
 
     const generation = existing ? Number(existing.generation) + 1 : 1;
@@ -247,7 +280,22 @@ export function upsertWorkspaceSecret(
       }
     }
 
-    const sealedValue = input.seal(generation);
+    const sealedValue =
+      input.mode === "update-hosts"
+        ? (input.reseal?.(
+            {
+              usage: String(existing!.usage) as WorkspaceSecretUsage,
+              allowedHosts: JSON.parse(String(existing!.allowed_hosts_json)) as string[],
+              generation: Number(existing!.generation),
+              keyId: String(existing!.key_id),
+              sealedValue: String(existing!.sealed_value),
+            },
+            generation,
+          ) ?? null)
+        : (input.seal?.(generation) ?? null);
+    if (sealedValue === null) {
+      return { ok: false, reason: "unseal-failed" };
+    }
     const storageBytes = secretStorageBytes({ ...input, allowedHostsJson, sealedValue });
 
     const previousBytes = existing ? Number(existing.storage_bytes) : 0;

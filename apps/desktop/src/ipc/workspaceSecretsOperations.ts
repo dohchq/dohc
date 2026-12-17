@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  CopyLocalWorkspaceSecretsInput,
+  CopyLocalWorkspaceSecretsResult,
   WorkspaceSecretName,
   WorkspaceSecretsState,
   WorkspaceSecretWriteInput,
@@ -55,6 +57,19 @@ export const workspaceSecretsOperations = {
     channel: "desktop:clear-local-workspace-secrets",
     payload: WorkspaceSecretWorkspace,
     result: WorkspaceSecretsState,
+    guard: "trusted-sender",
+  },
+  copyLocalWorkspaceSecretsToServer: {
+    capabilityId: "workspace.secrets.set",
+    scope: "workspace",
+    handlerCheck: {
+      check: "workspaceSecretsHandlers.currentRendererSession",
+      reason:
+        "The sender must show this workspace; copying local secrets to the server is an explicit owner desktop action.",
+    },
+    channel: "desktop:copy-local-workspace-secrets-to-server",
+    payload: WorkspaceSecretWorkspace.extend({ input: CopyLocalWorkspaceSecretsInput }),
+    result: CopyLocalWorkspaceSecretsResult,
     guard: "trusted-sender",
   },
 } as const satisfies OperationTable;
