@@ -17,7 +17,7 @@ export {
   marker,
   workReferences,
 } from "../../canvasLayout";
-import type { ChatChannelRecord } from "../../ipc/bridgeContract";
+import { type ChatChannelRecord, isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { isCanvasFolder } from "../../canvasFolder";
 import { bridge } from "../bridge";
 import type { Source } from "./types";
@@ -278,6 +278,24 @@ export async function referenceFor(workspaceId: string, source: Source) {
           }
         : { kind: source.kind, path: source.path },
   });
+}
+
+// Whether widgets should look up their sources again after this activity: the
+// set of paths or a visibility rule changed, or the engine captured a change at
+// a file a widget shows. A rename outside dohc reaches the engine only after
+// the watcher reports it, so the lookup the watcher starts can still find the
+// old file; the capture of that file is when the engine agrees it is gone.
+export function activityMovesSources(
+  event: { paths?: readonly string[]; pathSetChanged?: boolean },
+  sources: ReadonlyMap<string, Source>,
+  platform: NodeJS.Platform,
+) {
+  if (!event.paths || event.pathSetChanged) return true;
+  const shown = new Set<string>();
+  for (const source of sources.values()) if (source.kind === "file") shown.add(source.path);
+  return event.paths.some(
+    (path) => shown.has(path) || isWorkspaceVisibilityPolicyPath(path, platform),
+  );
 }
 
 // Widgets in a batch that fails keep the sources they had. When every batch

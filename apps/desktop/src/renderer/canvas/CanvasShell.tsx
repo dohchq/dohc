@@ -65,7 +65,6 @@ import { z } from "zod";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { isWorkFileTooLarge, readError } from "../../ipc/errorWords";
-import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
@@ -119,6 +118,7 @@ import {
   markerId,
   newCanvas,
   referenceFor,
+  activityMovesSources,
   resolveCards,
   OccupiedFolder,
   Layout,
@@ -753,9 +753,11 @@ function Desk({
         });
       if (!paths || e.pathSetChanged || paths.length) listing.schedule();
       if (
-        !paths ||
-        e.pathSetChanged ||
-        paths.some((p) => isWorkspaceVisibilityPolicyPath(p, bridge().platform))
+        activityMovesSources(
+          { ...e, ...(paths ? { paths } : {}) },
+          sources.current,
+          bridge().platform,
+        )
       )
         refs.schedule();
     });

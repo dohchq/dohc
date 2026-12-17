@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
 import {
+  activityMovesSources,
   createCanvas,
   mergeLayout,
   OccupiedFolder,
@@ -274,4 +275,28 @@ it("keeps the widgets a lookup answered when another batch of them fails", async
   expect((await resolveCards(home, references, kept)).get(references[64]!)).toBe(running);
   await expect(resolveCards(home, references.slice(64))).rejects.toThrow("could not read");
   describe.mockRestore();
+});
+
+it("looks widgets up again when the engine captures a widget's own file", () => {
+  const sources = new Map([
+    ["ref-price", { kind: "file" as const, path: "Price list.txt" }],
+    ["ref-app", { kind: "app" as const, path: "orders" }],
+  ]);
+  // A rename outside dohc: the watcher's event starts a lookup that can still
+  // find the old file, so the engine's capture of that file must start another.
+  expect(
+    activityMovesSources(
+      { paths: ["Price list.txt", "Prices.txt"], pathSetChanged: false },
+      sources,
+      "darwin",
+    ),
+  ).toBe(true);
+  expect(
+    activityMovesSources({ paths: ["Notes.md"], pathSetChanged: false }, sources, "darwin"),
+  ).toBe(false);
+  expect(
+    activityMovesSources({ paths: ["Notes.md"], pathSetChanged: true }, sources, "darwin"),
+  ).toBe(true);
+  expect(activityMovesSources({}, sources, "darwin")).toBe(true);
+  expect(activityMovesSources({ paths: [".dohc/visibility.toml"] }, sources, "darwin")).toBe(true);
 });
