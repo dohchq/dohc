@@ -1020,6 +1020,10 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         extensions,
         content: collabActive ? undefined : value,
         editable: !readOnly,
+        // Pasted plain text stays as written, as typed text does: the bold,
+        // italic, strike and code paste rules would read `*` and backticks as
+        // formatting. Only the link's rule runs, to link a pasted URL.
+        enablePasteRules: [LINK_EXTENSION],
         // Register the image node view's per-editor context before the
         // ProseMirror view is built (createView reads the extension's storage),
         // so workspace-relative image srcs resolve on the very first paint.
