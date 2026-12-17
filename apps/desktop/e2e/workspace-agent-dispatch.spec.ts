@@ -7,7 +7,7 @@ import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
-import { installFakeAgentTools, openMyAgent } from "./helpers/agentTools";
+import { installFakeAgentTools, openAgentRoom, openMyAgent } from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import {
   cleanupDesktopWorkspace,
@@ -243,14 +243,13 @@ test("the agent dispatches a fresh successful run for each human message", async
     await seedRunnerSettings(temp, "report");
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    const page = desktop.page;
-    await openMyAgent(page);
+    const room = await openAgentRoom(desktop.page);
 
-    const composer = page.getByTestId("chats-lane-composer");
+    const composer = room.getByTestId("chats-lane-composer");
     await composer.fill("audit the projections");
     await composer.press("Enter");
 
-    const agentReplies = page.getByTestId("chats-lane-message").filter({ hasText: REPORT });
+    const agentReplies = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
     await expect(agentReplies).toHaveCount(1);
     await expect(agentReplies.first().getByTestId("chats-lane-agent-badge")).toHaveText("Agent");
 
@@ -260,7 +259,7 @@ test("the agent dispatches a fresh successful run for each human message", async
     await composer.fill("also audit the export totals");
     await composer.press("Enter");
     await expect(agentReplies).toHaveCount(2);
-    await expect(page.getByTestId("chats-lane-message")).toHaveCount(4);
+    await expect(room.getByTestId("chats-lane-message")).toHaveCount(4);
     await expect(agentReplies.nth(1).getByTestId("chats-lane-agent-badge")).toHaveText("Agent");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
