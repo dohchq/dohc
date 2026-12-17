@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type { Session } from "electron";
 import { BLOCK_WEBRTC_SCRIPT } from "./blockWebRtc";
+import { trackInternalLoopbackServer } from "./internalLoopbackPorts";
 
 export const VISUAL_PREVIEW_LIMITS = { file: 2 * 1024 * 1024, inline: 512 * 1024 } as const;
 export const VISUAL_PREVIEW_TOKEN_CAP = 64;
@@ -57,7 +58,7 @@ export function createVisualPreviewHost() {
 
   const start = () =>
     (listening ??= new Promise<string>((resolve, reject) => {
-      const created = createServer(respond);
+      const created = trackInternalLoopbackServer(createServer(respond));
       created.once("error", (error) => {
         listening = undefined;
         reject(error);

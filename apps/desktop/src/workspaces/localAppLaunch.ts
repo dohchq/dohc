@@ -32,8 +32,9 @@ import {
   parseAppCollectionCreateRequest,
 } from "@dohc/security-contract/app-publication";
 import { isAppCollectionPageRequest } from "@dohc/security-contract/app-collection-checks";
-import { encodeTransactionalRecordKey } from "../ipc/bridgeContract";
+import { appViewLimitError, encodeTransactionalRecordKey } from "../ipc/bridgeContract";
 import { palette } from "../renderer/tokens";
+import { trackInternalLoopbackServer } from "../security/internalLoopbackPorts";
 import type { WorkArrival } from "./workSummaryStore";
 const BULK_INVOKE_REPLY_BYTES = APP_BACKEND_BULK_LIMITS.resultBytes + 4096;
 export type LocalAppAction = "invoke" | "query" | "upload" | "attempt" | "list" | "create";
@@ -324,8 +325,8 @@ export async function createLocalAppLaunchHost(options: {
     async launchSession(publicationId, signal, launchOptions) {
       signal.throwIfAborted();
       options.lifetime.throwIfAborted();
-      if (closed || sessions.size + preparing >= MAX_SESSIONS)
-        throw Error("Close another app before opening this one.");
+      const used = sessions.size + preparing;
+      if (closed || used >= MAX_SESSIONS) throw Error(appViewLimitError(used, MAX_SESSIONS));
       preparing++;
       let stageReleased = true;
       // A released stage passes straight to the next waiting launch, so no new launch can take it first.
@@ -1160,6 +1161,7 @@ export async function createLocalAppLaunchHost(options: {
             : undefined;
         approvalCheck?.unref();
         try {
+          trackInternalLoopbackServer(server);
           await new Promise<void>((resolve, reject) => {
             server.once("error", reject);
             server.listen(0, "127.0.0.1", resolve);

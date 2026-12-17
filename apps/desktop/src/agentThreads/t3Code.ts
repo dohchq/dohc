@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
+import { trackInternalLoopbackServer } from "../security/internalLoopbackPorts";
 
 // dohc's side of T3 Code's interface for outside programs: find T3 Code's
 // server on this computer, sign in once with the person's Allow, and call its
@@ -231,6 +232,7 @@ async function listenForRedirect(input: { state: string; issuer: string }): Prom
     });
     response.end(allowed ? ALLOWED_PAGE : DECLINED_PAGE, answered);
   });
+  trackInternalLoopbackServer(server);
   // A connection that never sends a request cannot hold the listener open.
   server.headersTimeout = 5_000;
   server.requestTimeout = 5_000;

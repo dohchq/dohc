@@ -179,8 +179,11 @@ describe("app view boundaries", () => {
       expect(
         appViewShortcut({ ...input, key, code, control: false, meta: true, shift: true }, "darwin"),
       ).not.toBeNull();
-    for (const key of ["ArrowLeft", "ArrowRight"])
+    for (const key of ["ArrowLeft", "ArrowRight"]) {
       expect(appViewShortcut({ ...input, key, control: false, alt: true }, "win32")).not.toBeNull();
+      // Option+Arrow moves by word in macOS text inputs and must stay in the page.
+      expect(appViewShortcut({ ...input, key, control: false, alt: true }, "darwin")).toBeNull();
+    }
     expect(
       appViewShortcut({ ...input, key: "BrowserBack", control: false }, "win32"),
     ).toMatchObject({ key: "ArrowLeft", altKey: true });

@@ -13,7 +13,7 @@ vi.mock("electron", async () => {
   };
 });
 import { app, BrowserWindow, session, type IpcMainInvokeEvent, type WebContents } from "electron";
-import { appViewOperations } from "../ipc/bridgeContract";
+import { appViewLimitError, appViewOperations } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
 import { type AppLaunchActions } from "../workspaces/localAppLaunch";
@@ -22,10 +22,10 @@ import {
   appFileInside,
   appFilePath,
   appViewPartition,
-  installAppViewEmbedder,
   registerAppViews,
   type LiveLaunch,
 } from "./appViews";
+import { installWebviewGate, registerWebviewKind } from "./webviewGate";
 
 let nextId = 1000;
 const cleanups: Array<() => Promise<void>> = [];
@@ -52,6 +52,7 @@ function fixture(
     Parameters<typeof registerAppViews>[0],
     "askAgent" | "appFile" | "liveLaunch" | "liveReloadAllowed"
   > = {},
+  limit?: number,
 ) {
   const isolated = Object.assign(new EventEmitter(), {
     setPermissionRequestHandler: vi.fn(),
@@ -147,7 +148,7 @@ function fixture(
       },
     },
   );
-  installAppViewEmbedder(owner as unknown as WebContents);
+  installWebviewGate(owner as unknown as WebContents, limit);
   cleanups.push(() => manager.closeOwner(owner.id));
   const invoke = (payload: unknown, sender: unknown = owner) =>
     Promise.resolve(handler({ sender } as unknown as IpcMainInvokeEvent, payload));
@@ -627,6 +628,32 @@ it("opens only a file inside the app's own folder", async () => {
     viewId: "one",
     path: "app/notes/day-1.md",
   });
+});
+
+it("counts the window's web pages against the apps it can open", async () => {
+  const f = fixture();
+  let pages = 8;
+  registerWebviewKind(
+    "browser",
+    () => undefined,
+    () => pages,
+  );
+  try {
+    await expect(f.open()).rejects.toThrow(appViewLimitError(8, 8));
+    expect(f.launches).toHaveLength(0);
+    pages = 7;
+    expect(await f.open()).toMatchObject({ kind: "opened", viewId: "one" });
+  } finally {
+    pages = 0;
+  }
+});
+
+it("opens no more apps than a small computer keeps", async () => {
+  const f = fixture({}, 2);
+  expect(await f.open("one")).toMatchObject({ kind: "opened" });
+  expect(await f.open("two")).toMatchObject({ kind: "opened" });
+  await expect(f.open("three")).rejects.toThrow(appViewLimitError(2, 2));
+  expect(f.launches).toHaveLength(2);
 });
 
 it("creates no launch or guest authorization without an active approval", async () => {
