@@ -811,4 +811,33 @@ describe("workspaceActivity cloud sync nudge", () => {
     }
     await activity.stopAll();
   });
+
+  it("notifies with pathSetChanged when file observation transitions from healthy to unhealthy", async () => {
+    const notify = vi.fn();
+    let callbacks!: WorkspaceObservationCallbacks;
+    const activity = createPhysicalWorkspaceActivity(notify, {
+      observationFor: (_workspace, cb) => {
+        callbacks = cb;
+        return {
+          ready: Promise.resolve(),
+          stop: async () => {},
+          pulledPaths: async () => {},
+          pullStarting: () => {},
+          pullFinished: () => {},
+          retry: async () => {},
+          isHealthy: () => true,
+        };
+      },
+    });
+    const state = new WorkspaceActivityState();
+    await activity.open(workspace(), state);
+    notify.mockClear();
+
+    callbacks.healthChanged?.(false, true);
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "activity-test",
+      pathSetChanged: true,
+    });
+    await activity.close(workspace(), state);
+  });
 });

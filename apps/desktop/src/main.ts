@@ -1576,13 +1576,15 @@ const workspaceFileListings = new WorkspaceFileListingCache(
 
 function canUseCachedFileListing(workspaceId: string, attachmentId: symbol): boolean {
   return (
-    withWorkspaceActivityState(
-      workspaceId,
-      (lease) =>
+    withWorkspaceActivityState(workspaceId, (lease) => {
+      const entry = lease.state.activity.entry;
+      return (
         lease.binding.attachmentId === attachmentId &&
-        workspaceActivity.isOpen(lease.state.activity) &&
-        lease.state.activity.entry?.fileObservationFailure === null,
-    ) ?? false
+        entry !== null &&
+        entry.fileObservationFailure === null &&
+        (entry.handle.isHealthy?.() ?? true)
+      );
+    }) ?? false
   );
 }
 

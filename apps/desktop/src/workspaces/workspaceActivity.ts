@@ -663,6 +663,12 @@ export function createWorkspaceActivity(
           entry.fileObservationFailure = reason;
           notify({ workspaceId: workspace.workspaceId });
         },
+        healthChanged(healthy, wasHealthy) {
+          if (state.entry !== entry) return;
+          if (!healthy && wasHealthy) {
+            notify({ workspaceId: workspace.workspaceId, pathSetChanged: true });
+          }
+        },
       });
       checkFolderLater();
       // Startup reconciliation claims its capture-chain slot here, in the same

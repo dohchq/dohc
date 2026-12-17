@@ -256,6 +256,7 @@ export function createWorkspaceFileMutationOwner<
     );
     if (typeof created !== "string")
       throw new Error("Shared file create returned an invalid result.");
+    dependencies.onPathSetChanged?.(workspace.workspaceId);
     return created;
   };
 
@@ -357,7 +358,7 @@ export function createWorkspaceFileMutationOwner<
           if (!receivedShare) {
             assertWritableWorkspace(workspace);
             const history = dependencies.historyFor(workspace);
-            return MoveWorkspacePathResult.parse(
+            const moved = MoveWorkspacePathResult.parse(
               await moveWorkspacePathByHand({ workspace, assertCurrent }, input, person, {
                 capture,
                 requestId: randomUUID(),
@@ -399,6 +400,8 @@ export function createWorkspaceFileMutationOwner<
                   ),
               }),
             );
+            dependencies.onPathSetChanged?.(workspace.workspaceId);
+            return moved;
           }
           return withExclusiveWorkspaceOperation(workspace.rootPath, async (markChanged, lease) => {
             const { fromPath, toPath } = normalizeWorkspaceMovePaths(input.fromPath, input.toPath);

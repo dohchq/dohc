@@ -923,7 +923,7 @@ it("admits operation Undo through the mutation owner and refuses missing recover
   );
 });
 
-it("signals onPathSetChanged immediately after creating a file or folder", async () => {
+it("signals onPathSetChanged immediately after creating a file or folder and after folder moves", async () => {
   const h = await harness();
   await h.owner.createFile(trustedEvent, {
     workspaceId: h.workspace.workspaceId,
@@ -936,4 +936,12 @@ it("signals onPathSetChanged immediately after creating a file or folder", async
   });
   expect(h.onPathSetChanged).toHaveBeenNthCalledWith(1, h.workspace.workspaceId);
   expect(h.onPathSetChanged).toHaveBeenNthCalledWith(2, h.workspace.workspaceId);
+
+  h.setCapture({ vacate: async () => () => undefined });
+  await h.owner.movePath(trustedEvent, {
+    workspaceId: h.workspace.workspaceId,
+    fromPath: "sub",
+    toPath: "sub-renamed",
+  });
+  expect(h.onPathSetChanged).toHaveBeenNthCalledWith(3, h.workspace.workspaceId);
 });
