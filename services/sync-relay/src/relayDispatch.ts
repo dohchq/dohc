@@ -5,7 +5,7 @@ import type {
   ResolveActor,
 } from "@dohc/workspace-auth/session";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
-import { notFound, relayError } from "./errors";
+import { errorResponse, notFound, RelayError, relayError } from "./errors";
 import { intakeAllows, intakeWorkspaceOf } from "./intakeScope";
 import { parseRoute, type SyncRelayRoute } from "./relayRoute";
 import { RELAY_ROUTES, relayRouteDeclaration, type CallerTier } from "./relayRoutes";
@@ -156,6 +156,16 @@ export function createRelayDispatch(
         throw notFound();
     };
     const declaration = relayRouteDeclaration(route);
+    // Only the workspace owner's own request hears which limit it reached.
+    const asOwner = async (run: () => Promise<Response> | Response) => {
+      try {
+        return await run();
+      } catch (error) {
+        if (error instanceof RelayError && error.limit)
+          return errorResponse(error, { owner: true });
+        throw error;
+      }
+    };
     if (declaration.tier === "handler") {
       closedToIntake();
       return await handler(request, route, undefined);
@@ -164,7 +174,7 @@ export function createRelayDispatch(
     if (declaration.tier === "desktop-owner") {
       const owner = await callers.desktopOwner(request, workspaceId);
       closedToIntake();
-      return await handler(request, route, owner);
+      return await asOwner(() => handler(request, route, owner));
     }
     if (declaration.tier === "bearer") {
       const actor = await callers.bearer(request, workspaceId);
@@ -173,7 +183,9 @@ export function createRelayDispatch(
       const intake = callers.intakeWorkspace(request, route);
       if (intake !== null && (!intakeAllows(route) || !callers.owns(intake, actor.userId)))
         throw notFound();
-      return await handler(request, route, actor);
+      return callers.owns(workspaceId, actor.userId)
+        ? await asOwner(() => handler(request, route, actor))
+        : await handler(request, route, actor);
     }
     const actor = await callers.signedIn(request, route);
     closedToIntake();
@@ -187,6 +199,10 @@ export function createRelayDispatch(
       throw relayError("workspace_share_managed");
     }
     if (declaration.tier === "owner" && !callers.owns(workspaceId, actor.userId)) throw notFound();
-    return await handler(request, route, actor);
+    // A new workspace's claimant is its owner.
+    return route.route === "workspaces" ||
+      (typeof workspaceId === "string" && callers.owns(workspaceId, actor.userId))
+      ? await asOwner(() => handler(request, route, actor))
+      : await handler(request, route, actor);
   };
 }

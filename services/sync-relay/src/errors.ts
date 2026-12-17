@@ -210,9 +210,18 @@ export type SessionHostStopRefusal = Readonly<{
   path?: string;
 }>;
 
+/** The limit a quota refusal hit. Only the workspace owner's own routes answer with it. */
+export interface QuotaLimit {
+  scope: "account" | "workspace";
+  unit: "bytes" | "workspaces" | "publications";
+  limit: number;
+  actual: number;
+}
+
 /** An error the relay answers with its own status, code, and message. */
 export class RelayError extends Error {
   readonly statusCode: number;
+  limit?: QuotaLimit;
 
   constructor(
     readonly code: RelayErrorCode,
@@ -249,11 +258,12 @@ export function errorBody(code: RelayErrorCode): Response {
 
 /**
  * The response for a thrown value. Relay errors and the auth layer's
- * `UnauthorizedError` answer with their own status and code. Anything else
+ * `UnauthorizedError` answer with their own status and code. `owner`: the
+ * request is the workspace owner's own, so a quota refusal shows its limit. Anything else
  * is unexpected (SQLite, the auth database): the server log shows only its
  * `serverLogLine` and `serverLogSite`, and the answer is a generic 500, never its message.
  */
-export function errorResponse(error: unknown): Response {
+export function errorResponse(error: unknown, { owner = false } = {}): Response {
   if (error instanceof RelayError) {
     return jsonResponse(
       {
@@ -262,6 +272,8 @@ export function errorResponse(error: unknown): Response {
         code: error.code,
         ...(error.sessionHost === undefined ? {} : { sessionHost: error.sessionHost }),
         ...(error.path === undefined ? {} : { path: error.path }),
+        // Someone else's request learns nothing of the owner's plan or usage.
+        ...(owner && error.limit ? { limit: error.limit } : {}),
       },
       error.statusCode,
     );

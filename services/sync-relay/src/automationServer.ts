@@ -2070,7 +2070,9 @@ export async function startAutomationServer(options: AutomationServerOptions) {
                     });
                   } catch (error) {
                     if (error instanceof SyncRelayQuotaExceededError) {
-                      throw relayError("quota_exceeded", error.message);
+                      throw Object.assign(relayError("quota_exceeded", error.message), {
+                        limit: error.limit,
+                      });
                     }
                     throw error;
                   }

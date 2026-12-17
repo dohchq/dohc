@@ -2265,6 +2265,8 @@ export interface OpenSyncRelayStorageOptions {
   apnsConfigured?: boolean;
   liveTickets?: LiveTicketStoragePolicy;
   workspaceQuotaBytes?: number;
+  /** Each account's limits unless its plan sets them. Unlimited when absent. */
+  accountLimits?: import("./accountPlans").AccountLimits;
   blobGraceMs?: number;
   linkSessionsPerGrantLimit?: number;
   linkDiscussionPrincipalLimit?: number;

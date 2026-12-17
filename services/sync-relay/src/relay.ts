@@ -26,6 +26,7 @@ import type {
 import { SIGN_UP_INVITE_PATH, signUpInviteKey } from "@dohc/workspace-auth/signUp";
 import type { NamedLiveBrowserLimits } from "@dohc/ydoc-projection/named-live-browser-transport";
 import { createAccountDeletionRoute } from "./accountDeletionRoute";
+import { ACCOUNT_PLAN_PATH, createAccountPlanRoute } from "./accountLimitRoutes";
 import { isCompressibleRelayRead } from "./accountOperationRoutes";
 import { RELAY_API_VERSIONS, relayApiVersionRefusal, relayApiVersionsFor } from "./apiVersion";
 import {
@@ -162,6 +163,7 @@ export interface RelayOptions {
     CreateSyncRelayHandlerOptions,
     | "onWorkspaceCreated"
     | "pushVapidPublicKey"
+    | "billingUrl"
     | "pushHosts"
     | "apnsConfig"
     | "sendShareInvitationEmail"
@@ -202,6 +204,8 @@ export interface RelayAccounts {
   lookups?: AccountLookups;
   /** Keys /internal/*, which answer only from 32 characters. */
   internalKey?: string;
+  /** Keys /internal/account-plans/*, which don't exist without it. */
+  accountPlanKey?: string;
   inviteLinkSignUp?: boolean;
   /** Fences the account deletions a previous run left pending. startRelay finishes them once it listens. */
   pendingDeletions?(
@@ -470,6 +474,9 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
         key: options.publicationFeedKey,
       })
     : undefined;
+  const accountPlans = accounts.accountPlanKey
+    ? createAccountPlanRoute({ storage, key: accounts.accountPlanKey })
+    : undefined;
   const fetchHandler = async (request: Request): Promise<Response> => {
     const entry = relayEntryPattern(
       request.headers.get("authorization"),
@@ -480,6 +487,11 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     if (internalKey.length >= 32 && new URL(request.url).pathname === ACCOUNT_DELETION_PATH) {
       SYNC_RELAY_REQUEST_LOG.mark(request, "/internal/account-deletion");
       return deletions.handle(request);
+    }
+    // The user ID stays out of the request log.
+    if (new URL(request.url).pathname.startsWith(ACCOUNT_PLAN_PATH)) {
+      SYNC_RELAY_REQUEST_LOG.mark(request, "/internal/account-plans");
+      return accountPlans ? accountPlans(request) : NOT_FOUND();
     }
     if (signUpInvites && new URL(request.url).pathname === SIGN_UP_INVITE_PATH) {
       SYNC_RELAY_REQUEST_LOG.mark(request, "/internal/sign-up-invite");

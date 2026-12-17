@@ -26,6 +26,7 @@ import { CopyButton, type CopySecret } from "../ui/CopyButton";
 import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { CloudAccountRow } from "./CloudAccountRow";
+import { CloudUsageRow } from "./CloudUsageRow";
 import { PhoneConnectRow } from "./PhoneConnectRow";
 import { SettingRow, SwitchControl } from "./SettingRow";
 
@@ -355,6 +356,7 @@ export function CloudSyncSettings(props: {
       ) : (
         connectRow
       )}
+      {status.connected ? <CloudUsageRow sessionKey={status.sessionKey ?? null} /> : null}
       {phoneServer ? <PhoneConnectRow serverOrigin={phoneServer} /> : null}
       {/* Main refuses to enroll a shared view: it syncs through its share. */}
       {props.sharedView ? null : (

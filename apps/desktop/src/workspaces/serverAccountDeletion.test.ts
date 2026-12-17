@@ -195,6 +195,7 @@ describe("server account IPC", () => {
       })),
       retryDisconnect: vi.fn(async () => undefined),
     };
+    const readUsage = vi.fn(async () => ({ status: "unavailable" as const }));
     registerServerAccountIpc<boolean, never>(
       {
         handle: (channel, handler) => {
@@ -208,10 +209,12 @@ describe("server account IPC", () => {
         },
       },
       deletion,
+      readUsage,
     );
     expect([...handlers.keys()]).toEqual([
       serverAccountOperations.previewServerAccountDeletion.channel,
       serverAccountOperations.deleteServerAccount.channel,
+      serverAccountOperations.readServerAccountUsage.channel,
       serverAccountOperations.retryServerAccountDisconnect.channel,
     ]);
     const preview = handlers.get(serverAccountOperations.previewServerAccountDeletion.channel)!;
@@ -235,5 +238,10 @@ describe("server account IPC", () => {
     expect(deletion.retryDisconnect).not.toHaveBeenCalled();
     await expect(retry(true, {})).resolves.toBeNull();
     expect(deletion.retryDisconnect).toHaveBeenCalledOnce();
+    const usage = handlers.get(serverAccountOperations.readServerAccountUsage.channel)!;
+    await expect(usage(false, {})).rejects.toThrow("Untrusted sender");
+    await expect(usage(true, { userId: "someone-else" })).rejects.toThrow();
+    expect(readUsage).not.toHaveBeenCalled();
+    await expect(usage(true, {})).resolves.toEqual({ status: "unavailable" });
   });
 });

@@ -50,7 +50,7 @@ import {
 } from "@dohc/security-contract/app-publication";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { StorageContext } from "./storage/context";
-import { assertWorkspaceQuota } from "./storage/workspaces";
+import { assertContentQuota } from "./storage/accountPlans";
 import {
   activateOwnerPublication,
   activateSharedPublication,
@@ -296,7 +296,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   function account(workspaceId: string, datasetId: string, bytes: number, create = false): void {
     current();
     if (!Number.isSafeInteger(bytes)) throw new Error("Invalid dataset allocation.");
-    assertWorkspaceQuota(storage, workspaceId, bytes);
+    assertContentQuota(storage, workspaceId, bytes);
     if (create)
       storage.db
         .prepare("INSERT INTO sync_relay_dataset_usage VALUES(?,?,?)")
@@ -319,7 +319,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   function accountWorkspace(workspaceId: string, bytes: number): void {
     current();
     if (!Number.isSafeInteger(bytes)) throw new Error("Invalid dataset allocation.");
-    assertWorkspaceQuota(storage, workspaceId, bytes);
+    assertContentQuota(storage, workspaceId, bytes);
     const changed = storage.db
       .prepare(
         "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes+? WHERE workspace_id=?",

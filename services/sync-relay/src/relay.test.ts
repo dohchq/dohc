@@ -94,3 +94,44 @@ it("deletes an account's runtime state in one order: the relay, share-web, serve
     "datasets",
   ]);
 });
+
+it("serves account plans only with the plan key, and logs no user ID", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "dohc-relay-"));
+  const storage = openSyncRelayStorage(join(directory, "relay.sqlite"));
+  const lines: string[] = [];
+  const log = vi.spyOn(console, "log").mockImplementation((line: unknown) => {
+    lines.push(String(line));
+  });
+  const key = "plan-key-".repeat(4);
+  const start = (accountPlanKey?: string) =>
+    startRelay({
+      storage,
+      accounts: {
+        actor: () => Promise.reject(new Error("This test signs no one in.")),
+        ...(accountPlanKey ? { accountPlanKey } : {}),
+      },
+    });
+  try {
+    for (const [configured, presented, status] of [
+      [undefined, key, 404],
+      [key, undefined, 404],
+      [key, key, 200],
+    ] as const) {
+      const relay = await start(configured);
+      try {
+        const response = await fetch(`${relay.url}/internal/account-plans/secret-user-id`, {
+          headers: presented ? { "x-dohc-account-plan-key": presented } : {},
+        });
+        expect(response.status).toBe(status);
+      } finally {
+        await relay.close();
+      }
+    }
+    expect(lines.some((line) => line.includes("/internal/account-plans"))).toBe(true);
+    expect(lines.join("\n")).not.toContain("secret-user-id");
+  } finally {
+    log.mockRestore();
+    storage.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

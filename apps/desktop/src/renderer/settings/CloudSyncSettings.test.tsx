@@ -21,6 +21,8 @@ const bridgeMock = {
 vi.mock("../bridge", () => ({
   bridge: () => bridgeMock,
 }));
+// The usage row reads in a workspace session, which these tests don't open.
+vi.mock("./CloudUsageRow", () => ({ CloudUsageRow: () => null }));
 const lease = vi.hoisted(() => ({ keepAgain: vi.fn(), stop: vi.fn() }));
 vi.mock("../collab/engineDocLease", () => ({ stopKeepingEngineDocs: lease.stop }));
 

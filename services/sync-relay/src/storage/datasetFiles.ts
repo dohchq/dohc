@@ -15,7 +15,7 @@ import {
   type StagingLimits,
 } from "@dohc/app-backend-runtime/dataset-blobs";
 import type { StorageContext } from "./context";
-import { assertWorkspaceQuota } from "./workspaces";
+import { assertContentQuota } from "./accountPlans";
 import { badRequest, notFound, relayError } from "../errors";
 
 interface Scope {
@@ -164,7 +164,7 @@ export function createDatasetFiles(
     };
   }
   const limits = (scope: Scope): StagingLimits => ({
-    quota: (byteLength) => assertWorkspaceQuota(storage, scope.workspaceId, byteLength),
+    quota: (byteLength) => assertContentQuota(storage, scope.workspaceId, byteLength),
     pendingBytes: PENDING_UPLOAD_BYTES,
     refuse: (reason) =>
       relayError(

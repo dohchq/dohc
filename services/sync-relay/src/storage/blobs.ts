@@ -1,5 +1,5 @@
 import { type StorageContext } from "./context";
-import { assertWorkspaceQuota } from "./workspaces";
+import { assertContentQuota } from "./accountPlans";
 import { reclaimableOwnerPublications, retirePublication } from "./publications";
 import { type PutBlobResult, type CollectUnreferencedBlobsResult } from "./types";
 import {
@@ -77,7 +77,7 @@ export function putBlobInTransaction(storage: StorageContext, input: PutBlobInpu
   if (refreshed.changes > 0) {
     return { byteLength, alreadyHad: true };
   }
-  assertWorkspaceQuota(storage, input.workspaceId, byteLength);
+  assertContentQuota(storage, input.workspaceId, byteLength);
   storage.db
     .prepare(
       `INSERT INTO sync_relay_blobs (workspace_id, sha256, byte_length, content, created_at_ms)

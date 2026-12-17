@@ -5,6 +5,7 @@ import type { AccessRuleSet } from "@dohc/security-contract/access-rules";
 import { accountEmail, refreshAccountEmail, type AccountEmail } from "./storage/accountEmails";
 import { normalizeRuleEmail } from "@dohc/security-contract/access-rules";
 import { accountIsFenced, workspaceIsDeleted } from "./storage/accountDeletion";
+import { assertWorkspaceRoom, UNLIMITED_ACCOUNT } from "./storage/accountPlans";
 import { reusePreparedStatements } from "./storage/preparedStatements";
 import * as workReferenceStorage from "./storage/workReferences";
 import * as workspaceMembersStorage from "./storage/workspaceMembers";
@@ -406,6 +407,7 @@ export function openSyncRelayStorage(
         pushConfigured: options.pushConfigured ?? false,
         apnsConfigured: options.apnsConfigured ?? false,
         workspaceQuotaBytes,
+        accountLimits: options.accountLimits ?? UNLIMITED_ACCOUNT,
         blobGraceMs,
         linkSessionsPerGrantLimit,
         linkDiscussionPrincipalLimit,
@@ -463,10 +465,14 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     private readonly owner: RelayWriteOwner,
   ) {
     this.newDiscussionId = options.newDiscussionId;
-    this.workspaces = workspacesStorage.createWorkspaces(this, {
-      account: (userId) => accountIsFenced(this, userId),
-      workspace: (workspaceId) => workspaceIsDeleted(this, workspaceId),
-    });
+    this.workspaces = workspacesStorage.createWorkspaces(
+      this,
+      {
+        account: (userId) => accountIsFenced(this, userId),
+        workspace: (workspaceId) => workspaceIsDeleted(this, workspaceId),
+      },
+      (userId) => assertWorkspaceRoom(this, userId),
+    );
     this.members = workspaceMembersStorage.createWorkspaceMembers(this);
     this.incomingWebhooks = incomingWebhookStorage.createIncomingWebhooks(this);
   }

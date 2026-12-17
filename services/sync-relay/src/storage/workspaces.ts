@@ -62,7 +62,15 @@ export interface Workspaces {
 /** What a route needs to ask whether an account owns a workspace. */
 export type WorkspaceOwnerCheck = { readonly workspaces: Pick<Workspaces, "isOwnedBy"> };
 
-export function createWorkspaces(store: RelayStore, fence: AccountFence): Workspaces {
+/**
+ * `admit` refuses a new ordinary workspace its owner has no room for. An intake
+ * workspace, or a retry of a claim that landed, doesn't ask.
+ */
+export function createWorkspaces(
+  store: RelayStore,
+  fence: AccountFence,
+  admit?: (ownerUserId: string) => void,
+): Workspaces {
   const owner = (workspaceId: string): string | null => {
     if (fence.workspace(workspaceId)) return null;
     const row = store.db
@@ -100,6 +108,7 @@ export function createWorkspaces(store: RelayStore, fence: AccountFence): Worksp
             ? "owned"
             : "conflict";
         }
+        if (!input.intake) admit?.(input.ownerUserId);
         store.db
           .prepare(
             `INSERT INTO sync_relay_workspaces (workspace_id, owner_user_id, created_at_ms)
@@ -462,6 +471,12 @@ export function assertWorkspaceQuota(
   if (currentUsage + addedBytes > storage.options.workspaceQuotaBytes) {
     throw new SyncRelayQuotaExceededError(
       `workspace storage quota exceeded: ${currentUsage + addedBytes} bytes would exceed quota ${storage.options.workspaceQuotaBytes}`,
+      {
+        scope: "workspace",
+        unit: "bytes",
+        limit: storage.options.workspaceQuotaBytes,
+        actual: currentUsage,
+      },
     );
   }
 }

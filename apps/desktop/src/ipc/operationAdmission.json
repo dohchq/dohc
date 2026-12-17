@@ -179,6 +179,7 @@
   "desktop:list-history": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "history.list" },
   "desktop:preview-server-account-deletion": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.delete.preview" },
   "desktop:delete-server-account": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.delete" },
+  "desktop:cloud-account-usage": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.usage.read" },
   "desktop:retry-server-account-disconnect": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.delete" },
   "desktop:get-share-handoff-status": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "share.handoff.status.read" },
   "desktop:take-connect-server-request": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "cloud.connect.link.take" },

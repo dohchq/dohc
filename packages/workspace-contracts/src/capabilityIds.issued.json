@@ -4,6 +4,7 @@
   "access.sharing.read",
   "account.delete",
   "account.delete.preview",
+  "account.usage.read",
   "agent.color.set",
   "agent.listening.read",
   "agent.personal.change",

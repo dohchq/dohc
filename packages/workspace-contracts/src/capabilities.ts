@@ -1059,6 +1059,9 @@ const LISTED_CAPABILITIES = {
     "Review what deleting the connected server account removes.",
   ),
   "account.delete": capability("Delete the connected server account with its password."),
+  "account.usage.read": capability(
+    "Read what the connected server account stores against its plan's limits.",
+  ),
   "workspace.secrets.list": capability(
     "List the names, usages, and allowed hosts of this workspace's sealed secrets.",
   ),
