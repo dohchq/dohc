@@ -45,6 +45,13 @@ const plans = Layout.parse({
       bounds: { x: 100, y: 820, width: 350, height: 280 },
       z: 3,
     },
+    {
+      id: "6784ba2f-78c0-4620-84b4-0b609246bbda",
+      reference: "browser",
+      browser: { url: "https://en.wikipedia.org/wiki/Lisbon", title: "Lisbon" },
+      bounds: { x: 100, y: 1140, width: 450, height: 320 },
+      z: 4,
+    },
   ],
 });
 const weekend = Layout.parse({

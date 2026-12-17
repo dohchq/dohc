@@ -170,7 +170,7 @@ function Overview() {
         : null,
     [visible, layout, cards, workspaceId, instance],
   );
-  const sources = useCanvasSources(input);
+  const sources = useCanvasSources(input, setSheet);
   // Subscribing opens a cold inventory. Recheck it on every return to the overview.
   const shown = useRef(false);
   useEffect(() => {
@@ -196,7 +196,8 @@ function Overview() {
       !signIn.isCurrent()
     )
       return;
-    setSheet(null);
+    // Safari presents from the top sheet. Keep Library mounted until the person returns.
+    if (!cardId || sources.source(cardId).kind !== "browser") setSheet(null);
     if (cardId !== undefined) sources.open(cardId);
     else
       openRoom({

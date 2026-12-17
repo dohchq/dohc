@@ -1,7 +1,16 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { canvasWords } from "@dohc/interface-words/workspace";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, useColorScheme } from "react-native";
-import { AppWindow, CircleAlert, File, FileText, MessageSquare, PenTool, Table2 } from "../icons";
+import {
+  AppWindow,
+  CircleAlert,
+  File,
+  FileText,
+  Globe,
+  MessageSquare,
+  PenTool,
+  Table2,
+} from "../icons";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import type { useCanvasSources } from "./sources/useCanvasSources";
@@ -10,6 +19,7 @@ type Source = ReturnType<ReturnType<typeof useCanvasSources>["source"]> | { kind
 
 const icons = {
   app: AppWindow,
+  browser: Globe,
   file: File,
   page: FileText,
   sketch: PenTool,
@@ -19,6 +29,7 @@ const icons = {
 };
 const hues = {
   app: "indigo",
+  browser: "teal",
   file: "amber",
   page: "blue",
   sketch: "plum",
@@ -26,7 +37,6 @@ const hues = {
   room: "rust",
 } as const;
 
-// Nothing from a placement supplies its label, grant, or contents.
 export function Widget({
   source,
   sticky,
@@ -51,15 +61,22 @@ export function Widget({
         : kind === "loading"
           ? documentWords.loading
           : canvasWords.unavailable;
+  const web = source.kind === "browser" ? source : null;
+  const disabled = kind === "loading" || web?.desktop === true;
+  const caption =
+    web &&
+    [web.name !== web.host ? web.host : null, web.desktop ? canvasWords.desktop : null]
+      .filter(Boolean)
+      .join(" · ");
   const note = sticky && kind === "page";
   const type = "name" in source ? (note ? canvasWords.note : canvasWords[source.kind]) : null;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={name}
+      accessibilityLabel={caption ? name + ", " + caption : name}
       accessibilityHint={kind === "unavailable" ? canvasWords.retryWidget : (type ?? undefined)}
-      disabled={kind === "loading"}
-      accessibilityState={{ busy: kind === "loading", disabled: kind === "loading" }}
+      disabled={disabled}
+      accessibilityState={{ busy: kind === "loading", disabled }}
       onPress={onPress}
       android_ripple={ripple(theme)}
       style={({ pressed }) => [
@@ -89,9 +106,12 @@ export function Widget({
           <Text style={[styles.kind, { color: theme.muted }]}>{type}</Text>
         ) : null}
       </View>
-      <Text style={[styles.name, { color: kind === "unavailable" ? theme.muted : theme.ink }]}>
-        {name}
-      </Text>
+      <View style={{ flexShrink: 1 }}>
+        <Text style={[styles.name, { color: kind === "unavailable" ? theme.muted : theme.ink }]}>
+          {name}
+        </Text>
+        {caption ? <Text style={[styles.kind, { color: theme.muted }]}>{caption}</Text> : null}
+      </View>
     </Pressable>
   );
 }

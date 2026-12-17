@@ -131,6 +131,9 @@ export const workspaceWords = {
 
 export const canvasWords = {
   canvas: "Canvas",
+  browser: "Web page",
+  desktop: "Open on desktop",
+  browserFailed: "dohc could not open this web page.",
   canvases: "Canvases",
   room: "Room",
   library: "Library",

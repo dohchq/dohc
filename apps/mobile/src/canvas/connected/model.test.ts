@@ -1,5 +1,12 @@
-import { canvasFolder, marker, type Layout } from "@dohc/workspace-contracts/canvas";
-import { expect, it, vi } from "vitest";
+import {
+  canvasFolder,
+  marker,
+  type Layout,
+  type KnownCard,
+  type WorkCard,
+  type BrowserCard,
+} from "@dohc/workspace-contracts/canvas";
+import { expect, expectTypeOf, it, vi } from "vitest";
 import { createServerClient } from "../../server/client";
 import { deferred, testServer, type Answer } from "../../server/testServer";
 import {
@@ -409,8 +416,9 @@ it("bounds marker reads on initial load and feed replacement, isolating a busy m
   data.stop();
 });
 
-it("opens a canvas with browser and newer cards and shows only the Room and work", async () => {
+it("shows every known placement and leaves future cards opaque", async () => {
   const { open, server } = fixture();
+  expectTypeOf<KnownCard>().toEqualTypeOf<WorkCard | BrowserCard>();
   const browser = {
     id: crypto.randomUUID(),
     reference: "browser",
@@ -424,5 +432,5 @@ it("opens a canvas with browser and newer cards and shows only the Room and work
   const { rows } = open();
   await expect.poll(() => rows()[0]).toMatchObject({ status: "ready", layout: newer });
   const ready = rows()[0]!;
-  expect(ready.status === "ready" && shownCards(ready.layout)).toEqual(layout.cards);
+  expect(ready.status === "ready" && shownCards(ready.layout)).toEqual([...layout.cards, browser]);
 });

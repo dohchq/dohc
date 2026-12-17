@@ -22,7 +22,7 @@ const note = { kind: "file", path: "shop/Price.md", objectId: "original" };
 const list = { kind: "collection", name: "Stock", datasetId: "inventory", tableId: "items" };
 const scope = { workspace: "ws-1", instance: "4" };
 
-function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }]) {
+function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], android = false) {
   const server = appServer();
   const session = new AbortController();
   const signIn = signedIn(server, () => !session.signal.aborted);
@@ -37,11 +37,24 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }]) {
     ends: createScopedEnds(),
   });
   const data = { workspaceId, instance: 4, isOpen: () => true, joined: false, invalidate: vi.fn() };
+  const browser = {
+    openBrowserAsync: vi.fn(async (_url: string, _options?: { browserPackage: string }) => {}),
+    getCustomTabsSupportingBrowsersAsync: vi.fn(
+      async (): Promise<{ preferredBrowserPackage?: string; servicePackages: string[] }> => ({
+        preferredBrowserPackage: "org.browser",
+        servicePackages: ["org.other", "org.browser"],
+      }),
+    ),
+  };
   const host = {
     signIn,
     data,
     apps,
     lists: true,
+    android,
+    closeLibrary: vi.fn(),
+    loadBrowser: vi.fn(async () => browser),
+    browserFailure: vi.fn(),
     push: vi.fn(),
     confirmFilters: vi.fn(async () => true),
   };
@@ -52,7 +65,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }]) {
     void actions.refresh();
     return stop;
   };
-  return { ...actions, start, changed, ...host, server, session, runner };
+  return { ...actions, start, changed, browser, ...host, server, session, runner };
 }
 
 it("shows loading before the first lookup returns, including on return to the canvas", () => {
@@ -290,4 +303,140 @@ it("keeps a pending filter choice and visible names during an unrelated refresh"
   await opening;
   expect(s.push).toHaveBeenCalledOnce();
   stop();
+});
+
+const web = (id: string, url: string, profile: "default" | "incognito" = "default") =>
+  ({ id, reference: "browser", browser: { url, profile, title: "Trip guide" } }) as const;
+
+it("opens each saved page by placement without any work lookups", async () => {
+  const one = web("one", "https://example.com/one"),
+    two = web("two", "https://example.com/two");
+  const s = setup([one, two]);
+  const { openBrowserAsync } = s.browser;
+  const close = s.start();
+  expect(s.source("one")).toMatchObject({
+    kind: "browser",
+    name: "Trip guide",
+    host: "example.com",
+    desktop: false,
+  });
+  const opening = s.open("one");
+  expect(s.source("one").kind).toBe("loading");
+  expect(s.source("two").kind).toBe("browser");
+  await opening;
+  await s.open("two");
+  expect(openBrowserAsync.mock.calls).toEqual([[one.browser.url], [two.browser.url]]);
+  expect(s.server.calls).toEqual([]);
+  close();
+});
+
+it("keeps private, local and server destinations visible without opening them", async () => {
+  const cards = [
+    web("private", "https://example.org/", "incognito"),
+    ...[
+      "http://example.org",
+      "https://dohc.example.com",
+      "https://sub.dohc.example.com.",
+      "https://dohc.example.com..",
+      "https://localhost",
+      "https://work.local",
+      "https://127.1",
+      "https://[::1]",
+      "https://192.168.0.1",
+      "https://desk.internal",
+    ].map((url) => web(url, url)),
+  ];
+  const s = setup(cards);
+  const close = s.start();
+  for (const { id } of cards) {
+    expect(s.source(id)).toMatchObject({ kind: "browser", desktop: true });
+    await s.open(id);
+  }
+  expect(s.loadBrowser).not.toHaveBeenCalled();
+  close();
+});
+
+it.each(["change canvas", "sign out", "switch home"])(
+  "abandons a deferred browser launch on %s",
+  async (action) => {
+    const s = setup([web("one", "https://example.com/trip")]);
+    const load = deferred<typeof s.browser>();
+    s.loadBrowser.mockReturnValue(load.promise);
+    const close = s.start();
+    const opening = s.open("one");
+    expect(s.loadBrowser).toHaveBeenCalledOnce();
+    if (action === "sign out") s.session.abort();
+    else if (action === "switch home") s.data.instance++;
+    else close();
+    load.resolve(s.browser);
+    await opening;
+    expect(s.browser.openBrowserAsync).not.toHaveBeenCalled();
+    close();
+  },
+);
+
+it("reveals retry after a failed launch and retries only on the original canvas", async () => {
+  const s = setup([web("one", "https://example.com/trip"), { id: "other", reference: ref(1) }]);
+  s.server.on("POST", path, reply({ [ref(1)]: null }));
+  s.loadBrowser.mockRejectedValueOnce(Error());
+  const close = s.start();
+  await s.open("one");
+  expect(s.source("one").kind).toBe("browser");
+  expect(s.closeLibrary).toHaveBeenCalledBefore(s.browserFailure);
+  expect(s.push).not.toHaveBeenCalled();
+  const retry = s.browserFailure.mock.calls[0]![0];
+  await s.open("other");
+  await retry();
+  expect(s.browser.openBrowserAsync).toHaveBeenCalledWith("https://example.com/trip");
+  close();
+  await retry();
+  expect(s.loadBrowser).toHaveBeenCalledTimes(2);
+});
+
+it("targets the Android browser and never dispatches an unscoped URL", async () => {
+  const page = web("one", "https://www.youtube.com/");
+  const s = setup([page], true);
+  const close = s.start();
+  await s.open("one");
+  expect(s.browser.openBrowserAsync).toHaveBeenCalledWith(page.browser.url, {
+    browserPackage: "org.browser",
+  });
+  expect(s.closeLibrary).not.toHaveBeenCalled();
+  expect(s.source("one").kind).toBe("browser");
+  s.browser.getCustomTabsSupportingBrowsersAsync.mockResolvedValue({ servicePackages: [] });
+  await s.open("one");
+  expect(s.browser.openBrowserAsync).toHaveBeenCalledOnce();
+  expect(s.closeLibrary).toHaveBeenCalledBefore(s.browserFailure);
+  close();
+});
+
+it("uses an installed Custom Tabs service when the Android default lacks one", async () => {
+  const page = web("one", "https://example.com/trip");
+  const s = setup([page], true);
+  s.browser.getCustomTabsSupportingBrowsersAsync.mockResolvedValue({
+    servicePackages: ["org.other"],
+  });
+  const close = s.start();
+  await s.open("one");
+  expect(s.browser.openBrowserAsync).toHaveBeenCalledWith(page.browser.url, {
+    browserPackage: "org.other",
+  });
+  expect(s.browserFailure).not.toHaveBeenCalled();
+  close();
+});
+
+it("checks the current canvas again after Android chooses a browser", async () => {
+  const s = setup([web("one", "https://example.org/")], true);
+  const lookup = deferred<{ servicePackages: string[] }>();
+  s.browser.getCustomTabsSupportingBrowsersAsync.mockReturnValue(lookup.promise);
+  const close = s.start();
+  const opening = s.open("one");
+  await vi.waitFor(() =>
+    expect(s.browser.getCustomTabsSupportingBrowsersAsync).toHaveBeenCalledOnce(),
+  );
+  close();
+  lookup.resolve({ servicePackages: ["org.browser"] });
+  await opening;
+  expect(s.browser.openBrowserAsync).not.toHaveBeenCalled();
+  expect(s.browserFailure).not.toHaveBeenCalled();
 });
