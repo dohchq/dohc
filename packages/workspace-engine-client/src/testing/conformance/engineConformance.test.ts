@@ -2,15 +2,11 @@
 // is present, against the real engine. CI sets DOHC_REQUIRE_ENGINE_E2E=1, so
 // there the real engine always runs. A loopback rule that drifts from the
 // engine fails here instead of in a feature test.
-import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { requireEngineBinaryOrSkip } from "../../../../../apps/desktop/src/testing/engineBinary";
-import { EngineDaemonLifecycle } from "../../daemon/engineDaemonLifecycle";
-import { EngineWorkspaceSessions } from "../../daemon/engineWorkspaceSessions";
 import type { JsonValue, Request } from "../../protocol";
 import { ChatsLoopbackEngine } from "../chatsLoopbackEngine";
+import { RealEngine, REAL_ENGINE_TEST_TIMEOUT_MS } from "../realEngine";
 import { VersionedLoopbackEngine } from "../versionedLoopbackEngine";
 import chatsTable from "./chats.json";
 import historyTable from "./history.json";
@@ -145,54 +141,24 @@ describe.each(["chats", "versioned"] as const)("the %s test engine", (engine) =>
 });
 
 const binary = requireEngineBinaryOrSkip();
-const DEADLINE_MS = 20_000;
 
 describe.skipIf(binary.missing)("the real engine", () => {
-  let lifecycle: EngineDaemonLifecycle;
-  let scratch: string;
-  let template: string;
-
-  async function open(rootPath: string) {
-    const sessions = new EngineWorkspaceSessions(lifecycle, {
-      workspaceOpenDeadlineMs: DEADLINE_MS,
-    });
-    const binding = await sessions.run({ workspaceId: WORKSPACE_ID, rootPath }, async (b) => b);
-    return { sessions, binding };
-  }
-
-  // A new store takes seconds to set up in a debug build, and reopening one
-  // takes milliseconds. Each case gets its own copy of one empty workspace.
+  let engine: RealEngine;
   beforeAll(async () => {
-    scratch = await mkdtemp(join(tmpdir(), "dohc-engine-conformance-"));
-    lifecycle = new EngineDaemonLifecycle({
-      command: binary.require(),
-      requestTimeoutMs: DEADLINE_MS,
-    });
-    await lifecycle.start();
-    template = join(scratch, "template");
-    await mkdir(template);
-    await (await open(template)).sessions.closeAll();
-  }, 3 * DEADLINE_MS);
+    engine = await RealEngine.start(binary.require());
+  }, REAL_ENGINE_TEST_TIMEOUT_MS);
+  afterAll(async () => await engine?.stop());
 
-  afterAll(async () => {
-    await lifecycle?.stop();
-    if (scratch) await rm(scratch, { recursive: true, force: true });
-  });
-
-  let caseNumber = 0;
   async function realSubject(): Promise<Subject> {
-    const rootPath = join(scratch, `case-${++caseNumber}`);
-    await cp(template, rootPath, { recursive: true });
-    const { sessions, binding } = await open(rootPath);
+    const opened = await engine.open();
     return {
       async send(step) {
         try {
-          const response = await binding.client.sendRequest({
+          const response = await opened.client.sendRequest({
             id: 0,
             method: step.method,
-            workspace: binding.workspace,
+            workspace: opened.workspace,
             params: step.params as JsonValue,
-            deadlineMs: DEADLINE_MS,
             ...(step.idempotencyKey !== undefined ? { idempotencyKey: step.idempotencyKey } : {}),
           });
           return { result: response.result };
@@ -200,9 +166,7 @@ describe.skipIf(binary.missing)("the real engine", () => {
           return { error: refusal(error) };
         }
       },
-      async close() {
-        await sessions.closeAll();
-      },
+      close: () => opened.close(),
     };
   }
 
@@ -216,6 +180,6 @@ describe.skipIf(binary.missing)("the real engine", () => {
         await subject.close();
       }
     },
-    3 * DEADLINE_MS,
+    REAL_ENGINE_TEST_TIMEOUT_MS,
   );
 });

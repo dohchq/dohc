@@ -74,18 +74,6 @@ interface WorkspaceState {
   untitled: Set<string>;
 }
 
-type SeedChannelInput = {
-  workspace: string;
-  channelId: string;
-  name: string;
-  kind?: "channel" | "dm" | "agent";
-  type?: "posts" | "chat" | "both";
-  purpose?: string;
-  folderPath?: string;
-  wireId?: string | null;
-  createdAtMs?: number;
-};
-
 type LedgerEntry = { fingerprint: string; result: JsonValue };
 
 /** The engine's rule: an automation message names its Collection automation, and only it does. */
@@ -1180,32 +1168,6 @@ export class ChatsLoopbackEngine implements EngineTransport {
   /** Nothing to release: the engine lives in memory. An adapter needs a client it can close. */
   close(): void {}
 
-  seedChannel(input: SeedChannelInput): ChatChannel {
-    const state = this.workspace(input.workspace);
-    const name = normalizeNonempty(input.name, "invalid-channel-name");
-    const wantedSlug = slug(name);
-    if ([...state.channels.values()].some((channel) => channel.slug === wantedSlug)) {
-      throw new Error("channel-exists");
-    }
-    if (state.channels.has(input.channelId)) throw new Error("target-exists");
-    const atMs = this.tick(input.createdAtMs);
-    const channel: ChatChannel & { wireId: string | null } = {
-      workspaceId: input.workspace,
-      channelId: input.channelId,
-      name,
-      slug: wantedSlug,
-      kind: input.kind ?? "channel",
-      type: input.type ?? "posts",
-      purpose: input.purpose ?? "",
-      ...(input.folderPath !== undefined ? { folderPath: input.folderPath } : {}),
-      createdAtMs: atMs,
-      updatedAtMs: atMs,
-      wireId: input.wireId === undefined ? input.channelId : input.wireId,
-    };
-    state.channels.set(channel.channelId, channel);
-    return jsonClone(channel);
-  }
-
   readDispatch(
     workspace: string,
     triggerMessageId: string,
@@ -2098,8 +2060,10 @@ export class ChatsLoopbackEngine implements EngineTransport {
     const messageId = requiredString(params, "messageId", "invalid-message-body");
     if (state.messages.has(messageId)) throw new Error("target-exists");
     const authorKind = requiredString(params, "authorKind", "invalid-sender");
+    // The engine's `parse_actor_kind`: only the relay writes a link message.
+    if (authorKind === "link") throw new Error("only the relay writes a link message");
     if (authorKind !== "human" && authorKind !== "agent" && authorKind !== "automation")
-      throw new Error("invalid-sender");
+      throw new Error("unknown chat actor kind");
     const automation = messageAutomation(authorKind, params.automation);
     const { authorAgentId, wakeAgentIds } = messageAgents(params);
     const authorReported = messageReported(params);
@@ -2506,7 +2470,10 @@ export class ChatsLoopbackEngine implements EngineTransport {
       throw new Error("invalid-sender");
     }
     const kind = requiredString(authorInput, "kind", "invalid-sender");
-    if (kind !== "human" && kind !== "agent") throw new Error("invalid-sender");
+    // The engine's `parse_reactor_kind`.
+    if (kind === "link") throw new Error("only the relay writes a link message");
+    if (kind === "automation") throw new Error("an automation cannot react");
+    if (kind !== "human" && kind !== "agent") throw new Error("unknown chat actor kind");
     const agentId = optionalString(authorInput, "agentId");
     // Only an agent's reaction names its agent, by a valid id.
     if (agentId !== undefined && (kind !== "agent" || !AGENT_ID_PATTERN.test(agentId)))

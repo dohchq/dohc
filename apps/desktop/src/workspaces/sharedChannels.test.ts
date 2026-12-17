@@ -8,7 +8,7 @@ import {
   SharedChannelReadOnlyError,
 } from "@dohc/workspace-contracts/relay";
 import { CHATS_METHOD, type Request } from "@dohc/workspace-engine-client";
-import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
+import { ChatsLoopbackEngine, ScriptedTransport } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import {
   assertSharedChannelWritable,
@@ -33,19 +33,7 @@ async function makeChats(workspaceId: string): Promise<{
 }> {
   const root = await createTestScratch("dohc-shared-channel-");
   const loopback = new ChatsLoopbackEngine();
-  const client = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request) {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: workspaceId } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      return await loopback.sendRequest(request);
-    },
-  };
+  const client = new ScriptedTransport(loopback, { openWorkspaces: true });
   const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
   const store = createLiveLinkedChatStore({ workspaceId, rootPath: root }, sessions);
   let nextRequestId = 1;

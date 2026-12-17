@@ -24,6 +24,7 @@ import {
   type EngineTransport,
   type YdocDeliveredHead,
 } from "./ydocLiveAdapter";
+import { ScriptedTransport } from "../testing/scriptedTransport";
 import { YdocLoopbackEngine } from "../testing/ydocLoopbackEngine";
 import {
   openEngineYdocProviderSession,
@@ -1460,17 +1461,9 @@ describe("YdocLiveAdapter", () => {
     const engine = seedPlaintextEngine();
     const recordFailure = new Error("injected record refusal");
     const resyncFailure = new Error("injected resync refusal");
-    const methods: string[] = [];
-    const transport: EngineTransport = {
-      ...forwardYdocBlobEgress(engine),
-      onEvent: (handler) => engine.onEvent(handler),
-      async sendRequest(request) {
-        methods.push(request.method);
-        if (request.method === YDOC_METHOD.recordUpdate) throw recordFailure;
-        if (request.method === YDOC_METHOD.resync) throw resyncFailure;
-        return engine.sendRequest(request);
-      },
-    };
+    const transport = new ScriptedTransport(engine);
+    transport.fail(YDOC_METHOD.recordUpdate, recordFailure);
+    transport.fail(YDOC_METHOD.resync, resyncFailure);
     const adapter = new YdocLiveAdapter(transport);
     const session = await adapter.openSession({
       workspace: WORKSPACE,
@@ -1491,7 +1484,7 @@ describe("YdocLiveAdapter", () => {
     });
     await expect(session.close({ settle: false })).resolves.toBeUndefined();
 
-    expect(methods.at(-1)).toBe(YDOC_METHOD.close);
+    expect(transport.requests.at(-1)?.method).toBe(YDOC_METHOD.close);
     expect(() =>
       session.applyLocalTextEdit({
         root: "plainText",

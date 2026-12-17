@@ -1,7 +1,5 @@
 import { rm } from "node:fs/promises";
-import type { Request } from "@dohc/workspace-engine-client";
-import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
-import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
+import type { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { describe, expect, it, vi } from "vitest";
 import {
   AUTOMATION_NO_RUNNER,
@@ -15,6 +13,14 @@ import {
 } from "@dohc/automation-executor/automation-chat";
 import { createLiveLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 import { createTestScratch } from "../workspaces/testTemp";
+import { requireEngineBinaryOrSkip } from "../testing/engineBinary";
+import {
+  createRealDaemonLifecycle,
+  createRealDaemonWorkspaceSessions,
+  REAL_DAEMON_TEST_TIMEOUT_MS,
+} from "../testing/realDaemonWorkspaceSessions";
+
+const engine = requireEngineBinaryOrSkip();
 
 const message: AutomationChatMessage = {
   target: { kind: "agent" },
@@ -42,63 +48,68 @@ function dependencies(overrides: Partial<AgentWakeDependencies> = {}) {
 }
 
 describe("waking a person's agent", () => {
-  it("keeps the wake in its own thread when the agent DM's conversation already exists", async () => {
-    const root = await createTestScratch("dohc-agent-wake-");
-    const loopback = new ChatsLoopbackEngine();
-    const client = {
-      close: () => undefined,
-      onEvent: () => () => undefined,
-      sendRequest: async (request: Request) =>
-        request.method === "workspace.open"
-          ? { id: request.id, result: { workspace: "ws" } }
-          : await loopback.sendRequest(request),
-    };
-    const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
-    const store = createLiveLinkedChatStore({ workspaceId: "ws", rootPath: root }, sessions);
-    try {
-      const channelId = (
-        await store.ensureAgentChannel({ workspaceId: "ws", agentId: "codex", name: "Codex" })
-      ).id;
-      const person = {
-        authorActorKey: null,
-        workspaceId: "ws",
-        channelId,
-        author: { kind: "human" as const, displayName: "Sam" },
-      };
-      const conversation = (await store.startChannelThread({ ...person, body: "Hello" })).thread.id;
-      const recorded = vi.fn(async () => true);
-      await wakeAgent(
-        dependencies({
-          agentChannelId: async () => channelId,
-          start: async ({ message: wake, ownThread }) =>
-            store.startChannelThread({
-              ...person,
-              threadId: wake.threadId,
-              title: wake.automation.name,
-              body: wake.body,
-              ownThread,
-            }),
-          recordTrigger: recorded,
-        }),
-        message,
-      );
+  // The engine keeps an own-thread start out of the conversation it would join.
+  it.skipIf(engine.missing)(
+    "keeps the wake in its own thread when the agent DM's conversation already exists",
+    async () => {
+      const root = await createTestScratch("dohc-agent-wake-");
+      const lifecycle = createRealDaemonLifecycle({ command: engine.require() });
+      let sessions: EngineWorkspaceSessions | null = null;
+      try {
+        await lifecycle.start();
+        sessions = createRealDaemonWorkspaceSessions(lifecycle);
+        const store = createLiveLinkedChatStore({ workspaceId: "ws", rootPath: root }, sessions);
+        const channelId = (
+          await store.ensureAgentChannel({ workspaceId: "ws", agentId: "codex", name: "Codex" })
+        ).id;
+        const person = {
+          authorActorKey: null,
+          workspaceId: "ws",
+          channelId,
+          author: { kind: "human" as const, displayName: "Sam" },
+        };
+        const conversation = (await store.startChannelThread({ ...person, body: "Hello" })).thread
+          .id;
+        const recorded = vi.fn(async () => true);
+        await wakeAgent(
+          dependencies({
+            agentChannelId: async () => channelId,
+            start: async ({ message: wake, ownThread }) =>
+              store.startChannelThread({
+                ...person,
+                threadId: wake.threadId,
+                title: wake.automation.name,
+                body: wake.body,
+                ownThread,
+              }),
+            recordTrigger: recorded,
+          }),
+          message,
+        );
 
-      expect(recorded).toHaveBeenCalledWith({
-        triggerMessageId: "message-auto-1",
-        threadId: codexThread,
-        agentId: "codex",
-      });
-      expect(await store.findThreadChannelId({ workspaceId: "ws", threadId: codexThread })).toBe(
-        channelId,
-      );
-      expect(conversation).not.toBe(codexThread);
-      expect((await store.startChannelThread({ ...person, body: "Again" })).thread.id).toBe(
-        conversation,
-      );
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+        expect(recorded).toHaveBeenCalledWith({
+          triggerMessageId: "message-auto-1",
+          threadId: codexThread,
+          agentId: "codex",
+        });
+        expect(await store.findThreadChannelId({ workspaceId: "ws", threadId: codexThread })).toBe(
+          channelId,
+        );
+        expect(conversation).not.toBe(codexThread);
+        expect((await store.startChannelThread({ ...person, body: "Again" })).thread.id).toBe(
+          conversation,
+        );
+      } finally {
+        try {
+          await sessions?.closeAll();
+        } finally {
+          await lifecycle.stop();
+          await rm(root, { recursive: true, force: true });
+        }
+      }
+    },
+    REAL_DAEMON_TEST_TIMEOUT_MS,
+  );
 
   it("fails before writing when no agent runner is set up", async () => {
     const wake = dependencies({ readyAgent: vi.fn(async () => null) });
