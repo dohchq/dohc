@@ -17,7 +17,7 @@ import { Overlay } from "./Overlay";
 import { atRiskOrphanedDraftIds, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { RecoveryList } from "./RecoveryList";
 import {
-  clearOfflineWriteQueues,
+  handleOfflineWriteSessionChange,
   subscribeToTableChanges,
   tableChangesAtRisk,
 } from "./transactionalWriteQueue";
@@ -481,7 +481,10 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   const warningOpen = closeWarning !== null;
   const [, refresh] = useReducer((count: number) => count + 1, 0);
   useEffect(
-    () => bridge().onCloudSessionChanged?.(() => clearOfflineWriteQueues()) ?? undefined,
+    () =>
+      bridge().onCloudSessionChanged?.((event) =>
+        handleOfflineWriteSessionChange(event.sessionKey),
+      ) ?? undefined,
     [],
   );
   useEffect(() => {

@@ -720,13 +720,23 @@ it("keeps resume pinned to the original paused owner", async () => {
   expect(h.claim).not.toHaveBeenCalled();
 });
 
-it("cancels account sign-in and logs out when the user declines discarding queued offline Collection changes", async () => {
+it("passes confirmAccountSwitch into cloudLogin.poll before credentials are saved", async () => {
   const h = await harness();
-  h.login.poll.mockResolvedValue({ status: "complete" });
+  h.login.poll.mockImplementationOnce(
+    async (options?: { confirmCredentials?: (c: typeof credentials) => Promise<boolean> }) => {
+      const ok = await options?.confirmCredentials?.(credentials);
+      if (!ok) {
+        throw new Error(
+          "Sign-in cancelled so your queued offline Collection changes were kept. Sign back in with the previous account to sync them.",
+        );
+      }
+      return { status: "complete" };
+    },
+  );
   h.confirmAccountSwitch.mockResolvedValueOnce(false);
   await expect(h.invoke(CHANNELS.cloudLoginPoll)).rejects.toThrow(
     "queued offline Collection changes were kept",
   );
-  expect(h.login.logout).toHaveBeenCalledOnce();
+  expect(h.confirmAccountSwitch).toHaveBeenCalledOnce();
   expect(h.stop).not.toHaveBeenCalled();
 });

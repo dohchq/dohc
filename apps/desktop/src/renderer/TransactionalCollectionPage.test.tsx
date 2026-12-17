@@ -1869,6 +1869,39 @@ describe("what a change that did not save leaves for the person", () => {
     expect(sent(invoke, edit)).toHaveLength(0);
   });
 
+  it("closes a waiting new-record panel and shows Discard when create hits an offline refusal", async () => {
+    const invoke = vi.fn(async (req: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+      if (req.operationId === read) return { result: twoRecords() };
+      throw Object.assign(new Error("Offline"), {
+        code: "operation_refused",
+        refusal: { code: "offline", message: "Offline" },
+      });
+    });
+    setup({
+      owner: true,
+      invoke,
+      copy: { offline: false, savedAtMs: 1_700_000_000_000, host: "sync.example.test" },
+      activeView: {
+        viewId: "board",
+        name: "Board",
+        kind: "board",
+        groupBy: status,
+        search: "",
+        filters: [],
+        sort: null,
+      },
+    });
+    const addButton = await screen.findByRole("button", { name: "New record" });
+    fireEvent.click(addButton);
+    const panel = await screen.findByTestId("collection-record-panel");
+    fireEvent.click(within(property("Name")).getByRole("button"));
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "OfflineRow" } });
+    fireEvent.keyDown(within(panel).getByRole("textbox"), { key: "Enter" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Create record" }));
+    await waitFor(() => expect(screen.queryByTestId("collection-record-panel")).toBeNull());
+    expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
+  });
+
   it("keeps signed-out and update-failed owner copies strictly read-only", async () => {
     setup({
       owner: true,

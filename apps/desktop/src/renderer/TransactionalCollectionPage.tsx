@@ -990,6 +990,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       confirmed,
       dropped,
       unconfirmed,
+      queuedOffline,
       read: readForQueue,
       describe: () => props.onRefresh?.(),
     });
@@ -1604,6 +1605,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }
   /** dohc could not confirm a change. A panel that sent it closes, and the page lists the change, with the queue's own Try again and Discard. */
   function unconfirmed(write: QueuedWrite): void {
+    if (awaitingRef.current === write.id) closeEditor();
+  }
+  /** A change hit an offline refusal before reaching the server and stays queued; close the waiting form so it shows with Discard. */
+  function queuedOffline(write: QueuedWrite): void {
     if (awaitingRef.current === write.id) closeEditor();
   }
   /**

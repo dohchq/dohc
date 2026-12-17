@@ -106,6 +106,8 @@ export interface WriteQueueHost
    */
   dropped(write: QueuedWrite, reason: string, refused: boolean): boolean;
   unconfirmed(write: QueuedWrite): void;
+  /** An in-flight write moved into the offline queue after a never-sent refusal, so a waiting form can close. */
+  queuedOffline?(write: QueuedWrite): void;
   /** The records the page shows are older than a change, so it reads them again. */
   read(): void;
   /** The host answered under other rules than the page's, so the page describes the Collection again. */
@@ -402,7 +404,7 @@ export class WriteQueue {
   private readonly retiredKeys = new Set<string>();
   private readonly persistedKeys = new Set<string>();
   private lastPersistedJson: string | null = null;
-  private persistPending = 0;
+  private readonly persistInFlight = new Set<number>();
   private persistSeq = 0;
 
   constructor(private readonly scope: string) {}
@@ -737,6 +739,8 @@ export class WriteQueue {
       this.retire(write.id);
       this.reports()?.onSettled?.(this.identity(write));
     }
+    this.persistSeq++;
+    this.persistInFlight.clear();
     this.offlineHeld = false;
     this.persistenceReady = false;
     this.epochVerified = false;
@@ -850,7 +854,7 @@ export class WriteQueue {
       settling: boolean;
       discard?: () => void;
     }> =
-      this.persistPending > 0
+      this.persistInFlight.size > 0
         ? [
             {
               key: `tx:${this.made}:persist`,
@@ -868,7 +872,7 @@ export class WriteQueue {
           rules?.allowOfflineQueue &&
           rules.persistOfflineWrites &&
           this.persistedKeys.has(write.key) &&
-          this.persistPending === 0;
+          this.persistInFlight.size === 0;
         if (persisted) return [];
         if (write.kind === "delete" && !write.offlineQueued) return [];
         const what =
@@ -882,7 +886,7 @@ export class WriteQueue {
         const waits = this.waits.get(write.id);
         if (write.state === "unconfirmed") return [risk(write.id, what, NOT_CONFIRMED)];
         if (write.offlineQueued && rules?.allowOfflineQueue) {
-          const saving = this.persistPending > 0;
+          const saving = this.persistInFlight.size > 0;
           return [risk(write.id, what, waits ?? NOT_SAVED, saving, !saving)];
         }
         return [risk(write.id, what, waits ?? NOT_SAVED, sends && !waits, false)];
@@ -937,7 +941,7 @@ export class WriteQueue {
     if (entries.length > 0) this.hadPersistedEntries = true;
     const seq = ++this.persistSeq;
     const keys = entries.map((entry) => entry.key);
-    this.persistPending++;
+    this.persistInFlight.add(seq);
     let saving: Promise<void>;
     try {
       saving = Promise.resolve(rules.persistOfflineWrites(entries));
@@ -966,7 +970,8 @@ export class WriteQueue {
         },
       )
       .finally(() => {
-        this.persistPending--;
+        this.persistInFlight.delete(seq);
+        this.pruneIfEmpty();
         for (const listener of [...anyChange]) listener();
       });
   }
@@ -1457,7 +1462,10 @@ export class WriteQueue {
         write.offlineQueued = true;
         this.offlineHeld = true;
         this.epochVerified = false;
-        for (const page of this.pages) page.host?.describe();
+        for (const page of this.pages) {
+          page.host?.queuedOffline?.(write);
+          page.host?.describe();
+        }
       } else {
         // This computer refused the change, as the Collection's server is out of reach: nothing ran, and the changes after it would meet the same.
         this.outcome();
@@ -1745,10 +1753,16 @@ export class WriteQueue {
     this.remind();
     this.syncPersistence();
     for (const listener of [...this.listeners]) listener();
-    // A queue with no page open and nothing left to keep goes.
+    // A queue with no page open and nothing left to keep goes once any pending disk flush finishes.
+    this.pruneIfEmpty();
+    for (const listener of [...anyChange]) listener();
+  }
+
+  private pruneIfEmpty(): void {
     if (
       this.pages.size === 0 &&
       this.flight === null &&
+      this.persistInFlight.size === 0 &&
       this.writes.length === 0 &&
       this.held.size === 0 &&
       this.records.length === 0 &&
@@ -1756,7 +1770,6 @@ export class WriteQueue {
       queues.get(this.scope) === this
     )
       queues.delete(this.scope);
-    for (const listener of [...anyChange]) listener();
   }
 
   /** Stays in the list while a page is open or it holds anything. */
@@ -1785,6 +1798,22 @@ export function subscribeToTableChanges(listener: () => void): () => void {
 export function tableChangesAtRisk() {
   return [...queues.values()].flatMap((queue) => queue.atRisk());
 }
+// Tracks the most recently observed signed-in cloud session key so same-account
+// sign-out / token rotation preserves unpersisted in-memory offline writes, while
+// signing in as another account (or signing in after starting signed out) clears them.
+let lastSignedInSessionKey: string | null = null;
+/**
+ * Updates offline queue session isolation on cloud session broadcasts.
+ * Signing out (`sessionKey === null`) keeps in-memory offline writes (including
+ * any that failed to save to disk) so signing back in as the same account never
+ * loses them; signing in under a different session key clears all offline queues.
+ */
+export function handleOfflineWriteSessionChange(sessionKey: string | null): void {
+  if (sessionKey === null) return;
+  if (lastSignedInSessionKey === sessionKey) return;
+  lastSignedInSessionKey = sessionKey;
+  clearOfflineWriteQueues();
+}
 /** Clears offline-queued state across all queues when the signed-in account changes. */
 export function clearOfflineWriteQueues(): void {
   for (const queue of [...queues.values()]) queue.clearOfflineSessionState();
@@ -1800,5 +1829,6 @@ onCollectionChangesResumed((workspaceId) => {
 /** Tests start without changes an earlier test's page kept, and with no shell open. */
 export function resetWriteQueuesForTests(): void {
   queues.clear();
+  lastSignedInSessionKey = null;
   closeCollectionChangeShellsForTests();
 }

@@ -6,10 +6,11 @@ import type { TransactionalField } from "./transactionalCollectionModel";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import {
-  clearOfflineWriteQueues,
+  handleOfflineWriteSessionChange,
   hasWriteQueueForTests,
   NOT_CONFIRMED,
   resetWriteQueuesForTests,
+  tableChangesAtRisk,
   writeQueueFor,
   type WriteQueueHost,
 } from "./transactionalWriteQueue";
@@ -1064,9 +1065,40 @@ describe("owner offline write queue", () => {
     // Unpersisted delete/edit stays atRisk.
     expect(queue.atRisk().length).toBeGreaterThan(0);
 
-    // Cloud session switch clears all in-memory offline writes.
-    clearOfflineWriteQueues();
+    // Signing out preserves unpersisted writes in memory and in tableChangesAtRisk; switching to another account clears them.
+    handleOfflineWriteSessionChange("account-a");
+    page.sync({ ...rules, offline: true, signedOut: false });
+    queue.hydrateOfflineWrites([]);
+    queue.enqueue(edit(row(3, 1), name, "KeepAcrossSignOut"));
+    await vi.waitFor(() => expect(queue.atRisk().length).toBeGreaterThan(0));
+    handleOfflineWriteSessionChange(null);
+    expect(queue.size).toBe(1);
+    expect(tableChangesAtRisk().length).toBeGreaterThan(0);
+
+    handleOfflineWriteSessionChange("account-b");
     expect(queue.size).toBe(0);
-    expect(queue.atRisk()).toEqual([]);
+    expect(tableChangesAtRisk()).toEqual([]);
+
+    // Closing the page during the final discard keeps the queue in tableChangesAtRisk until persistence settles.
+    const flush = deferred<void>();
+    failSave = false;
+    const flushRules = host({
+      offline: true,
+      allowOfflineQueue: true,
+      persistOfflineWrites: (entries) => (entries.length === 0 ? flush.promise : undefined),
+    });
+    const flushQueue = writeQueueFor("flush-scope");
+    const flushPage = flushQueue.page();
+    flushPage.sync(flushRules);
+    const closeFlush = flushPage.open();
+    flushQueue.hydrateOfflineWrites([]);
+    const writeId = flushQueue.enqueue(edit(row(1, 2), name, "DiscardMe"));
+    flushQueue.discardQueued(writeId);
+    closeFlush();
+    expect(hasWriteQueueForTests("flush-scope")).toBe(true);
+    expect(tableChangesAtRisk().some((risk) => risk.settling)).toBe(true);
+    flush.resolve();
+    await vi.waitFor(() => expect(hasWriteQueueForTests("flush-scope")).toBe(false));
+    expect(tableChangesAtRisk()).toEqual([]);
   });
 });

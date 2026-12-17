@@ -11848,7 +11848,10 @@ function registerIpcHandlers(): AgentDoors {
         }),
       )
         .then((copy) => ({ copy, signedOut: false }))
-        .catch(() => null);
+        .catch((error: unknown) => {
+          if (error instanceof LocalStateUnavailableError) return null;
+          throw error;
+        });
     }
     if (!allowSignedOut) return null;
     const ownerKey = datasetCopyOwnerKey({

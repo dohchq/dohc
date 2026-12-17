@@ -206,23 +206,17 @@ export function registerCloudIpcHandlers<
 
   registerHandler(CHANNELS.cloudLoginPoll, async (event) => {
     assertTrustedSender(event);
-    const result = await cloudLogin().poll();
+    const result = await cloudLogin().poll(
+      confirmAccountSwitch
+        ? { confirmCredentials: (incoming) => confirmAccountSwitch(incoming, event) }
+        : undefined,
+    );
     if (result.status === "complete") {
       // The incoming session's identity, computed before anything is
       // cleared: the immediate broadcast says where the session is going, so
       // a same-account rotation carries the same key and mounted views keep
       // their rows instead of reading a signed-out interim as a switch.
-      const incomingCredentials = await cloudLogin().credentials();
-      if (incomingCredentials && confirmAccountSwitch) {
-        const proceed = await confirmAccountSwitch(incomingCredentials, event);
-        if (!proceed) {
-          await cloudLogin().logout();
-          throw new Error(
-            "Sign-in cancelled so your queued offline Collection changes were kept. Sign back in with the previous account to sync them.",
-          );
-        }
-      }
-      const incomingKey = chatShareSessionKey(incomingCredentials);
+      const incomingKey = chatShareSessionKey(await cloudLogin().credentials());
       // A completed login can rotate the bearer token without changing the
       // server or user id. Rebuild every relay-bound engine from the new
       // credential snapshot instead of letting an existing engine keep the
