@@ -49,9 +49,10 @@ import {
 import { shortcutHint } from "../../shortcuts/shortcutRegistry";
 import { useDismiss } from "../ui/useDismiss";
 import {
+  anchorAt,
   FLOATING_MENU_MAX_HEIGHT,
-  onScrollOutside,
   resolveFloatingMenuPosition,
+  useCloseOnScrollAway,
   type FloatingMenuPlacement,
 } from "./floatingMenuPosition";
 import { escapeHighlightMarkdown } from "@dohc/ydoc-projection/markdown-extensions";
@@ -772,10 +773,12 @@ export async function copyBlockAsMarkdown(editor: Editor | null, pos: number): P
 // the selected fill whichever of the keyboard or the pointer moved it there.
 export function BlockMenu({
   state,
+  view,
   onSelect,
   onClose,
 }: {
   state: BlockMenuState;
+  view: EditorView | null;
   onSelect: (entry: BlockMenuEntry) => void;
   onClose: () => void;
 }) {
@@ -807,11 +810,14 @@ export function BlockMenu({
     return () => handle?.setAttribute("aria-expanded", "false");
   }, [open, pos, opening]);
 
-  useEffect(() => {
-    const menu = menuRef.current;
-    if (!open || !menu) return;
-    return onScrollOutside(menu, onClose);
-  }, [open, onClose]);
+  // The menu moves as far as its block does through a scroll, and closes when
+  // the block's top leaves. useDismiss closes it on ⌘W.
+  useCloseOnScrollAway(menuRef, view, open ? pos : null, onClose, { closesOnCmdW: true });
+  const at = open && view ? anchorAt(view, pos) : null;
+  const [origin, setOrigin] = useState<{ pos: number; at: typeof at } | null>(null);
+  if ((origin?.pos ?? -1) !== pos) setOrigin(open ? { pos, at } : null);
+  const shiftX = at && origin?.at ? at.left - origin.at.left : 0;
+  const shiftY = at && origin?.at ? at.top - origin.at.top : 0;
 
   const rowId = (index: number) => `${id}-row-${index}`;
   // The list is taller than its cap, so the active row is scrolled into it
@@ -885,8 +891,8 @@ export function BlockMenu({
       tabIndex={-1}
       data-placement={state.placement}
       style={{
-        left: state.x,
-        top: state.y,
+        left: state.x + shiftX,
+        top: state.y + shiftY,
         maxHeight: state.maxHeight,
         ...menuEnterFrom(state.placement),
       }}

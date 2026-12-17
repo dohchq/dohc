@@ -1554,6 +1554,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
             />
             <BlockMenu
               state={blockMenuState}
+              view={pickerView}
               onSelect={runBlockMenuAction}
               onClose={closeBlockMenu}
             />

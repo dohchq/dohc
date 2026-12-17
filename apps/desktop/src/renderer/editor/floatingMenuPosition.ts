@@ -142,18 +142,21 @@ export function onScrollOutside(menu: Element, listener: () => void): () => void
   };
 }
 
-type AnchorPoint = { left: number; top: number };
+export type AnchorPoint = { left: number; top: number };
 
 type Placement = { at: AnchorPoint | null; doc: ProseMirrorNode; selection: Selection };
 
-function place(view: EditorView, from: number): Placement {
-  let at: AnchorPoint | null = null;
+export function anchorAt(view: EditorView, from: number): AnchorPoint | null {
   try {
-    at = view.coordsAtPos(from);
+    return view.coordsAtPos(from);
   } catch {
     // coordsAtPos throws when the editor has no layout.
+    return null;
   }
-  return { at, doc: view.state.doc, selection: view.state.selection };
+}
+
+function place(view: EditorView, from: number): Placement {
+  return { at: anchorAt(view, from), doc: view.state.doc, selection: view.state.selection };
 }
 
 // Whether the anchor is visible: on screen, and inside each clipping box around it.
@@ -178,13 +181,15 @@ function onScreen(view: EditorView, from: number, at: AnchorPoint): boolean {
 
 /**
  * Moves an editor menu with its anchor through a scroll. Closes it when a scroll
- * hides the anchor, and on ⌘W before anything behind it.
+ * hides the anchor, and on ⌘W before anything behind it unless the menu already
+ * closes on ⌘W itself.
  */
 export function useCloseOnScrollAway(
   menuRef: RefObject<HTMLElement | null>,
   view: EditorView | null,
   from: number | null,
   onClose: () => void,
+  { closesOnCmdW = false } = {},
 ): void {
   const latest = useRef({ view, from, onClose });
   const placed = useRef<Placement | null>(null);
@@ -208,10 +213,12 @@ export function useCloseOnScrollAway(
       const editor = latest.current.view;
       if (editor && !editor.isDestroyed) editor.focus();
     };
-    const unregister = registerMenuCloser(() => {
-      close();
-      refocus();
-    });
+    const unregister = closesOnCmdW
+      ? () => {}
+      : registerMenuCloser(() => {
+          close();
+          refocus();
+        });
     const stop = onScrollOutside(menu, () => {
       const { view: editor, from: pos } = latest.current;
       const was = placed.current;
