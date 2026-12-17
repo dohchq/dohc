@@ -51,19 +51,24 @@ function AgentsScreen() {
   const [editing, setEditing] = useState<string | null>(null);
 
   // Applies the server's answer: the agent as it stored it, and the roster's revision after.
-  const apply = async (agentId: string, change: AgentChange) => {
-    const changed = await changeAgent(signIn.client, agentId, change);
+  const applyChanged = (agentId: string, changed: Awaited<ReturnType<typeof changeAgent>>) => {
     agents.update((roster) => ({
       ...roster,
       revision: changed.revision,
       agents: roster.agents.map((entry) => (entry.agentId === agentId ? changed.agent : entry)),
     }));
   };
+  const apply = async (agentId: string, change: AgentChange) => {
+    const changed = await changeAgent(signIn.client, agentId, change, (intermediate) =>
+      applyChanged(agentId, intermediate),
+    );
+    applyChanged(agentId, changed);
+  };
 
   const changeStatus = (
     agent: PersonalAgent,
     change: "sign-out" | "remove" | "restore",
-    onDone?: () => void,
+    onConfirmed?: () => void,
   ) =>
     act(agent.agentId, async () => {
       if (
@@ -89,13 +94,8 @@ function AgentsScreen() {
           !signIn.isCurrent())
       )
         return;
-      try {
-        await apply(agent.agentId, { kind: change });
-        onDone?.();
-      } catch (error) {
-        if (change === "remove" && agent.status === "active") agents.reload();
-        agents.fail(error);
-      }
+      onConfirmed?.();
+      await apply(agent.agentId, { kind: change }).catch(agents.fail);
     });
 
   // The editor sits beside the list, not in it, so it outlives a list that reads again behind it.
@@ -160,7 +160,10 @@ function AgentsScreen() {
           apply={apply}
           reload={agents.reload}
           onRemove={() => {
-            void changeStatus(edited, "remove", () => setEditing(null));
+            const targetId = edited.agentId;
+            void changeStatus(edited, "remove", () =>
+              setEditing((current) => (current === targetId ? null : current)),
+            );
           }}
           onClose={() => setEditing(null)}
         />

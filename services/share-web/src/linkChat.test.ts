@@ -67,10 +67,16 @@ type LoggedOp = { originId: string; opKind: string; payload: Record<string, unkn
 async function stack(
   options: Parameters<typeof testStorage>[0] & {
     nowMs?: () => number;
+    directMcpRefreshDrainMs?: number;
     beforeRelay?: (incoming: Request) => Promise<void>;
   } = {},
 ) {
-  const { nowMs = () => Date.now(), beforeRelay, ...storageOptions } = options;
+  const {
+    nowMs = () => Date.now(),
+    directMcpRefreshDrainMs,
+    beforeRelay,
+    ...storageOptions
+  } = options;
   const storage = await testStorage(storageOptions);
   storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
   storage.appendLogBatch({
@@ -126,6 +132,7 @@ async function stack(
     publicEditRelease: { version: 1 },
     linkLive: { publicOrigin: ORIGIN, ...liveLimits },
     nowMs,
+    ...(directMcpRefreshDrainMs !== undefined ? { directMcpRefreshDrainMs } : {}),
     fetchRelay: async (incoming) => {
       if (beforeRelay) await beforeRelay(incoming);
       const path = new URL(incoming.url).pathname,
@@ -643,8 +650,9 @@ it("drains in-flight direct MCP calls before rotating capability on refresh, and
   expect(init.status).toBe(200);
   const sid = init.headers.get("mcp-session-id")!;
 
-  // Start a Group post just before refresh window, hold it in flight, then advance into refresh window
-  // and issue a concurrent tools/list call: refresh must wait for the post to finish so neither fails.
+  // Start a Group post before refresh window (45 min capability TTL, ~31.5 min refresh window),
+  // hold it in flight, advance 15 min into the refresh window, and issue a concurrent tools/list:
+  // refresh must wait for the post to finish so neither fails.
   holdChatPost = true;
   const pendingPost = mcpCall(
     {
@@ -659,11 +667,11 @@ it("drains in-flight direct MCP calls before rotating capability on refresh, and
     sid,
   );
   await waitPostEntered;
-  // Capability TTL is 30 min; advance 28 min to enter LINK_REFRESH_WINDOW_MS while still under 30 min idle.
-  clock += 28 * 60 * 1_000;
+  clock += 15 * 60 * 1_000;
   const pendingList = mcpCall({ jsonrpc: "2.0", id: 3, method: "tools/list" }, sid);
-  // Let the event loop queue pendingList behind waitForSessionIdle before releasing the held post.
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  // Yield microtasks so pendingList queues on waitForSessionIdle before releasing the held post.
+  await Promise.resolve();
+  await Promise.resolve();
   expect(s.relayPaths).not.toContain("/sync/link-refresh");
   releaseHeldPost();
   const [postRes, listRes] = await Promise.all([pendingPost, pendingList]);
@@ -676,10 +684,20 @@ it("drains in-flight direct MCP calls before rotating capability on refresh, and
 
   // 5 parallel calls on the same direct session: 5th hits mcpLimiter (cap 4) and returns retryable 503, not 404.
   holdReads = true;
+  let allFourHeld!: () => void;
+  const waitAllFourHeld = new Promise<void>((resolve) => {
+    allFourHeld = resolve;
+  });
   const parallel = [1, 2, 3, 4].map((n) =>
     mcpCall({ jsonrpc: "2.0", id: 10 + n, method: "tools/list" }, sid),
   );
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  const poll = setInterval(() => {
+    if (readHolders.length >= 4) {
+      clearInterval(poll);
+      allFourHeld();
+    }
+  }, 5);
+  await waitAllFourHeld;
   const fifth = await mcpCall({ jsonrpc: "2.0", id: 15, method: "tools/list" }, sid);
   expect(fifth.status).toBe(503);
   holdReads = false;
@@ -687,4 +705,79 @@ it("drains in-flight direct MCP calls before rotating capability on refresh, and
   for (const res of await Promise.all(parallel)) expect(res.status).toBe(200);
   // The session ID stays valid after the 503 busy answer.
   expect((await mcpCall({ jsonrpc: "2.0", id: 16, method: "tools/list" }, sid)).status).toBe(200);
+});
+
+it("returns 503 without rotating capability when a direct refresh drain times out with an active write", async () => {
+  let clock = 3_000_000;
+  let releaseHeldPost!: () => void;
+  let postEntered!: () => void;
+  const postHeld = new Promise<void>((resolve) => {
+    releaseHeldPost = resolve;
+  });
+  const waitPostEntered = new Promise<void>((resolve) => {
+    postEntered = resolve;
+  });
+  let holdChatPost = false;
+
+  const s = await stack({
+    nowMs: () => clock,
+    directMcpRefreshDrainMs: 20,
+    beforeRelay: async (incoming) => {
+      const path = new URL(incoming.url).pathname;
+      if (holdChatPost && incoming.method === "POST" && path === "/sync/link/chat/messages") {
+        holdChatPost = false;
+        postEntered();
+        await postHeld;
+      }
+    },
+  });
+  const link = await s.link("read-write");
+  const mcpCall = (body: Record<string, unknown>, sessionId?: string) =>
+    s.send(`/mcp/s/${link.secret}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  const init = await mcpCall({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  expect(init.status).toBe(200);
+  const sid = init.headers.get("mcp-session-id")!;
+
+  holdChatPost = true;
+  const pendingPost = mcpCall(
+    {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "dohc_post_group",
+        arguments: { body: "Slow write past drain", idempotencyKey: "drain-timeout-1" },
+      },
+    },
+    sid,
+  );
+  await waitPostEntered;
+
+  // Advance 15 min into refresh window (45 min TTL, ~31.5 min window) while the write is held past drain.
+  clock += 15 * 60 * 1_000;
+  const blockedRefresh = await mcpCall({ jsonrpc: "2.0", id: 4, method: "tools/list" }, sid);
+  expect(blockedRefresh.status).toBe(503);
+  expect(s.relayPaths).not.toContain("/sync/link-refresh");
+
+  // Releasing the slow write must succeed with the unrotated capability and commit the post.
+  releaseHeldPost();
+  const postRes = await pendingPost;
+  expect(postRes.status).toBe(200);
+  expect(
+    (await s.linkPosts()).filter((op) => op.payload.linkGrantId === link.grantId),
+  ).toHaveLength(1);
+
+  // Now that the session is idle, the next call refreshes cleanly and succeeds.
+  const afterIdle = await mcpCall({ jsonrpc: "2.0", id: 5, method: "tools/list" }, sid);
+  expect(afterIdle.status).toBe(200);
+  expect(s.relayPaths).toContain("/sync/link-refresh");
 });

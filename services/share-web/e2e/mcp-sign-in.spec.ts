@@ -116,10 +116,16 @@ test("a person allows an agent from the consent page, and the agent reaches the 
   const request = await playwright.request.newContext({ ignoreHTTPSErrors: true });
   try {
     const resource = `${front}/mcp/s/${seeded.secret}`;
-    const unsigned = await listTools(request, resource);
-    expect(unsigned.status()).toBe(401);
+    // Direct share-link MCP works without OAuth, using the secret in the URL.
+    const direct = await listTools(request, resource);
+    expect(direct.status()).toBe(200);
+    expect(direct.headers()["mcp-session-id"]).toBeTruthy();
+
+    // OAuth 2.1 remains available via protected resource metadata and invalid-bearer challenges.
+    const invalidBearer = await listTools(request, resource, "not-a-valid-token");
+    expect(invalidBearer.status()).toBe(401);
     const metadataUrl = /resource_metadata="([^"]+)"/u.exec(
-      unsigned.headers()["www-authenticate"] ?? "",
+      invalidBearer.headers()["www-authenticate"] ?? "",
     )?.[1];
     expect(metadataUrl).toBe(
       `${front}/.well-known/oauth-protected-resource/mcp/s/${seeded.secret}`,

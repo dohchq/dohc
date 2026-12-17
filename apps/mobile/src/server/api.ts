@@ -318,6 +318,7 @@ export async function changeAgent(
   client: ServerClient,
   agentId: string,
   change: AgentChange,
+  onIntermediate?: (changed: AgentChanged) => void,
 ): Promise<AgentChanged> {
   const { kind, ...body } = change;
   const path = `/sync/personal-agents/${segment(agentId)}/${kind}`;
@@ -333,7 +334,12 @@ export async function changeAgent(
       error.status === 409 &&
       error.code === "conflict"
     ) {
-      await client.send("POST", `/sync/personal-agents/${segment(agentId)}/sign-out`, readChanged);
+      const signedOut = await client.send(
+        "POST",
+        `/sync/personal-agents/${segment(agentId)}/sign-out`,
+        readChanged,
+      );
+      onIntermediate?.(signedOut);
       return client.send("POST", path, readChanged);
     }
     throw error;

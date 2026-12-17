@@ -156,7 +156,11 @@ describe("an agent change", () => {
         },
       };
     });
-    const result = await changeAgent(client(server), "p-1", { kind: "remove" });
+    const intermediateStatuses: string[] = [];
+    const result = await changeAgent(client(server), "p-1", { kind: "remove" }, (changed) => {
+      intermediateStatuses.push(changed.agent.status);
+    });
+    expect(intermediateStatuses).toEqual(["signed_out"]);
     expect(result.agent.status).toBe("removed");
     expect(server.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
       "POST /sync/personal-agents/p-1/remove",

@@ -525,21 +525,21 @@ export function createLinkLiveClient(options: {
    * and per-session profile secret just like a link viewer.
    */
   function direct(input: {
-    capabilityToken: string;
+    capabilityToken: () => string;
     profileSecret: string;
     discriminator: string;
   }): LinkLiveAgentAccess {
-    const credential: RelayCredential = {
+    const credential = (): RelayCredential => ({
       setCookie: null,
       headers: {
-        authorization: `LinkCapability ${input.capabilityToken}`,
+        authorization: `LinkCapability ${input.capabilityToken()}`,
         "x-dohc-link-profile-secret": input.profileSecret,
       },
-    };
+    });
     const call = (document: boolean, body: Record<string, unknown>, signal: AbortSignal) =>
       admitted(signal, false, async (admittedSignal) =>
         liveInput(document, body)
-          ? answer(document, body, credential, admittedSignal, false)
+          ? answer(document, body, credential(), admittedSignal, false)
           : refused(),
       );
     return {
@@ -547,7 +547,7 @@ export function createLinkLiveClient(options: {
       ticket: (objectId, signal) =>
         call(false, { discriminator: input.discriminator, objectId }, signal),
       open: (ticketToken, signal, receive) =>
-        openRoute(credential, input.discriminator, ticketToken, signal, receive),
+        openRoute(credential(), input.discriminator, ticketToken, signal, receive),
     };
   }
   return { handle, resolveSession, openHostRoute, agent, direct };

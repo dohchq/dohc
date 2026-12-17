@@ -222,7 +222,6 @@ interface DirectMcpSession {
 interface DirectLinkCaller {
   kind: "direct";
   directSession: DirectMcpSession;
-  capabilityToken: string;
   profileSecret: string;
   discriminator: string;
   grantId: string;
@@ -327,6 +326,8 @@ export interface CreateShareWebApplicationOptions {
   maxSessions?: number;
   viewerAssetsDir?: string;
   relayTimeoutMs?: number;
+  /** Maximum time a direct MCP refresh waits for in-flight requests to finish before returning 503. */
+  directMcpRefreshDrainMs?: number;
   accountAuth?: AccountAuthConfig;
   fetchAuth?: RelayFetch;
   namedBrowserSessionLimits?: NamedLiveBrowserClientLimits;
@@ -1311,6 +1312,7 @@ export function createShareWebApplication({
   maxSessions = DEFAULT_MAX_SESSIONS,
   viewerAssetsDir,
   relayTimeoutMs = DEFAULT_RELAY_REQUEST_TIMEOUT_MS,
+  directMcpRefreshDrainMs = DIRECT_MCP_REFRESH_DRAIN_MS,
   accountAuth,
   fetchAuth,
   namedBrowserSessionLimits,
@@ -1471,7 +1473,10 @@ export function createShareWebApplication({
   );
   const refreshes = new Map<string, Promise<RefreshAttempt>>();
   const directMcpSessions = new DirectMcpSessionStore();
-  const directMcpRefreshes = new Map<string, Promise<"refreshed" | "invalid" | "unavailable">>();
+  const directMcpRefreshes = new Map<
+    string,
+    Promise<"refreshed" | "invalid" | "unavailable" | "busy">
+  >();
   const mcpLimiter = new ShareWebInFlightLimiter(4, 16);
   // Only a refused bearer spends from its address; a valid one never does.
   const mcpFailedSignIns = new TokenBucketLimiter(
@@ -1854,9 +1859,11 @@ export function createShareWebApplication({
     if (!refresh) {
       const checkedAtMs = nowMs();
       if (session.expiresAtMs - checkedAtMs > LINK_REFRESH_WINDOW_MS) return { ok: true };
-      const pending = (async (): Promise<"refreshed" | "invalid" | "unavailable"> => {
+      const pending = (async (): Promise<"refreshed" | "invalid" | "unavailable" | "busy"> => {
         // Wait for active calls using the current capability to finish before rotating it on the relay.
-        await waitForSessionIdle(session, Math.min(relayTimeoutMs, DIRECT_MCP_REFRESH_DRAIN_MS));
+        // Never rotate while a call is still in flight, so active writes cannot lose their capability.
+        await waitForSessionIdle(session, Math.min(relayTimeoutMs, directMcpRefreshDrainMs));
+        if (session.inFlight > 0) return "busy";
         if (
           !directMcpSessions.isCurrent(
             session.id,
@@ -1918,6 +1925,9 @@ export function createShareWebApplication({
       refresh = tracked;
     }
     const status = await refresh;
+    if (status === "busy") {
+      return { ok: false, status: 503 };
+    }
     if (status === "invalid") {
       directMcpSessions.deleteIfCapability(session.id, capabilityBeforeRefresh);
       return { ok: false, status: 404 };
@@ -2450,6 +2460,7 @@ export function createShareWebApplication({
         const directBusy = () => jsonResponse(linkRefusalBody("link_unavailable"), { status: 503 });
         if (mcpRequests >= 64) return directBusy();
         let directSession: DirectMcpSession | null = null;
+        let exchangedNew = false;
         if (requestedSessionId !== null) {
           // A supplied Mcp-Session-Id must match an active session for this link secret;
           // never silently mint a new principal for an unknown, expired, or cross-link ID.
@@ -2475,12 +2486,18 @@ export function createShareWebApplication({
               : refused();
           }
           directSession = exchanged.session;
+          exchangedNew = true;
         }
-        if (mcpRequests >= 64) return directBusy();
+        const dropOrphan = () => {
+          if (exchangedNew) directMcpSessions.deleteForSecret(directSession.id, secretHash);
+        };
+        if (mcpRequests >= 64) {
+          dropOrphan();
+          return directBusy();
+        }
         const caller: DirectLinkCaller = {
           kind: "direct",
           directSession,
-          capabilityToken: directSession.capabilityToken,
           profileSecret: directSession.profileSecret,
           discriminator: directSession.discriminator,
           grantId: directSession.grantId,
@@ -2490,7 +2507,10 @@ export function createShareWebApplication({
           invalid: false,
         };
         const release = mcpLimiter.acquire(caller.key, caller.addressKey);
-        if (!release) return directBusy();
+        if (!release) {
+          dropOrphan();
+          return directBusy();
+        }
         mcpRequests++;
         directSession.inFlight++;
         const deadlineAtMs = Date.now() + MCP_REQUEST_TIMEOUT_MS;
@@ -2508,7 +2528,7 @@ export function createShareWebApplication({
             ...(linkLive
               ? {
                   live: linkLive.direct({
-                    capabilityToken: directSession.capabilityToken,
+                    capabilityToken: () => directSession.capabilityToken,
                     profileSecret: caller.profileSecret,
                     discriminator: caller.discriminator,
                   }),
