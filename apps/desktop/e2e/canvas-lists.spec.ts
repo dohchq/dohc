@@ -240,6 +240,41 @@ test("canvas lists add Status to a calendar and reuse a CLI list in an attached 
   }
 });
 
+test("canvas lists all load after reopening a canvas with twelve lists", async ({}, info) => {
+  test.setTimeout(240_000);
+  // Three times as many lists as dohc runs Collection workers at once, so loads wait their turn.
+  const names = Array.from({ length: 12 }, (_, index) => `List ${index + 1}`);
+  async function allLoad(page: Page) {
+    for (const name of names) {
+      const list = widget(page, name);
+      await expect(list.getByRole("grid").or(button(list, "Try again")).first()).toBeVisible();
+    }
+    await expect(page.getByText(/^dohc could not load /)).toHaveCount(0);
+    await expect(page.getByText(/busy with other Collection work/)).toHaveCount(0);
+    for (const name of names) await expect(widget(page, name).getByRole("grid")).toBeVisible();
+  }
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launch>> | null = null;
+  try {
+    desktop = await launch(workspace);
+    let { page } = desktop;
+    await button(page, "Create folder").click();
+    await createCanvas(page);
+    for (const name of names) await createList(page, "Table", name);
+    await allLoad(page);
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await desktop.close();
+    desktop = null;
+    desktop = await launch(workspace);
+    page = desktop.page;
+    await allLoad(page);
+    await page.screenshot({ path: info.outputPath("reopened.png") });
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("canvas Undo brings back a removed table beside another table of the same list, and an unavailable list keeps its widget", async ({}, info) => {
   test.setTimeout(180_000);
   const workspace = await createTempWorkspace();

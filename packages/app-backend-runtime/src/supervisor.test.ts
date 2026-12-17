@@ -417,6 +417,83 @@ it("keeps independent datasets isolated while evicting idle workers", async () =
   ]);
 });
 
+/** A worker launcher that holds the first Collection action until the test releases it. */
+function holdFirstAction() {
+  let release: (() => void) | undefined, started!: () => void;
+  const holding = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const launch = launcher((command, controls) => {
+    if (command.command.kind === "prepare" && !release) {
+      release = controls.deliver;
+      started();
+      return;
+    }
+    controls.deliver();
+  });
+  return { launch, holding, release: () => release!() };
+}
+
+it("waits for a busy worker instead of refusing another Collection", workerWait, async () => {
+  const hold = holdFirstAction();
+  const f = await fixture({ maxWorkers: 1, launch: hold.launch });
+  f.initialize("other");
+  const first = f.invoke({ id: "first", value: "saved" });
+  await hold.holding;
+  const other = f.invoke({}, { scope: { ...f.scope, datasetId: "other" }, readOnly: true });
+  const settled = vi.fn();
+  other.then(settled, settled);
+  await new Promise(setImmediate);
+  expect(settled).not.toHaveBeenCalled();
+  hold.release();
+  expect((await first).revision).toBe(1);
+  expect((await other).result).toEqual([]);
+});
+
+it("stops waiting for a busy worker at the deadline or when cancelled", workerWait, async () => {
+  const hold = holdFirstAction();
+  const f = await fixture({ maxWorkers: 1, queueMs: 2000, launch: hold.launch });
+  f.initialize("other");
+  const other = { scope: { ...f.scope, datasetId: "other" }, readOnly: true };
+  const first = f.invoke({ id: "first", value: "saved" });
+  await hold.holding;
+  await expect(f.invoke({}, other)).rejects.toMatchObject({ code: "queue_deadline" });
+  const cancel = new AbortController();
+  const cancelled = f.invoke({}, { ...other, signal: cancel.signal });
+  await new Promise(setImmediate);
+  cancel.abort(new Error("The list closed."));
+  await expect(cancelled).rejects.toThrow("The list closed.");
+  hold.release();
+  expect((await first).revision).toBe(1);
+  // Neither left a worker or a waiting place behind.
+  expect((await f.invoke({}, other)).result).toEqual([]);
+});
+
+it("counts requests waiting for a worker toward the 128-request limit", workerWait, async () => {
+  const hold = holdFirstAction();
+  const f = await fixture({ maxWorkers: 1, launch: hold.launch });
+  for (const datasetId of ["b", "c", "d"]) f.initialize(datasetId);
+  const read = (datasetId: string) =>
+    f.invoke({}, { scope: { ...f.scope, datasetId }, readOnly: true });
+  const first = f.invoke({ id: "first", value: "saved" });
+  await hold.holding;
+  // 63 queued behind the held action, then b's first request waits for the worker with 63 queued
+  // behind it, and c's waits too: 128 in all.
+  const waiting = [
+    ...Array.from({ length: 63 }, () => read(f.scope.datasetId)),
+    ...Array.from({ length: 64 }, () => read("b")),
+    read("c"),
+  ];
+  await new Promise(setImmediate);
+  await expect(read("d")).rejects.toMatchObject({
+    code: "queue_full",
+    message: "dohc has 128 Collection requests waiting, which is its limit. Try again in a moment.",
+  });
+  hold.release();
+  expect((await first).revision).toBe(1);
+  for (const result of await Promise.all(waiting)) expect(result.result).toEqual(expect.any(Array));
+});
+
 it.each(["full hash", "schema"])(
   "falls back to authoritative history for a cache with damaged %s",
   async (damage) => {

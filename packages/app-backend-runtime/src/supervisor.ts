@@ -256,6 +256,9 @@ const waitedTooLong = () =>
     "This Collection stayed busy too long, so dohc stopped waiting. Try again.",
   );
 const tooMuchWork = (message: string) => new PersistentRuntimeError("queue_full", message);
+const MAX_WAITING_REQUESTS = 128,
+  MAX_WAITING_BYTES = 16 * 1024 * 1024;
+const mebibytes = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
 const deleted = () => new DatasetChangedError("This Collection was permanently deleted.");
 const inactive = () =>
   new DatasetChangedError(
@@ -439,6 +442,19 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     capacityWaitBytes = 0;
   const now = options.nowMs ?? Date.now,
     requestId = orderedRequestIds(now);
+  /** Requests queued in lanes or waiting for a worker share one limit. */
+  function refuseWaiting(bytes: number): void {
+    const requests = queuedCount + capacityWaiters,
+      waitingBytes = queuedBytes + capacityWaitBytes;
+    if (requests >= MAX_WAITING_REQUESTS)
+      throw tooMuchWork(
+        `dohc has ${requests} Collection requests waiting, which is its limit. Try again in a moment.`,
+      );
+    if (waitingBytes + bytes > MAX_WAITING_BYTES)
+      throw tooMuchWork(
+        `dohc has ${mebibytes(waitingBytes)} MiB of Collection work waiting, and this request's ${mebibytes(bytes)} MiB would pass its limit of 16 MiB. Try again in a moment.`,
+      );
+  }
 
   function reportMaintenanceError(scope: DatasetScope, error: unknown): void {
     const key = JSON.stringify(scope);
@@ -776,28 +792,18 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     if (performance.now() >= lane.admission!.deadline) throw waitedTooLong();
     if (!head(input).active) throw inactive();
   }
-  async function openWorker(
-    lane: Lane,
-    input: DatasetAccess,
-    reopen: { admitted: boolean },
-  ): Promise<Worker> {
-    const wait = reopenWaits.get(JSON.stringify(lane.scope));
-    if (wait && now() < wait.untilMs) throw new DatasetReopenWaitError(wait.untilMs - now());
-    // Before admission, so a host that refuses the folder says why, and the
-    // refusal is not counted as a failed reopen.
-    const owner = await owned();
+  /**
+   * Reserves a worker for the lane. While every worker is in use, the request waits, within its queue deadline, for
+   * one to go idle or stop, then stops that idle worker.
+   */
+  async function reserveWorker(lane: Lane, input: DatasetAccess): Promise<void> {
     let waiting = false;
     const admitWait = () => {
       if (waiting) return;
-      const bytes = lane.admission!.bytes;
-      if (
-        queuedCount + capacityWaiters >= 128 ||
-        queuedBytes + capacityWaitBytes + bytes > 16 * 1024 * 1024
-      )
-        throw tooMuchWork("dohc has too much Collection work waiting. Try again in a moment.");
+      refuseWaiting(lane.admission!.bytes);
       waiting = true;
       capacityWaiters++;
-      capacityWaitBytes += bytes;
+      capacityWaitBytes += lane.admission!.bytes;
     };
     try {
       if (lane.stopping) {
@@ -815,6 +821,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           if (idle.idle) clearTimeout(idle.idle);
           await waitForCapacity(lane, input, [stopWorker(idle)]);
         } else {
+          // Wait for another lane's work. A lane never waits for a worker while it holds one,
+          // so the work on a busy worker ends.
           const pending = [...lanes.values()]
             .filter((candidate) => candidate !== lane)
             .flatMap((candidate) =>
@@ -822,7 +830,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
                 ? [candidate.idleWork]
                 : candidate.stopping
                   ? [candidate.stopping]
-                  : [],
+                  : candidate.active && candidate.done
+                    ? [candidate.done]
+                    : [],
             );
           if (!pending.length)
             throw tooMuchWork("dohc is busy with other Collections. Try again in a moment.");
@@ -835,13 +845,25 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       if (!head(input).active) throw inactive();
       // Reserve before asynchronous opening so different datasets cannot exceed the pool.
       workerCount++;
-      reopen.admitted = true;
     } finally {
       if (waiting) {
         capacityWaiters--;
         capacityWaitBytes -= lane.admission!.bytes;
       }
     }
+  }
+  async function openWorker(
+    lane: Lane,
+    input: DatasetAccess,
+    reopen: { admitted: boolean },
+  ): Promise<Worker> {
+    const wait = reopenWaits.get(JSON.stringify(lane.scope));
+    if (wait && now() < wait.untilMs) throw new DatasetReopenWaitError(wait.untilMs - now());
+    // Before admission, so a host that refuses the folder says why, and the
+    // refusal is not counted as a failed reopen.
+    const owner = await owned();
+    await reserveWorker(lane, input);
+    reopen.admitted = true;
     let directory: string | undefined;
     // A cancelled request, retirement, or host close stops a worker that is still starting.
     const signal = input.signal
@@ -1284,16 +1306,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   ): Promise<Worker> {
     await stopWorker(lane);
     const owner = await owned();
-    // As openWorker does, make room by stopping another Collection's idle worker.
-    while (workerCount >= maxWorkers) {
-      const idle = [...lanes.values()].find(
-        (candidate) => candidate !== lane && !candidate.active && candidate.worker,
-      );
-      if (!idle) throw tooMuchWork("dohc is busy with other Collections. Try again in a moment.");
-      if (idle.idle) clearTimeout(idle.idle);
-      await stopWorker(idle);
-    }
-    workerCount++;
+    await reserveWorker(lane, input);
     let directory: string | undefined, runtime: PersistentAppBackend | undefined;
     const authorize = () => standing(input);
     const read = async (record: Parameters<DatasetJournal["exportBlob"]>[0]["record"]) => {
@@ -1759,11 +1772,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   ): Promise<T> {
     standing(input);
     const admittedHead = head(input, receipt);
-    if (
-      queuedCount + capacityWaiters >= 128 ||
-      queuedBytes + capacityWaitBytes + bytes > 16 * 1024 * 1024
-    )
-      throw tooMuchWork("dohc has too much Collection work waiting. Try again in a moment.");
+    refuseWaiting(bytes);
     const key = JSON.stringify(input.scope);
     let lane = lanes.get(key);
     if (!lane) {
