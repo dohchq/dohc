@@ -206,4 +206,28 @@ describe("Schedules run on", () => {
     );
     expect(screen.getByTestId("schedule-host-laptop").getAttribute("aria-pressed")).toBe("true");
   });
+
+  it("clears busy when a host-change event arrives before a pending choice resolves", async () => {
+    const pendingChoose = deferred<ScheduleHostResult>();
+    const readScheduleHost = vi
+      .fn()
+      .mockResolvedValueOnce(relay({ hostInstallId: "laptop", generation: 1 }))
+      .mockResolvedValueOnce(relay({ hostInstallId: "desk", generation: 2 }));
+    const chooseScheduleHost = vi.fn().mockReturnValueOnce(pendingChoose.promise);
+    install({ readScheduleHost, chooseScheduleHost });
+
+    render(<ScheduleHostRow workspaceId="ws" />);
+    await userEvent.click(await screen.findByTestId("schedule-host-desk"));
+    expect(screen.getByTestId("schedule-host-laptop").getAttribute("aria-disabled")).toBe("true");
+
+    // Host change event arrives before the IPC mutation resolves (normal success path).
+    act(() => listeners.host?.("ws"));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("schedule-host-desk").getAttribute("aria-pressed")).toBe("true"),
+    );
+    expect(screen.getByTestId("schedule-host-laptop").getAttribute("aria-disabled")).toBe("false");
+
+    await act(async () => pendingChoose.resolve(relay({ hostInstallId: "desk", generation: 2 })));
+    expect(screen.getByTestId("schedule-host-laptop").getAttribute("aria-disabled")).toBe("false");
+  });
 });

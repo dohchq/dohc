@@ -89,6 +89,7 @@ export function ScheduleHostRow(props: {
   );
   const read = useCallback(() => {
     requests.next();
+    setBusy(false);
     setOverrideState(null);
     reportedError.current = null;
     void retryQuery();
