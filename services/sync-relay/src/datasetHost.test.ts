@@ -1825,7 +1825,6 @@ function ownerPhone(f: Pick<Awaited<ReturnType<typeof memberFixture>>, "storage"
   };
   return { phone, run, open, ended };
 }
-const changed = { code: "conflict" };
 
 it("tells a member which of a workspace app's Collections changed only where they can read, and nothing once one is hidden", async () => {
   const f = await memberFixture();
