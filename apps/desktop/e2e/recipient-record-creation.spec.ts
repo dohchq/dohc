@@ -19,13 +19,14 @@ import {
 } from "./helpers/selfHostOnboarding";
 import { relayAdoptedIdentity, spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
+  closeHomeFile,
   createTempWorkspace,
+  openHomeFile,
   openRecordAsPage,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
-  showExplorerFiles,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -52,34 +53,50 @@ async function log(relay: SyncRelayHandle): Promise<Op[]> {
   expect(result.status, result.body).toBe(200);
   return (JSON.parse(result.body) as { ops: Op[] }).ops;
 }
-async function openCollection(page: Page) {
-  await showExplorerFiles(page);
-  for (const path of ["trip", COLLECTION]) {
-    const row = page.locator(`[data-testid="tree-row"][data-path="${path}"]`);
-    await expect(row).toBeVisible({ timeout: 120_000 });
-    if (path === COLLECTION)
-      await expect(row).toHaveAttribute("data-collection", "true", { timeout: 120_000 });
-    if (path === COLLECTION || (await row.getAttribute("aria-expanded")) !== "true")
-      await row.click({ timeout: 120_000 });
+// The recipient's received share opens in the isolated shared view, which shows one file at a time from its list of
+// shared files.
+const sharedFile = (page: Page, path: string) =>
+  page
+    .getByRole("navigation", { name: "Shared files" })
+    .getByRole("button", { name: path, exact: true });
+/**
+ * Opens the Collection. The owner opens it from the home's Files, after closing the page it shows. The recipient
+ * opens its `collection.yaml` from the shared view's files.
+ */
+async function openCollection(page: Page, side: "owner" | "recipient") {
+  if (side === "owner") {
+    await closeHomeFile(page);
+    await openHomeFile(page, `${COLLECTION}/collection.yaml`);
+  } else {
+    await expect(page.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", {
+      timeout: 120_000,
+    });
+    const file = sharedFile(page, `${COLLECTION}/collection.yaml`);
+    await expect(file).toBeVisible({ timeout: 120_000 });
+    await file.click({ timeout: 120_000 });
   }
   await expect(page.getByTestId("collection-new-record")).toBeVisible({ timeout: 120_000 });
 }
 /**
- * Makes a record with New record, and opens its page. The record opens in the panel beside the board, in no file tab,
- * so the specs that follow its page through the relay open the page from the panel.
+ * Makes a record with New record in the recipient's shared view, and opens its page. The record opens in the panel
+ * beside the board, so the specs that follow its page through the relay open the page from the panel.
  *
  * The panel may still show the record made before: it takes the new record only once that record exists. The panel
  * is named for its record, which this Collection names by its file, so the helper waits for the new record's panel
  * before it presses Open as page. Pressed sooner, it opens the page of the record before.
  *
- * It ends with the record's page showing in its tab. The panel is not on screen then: it belongs to the Collection's
- * tab, and shows again when a spec goes back to the Collection.
+ * It ends with the record's page showing in place of the Collection. The panel is not on screen then: it belongs to
+ * the Collection's page, and shows again when a spec goes back to the Collection.
  */
 async function newRecordPage(page: Page, file = "Untitled") {
   await page.getByTestId("collection-new-record").click();
   const panel = page.getByRole("complementary", { name: file, exact: true });
   await panel.getByRole("button", { name: "Open as page", exact: true }).click({ timeout: 30_000 });
-  await expect(page.getByTestId(`tab-${COLLECTION}/${file}.md`)).toBeVisible({ timeout: 30_000 });
+  await expect(sharedFile(page, `${COLLECTION}/${file}.md`)).toHaveAttribute(
+    "aria-current",
+    "true",
+    { timeout: 30_000 },
+  );
 }
 /**
  * Closes the record panel where the Collection shows one. A spec that goes back to the Collection after
@@ -292,7 +309,7 @@ async function withSharedCollection(
     await expect(recipient.page.getByTestId("shared-view-banner")).toBeVisible({
       timeout: 120_000,
     });
-    await openCollection(recipient.page);
+    await openCollection(recipient.page, "recipient");
     await run({
       get owner() {
         return owner!;
@@ -314,7 +331,7 @@ async function withSharedCollection(
         closed?.();
         recipient = await launchDesktopApp({ workspace: recipientTemp, env });
         launches.push(recipient);
-        await openCollection(recipient.page);
+        await openCollection(recipient.page, "recipient");
         return recipient;
       },
       ownerText: async (path) => {
@@ -444,7 +461,7 @@ test("@two-client an Edit recipient's new record opens immediately, becomes edit
             { timeout: 120_000 },
           )
           .toBe(`${RECIPIENT_EMAIL} (Edit)`);
-        await openCollection(fixture.owner.page);
+        await openCollection(fixture.owner.page, "owner");
         await expect
           .poll(async () => (await records(fixture.owner.page)).map((record) => record.id), {
             timeout: 120_000,
@@ -536,7 +553,7 @@ for (const restartBeforeRestore of [false, true]) {
           ["Owner review", "Untitled"],
           ["Recipient only", "Untitled 2"],
         ]) {
-          await openCollection(recipient);
+          await openCollection(recipient, "recipient");
           await newRecordPage(recipient, file);
           await expect(recipient.getByTestId("property-add")).toBeEnabled({ timeout: 120_000 });
           for (const [field, value] of [
@@ -560,7 +577,7 @@ for (const restartBeforeRestore of [false, true]) {
             .poll(() => fixture.ownerText(record.path), { timeout: 120_000, intervals: [1000] })
             .toContain(`Task: ${label}`);
         }
-        await openCollection(fixture.owner.page);
+        await openCollection(fixture.owner.page, "owner");
         await expect
           .poll(async () => (await records(fixture.owner.page)).length, { timeout: 120_000 })
           .toBe(2);
@@ -590,7 +607,7 @@ for (const restartBeforeRestore of [false, true]) {
         if (restartBeforeRestore) {
           await fixture.stopOwner();
           await fixture.restartOwner();
-          await openCollection(fixture.owner.page);
+          await openCollection(fixture.owner.page, "owner");
           await expect
             .poll(async () => JSON.stringify(await records(fixture.owner.page)), {
               timeout: 120_000,
@@ -629,7 +646,7 @@ for (const restartBeforeRestore of [false, true]) {
         expect(await fixture.ownerText(created[1]!.path)).toBe("missing");
         await fixture.stopOwner();
         await fixture.restartOwner();
-        await openCollection(fixture.owner.page);
+        await openCollection(fixture.owner.page, "owner");
         await expect
           .poll(async () => (await records(fixture.owner.page)).map((record) => record.id), {
             timeout: 120_000,
@@ -696,7 +713,7 @@ test("@two-client a recipient restarts after a lost creation acknowledgement and
       await expect
         .poll(async () => creationOps(await log(fixture.relay)).length, { timeout: 120_000 })
         .toBe(1);
-      await openCollection(page);
+      await openCollection(page, "recipient");
       await closeRecordPanel(page);
       await expect(page.getByTestId("collection-record-drafts")).toContainText(
         "Saved on this computer, waiting to send",
@@ -735,7 +752,7 @@ test("@two-client a recipient restarts after a lost creation acknowledgement and
       expect(await fixture.ownerText(created!.path)).toBe(
         await fixture.recipientText(created!.path),
       );
-      await openCollection(fixture.owner.page);
+      await openCollection(fixture.owner.page, "owner");
       await expect
         .poll(async () => (await records(fixture.owner.page)).map((record) => record.id), {
           timeout: 120_000,
@@ -767,7 +784,7 @@ test("@two-client a recipient restarts after a lost creation acknowledgement and
         body: JSON.stringify(responses, null, 2),
       });
 
-      await openCollection(page);
+      await openCollection(page, "recipient");
       await page
         .getByTestId("collection-view-switcher")
         .getByRole("button", { name: "Table", exact: true })
@@ -789,7 +806,12 @@ test("@two-client a recipient restarts after a lost creation acknowledgement and
       await expect(
         page.getByRole("grid").getByRole("button", { name: "Open Untitled 2", exact: true }),
       ).toBeVisible({ timeout: 120_000 });
-      await expect(page.getByTestId(`tab-${typed.path}`)).toHaveCount(0);
+      // Typing in the new row keeps the Collection open: the record's page does not replace it.
+      await expect(sharedFile(page, `${COLLECTION}/collection.yaml`)).toHaveAttribute(
+        "aria-current",
+        "true",
+      );
+      await expect(page.getByTestId("collection-page")).toBeVisible();
     },
   );
 });
@@ -809,7 +831,7 @@ test("@two-client a recipient's record survives a restart while the relay is unr
       await expect.poll(() => refusedWrites, { timeout: 120_000 }).toBeGreaterThan(0);
       const [created] = await records(page);
       expect(created).toMatchObject({ creationDelivery: "pending" });
-      await openCollection(page);
+      await openCollection(page, "recipient");
       await closeRecordPanel(page);
       await expectWaitingDraft(page);
       let refusedBeforeRelaunch = 0;
@@ -852,7 +874,7 @@ test("@two-client a recipient's record survives a restart while the relay is unr
       expect(await fixture.ownerText(created!.path)).toBe(
         await fixture.recipientText(created!.path),
       );
-      await openCollection(fixture.owner.page);
+      await openCollection(fixture.owner.page, "owner");
       await expect
         .poll(async () => (await records(fixture.owner.page)).map((record) => record.id), {
           timeout: 120_000,
@@ -874,7 +896,9 @@ test("@two-client a recipient's record survives a restart while the relay is unr
   );
 });
 
-test("@two-client a waiting editor becomes editable when the owner's computer returns after admission timed out", async () => {
+// The server starts live editing for a shared page by itself (#5144), so a page that waited for its record to be sent
+// becomes editable while the owner's computer is away, and the owner's computer takes the edit when it returns.
+test("@two-client a waiting editor becomes editable on the server while the owner's computer is away, and the owner gets the edit when it returns", async () => {
   test.setTimeout(420_000);
   let release!: () => void;
   let creationWritten!: () => void;
@@ -897,32 +921,34 @@ test("@two-client a waiting editor becomes editable when the owner's computer re
         // The record's page is the editor that waits, so it is open before the owner's computer stops.
         await newRecordPage(page);
         await written;
-        await fixture.stopOwner();
-        release();
-        await expect(
-          page
-            .getByRole("main")
-            .getByText(
-              "The server did not start live editing for this page. You can still read it.",
-              { exact: true },
-            ),
-        ).toBeVisible({ timeout: 120_000 });
         await expect(page.getByTestId("property-add")).toHaveCount(0);
         await expect(page.locator('[contenteditable="true"]')).toHaveCount(0);
-        await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeDisabled();
-        await fixture.restartOwner();
-        // The host signal alone reopens this same tab, without file writes or a manual retry.
+        await fixture.stopOwner();
+        release();
+        // The acknowledgement alone reopens this same page, without file writes or a manual retry.
         await expect(page.getByTestId("property-add")).toBeEnabled({ timeout: 120_000 });
+        const [created] = await records(page);
         await page.getByTestId("property-add").click();
         await page.getByTestId("property-key").last().fill("Task");
         await page
           .getByLabel("Property Task value", { exact: true })
-          .fill("Continue after the owner returns");
+          .fill("Continue while the owner is away");
         await expect(page.getByTestId("markdown-save-state")).toHaveAttribute(
           "data-state",
           "saved-to-host",
           { timeout: 120_000 },
         );
+        await expect
+          .poll(() => acceptedLiveEdits(fixture.relay, created!.path).length, { timeout: 120_000 })
+          .toBeGreaterThan(0);
+        await fixture.restartOwner();
+        await expect
+          .poll(() => fixture.ownerText(created!.path), { timeout: 120_000, intervals: [1000] })
+          .toContain("Task: Continue while the owner is away");
+        await expect
+          .poll(() => fixture.recipientText(created!.path), { timeout: 120_000, intervals: [1000] })
+          .toBe(await fixture.ownerText(created!.path));
+        expect(creationOps(await log(fixture.relay))).toHaveLength(1);
       },
     );
   } finally {
