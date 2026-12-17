@@ -4229,6 +4229,13 @@ export const BrowserViewEvent = z.discriminatedUnion("kind", [
   DownloadBlockedEvent,
   ExternalLinkEvent,
   ViewShortcutEvent,
+  // From the page's right-click menu. The selection is what Chromium reported, never read from the page.
+  z.strictObject({
+    kind: z.literal("context-action"),
+    viewId: AppViewId,
+    action: z.enum(["clip-to-note", "add-to-room-draft"]),
+    selectionText: z.string().max(8192).optional(),
+  }),
 ]);
 export type BrowserViewEvent = z.infer<typeof BrowserViewEvent>;
 // A window opens, themes and closes apps only in the workspace open in it.

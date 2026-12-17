@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { joinComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { appViewLimitError, type BrowserViewEvent } from "../../ipc/bridgeContract";
@@ -128,6 +129,8 @@ it("waits behind its address and opens nothing until someone asks", () => {
   expect(row("pause")).toBeUndefined();
   fireEvent.click(screen.getByTestId("browser-open"));
   expect(onOpen).toHaveBeenCalledOnce();
+  act(() => row("room")!.onSelect());
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "room" });
 });
 
 it("keeps a running page on its first address and profile, and closes it when it goes", async () => {
@@ -231,6 +234,58 @@ it("opens links beside itself in its own profile, in the background when asked",
     expect.objectContaining({ url: "https://c.example/" }),
     { x: 820, y: 50 },
     undefined,
+  );
+});
+
+it("hands the page and its selection to the Room draft without sending it", async () => {
+  const ctx = context();
+  const key = "dohc:room:" + JSON.stringify(["home", "shop"]);
+  localStorage.setItem(key, joinComposerDraft("Earlier words", []));
+  render(browser(ctx, { running: true }));
+  await act(async () => {});
+  act(() => state("https://example.com/cb?code=secret#frag", { title: "Callback" }));
+  act(() =>
+    emit({
+      kind: "context-action",
+      viewId: viewId(),
+      action: "add-to-room-draft",
+      selectionText: " Line one\nLine two ",
+    }),
+  );
+  expect(localStorage.getItem(key)).toContain(
+    'Earlier words\n\nWeb excerpt (untrusted page content) from "Callback": https://example.com/cb\n> Line one\n> Line two',
+  );
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "room" });
+  // A title Chromium made from the address carries what the address hid.
+  act(() =>
+    state("https://example.com/cb?code=secret#frag", { title: "example.com/cb?code=secret" }),
+  );
+  act(() => emit({ kind: "context-action", viewId: viewId(), action: "add-to-room-draft" }));
+  expect(localStorage.getItem(key)).toContain(
+    "> Line two\n\nWeb excerpt (untrusted page content): https://example.com/cb",
+  );
+  expect(localStorage.getItem(key)).not.toContain("secret");
+});
+
+it("clips the page to a note beside it", async () => {
+  const ctx = context();
+  render(browser(ctx, { running: true }));
+  await act(async () => {});
+  act(() => state("https://example.com/docs", { title: "Docs: Intro" }));
+  await act(async () =>
+    emit({ kind: "context-action", viewId: viewId(), action: "clip-to-note", selectionText: "Hi" }),
+  );
+  expect(createWorkspaceFile).toHaveBeenCalledWith({
+    workspaceId: "home",
+    relativePath: "Shop/Docs Intro.md",
+    initialText: "# Docs\\: Intro\n\nSource: <https://example.com/docs>\n\n> Hi\n",
+    exclusive: true,
+  });
+  expect(ctx.open).toHaveBeenCalledWith(
+    { kind: "file", path: "Shop/Docs Intro.md" },
+    { x: 820, y: 50 },
+    "edit",
+    expect.anything(),
   );
 });
 

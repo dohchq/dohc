@@ -1,6 +1,12 @@
 import { BrowserCard } from "@dohc/workspace-contracts/canvas";
 import { expect, it } from "vitest";
-import { cleanStartPageUrl, normalizeBrowserUrl, pageTitle, safeBrowserTitle } from "./browserUrl";
+import {
+  cleanStartPageUrl,
+  normalizeBrowserUrl,
+  pageTitle,
+  quoteExcerpt,
+  safeBrowserTitle,
+} from "./browserUrl";
 
 const opened = (raw: string) => {
   const result = normalizeBrowserUrl(raw);
@@ -62,9 +68,14 @@ it("saves a start page without its fragment or sign-in parameters", () => {
   expect(cleanStartPageUrl("javascript:alert(1)")).toBeNull();
 });
 
-it("reads a page's title on one line", () => {
+it("reads a page's title on one line and quotes its selection", () => {
   expect(pageTitle("  Docs\n\t– Intro  ")).toBe("Docs – Intro");
   expect(pageTitle("x".repeat(300))).toHaveLength(200);
+  expect(quoteExcerpt("  one\ntwo  ")).toBe("> one\n> two");
+  // Windows and old Mac line endings quote every line, with nothing left over.
+  expect(quoteExcerpt("one\r\ntwo\rthree")).toBe("> one\n> two\n> three");
+  expect(quoteExcerpt("   ")).toBe("");
+  expect(quoteExcerpt("y".repeat(9000))).toHaveLength(8002);
 });
 
 it("drops credential parameters while keeping ordinary search filters", () => {

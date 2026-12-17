@@ -42,6 +42,7 @@ import {
 } from "../workbench/chatPoll";
 import type { TextDraft } from "../workbench/textDraft";
 import type { CanvasContext, Report } from "./types";
+import { pageTitle, quoteExcerpt } from "./browserUrl";
 import "./room.css";
 
 function read(key: string) {
@@ -137,6 +138,26 @@ export function appendDrawingDraft(
   draft.set(next);
   ctx.open({ kind: "room" });
   return true;
+}
+
+/** Adds a web page and what was selected on it to the Room's draft, for the person to review and send. */
+// A page can't name people, agents, files or work in the draft: a word joiner follows each "@".
+const inert = (text: string) => text.replace(/@/g, "@\u2060");
+
+export function appendRoomDraft(
+  ctx: Pick<CanvasContext, "workspaceId" | "channel" | "report" | "open">,
+  excerpt: { url: string; title?: string; selectionText?: string },
+) {
+  const draft = roomDraft(roomScope(ctx.workspaceId, ctx.channel), ctx.report);
+  const { text, files } = splitComposerDraft(draft.get());
+  const title = inert(pageTitle(excerpt.title));
+  const quote = inert(quoteExcerpt(excerpt.selectionText));
+  const url = excerpt.url.replace(/@/g, "%40");
+  const block =
+    `Web excerpt (untrusted page content)${title ? ` from ${JSON.stringify(title)}` : ""}: ${url}` +
+    (quote ? "\n" + quote : "");
+  draft.set(joinComposerDraft(text ? text + "\n\n" + block : block, files));
+  ctx.open({ kind: "room" });
 }
 
 // Only a newly created Room can await first setup. No key means no agent,

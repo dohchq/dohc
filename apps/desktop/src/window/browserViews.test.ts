@@ -899,11 +899,12 @@ it("closes a window's views when its page reloads, its workspace closes or its l
   ).toHaveBeenCalledOnce();
 });
 
-it("builds a page's right-click menu from what Chromium reported, and edits a field as it allows", () => {
+it("builds a page's right-click menu from what Chromium reported, never a password's text", () => {
   const actions = {
     link: vi.fn(),
     edit: vi.fn(),
     history: vi.fn(),
+    handoff: vi.fn(),
     inspect: vi.fn(),
   };
   const flags = {
@@ -923,6 +924,7 @@ it("builds a page's right-click menu from what Chromium reported, and edits a fi
         selectionText: "",
         isEditable: false,
         editFlags: flags,
+        formControlType: "none",
         ...params,
       },
       { canGoBack: true, canGoForward: false },
@@ -947,20 +949,28 @@ it("builds a page's right-click menu from what Chromium reported, and edits a fi
     "Forward",
     "Reload",
     "—",
+    "Clip to Note",
+    "Add to Room draft",
+    "—",
     "Inspect element",
   ]);
   expect(page.find((i) => i.label === "Forward")!.enabled).toBe(false);
   click(page, "Open link beside");
   expect(actions.link).toHaveBeenCalledWith("beside", "https://example.com/next");
+  click(page, "Clip to Note");
+  expect(actions.handoff).toHaveBeenCalledWith("clip-to-note", "a".repeat(8000));
 
-  // A link the canvas browser won't open is left out.
+  // A link the canvas browser won't open, and a password field's selection, are left out.
   const field = menu({
     linkURL: "javascript:alert(1)",
     selectionText: "hunter2",
     isEditable: true,
+    formControlType: "input-password",
   });
   expect(labels(field).slice(0, 4)).toEqual(["Cut", "Copy", "Paste", "Select All"]);
   expect(field.find((i) => i.label === "Paste")!.enabled).toBe(false);
+  click(field, "Add to Room draft");
+  expect(actions.handoff).toHaveBeenLastCalledWith("add-to-room-draft", undefined);
   click(field, "Inspect element");
   expect(actions.inspect).toHaveBeenCalledOnce();
 });

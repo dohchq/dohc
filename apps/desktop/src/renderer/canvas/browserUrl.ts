@@ -76,6 +76,12 @@ export function safeBrowserTitle(raw: string | undefined, current: string): stri
   return derived ? "" : title;
 }
 
+/** What someone selected on a page, quoted so it reads as the page's words rather than theirs. */
+export function quoteExcerpt(text: string | undefined): string {
+  const quote = (text ?? "").replace(/\r\n?/g, "\n").trim().slice(0, 8000);
+  return quote && quote.replace(/^/gm, "> ");
+}
+
 /** The address to save as a start page, without its fragment or any sign-in or capability parameters. */
 export function cleanStartPageUrl(raw: string): string | null {
   const url = /[\p{Cc}\s]/u.test(raw) ? null : URL.parse(raw);
