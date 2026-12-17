@@ -82,7 +82,7 @@ it("names a file too large to place and its size across Electron, without a futi
     "desktop:make-work-reference",
   );
   const words =
-    "scan.pdf is 23.4 MB, and dohc can place or link files up to 10 MB. Make it smaller, then try again.";
+    "scan.pdf is 23.4 MB, and dohc can place or link files up to 10 MB. Make it smaller, then add it.";
   expect(readError(received)).toMatchObject({ words, canRetry: false });
   expect(ipcErrorMessage(received, "dohc could not place this.")).toContain(words);
   expect(isWorkFileTooLarge(received)).toBe(true);

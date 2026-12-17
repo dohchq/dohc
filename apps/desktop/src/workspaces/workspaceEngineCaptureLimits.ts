@@ -40,7 +40,7 @@ export function canvasFileTooLargeWords(name: string, bytes: number): string {
 export class WorkFileTooLargeError extends Error {
   constructor(name: string, bytes: number) {
     super(
-      `${name} is ${sizeOver(bytes, MAX_CANVAS_FILE_BYTES)}, and dohc can place or link files up to ${limitWords}. Make it smaller, then try again.`,
+      `${name} is ${sizeOver(bytes, MAX_CANVAS_FILE_BYTES)}, and dohc can place or link files up to ${limitWords}. Make it smaller, then add it.`,
     );
     this.name = "WorkFileTooLargeError";
   }
