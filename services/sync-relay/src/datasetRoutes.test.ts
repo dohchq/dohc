@@ -2645,6 +2645,9 @@ it("publishes, activates, invokes, withdraws, and deletes a two-Collection link 
     ).status,
   ).toBe(200);
   expect(bindingBytes(app.publicationId)).toEqual({});
+  // A deleted Collection stays refused, while one this server never held reads as new.
+  expect((await f.http(`w/datasets/${id(101)}/artifacts`)).status).toBe(409);
+  expect((await f.http(`w/datasets/${id(102)}/artifacts`)).status).toBe(404);
   expect(usage()).toEqual({
     workspace: beforeDelete.workspace - beforeDelete.datasets[id(101)]!,
     datasets: { [id(1)]: beforeDelete.datasets[id(1)]! },
