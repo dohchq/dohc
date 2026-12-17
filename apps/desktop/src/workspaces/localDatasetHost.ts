@@ -295,8 +295,11 @@ export interface LocalDatasetFileRequest {
 }
 
 const artifactBytes = 256 * 1024;
-/** Storage words: megabytes of 1,048,576 bytes, to one decimal place. */
-const megabytes = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+/** Storage words: whole kilobytes (rounded up) under a megabyte, else storageSize to one decimal place, both binary. */
+const storageSize = (bytes: number) =>
+  bytes < 1024 * 1024
+    ? `${Math.ceil(bytes / 1024)} KB`
+    : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const decode = (value: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(value);
 const allowed = (path: string) =>
@@ -462,13 +465,15 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     const update = db.prepare(
       "UPDATE local_dataset_budget SET bytes=bytes+? WHERE singleton=1 AND bytes+?>=0 AND bytes+?<=?",
     );
+    // What is in use before any eviction: a refusal rolls the evictions back.
+    let used: number | undefined;
     while (update.run(bytes, bytes, bytes, maxStoredBytes).changes !== 1) {
+      used ??= Number(
+        db.prepare("SELECT bytes FROM local_dataset_budget WHERE singleton=1").get()!.bytes,
+      );
       if (bytes <= 0 || !appStore?.evictOldestHistory()) {
-        const used = Number(
-          db.prepare("SELECT bytes FROM local_dataset_budget WHERE singleton=1").get()!.bytes,
-        );
         throw new Error(
-          `Collection storage is full: this change needs ${megabytes(bytes)}, and ${megabytes(used)} of the ${megabytes(maxStoredBytes)} limit is in use. Delete an unused Collection permanently to release storage. Exporting alone does not release storage.`,
+          `Collection storage is full: this change needs ${storageSize(bytes)}, and ${storageSize(used)} of the ${storageSize(maxStoredBytes)} limit is in use. Delete an unused Collection permanently to release storage. Exporting alone does not release storage.`,
         );
       }
     }

@@ -361,7 +361,7 @@ describe("local Collection storage", () => {
       );
     expect(created).toBeGreaterThan(0);
     expect(String(refusal)).toMatch(
-      /Collection storage is full: this change needs \d+\.\d MB, and \d+\.\d MB of the 0\.5 MB limit is in use\. Delete an unused Collection permanently/,
+      /Collection storage is full: this change needs [1-9]\d* KB, and [1-9]\d* KB of the 512 KB limit is in use\. Delete an unused Collection permanently/,
     );
     expect(host.list({ limit: 100 }).datasets).toHaveLength(created);
   }, 120_000);
