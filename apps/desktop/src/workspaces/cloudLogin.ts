@@ -47,7 +47,9 @@ export interface CloudLoginOptions {
 
 export interface CloudLogin {
   start(serverUrl: string): Promise<{ userCode: string; verificationUri: string }>;
-  poll(): Promise<{ status: "pending" | "complete" | "denied" | "expired"; email?: string }>;
+  poll(options?: {
+    confirmCredentials?: (credentials: CloudCredentials) => Promise<boolean>;
+  }): Promise<{ status: "pending" | "complete" | "denied" | "expired"; email?: string }>;
   status(): Promise<{
     connected: boolean;
     email?: string;
@@ -381,7 +383,10 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
     }
   }
 
-  async function pollAttempt(attempt: PendingLogin): Promise<CloudLoginPollResult> {
+  async function pollAttempt(
+    attempt: PendingLogin,
+    confirmCredentials?: (credentials: CloudCredentials) => Promise<boolean>,
+  ): Promise<CloudLoginPollResult> {
     const { serverUrl, relayUrl, deviceCode } = attempt;
     const response = await postJson(`${serverUrl}/api/auth/device/token`, {
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
@@ -427,6 +432,16 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
         token: data.access_token,
       };
       assertCurrentAttempt(attempt);
+      if (confirmCredentials) {
+        const proceed = await confirmCredentials(credentials);
+        assertCurrentAttempt(attempt);
+        if (!proceed) {
+          if (pending === attempt && attempt.epoch === attemptEpoch) pending = null;
+          throw new Error(
+            "Sign-in cancelled so your queued offline Collection changes were kept. Sign back in with the previous account to sync them.",
+          );
+        }
+      }
       await mutateStore(async () => {
         assertCurrentAttempt(attempt);
         // A sign-in that read the session before its account was deleted.
@@ -518,11 +533,11 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       };
     },
 
-    poll() {
+    poll(pollOptions) {
       const attempt = pending;
       if (!attempt) return Promise.reject(new Error("No cloud login in progress"));
       if (pollInFlight?.attempt === attempt) return pollInFlight.promise;
-      const promise = pollAttempt(attempt).finally(() => {
+      const promise = pollAttempt(attempt, pollOptions?.confirmCredentials).finally(() => {
         if (pollInFlight?.promise === promise) pollInFlight = null;
       });
       pollInFlight = { attempt, promise };

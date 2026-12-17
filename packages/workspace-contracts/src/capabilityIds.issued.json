@@ -162,6 +162,8 @@
   "dataset.migration.discard",
   "dataset.migration.prepare",
   "dataset.migration.preview",
+  "dataset.offline.writes.read",
+  "dataset.offline.writes.save",
   "dataset.operation.cancel",
   "dataset.operation.invoke",
   "dataset.permissions.read",

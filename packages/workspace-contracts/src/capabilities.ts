@@ -827,6 +827,12 @@ const LISTED_CAPABILITIES = {
   "dataset.holder.keep": capability(
     "Keep a workspace's Collections on this computer, after confirming when another computer may have them.",
   ),
+  "dataset.offline.writes.read": capability(
+    "Read queued offline changes saved for an owner's Collection on this computer.",
+  ),
+  "dataset.offline.writes.save": capability(
+    "Save queued offline changes for an owner's Collection on this computer.",
+  ),
   "dataset.export": capability("Save a private recovery archive of a Collection.", {
     mcp: { owner: ["dohc_dataset"] },
   }),

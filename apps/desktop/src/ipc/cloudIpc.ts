@@ -134,6 +134,7 @@ export function registerCloudIpcHandlers<
   /** Sends, in the background, the Collections this computer still keeps once the workspace syncs. */
   sendCollectionsUpLater(workspace: RegistryEntry): void;
   usableRoot(rootPath: string): string;
+  confirmAccountSwitch?(credentials: CloudCredentials, event: Event): Promise<boolean>;
   confirmNewWorkspaceFolder?(rootPath: string, event: Event): Promise<boolean>;
   readdir(rootPath: string): Promise<string[]>;
   mkdir(rootPath: string, options: { recursive: true }): Promise<unknown>;
@@ -183,6 +184,7 @@ export function registerCloudIpcHandlers<
     sendCollectionsUp,
     sendCollectionsUpLater,
     usableRoot,
+    confirmAccountSwitch,
     confirmNewWorkspaceFolder,
     readdir,
     mkdir,
@@ -204,7 +206,11 @@ export function registerCloudIpcHandlers<
 
   registerHandler(CHANNELS.cloudLoginPoll, async (event) => {
     assertTrustedSender(event);
-    const result = await cloudLogin().poll();
+    const result = await cloudLogin().poll(
+      confirmAccountSwitch
+        ? { confirmCredentials: (incoming) => confirmAccountSwitch(incoming, event) }
+        : undefined,
+    );
     if (result.status === "complete") {
       // The incoming session's identity, computed before anything is
       // cleared: the immediate broadcast says where the session is going, so

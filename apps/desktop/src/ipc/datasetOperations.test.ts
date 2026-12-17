@@ -25,7 +25,18 @@ function fixture() {
     }),
   } satisfies OperationBoundary<{ sender: string }, never>;
   const keep = vi.fn(async () => ({ kept: true }));
-  registerOperations(boundary, datasetOperations, { dataset: handler, keepCollectionsHere: keep });
+  const readOfflineCollectionWrites = vi.fn(async () => ({
+    writes: [],
+    hostEpochMismatch: false,
+    serverOnline: false,
+  }));
+  const saveOfflineCollectionWrites = vi.fn(async () => undefined);
+  registerOperations(boundary, datasetOperations, {
+    dataset: handler,
+    keepCollectionsHere: keep,
+    readOfflineCollectionWrites,
+    saveOfflineCollectionWrites,
+  });
   const invoke = (event: { sender: string }, payload: unknown) =>
     listeners.get(datasetOperations.dataset.channel)!(event, payload);
   const keepHere = (event: { sender: string }, payload: unknown) =>

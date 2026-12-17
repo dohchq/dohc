@@ -1807,4 +1807,118 @@ describe("what a change that did not save leaves for the person", () => {
       expect.anything(),
     );
   });
+
+  it("lets owners edit, create, delete, and discard offline, keeps custom actions disabled, and syncs on reconnect", async () => {
+    const saved = vi.fn();
+    const invoke = vi.fn(async (req: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+      if (req.operationId === read) return { result: twoRecords() };
+      if (req.operationId === edit) return { result: { id: 1, version: 3 } };
+      if (req.operationId === create) return { result: { id: 3, version: 1 } };
+      return { result: { id: 2, version: 2 } };
+    });
+    const onCustomAction = vi.fn();
+    const { props, rerender } = setup({
+      owner: true,
+      invoke,
+      onCustomAction,
+      confirmDelete: async () => true,
+      copy: { offline: true, savedAtMs: 1_700_000_000_000, host: "sync.example.test" },
+      offlineWrites: { writes: [], hostEpochMismatch: false, serverOnline: false },
+      onSaveOfflineWrites: saved,
+    });
+    await screen.findByText("Alice");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Offline — changes sync when sync.example.test is reachable",
+    );
+    // Custom actions stay hidden offline.
+    expect(screen.queryByRole("button", { name: "Send reminder" })).toBeNull();
+
+    // Owner can edit a cell offline; nothing is sent yet, and Discard is available on the queued edit.
+    type("Name", "Alicia");
+    expect(sent(invoke, edit)).toHaveLength(0);
+    expect(mark("Name")).toBe("waiting");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Offline — 1 change queued for sync.example.test",
+    );
+    expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
+    expect(saved).toHaveBeenCalled();
+
+    // Owner can queue a deletion offline from the record panel.
+    const record = openPanel();
+    fireEvent.click(within(record).getByRole("button", { name: "Record actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete record…" }));
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain(
+        "Offline — 2 changes queued for sync.example.test",
+      ),
+    );
+    // Discard the queued edit; the queued deletion remains.
+    fireEvent.click(screen.getAllByRole("button", { name: "Discard" })[0]!);
+    expect(screen.getByRole("status").textContent).toContain(
+      "Offline — 1 change queued for sync.example.test",
+    );
+
+    // Reconnect automatically drains the remaining queued deletion (and not the discarded edit).
+    rerender(
+      <TransactionalCollectionPage
+        {...props}
+        copy={{ offline: false, savedAtMs: 1_700_000_001_000, host: "sync.example.test" }}
+      />,
+    );
+    await waitFor(() => expect(sent(invoke, remove)).toHaveLength(1));
+    expect(sent(invoke, edit)).toHaveLength(0);
+  });
+
+  it("closes a waiting new-record panel and shows Discard when create hits an offline refusal", async () => {
+    const invoke = vi.fn(async (req: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+      if (req.operationId === read) return { result: twoRecords() };
+      throw Object.assign(new Error("Offline"), {
+        code: "operation_refused",
+        refusal: { code: "offline", message: "Offline" },
+      });
+    });
+    setup({
+      owner: true,
+      invoke,
+      copy: { offline: false, savedAtMs: 1_700_000_000_000, host: "sync.example.test" },
+      activeView: {
+        viewId: "board",
+        name: "Board",
+        kind: "board",
+        groupBy: status,
+        search: "",
+        filters: [],
+        sort: null,
+      },
+    });
+    const addButton = await screen.findByRole("button", { name: "New record" });
+    fireEvent.click(addButton);
+    const panel = await screen.findByTestId("collection-record-panel");
+    fireEvent.click(within(property("Name")).getByRole("button"));
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "OfflineRow" } });
+    fireEvent.keyDown(within(panel).getByRole("textbox"), { key: "Enter" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Create record" }));
+    await waitFor(() => expect(screen.queryByTestId("collection-record-panel")).toBeNull());
+    expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
+  });
+
+  it("keeps signed-out and update-failed owner copies strictly read-only", async () => {
+    setup({
+      owner: true,
+      copy: {
+        offline: true,
+        signedOut: true,
+        savedAtMs: 1_700_000_000_000,
+        host: "sync.example.test",
+      },
+    });
+    await screen.findByText("Alice");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Offline copy, read-only until you connect your server",
+    );
+    expect(screen.queryByRole("button", { name: "New record" })).toBeNull();
+    fireEvent.click(cell("Name"));
+    press("Enter");
+    expect(editor()).toBeNull();
+  });
 });

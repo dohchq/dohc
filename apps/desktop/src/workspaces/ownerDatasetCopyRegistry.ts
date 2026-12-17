@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
+import { pendingOfflineWriteKeysInFolder } from "./offlineCollectionWrites";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { localDatasetFolder } from "./localDatasetFolders";
 import type { SavedCollectionsList } from "./collectionsHome";
@@ -397,6 +398,35 @@ export function createOwnerDatasetCopyRegistry(options: {
     removeLeftover(): Promise<void> {
       barrier = barrier.catch(() => undefined).then(() => sweep([], []));
       return barrier;
+    },
+    async pendingOfflineWriteKeysForOtherAccount(nextOwnerKey: string): Promise<Set<string>> {
+      await barrier.catch(() => undefined);
+      if (!loaded) await load();
+      const nextTag = ownerTag(nextOwnerKey);
+      let roots: string[];
+      try {
+        roots = [...new Set([...requested, ...options.workspaces()])];
+      } catch {
+        roots = [...requested];
+      }
+      const keys = new Set<string>();
+      for (const root of roots) {
+        const found = await realFolder(join(resolve(root), ...COPIES)).catch(() => null);
+        if (!found || found === "missing" || !found.real) continue;
+        const names = await readdir(found.folder).catch(() => []);
+        for (const name of names) {
+          if (!KEY.test(name)) continue;
+          const tag = tagOf(name);
+          if (tag === null || tag === nextTag) continue;
+          for (const key of await pendingOfflineWriteKeysInFolder(join(found.folder, name))) {
+            keys.add(key);
+          }
+        }
+      }
+      return keys;
+    },
+    async pendingOfflineWritesForOtherAccount(nextOwnerKey: string): Promise<number> {
+      return (await this.pendingOfflineWriteKeysForOtherAccount(nextOwnerKey)).size;
     },
     // The workspaces where dohc could not remove a folder, and whether it
     // could not read its record of them.

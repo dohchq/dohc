@@ -26,6 +26,8 @@ import { z } from "zod";
 import type { DatasetCatchUp, OwnerDatasetData } from "./remoteDataset";
 import { DatasetCopyOfflineError } from "./remoteDatasetReplica";
 import { CollectionServerUnreachableError } from "../ipc/errorWords";
+import { createOfflineCollectionWriteStore } from "./offlineCollectionWrites";
+import type { PersistedOfflineWrite } from "../ipc/offlineCollectionWritesContract";
 
 // A read this soon after this computer's own change brought the copy to the
 // server's head needs no update from the server.
@@ -281,6 +283,20 @@ export async function createOwnerDatasetCopy(
     await rm(markerPath, { force: true });
     archived = null;
   };
+  const authorize = (signal: AbortSignal) => {
+    options.assertOwner();
+    signal.throwIfAborted();
+    if (denied || closing)
+      throw Error(
+        "This Collection copy is unavailable. Restore access, then reopen the workspace.",
+      );
+  };
+  const offlineWrites = createOfflineCollectionWriteStore({
+    directory: options.directory,
+    binding,
+    hostEpoch: () => replica.state()?.cursor.hostEpoch ?? null,
+    authorize,
+  });
   const revoke = async () => {
     denied = true;
     writes.clear(options.scope);
@@ -289,14 +305,7 @@ export async function createOwnerDatasetCopy(
     await metadataPending;
     await replica.revoke();
     await clearArchive();
-  };
-  const authorize = (signal: AbortSignal) => {
-    options.assertOwner();
-    signal.throwIfAborted();
-    if (denied || closing)
-      throw Error(
-        "This Collection copy is unavailable. Restore access, then reopen the workspace.",
-      );
+    await offlineWrites.clear();
   };
   const describe = (definitionJson: string): DatasetDescription => {
     if (described?.json === definitionJson) return described.dataset;
@@ -650,6 +659,37 @@ export async function createOwnerDatasetCopy(
     isReady(input: { revision: number; revisionSha256: string; signal: AbortSignal }) {
       return ready(input, 0) !== null;
     },
+    async readOfflineWrites(
+      tableId: string,
+      signal: AbortSignal,
+      readOptions?: { verifyServer?: boolean },
+    ) {
+      authorize(signal);
+      let serverOnline = reachable === true && !signedOut && !notUpdated();
+      if (readOptions?.verifyServer && !signedOut && !notUpdated()) {
+        const wait = updating ?? (reachable !== true ? update() : null);
+        if (wait) {
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => reject(signal.reason);
+            signal.addEventListener("abort", onAbort, { once: true });
+            void wait.finally(() => {
+              signal.removeEventListener("abort", onAbort);
+              resolve();
+            });
+          });
+        }
+        authorize(signal);
+        serverOnline = reachable === true && !signedOut && !notUpdated();
+      }
+      const stored = await offlineWrites.read(tableId, signal);
+      return { ...stored, serverOnline };
+    },
+    saveOfflineWrites: (
+      tableId: string,
+      entries: readonly PersistedOfflineWrite[],
+      signal: AbortSignal,
+      saveOptions?: { allowSubsetOnly?: boolean },
+    ) => offlineWrites.save(tableId, entries, signal, saveOptions),
     close: async () => {
       closing = true;
       clearTimeout(retry);
@@ -657,6 +697,7 @@ export async function createOwnerDatasetCopy(
       await updating;
       await Promise.allSettled([...confirmations]);
       await metadataPending;
+      await offlineWrites.drain();
       await replica.close();
     },
     data(

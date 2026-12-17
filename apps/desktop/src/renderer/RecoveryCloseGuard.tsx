@@ -17,6 +17,7 @@ import { Overlay } from "./Overlay";
 import { atRiskOrphanedDraftIds, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { RecoveryList } from "./RecoveryList";
 import { subscribeToTableChanges, tableChangesAtRisk } from "./transactionalWriteQueue";
+import { startOfflineWriteSessionSync } from "./offlineCollectionReplay";
 import {
   pausePendingSends,
   pendingSendsAtRisk,
@@ -457,6 +458,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   const liveDrafts = useMemo(() => allDrafts.filter((row) => !row.persisted), [allDrafts]);
   const warningOpen = closeWarning !== null;
   const [, refresh] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => startOfflineWriteSessionSync(), []);
   useEffect(() => {
     if (!warningOpen) return;
     const stops = [
