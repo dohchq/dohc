@@ -250,6 +250,7 @@ interface Entry {
   launch?: LocalAppLaunchSession;
   actions?: AppLaunchActions;
   live?: Live;
+  baselinePending?: { all: boolean; paths: Set<string> };
   guest?: WebContents;
   lastPress?: number;
   // The last press, when it was a pointer, Enter or Space. Arrow keys in a game don't message an agent.
@@ -436,6 +437,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     entry.closed = true;
     clearTimeout(entry.live?.timer);
     entry.live = undefined;
+    entry.baselinePending = undefined;
     if (!keepVisitorSession && entry.visitorSessionId) {
       const sessionId = entry.visitorSessionId;
       entry.visitorSessionId = undefined;
@@ -907,11 +909,18 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           throw Error("Open this app before turning on live reload.");
         if (entry.live) return { kind: "liveReload", viewId: input.viewId, on: input.on };
         if (dependencies.liveBaseline) {
-          const baseline = await dependencies.liveBaseline({
-            workspaceId: entry.workspaceId,
-            appRoot: entry.appRoot,
-            publicationId: entry.publicationId,
-          });
+          const pendingChanges = { all: false, paths: new Set<string>() };
+          entry.baselinePending = pendingChanges;
+          let baseline: LiveBaseline;
+          try {
+            baseline = await dependencies.liveBaseline({
+              workspaceId: entry.workspaceId,
+              appRoot: entry.appRoot,
+              publicationId: entry.publicationId,
+            });
+          } finally {
+            if (entry.baselinePending === pendingChanges) entry.baselinePending = undefined;
+          }
           operation.assertCurrent();
           if (entry.closed || !entry.guest || entry.guest.isDestroyed())
             throw Error("Open this app before turning on live reload.");
@@ -923,6 +932,14 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
               running: false,
               again: false,
             };
+            if (
+              pendingChanges.all ||
+              [...pendingChanges.paths].some(
+                (path) => entry.live!.inputs.has(path) || path.startsWith(`${entry.appRoot}/`),
+              )
+            ) {
+              schedule(entry);
+            }
           } else if (baseline.kind === "needs-review") {
             entry.live = {
               inputs: new Set(baseline.inputs ?? []),
@@ -1233,14 +1250,21 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     filesChanged(workspaceId: string, paths: readonly string[] | null) {
       for (const entries of issuedByOwner.values())
         for (const entry of entries.values()) {
+          if (entry.workspaceId !== workspaceId) continue;
           const live = entry.live;
           if (
             live &&
-            entry.workspaceId === workspaceId &&
             (!paths ||
               paths.some((path) => live.inputs.has(path) || path.startsWith(`${entry.appRoot}/`)))
-          )
+          ) {
             schedule(entry);
+            continue;
+          }
+          const pending = entry.baselinePending;
+          if (pending) {
+            if (!paths) pending.all = true;
+            else paths.forEach((path) => pending.paths.add(path));
+          }
         }
     },
     async closeWorkspace(workspaceId: string) {

@@ -1428,7 +1428,30 @@ it("establishes liveBaseline before liveReload returns so an immediate local edi
   expect(sent().filter((event) => event.kind === "live-needs-review")).toEqual([]);
   expect(sent().at(-1)).toEqual({ kind: "live-reloaded", viewId: "delayed" });
 
-  // 3. If liveBaseline finds an unreviewed diff on a synced home, it emits live-needs-review immediately and latches.
+  // 3. A save arriving while liveBaseline is still compiling schedules a follow-up rebuild once the clean baseline finishes.
+  await f.invoke({ action: "liveReload", workspaceId: "w", viewId: "delayed", on: false });
+  const loadsBeforeMidSave = guest.loadURL.mock.calls.length;
+  const turnOnWithMidSave = f.invoke({
+    action: "liveReload",
+    workspaceId: "w",
+    viewId: "delayed",
+    on: true,
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  sourceRevision = "local-v3";
+  f.manager.filesChanged("w", ["shared/extra.ts"]);
+  resolveBaseline({ kind: "ready", remoteChanges, inputs: ["app/main.tsx", "shared/extra.ts"] });
+  await turnOnWithMidSave;
+  await vi.advanceTimersByTimeAsync(300);
+  expect(seenBaselines).toEqual([7, 7]);
+  resolveBuild();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(guest.loadURL).toHaveBeenCalledTimes(loadsBeforeMidSave + 1);
+  expect(sent().filter((event) => event.kind === "live-needs-review")).toEqual([]);
+  expect(sent().at(-1)).toEqual({ kind: "live-reloaded", viewId: "delayed" });
+
+  // 4. If liveBaseline finds an unreviewed diff on a synced home, it emits live-needs-review immediately and latches.
   await f.invoke({ action: "liveReload", workspaceId: "w", viewId: "delayed", on: false });
   const beforeLatchCount = seenBaselines.length;
   const turnOnDirty = f.invoke({
