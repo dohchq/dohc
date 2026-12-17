@@ -737,3 +737,6 @@ Run `pnpm --filter @dohc/share-web build` before production startup.
 
 The session cookie always has the `Secure` attribute. Local development must
 use `localhost`, where browsers accept Secure cookies without production TLS.
+Over plain `http://` the viewer opens links and reads them. Posting comments
+and chat, and writing Collections, take only share-web's own `https://<Host>`
+origin, so put an HTTPS front on the same Host to try them.
