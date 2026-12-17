@@ -32,9 +32,11 @@ import type { CanvasContext, Placement, Source } from "./types";
 
 type BrowserSource = Extract<Source, { kind: "browser" }>;
 type NavState = Extract<BrowserViewEvent, { kind: "state" }>;
-type Action = Exclude<BrowserViewRequest["action"], "open" | "close">;
+type Action = Exclude<BrowserViewRequest["action"], "open" | "close" | "auth">;
+type Login = { username: string; password: string } | { cancel: true };
 type Props = {
   ctx: CanvasContext;
+  canvasId: string;
   placement: Placement;
   source: BrowserSource;
   running: boolean;
@@ -102,6 +104,47 @@ function Badge({ profile }: { profile: BrowserSource["profile"] }) {
   return profile === "incognito" ? <span className="cv-browser-badge">Incognito</span> : null;
 }
 
+// A site's own sign-in. Only the person answers it; an agent never sees the prompt or its fields.
+function SignIn(props: { auth: NonNullable<NavState["auth"]>; answer(login: Login): void }) {
+  const { auth, answer } = props;
+  return (
+    <form
+      className="cv-browser-auth"
+      aria-label={`Sign in to ${auth.host}`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        answer({ username: String(form.get("username")), password: String(form.get("password")) });
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        answer({ cancel: true });
+      }}
+    >
+      <strong>Sign in to {auth.host}</strong>
+      {auth.realm && <p>The site says: “{auth.realm}”</p>}
+      <label>
+        Username
+        <input name="username" autoComplete="username" spellCheck={false} />
+      </label>
+      <label>
+        Password
+        <input name="password" type="password" autoComplete="current-password" />
+      </label>
+      <div>
+        <button type="button" className="cv-btn" onClick={() => answer({ cancel: true })}>
+          Cancel
+        </button>
+        <button type="submit" className="cv-btn">
+          Sign in
+        </button>
+      </div>
+    </form>
+  );
+}
+
 /** A web page on the canvas. A saved one waits behind its address until someone opens it. */
 export function CanvasBrowser(props: Props) {
   const { source } = props;
@@ -122,7 +165,7 @@ export function CanvasBrowser(props: Props) {
 }
 
 function LiveBrowser(props: Props) {
-  const { ctx, placement, source } = props;
+  const { ctx, canvasId, placement, source } = props;
   const { workspaceId } = ctx;
   // A start page or profile changed elsewhere never moves a page that is already open.
   const [initial] = useState(() => ({ ...source, url: props.takeLaunch?.() ?? source.url }));
@@ -150,6 +193,7 @@ function LiveBrowser(props: Props) {
         action: "open",
         workspaceId,
         viewId,
+        canvasId,
         placementId: placement.id,
         url: launch.url,
         profile: initial.profile,
@@ -167,7 +211,7 @@ function LiveBrowser(props: Props) {
         .browserView({ action: "close", workspaceId, viewId })
         .catch(() => undefined);
     };
-  }, [launch, workspaceId, viewId, placement.id, initial.profile]);
+  }, [launch, workspaceId, viewId, canvasId, placement.id, initial.profile]);
   const relaunch = useCallback(
     (to?: string) =>
       setLaunch((before) => ({ count: before.count + 1, url: to ?? here.current.url })),
@@ -310,6 +354,11 @@ function LiveBrowser(props: Props) {
           }}
         />
         <Badge profile={initial.profile} />
+        {nav?.control === "agent" && (
+          <span role="status" className="cv-browser-badge">
+            Agent active
+          </span>
+        )}
       </form>
       {error && (
         <p role="alert" className="cv-browser-note">
@@ -354,6 +403,23 @@ function LiveBrowser(props: Props) {
             >
               <div className="dohc-progress-slide h-full bg-accent" />
             </div>
+          )}
+          {nav?.auth && (
+            <SignIn
+              key={nav.auth.challengeId}
+              auth={nav.auth}
+              answer={(login) =>
+                void bridge()
+                  .browserView({
+                    action: "auth",
+                    workspaceId,
+                    viewId,
+                    challengeId: nav.auth!.challengeId,
+                    ...login,
+                  })
+                  .catch((cause) => latest.current.ctx.report(NAV_FAILED, cause))
+              }
+            />
           )}
           {fullscreen && (
             <p role="status" className="cv-browser-hint">

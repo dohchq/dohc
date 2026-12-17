@@ -147,6 +147,7 @@ function fixture() {
         action: "open",
         workspaceId: "w",
         viewId,
+        canvasId: "canvas",
         placementId: `slot-${viewId}`,
         url: options.url ?? "https://example.com/start",
         profile: options.profile ?? "default",
@@ -849,6 +850,8 @@ it("reports the page's state, failures, crashes and blocked downloads, and runs 
     canGoBack: true,
     canGoForward: false,
     profile: "default",
+    control: "none",
+    auth: null,
   };
   const failed = { code: -105, description: "ERR_NAME_NOT_RESOLVED" };
   expect(sent(f.owner)).toEqual([
@@ -1024,4 +1027,173 @@ it("leaves a closed page alone when its right-click menu outlasts it", async () 
   expect(guest!.navigationHistory.goBack).not.toHaveBeenCalled();
   expect(guest!.reload).not.toHaveBeenCalled();
   expect(inspectElement).not.toHaveBeenCalled();
+});
+
+it("counts an agent's input as no one's, and anything else the page gets meanwhile as the person's", async () => {
+  const f = fixture();
+  const { guest } = f.mount((await f.open()).partition);
+  const entry = f.manager.automation.entries()[0]!;
+  const key = (name: string) =>
+    guest!.emit("before-input-event", { preventDefault: vi.fn() }, { type: "keyDown", key: name });
+  await f.manager.automation.synthetic(entry, "mouseDown", async () => press(guest!));
+  await f.manager.automation.synthetic(entry, "key:a", async () => key("a"));
+  expect(entry.lastPress).toBeUndefined();
+  expect(entry.control).toMatchObject({ controller: "none", generation: 0 });
+  expect(sent(f.owner).filter((event) => event.kind === "canvas-input")).toEqual([]);
+  // A press or key the person makes while the agent's own event is on its way is still theirs.
+  await f.manager.automation.synthetic(entry, "mouseUp", async () => {
+    press(guest!);
+    guest!.emit(
+      "before-mouse-event",
+      { preventDefault: vi.fn() },
+      { type: "mouseMove", button: "middle", x: 1, y: 2 },
+    );
+  });
+  expect(entry.synthetic).toEqual([]);
+  expect(entry.lastPress).toBeTypeOf("number");
+  expect(entry.control.controller).toBe("human");
+  expect(sent(f.owner).filter((event) => event.kind === "canvas-input")).toMatchObject([
+    { phase: "focus" },
+    { phase: "move" },
+  ]);
+  expect(
+    sent(f.owner)
+      .filter((event) => event.kind === "state")
+      .at(-1),
+  ).toMatchObject({ control: "human" });
+  await f.manager.automation.synthetic(entry, "key:Enter", async () => key("x"));
+  expect(entry.control.generation).toBe(2);
+  // A new document spoils every ref and read. A jump within the page spoils only refs.
+  guest!.emit("did-navigate");
+  expect(entry.control).toMatchObject({ generation: 3, navigationGeneration: 1 });
+  guest!.emit("did-navigate-in-page", {}, "https://example.com/start#b", true);
+  guest!.emit("did-navigate-in-page", {}, "https://ads.example/#c", false);
+  expect(entry.control).toMatchObject({ generation: 4, navigationGeneration: 1 });
+  const fresh = await f.open("two");
+  f.mount(fresh.partition);
+  const second = f.manager.automation.entries().find((view) => view.viewId === "two")!;
+  await f.call({ action: "reload", workspaceId: "w", viewId: "two" });
+  expect(second.control.controller).toBe("human");
+});
+
+it("opens nothing for an agent from a press the person made before it took the page", async () => {
+  const f = fixture();
+  const { guest } = f.mount((await f.open()).partition);
+  const entry = f.manager.automation.entries()[0]!;
+  const opens = guest!.setWindowOpenHandler.mock.calls[0]![0] as (details: {
+    url: string;
+    disposition: string;
+  }) => { action: string };
+  const tab = { url: "https://example.com/tab", disposition: "foreground-tab" };
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    press(guest!);
+    // The person's control lapses after 4 s; their press would count for 5 s.
+    vi.advanceTimersByTime(4_200);
+    expect(entry.control.controller).toBe("none");
+    await entry.control.agent("agent", async () => {
+      expect(opens(tab)).toEqual({ action: "deny" });
+    });
+    press(guest!);
+    await f.manager.automation.synthetic(entry, "mouseUp", async () => {
+      expect(opens(tab)).toEqual({ action: "deny" });
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(sent(f.owner).filter((event) => event.kind === "open-link-beside")).toEqual([]);
+  press(guest!);
+  expect(opens(tab)).toEqual({ action: "deny" });
+  expect(sent(f.owner).filter((event) => event.kind === "open-link-beside")).toHaveLength(1);
+});
+
+it("leaves a server's sign-in to the person, and cancels it on a new page, a crash or close", async () => {
+  const f = fixture();
+  const { guest } = f.mount((await f.open()).partition);
+  const login = (isProxy = false, host = "intranet.example") => {
+    const event = { preventDefault: vi.fn() };
+    const callback = vi.fn();
+    const info = { isProxy, scheme: "basic", host, port: 443, realm: "Staff" };
+    guest!.emit("login", event, { url: "https://intranet.example/" }, info, callback);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    return callback;
+  };
+  const proxy = login(true);
+  expect(proxy).toHaveBeenCalledWith();
+  const first = login();
+  const second = login();
+  expect(first).toHaveBeenCalledWith();
+  const asked = sent(f.owner)
+    .filter((event) => event.kind === "state")
+    .at(-1)!;
+  expect(asked.auth).toEqual({
+    challengeId: expect.any(String),
+    host: "intranet.example",
+    realm: "Staff",
+  });
+  const answer = (challengeId: unknown, more: object) =>
+    f.call({ action: "auth", workspaceId: "w", viewId: "one", challengeId, ...more });
+  await answer("stale", { username: "ada", password: "pw" });
+  expect(second).not.toHaveBeenCalled();
+  await answer((asked.auth as { challengeId: string }).challengeId, {
+    username: "ada",
+    password: "pw",
+  });
+  expect(second).toHaveBeenCalledWith("ada", "pw");
+  expect(sent(f.owner).at(-1)).toMatchObject({ kind: "state", auth: null });
+  const third = login();
+  guest!.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+  expect(third).toHaveBeenCalledWith();
+  const fourth = login();
+  await f.call({ action: "back", workspaceId: "w", viewId: "one" });
+  expect(fourth).toHaveBeenCalledWith();
+  // A site can't fill the prompt with its own text.
+  const long = login(false, "h".repeat(5_000));
+  expect(sent(f.owner).at(-1)).toMatchObject({ auth: { host: "h".repeat(200) } });
+  guest!.emit("render-process-gone", {}, { reason: "crashed" });
+  expect(long).toHaveBeenCalledWith();
+  expect(sent(f.owner).at(-1)).toMatchObject({ kind: "state", crashed: true, auth: null });
+  const fifth = login();
+  await f.call({ action: "close", workspaceId: "w", viewId: "one" });
+  expect(fifth).toHaveBeenCalledWith();
+});
+
+it("turns a page and its frames away from an address the automation driver refuses, before it loads", async () => {
+  const f = fixture();
+  const { guest } = f.mount((await f.open()).partition);
+  const entry = f.manager.automation.entries()[0]!;
+  expect(entry.lastRequestedUrl).toBe("https://example.com/start");
+  f.manager.automation.guard((_entry, url) => url.startsWith("https://drive.dohc.computer/"));
+  const going = (url: string, isMainFrame = true) => ({
+    url,
+    isMainFrame,
+    preventDefault: vi.fn(),
+  });
+  for (const name of ["will-navigate", "will-redirect", "will-frame-navigate"]) {
+    const isMainFrame = name !== "will-frame-navigate";
+    const refused = going("https://drive.dohc.computer/files", isMainFrame);
+    const allowed = going(`https://example.com/${name}`, isMainFrame);
+    guest!.emit(name, refused);
+    guest!.emit(name, allowed);
+    expect(refused.preventDefault).toHaveBeenCalledOnce();
+    expect(allowed.preventDefault).not.toHaveBeenCalled();
+  }
+  // The page set out for the last main-frame address it was allowed, never a frame's.
+  expect(entry.lastRequestedUrl).toBe("https://example.com/will-redirect");
+  // History and a frame's own load stop before they reach a refused address.
+  guest!.emit("did-start-navigation", {
+    url: "https://drive.dohc.computer/",
+    isMainFrame: true,
+    isSameDocument: false,
+  });
+  expect(guest!.stop).toHaveBeenCalledOnce();
+  expect(entry.lastRequestedUrl).toBe("https://example.com/will-redirect");
+  guest!.emit("did-start-navigation", {
+    url: "https://example.com/back",
+    isMainFrame: true,
+    isSameDocument: false,
+  });
+  expect(guest!.stop).toHaveBeenCalledOnce();
+  expect(entry.lastRequestedUrl).toBe("https://example.com/back");
+  expect(sent(f.owner).filter((event) => event.kind === "external-link")).toEqual([]);
 });

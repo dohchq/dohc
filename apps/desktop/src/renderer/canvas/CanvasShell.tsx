@@ -1932,6 +1932,7 @@ function Desk({
                   return (
                     <CanvasBrowser
                       ctx={contextForCard}
+                      canvasId={canvas}
                       placement={p}
                       source={source}
                       running={running.some((v) => v.key === key)}

@@ -4195,6 +4195,7 @@ export const BrowserViewRequest = z.discriminatedUnion("action", [
   z.strictObject({
     ...AppViewTarget,
     action: z.literal("open"),
+    canvasId: AppViewId,
     placementId: AppViewId,
     url: BrowserViewUrl,
     profile: BrowserViewProfile,
@@ -4203,6 +4204,15 @@ export const BrowserViewRequest = z.discriminatedUnion("action", [
   z.strictObject({
     ...AppViewTarget,
     action: z.enum(["close", "back", "forward", "reload", "stop", "toggleDevTools"]),
+  }),
+  // The person's answer to a page's sign-in prompt. Only the window that shows the page can send it.
+  z.strictObject({
+    ...AppViewTarget,
+    action: z.literal("auth"),
+    challengeId: AppViewId,
+    username: z.string().max(1024).optional(),
+    password: z.string().max(1024).optional(),
+    cancel: z.boolean().optional(),
   }),
 ]);
 export type BrowserViewRequest = z.infer<typeof BrowserViewRequest>;
@@ -4224,6 +4234,15 @@ export const BrowserViewEvent = z.discriminatedUnion("kind", [
     failed: z.strictObject({ code: z.number().int(), description: z.string() }).nullable(),
     crashed: z.boolean(),
     profile: BrowserViewProfile,
+    control: z.enum(["none", "human", "agent"]),
+    // A server asked for a name and password. Only the person answers it.
+    auth: z
+      .strictObject({
+        challengeId: AppViewId,
+        host: z.string().max(200),
+        realm: z.string().max(200),
+      })
+      .nullable(),
   }),
   CanvasInputEvent,
   // A link the page opened as a tab, to show beside its view.

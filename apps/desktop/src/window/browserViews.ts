@@ -31,6 +31,7 @@ import {
   forwardHistoryButtons,
   hardenAppSession,
 } from "./appViews";
+import { SessionControl } from "./browserSessionControl";
 import {
   BROWSER_LAUNCH_PREFIX,
   registerWebviewKind,
@@ -195,15 +196,18 @@ export function browserViewGuestPreferences(
   };
 }
 
-interface Entry {
+export interface BrowserViewEntry {
   owner: WebContents;
   workspaceId: string;
+  canvasId: string;
   viewId: string;
   placementId: string;
   profile: Profile;
   partition: string;
   token: string;
   url: string;
+  /** The address the page last set out for, committed or not. */
+  lastRequestedUrl: string;
   guest?: WebContents;
   attached: boolean;
   closed: boolean;
@@ -211,8 +215,13 @@ interface Entry {
   crashed: boolean;
   lastPress?: number;
   popups: Set<BrowserWindow>;
+  control: SessionControl;
+  /** The input events an agent sent and the page has yet to see, such as `mouseDown` or `key:Enter`. */
+  synthetic: string[];
+  auth?: { challengeId: string; host: string; realm: string; answer(...login: string[]): void };
   removeLifetime(): void;
 }
+type Entry = BrowserViewEntry;
 
 export function registerBrowserViews(
   dependencies: {
@@ -235,11 +244,15 @@ export function registerBrowserViews(
   // An Incognito partition being emptied. A page opens in it only once it is.
   const clearing = new Map<string, Promise<void>>();
   const pendingByView = new Map<string, Promise<BrowserViewResult>>();
+  // Set by the agent automation driver: an address an agent may not take a page to.
+  let refuse = (_entry: Entry, _url: string) => false;
   let guard: Promise<AppNetworkGuard> | undefined;
 
+  const send = (owner: WebContents, event: BrowserViewEvent) => {
+    if (!owner.isDestroyed()) owner.send(CHANNELS.browserViewEvent, event);
+  };
   const emit = (entry: Entry, event: BrowserViewEvent) => {
-    if (!entry.closed && !entry.owner.isDestroyed())
-      entry.owner.send(CHANNELS.browserViewEvent, event);
+    if (!entry.closed) send(entry.owner, event);
   };
   const state = (entry: Entry) => {
     const guest = entry.guest;
@@ -255,7 +268,19 @@ export function registerBrowserViews(
       failed: entry.failed,
       crashed: entry.crashed,
       profile: entry.profile,
+      control: entry.control.controller,
+      auth: entry.auth
+        ? { challengeId: entry.auth.challengeId, host: entry.auth.host, realm: entry.auth.realm }
+        : null,
     });
+  };
+  // Without a name and password the server's sign-in fails, as a dismissed prompt would.
+  const answerAuth = (entry: Entry, ...login: string[]) => {
+    const auth = entry.auth;
+    if (!auth) return;
+    entry.auth = undefined;
+    auth.answer(...login);
+    state(entry);
   };
   const canvasInput = (
     entry: Entry,
@@ -274,11 +299,21 @@ export function registerBrowserViews(
         ...point,
       });
   };
-  // A press counts once, for whatever it opens first.
+  // A press counts once, for whatever it opens first. Nothing opens while an agent holds the page.
   const takePress = (entry: Entry) => {
-    const pressed = entry.lastPress !== undefined && Date.now() - entry.lastPress <= ACTIVATION_MS;
+    const pressed =
+      entry.lastPress !== undefined &&
+      Date.now() - entry.lastPress <= ACTIVATION_MS &&
+      entry.synthetic.length === 0 &&
+      entry.control.controller !== "agent";
     entry.lastPress = undefined;
     return pressed;
+  };
+  // The event an agent sent, the first time the page sees it. Anything else is the person's.
+  const expected = (entry: Entry, event: string) => {
+    const at = entry.synthetic.indexOf(event);
+    if (at >= 0) entry.synthetic.splice(at, 1);
+    return at >= 0;
   };
   // http and https load in the page. A mail link leaves dohc after a press, through the renderer's openExternalUrl.
   const external = (entry: Entry, raw: string) => {
@@ -309,7 +344,9 @@ export function registerBrowserViews(
   };
   const close = (entry: Entry) => {
     if (entry.closed) return;
+    answerAuth(entry);
     entry.closed = true;
+    entry.control.close();
     entry.removeLifetime();
     const views = byOwner.get(entry.owner.id);
     if (views?.get(entry.viewId) === entry) views.delete(entry.viewId);
@@ -449,12 +486,19 @@ export function registerBrowserViews(
     };
     entry.owner.on("did-attach-webview", load);
     const navigate = (details: { url: string; isMainFrame: boolean; preventDefault(): void }) => {
-      if (!details.isMainFrame || browserViewNavigable(details.url)) return;
-      details.preventDefault();
-      external(entry, details.url);
+      if (refuse(entry, details.url)) return details.preventDefault();
+      if (!details.isMainFrame) return;
+      if (!browserViewNavigable(details.url)) {
+        details.preventDefault();
+        return external(entry, details.url);
+      }
+      entry.lastRequestedUrl = details.url;
     };
     guest.on("will-navigate", navigate);
     guest.on("will-redirect", navigate);
+    guest.on("will-frame-navigate", (details) => {
+      if (!details.isMainFrame) navigate(details);
+    });
     guest.setWindowOpenHandler(({ url, disposition }) => {
       if (!browserViewNavigable(url) && url !== "about:blank") {
         external(entry, url);
@@ -521,8 +565,10 @@ export function registerBrowserViews(
     });
     const human = () => {
       entry.lastPress = Date.now();
+      entry.control.noteHumanInput();
     };
     guest.on("before-mouse-event", (event, mouse) => {
+      if (expected(entry, mouse.type)) return;
       if (
         mouse.button === "middle" &&
         (mouse.type === "mouseDown" || mouse.type === "mouseMove" || mouse.type === "mouseUp")
@@ -537,7 +583,7 @@ export function registerBrowserViews(
       canvasInput(entry, "focus", 0, mouse);
     });
     guest.on("before-input-event", (event, input) => {
-      if (input.type !== "keyDown") return;
+      if (input.type !== "keyDown" || expected(entry, `key:${input.key}`)) return;
       if (!input.isComposing && input.key === "Escape") canvasInput(entry, "cancel");
       const shortcut = appViewShortcut(input, process.platform, true);
       if (shortcut) {
@@ -596,18 +642,36 @@ export function registerBrowserViews(
     });
     const update = () => state(entry);
     guest.on("did-start-navigation", (event) => {
+      // History and the browser's own loads reach no address the driver refuses either.
+      if (refuse(entry, event.url)) return guest.stop();
       if (!event.isMainFrame || event.isSameDocument) return;
+      entry.lastRequestedUrl = event.url;
       entry.failed = null;
       entry.crashed = false;
+      answerAuth(entry);
     });
     guest.on("did-start-loading", update);
     guest.on("did-stop-loading", update);
     guest.on("did-navigate", () => {
       // A press on one page opens nothing from the next once it commits.
       entry.lastPress = undefined;
+      entry.control.bumpNavigation();
       update();
     });
-    guest.on("did-navigate-in-page", update);
+    // dohc's network guard never asks for a password, so a proxy's challenge fails.
+    guest.on("login", (event, _details, info, callback) => {
+      event.preventDefault();
+      answerAuth(entry);
+      if (info.isProxy || entry.closed) return callback();
+      const challengeId = randomBytes(12).toString("base64url");
+      const [host, realm] = [info.host.slice(0, 200), info.realm.slice(0, 200)];
+      entry.auth = { challengeId, host, realm, answer: callback };
+      update();
+    });
+    guest.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
+      if (isMainFrame) entry.control.bumpNavigation(true);
+      update();
+    });
     guest.on("page-title-updated", update);
     guest.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
       // -3 is a load the page or a new navigation stopped.
@@ -617,6 +681,7 @@ export function registerBrowserViews(
     });
     guest.on("render-process-gone", () => {
       entry.crashed = true;
+      answerAuth(entry);
       update();
     });
     guest.once("destroyed", () => {
@@ -690,17 +755,27 @@ export function registerBrowserViews(
         const entry: Entry = {
           owner: event.sender,
           workspaceId: input.workspaceId,
+          canvasId: input.canvasId,
           viewId,
           placementId: input.placementId,
           profile: input.profile,
           partition,
           token: randomBytes(24).toString("base64url"),
           url: input.url,
+          lastRequestedUrl: input.url,
           attached: false,
           closed: false,
           failed: null,
           crashed: false,
           popups: new Set(),
+          control: new SessionControl({
+            onChange() {
+              // A press the person made before an agent took the page opens nothing for the agent.
+              if (entry.control.controller === "agent") entry.lastPress = undefined;
+              state(entry);
+            },
+          }),
+          synthetic: [],
           removeLifetime() {},
         };
         views.set(viewId, entry);
@@ -712,6 +787,17 @@ export function registerBrowserViews(
       const guest = current?.guest;
       if (!current || current.closed || !guest || guest.isDestroyed())
         throw Error("Open this page before using it.");
+      if (input.action === "auth") {
+        if (current.auth?.challengeId === input.challengeId)
+          if (input.cancel) answerAuth(current);
+          else answerAuth(current, input.username ?? "", input.password ?? "");
+        return { kind: "done", viewId };
+      }
+      // The person's own toolbar takes the page back from an agent, and leaves any sign-in unanswered.
+      if (input.action !== "toggleDevTools") {
+        current.control.noteHumanInput();
+        answerAuth(current);
+      }
       switch (input.action) {
         case "navigate":
           if (!browserViewNavigable(input.url))
@@ -747,13 +833,30 @@ export function registerBrowserViews(
       if (pendingByView.get(key) === pending) pendingByView.delete(key);
     }
   };
+  const entries = () => [...byOwner.values()].flatMap((views) => [...views.values()]);
   return {
     browserView,
     closeOwner,
     closeWorkspace(workspaceId: string) {
-      for (const views of byOwner.values())
-        for (const entry of [...views.values()])
-          if (entry.workspaceId === workspaceId) close(entry);
+      for (const entry of entries()) if (entry.workspaceId === workspaceId) close(entry);
+    },
+    // What the agent automation driver uses. It never reaches a view except through a workspace window.
+    automation: {
+      entries,
+      close,
+      guard(rule: typeof refuse) {
+        refuse = rule;
+      },
+      /** Sends an agent's input. The page takes the `event` it raises as no one's, and any other as the person's. */
+      async synthetic<A>(entry: Entry, event: string | null, run: () => Promise<A>): Promise<A> {
+        entry.lastPress = undefined;
+        if (event) entry.synthetic.push(event);
+        try {
+          return await run();
+        } finally {
+          if (event) expected(entry, event);
+        }
+      },
     },
   };
 }

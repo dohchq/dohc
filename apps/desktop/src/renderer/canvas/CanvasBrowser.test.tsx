@@ -76,6 +76,7 @@ function browser(ctx: CanvasContext, overrides: Overrides = {}) {
     <WidgetFrame title="Docs" actions={[]}>
       <CanvasBrowser
         ctx={ctx}
+        canvasId="22222222-2222-4222-8222-222222222222"
         placement={placement}
         source={{ kind: "browser", url: "https://example.com/", profile: "default" }}
         running={false}
@@ -104,6 +105,8 @@ const state = (url: string, more: Partial<Extract<BrowserViewEvent, { kind: "sta
     failed: null,
     crashed: false,
     profile: "default",
+    control: "none",
+    auth: null,
     ...more,
   });
 
@@ -141,6 +144,7 @@ it("keeps a running page on its first address and profile, and closes it when it
     action: "open",
     workspaceId: "home",
     viewId: viewId(),
+    canvasId: "22222222-2222-4222-8222-222222222222",
     placementId: placement.id,
     url: "https://example.com/",
     profile: "default",
@@ -426,4 +430,50 @@ it("says a page could not navigate, and keeps an IME's Escape for the IME", asyn
   fireEvent.keyDown(address, { key: "Escape", isComposing: true });
   expect(address.value).toBe("example.org");
   expect(document.activeElement).toBe(address);
+});
+
+it("asks only the person to sign in, and shows when an agent is using the page", async () => {
+  render(browser(context(), { running: true }));
+  await act(async () => {});
+  act(() => state("https://example.com/", { control: "agent" }));
+  expect(screen.getByRole("status").textContent).toBe("Agent active");
+  const auth = { challengeId: "c1", host: "intranet.example:8080", realm: "Staff" };
+  act(() => state("https://example.com/", { auth }));
+  expect(screen.queryByText("Agent active")).toBeNull();
+  const prompt = screen.getByRole("form", { name: "Sign in to intranet.example:8080" });
+  expect(prompt.textContent).toContain("The site says: “Staff”");
+  const password = screen.getByLabelText<HTMLInputElement>("Password");
+  expect(password.type).toBe("password");
+  fireEvent.change(screen.getByLabelText("Username"), { target: { value: "ada" } });
+  fireEvent.change(password, { target: { value: "hunter2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(browserView).toHaveBeenLastCalledWith({
+    action: "auth",
+    workspaceId: "home",
+    viewId: viewId(),
+    challengeId: "c1",
+    username: "ada",
+    password: "hunter2",
+  });
+  act(() => state("https://example.com/", { auth: { ...auth, challengeId: "c2" } }));
+  expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(browserView).toHaveBeenLastCalledWith(
+    expect.objectContaining({ action: "auth", challengeId: "c2", cancel: true }),
+  );
+  // Escape dismisses the prompt as a browser's own does, and goes no further.
+  act(() => state("https://example.com/", { auth: { ...auth, challengeId: "c3" } }));
+  const outside = vi.fn();
+  document.addEventListener("keydown", outside);
+  const username = screen.getByLabelText("Username");
+  fireEvent.keyDown(username, { key: "Escape", isComposing: true });
+  expect(browserView).not.toHaveBeenLastCalledWith(expect.objectContaining({ challengeId: "c3" }));
+  fireEvent.keyDown(username, { key: "Escape" });
+  document.removeEventListener("keydown", outside);
+  expect(browserView).toHaveBeenLastCalledWith(
+    expect.objectContaining({ action: "auth", challengeId: "c3", cancel: true }),
+  );
+  expect(outside).toHaveBeenCalledOnce();
+  act(() => state("https://example.com/"));
+  expect(screen.queryByRole("form")).toBeNull();
 });
