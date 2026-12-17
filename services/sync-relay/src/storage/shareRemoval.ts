@@ -5,7 +5,7 @@ import { notFound, relayError } from "../errors";
 import type { StorageContext } from "./context";
 import type { LinkGrantTransitionResult, SyncRelayShareGrantRow } from "./types";
 import { revokeShareInTransaction, revokeShareGrantInTransaction } from "./shares";
-import { pauseIncomingWebhooksForShareInTx } from "./incomingWebhooks";
+import { pauseIncomingWebhooksForWorkspaceSharesInTx } from "./incomingWebhooks";
 import { parseStoredAnyShareSelectorJson } from "../shareFilter";
 
 export const SHARE_REMOVAL_UNDO_MS = 10 * 60 * 1000;
@@ -277,18 +277,19 @@ export function undoShareRemoval(
         .run(grant.grantId);
     const share = storage.getShare(input.shareId);
     if (share !== null) {
-      for (const expected of grants) {
+      const hasActiveNonOwnerGrant = grants.some((expected) => {
         const restored = storage.getShareGrant(expected.grantId);
-        if (!restored) continue;
-        pauseIncomingWebhooksForShareInTx(storage, {
-          workspaceId: share.workspaceId,
-          granterUserId: share.granterUserId,
-          principalKind: restored.principalKind,
-          principalUserId: restored.principalUserId,
-          selectorJson: share.selectorJson,
-          access: restored.access,
-          nowMs: input.nowMs,
-        });
+        if (!restored) return false;
+        if (restored.principalKind === "user" && restored.principalUserId === share.granterUserId) {
+          return false;
+        }
+        if (restored.principalKind === "email" && restored.principalUserId === null) {
+          return false;
+        }
+        return true;
+      });
+      if (hasActiveNonOwnerGrant) {
+        pauseIncomingWebhooksForWorkspaceSharesInTx(storage, share.workspaceId, input.nowMs);
       }
     }
     for (const credential of credentials)

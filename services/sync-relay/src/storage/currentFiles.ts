@@ -253,7 +253,7 @@ function putCurrentFile(
     contentKind: string;
     relaySeq: number;
   },
-): void {
+): boolean {
   statements.put.run(
     row.workspaceId,
     row.versionId,
@@ -272,13 +272,16 @@ function putCurrentFile(
       : null;
   if (id) statements.recordId.run(row.workspaceId, row.versionId, row.path, id);
   else statements.removeRecordId.run(row.workspaceId, row.versionId, row.path);
-  if (row.versionId === "main" && isFolderMarkerPath(row.path))
+  let rulesChanged = false;
+  if (row.versionId === "main" && isFolderMarkerPath(row.path)) {
     refreshFolderAccess(
       statements.rules,
       row.workspaceId,
       accessRuleFolder(row.path),
       row.relaySeq,
     );
+    rulesChanged = true;
+  }
   if (row.path.endsWith("/collection.yaml")) {
     const folder = row.path.slice(0, -"collection.yaml".length);
     // A manifest may arrive after its records. Read their bounded prefixes
@@ -295,6 +298,7 @@ function putCurrentFile(
       if (id) statements.recordId.run(row.workspaceId, row.versionId, path, id);
     }
   }
+  return rulesChanged;
 }
 
 function removeCurrentFile(
@@ -303,18 +307,24 @@ function removeCurrentFile(
   versionId: string,
   path: string,
   relaySeq: number,
-): void {
+): boolean {
   statements.remove.run(workspaceId, versionId, path);
-  if (versionId !== "main") return;
-  if (isFolderMarkerPath(path))
+  if (versionId !== "main") return false;
+  let rulesChanged = false;
+  if (isFolderMarkerPath(path)) {
     refreshFolderAccess(statements.rules, workspaceId, accessRuleFolder(path), relaySeq);
+    rulesChanged = true;
+  }
   // A move in dohc renames a folder's marker before its other files, so the
   // old path can be released only once its last file leaves.
   for (const row of statements.rules.boundAbove.all(workspaceId, path, path)) {
     const folder = String(row.folder);
-    if (!folderHasFiles(statements.rules, workspaceId, folder))
+    if (!folderHasFiles(statements.rules, workspaceId, folder)) {
       refreshFolderAccess(statements.rules, workspaceId, folder, relaySeq);
+      rulesChanged = true;
+    }
   }
+  return rulesChanged;
 }
 
 export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
@@ -383,19 +393,20 @@ export function applyCurrentFileOp(
   payloadJson: string,
   relaySeq: number,
   replacesStoredFile: () => boolean = () => false,
-): void {
+): boolean {
   let parsed: unknown;
   try {
     parsed = JSON.parse(payloadJson);
   } catch {
-    return;
+    return false;
   }
   const payload = asRecord(parsed);
-  if (!payload) return;
+  if (!payload) return false;
 
   if (opKind === "version.create") {
     const versionId = readableString(payload.versionId);
-    if (!versionId || !Array.isArray(payload.forkSnapshots)) return;
+    if (!versionId || !Array.isArray(payload.forkSnapshots)) return false;
+    let rulesChanged = false;
     for (const rawSnapshot of payload.forkSnapshots) {
       const snapshot = asRecord(rawSnapshot);
       if (!snapshot) continue;
@@ -403,23 +414,27 @@ export function applyCurrentFileOp(
       const blobSha256 = digest(snapshot.blobSha256);
       if (!path || !blobSha256) continue;
       if (statements.get.get(workspaceId, versionId, path) !== undefined) continue;
-      putCurrentFile(statements, {
-        workspaceId,
-        versionId,
-        path,
-        blobSha256,
-        contentKind: snapshot.contentKind === "binary" ? "binary" : "text",
-        relaySeq,
-      });
+      if (
+        putCurrentFile(statements, {
+          workspaceId,
+          versionId,
+          path,
+          blobSha256,
+          contentKind: snapshot.contentKind === "binary" ? "binary" : "text",
+          relaySeq,
+        })
+      ) {
+        rulesChanged = true;
+      }
     }
-    return;
+    return rulesChanged;
   }
 
-  if (opKind !== "moment.append") return;
+  if (opKind !== "moment.append") return false;
   const versionId = readableString(payload.versionId);
-  if (!versionId) return;
+  if (!versionId) return false;
   const operation = payload.operation;
-  if (operation !== "write" && operation !== "rename" && operation !== "delete") return;
+  if (operation !== "write" && operation !== "rename" && operation !== "delete") return false;
   const hasNoBefore =
     (payload.payloadBeforePath === null || payload.payloadBeforePath === undefined) &&
     (payload.payloadBeforeBlobSha256 === null || payload.payloadBeforeBlobSha256 === undefined);
@@ -427,32 +442,32 @@ export function applyCurrentFileOp(
   const beforeBlobSha256 = digest(payload.payloadBeforeBlobSha256);
   const before =
     beforePath && beforeBlobSha256 ? { path: beforePath, blobSha256: beforeBlobSha256 } : null;
-  if (!hasNoBefore && !before) return;
-  if (!optionalPathAliasMatches(payload.beforePath, before?.path ?? null)) return;
+  if (!hasNoBefore && !before) return false;
+  if (!optionalPathAliasMatches(payload.beforePath, before?.path ?? null)) return false;
 
   if (operation === "delete") {
-    if (!before) return;
+    if (!before) return false;
     if (
       !optionalPathAliasMatches(payload.path, before.path) ||
       !optionalPathAliasMatches(payload.payloadAfterPath, before.path)
     ) {
-      return;
+      return false;
     }
     const current = statements.get.get(workspaceId, versionId, before.path);
-    if (current?.blob_sha256 !== before.blobSha256) return;
-    removeCurrentFile(statements, workspaceId, versionId, before.path, relaySeq);
-    return;
+    if (current?.blob_sha256 !== before.blobSha256) return false;
+    return removeCurrentFile(statements, workspaceId, versionId, before.path, relaySeq);
   }
 
   const afterPath = trackedPath(payload.payloadAfterPath);
   const afterBlobSha256 = digest(payload.payloadAfterBlobSha256);
-  if (!afterPath || !afterBlobSha256) return;
-  if (!optionalPathAliasMatches(payload.path, afterPath)) return;
-  if (before && before.path !== afterPath && operation !== "rename") return;
+  if (!afterPath || !afterBlobSha256) return false;
+  if (!optionalPathAliasMatches(payload.path, afterPath)) return false;
+  if (before && before.path !== afterPath && operation !== "rename") return false;
+  let rulesChanged = false;
   if (hasNoBefore) {
-    if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) return;
+    if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) return false;
   } else {
-    if (!before) return;
+    if (!before) return false;
     const current = statements.get.get(workspaceId, versionId, before.path);
     if (current !== undefined) {
       if (
@@ -465,28 +480,35 @@ export function applyCurrentFileOp(
           replacesStoredFile()
         )
       )
-        return;
+        return false;
       if (
         before.path !== afterPath &&
         statements.get.get(workspaceId, versionId, afterPath) !== undefined
       ) {
-        return;
+        return false;
       }
       if (before.path !== afterPath) {
-        removeCurrentFile(statements, workspaceId, versionId, before.path, relaySeq);
+        if (removeCurrentFile(statements, workspaceId, versionId, before.path, relaySeq)) {
+          rulesChanged = true;
+        }
       }
     } else if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) {
-      return;
+      return false;
     }
   }
-  putCurrentFile(statements, {
-    workspaceId,
-    versionId,
-    path: afterPath,
-    blobSha256: afterBlobSha256,
-    contentKind: payload.payloadAfterContentKind === "binary" ? "binary" : "text",
-    relaySeq,
-  });
+  if (
+    putCurrentFile(statements, {
+      workspaceId,
+      versionId,
+      path: afterPath,
+      blobSha256: afterBlobSha256,
+      contentKind: payload.payloadAfterContentKind === "binary" ? "binary" : "text",
+      relaySeq,
+    })
+  ) {
+    rulesChanged = true;
+  }
+  return rulesChanged;
 }
 
 function currentFileSelectorClause(

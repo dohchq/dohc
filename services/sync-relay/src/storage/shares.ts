@@ -22,7 +22,7 @@ import {
   type SyncRelayIndependentGrantInventoryPage,
 } from "./types";
 import { accountIsFenced } from "./accountDeletion";
-import { pauseIncomingWebhooksForShareInTx } from "./incomingWebhooks";
+import { pauseIncomingWebhooksForWorkspaceSharesInTx } from "./incomingWebhooks";
 import { advanceNoticeHead } from "./notices";
 import { type StorageContext } from "./context";
 import { nextShareDiscussionRevision } from "./discussion";
@@ -93,15 +93,18 @@ export function createShare(
     if (recipient !== null && accountIsFenced(storage, recipient)) return false;
     insertShare(storage, input.share);
     insertShareGrant(storage, input.grant);
-    pauseIncomingWebhooksForShareInTx(storage, {
-      workspaceId: input.share.workspaceId,
-      granterUserId: input.share.granterUserId,
-      principalKind: input.grant.principalKind,
-      principalUserId: input.grant.principalUserId,
-      selectorJson: input.share.selectorJson,
-      access: input.grant.access,
-      nowMs: input.grant.createdAtMs,
-    });
+    const pausesWebhooks =
+      !(
+        input.grant.principalKind === "user" &&
+        input.grant.principalUserId === input.share.granterUserId
+      ) && !(input.grant.principalKind === "email" && input.grant.principalUserId === null);
+    if (pausesWebhooks) {
+      pauseIncomingWebhooksForWorkspaceSharesInTx(
+        storage,
+        input.share.workspaceId,
+        input.grant.createdAtMs,
+      );
+    }
     // A named grant tells its person the share arrived. The waiting row
     // commits with the grant, so a crash cannot lose the notice, and an
     // email grant waits until an account claims it.
@@ -151,15 +154,7 @@ export function createFileLinkShare(
     insertShare(storage, share);
     insertShareGrant(storage, grant);
     insertLinkCredential(storage, credential);
-    pauseIncomingWebhooksForShareInTx(storage, {
-      workspaceId: share.workspaceId,
-      granterUserId: share.granterUserId,
-      principalKind: grant.principalKind,
-      principalUserId: grant.principalUserId,
-      selectorJson: share.selectorJson,
-      access: grant.access,
-      nowMs: grant.createdAtMs,
-    });
+    pauseIncomingWebhooksForWorkspaceSharesInTx(storage, share.workspaceId, grant.createdAtMs);
     if (input.operation)
       storage.db
         .prepare(
@@ -213,15 +208,11 @@ export function createLinkGrant(
     if (!existingShare || !activeShare) return false;
     insertShareGrant(storage, grant);
     insertLinkCredential(storage, credential);
-    pauseIncomingWebhooksForShareInTx(storage, {
-      workspaceId: existingShare.workspaceId,
-      granterUserId: existingShare.granterUserId,
-      principalKind: grant.principalKind,
-      principalUserId: grant.principalUserId,
-      selectorJson: existingShare.selectorJson,
-      access: grant.access,
-      nowMs: grant.createdAtMs,
-    });
+    pauseIncomingWebhooksForWorkspaceSharesInTx(
+      storage,
+      existingShare.workspaceId,
+      grant.createdAtMs,
+    );
     return true;
   });
 }
@@ -403,14 +394,7 @@ export function moveSharePath(
       .run(shareId);
     nextShareDiscussionRevision(storage, shareId);
     retireUncoveredServiceActivations(storage, covered, Math.trunc(nowMs));
-    pauseIncomingWebhooksForShareInTx(storage, {
-      ...share,
-      principalKind: "link",
-      principalUserId: null,
-      selectorJson,
-      access: "view",
-      nowMs,
-    });
+    pauseIncomingWebhooksForWorkspaceSharesInTx(storage, share.workspaceId, nowMs);
     withdrawMovedLinkPublications(storage, share, from, to, nowMs);
   });
 }
@@ -972,7 +956,19 @@ export function claimPendingSharesForEmail(
     // A request that passed the fence before deletion began must not claim
     // an invite sent to the address afterward.
     if (accountIsFenced(storage, userId)) return 0;
-    claimWorkspaceInvitesInTransaction(storage, normalized, userId, Date.now());
+    const nowMs = Date.now();
+    const affectedWorkspaces = new Set<string>(
+      storage.db
+        .prepare(
+          `SELECT DISTINCT s.workspace_id
+             FROM sync_relay_share_grants g
+             JOIN sync_relay_shares s ON s.share_id = g.share_id
+            WHERE g.principal_kind = 'email' AND g.principal_email = ? AND g.status = 'active'`,
+        )
+        .all(normalized)
+        .map((row) => String(row.workspace_id)),
+    );
+    claimWorkspaceInvitesInTransaction(storage, normalized, userId, nowMs);
     const result = storage.db
       .prepare(
         `UPDATE sync_relay_share_grants
@@ -980,6 +976,9 @@ export function claimPendingSharesForEmail(
            WHERE principal_kind = 'email' AND principal_email = ? AND status = 'active'`,
       )
       .run(userId, normalized);
+    for (const workspaceId of affectedWorkspaces) {
+      pauseIncomingWebhooksForWorkspaceSharesInTx(storage, workspaceId, nowMs);
+    }
     return Number(result.changes ?? 0);
   });
 }

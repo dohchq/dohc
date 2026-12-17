@@ -4,7 +4,10 @@ import {
   settlementReplacesUnacceptedSave,
   settlementResponseIdentifier,
 } from "./hostedSettlement";
-import { admitIncomingWebhookOpsInTransaction } from "./incomingWebhooks";
+import {
+  admitIncomingWebhookOpsInTransaction,
+  pauseIncomingWebhooksForWorkspaceSharesInTx,
+} from "./incomingWebhooks";
 import { indexWorkReferenceSnapshot } from "./workReferenceSchema";
 import { registerWorkReferencesInTransaction, updateWorkReferenceScopes } from "./workReferences";
 import { type StorageContext } from "./context";
@@ -455,7 +458,11 @@ export function appendLogBatchInTransaction(
   const chatMessages: number[] = [];
   const ownerEdits: Array<{ userId: string; payloadJson: string; authors: LiveAuthorSnapshot }> =
     [];
+  let accessRulesChanged = false;
   for (const op of newOps) {
+    if (accessRulesChanged && op.relayAdmission === undefined) {
+      admitIncomingWebhookOpsInTransaction(storage, input.workspaceId, [op], closedAtMs);
+    }
     const result = insertStmt.run(
       input.workspaceId,
       input.originId,
@@ -574,14 +581,19 @@ export function appendLogBatchInTransaction(
         }
       }
     }
-    applyCurrentFileOp(
-      currentFileStmt,
-      input.workspaceId,
-      op.opKind,
-      op.payloadJson,
-      Number(result.lastInsertRowid),
-      replacesStoredFile,
-    );
+    if (
+      applyCurrentFileOp(
+        currentFileStmt,
+        input.workspaceId,
+        op.opKind,
+        op.payloadJson,
+        Number(result.lastInsertRowid),
+        replacesStoredFile,
+      )
+    ) {
+      accessRulesChanged = true;
+      pauseIncomingWebhooksForWorkspaceSharesInTx(storage, input.workspaceId, closedAtMs);
+    }
   }
   // Applying a folder marker charges its folder's rule span, which the check above
   // couldn't count. A batch that took the workspace over rolls back.
