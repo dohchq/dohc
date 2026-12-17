@@ -182,6 +182,7 @@ struct ViewCasesFixture {
     schema_yaml: String,
     records: Vec<ViewCaseRecord>,
     sorts: Vec<ViewSortCase>,
+    searches: Vec<ViewSearchCase>,
     filters: Vec<ViewFilterCase>,
 }
 
@@ -197,6 +198,14 @@ struct ViewCaseRecord {
 struct ViewSortCase {
     name: String,
     sort: Vec<CollectionSort>,
+    expected_paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewSearchCase {
+    name: String,
+    search: String,
     expected_paths: Vec<String>,
 }
 
@@ -333,6 +342,31 @@ fn shared_view_cases_sort_and_filter_as_written() {
             case.name
         );
     }
+}
+
+#[test]
+fn shared_view_cases_search_as_written() {
+    let (_scratch, store, fixture) = view_cases_store();
+    for case in &fixture.searches {
+        let query = CollectionQuery {
+            search: Some(case.search.clone()),
+            ..CollectionQuery::default()
+        };
+        assert_eq!(
+            view_case_paths(&store, &fixture.collection_path, query),
+            case.expected_paths,
+            "search {}",
+            case.name
+        );
+    }
+    let too_long = CollectionQuery {
+        search: Some("a".repeat(201)),
+        ..CollectionQuery::default()
+    };
+    let refused = store.read_with(|conn| {
+        query_collection_records(conn, WORKSPACE_ID, &fixture.collection_path, &too_long)
+    });
+    assert!(refused.is_err(), "a search over 200 characters is refused");
 }
 
 #[test]

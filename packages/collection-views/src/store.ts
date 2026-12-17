@@ -22,6 +22,7 @@ export interface CollectionQueryInput {
   filter?: CollectionQueryParams["filter"];
   sort?: CollectionQuerySort[];
   groupBy?: string;
+  search?: string;
   resolveRelations?: boolean;
 }
 

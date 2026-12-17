@@ -287,6 +287,8 @@ export interface CollectionQueryParams {
   filter?: CollectionQueryFilter;
   sort?: CollectionQuerySort[];
   groupBy?: string;
+  /** Words to find, ignoring case, in record names and text, url and select fields. */
+  search?: string;
   resolveRelations?: boolean;
   limit?: number;
   cursor?: CollectionQueryCursor;

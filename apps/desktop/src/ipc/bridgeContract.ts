@@ -6,6 +6,7 @@ import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sy
 import { OutsideChange } from "@dohc/workspace-contracts/outside-changes";
 import { LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
 import { isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
+import { DOCUMENT_SEARCH_MAX_LENGTH } from "@dohc/workspace-contracts/document-views";
 import { SharedDocumentOpenState } from "./sharedDocumentOpenState";
 export type { ShareCopyInput, ShareCopyResult } from "@dohc/workspace-contracts/share-copy";
 import {
@@ -996,6 +997,7 @@ export const QueryCollectionRecordsPayload = z.object({
   filter: CollectionQueryFilterSchema.optional(),
   sort: z.array(CollectionQuerySortSchema).max(20).optional(),
   groupBy: COLLECTION_NAME.optional(),
+  search: z.string().max(DOCUMENT_SEARCH_MAX_LENGTH).optional(),
   resolveRelations: z.boolean().optional(),
   limit: z.number().int().min(1).max(1_000).optional(),
   cursor: CollectionQueryCursorSchema.optional(),

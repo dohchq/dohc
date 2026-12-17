@@ -393,6 +393,8 @@ struct CollectionsQueryParams {
     #[serde(default)]
     group_by: Option<String>,
     #[serde(default)]
+    search: Option<String>,
+    #[serde(default)]
     resolve_relations: bool,
     #[serde(default = "default_collection_query_limit")]
     limit: usize,
@@ -581,6 +583,7 @@ impl EngineService {
                     filter: params.filter,
                     sort: params.sort,
                     group_by: params.group_by,
+                    search: params.search,
                     resolve_relations: params.resolve_relations,
                     limit: params.limit,
                     cursor: params.cursor,

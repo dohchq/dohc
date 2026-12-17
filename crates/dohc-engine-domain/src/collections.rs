@@ -27,6 +27,8 @@ pub const COLLECTION_SCHEMA_FILENAME: &str = "collection.yaml";
 pub const DEFAULT_COLLECTION_QUERY_LIMIT: usize = 100;
 pub const MAX_COLLECTION_QUERY_LIMIT: usize = 500;
 pub const MAX_COLLECTION_QUERY_SORTS: usize = 8;
+/// The longest search, in characters, a collection query accepts.
+pub const MAX_COLLECTION_QUERY_SEARCH_CHARS: usize = 200;
 const ROOT_COLLECTION_DIAGNOSTIC_PATH: &str = ".";
 pub const RECORD_ID_FRONTMATTER_KEY: &str = "id";
 pub const RECORD_ID_PREFIX: &str = "rec_";
@@ -480,6 +482,10 @@ pub struct CollectionQuery {
     pub filter: Option<CollectionFilter>,
     pub sort: Vec<CollectionSort>,
     pub group_by: Option<String>,
+    /// Words to find, ignoring case, in each record's shown name or the text
+    /// of its text, url, select, and multi-select fields. Blank finds all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
     pub resolve_relations: bool,
     pub limit: usize,
     pub cursor: Option<CollectionQueryCursor>,
@@ -491,6 +497,7 @@ impl Default for CollectionQuery {
             filter: None,
             sort: Vec::new(),
             group_by: None,
+            search: None,
             resolve_relations: false,
             limit: DEFAULT_COLLECTION_QUERY_LIMIT,
             cursor: None,
@@ -6133,6 +6140,37 @@ fn register_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainE
         },
     )
     .map_err(crate::DomainError::sql_corrupt)?;
+    let flags = rusqlite::functions::FunctionFlags::SQLITE_UTF8
+        | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC;
+    // The record's shown name, from its file path and its title and name
+    // fields as a JSON object of `value_json` texts.
+    conn.create_scalar_function("dohc_collection_search_name", 3, flags, |ctx| {
+        let path: String = ctx.get(0)?;
+        let fields: Option<String> = ctx.get(1)?;
+        let search: String = ctx.get(2)?;
+        let fields = fields
+            .and_then(|fields| serde_json::from_str::<HashMap<String, String>>(&fields).ok())
+            .unwrap_or_default();
+        Ok(relation_target_label(&path, &fields)
+            .to_lowercase()
+            .contains(&search))
+    })
+    .map_err(crate::DomainError::sql_corrupt)?;
+    conn.create_scalar_function("dohc_collection_search_value", 2, flags, |ctx| {
+        let value: String = ctx.get(0)?;
+        let search: String = ctx.get(1)?;
+        let text_matches = |value: &Value| {
+            value
+                .as_str()
+                .is_some_and(|text| text.to_lowercase().contains(&search))
+        };
+        Ok(match serde_json::from_str::<Value>(&value) {
+            Ok(Value::Array(items)) => items.iter().any(text_matches),
+            Ok(value) => text_matches(&value),
+            Err(_) => false,
+        })
+    })
+    .map_err(crate::DomainError::sql_corrupt)?;
     Ok(())
 }
 
@@ -6205,20 +6243,29 @@ fn cursor_after_predicate(
     format!("({})", branches.join(" OR "))
 }
 
-// A schema blob never changes, so its button names never go stale. The cache
+/// The field names a query checks: buttons, which store no value, and the
+/// fields a search reads.
+#[derive(Default)]
+struct CollectionQueryFields {
+    buttons: HashSet<String>,
+    searchable: Vec<String>,
+}
+
+// A schema blob never changes, so its field names never go stale. The cache
 // starts over when it holds this many schemas.
-const MAX_CACHED_SCHEMA_BUTTONS: usize = 64;
-static SCHEMA_BUTTONS: LazyLock<Mutex<HashMap<String, Arc<HashSet<String>>>>> =
+const MAX_CACHED_SCHEMA_FIELDS: usize = 64;
+static SCHEMA_FIELDS: LazyLock<Mutex<HashMap<String, Arc<CollectionQueryFields>>>> =
     LazyLock::new(Mutex::default);
 
-/// The collection's button field names. A filtered, sorted, or grouped page
-/// asks for them, so they are parsed once per schema blob, not once per page.
-fn collection_button_fields(
+/// The collection's button and searchable field names. A filtered, sorted,
+/// grouped, or searched page asks for them, so they are parsed once per
+/// schema blob, not once per page.
+fn collection_query_fields(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
     collection_path: &str,
-) -> Result<Arc<HashSet<String>>, crate::DomainError> {
+) -> Result<Arc<CollectionQueryFields>, crate::DomainError> {
     let schema_sha256: String = conn
         .query_row(
             "SELECT s.blob_sha256 FROM collections c \
@@ -6229,32 +6276,31 @@ fn collection_button_fields(
             |row| row.get(0),
         )
         .map_err(crate::DomainError::sql_corrupt)?;
-    let cache = || {
-        SCHEMA_BUTTONS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    };
-    if let Some(buttons) = cache().get(&schema_sha256) {
-        return Ok(Arc::clone(buttons));
+    let cache = || SCHEMA_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(fields) = cache().get(&schema_sha256) {
+        return Ok(Arc::clone(fields));
     }
     let text: String = text::read(conn, &schema_sha256).map_err(crate::DomainError::sql_corrupt)?;
-    let buttons = Arc::new(
-        parse_collection_schema(&text)
-            .schema
-            .fields
-            .into_iter()
-            .filter_map(|field| match field {
-                FieldDefinition::Button { name } => Some(name),
-                _ => None,
-            })
-            .collect::<HashSet<_>>(),
-    );
+    let mut fields = CollectionQueryFields::default();
+    for field in parse_collection_schema(&text).schema.fields {
+        match field {
+            FieldDefinition::Button { name } => {
+                fields.buttons.insert(name);
+            }
+            FieldDefinition::Text { name }
+            | FieldDefinition::Url { name }
+            | FieldDefinition::Select { name, .. }
+            | FieldDefinition::MultiSelect { name, .. } => fields.searchable.push(name),
+            _ => {}
+        }
+    }
+    let fields = Arc::new(fields);
     let mut cached = cache();
-    if cached.len() >= MAX_CACHED_SCHEMA_BUTTONS {
+    if cached.len() >= MAX_CACHED_SCHEMA_FIELDS {
         cached.clear();
     }
-    cached.insert(schema_sha256, Arc::clone(&buttons));
-    Ok(buttons)
+    cached.insert(schema_sha256, Arc::clone(&fields));
+    Ok(fields)
 }
 
 /// A button stores no value, so a query cannot filter, sort, or group by one.
@@ -6303,6 +6349,20 @@ pub fn query_collection_records(
             reason: "collection query sort limit is exceeded",
         });
     }
+    if query
+        .search
+        .as_ref()
+        .is_some_and(|search| search.chars().count() > MAX_COLLECTION_QUERY_SEARCH_CHARS)
+    {
+        return Err(crate::DomainError::InvalidInput {
+            reason: "collection query search is too long",
+        });
+    }
+    let search = query
+        .search
+        .as_deref()
+        .map(|search| search.trim_matches(is_js_trim_ws).to_lowercase())
+        .filter(|search| !search.is_empty());
     if let Some(cursor) = &query.cursor
         && (cursor.sort_values.len() != query.sort.len()
             || cursor.record_path.is_empty()
@@ -6318,10 +6378,17 @@ pub fn query_collection_records(
     else {
         return Ok(None);
     };
-    if query.filter.is_some() || !query.sort.is_empty() || query.group_by.is_some() {
-        let buttons = collection_button_fields(conn, workspace_id, &version_id, collection_path)?;
-        reject_button_field_references(&buttons, query)?;
-    }
+    let fields = if query.filter.is_some()
+        || !query.sort.is_empty()
+        || query.group_by.is_some()
+        || search.is_some()
+    {
+        let fields = collection_query_fields(conn, workspace_id, &version_id, collection_path)?;
+        reject_button_field_references(&fields.buttons, query)?;
+        Some(fields)
+    } else {
+        None
+    };
     register_collection_query_sql(conn)?;
     let mut parameters = vec![
         rusqlite::types::Value::Text(workspace_id.to_owned()),
@@ -6368,6 +6435,33 @@ pub fn query_collection_records(
         predicates.push(format!(
             "f0.value_json IS NOT NULL \
              AND dohc_collection_filter_match(f0.value_json, ?{operator_parameter}, ?{needle_parameter})"
+        ));
+    }
+    if let (Some(search), Some(fields)) = (search, &fields) {
+        parameters.push(rusqlite::types::Value::Text(search));
+        let search_parameter = parameters.len();
+        parameters.push(rusqlite::types::Value::Text(
+            serde_json::to_string(&fields.searchable).map_err(|_| {
+                crate::DomainError::StateCorrupt {
+                    reason: "collection search fields do not serialize",
+                }
+            })?,
+        ));
+        let fields_parameter = parameters.len();
+        predicates.push(format!(
+            "(dohc_collection_search_name(r.file_path, \
+                (SELECT json_group_object(n.field_name, n.value_json) \
+                 FROM collection_record_fields n \
+                 WHERE n.workspace_id=r.workspace_id AND n.version_id=r.version_id \
+                   AND n.record_id=r.record_id \
+                   AND (n.field_name='title' COLLATE NOCASE \
+                        OR n.field_name='name' COLLATE NOCASE)), \
+                ?{search_parameter}) \
+              OR EXISTS (SELECT 1 FROM collection_record_fields sf \
+                WHERE sf.workspace_id=r.workspace_id AND sf.version_id=r.version_id \
+                  AND sf.record_id=r.record_id \
+                  AND sf.field_name IN (SELECT value FROM json_each(?{fields_parameter})) \
+                  AND dohc_collection_search_value(sf.value_json, ?{search_parameter})))"
         ));
     }
     if let Some(cursor) = &query.cursor {
@@ -7253,6 +7347,7 @@ mod tests {
                 filter,
                 sort,
                 group_by: None,
+                search: None,
                 resolve_relations: false,
                 limit: 1 + rng.pick(3),
                 cursor: None,
