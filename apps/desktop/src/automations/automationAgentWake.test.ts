@@ -100,9 +100,12 @@ describe("waking a person's agent", () => {
           conversation,
         );
       } finally {
-        await sessions?.closeAll();
-        await lifecycle.stop();
-        await rm(root, { recursive: true, force: true });
+        try {
+          await sessions?.closeAll();
+        } finally {
+          await lifecycle.stop();
+          await rm(root, { recursive: true, force: true });
+        }
       }
     },
     REAL_DAEMON_TEST_TIMEOUT_MS,

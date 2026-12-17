@@ -13,14 +13,15 @@ type Engine = DaemonRequesterClient & {
 export class ScriptedTransport {
   /** Every request asked, in order, including one it then failed. */
   readonly requests: Request[] = [];
-  readonly helloAck: DaemonRequesterClient["helloAck"];
   private readonly failing = new Map<string, unknown>();
 
   constructor(
     private readonly engine: Engine,
     private readonly options: { openWorkspaces?: boolean } = {},
-  ) {
-    this.helloAck = engine.helloAck;
+  ) {}
+
+  get helloAck(): DaemonRequesterClient["helloAck"] {
+    return this.engine.helloAck;
   }
 
   /** Answers every request for `method` with `error`, without reaching the engine. */

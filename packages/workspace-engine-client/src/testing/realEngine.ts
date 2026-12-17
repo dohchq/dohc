@@ -10,7 +10,7 @@ import type { MinimalDaemonClient } from "../live/daemonLiveAdapter";
 import type { WorkspaceHandle } from "../protocol";
 
 // Test load delays a debug daemon well past the product's deadlines.
-export const REAL_ENGINE_DEADLINE_MS = 20_000;
+const REAL_ENGINE_DEADLINE_MS = 20_000;
 // Several deadline-bounded steps, each able to fail on its own deadline first.
 export const REAL_ENGINE_TEST_TIMEOUT_MS = 3 * REAL_ENGINE_DEADLINE_MS;
 

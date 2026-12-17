@@ -379,7 +379,7 @@
       ]
     },
     {
-      "name": "a reaction's replay key does not cover another agent's reaction",
+      "name": "an agent's reaction replays under its key, which does not cover another agent's",
       "prelude": "thread",
       "steps": [
         {
@@ -396,6 +396,35 @@
               "displayName": "Terminal"
             },
             "state": "added"
+          },
+          "save": "terminal",
+          "expect": {
+            "result": {
+              "author": {
+                "kind": "agent",
+                "agentId": "terminal"
+              },
+              "state": "added"
+            }
+          }
+        },
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-shared",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "agent",
+              "agentId": "terminal",
+              "displayName": "Terminal"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "sameResultAs": "terminal"
           }
         },
         {
@@ -415,6 +444,78 @@
           },
           "expect": {
             "error": "idempotency-key-reuse-mismatch"
+          }
+        }
+      ]
+    },
+    {
+      "name": "only the relay writes a link reaction",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-1",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "link",
+              "displayName": "Ada"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "error": "only the relay writes a link message"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an automation cannot react",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-1",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "automation",
+              "displayName": "Stamp"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "error": "an automation cannot react"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a reaction's author is a person or an agent",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.reactions.set",
+          "idempotencyKey": "reaction-1",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-1",
+            "emoji": "👍",
+            "author": {
+              "authorId": "ada",
+              "kind": "robot",
+              "displayName": "Ada"
+            },
+            "state": "added"
+          },
+          "expect": {
+            "error": "unknown chat actor kind"
           }
         }
       ]

@@ -2470,7 +2470,10 @@ export class ChatsLoopbackEngine implements EngineTransport {
       throw new Error("invalid-sender");
     }
     const kind = requiredString(authorInput, "kind", "invalid-sender");
-    if (kind !== "human" && kind !== "agent") throw new Error("invalid-sender");
+    // The engine's `parse_reactor_kind`.
+    if (kind === "link") throw new Error("only the relay writes a link message");
+    if (kind === "automation") throw new Error("an automation cannot react");
+    if (kind !== "human" && kind !== "agent") throw new Error("unknown chat actor kind");
     const agentId = optionalString(authorInput, "agentId");
     // Only an agent's reaction names its agent, by a valid id.
     if (agentId !== undefined && (kind !== "agent" || !AGENT_ID_PATTERN.test(agentId)))

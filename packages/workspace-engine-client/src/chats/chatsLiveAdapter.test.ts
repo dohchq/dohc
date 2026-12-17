@@ -5,6 +5,7 @@ import { requireEngineBinaryOrSkip } from "../../../../apps/desktop/src/testing/
 import type { Request, Response } from "../protocol";
 import { CHATS_METHOD } from "./chatsWireContract";
 import { ChatsLiveAdapter } from "./chatsLiveAdapter";
+import { ScriptedTransport } from "../testing/scriptedTransport";
 import {
   RealEngine,
   REAL_ENGINE_TEST_TIMEOUT_MS,
@@ -27,36 +28,32 @@ function engineIt(name: string, test: () => Promise<void>) {
   it.skipIf(binary.missing)(name, test, REAL_ENGINE_TEST_TIMEOUT_MS);
 }
 
-/** An adapter on a fresh real-engine workspace. `sent` records every request. */
-async function engineAdapter(
-  options: { createId?: boolean; sent?: Request[] } = {},
-): Promise<ChatsLiveAdapter> {
+/** An adapter on a fresh real-engine workspace, and the transport that records its requests. */
+async function engineSession(): Promise<{
+  adapter: ChatsLiveAdapter;
+  transport: ScriptedTransport;
+}> {
   if (engine === null) throw new Error("The real engine did not start.");
   const workspace = await engine.open();
   opened.push(workspace);
+  const transport = new ScriptedTransport(workspace.client);
   let nextId = 0;
-  return new ChatsLiveAdapter(
-    {
-      sendRequest: (request, ...rest) => {
-        options.sent?.push(request);
-        return workspace.client.sendRequest(request, ...rest);
-      },
-      close: () => undefined,
-    },
-    workspace.workspace,
-    {
-      workspaceId: "workspace",
-      ...(options.createId ? { createId: (kind) => `${kind}-${++nextId}` } : {}),
-    },
-  );
+  const adapter = new ChatsLiveAdapter(transport, workspace.workspace, {
+    workspaceId: "workspace",
+    createId: (kind) => `${kind}-${++nextId}`,
+  });
+  return { adapter, transport };
+}
+
+async function engineAdapter(): Promise<ChatsLiveAdapter> {
+  return (await engineSession()).adapter;
 }
 
 async function channel(adapter: ChatsLiveAdapter, name: string): Promise<string> {
   return (await adapter.createChannel({ workspaceId: "workspace", name })).channelId;
 }
 
-// The reader scenarios mirror the engine's tests in chats_agent_state.rs, so
-// the test engine and the engine answer each one the same way.
+// The reader scenarios mirror the engine's tests in chats_agent_state.rs.
 const UNNAMED = { kind: "unnamed" as const };
 
 function terminal(requesters: string[], unattributedCounts: boolean) {
@@ -77,7 +74,7 @@ type PostOptions = {
 };
 
 async function readerFixture() {
-  const adapter = await engineAdapter({ createId: true });
+  const adapter = await engineAdapter();
   const started = new Set<string>();
   const post = async (
     channelId: string,
@@ -218,7 +215,7 @@ describe("ChatsLiveAdapter", () => {
   });
 
   engineIt("rejects a replicated follow whose verified owner does not match", async () => {
-    const adapter = await engineAdapter({ createId: true });
+    const adapter = await engineAdapter();
     const thread = await adapter.createThread({
       workspaceId: "workspace",
       title: "Thread",
@@ -244,7 +241,7 @@ describe("ChatsLiveAdapter", () => {
   });
 
   engineIt("rejects non-tracked bookmark destination paths before projection", async () => {
-    const adapter = await engineAdapter({ createId: true });
+    const adapter = await engineAdapter();
     const thread = await adapter.createThread({
       workspaceId: "workspace",
       title: "Thread",
@@ -288,7 +285,7 @@ describe("an agent's work report", () => {
   engineIt(
     "rides on its message, and the thread's Work card follows the newest report",
     async () => {
-      const adapter = await engineAdapter({ createId: true });
+      const adapter = await engineAdapter();
       const channelId = await channel(adapter, "Team");
       const agent = { kind: "agent" as const, displayName: "Nova" };
       const started = await adapter.startChannelThread({
@@ -339,8 +336,7 @@ describe("automation authors", () => {
   engineIt(
     "posts with the executor's ids, key, and automation, and reads the automation back",
     async () => {
-      const requests: Request[] = [];
-      const adapter = await engineAdapter({ createId: true, sent: requests });
+      const { adapter, transport } = await engineSession();
       const channelId = await channel(adapter, "Trip");
       const author = { kind: "automation" as const, displayName: "Stamp the finish date" };
       const started = await adapter.startChannelThread({
@@ -355,7 +351,7 @@ describe("automation authors", () => {
         authorOwnerDisplayName: "Ice",
         body: "Finished Book hotel",
       });
-      expect(requests.at(-1)).toMatchObject({
+      expect(transport.requests.at(-1)).toMatchObject({
         idempotencyKey: "claim/step/post",
         params: {
           threadId: "thread-auto",
@@ -381,7 +377,7 @@ describe("automation authors", () => {
         author,
         body: "Again",
       });
-      expect(requests.at(-1)).toMatchObject({
+      expect(transport.requests.at(-1)).toMatchObject({
         idempotencyKey: "claim/step2/post",
         params: { messageId: "message-auto-2" },
       });
@@ -406,7 +402,7 @@ describe("automation authors", () => {
   engineIt(
     "refuses an automation author without its automation, and an automation on anyone else",
     async () => {
-      const adapter = await engineAdapter({ createId: true });
+      const adapter = await engineAdapter();
       const channelId = await channel(adapter, "Trip");
       await expect(
         adapter.startChannelThread({
@@ -445,7 +441,7 @@ describe("idempotency", () => {
   engineIt(
     "refuses a reused key whose message wakes other agents or names another author agent",
     async () => {
-      const adapter = await engineAdapter({ createId: true });
+      const adapter = await engineAdapter();
       const channelId = await channel(adapter, "Team");
       const human = { kind: "human" as const, displayName: "Sam" };
       const agent = { kind: "agent" as const, displayName: "Nova" };
@@ -538,7 +534,7 @@ describe("idempotency", () => {
 
 describe("link authors", () => {
   engineIt("cannot be written through either local write method", async () => {
-    const adapter = await engineAdapter({ createId: true });
+    const adapter = await engineAdapter();
     const channelId = await channel(adapter, "Trip");
     const link = {
       kind: "link",
