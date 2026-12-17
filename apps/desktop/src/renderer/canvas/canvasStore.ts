@@ -17,7 +17,7 @@ export {
   marker,
   workReferences,
 } from "../../canvasLayout";
-import type { ChatChannelRecord } from "../../ipc/bridgeContract";
+import { type ChatChannelRecord, isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { isCanvasFolder } from "../../canvasFolder";
 import { bridge } from "../bridge";
 import type { Source } from "./types";
@@ -290,17 +290,53 @@ export async function referenceFor(workspaceId: string, source: Source) {
   });
 }
 
-export async function resolveCards(workspaceId: string, references: string[]) {
+// Whether widgets should look up their sources again after this activity: the
+// set of paths or a visibility rule changed, or the engine captured a change at
+// a file a widget shows. A rename outside dohc reaches the engine only after
+// the watcher reports it, so the lookup the watcher starts can still find the
+// old file; the capture of that file is when the engine agrees it is gone.
+export function activityMovesSources(
+  event: { paths?: readonly string[]; pathSetChanged?: boolean },
+  sources: ReadonlyMap<string, Source>,
+  platform: NodeJS.Platform,
+) {
+  if (!event.paths || event.pathSetChanged) return true;
+  const shown = new Set<string>();
+  for (const source of sources.values()) if (source.kind === "file") shown.add(source.path);
+  return event.paths.some(
+    (path) => shown.has(path) || isWorkspaceVisibilityPolicyPath(path, platform),
+  );
+}
+
+// Widgets in a batch that fails keep the sources they had. When every batch
+// fails, as when the engine stops, the lookup fails so widgets keep their sources.
+export async function resolveCards(
+  workspaceId: string,
+  references: string[],
+  kept: ReadonlyMap<string, Source> = new Map(),
+) {
   const sources = new Map<string, Source>();
+  let failure: { error: unknown } | null = null;
+  let answered = false;
   for (let i = 0; i < references.length; i += 64) {
-    const { links } = await bridge().describeWorkReferences({
-      workspaceId,
-      references: references.slice(i, i + 64),
-    });
+    const batch = references.slice(i, i + 64);
+    let links;
+    try {
+      ({ links } = await bridge().describeWorkReferences({ workspaceId, references: batch }));
+      answered = true;
+    } catch (error) {
+      failure ??= { error };
+      for (const reference of batch) {
+        const source = kept.get(reference);
+        if (source) sources.set(reference, source);
+      }
+      continue;
+    }
     for (const { reference, open } of links) {
       const source = widgetSource(open);
       if (source) sources.set(reference, source);
     }
   }
+  if (failure && !answered) throw failure.error;
   return sources;
 }

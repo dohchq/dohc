@@ -69,6 +69,8 @@ type PickerProps = {
   onBrowseFiles?: () => void;
   filePath?: string;
   preview?: (path: string) => ReactNode;
+  // A canvas has one Room, so a widget can't be replaced by it.
+  noRoom?: boolean;
 };
 
 function NewFolder({
@@ -310,6 +312,7 @@ export function CanvasAdd({
   initialSection,
   onOpenCanvas,
   deletedFolders,
+  noRoom,
 }: PickerProps) {
   const [section, setSection] = useState<Section>(
     filePath ? "Files" : (initialSection ?? "Library"),
@@ -355,7 +358,7 @@ export function CanvasAdd({
   const browsing = section === "Files";
   const library = section === "Library";
   const showMarkdown = library && !spotlight && "markdown md note".includes(needle);
-  const showRoom = library && !spotlight && "room".includes(needle);
+  const showRoom = !noRoom && library && !spotlight && "room".includes(needle);
   const layout = section === "Board" ? "board" : section === "Calendar" ? "calendar" : null;
   const listKind: ListKind | null = section === "Table" ? "table" : layout;
   const choosingFor =

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
 import {
+  activityMovesSources,
   createCanvas,
   mergeLayout,
   OccupiedFolder,
@@ -77,7 +78,7 @@ const desk = vi.hoisted(() => {
     async listChatChannels() {
       return { channels };
     },
-    async describeWorkReferences() {
+    async describeWorkReferences(_input: unknown) {
       return { links: [] };
     },
   };
@@ -270,3 +271,51 @@ it.each(["browser", "map"])(
     expect(mergeLayout(base, mine, { ...base, cards: [other] }).cards).toEqual([docs, other]);
   },
 );
+
+it("keeps the widgets a lookup answered when another batch of them fails", async () => {
+  const references = Array.from({ length: 65 }, (_, i) => String(i).padStart(43, "r"));
+  const describe = vi
+    .spyOn(desk, "describeWorkReferences")
+    .mockImplementation(async (input: unknown) => {
+      const asked = (input as { references: string[] }).references;
+      if (asked.length === 1) throw new Error("engine could not read this object");
+      return {
+        links: asked.map((reference) => ({
+          reference,
+          kind: "file",
+          label: "flyer.pdf",
+          open: { to: "file", path: "flyer.pdf" },
+        })),
+      } as never;
+    });
+  expect((await resolveCards(home, references)).size).toBe(64);
+  const running = { kind: "app", path: "apps/stock" } as never;
+  const kept = new Map([[references[64]!, running]]);
+  expect((await resolveCards(home, references, kept)).get(references[64]!)).toBe(running);
+  await expect(resolveCards(home, references.slice(64))).rejects.toThrow("could not read");
+  describe.mockRestore();
+});
+
+it("looks widgets up again when the engine captures a widget's own file", () => {
+  const sources = new Map([
+    ["ref-price", { kind: "file" as const, path: "Price list.txt" }],
+    ["ref-app", { kind: "app" as const, path: "orders" }],
+  ]);
+  // A rename outside dohc: the watcher's event starts a lookup that can still
+  // find the old file, so the engine's capture of that file must start another.
+  expect(
+    activityMovesSources(
+      { paths: ["Price list.txt", "Prices.txt"], pathSetChanged: false },
+      sources,
+      "darwin",
+    ),
+  ).toBe(true);
+  expect(
+    activityMovesSources({ paths: ["Notes.md"], pathSetChanged: false }, sources, "darwin"),
+  ).toBe(false);
+  expect(
+    activityMovesSources({ paths: ["Notes.md"], pathSetChanged: true }, sources, "darwin"),
+  ).toBe(true);
+  expect(activityMovesSources({}, sources, "darwin")).toBe(true);
+  expect(activityMovesSources({ paths: [".dohc/visibility.toml"] }, sources, "darwin")).toBe(true);
+});

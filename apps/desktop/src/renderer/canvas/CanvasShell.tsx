@@ -67,7 +67,6 @@ import { z } from "zod";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { isWorkFileTooLarge, readError } from "../../ipc/errorWords";
-import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
@@ -124,13 +123,14 @@ import {
   markerId,
   newCanvas,
   referenceFor,
+  activityMovesSources,
   resolveCards,
   OccupiedFolder,
   Layout,
   workReferences,
   type CanvasRecord,
 } from "./canvasStore";
-import { browserCardSource, type Card } from "../../canvasLayout";
+import { browserCardSource, type Card, type WorkCard } from "../../canvasLayout";
 import type { CanvasContext, Camera, Placement, Point, Source } from "./types";
 import {
   appKey,
@@ -562,6 +562,8 @@ function Desk({
   const deliveryRetryRef = useRef<(() => Promise<void>) | null>(null);
   const [syncedPublishRoot, setSyncedPublishRoot] = useState<string | null>(null);
   const [file, setFile] = useState("");
+  // The unavailable widget the Library is choosing a new source for.
+  const [relink, setRelink] = useState<{ canvas: string; card: string } | null>(null);
   const [earlierTarget, setEarlierTarget] = useState<{
     source?: string;
     thread?: string;
@@ -681,11 +683,11 @@ function Desk({
   const references = Array.from(
     new Set(workReferences(visited.flatMap((r) => r.layout.cards))),
   ).sort();
+  const sources = useRef(new Map<string, Source>());
   const lookup = useWorkspaceQuery(session, {
     key: references.join(","),
-    load: () => resolveCards(workspaceId, references),
+    load: () => resolveCards(workspaceId, references, sources.current),
   });
-  const sources = useRef(new Map<string, Source>());
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
     // answer replaces the entire cache, including unavailable references.
@@ -756,9 +758,11 @@ function Desk({
         });
       if (!paths || e.pathSetChanged || paths.length) listing.schedule();
       if (
-        !paths ||
-        e.pathSetChanged ||
-        paths.some((p) => isWorkspaceVisibilityPolicyPath(p, bridge().platform))
+        activityMovesSources(
+          { ...e, ...(paths ? { paths } : {}) },
+          sources.current,
+          bridge().platform,
+        )
       )
         refs.schedule();
     });
@@ -812,6 +816,7 @@ function Desk({
     setFilter("");
     setFile("");
     setEarlierTarget(null);
+    setRelink(null);
   }
   function openFolder(next: WorkspaceSummary | null) {
     if (!next || !live.current) return;
@@ -1309,6 +1314,55 @@ function Desk({
   const ctx = current && context(current);
   const path = ctx && inkPath(ctx.folder);
   const hasInk = !!path && files.some((f) => f.kind === "file" && f.path === path);
+  // Points an unavailable widget at the source chosen in its place, such as
+  // a file renamed or moved outside dohc. The widget keeps its spot and view.
+  async function pointWidgetAt(target: { canvas: string; card: string }, chosen: Source) {
+    let reference: string;
+    try {
+      reference = await referenceFor(workspaceId, chosen);
+    } catch (cause) {
+      report("Couldn’t point the widget at " + shortName(chosen) + ".", cause, () =>
+        pointWidgetAt(target, chosen),
+      );
+      return;
+    }
+    if (!live.current) return;
+    sources.current.set(reference, chosen);
+    // The source and view a widget shows. Its place and size stay as they are.
+    const pointed = (card: WorkCard, shown: Pick<WorkCard, "reference" | "view">): WorkCard => {
+      const { view: _view, ...rest } = card;
+      return { ...rest, reference: shown.reference, ...(shown.view ? { view: shown.view } : {}) };
+    };
+    let before: WorkCard | undefined;
+    edit(target.canvas, (now) => ({
+      ...now,
+      cards: now.cards.map((card) => {
+        if (card.id !== target.card || !isWorkCard(card)) return card;
+        before = card;
+        return pointed(card, {
+          reference,
+          view: chosen.kind === "table" ? chosen.view : undefined,
+        });
+      }),
+    }));
+    if (!before) return;
+    const previous = before;
+    const undo = () =>
+      edit(target.canvas, (now) => ({
+        ...now,
+        cards: now.cards.map((card) =>
+          card.id === previous.id && isWorkCard(card) && card.reference === reference
+            ? pointed(card, previous)
+            : card,
+        ),
+      }));
+    // Undo would close an app the person may have started using, without
+    // the warning Remove gives, so an app keeps its place.
+    notice(
+      "Changed the widget to " + shortName(chosen) + ".",
+      chosen.kind === "app" ? undefined : undo,
+    );
+  }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
   const showingAgents = section === "agents" || section === "add-agent";
   function settingsTitle() {
@@ -1728,10 +1782,20 @@ function Desk({
                           <LockKeyhole />
                           <p>
                             This item is unavailable. Check its location and access, then try again.
-                            Removing this widget leaves the source in place.
+                            If it was renamed or moved, choose it again. Removing this widget leaves
+                            the source in place.
                           </p>
                           <button className="cv-btn" onClick={lookup.retry}>
                             Try again
+                          </button>
+                          <button
+                            className="cv-btn"
+                            onClick={() => {
+                              show("add");
+                              setRelink({ canvas, card: p.id });
+                            }}
+                          >
+                            Choose again
                           </button>
                         </>
                       )}
@@ -2119,13 +2183,28 @@ function Desk({
           )}
           {ctx && (sheet === "add" || sheet === "find" || sheet === "file") && (
             <CanvasAdd
-              ctx={ctx}
+              ctx={
+                relink
+                  ? {
+                      ...ctx,
+                      // The first source chosen replaces the widget. Any more,
+                      // such as other files copied from the device, are placed.
+                      open: (chosen, at, intent) => {
+                        const [one, ...rest] = Array.isArray(chosen) ? chosen : [chosen];
+                        close();
+                        if (one) void pointWidgetAt(relink, one);
+                        if (rest.length) ctx.open(rest, at, intent);
+                      },
+                    }
+                  : ctx
+              }
+              noRoom={!!relink}
               close={close}
               initialSection={quick}
               search={sheet === "find"}
               deletedFolders={deletedFolders}
               onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
-              onBrowseFiles={browseFiles}
+              {...(relink ? {} : { onBrowseFiles: browseFiles })}
               filePath={file || undefined}
               preview={(path) => (
                 <CanvasFile ctx={ctx} path={path} revision={changedFiles[path] ?? 0} />

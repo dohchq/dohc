@@ -34,43 +34,46 @@ export function createDescribeWorkReferencesHandler<
       const activeVersionId = (await adapter.getActiveVersion({ workspaceId }))?.id ?? null;
       if (agent && !activeVersionId)
         return references.map((reference) => workReferenceView(reference, null));
-      const found = await Promise.all(
-        references.map(async (reference) => {
-          const resolution = await adapter.resolveWorkReference({
-            workspaceId,
-            reference,
-            signal: operation.signal,
-          });
-          const isData =
-            resolution?.status === "found" &&
-            resolution.state !== "deleted" &&
-            (resolution.target.kind === "transactionalCollection" ||
-              resolution.target.kind === "transactionalRecord");
-          const datasetPath = isData
-            ? await datasetPathOf(
-                adapter,
-                workspaceId,
-                resolution.target.datasetId,
-                operation.signal,
-              )
-            : null;
-          const view = workReferenceView(reference, resolution, datasetPath, activeVersionId);
-          if (!agent) return view;
-          // A message can include a private conversation link. This lookup only
-          // gives agents addresses for apps and Data Collections the owner holds.
-          const path =
-            view.open?.to === "data"
-              ? view.open.datasetPath
-              : view.open?.to === "app"
-                ? view.open.path
-                : null;
-          return path &&
-            !isSharedWithMePath(path) &&
-            validateUserReadPath(path, { platform: process.platform }).ok
-            ? view
-            : workReferenceView(reference, null);
-        }),
+      // A reference that fails to resolve shows as unavailable on its own,
+      // so one broken source doesn't hide every widget. When all fail, as
+      // when the engine stops, the lookup fails and callers keep what they had.
+      const settled = await Promise.allSettled(references.map(describe));
+      const failed = settled.find((result) => result.status === "rejected");
+      if (failed && (operation.signal.aborted || settled.every((r) => r.status === "rejected")))
+        throw failed.reason;
+      const found = settled.map((result, i) =>
+        result.status === "fulfilled" ? result.value : workReferenceView(references[i]!, null),
       );
+      async function describe(reference: string) {
+        const resolution = await adapter.resolveWorkReference({
+          workspaceId,
+          reference,
+          signal: operation.signal,
+        });
+        const isData =
+          resolution?.status === "found" &&
+          resolution.state !== "deleted" &&
+          (resolution.target.kind === "transactionalCollection" ||
+            resolution.target.kind === "transactionalRecord");
+        const datasetPath = isData
+          ? await datasetPathOf(adapter, workspaceId, resolution.target.datasetId, operation.signal)
+          : null;
+        const view = workReferenceView(reference, resolution, datasetPath, activeVersionId);
+        if (!agent) return view;
+        // A message can include a private conversation link. This lookup only
+        // gives agents addresses for apps and Data Collections the owner holds.
+        const path =
+          view.open?.to === "data"
+            ? view.open.datasetPath
+            : view.open?.to === "app"
+              ? view.open.path
+              : null;
+        return path &&
+          !isSharedWithMePath(path) &&
+          validateUserReadPath(path, { platform: process.platform }).ok
+          ? view
+          : workReferenceView(reference, null);
+      }
       if (agent && (await adapter.getActiveVersion({ workspaceId }))?.id !== activeVersionId)
         throw new Error("The workspace version changed. Read the links again.");
       return found;
