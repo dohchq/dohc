@@ -73,7 +73,7 @@ function unusable(path: string, text: string | null, problem: string): UserSetti
     result: {
       settings: DEFAULT_USER_SETTINGS,
       source: "recovered",
-      warning: `dohc could not use ${path}: ${problem}. Fix the file, or select Reset user in Advanced to replace it.`,
+      warning: `dohc could not use ${path}: ${problem}. Fix the file, then try again.`,
     },
   };
 }
@@ -391,7 +391,7 @@ export async function orderUserSettingsAgents(
   throw new Error(`dohc did not save settings because ${path} kept changing. Try again.`);
 }
 
-/** Replaces the whole file. Reset user settings is the one caller. */
+/** Replaces the whole file. */
 export async function replaceUserSettingsFile(
   dir: string,
   settings: StoredUserSettings,

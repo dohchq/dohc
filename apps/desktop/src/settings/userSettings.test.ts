@@ -405,7 +405,7 @@ describe("desktop user settings store", () => {
     await expect(
       writeUserSettingsFile(root, DEFAULT_USER_SETTINGS, DEFAULT_USER_SETTINGS),
     ).rejects.toThrow(
-      `dohc did not save settings. dohc could not use ${path}: it is not valid JSON. Fix the file, or select Reset user in Advanced to replace it.`,
+      `dohc did not save settings. dohc could not use ${path}: it is not valid JSON. Fix the file, then try again.`,
     );
     expect(await readFile(path, "utf8")).toBe('{ "appearance": ');
     await replaceUserSettingsFile(root, DEFAULT_USER_SETTINGS);
