@@ -906,7 +906,7 @@ import {
   type WorkspaceActivityScope,
 } from "./ipc/workspaceActivityBroadcast";
 import { WorkspaceFileListingCache } from "./workspaces/workspaceFileListingCache";
-import { probeRelayWorkspace } from "./workspaces/relayWorkspaceProbe";
+import { fetchRelayKeyEnvelope, probeRelayWorkspace } from "./workspaces/relayWorkspaceProbe";
 import {
   relayOpenConfiguration,
   type EngineRelayWorkspaceClient,
@@ -11078,6 +11078,7 @@ function registerIpcHandlers(): AgentDoors {
     readdir,
     mkdir,
     probeRelayWorkspace,
+    fetchRelayKeyEnvelope,
     createJoinedWorkspace,
     bootstrapJoinedWorkspace,
     refreshNativeWorkspaceSurfaces,

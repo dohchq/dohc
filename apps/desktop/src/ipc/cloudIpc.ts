@@ -43,13 +43,16 @@ import type { createReceivedShareEngineAccess } from "../workspaces/receivedShar
 import type { EngineRelayWorkspaceClient } from "../workspaces/engineRelayClient";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
 import type { createJoinedWorkspaceRunner } from "../workspaces/createJoinedWorkspace";
-import type { probeRelayWorkspace } from "../workspaces/relayWorkspaceProbe";
+import type { fetchRelayKeyEnvelope, probeRelayWorkspace } from "../workspaces/relayWorkspaceProbe";
 import type {
   readWorkspaceSecretState,
   readWorkspaceDataKeyForEnrollment,
   WorkspaceSecretState,
 } from "../workspaces/workspaceSecretEnrollmentState";
-import type { enrollWorkspaceKeyEnvelope } from "../workspaces/workspaceKeyEnvelopeEnrollment";
+import {
+  verifyWorkspacePassphrase,
+  type enrollWorkspaceKeyEnvelope,
+} from "../workspaces/workspaceKeyEnvelopeEnrollment";
 import type { bootstrapJoinedWorkspace } from "../workspaces/workspaceJoinEnrollment";
 import { SecretFileStoreError, type installWorkspaceDataKey } from "../workspaces/workspaceDataKey";
 
@@ -131,6 +134,7 @@ export function registerCloudIpcHandlers<
   readdir(rootPath: string): Promise<string[]>;
   mkdir(rootPath: string, options: { recursive: true }): Promise<unknown>;
   probeRelayWorkspace: typeof probeRelayWorkspace;
+  fetchRelayKeyEnvelope?: typeof fetchRelayKeyEnvelope;
   createJoinedWorkspace: ReturnType<typeof createJoinedWorkspaceRunner>;
   bootstrapJoinedWorkspace: typeof bootstrapJoinedWorkspace;
   refreshNativeWorkspaceSurfaces(): void;
@@ -179,6 +183,7 @@ export function registerCloudIpcHandlers<
     readdir,
     mkdir,
     probeRelayWorkspace,
+    fetchRelayKeyEnvelope,
     createJoinedWorkspace,
     bootstrapJoinedWorkspace,
     refreshNativeWorkspaceSurfaces,
@@ -445,10 +450,6 @@ export function registerCloudIpcHandlers<
         "Choose an empty folder. The synced workspace's files will be placed inside it.",
       );
     }
-    if (confirmNewWorkspaceFolder && !(await confirmNewWorkspaceFolder(rootPath, event))) {
-      throw cloudSyncFolderCancelledError();
-    }
-
     const relay = { baseUrl: credentials.relayUrl, token: credentials.token };
     let probe: RelayWorkspaceBootstrapResult;
     try {
@@ -461,6 +462,19 @@ export function registerCloudIpcHandlers<
           "That workspace has not synced anything yet. Check that sync is on for it on the other computer, then try again.",
         );
       }
+      // Validate any protected-file passphrase before folder confirmation or
+      // mkdir so a missing or mistyped passphrase never writes files or burns
+      // the chosen empty folder.
+      const envelopeJson = fetchRelayKeyEnvelope
+        ? await fetchRelayKeyEnvelope({ workspaceId: parsed.workspaceId, relay })
+        : null;
+      if (envelopeJson !== null) {
+        await verifyWorkspacePassphrase({
+          workspaceId: parsed.workspaceId,
+          envelopeJson,
+          passphrase: input.passphrase,
+        });
+      }
     } catch (error) {
       if (error instanceof RelayWorkspaceUnavailableError) {
         throw new Error(
@@ -471,6 +485,9 @@ export function registerCloudIpcHandlers<
         throw new Error("Your server session expired. Sign in again, then try again.");
       }
       throw error;
+    }
+    if (confirmNewWorkspaceFolder && !(await confirmNewWorkspaceFolder(rootPath, event))) {
+      throw cloudSyncFolderCancelledError();
     }
 
     // The bootstrap binds the engine's relay client, and a join can start

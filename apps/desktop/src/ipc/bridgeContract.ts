@@ -1720,6 +1720,9 @@ const SYNC_STATUS_BASE_FIELDS = {
   // computer's protected files need a passphrase before other computers can
   // open them.
   protectedFiles: z.enum(["locked", "need-passphrase"]).optional(),
+  // True once a relay check confirmed a key envelope exists for this workspace's
+  // local secret key. Omitted before the check runs or when no key exists.
+  protectedFilesConfirmed: z.boolean().optional(),
   outsideWriteCopies: z.array(z.tuple([z.string(), z.string(), z.string()])).optional(),
   outsideWriteCopyReadError: z.string().nullable().optional(),
   // A protected file's change a sync replaced, kept on this computer, as

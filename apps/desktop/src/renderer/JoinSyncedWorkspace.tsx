@@ -180,10 +180,13 @@ export function JoinSyncedWorkspace(
       const required = /passphrase required to unlock synced secrets/i.test(message);
       const wrong = /^Passphrase could not\b/u.test(message);
       if (required || wrong) {
-        // Either way the attempt filled this folder, so the retry needs another.
+        // Pre-flight checks run before any file is written, so the user retries
+        // in the same folder. Only a post-mkdir race leaves files behind.
         setNeedsPassphrase(true);
-        setUsedFolder(folder);
-        setFolder(null);
+        if (/Files stay in /u.test(message)) {
+          setUsedFolder(folder);
+          setFolder(null);
+        }
         setFieldErrors({ passphrase: wrong ? WRONG_PASSPHRASE_ERROR : PASSPHRASE_ERROR });
         // Selected, so typing replaces the passphrase that failed.
         passphraseField.current?.focus();

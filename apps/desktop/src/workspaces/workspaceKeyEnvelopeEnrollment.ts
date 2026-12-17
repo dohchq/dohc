@@ -81,28 +81,40 @@ async function protect(input: {
   await uploadReplacingCurrentEnvelope(input.transport, envelopeJson, keyCheck);
 }
 
+async function unwrapForWorkspace(input: {
+  workspaceId: string;
+  envelopeJson: string;
+  passphrase: string | undefined;
+}): Promise<Buffer> {
+  if (!input.passphrase) throw new Error("Passphrase required to unlock synced secrets.");
+  try {
+    return await unwrapWorkspaceDataKey({
+      envelopeJson: input.envelopeJson,
+      passphrase: input.passphrase,
+      workspaceId: input.workspaceId,
+    });
+  } catch (error) {
+    if (error instanceof SecretKeyEnvelopeError)
+      throw new Error("Passphrase could not unlock synced secrets.");
+    throw error;
+  }
+}
+
+export async function verifyWorkspacePassphrase(input: {
+  workspaceId: string;
+  envelopeJson: string;
+  passphrase: string | undefined;
+}): Promise<void> {
+  (await unwrapForWorkspace(input)).fill(0);
+}
+
 async function unlock(input: {
   workspaceId: string;
   envelopeJson: string;
   passphrase: string | undefined;
   installDataKey: (dataKey: Buffer) => Promise<void>;
 }): Promise<void> {
-  if (!input.passphrase) {
-    throw new Error("Passphrase required to unlock synced secrets.");
-  }
-  let unwrapped: Buffer;
-  try {
-    unwrapped = await unwrapWorkspaceDataKey({
-      envelopeJson: input.envelopeJson,
-      passphrase: input.passphrase,
-      workspaceId: input.workspaceId,
-    });
-  } catch (error) {
-    if (error instanceof SecretKeyEnvelopeError) {
-      throw new Error("Passphrase could not unlock synced secrets.");
-    }
-    throw error;
-  }
+  const unwrapped = await unwrapForWorkspace(input);
   try {
     await input.installDataKey(unwrapped);
   } finally {

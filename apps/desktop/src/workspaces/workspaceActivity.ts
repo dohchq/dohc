@@ -321,6 +321,9 @@ export function createWorkspaceActivity(
       recoveryUnavailable: w?.recoveryUnavailable ?? false,
       ...(w?.secretKeyUnavailable ? { secretKeyUnavailable: w.secretKeyUnavailable } : {}),
       ...(w?.protectedFiles ? { protectedFiles: w.protectedFiles } : {}),
+      ...(w?.protectedFilesChecked && w.protectedFiles === null
+        ? { protectedFilesConfirmed: true }
+        : {}),
       ...(w && w.outsideWriteCopies !== null
         ? {
             outsideWriteCopies: w.outsideWriteCopies.map(

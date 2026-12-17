@@ -7,7 +7,7 @@ import {
   NO_PASSPHRASE_YET,
   OTHER_KEY_PROTECTS,
 } from "@dohc/security-contract/secret-passphrase";
-import type { CloudStatusResult } from "../../ipc/bridgeContract";
+import type { CloudStatusResult, SyncStatusResult } from "../../ipc/bridgeContract";
 import { listAgents, type DesktopUserSettings } from "../../settings/userSettings";
 import { canonicalCloudOrigin } from "../../workspaces/cloudConfiguration";
 import { buildSyncCode } from "../../workspaces/syncCode";
@@ -60,6 +60,9 @@ export type CloudSettings = {
   // The server stopped accepting this computer's sign-in, which only the
   // workspace's sync status knows: the saved session still matches.
   signInExpired?: boolean;
+  // Sync status's protected-file need and confirmation from the relay check.
+  protectedFiles?: SyncStatusResult["protectedFiles"];
+  protectedFilesConfirmed?: boolean;
   // Signs in again to the same server, with no Disconnect first.
   onSignInAgain?: () => void;
   // The same guard as onChanged applies.
@@ -98,6 +101,7 @@ export function CloudSyncSettings(props: {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [passphrasePurpose, setPassphrasePurpose] = useState<PassphrasePurpose | null>(null);
   const [passphrase, setPassphrase] = useState("");
+  const [localProtectedConfirmed, setLocalProtectedConfirmed] = useState(false);
   // Bumped on a workspace switch and when the page closes, so an answer that
   // arrives after either paints nothing here.
   const requests = useRequestSequence([props.workspaceId]);
@@ -112,6 +116,7 @@ export function CloudSyncSettings(props: {
     setSyncError(null);
     setPassphrasePurpose(null);
     setPassphrase("");
+    setLocalProtectedConfirmed(false);
   }, [props.workspaceId]);
   useEffect(() => setChanged(null), [status, props.workspaceId]);
   useEffect(() => {
@@ -121,6 +126,7 @@ export function CloudSyncSettings(props: {
     setSyncError(null);
     setPassphrasePurpose(null);
     setPassphrase("");
+    setLocalProtectedConfirmed(false);
   }, [signedOut]);
 
   const sync: WorkspaceSync = changed ?? {
@@ -196,6 +202,7 @@ export function CloudSyncSettings(props: {
           workspaceSecretState:
             purpose === "unlock" ? "protected-key-present" : sync.workspaceSecretState,
         });
+        if (purpose !== null) setLocalProtectedConfirmed(true);
         setPassphrasePurpose(null);
         setPassphrase("");
       }
@@ -212,11 +219,16 @@ export function CloudSyncSettings(props: {
         return;
       }
       if (here() && /passphrase/i.test(message)) {
-        setPassphrasePurpose(/unlock/i.test(message) ? "unlock" : "protect");
+        const nextPurpose = /unlock/i.test(message) ? "unlock" : "protect";
+        setPassphrasePurpose(nextPurpose);
+        // When enabling sync triggered the prompt before the user saw a field,
+        // open the form cleanly instead of showing a premature validation error.
         setSyncError(
-          /could not/i.test(message)
-            ? "That passphrase could not unlock synced secrets."
-            : PASSPHRASE_TOO_SHORT,
+          purpose === null && /passphrase required/i.test(message)
+            ? null
+            : /could not/i.test(message)
+              ? "That passphrase could not unlock synced secrets."
+              : PASSPHRASE_TOO_SHORT,
         );
         return;
       }
@@ -455,11 +467,24 @@ export function CloudSyncSettings(props: {
           {passphrasePurpose !== null || secretState !== "none" ? (
             <ProtectedFilesRow
               secretState={secretState}
+              protectedFiles={localProtectedConfirmed ? undefined : props.cloud.protectedFiles}
+              protectedFilesConfirmed={
+                localProtectedConfirmed || props.cloud.protectedFilesConfirmed === true
+              }
+              workspaceSynced={sync.workspaceSynced}
               purpose={passphrasePurpose}
               passphrase={passphrase}
               error={syncError}
               busy={syncBusy !== null}
-              onStart={setPassphrasePurpose}
+              onStart={(next) => {
+                setSyncError(null);
+                setPassphrasePurpose(next);
+              }}
+              onCancel={() => {
+                setPassphrasePurpose(null);
+                setPassphrase("");
+                setSyncError(null);
+              }}
               onPassphrase={setPassphrase}
               onSubmit={() => {
                 // Try again asked for the passphrase; the form goes once it unlocks.
@@ -517,11 +542,15 @@ function SyncPausedLine(props: {
 // Protect and Unlock, and the passphrase field either one opens.
 export function ProtectedFilesRow(props: {
   secretState: WorkspaceSync["workspaceSecretState"];
+  protectedFiles?: SyncStatusResult["protectedFiles"];
+  protectedFilesConfirmed?: boolean;
+  workspaceSynced?: boolean;
   purpose: PassphrasePurpose | null;
   passphrase: string;
   error: string | null;
   busy: boolean;
   onStart: (purpose: PassphrasePurpose) => void;
+  onCancel?: () => void;
   onPassphrase: (passphrase: string) => void;
   onSubmit: () => void;
 }) {
@@ -535,16 +564,34 @@ export function ProtectedFilesRow(props: {
   const [refused, setRefused] = useState<PassphrasePurpose | null>(null);
   if (refused !== null && refused !== props.purpose) setRefused(null);
   const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (props.purpose !== null) input.current?.focus();
+  }, [props.purpose]);
   const errorId = useId();
   const error =
     (refused === null ? null : refused === "protect" ? PASSPHRASE_TOO_SHORT : PASSPHRASE_EMPTY) ??
     props.error;
+  const needPassphrase = props.protectedFiles === "need-passphrase";
+  const confirmedProtected =
+    !needPassphrase &&
+    props.secretState === "protected-key-present" &&
+    props.protectedFilesConfirmed === true;
+  const settingFirst = needPassphrase || props.workspaceSynced === false;
+  const ProtectButton = needPassphrase ? PrimaryButton : SecondaryButton;
   const hint =
     !left || !props.passphrase
       ? null
       : props.purpose === "protect" && tooShort
         ? PASSPHRASE_TOO_SHORT
         : `Press ${props.purpose === "protect" ? "Protect" : "Unlock"} to use this passphrase.`;
+  const idleDescription =
+    props.secretState === "protected-key-missing" || props.protectedFiles === "locked"
+      ? "Protected files from your other computers wait until you unlock them."
+      : needPassphrase
+        ? "Protected files such as .env stay on this computer until you set a passphrase."
+        : confirmedProtected
+          ? "Protected with a passphrase. Other computers use it to unlock files such as .env."
+          : undefined;
   return (
     <SettingRow
       title="Protected files"
@@ -559,8 +606,14 @@ export function ProtectedFilesRow(props: {
             {hint}
           </span>
         ) : props.purpose === "protect" ? (
-          <span data-testid="cloud-sync-replace-warning">{REPLACES_PASSPHRASE}</span>
-        ) : undefined
+          settingFirst ? (
+            `Choose a passphrase of at least ${MIN_SECRET_PASSPHRASE_LENGTH} characters so your other computers can open protected files.`
+          ) : (
+            <span data-testid="cloud-sync-replace-warning">{REPLACES_PASSPHRASE}</span>
+          )
+        ) : (
+          idleDescription
+        )
       }
     >
       {props.purpose !== null ? (
@@ -611,14 +664,25 @@ export function ProtectedFilesRow(props: {
                 ? "Unlocking…"
                 : "Unlock"}
           </PrimaryButton>
+          {props.onCancel ? (
+            <SecondaryButton
+              type="button"
+              data-testid="cloud-sync-passphrase-cancel"
+              disabled={props.busy}
+              onClick={props.onCancel}
+            >
+              Cancel
+            </SecondaryButton>
+          ) : null}
         </form>
       ) : props.secretState === "protected-key-present" ? (
-        <SecondaryButton
-          data-testid="cloud-protect-secrets"
-          onClick={() => props.onStart("protect")}
-        >
-          Protect with a passphrase
-        </SecondaryButton>
+        <ProtectButton data-testid="cloud-protect-secrets" onClick={() => props.onStart("protect")}>
+          {needPassphrase
+            ? "Set passphrase"
+            : confirmedProtected
+              ? "Change passphrase"
+              : "Protect with a passphrase"}
+        </ProtectButton>
       ) : (
         <SecondaryButton data-testid="cloud-unlock-secrets" onClick={() => props.onStart("unlock")}>
           Unlock protected files

@@ -27,6 +27,8 @@ import { workspaceWriteRefusal } from "../workspaces/shareWriteGate";
 import { chatShareSessionKey } from "../mainChatIpcHandlers";
 import { buildSyncCode } from "../workspaces/syncCode";
 import { deferred } from "../testing/deferred";
+import { wrapWorkspaceDataKey } from "@dohc/security-contract/secret-key-envelope";
+import { randomBytes } from "node:crypto";
 
 const credentials: CloudCredentials = {
   serverUrl: "https://account.example.test",
@@ -159,6 +161,14 @@ async function harness() {
   const probe = vi.fn<Dependencies["probeRelayWorkspace"]>(async () => {
     steps.push("probe");
     return { hasContent: true, identity: { replicationEpoch: "epoch", streamIdentity: "stream" } };
+  });
+  const fetchKeyEnvelope = vi.fn<NonNullable<Dependencies["fetchRelayKeyEnvelope"]>>(async () => {
+    steps.push("key-envelope");
+    return null;
+  });
+  const confirmFolder = vi.fn<NonNullable<Dependencies["confirmNewWorkspaceFolder"]>>(async () => {
+    steps.push("confirm-folder");
+    return true;
   });
   const readdir = vi.fn(async (_root: string) => [] as string[]);
   const mkdir = vi.fn(async () => {
@@ -337,9 +347,11 @@ async function harness() {
     sendCollectionsUp: sendUp,
     sendCollectionsUpLater: sendUpLater,
     usableRoot: roots.usableRoot,
+    confirmNewWorkspaceFolder: confirmFolder,
     readdir,
     mkdir,
     probeRelayWorkspace: probe,
+    fetchRelayKeyEnvelope: fetchKeyEnvelope,
     createJoinedWorkspace,
     bootstrapJoinedWorkspace: bootstrap,
     refreshNativeWorkspaceSurfaces: () => {
@@ -391,6 +403,8 @@ async function harness() {
     bootstrap,
     installDataKey,
     probe,
+    fetchKeyEnvelope,
+    confirmFolder,
     readdir,
     mkdir,
     bindRelay,
@@ -608,6 +622,49 @@ describe("registered cloud handlers", () => {
     expect(h.probe).not.toHaveBeenCalled();
     expect(h.mkdir).not.toHaveBeenCalled();
     expect(h.createFolder).not.toHaveBeenCalled();
+  });
+
+  it("validates protected-file passphrase before confirming or creating the join folder", async () => {
+    const h = await harness();
+    const { envelopeJson } = await wrapWorkspaceDataKey({
+      dataKey: randomBytes(32),
+      passphrase: "correct join passphrase",
+      workspaceId: "joined",
+    });
+    h.fetchKeyEnvelope.mockImplementation(async () => {
+      h.steps.push("key-envelope");
+      return envelopeJson;
+    });
+
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
+      /^Passphrase required to unlock synced secrets\.$/u,
+    );
+    expect(h.confirmFolder).not.toHaveBeenCalled();
+    expect(h.mkdir).not.toHaveBeenCalled();
+    expect(h.createFolder).not.toHaveBeenCalled();
+
+    await expect(
+      h.invoke(CHANNELS.cloudJoinWorkspace, { ...h.joinPayload, passphrase: "wrong passphrase" }),
+    ).rejects.toThrow(/^Passphrase could not unlock synced secrets\.$/u);
+    expect(h.confirmFolder).not.toHaveBeenCalled();
+    expect(h.mkdir).not.toHaveBeenCalled();
+    expect(h.createFolder).not.toHaveBeenCalled();
+
+    h.steps.length = 0;
+    await expect(
+      h.invoke(CHANNELS.cloudJoinWorkspace, {
+        ...h.joinPayload,
+        passphrase: "correct join passphrase",
+      }),
+    ).resolves.toMatchObject({ workspace: { workspaceId: "joined" } });
+    expect(h.steps.slice(0, 6)).toEqual([
+      "probe",
+      "key-envelope",
+      "confirm-folder",
+      "mkdir",
+      "mark",
+      "create",
+    ]);
   });
 });
 
