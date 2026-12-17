@@ -1727,6 +1727,102 @@ describe("chatDispatchService", () => {
           },
         },
       ]);
+
+      // Resuming resets the budget window so multiple subsequent runs succeed without re-pausing on the next turn.
+      fixture.now.value += 1_000;
+      await fixture.service.resumeThreadDispatch(WORKSPACE_ID, conversation);
+      expect(fixture.spawnCalls).toHaveLength(1);
+      fixture.spawnCalls[0]!.process.emitExit(0);
+      await vi.waitFor(() => {
+        expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(false);
+      });
+      await askAgain(fixture);
+      expect(fixture.spawnCalls).toHaveLength(2);
+      expect(await fixture.dispatch.threadDispatchPaused(WORKSPACE_ID, conversation)).toBe(false);
+    });
+
+    it("exempts direct owner messages in a private canvas Room while still budgeting app messages there", async () => {
+      const fixture = await createFixture();
+      fixture.serviceOptions.roomWorkspace = () => ({});
+      const roomFolder = "canvas-11111111-1111-4111-8111-111111111111";
+      const channel = await fixture.chat.createChannel({
+        workspaceId: WORKSPACE_ID,
+        kind: "channel",
+        name: "Studio",
+        type: "chat",
+        folderPath: roomFolder,
+      });
+      const started = await fixture.chat.startChannelThread({
+        authorActorKey: null,
+        workspaceId: WORKSPACE_ID,
+        channelId: channel.id,
+        lane: "chat",
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "user_local",
+        body: "Owner turn 0",
+      });
+      const threadId = started.thread.id;
+      for (let index = 0; index < CHAT_DISPATCH_BUDGET_MAX; index += 1) {
+        const messageId =
+          index === 0
+            ? started.message.id
+            : (
+                await fixture.chat.sendMessage({
+                  authorActorKey: null,
+                  workspaceId: WORKSPACE_ID,
+                  threadId,
+                  author: { kind: "human", displayName: "Sam" },
+                  authorUserId: "user_local",
+                  body: `Owner turn ${index}`,
+                })
+              ).id;
+        await fixture.dispatch.recordTrigger({
+          workspaceId: WORKSPACE_ID,
+          triggerMessageId: messageId,
+          threadId,
+          agentId: "default",
+        });
+        const claim = await fixture.dispatch.claimNextPending(WORKSPACE_ID, {
+          agentId: "default",
+          command: "seed-runner",
+        });
+        if (!claim) throw new Error("Expected a seeded claim.");
+        await fixture.dispatch.completeRun({ runId: claim.run.runId, exitCode: 0 });
+      }
+
+      // Direct owner message past CHAT_DISPATCH_BUDGET_MAX runs immediately without pausing.
+      await fixture.chat.sendMessage({
+        authorActorKey: null,
+        workspaceId: WORKSPACE_ID,
+        threadId,
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "user_local",
+        wakeAgentIds: ["default"],
+        body: "Keep building.",
+      });
+      await activate(fixture);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.spawnCalls).toHaveLength(1);
+      expect(await fixture.dispatch.threadDispatchPaused(WORKSPACE_ID, threadId)).toBe(false);
+      fixture.spawnCalls[0]!.process.emitExit(0);
+      await vi.waitFor(() => {
+        expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(false);
+      });
+
+      // An app-originated message in the same Room is still subject to the budget.
+      await fixture.chat.sendMessage({
+        authorActorKey: null,
+        workspaceId: WORKSPACE_ID,
+        threadId,
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "user_local",
+        origin: "app",
+        wakeAgentIds: ["default"],
+        body: "Automated app ask",
+      });
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.spawnCalls).toHaveLength(1);
+      expect(await fixture.dispatch.threadDispatchPaused(WORKSPACE_ID, threadId)).toBe(true);
     });
   });
 

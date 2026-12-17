@@ -160,11 +160,14 @@ function openCodeRunEnvironment(
 // Git can't say.
 const OPENCODE_WORKSPACE_SETTINGS = [".opencode", "opencode.json", "opencode.jsonc"] as const;
 
-// Refuses a run while OpenCode could find any of them, up to the drive's root,
-// since a shared parent workspace could supply one too. OpenCode's installer
-// keeps its own files in the home folder's .opencode, which is the person's,
-// unless the workspace sits inside it.
-function refuseOpenCodeSettings(rootPath: string, agentName: string): void {
+// Refuses a run while OpenCode would load project settings from the workspace
+// folder itself (synced or cloned files could supply plugins). For read-only
+// automation runs, also walk ancestor folders up to the drive's root; for
+// owner-initiated runs, stop at the workspace root so personal opencode.json*
+// files in parent directories don't block the run. OpenCode's installer keeps
+// its own files in the home folder's .opencode, which is the person's, unless
+// the workspace sits inside it.
+function refuseOpenCodeSettings(rootPath: string, agentName: string, walkAncestors: boolean): void {
   const root = resolve(rootPath);
   const installed = join(homedir(), ".opencode");
   const insideInstalled = !relative(installed, root).startsWith("..");
@@ -182,7 +185,7 @@ function refuseOpenCodeSettings(rootPath: string, agentName: string): void {
         `dohc did not start ${agentName}. OpenCode would load \`${folder === root ? name : path}\` and the plugins it names. Move it to use OpenCode here.`,
       );
     }
-    if (dirname(folder) === folder) return;
+    if (!walkAncestors || dirname(folder) === folder) return;
   }
 }
 
@@ -282,7 +285,7 @@ function openCodeThreads(
 export const openCodeDriver: AgentToolDriver = {
   // OpenCode gets dohc's MCP server and its rules through its environment.
   async launch(run) {
-    refuseOpenCodeSettings(run.rootPath, run.agentName);
+    refuseOpenCodeSettings(run.rootPath, run.agentName, run.readOnly);
     const scrubbed = withoutRelativeOpenCodeConfig(run.env);
     const editFolder = run.readOnly ? "" : await openCodeEditFolder(run.rootPath, scrubbed);
     const env = { ...scrubbed, ...openCodeRunEnvironment(run, editFolder) };
@@ -314,7 +317,7 @@ export const openCodeDriver: AgentToolDriver = {
         : {}),
       // Again, as close to the start as dohc can: sync may have added one since.
       // OpenCode reads them a moment later, so a narrow gap remains.
-      beforeSpawn: () => refuseOpenCodeSettings(run.rootPath, run.agentName),
+      beforeSpawn: () => refuseOpenCodeSettings(run.rootPath, run.agentName, run.readOnly),
     };
   },
 

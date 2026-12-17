@@ -567,8 +567,9 @@ const LISTED_CAPABILITIES = {
   "work.link.resolve": capability(
     "Find the message a work link names, in the window's workspace or another on the link's server.",
   ),
-  "canvas.read": capability("Read the canvas of the current private Room run."),
-  "canvas.widget.place": capability("Place an app or list in the current private Room.", {
+  "canvas.list": capability("List non-deleted canvases in the owning home."),
+  "canvas.read": capability("Read a canvas in the owning home."),
+  "canvas.widget.place": capability("Place an app or list on a canvas in the owning home.", {
     mcp: { owner: ["dohc_place_widget"] },
   }),
   "work.reference.make": capability(

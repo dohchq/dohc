@@ -4,6 +4,7 @@ export function AgentMcpConfig(props: {
   config: string | null;
   unavailable: string | null;
   copyTestId: string;
+  getText?: () => string | null | Promise<string | null>;
 }) {
   return (
     <>
@@ -14,7 +15,7 @@ export function AgentMcpConfig(props: {
           size="button"
           testId={props.copyTestId}
           disabled={props.config === null}
-          getText={() => props.config}
+          getText={props.getText ?? (() => props.config)}
         />
       </div>
       {props.config !== null ? (

@@ -42,7 +42,6 @@ import {
 } from "../../settings/userSettings";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
-import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { AgentMcpConfig, MCP_SETUP } from "./AgentMcpConfig";
 import { RetryRow, SecondaryButton } from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
@@ -760,7 +759,6 @@ export function AgentPage(props: {
   const { agent, onChange } = props;
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState<"timeout" | "command" | null>(null);
-  const [confirmShell, setConfirmShell] = useState(false);
   const runLabelId = useId();
   const launched = agent.launch !== undefined;
   // dohc forwards to this agent's own thread and never starts it.
@@ -958,11 +956,7 @@ export function AgentPage(props: {
                               : "Runs no commands"
                         }
                         checked={agent.allowShell === true}
-                        onChange={(on) =>
-                          on
-                            ? setConfirmShell(true)
-                            : onChange(({ allowShell: _off, ...current }) => current)
-                        }
+                        onChange={(on) => onChange((current) => ({ ...current, allowShell: on }))}
                       />
                     </span>
                   </PageRow>
@@ -1011,26 +1005,6 @@ export function AgentPage(props: {
               </span>
             </PageRow>
           </div>
-          {confirmShell ? (
-            <ConfirmDialog
-              title={`Let ${agent.name} run any command?`}
-              icon={SquareTerminal}
-              confirmLabel="Allow commands"
-              onCancel={() => setConfirmShell(false)}
-              onConfirm={() => {
-                setConfirmShell(false);
-                onChange((current) => ({ ...current, allowShell: true }));
-              }}
-              testId="allow-shell-dialog"
-              cancelTestId="allow-shell-cancel"
-              confirmTestId="allow-shell-confirm"
-            >
-              <p>
-                It runs them without asking, with your access to this computer. What it reads in
-                chats and files can steer them, and dohc cannot undo them.
-              </p>
-            </ConfirmDialog>
-          ) : null}
         </>
       ) : (
         <>

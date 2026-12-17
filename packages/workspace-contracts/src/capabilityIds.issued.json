@@ -79,6 +79,7 @@
   "automation.schedule.run",
   "automation.switch",
   "browser.view",
+  "canvas.list",
   "canvas.read",
   "canvas.widget.place",
   "capture.held.retry",

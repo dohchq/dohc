@@ -250,7 +250,9 @@ function T3CodeAllowHere(props: {
 }) {
   const { access } = props;
   const { asking } = access;
-  const [picked, setPicked] = useState<T3CodeMode | null>(access.state?.access ?? null);
+  const [picked, setPicked] = useState<T3CodeMode | null>(
+    access.state?.access ?? "auto-accept-edits",
+  );
   // Allow was pressed with no mode picked.
   const [missing, setMissing] = useState(false);
   // T3 Code's page was opened from here, so what it asks for stays in view.

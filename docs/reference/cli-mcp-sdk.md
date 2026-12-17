@@ -35,7 +35,7 @@ When an agent connects, the server sends short instructions and serves the skill
 | Category | Tools |
 | --- | --- |
 | **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_inbox_list`](#dohc_inbox_list), [`dohc_inbox_add`](#dohc_inbox_add), [`dohc_inbox_archive`](#dohc_inbox_archive), [`dohc_inbox_move`](#dohc_inbox_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
-| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_place_widget`](#dohc_place_widget), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work), [`dohc_read_canvas`](#dohc_read_canvas) |
+| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_place_widget`](#dohc_place_widget), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work), [`dohc_list_canvases`](#dohc_list_canvases), [`dohc_read_canvas`](#dohc_read_canvas) |
 | **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
 | **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_list_workspace_secrets`](#dohc_list_workspace_secrets), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
 | **Versions and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_create_version`](#dohc_create_version), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo) |
@@ -414,11 +414,12 @@ Returns `{ ok: true, operationId, undo, path, trashed, trashPath?, withoutHistor
 
 ### `dohc_place_widget`
 
-Place an existing app or list on the canvas that started this private Room run. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.
+Place an existing app or list on a canvas in this home. A private Room run targets its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.
 
 Changes the workspace, so a shared view does not offer it.
 
 - `reference`: `string`. Required.
+- `canvas`: `string`
 
 Returns `{ title, widgetId, status, link }`.
 
@@ -481,13 +482,23 @@ Work links are resolved in the owning workspace.
 
 Returns `{ links: { kind, reference, label, open, versionId? }[] }`.
 
-### `dohc_read_canvas`
+### `dohc_list_canvases`
 
-Inspect the canvas that started this private Room run. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.
+List non-deleted canvases in this home with their folder, title, widget count, and optional drawing path. Pass a folder as `canvas` to dohc_read_canvas or dohc_place_widget when a home has more than one canvas.
 
-Only the local agent running in the owning home's private Room can inspect this canvas.
+Only the owner's agents can list canvases in this home.
 
 No arguments.
+
+Returns `{ canvases: { folder, title, widgetCount, drawing? }[] }`.
+
+### `dohc_read_canvas`
+
+Inspect a canvas in this home. A private Room run reads its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.
+
+Only the owner's agents can inspect canvases in this home.
+
+- `canvas`: `string`
 
 Returns `{ title, folder, references, widgets: { id, bounds, reference }[], drawing? }`.
 
@@ -1335,9 +1346,9 @@ On Windows, dohc starts a chat agent with `NoDefaultCurrentDirectoryInExePath=1`
 
 ### `dohc canvas`
 
-Inspect and add widgets in the Room that started this agent run.
+List, inspect, and add widgets to canvases in this home.
 
-Only a local agent that a person asked in a private Room can use these commands.
+A private Room run targets its own canvas. External and owner agents can pass --canvas <folder> or omit it when this home has one canvas.
 
 #### `dohc canvas place`
 
@@ -1349,7 +1360,19 @@ Place an app or list without granting access.
 
 Use the 43 characters inside the work link from dohc chat link --path <folder>. For a list, supply --table there if needed. Repeating a placement returns the existing widget.
 
+- `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
+
 With `--json`, prints `{ schemaVersion, title, widgetId, status, link }`.
+
+#### `dohc canvas list`
+
+```sh
+dohc canvas list [options]
+```
+
+List canvases in this home.
+
+With `--json`, prints `{ schemaVersion, canvases: { folder, title, widgetCount, drawing? }[] }`.
 
 #### `dohc canvas show`
 
@@ -1357,7 +1380,9 @@ With `--json`, prints `{ schemaVersion, title, widgetId, status, link }`.
 dohc canvas show [options]
 ```
 
-Show this canvas, its Sketch and widget placements.
+Show a canvas, its Sketch and widget placements.
+
+- `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
 
 With `--json`, prints `{ schemaVersion, title, folder, references, widgets: { id, bounds, reference }[], drawing? }`.
 

@@ -673,11 +673,27 @@ it("links and resolves a record without turning a text id into a number", () => 
     references: [ref],
   });
   const dashed = "--" + "x".repeat(41);
+  const canvasFolder = "canvas-11111111-1111-4111-8111-111111111111";
+  expect(parseCliArguments(["canvas", "list"], {})).toMatchObject({ verb: "canvasList" });
   expect(parseCliArguments(["canvas", "show"], {})).toMatchObject({ verb: "canvasRead" });
+  expect(parseCliArguments(["canvas", "show", "--canvas", canvasFolder], {})).toMatchObject({
+    verb: "canvasRead",
+    canvas: canvasFolder,
+  });
   expect(parseCliArguments(["canvas", "place", "--", dashed], {})).toMatchObject({
     verb: "canvasPlace",
     reference: dashed,
   });
+  expect(
+    parseCliArguments(["canvas", "place", "--canvas", canvasFolder, "--", dashed], {}),
+  ).toMatchObject({
+    verb: "canvasPlace",
+    reference: dashed,
+    canvas: canvasFolder,
+  });
+  expect(() => parseCliArguments(["canvas", "list", "other"], {})).toThrow();
+  expect(() => parseCliArguments(["canvas", "show", "--canvas", "not-a-canvas"], {})).toThrow();
+  expect(() => parseCliArguments(["canvas", "place", ref, "--canvas", "bad"], {})).toThrow();
   expect(() => parseCliArguments(["canvas", "show", "other"], {})).toThrow();
   expect(() => parseCliArguments(["canvas", "place", "path"], {})).toThrow();
   expect(() => parseCliArguments(["canvas", "place", ref, "other"], {})).toThrow();

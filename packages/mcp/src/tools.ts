@@ -2641,7 +2641,7 @@ export async function readChat(
   };
 }
 
-export function placeWidget(ctx: ToolContext, args: { reference: string }) {
+export function placeWidget(ctx: ToolContext, args: { reference: string; canvas?: string }) {
   return requestCli(ctx, "canvasPlace", args);
 }
 

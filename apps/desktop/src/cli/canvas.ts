@@ -6,7 +6,12 @@ import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { isWorkCard, type Layout, marker, print, widgetSource } from "../canvasLayout";
 import { inkPath, isCanvasFolder } from "../canvasFolder";
 import { placeCards, widgetSize } from "../canvasPlacement";
-import { awaitingTitle, readRoomLayout } from "../workspaces/roomLayout";
+import {
+  awaitingTitle,
+  listCanvasLayouts,
+  readCanvasLayout,
+  readRoomLayout,
+} from "../workspaces/roomLayout";
 import { roomChannel, roomOf } from "../workspaces/room";
 import { HIDDEN_IN_NAMES } from "@dohc/workspace-contracts/names";
 import type { CliServerOptions, CliWorkspaceContext } from "./cliServer";
@@ -14,6 +19,8 @@ import { CliCommandError } from "./socketAdmission";
 import { editOrigin } from "./socketWriter";
 
 const roomRequired = "Ask a local agent in a private canvas Room to do this.";
+const ownerRequired = "Only the owner's agents can use canvas commands in this home.";
+const chainedRefused = "Automation-chained and self-test runs can't use canvas commands.";
 
 export function keepCanvasLayout(path: string) {
   const name = path.toLowerCase();
@@ -171,99 +178,244 @@ export async function nameRoomCanvas(
   }));
 }
 
+async function withOwnedCanvasLayout<T>(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+  requestedCanvas: string | undefined,
+  visit: (
+    layout: Layout,
+    folder: string,
+    check: () => void,
+  ) => Promise<{ result: T; layout?: Layout }>,
+): Promise<T> {
+  const { workspaceId, rootPath, run } = context;
+  if (context.readOnly || context.joined) throw new CliCommandError(ownerRequired);
+  if (context.chainedRun) throw new CliCommandError(chainedRefused);
+  const active = options.agentRunSlot(workspaceId)?.run;
+  if (run !== undefined) {
+    if (
+      !run.runId ||
+      !active ||
+      active.agentRunId !== run.runId ||
+      active.agentId !== run.agentId ||
+      active.depth !== 0 ||
+      active.dispatch !== "run"
+    )
+      throw new CliCommandError(chainedRefused);
+    if (active.room) {
+      if (requestedCanvas !== undefined && requestedCanvas !== active.room.folder)
+        throw new CliCommandError("A Room run can only work on its own canvas.");
+      return withRoomLayout(context, options, visit);
+    }
+  }
+  let folder = requestedCanvas;
+  if (folder !== undefined) {
+    if (!isCanvasFolder(folder))
+      throw new CliCommandError("Give a canvas folder name (canvas-<uuid>).");
+  } else {
+    const canvases = await listCanvasLayouts(rootPath);
+    if (canvases.length === 0)
+      throw new CliCommandError("This workspace has no canvases yet. Open a canvas in dohc first.");
+    if (canvases.length > 1) {
+      const choices = canvases.map((entry) => `${entry.folder} (${entry.layout.title})`).join(", ");
+      throw new CliCommandError(
+        `Multiple canvases exist in this workspace. Pass canvas (one of: ${choices}).`,
+      );
+    }
+    folder = canvases[0]!.folder;
+  }
+  const check = () => {
+    if (run !== undefined) {
+      const slot = options.agentRunSlot(workspaceId);
+      if (!slot?.secret || slot.run.agentRunId !== run.runId || slot.run.depth !== 0)
+        throw new CliCommandError("This agent run ended. Start a new run to try again.");
+    }
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    check();
+    const record = await readCanvasLayout(rootPath, folder).catch(() => {
+      throw new CliCommandError("Could not read this canvas. Check its layout file and reopen it.");
+    });
+    if (!record)
+      throw new CliCommandError("The canvas layout id does not match its folder. Check the file.");
+    if (record.layout.deleted)
+      throw new CliCommandError("This canvas was deleted. Restore it in Canvases before using it.");
+    check();
+    const { layout, path, hash } = record;
+    const next = await visit(layout, folder, check);
+    if (!next.layout) return next.result;
+    if (!context.writeFiles)
+      throw new CliCommandError("Open the owning home and try placing the widget again.");
+    const saved = await context.writeFiles(
+      [
+        {
+          path,
+          expectedSha256: hash,
+          contentBase64: Buffer.from(print(next.layout)).toString("base64"),
+        },
+      ],
+      editOrigin(context.writer),
+      randomUUID(),
+      {
+        expectedVersionId: "main",
+        check(target) {
+          check();
+          if (target !== path) throw new Error("The layout path changed. Reopen the canvas.");
+        },
+      },
+    );
+    if (saved.ok) {
+      try {
+        await options.onWrite?.(context, { path });
+      } catch (error) {
+        options.onError?.(error);
+      }
+      return next.result;
+    }
+    if (saved.currentSha256 === undefined) throw new CliCommandError(saved.reason);
+  }
+  throw new CliCommandError(
+    "The canvas is still changing. Retry placement when the other edit finishes.",
+  );
+}
+
+export async function listCanvases(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+): Promise<CliResultByVerb["canvasList"]> {
+  if (context.readOnly || context.joined) throw new CliCommandError(ownerRequired);
+  if (context.chainedRun) throw new CliCommandError(chainedRefused);
+  if (context.run !== undefined) {
+    const active = options.agentRunSlot(context.workspaceId)?.run;
+    if (
+      !context.run.runId ||
+      !active ||
+      active.agentRunId !== context.run.runId ||
+      active.depth !== 0 ||
+      active.dispatch !== "run"
+    )
+      throw new CliCommandError(chainedRefused);
+  }
+  const records = await listCanvasLayouts(context.rootPath);
+  const canvases = await Promise.all(
+    records.map(async ({ folder, layout }) => {
+      const drawing = inkPath(folder);
+      const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
+      const widgetCount = layout.cards.filter(
+        (card) => isWorkCard(card) && card.reference !== "room",
+      ).length;
+      return {
+        folder,
+        title: layout.title,
+        widgetCount,
+        ...(drawn ? { drawing } : {}),
+      };
+    }),
+  );
+  return { canvases };
+}
+
 type CanvasResult = CliResultByVerb["canvasRead" | "canvasPlace"];
 export function roomCanvas(
   context: CliWorkspaceContext,
   options: CliServerOptions,
+  target?: { canvas?: string; reference?: undefined },
 ): Promise<CliResultByVerb["canvasRead"]>;
 export function roomCanvas(
   context: CliWorkspaceContext,
   options: CliServerOptions,
-  reference: string,
+  target: { canvas?: string; reference: string },
 ): Promise<CliResultByVerb["canvasPlace"]>;
 export async function roomCanvas(
   context: CliWorkspaceContext,
   options: CliServerOptions,
-  reference?: string,
+  target?: { canvas?: string; reference?: string },
 ): Promise<CanvasResult> {
   const { workspaceId } = context;
-  return withRoomLayout<CanvasResult>(context, options, async (layout, folder, check) => {
-    const { title, cards } = layout;
-    if (!reference) {
-      const widgets = cards.flatMap((c) =>
-        isWorkCard(c) && c.reference !== "room"
-          ? [{ id: c.id, bounds: c.bounds, reference: c.reference }]
-          : [],
-      );
-      // lstat leaves a symlinked Sketch out and reads nothing from it.
-      const drawing = inkPath(folder);
-      const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
-      check();
-      return {
-        result: {
-          title,
-          folder,
-          references: widgets.map((w) => w.reference),
-          widgets,
-          ...(drawn ? { drawing } : {}),
-        },
-      };
-    }
-
-    const result = await options.reads?.linksWork?.(context, { references: [reference] });
-    const link = result?.links[0];
-    const source = link?.reference === reference && link.open ? widgetSource(link.open) : undefined;
-    if (!source || (source.kind !== "app" && source.kind !== "table"))
-      throw new CliCommandError(
-        "Choose an available app or list. Make a work link to its folder first.",
-      );
-    if (source.kind === "table") {
-      const described = await context.dataset?.(
-        {
-          action: "describe",
-          workspaceId,
-          datasetPath: source.path,
-          expectedDatasetId: source.datasetId,
-        },
-        null,
-      );
-      if (
-        described?.kind !== "description" ||
-        described.dataset.archived ||
-        !described.dataset.operations.some(
-          (op) => op.tableId === source.tableId && op.kind === "read" && op.readOnly,
-        )
-      )
-        throw new CliCommandError(
-          "This list is unavailable. Choose a current table with a read operation.",
+  const reference = target?.reference;
+  return withOwnedCanvasLayout<CanvasResult>(
+    context,
+    options,
+    target?.canvas,
+    async (layout, folder, check) => {
+      const { title, cards } = layout;
+      if (!reference) {
+        const widgets = cards.flatMap((c) =>
+          isWorkCard(c) && c.reference !== "room"
+            ? [{ id: c.id, bounds: c.bounds, reference: c.reference }]
+            : [],
         );
-    } else if (
-      !(
-        await lstat(join(context.rootPath, source.path, "app.publish.json")).catch(() => null)
-      )?.isFile()
-    ) {
-      throw new CliCommandError("Finish the app's app.publish.json before placing it.");
-    }
-    check();
-    const anchor = cards.find((card) => card.reference === "room")?.bounds;
-    const at = { x: anchor ? anchor.x + anchor.width + 24 : 0, y: anchor?.y ?? 0 };
-    const size = widgetSize(source);
-    for (const { bounds: b } of cards.toSorted((a, b) => a.bounds.y - b.bounds.y)) {
-      if (
-        at.x < b.x + b.width + 16 &&
-        at.x + size.width + 16 > b.x &&
-        at.y < b.y + b.height + 16 &&
-        at.y + size.height + 16 > b.y
-      )
-        at.y = b.y + b.height + 24;
-    }
-    const placed = placeCards(layout, [{ source, reference }], at, size, at, "reference");
-    const receipt = {
-      title,
-      widgetId: placed.focus!.id,
-      link: formatChatWorkReferenceToken(reference),
-    };
-    if (placed.layout === layout) return { result: { ...receipt, status: "already-present" } };
-    return { layout: placed.layout, result: { ...receipt, status: "placed" } };
-  });
+        // lstat leaves a symlinked Sketch out and reads nothing from it.
+        const drawing = inkPath(folder);
+        const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
+        check();
+        return {
+          result: {
+            title,
+            folder,
+            references: widgets.map((w) => w.reference),
+            widgets,
+            ...(drawn ? { drawing } : {}),
+          },
+        };
+      }
+
+      const result = await options.reads?.linksWork?.(context, { references: [reference] });
+      const link = result?.links[0];
+      const source =
+        link?.reference === reference && link.open ? widgetSource(link.open) : undefined;
+      if (!source || (source.kind !== "app" && source.kind !== "table"))
+        throw new CliCommandError(
+          "Choose an available app or list. Make a work link to its folder first.",
+        );
+      if (source.kind === "table") {
+        const described = await context.dataset?.(
+          {
+            action: "describe",
+            workspaceId,
+            datasetPath: source.path,
+            expectedDatasetId: source.datasetId,
+          },
+          null,
+        );
+        if (
+          described?.kind !== "description" ||
+          described.dataset.archived ||
+          !described.dataset.operations.some(
+            (op) => op.tableId === source.tableId && op.kind === "read" && op.readOnly,
+          )
+        )
+          throw new CliCommandError(
+            "This list is unavailable. Choose a current table with a read operation.",
+          );
+      } else if (
+        !(
+          await lstat(join(context.rootPath, source.path, "app.publish.json")).catch(() => null)
+        )?.isFile()
+      ) {
+        throw new CliCommandError("Finish the app's app.publish.json before placing it.");
+      }
+      check();
+      const anchor = cards.find((card) => card.reference === "room")?.bounds;
+      const at = { x: anchor ? anchor.x + anchor.width + 24 : 0, y: anchor?.y ?? 0 };
+      const size = widgetSize(source);
+      for (const { bounds: b } of cards.toSorted((a, b) => a.bounds.y - b.bounds.y)) {
+        if (
+          at.x < b.x + b.width + 16 &&
+          at.x + size.width + 16 > b.x &&
+          at.y < b.y + b.height + 16 &&
+          at.y + size.height + 16 > b.y
+        )
+          at.y = b.y + b.height + 24;
+      }
+      const placed = placeCards(layout, [{ source, reference }], at, size, at, "reference");
+      const receipt = {
+        title,
+        widgetId: placed.focus!.id,
+        link: formatChatWorkReferenceToken(reference),
+      };
+      if (placed.layout === layout) return { result: { ...receipt, status: "already-present" } };
+      return { layout: placed.layout, result: { ...receipt, status: "placed" } };
+    },
+  );
 }

@@ -558,6 +558,21 @@ describe("OpenCode runs", () => {
     },
   );
 
+  it("allows ancestor opencode.json above the workspace for owner runs, while refusing it for read-only automation runs", async () => {
+    const { calls, root, spawn } = await runnerFixture("linux");
+    const nested = join(root, "nested-workspace");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(root, "opencode.json"), "{}");
+    // Read-only automation run still walks ancestors and refuses.
+    await expect(spawn("", () => undefined, opencode, "reply", false, nested)).rejects.toThrow(
+      /OpenCode would load/,
+    );
+    expect(calls).toEqual([]);
+    // Owner-initiated run stops at workspace root and starts cleanly.
+    await spawn("", () => undefined, opencode, "all", false, nested);
+    expect(calls).toHaveLength(1);
+  });
+
   it.each([false, true])(
     "starts OpenCode as dohc's agent, which edits, replies, and runs commands only when allowed (%s)",
     async (shell) => {

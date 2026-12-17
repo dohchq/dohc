@@ -967,8 +967,11 @@ export function AgentList(props: {
 
   // A new agent dohc starts is checked at once when it is on; one you run has nothing to check.
   // An agent with a thread serves the workspace it was connected in.
-  const add = async (fields: NewAgent) => {
-    if (submitting.current) return;
+  const add = async (
+    fields: NewAgent,
+    options?: { keepOpen?: boolean },
+  ): Promise<string | null> => {
+    if (submitting.current) return null;
     submitting.current = true;
     const id = idFor(fields.launch !== undefined, fields.idBase);
     const token = requests.current();
@@ -982,7 +985,7 @@ export function AgentList(props: {
         failure = "dohc could not start a thread in T3 Code.";
         const { onStarted, ...request } = fields.startThread;
         const { threadId } = await bridge().startT3CodeThread({ ...request, title: fields.name });
-        if (!requests.isCurrent(token)) return;
+        if (!requests.isCurrent(token)) return null;
         onStarted(threadId);
         thread = { tool: "t3-code", id: threadId };
       }
@@ -996,7 +999,7 @@ export function AgentList(props: {
           memory: fields.memory,
           threadId: fields.toolThread ?? null,
         });
-        if (!requests.isCurrent(token)) return;
+        if (!requests.isCurrent(token)) return null;
       }
       if (thread) {
         const intro = { workspaceId, agentId: id, name: fields.name, threadId: thread.id };
@@ -1004,20 +1007,21 @@ export function AgentList(props: {
         if (!introduced.current.has(key)) {
           failure = `dohc could not connect ${fields.name} to its thread.`;
           await bridge().readyAgentThread(intro);
-          if (!requests.isCurrent(token)) return;
+          if (!requests.isCurrent(token)) return null;
           introduced.current.add(key);
         }
       }
       const latest = latestProps.current.settings;
       if (latest.agents[id]) {
         setAddError("Another agent was added during setup. Try again.");
-        return;
+        return null;
       }
       const agent: AgentSettings = {
         ...newAgentDefaults(latest, latest.appearance.yourColor ?? ownPresentation.hue),
         name: fields.name,
         hue: fields.hue,
         enabled: fields.enabled,
+        ...(fields.allowShell !== undefined ? { allowShell: fields.allowShell } : {}),
         ...(fields.launch ? { launch: fields.launch } : {}),
         ...(fields.memory ? { memory: fields.memory } : {}),
         ...(thread ? { thread, workspaces: [workspaceId] } : {}),
@@ -1027,17 +1031,19 @@ export function AgentList(props: {
         ...latest,
         agents: { ...latest.agents, [id]: agent },
       });
-      if (!requests.isCurrent(token)) return;
+      if (!requests.isCurrent(token)) return null;
       if (!saved) {
         setAddError(saveError);
-        return;
+        return null;
       }
-      setSheet(null);
+      if (!options?.keepOpen) setSheet(null);
       focusAfter.current = { row: id };
       if (agent.launch && agent.enabled && !paused && checkNote === null)
         void check({ id, ...agent });
+      return id;
     } catch (cause) {
       if (requests.isCurrent(token)) setAddError(ipcErrorMessage(cause, failure));
+      return null;
     } finally {
       if (requests.isCurrent(token)) {
         submitting.current = false;
@@ -1460,7 +1466,7 @@ export function AgentList(props: {
           adding={adding}
           addError={addError}
           onClearAddError={setAddError}
-          onAdd={(agent) => void add(agent)}
+          onAdd={(agent, options) => add(agent, options)}
           onCancel={() => {
             focusAfter.current = null;
             setAddError(null);

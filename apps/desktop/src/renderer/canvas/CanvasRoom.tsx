@@ -17,7 +17,6 @@ import {
 } from "@dohc/workspace-contracts/chat-mentions";
 import {
   agentMentionCandidates,
-  firstAgent,
   listAgents,
   runnableAgents,
   type Agent,
@@ -174,10 +173,11 @@ const agentChoice = (agent: Agent) =>
 
 function initialChoice(settings: CanvasContext["settings"]) {
   if (!settings) return awaitingSetup;
-  if (settings.agentProblems?.some((problem) => problem.position === 0)) return "";
-  const agent = firstAgent(settings.settings);
-  if (!agent) return awaitingSetup;
-  return agent.enabled && agent.launch ? agentChoice(agent) : "";
+  const runnable = runnableAgents(settings.settings)[0];
+  if (runnable) return agentChoice(runnable);
+  if (listAgents(settings.settings).length === 0 && !settings.agentProblems?.length)
+    return awaitingSetup;
+  return "";
 }
 
 const activeAgentChoices = new Map<string, Set<() => void>>();

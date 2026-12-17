@@ -256,7 +256,7 @@ it("keeps local conversations local after the first local message", async () => 
   expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
 });
 
-it("does not substitute another agent for a disabled, unavailable or broken first choice", () => {
+it("falls back to the first runnable agent when an earlier entry is disabled, external, or broken", () => {
   const settings = {
     ...nova,
     settings: {
@@ -266,7 +266,7 @@ it("does not substitute another agent for a disabled, unavailable or broken firs
   };
   start("Shop", settings);
   const view = render(room("Shop", settings));
-  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Room agent, Nova" })).toBeTruthy();
   const remote = testAgent({ launch: undefined, thread: { tool: "t3-code", id: "other" } });
   const linked = {
     ...nova,
@@ -274,10 +274,17 @@ it("does not substitute another agent for a disabled, unavailable or broken firs
   };
   start("Fair", linked);
   view.rerender(room("Fair", linked));
-  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Room agent, Nova" })).toBeTruthy();
   const broken = { ...nova, agentProblems: [{ id: "first", position: 0, problem: "Invalid" }] };
   start("Plans", broken);
   view.rerender(room("Plans", broken));
+  expect(screen.getByRole("button", { name: "Room agent, Nova" })).toBeTruthy();
+  const noneRunnable = {
+    ...nova,
+    settings: { ...nova.settings, agents: { first: testAgent({ enabled: false }) } },
+  };
+  start("Empty", noneRunnable);
+  view.rerender(room("Empty", noneRunnable));
   expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
 });
 
