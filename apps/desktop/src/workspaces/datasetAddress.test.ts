@@ -43,7 +43,7 @@ const definition: DatasetDefinition = {
 };
 const signal = new AbortController().signal;
 
-it("refuses a path lookup invalidated while reading the Collection catalog", async () => {
+it("reads the Collection catalog again when it changes during a path lookup", async () => {
   const adapter = sourceCaptureAdapter(
     new Map([["data/dataset.json", JSON.stringify(definition)]]),
     {
@@ -58,10 +58,11 @@ it("refuses a path lookup invalidated while reading the Collection catalog", asy
     return files;
   });
   const lookup = datasetPathOf(adapter, "moving", id(1), signal);
+  // The engine's open event arrives while the first read is still waiting.
   invalidateDatasetAddresses({ workspaceId: "moving" });
   read.resolve();
-  await expect(lookup).resolves.toBeNull();
-  await expect(datasetPathOf(adapter, "moving", id(1), signal)).resolves.toBe("data/dataset.json");
+  await expect(lookup).resolves.toBe("data/dataset.json");
+  expect(adapter.listTextFileMetadata).toHaveBeenCalledTimes(2);
 });
 
 it("rejects unknown, invalid, and cross-workspace source captures", async () => {

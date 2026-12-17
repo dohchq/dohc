@@ -176,12 +176,17 @@ export async function datasetPathOf(
   datasetId: string,
   signal: AbortSignal,
 ): Promise<string | null> {
-  const pending = addresses(adapter, workspaceId, "main", signal);
-  const catalog = await pending;
-  signal.throwIfAborted();
-  if (catalogs.get(catalogKey(adapter, workspaceId, "main"))?.value !== pending) return null;
-  const paths = [...catalog].filter(([, value]) => value.datasetId === datasetId);
-  return paths.length === 1 ? paths[0]![0] : null;
+  const key = catalogKey(adapter, workspaceId, "main");
+  for (;;) {
+    const pending = addresses(adapter, workspaceId, "main", signal);
+    const catalog = await pending;
+    signal.throwIfAborted();
+    // A file change replaced the catalog during the read, so the answer comes
+    // from the new one. Each pass waits on a fresh read of the engine's files.
+    if (catalogs.get(key)?.value !== pending) continue;
+    const paths = [...catalog].filter(([, value]) => value.datasetId === datasetId);
+    return paths.length === 1 ? paths[0]![0] : null;
+  }
 }
 
 /**
