@@ -25,10 +25,6 @@ function isValidLastSeenKey(v: unknown): v is string {
   return LAST_SEEN_KEY_PREFIXES.some((p) => v.startsWith(p) && v.length > p.length);
 }
 
-export const lastSeenFileKey = (path: string) => `file:${path}`;
-export const lastSeenAppKey = (appRoot: string) => `app:${appRoot}`;
-export const lastSeenCollectionKey = (folder: string) => `collection:${folder}`;
-export const lastSeenDatasetKey = (datasetId: string) => `dataset:${datasetId}`;
 const serializedCursorBytes = (c: WorkspaceLastSeenCursor) =>
   encoder.encode(JSON.stringify(c)).byteLength;
 
@@ -39,7 +35,8 @@ const clampTs = (v: number, max?: number) => {
 
 /**
  * Canonicalizes a cursor monotonically. Any entry evicted for count or byte bounds
- * raises `workspaceSeenAtMs` so `effectiveSeenAt(cursor, key)` never moves backwards.
+ * raises `workspaceSeenAtMs`, so an object's seen time, the later of its entry and
+ * `workspaceSeenAtMs`, never moves backwards.
  */
 export function compactLastSeenCursor(
   workspaceSeenAtMs: number,
@@ -94,20 +91,6 @@ export function mergeLastSeenCursors(
     maxAtMs,
   );
 }
-
-export const effectiveSeenAt = (c: WorkspaceLastSeenCursor, key: string) =>
-  Math.max(c.workspaceSeenAtMs, Object.hasOwn(c.objects, key) ? c.objects[key]! : 0);
-
-export const markWorkspaceSeen = (
-  c: WorkspaceLastSeenCursor | null,
-  atMs: number,
-  maxAtMs?: number,
-) =>
-  compactLastSeenCursor(
-    Math.max(c?.workspaceSeenAtMs ?? 0, clampTs(atMs, maxAtMs)),
-    c ? Object.entries(c.objects) : [],
-    maxAtMs,
-  );
 
 export function parseWorkspaceLastSeenCursor(
   raw: unknown,

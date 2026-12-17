@@ -12,7 +12,6 @@ import {
 import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { archivedChatsFor, hiddenChatsFor } from "../../settings/archivedChats";
 import type { DesktopUserSettings } from "../../settings/userSettings";
-import type { ChatUnreadSnapshot } from "../shell/chatUnread";
 import { chatEditorPath } from "../shell/chatsNav";
 import { CHATS_TAB_PATH } from "./workbenchState";
 import {
@@ -32,7 +31,7 @@ import {
   type SettingsAgent,
 } from "./agentChat";
 import { ChatAvatar } from "./ChatAvatar";
-import type { ActorPresentation } from "../../ipc/bridgeContract";
+import type { ActorPresentation, ChatUnreadRow } from "../../ipc/bridgeContract";
 import { NavRow } from "./ChatNavRow";
 import { markChatRead, setChatArchived } from "./chatRowActions";
 import { chatRowMenuItems, type ChatRowMenuTarget } from "./chatRowMenu";
@@ -48,7 +47,7 @@ export interface ExplorerChatsSectionProps {
   workspaceId: string;
   chatsEnabled: boolean;
   unavailableCopy?: string;
-  chats: ChatUnreadSnapshot["chats"];
+  chats: readonly ChatUnreadRow[];
   userSettings?: DesktopUserSettings | null;
   agentFilter: Omit<ActiveChatFilter, "settingsAgents"> & {
     settingsAgents: readonly SettingsAgent[];

@@ -1,7 +1,7 @@
 import type { AppLookup } from "./workbench/AppsSection";
 import type { SaveState } from "@dohc/workspace-contracts/save-state";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
-import type { RecordHistoryTarget } from "./collections/useRecordHistory";
+import type { RecordHistoryTarget } from "./collections/RecordButtonsRow";
 import {
   filenameStem,
   MarkdownView,

@@ -12,7 +12,6 @@ import { middleClick } from "../ui/middleClick";
 import { FileGlyph, KindGlyph, listedFileKind, ObjectGlyph } from "../ui/KindGlyph";
 import { fileName } from "./EditorTabs";
 import { AppIconTile } from "./SidebarSections";
-import type { HomeChangedItem } from "./homeChangesModel";
 import { PageLandscape, START_TILE_ART, type StartKind } from "./StartTileArt";
 
 // A kind's create action. One that returns a promise holds every tile until
@@ -97,6 +96,24 @@ export type HomeAttention = {
   heldCount: number;
   onReviewHeld?: () => void;
 };
+type HomeChangeOpenTarget =
+  | { kind: "tab"; tabPath: string }
+  | { kind: "moment"; momentId: string; path: string }
+  | { kind: "history" };
+
+interface HomeChangedItem {
+  key: string;
+  kind: "file" | "app" | "collection";
+  title: string;
+  subtitle?: string;
+  authorLabel: string;
+  recordedAtMs: number;
+  openTarget: HomeChangeOpenTarget;
+  fileKind?: WorkspaceFileEntry["kind"];
+  icon?: string;
+  deleted?: boolean;
+}
+
 export type HomeChangesSinceLastSeen = {
   items: readonly HomeChangedItem[];
   moreCount: number;
