@@ -141,6 +141,31 @@ export function mergedReachVerdict(
   taken: StoredReachVerdict,
 ): StoredReachVerdict | undefined {
   if (local === undefined) return taken;
+  if (taken.verdict === "held") {
+    return local.verdict === "held" ? undefined : taken;
+  }
+  if (local.verdict === "stopped" && taken.verdict === "stopped") {
+    if (
+      local.wasAllowed === true &&
+      (taken.wasAllowed !== true ||
+        local.allowedCodeDigest === undefined ||
+        taken.allowedCodeDigest !== local.allowedCodeDigest)
+    ) {
+      const { wasAllowed: _w, allowedCodeDigest: _d, ...cleared } = local;
+      return cleared;
+    }
+    return undefined;
+  }
+  if (local.verdict === "allowed" && taken.verdict === "allowed") {
+    if (
+      local.allowedCodeDigest !== undefined &&
+      taken.allowedCodeDigest !== local.allowedCodeDigest
+    ) {
+      const { allowedCodeDigest: _d, ...cleared } = local;
+      return cleared;
+    }
+    return undefined;
+  }
   if (local.verdict !== "allowed" || taken.verdict === "allowed") return undefined;
   return taken;
 }
@@ -169,6 +194,7 @@ export function nextReachVerdict(
   reach: StepReach,
   switchedOn: boolean,
   codeDigest?: string,
+  allowUpdateCodeDigest = true,
 ): Verdict {
   const accounted = previous?.accountedLinks ?? [];
   const kept = accounted.length === 0 ? {} : { accountedLinks: accounted };
@@ -177,10 +203,11 @@ export function nextReachVerdict(
       switchedOn &&
       (previous?.verdict === "allowed" ||
         (previous?.verdict === "stopped" && previous.narrowed === true));
-    // Carry ONLY the code digest observed while allowed — never the current
-    // codeDigest observed after an editor already gained Edit access.
-    const priorCodeDigest =
-      previous?.verdict === "allowed"
+    // Carry ONLY the code digest observed while enabled and allowed — never
+    // a digest observed after an editor gained Edit access or while disabled.
+    const priorCodeDigest = !switchedOn
+      ? undefined
+      : previous?.verdict === "allowed"
         ? previous.allowedCodeDigest
         : previous?.verdict === "stopped" && previous.wasAllowed === true
           ? previous.allowedCodeDigest
@@ -200,24 +227,41 @@ export function nextReachVerdict(
     ...new Set([...accounted, ...formerStops.map((stop) => stop.evidence)]),
   ].sort();
   const withLinks = accountedLinks.length === 0 ? {} : { accountedLinks };
-  const withCode = codeDigest === undefined ? {} : { allowedCodeDigest: codeDigest };
   const unaccounted = formerStops.find((stop) => !accounted.includes(stop.evidence));
   if (previous?.verdict === "held") {
     return { verdict: "held", stoppedFor: previous.stoppedFor, ...withLinks };
   }
   if (unaccounted) return { verdict: "held", stoppedFor: unaccounted.name, ...withLinks };
   if (
+    switchedOn &&
     previous?.verdict === "stopped" &&
     previous.wasAllowed === true &&
     codeDigest !== undefined &&
     previous.allowedCodeDigest === codeDigest
   ) {
-    return { verdict: "allowed", stoppedFor: null, ...withCode, ...withLinks };
+    return {
+      verdict: "allowed",
+      stoppedFor: null,
+      allowedCodeDigest: codeDigest,
+      ...withLinks,
+    };
   }
   if (previous?.verdict === "stopped") {
     return { verdict: "held", stoppedFor: previous.stoppedFor, ...withLinks };
   }
-  return { verdict: "allowed", stoppedFor: null, ...withCode, ...kept };
+  // Only record or update allowedCodeDigest when the automation is switched on
+  // and the roster is fresh; cached-roster checks preserve an existing digest
+  // without trusting newly pulled code.
+  const keptCode = !switchedOn
+    ? {}
+    : allowUpdateCodeDigest
+      ? codeDigest !== undefined
+        ? { allowedCodeDigest: codeDigest }
+        : {}
+      : previous?.verdict === "allowed" && previous.allowedCodeDigest !== undefined
+        ? { allowedCodeDigest: previous.allowedCodeDigest }
+        : {};
+  return { verdict: "allowed", stoppedFor: null, ...keptCode, ...kept };
 }
 
 /** Whether two verdicts would be saved the same. */

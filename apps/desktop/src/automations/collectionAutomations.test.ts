@@ -2598,7 +2598,7 @@ describe("Collection automations that a Group message starts", () => {
         reason: "bob@dohc.test cannot edit Budget.",
       });
       expect(await spendStep(onDesk.executor)).toMatchObject({ verdict: "allowed" });
-      return { relay, desk, onLaptop, onDesk };
+      return { relay, laptop, desk, onLaptop, onDesk };
     }
 
     it("watches no Groups and releases no verdicts until it took the last host's", async () => {
@@ -2688,6 +2688,45 @@ describe("Collection automations that a Group message starts", () => {
       relay.kept = null;
       relay.row = { installId: "desk", generation: 4, handoverFrom: null, releasedThroughMs: null };
       onDesk.hosts.learned("ws", relay.row);
+      expect(await spendStep(onDesk.executor)).toMatchObject({ verdict: "held" });
+    });
+
+    it("preserves incoming held handover over local stopped auto-resume proof", async () => {
+      const { relay, laptop, desk, onLaptop, onDesk } = await laptopAndDesk(true);
+      // Confirm spend on desk so desk has allowedCodeDigest, then Bob gains Edit so desk holds stopped + wasAllowed.
+      const initial = await spendStep(onDesk.executor);
+      if (initial.verdict === "held") {
+        await onDesk.executor.confirmReach({
+          automationId: "collection:Tasks#spend",
+          definitionHash: initial.definitionHash,
+          step: "0",
+          seq: initial.seq,
+        });
+      }
+      desk.setRoster(withBob);
+      onDesk.executor.rosterChanged();
+      expect(await spendStep(onDesk.executor)).toMatchObject({ verdict: "stopped" });
+      // Laptop stops spend for Bob, then Bob leaves on laptop so laptop holds spend ("held"), and hands over to desk.
+      laptop.setRoster(withBob);
+      onLaptop.executor.rosterChanged();
+      expect(await spendStep(onLaptop.executor)).toMatchObject({ verdict: "stopped" });
+      laptop.setRoster(OWNER);
+      onLaptop.executor.rosterChanged();
+      const laptopHeld = await spendStep(onLaptop.executor);
+      expect(laptopHeld.verdict).toBe("held");
+      const handover = await onLaptop.executor.reachHandover();
+      relay.kept = {
+        generation: 3,
+        forInstall: "desk",
+        groups: { floorMs: 0, automations: [] },
+        reach: handover,
+      };
+      relay.row = { installId: "desk", generation: 3, handoverFrom: null, releasedThroughMs: null };
+      onDesk.hosts.learned("ws", relay.row);
+      await onDesk.executor.automationsIn("Tasks");
+      // When Bob leaves on desk, the incoming hold MUST remain held instead of auto-resuming.
+      desk.setRoster(OWNER);
+      onDesk.executor.rosterChanged();
       expect(await spendStep(onDesk.executor)).toMatchObject({ verdict: "held" });
     });
   });

@@ -57,6 +57,13 @@ export function initializeAutomationReachHandoverSchema(db: SqliteDb): void {
       workspace_id TEXT NOT NULL PRIMARY KEY
         REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE
     ) STRICT;
+    INSERT OR IGNORE INTO sync_relay_workspace_editor_history (workspace_id)
+      SELECT DISTINCT s.workspace_id
+      FROM sync_relay_share_grants g
+      JOIN sync_relay_shares s ON s.share_id = g.share_id
+      WHERE g.access = 'edit'
+        OR (g.access = 'read-write' AND json_extract(s.selector_json, '$.kind') = 'group')
+        OR json_extract(s.selector_json, '$.kind') = 'workspace';
     CREATE TRIGGER IF NOT EXISTS trg_sync_relay_editor_history_insert
       AFTER INSERT ON sync_relay_share_grants
       WHEN NEW.access = 'edit'
@@ -72,10 +79,12 @@ export function initializeAutomationReachHandoverSchema(db: SqliteDb): void {
         INSERT OR IGNORE INTO sync_relay_workspace_editor_history (workspace_id)
         SELECT workspace_id FROM sync_relay_shares WHERE share_id = NEW.share_id;
       END;
-    CREATE TRIGGER IF NOT EXISTS trg_sync_relay_editor_history_update
+    DROP TRIGGER IF EXISTS trg_sync_relay_editor_history_update;
+    CREATE TRIGGER trg_sync_relay_editor_history_update
       AFTER UPDATE OF access ON sync_relay_share_grants
       WHEN NEW.access = 'edit'
-        OR (NEW.access = 'read-write' AND EXISTS (
+        OR OLD.access = 'edit'
+        OR ((NEW.access = 'read-write' OR OLD.access = 'read-write') AND EXISTS (
           SELECT 1 FROM sync_relay_shares s
           WHERE s.share_id = NEW.share_id AND json_extract(s.selector_json, '$.kind') = 'group'
         ))

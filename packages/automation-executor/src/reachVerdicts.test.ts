@@ -154,6 +154,29 @@ describe("reach verdicts", () => {
       verdict: "held",
       stoppedFor: "bob@dohc.test",
     });
+    // A disabled automation never records or carries auto-resume proof (an editor cannot enable it and auto-resume).
+    const disabledAllowed = nextReachVerdict(undefined, allowed, false, "code-hash-1");
+    expect(disabledAllowed).toEqual({ verdict: "allowed", stoppedFor: null });
+    const enabledByEditor = nextReachVerdict(disabledAllowed, stoppedByBob, true, "code-hash-1");
+    expect(enabledByEditor.wasAllowed).toBeUndefined();
+    expect(nextReachVerdict(enabledByEditor, allowed, true, "code-hash-1")).toEqual({
+      verdict: "held",
+      stoppedFor: "bob@dohc.test",
+    });
+    // Disabling while stopped clears auto-resume proof so re-enabling holds.
+    const disabledWhileStopped = nextReachVerdict(narrowed, stoppedByBob, false, "code-hash-1");
+    expect(disabledWhileStopped.wasAllowed).toBeUndefined();
+    // Cached-roster checks (allowUpdateCodeDigest=false) preserve an existing digest without trusting new code.
+    expect(nextReachVerdict(allowedWithCode, allowed, true, "code-hash-2", false)).toEqual({
+      verdict: "allowed",
+      stoppedFor: null,
+      allowedCodeDigest: "code-hash-1",
+    });
+    // Cached-roster checks on an unseen step never stamp an unproven allowedCodeDigest.
+    expect(nextReachVerdict(undefined, allowed, true, "code-hash-1", false)).toEqual({
+      verdict: "allowed",
+      stoppedFor: null,
+    });
   });
 });
 
@@ -181,6 +204,27 @@ describe("verdicts taken from the last host", () => {
     ).toBeUndefined();
     expect(mergedReachVerdict(allowedHere, { ...allowedHere, seq: 9 })).toBeUndefined();
     expect(mergedReachVerdict(undefined, allowedHere)).toEqual(allowedHere);
+    // An incoming held verdict overrides a local stopped verdict with auto-resume proof.
+    const stoppedWithProof = {
+      ...stoppedThere,
+      seq: 2,
+      wasAllowed: true as const,
+      allowedCodeDigest: "code-hash-1",
+    };
+    expect(mergedReachVerdict(stoppedWithProof, heldThere)).toEqual(heldThere);
+    // An incoming stopped verdict without matching auto-resume proof strips local auto-resume proof.
+    expect(mergedReachVerdict(stoppedWithProof, stoppedThere)).toEqual({
+      ...stoppedThere,
+      seq: 2,
+    });
+    // An incoming stopped verdict with matching proof keeps local proof intact.
+    expect(
+      mergedReachVerdict(stoppedWithProof, {
+        ...stoppedThere,
+        wasAllowed: true,
+        allowedCodeDigest: "code-hash-1",
+      }),
+    ).toBeUndefined();
   });
 
   it("reads a release's verdicts, and none from anything else", () => {

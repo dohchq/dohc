@@ -617,6 +617,10 @@ describe("outbound webhook relay routes (Model E1)", () => {
       }),
     ).toBe(true);
     expect(narrowed.storage.automationWorkspaceInfo(WORKSPACE)?.everShared).toBe(true);
+    // Simulate a pre-upgrade Edit link (no history row yet) being narrowed to View with generation 1.
+    narrowed.storage.db
+      .prepare("DELETE FROM sync_relay_workspace_editor_history WHERE workspace_id = ?")
+      .run(WORKSPACE);
     const retuned = narrowed.storage.retuneShareGrant({
       shareId: "s-edit-link",
       grantId: "g-edit-link",

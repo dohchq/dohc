@@ -154,7 +154,7 @@ describe("automation http steps", () => {
         approvedDigests.add(input.approvalDigest);
       },
     };
-    const roster: ReachRoster = { kind: "owner", ownerUserId: "owner", grants: [] };
+    let roster: ReachRoster = { kind: "owner", ownerUserId: "owner", grants: [] };
     const engine = makeMockEngine();
 
     const makeExecutor = () =>
@@ -318,7 +318,9 @@ describe("automation http steps", () => {
         steps: [{ verdict: "allowed" }, { verdict: "allowed" }],
       });
 
-      // Tweaking a helper script preserves the approved HTTP step.
+      // Tweaking a helper script preserves the approved HTTP step while solo,
+      // but opening Automations with a stale cached roster does NOT overwrite
+      // allowedCodeDigest: if an editor is then observed and removed, the step holds.
       files.set("Tasks/helper.js", 'export default () => "v2-fixed-typo";');
       afterTamper.handleWatcherEvents([{ operation: "update", path: "Tasks/helper.js" }]);
       const listed4 = await afterTamper.automationsIn("Tasks");
@@ -327,6 +329,30 @@ describe("automation http steps", () => {
       expect(listed4.automations[0].reach).toEqual({
         kind: "checked",
         steps: [{ verdict: "allowed" }, { verdict: "allowed" }],
+      });
+      roster = {
+        kind: "owner",
+        ownerUserId: "owner",
+        grants: [
+          {
+            grantId: "g-bob",
+            recipientUserId: "bob",
+            recipientEmail: "bob@dohc.test",
+            files: { paths: ["Tasks"], versionId: null, access: "edit" },
+            chat: null,
+          },
+        ],
+      };
+      expect((await listedReach()).reach).toMatchObject({
+        kind: "checked",
+        steps: expect.arrayContaining([expect.objectContaining({ verdict: "stopped" })]),
+      });
+      roster = { kind: "owner", ownerUserId: "owner", grants: [] };
+      const afterEditorRemoved = await listedReach();
+      if (afterEditorRemoved.reach.kind !== "checked") throw Error("expected checked");
+      expect(afterEditorRemoved.reach.steps.find((s) => s.verdict === "held")).toMatchObject({
+        verdict: "held",
+        action: "send-http",
       });
       await afterTamper.dispose();
     } finally {

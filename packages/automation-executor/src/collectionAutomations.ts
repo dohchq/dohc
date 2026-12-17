@@ -3443,7 +3443,7 @@ export class CollectionAutomations {
       const located = this.locate(input.automationId);
       const automation = this.definitionFor(input.automationId);
       const allowedCodeDigest =
-        located && automation
+        located && automation && automation.enabled
           ? await this.codeDigestFor(located.collectionPath, automation)
           : undefined;
       const { wasAllowed: _wasAllowed, allowedCodeDigest: _oldDigest, ...baseStored } = stored;
@@ -7159,6 +7159,7 @@ export class CollectionAutomations {
     roster: Exclude<ReachRoster, { kind: "unknown" }>,
     automations?: readonly OwnedAutomation[],
     resolved?: readonly ReachStep[],
+    freshRoster = false,
   ): Promise<"held" | "unchecked" | null> {
     await this.loadChat(roster);
     automations ??= this.everyAutomation();
@@ -7203,7 +7204,7 @@ export class CollectionAutomations {
             automationId,
             hash,
             previous,
-            nextReachVerdict(previous, reach, automation.enabled, codeDigest),
+            nextReachVerdict(previous, reach, automation.enabled, codeDigest, freshRoster),
           );
           if (reachStep.kind === "http") {
             const info = httpApprovalStates.get(key);
@@ -7211,13 +7212,20 @@ export class CollectionAutomations {
               wait ??= "unchecked";
               return;
             }
-            next = {
-              ...next,
-              ...(info?.approvalDigest ? { httpApprovalDigest: info.approvalDigest } : {}),
-              ...(next.verdict === "allowed" && info?.state !== "approved"
-                ? { verdict: "held" as const, stoppedFor: null }
-                : {}),
-            };
+            if (next.verdict === "allowed" && info?.state !== "approved") {
+              const { allowedCodeDigest: _digest, ...baseNext } = next;
+              next = {
+                ...baseNext,
+                ...(info?.approvalDigest ? { httpApprovalDigest: info.approvalDigest } : {}),
+                verdict: "held" as const,
+                stoppedFor: null,
+              };
+            } else {
+              next = {
+                ...next,
+                ...(info?.approvalDigest ? { httpApprovalDigest: info.approvalDigest } : {}),
+              };
+            }
           }
           if (next.verdict === "held") wait = "held";
           if (sameReachVerdict(previous, next)) return;
@@ -8348,7 +8356,9 @@ export class CollectionAutomations {
       withHost: (work) => this.withLiveHost(work),
       cachedRoster: () => this.options.cachedRoster(),
       checkReach: async (steps, roster) => {
-        return owned !== undefined && (await this.recordVerdicts(roster, [owned], steps)) !== null;
+        return (
+          owned !== undefined && (await this.recordVerdicts(roster, [owned], steps, true)) !== null
+        );
       },
       makeDurable: (claimId) => this.makeWritesDurable(claimId),
       onUsageSuccess: this.options.onUsageSuccess,
