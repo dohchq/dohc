@@ -110,6 +110,29 @@ function RegistryRetryButton(props: { retry: () => Promise<void> }) {
   );
 }
 
+// A workspace in a storage mode desktop cannot open. A failed Open another
+// workspace reaches a notice with Try again.
+function UnsupportedMode(props: { workspace: Workspace }) {
+  const reportFailure = useContext(ShellErrorReporter);
+  const manageWorkspaces = (): void => {
+    void bridge()
+      .openWorkspaceManager()
+      .catch((error: unknown) =>
+        reportFailure?.({
+          message: "dohc could not open the workspace manager.",
+          cause: error,
+          retry: manageWorkspaces,
+        }),
+      );
+  };
+  return (
+    <UnsupportedWorkspaceModeScreen
+      workspace={props.workspace}
+      onManageWorkspaces={manageWorkspaces}
+    />
+  );
+}
+
 // A joined workspace whose copy the engine closed because the owner changed
 // what this member can see. The shell would read the closed copy, so it is
 // not mounted; this says why and offers another workspace.
@@ -721,10 +744,12 @@ export function DesktopRoot() {
                 <RegistryErrorTitlebar />
                 <OldWindowScreen workspace={workspace} oldWindow={oldWindow} />
               </div>
+              {linksOverlay}
             </StandaloneNotices>
           ) : workspace.shareView?.updatingAccess ? (
             <StandaloneNotices>
               <UpdatingAccess key={workspace.workspaceId} workspace={workspace} />
+              {linksOverlay}
             </StandaloneNotices>
           ) : workspace.shareView ? (
             <Suspense fallback={null}>
@@ -742,11 +767,9 @@ export function DesktopRoot() {
             <StandaloneNotices>
               <div className="relative">
                 <RegistryErrorTitlebar />
-                <UnsupportedWorkspaceModeScreen
-                  workspace={workspace}
-                  onManageWorkspaces={() => void bridge().openWorkspaceManager()}
-                />
+                <UnsupportedMode workspace={workspace} />
               </div>
+              {linksOverlay}
             </StandaloneNotices>
           ) : (
             <Suspense fallback={null}>

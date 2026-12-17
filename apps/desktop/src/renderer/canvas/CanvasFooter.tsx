@@ -51,6 +51,20 @@ export function CanvasStyle({
   );
 }
 
+// A mouse wheel only scrolls vertically, so let it move a long row of tabs. React wheel
+// handlers are passive and can't stop the page scrolling too.
+function scrollTabsWithWheel(nav: HTMLElement | null) {
+  if (!nav) return;
+  const wheel = (event: WheelEvent) => {
+    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX) || nav.scrollWidth <= nav.clientWidth)
+      return;
+    event.preventDefault();
+    nav.scrollLeft += event.deltaY;
+  };
+  nav.addEventListener("wheel", wheel, { passive: false });
+  return () => nav.removeEventListener("wheel", wheel);
+}
+
 // The note opens ready to type. What is typed while it is created and loads
 // lands in it (focusCreatedFile in CanvasShell).
 export async function createMarkdown(ctx: CanvasContext) {
@@ -165,7 +179,7 @@ export function CanvasFooter({
     return (
       <div className="cv-strip">
         {picker}
-        <nav className="cv-tabs" aria-label="Open canvases">
+        <nav className="cv-tabs" aria-label="Open canvases" ref={scrollTabsWithWheel}>
           {tabs.map((tab, index) => {
             const canDrop = source !== index && tabs[source]?.pinned === tab.pinned;
             const movable =
@@ -190,7 +204,10 @@ export function CanvasFooter({
                   event.preventDefault();
                   setOver(tab.id);
                 }}
-                onDragLeave={() => setOver(undefined)}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+                    setOver(undefined);
+                }}
                 onDragEnd={endDrag}
                 onDrop={(event) => {
                   if (!canDrop) return;

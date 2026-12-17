@@ -752,6 +752,11 @@ describe("what the host allows and has not confirmed", () => {
     view.rerender(table(null));
     fireEvent.keyDown(grid, { key: "Escape" });
     expect(title().getAttribute("aria-selected")).toBeNull();
+    // Clearing the selection uses that Escape, so the host, as an expanded canvas card, keeps it.
+    expect(escapes).toHaveBeenCalledOnce();
+    // With nothing selected, the next Escape is the host's.
+    fireEvent.keyDown(grid, { key: "Escape" });
+    expect(escapes).toHaveBeenCalledTimes(2);
   });
 
   it("says what the host gives for a table with no records", () => {

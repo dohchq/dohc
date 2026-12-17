@@ -1,5 +1,6 @@
 import type { LinksConnectionsResult } from "@dohc/workspace-contracts/links";
 import { AppWindow, Database, Table2, Waypoints } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { bridge } from "../bridge";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -74,7 +75,7 @@ export function CanvasData({
 }) {
   const { workspaceId } = ctx;
   const query = useWorkspaceQuery(useWorkspaceSession(), {
-    key: JSON.stringify([ctx.folder, connections, ctx.revision]),
+    key: JSON.stringify([ctx.folder, connections]),
     load: async (signal) => {
       const graph = await bridge().linksConnections({ workspaceId });
       signal.throwIfAborted();
@@ -82,6 +83,14 @@ export function CanvasData({
       return { graph, items };
     },
   });
+  // Chat and file activity read again behind what is shown instead of flashing Loading.
+  const readRevision = useRef(ctx.revision);
+  const { retry } = query;
+  useEffect(() => {
+    if (readRevision.current === ctx.revision) return;
+    readRevision.current = ctx.revision;
+    void retry();
+  }, [ctx.revision, retry]);
   if (query.error)
     return (
       <div role="alert">

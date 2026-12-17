@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../../ipc/bridgeContract";
@@ -135,4 +135,35 @@ it("offers Open and Try again when the PDF reader encounters a password", async 
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByText("Access denied.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+});
+
+it("keeps the chosen sheet while a saved change reads again, and clamps when sheets go away", async () => {
+  const user = userEvent.setup();
+  let sheets = [
+    { name: "Expenses", columns: 1, rows: [["Rent"]] },
+    { name: "Stalls", columns: 1, rows: [["Liz"]] },
+  ];
+  const next = Promise.withResolvers<void>();
+  const readDocumentPreview = vi.fn(async () => ({ kind: "excel", sheets }));
+  vi.stubGlobal("dohcDesktop", { readDocumentPreview });
+  const view = render(preview("home", "Fair.xlsx"));
+  await user.selectOptions(await screen.findByRole("combobox", { name: "Sheet" }), "Stalls");
+  sheets = [
+    { name: "Expenses", columns: 1, rows: [["Rent"]] },
+    { name: "Stalls", columns: 1, rows: [["Sam"]] },
+  ];
+  readDocumentPreview.mockImplementationOnce(async () => {
+    await next.promise;
+    return { kind: "excel", sheets };
+  });
+  view.rerender(preview("home", "Fair.xlsx", 1));
+  await waitFor(() => expect(readDocumentPreview).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText("Opening…")).toBeNull();
+  expect(screen.getByText("Liz")).toBeTruthy();
+  await act(async () => next.resolve());
+  expect(await screen.findByText("Sam")).toBeTruthy();
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Sheet" }).value).toBe("1");
+  sheets = [{ name: "Expenses", columns: 1, rows: [["Rent"]] }];
+  view.rerender(preview("home", "Fair.xlsx", 2));
+  expect(await screen.findByRole("table", { name: "Expenses" })).toBeTruthy();
 });

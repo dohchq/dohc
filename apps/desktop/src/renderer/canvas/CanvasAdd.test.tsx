@@ -523,3 +523,79 @@ it("does nothing when the native picker is cancelled", async () => {
   expect(ctx.report).not.toHaveBeenCalled();
   expect(ctx.open).not.toHaveBeenCalled();
 });
+
+it("cancels only the new folder on Escape and keeps the Library open", async () => {
+  const { close } = picker();
+  await screen.findByText("Place order");
+  fireEvent.click(screen.getByText("Files"));
+  fireEvent.click(screen.getByText("New folder"));
+  fireEvent.keyDown(screen.getByLabelText("Folder name"), { key: "Escape" });
+  expect(screen.queryByLabelText("Folder name")).toBeNull();
+  expect(close).not.toHaveBeenCalled();
+  expect(api.createWorkspaceFolder).not.toHaveBeenCalled();
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("returns from a Library preview to the same section and search", async () => {
+  picker();
+  await screen.findByText("Place order");
+  fireEvent.change(screen.getByLabelText("Search library"), { target: { value: "flyer" } });
+  fireEvent.click(screen.getByLabelText("Preview flyer.pdf"));
+  expect(screen.getByText("Viewing " + folder + "/flyer.pdf")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("Back"));
+  expect(screen.getByRole("button", { name: "Library" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("heading").textContent).toBe("Add to canvas");
+  expect(screen.getByDisplayValue("flyer")).toBeTruthy();
+});
+
+it("keeps results in place while typing and while the workspace changes", async () => {
+  const ctx = context();
+  const view = (revision: number) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={{ ...ctx, revision }} close={vi.fn()} />
+    </WorkspaceSessionProvider>
+  );
+  const { rerender } = render(view(1));
+  const order = (await screen.findByText("Place order")).closest("button");
+  fireEvent.change(screen.getByLabelText("Search library"), { target: { value: "place" } });
+  expect(screen.getByText("Place order").closest("button")).toBe(order);
+  expect(api.listSites).toHaveBeenCalledOnce();
+  rerender(view(2));
+  expect(screen.getByText("Place order").closest("button")).toBe(order);
+  expect(screen.queryByText("Loading…")).toBeNull();
+  await waitFor(() => expect(api.listSites).toHaveBeenCalledTimes(2));
+  expect(screen.getByText("Place order").closest("button")).toBe(order);
+});
+
+it("opens nothing on Enter in an empty search and hides what a deleted canvas held", async () => {
+  const ctx = context();
+  ctx.canvasTitles = new Map([
+    [folder, ctx.title],
+    ["canvas-shop", "Shop"],
+  ]);
+  ctx.files = [...ctx.files, { path: "canvas-shop/receipts.md", kind: "file" }];
+  const jump = vi.fn();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd
+        ctx={ctx}
+        search
+        close={vi.fn()}
+        onOpenCanvas={jump}
+        deletedFolders={new Set(["canvas-shop"])}
+        preview={(path) => <p>Viewing {path}</p>}
+      />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Items");
+  expect(screen.getByText("intro.md")).toBeTruthy();
+  expect(screen.queryByText("Shop")).toBeNull();
+  expect(screen.queryByText("receipts.md")).toBeNull();
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  expect(jump).not.toHaveBeenCalled();
+  expect(ctx.open).not.toHaveBeenCalled();
+  expect(screen.queryByText(/^Viewing/)).toBeNull();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "receipts" } });
+  expect(screen.getByText("No matches")).toBeTruthy();
+});

@@ -570,10 +570,17 @@ function Desk({
   const latestSettings = useRef(settings);
   const selected = useRef(id);
   selected.current = id;
+  // Keep the last answer while chat activity rereads, so Running doesn't flicker away.
   const status = useWorkspaceQuery(session, {
-    key: "runs:" + revision,
+    key: "runs",
     load: () => bridge().listChatUnread({ workspaceId }),
   });
+  const readRevision = useRef(revision);
+  useEffect(() => {
+    if (readRevision.current === revision) return;
+    readRevision.current = revision;
+    void status.retry();
+  }, [revision, status.retry]);
   const runFor = (r: CanvasRecord) =>
     status.value?.chats.find((chat) => chat.channelId === r.channel.id)?.activeRun;
   const previous = useRef<string | null>(null);
@@ -665,7 +672,7 @@ function Desk({
       const candidates = apps.filter((a) => a.canvas === id);
       const extra = candidates
         .filter((c) => !keep.some((v) => v.key === c.key))
-        .slice(0, limit - keep.length);
+        .slice(0, Math.max(0, limit - keep.length));
       return keep.length === before.length && !extra.length ? before : [...keep, ...extra];
     });
   }, [lookup.value, records, id, limit]);
@@ -915,13 +922,22 @@ function Desk({
       if (live.current) setCreating(false);
     }
   }
+  // Where to land after the canvas being put away: the one visited before, or the tab beside it.
+  function replacementFor(canvas: string) {
+    if (previous.current === canvas) previous.current = null;
+    const back = previous.current;
+    if (back && tabs.some((tab) => tab.id === back)) return back;
+    const index = tabs.findIndex((tab) => tab.id === canvas);
+    return (index === -1 ? undefined : (tabs[index + 1] ?? tabs[index - 1]))?.id;
+  }
   function settle(record: CanvasRecord) {
     const canvas = record.layout.id;
     const putAway = () => {
       setRunning((all) => all.filter((v) => v.canvas !== canvas));
+      const next = deskCallbackRef.current.replacementFor(canvas);
       setPrefs((p) => ({
         ...p,
-        current: selected.current === canvas ? (previous.current ?? undefined) : p.current,
+        current: selected.current === canvas ? next : p.current,
         settled: [canvas, ...p.settled],
       }));
       if (id === canvas) {
@@ -935,7 +951,8 @@ function Desk({
       });
     };
     const count = running.filter((v) => v.canvas === canvas).length;
-    if (count || runFor(record))
+    // Until runs have loaded, an agent may be working here. Ask rather than guess.
+    if (count || status.value === undefined || runFor(record))
       setConfirm({
         title: `Settle “${record.layout.title}”?`,
         detail:
@@ -951,12 +968,15 @@ function Desk({
       const saved = await setDeleted(record, deleting);
       if (!saved || !live.current) return;
       if (deleting) {
+        const next = deskCallbackRef.current.replacementFor(canvas);
         setPrefs((p) => ({
           ...p,
-          current: p.current === canvas ? (previous.current ?? undefined) : p.current,
+          current: p.current === canvas ? next : p.current,
           settled: p.settled.filter((v) => v !== canvas),
         }));
-        notice(`Moved “${title}” to Deleted.`, () => void changeDeletion(saved, false));
+        notice(`Moved “${title}” to Deleted.`, () =>
+          deskCallbackRef.current.retryDeletion(canvas, false),
+        );
       } else select(canvas);
     } catch (cause) {
       if (!live.current) return;
@@ -1040,8 +1060,10 @@ function Desk({
   }
   const settledCount = records.filter((r) => prefs.settled.includes(r.layout.id)).length;
   const positions = new Map(prefs.order?.map((canvas, i) => [canvas, i]));
+  // A tab's swatch, its paper and the style picker all read the same answer.
+  const styleFor = (canvas: string) => prefs.styles?.[canvas] ?? "Paper";
   const ordered = allRecords
-    .map((record, i) => ({
+    .map((record) => ({
       record,
       id: record.layout.id,
       title: record.layout.title,
@@ -1052,8 +1074,7 @@ function Desk({
           ? "Settled"
           : null,
       pinned: prefs.pinned.includes(record.layout.id),
-      style:
-        prefs.styles?.[record.layout.id] ?? palette[(allRecords.length - 1 - i) % palette.length],
+      style: styleFor(record.layout.id),
     }))
     .sort(
       (a, b) =>
@@ -1062,6 +1083,9 @@ function Desk({
     );
   const tabs = ordered.filter((tab) => !tab.archive);
   const multiple = tabs.length > 1;
+  // The list moves between the top bar and the tab strip, and its dismiss listeners stay behind.
+  useEffect(() => setList(false), [multiple]);
+  if (!current && menu) setMenu(false);
   const createLabel = pendingPlan ? "Resume creating " + pendingPlan.title : "New canvas";
   const group = archive ? ordered.filter((tab) => tab.archive === archive) : tabs;
   const filtered = group.filter((tab) =>
@@ -1069,8 +1093,10 @@ function Desk({
   );
   function moveCanvas(from: string, to: string) {
     const order = ordered.map((tab) => tab.id);
+    const fromIndex = order.indexOf(from);
     const target = order.indexOf(to);
-    order.splice(order.indexOf(from), 1);
+    if (fromIndex === -1 || target === -1) return;
+    order.splice(fromIndex, 1);
     order.splice(target, 0, from);
     setPrefs((p) => ({ ...p, order }));
   }
@@ -1406,6 +1432,7 @@ function Desk({
     close,
     openChatTarget,
     retryDeletion,
+    replacementFor,
     closeSync: runtime.syncSettings?.close,
     openSearch,
     closeTop,
@@ -1469,7 +1496,7 @@ function Desk({
         navigateOnCreate.current = false;
       }}
       data-cv-focus={id && focusMode ? "" : undefined}
-      data-cv-paper={id && (prefs.styles?.[id] ?? "Paper")}
+      data-cv-paper={id && styleFor(id)}
     >
       <PendingSendNotices
         onAgentWaitsForTrust={(workspaceId) =>
@@ -1514,7 +1541,7 @@ function Desk({
           <div
             key={canvas}
             hidden={!visible}
-            data-paper={prefs.styles?.[canvas] ?? "Paper"}
+            data-paper={styleFor(canvas)}
             role="region"
             aria-label={record.layout.title}
             data-current-canvas={visible ? canvas : undefined}
@@ -1786,7 +1813,7 @@ function Desk({
             <>
               <button
                 className="cv-icon"
-                title="Search  Ctrl+K"
+                title={bridge().platform === "darwin" ? "Search  ⌘K" : "Search  Ctrl+K"}
                 aria-label="Search"
                 onClick={() => show("find")}
               >
@@ -1892,7 +1919,7 @@ function Desk({
           {targeted?.action === "style" && targetLayout && (
             <Panel title="Canvas style" close={close}>
               <CanvasStyle
-                current={prefs.styles?.[targetLayout.id] ?? "Paper"}
+                current={styleFor(targetLayout.id)}
                 change={(style) => {
                   setPrefs((before) => ({
                     ...before,
@@ -1946,6 +1973,9 @@ function Desk({
                   name="title"
                   autoFocus
                   required
+                  pattern=".*\S.*"
+                  title="Enter a name."
+                  onFocus={(e) => e.currentTarget.select()}
                   maxLength={64}
                   aria-label="Canvas name"
                   placeholder="Canvas name"
@@ -2188,7 +2218,10 @@ function Desk({
                   className="cv-row"
                   key={v.key}
                   onClick={() => {
-                    setRunning((all) => all.map((item) => (item === v ? waiting : item)));
+                    setRunning((all) => [
+                      ...all.filter((item) => item.key !== v.key && item.key !== waiting.key),
+                      waiting,
+                    ]);
                     close();
                   }}
                 >
