@@ -517,10 +517,7 @@ export function CanvasRuntimeHost(props: {
         openHomeFile(target.path ? `${target.path}/collection.yaml` : "collection.yaml");
         return Promise.resolve(null);
       }
-      if (target.to === "automation") {
-        if (!target.collectionPath) {
-          return Promise.resolve("dohc cannot open this automation from the canvas.");
-        }
+      if (target.to === "automation" && target.collectionPath) {
         const collectionPath = target.collectionPath;
         const datasetPath = `${collectionPath}/dataset.json`;
         return refreshFilesForHooks().then(
