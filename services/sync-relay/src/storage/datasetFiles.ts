@@ -9,6 +9,7 @@ import type { DatasetAuthority } from "@dohc/app-backend-runtime/dataset-host";
 import {
   STAGED_FILE_SWEEP,
   admitStagedFile,
+  attachesOthersFiles,
   stageDatasetFile,
   type DatasetBlobStore,
   type StagedDatasetFiles,
@@ -62,7 +63,7 @@ export function createDatasetFiles(
   }
   const usable = (row: FileRow, authority: DatasetAuthority) =>
     (row.attached_revision !== null || row.expires_at_ms > nowMs()) &&
-    (authority.caller.kind === "owner" ||
+    (attachesOthersFiles(authority) ||
       (row.principal_key === authority.principalKey && row.app_id === (authority.appId ?? "")));
   /** Opens a row's bytes now, so they stay readable after the transaction. The caller streams them. */
   function opened(scope: Scope, row: FileRow) {

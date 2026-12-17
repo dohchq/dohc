@@ -25,7 +25,10 @@ import { streamsRequestBody } from "./relayRoutes";
 import { hashLinkBearer } from "./linkSecurity";
 import { createDatasetJournal } from "@dohc/app-backend-runtime/journal";
 import { encodeRecoveryManifest } from "@dohc/app-backend-runtime/recovery";
-import { checkStagingRules } from "../../../packages/app-backend-runtime/src/dataset-staging.test-helper";
+import {
+  checkAttachRules,
+  checkStagingRules,
+} from "../../../packages/app-backend-runtime/src/dataset-staging.test-helper";
 import type { AppRuntimeLauncher } from "@dohc/app-backend-runtime";
 
 import { serveFetchHandler } from "@dohc/service-http";
@@ -1615,6 +1618,75 @@ it("keeps the staging rules the desktop keeps", async () => {
       },
     },
     { pending: /Submit pending uploads/, retryKey: /retry key was already used/ },
+  );
+});
+
+it("keeps the attach rule the desktop keeps", async () => {
+  const f = await attachmentsFixture();
+  await f.bind(true);
+  // The Owner's agent drives only an app the Owner approved on their computer.
+  const { candidate: published } = f.storage.readAppPublication({
+    workspaceId: "w",
+    publicationId: f.publicationId,
+    ownerUserId: "owner",
+    limits,
+  });
+  const capability = resolveAppDatasetCapability(
+    {
+      kind: "dataset",
+      datasetId: id(1),
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationIds: [id(5)],
+    },
+    revision,
+  );
+  const candidate = { ...published, capabilities: [capability] };
+  const bound = await f.http(`${f.path}/binding`, { localApp: candidate });
+  expect(bound.status).toBe(200);
+  const { publicationId: localApp } = (await bound.json()) as { publicationId: string };
+  const local = (action: string, body: unknown) =>
+    action === "upload"
+      ? sendUpload(f.handler, `w/app-publications/${localApp}/backend/upload`, body)
+      : f.http(`w/app-publications/${localApp}/backend/${action}`, body);
+  const owned = { revision: 1, revisionSha256: revision.revisionSha256 };
+  const ownerDoor = (action: string, body: object) =>
+    action === "upload"
+      ? sendUpload(f.handler, `${f.path}/upload`, { ...owned, ...body })
+      : f.http(`${f.path}/invoke`, { ...owned, operationId: id(5), ...body });
+  // The Owner opening their own link's app runs as that app, under the Owner's own principal.
+  const doors = {
+    owner: ownerDoor,
+    agent: (action: string, body: object) => ownerDoor(action, { ...body, agent: { depth: 1 } }),
+    app: f.named,
+    other: (action: string, body: object) => f.app(action, body),
+    appAgent: (action: string, body: object) =>
+      local(action, action === "upload" ? body : { ...body, agent: { depth: 1 } }),
+  };
+  const answer = async (response: Response) => {
+    const result = await response.json();
+    if (!response.ok) throw new Error(`${response.status} ${result.error}`);
+    return result;
+  };
+  await checkAttachRules(
+    {
+      async upload(uploader, idempotencyKey) {
+        const { name, contentType } = upload;
+        const meta = uploader === "owner" ? {} : { authorityRevision: 1 };
+        const body = { ...meta, idempotencyKey, name, contentType };
+        return (await answer(await doors[uploader]("upload", body))).file.fileId;
+      },
+      async attach(caller, fileId, idempotencyKey) {
+        const input = { name: "Attached", fileId };
+        const body =
+          caller === "owner" || caller === "agent"
+            ? { input, idempotencyKey }
+            : { authorityRevision: 1, operation: "submit", input, idempotencyKey };
+        return answer(await doors[caller]("invoke", body));
+      },
+    },
+    // The relay names no reason for an App's failed operation, and a link names none at all.
+    /(500 internal error|503 This link can't be reached)/,
   );
 });
 

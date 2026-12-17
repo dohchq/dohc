@@ -34,3 +34,62 @@ export async function checkStagingRules(
   host.crowd(2 * STAGED_FILE_SWEEP);
   assert.equal((await host.upload(0, "a-full", 1)).replayed, false);
 }
+
+/**
+ * Who uploads to one Collection: the Owner with no App, an Owner's App,
+ * another participant (another App, or a link's visitor), and the App the
+ * Owner's agent drives, uploading as itself.
+ */
+export type AttachUploader = "owner" | "app" | "other" | "appAgent";
+/** Who attaches: the uploaders, the Owner's agent with no App, and the Owner's agent through `appAgent`'s App. */
+export type AttachCaller = AttachUploader | "agent";
+
+/** A host's real doors for uploading a file and for a write that attaches it to a new record. */
+export interface AttachHost {
+  /** Uploads a small file and returns its id. */
+  upload(uploader: AttachUploader, retryKey: string): Promise<string>;
+  /** Runs a write that attaches `fileId`. Rejects when the host refuses the file. */
+  attach(caller: AttachCaller, fileId: string, retryKey: string): Promise<{ replayed: boolean }>;
+}
+
+/**
+ * The attach rule every host keeps: only the Owner, directly or through their
+ * agent, attaches files others uploaded, staged or already attached. Every other
+ * caller, an Owner's App and the Owner's agent through an App included,
+ * attaches only its own uploads. Hosts report a refused file as an App
+ * operation failure that names no reason, so `refused` matches that failure and
+ * every caller refused here also succeeds through the same door with its own file.
+ */
+export async function checkAttachRules(host: AttachHost, refused: RegExp): Promise<void> {
+  let n = 0;
+  const allowed = async (caller: AttachCaller, fileId: string) =>
+    assert.equal((await host.attach(caller, fileId, `attach-${++n}`)).replayed, false);
+  const refuses = (caller: AttachCaller, fileId: string) =>
+    assert.rejects(host.attach(caller, fileId, `attach-${++n}`), refused);
+  // One retry key, so a host that shared retries across uploaders would hand back another's file.
+  const app = await host.upload("app", "own");
+  const otherOwn = await host.upload("other", "own");
+  const agentApp = await host.upload("appAgent", "own");
+  const owner = await host.upload("owner", "owner-staged");
+  const other = await host.upload("other", "other-staged");
+  const forOwner = await host.upload("app", "app-for-owner");
+
+  // Staged uploads: an App, even the Owner's, attaches only its own.
+  await refuses("app", owner);
+  await refuses("app", other);
+  await refuses("other", app);
+  await refuses("appAgent", owner);
+  await allowed("app", app);
+  await allowed("other", otherOwn);
+  await allowed("appAgent", agentApp);
+  // The Owner, directly or through their agent, attaches anyone's.
+  await allowed("owner", forOwner);
+  await allowed("agent", other);
+
+  // Attached files: an App attaches its own again, never another's, as an edit keeping it would.
+  await refuses("app", otherOwn);
+  await refuses("appAgent", app);
+  await allowed("app", app);
+  await allowed("owner", app);
+  await allowed("agent", otherOwn);
+}
