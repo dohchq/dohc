@@ -208,6 +208,13 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
   let desktop: LaunchedDesktopApp | null = null;
   try {
     await writeWorkspaceFiles(workspace, [{ path: "Price list.txt", contents: "Tote bag 12\n" }]);
+    await writeFile(
+      join(workspace.rootPath, "Flyer.pdf"),
+      "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+        "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n" +
+        "trailer << /Root 1 0 R >>\n%%EOF\n",
+    );
     desktop = await launchDesktopApp({ workspace });
     const { page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -223,29 +230,39 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
       await library.getByRole("button", { name: "Add to canvas", exact: true }).click();
       await expect(library).toBeHidden();
     };
-    await button("Add").click();
-    await placeFromFiles("Price list.txt");
-    const card = page.locator("[data-cv-id]").filter({ hasText: "Price list" });
-    await expect(card).toHaveAttribute("data-cv-kind", "file");
-    const id = await card.getAttribute("data-cv-id");
-    const widget = page.locator(`[data-cv-id="${id}"]`);
-    // The widget goes straight to Unavailable, without first failing to read the old name.
-    await widget.evaluate((element) => {
-      const seen = window as Window & { sawReadError?: boolean };
-      seen.sawReadError = false;
-      new MutationObserver(() => {
-        if (/could not read/i.test(element.textContent ?? "")) seen.sawReadError = true;
-      }).observe(element, { subtree: true, childList: true, characterData: true });
-    });
+    const placed = async (file: string, name: string) => {
+      await button("Add").click();
+      await placeFromFiles(file);
+      const card = page.locator("[data-cv-id]").filter({ hasText: name });
+      await expect(card).toHaveAttribute("data-cv-kind", "file");
+      const widget = page.locator(`[data-cv-id="${await card.getAttribute("data-cv-id")}"]`);
+      // The widget goes straight to Unavailable, without first failing to read the old name.
+      await widget.evaluate((element) => {
+        const seen = window as Window & { sawReadError?: string };
+        new MutationObserver(() => {
+          if (/could not (read|confirm)/i.test(element.textContent ?? ""))
+            seen.sawReadError ??= element.textContent ?? "";
+        }).observe(element, { subtree: true, childList: true, characterData: true });
+      });
+      return widget;
+    };
+    const sawReadError = () =>
+      page.evaluate(() => (window as Window & { sawReadError?: string }).sawReadError);
+    const widget = await placed("Price list.txt", "Price list");
+    const flyer = await placed("Flyer.pdf", "Flyer");
+    await expect(flyer).toContainText("1 / 1");
 
     await rename(
       join(workspace.rootPath, "Price list.txt"),
       join(workspace.rootPath, "Prices.txt"),
     );
     await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
-    expect(
-      await page.evaluate(() => (window as Window & { sawReadError?: boolean }).sawReadError),
-    ).toBe(false);
+    // A second rename while the canvas still looks for the first file's new
+    // name. This gap made the PDF show a read error before turning Unavailable.
+    await page.waitForTimeout(500);
+    await rename(join(workspace.rootPath, "Flyer.pdf"), join(workspace.rootPath, "Poster.pdf"));
+    await expect(flyer).toHaveAttribute("data-cv-kind", "unavailable");
+    expect(await sawReadError()).toBeUndefined();
     await widget.getByRole("button", { name: "Choose again", exact: true }).click();
     await placeFromFiles("Prices.txt");
 

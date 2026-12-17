@@ -770,9 +770,11 @@ function Desk({
     const inUse = active && target.canvas === id ? appKey(target.canvas, active) : null;
     setRunning((before) => startView(before, target, limit, inUse));
   }
-  // A widget's file rereads once the lookup says where the file is now, so a
-  // widget whose file moved shows Unavailable without a read error first. The
-  // held paths outlive the effect, which restarts when the widgets change.
+  // A widget's file rereads once the lookup says where the file is now, and
+  // only while the file is still there, so a widget whose file moved shows
+  // Unavailable without a read error first: the lookup can still name a file
+  // the engine has not seen move. The held paths outlive the effect, which
+  // restarts when the widgets change.
   const held = useRef<string[]>([]);
   // An agent opens a page as a new browser widget or reopens a paused one, on a canvas it brings into view. It acts
   // only on a page the person can see, and pauses the page when done.
@@ -864,9 +866,19 @@ function Desk({
         });
     };
     const refs = createActivityCoalescer(() => {
-      const due = held.current;
+      const due = [...new Set(held.current)];
       held.current = [];
-      void lookup.retry().finally(() => reread(due));
+      const there = (filePath: string) =>
+        bridge()
+          .listWorkspaceFiles({ workspaceId, filePath })
+          .then(
+            (listing) => listing.files.some((file) => file.path === filePath),
+            () => true,
+          );
+      void lookup
+        .retry()
+        .then(() => Promise.all(due.map(there)))
+        .then((found) => reread(due.filter((_, i) => found[i])));
     });
     if (held.current.length) refs.schedule();
     const stop = bridge().onWorkspaceActivity((e) => {
