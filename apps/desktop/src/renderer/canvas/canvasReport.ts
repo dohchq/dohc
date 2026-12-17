@@ -23,7 +23,8 @@ export function useCanvasReport(): Report {
 
 /** Adding the same thing again, from Try again or the Library, replaces its failure. */
 export function addNoticeIdentity(canvas: string, source: Source): string {
-  if (source.kind === "room") return `canvas-add:${canvas}:room`;
+  if (source.kind === "room" || source.kind === "browser")
+    return `canvas-add:${canvas}:${source.kind}`;
   const table = source.kind === "table" ? `#${source.tableId}` : "";
   return `canvas-add:${canvas}:${source.kind}:${source.path}${table}`;
 }

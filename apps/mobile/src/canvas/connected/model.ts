@@ -1,9 +1,4 @@
-import {
-  canvasFolder,
-  isKnownReference,
-  KnownCard,
-  Layout,
-} from "@dohc/workspace-contracts/canvas";
+import { canvasFolder, isWorkCard, Layout, WorkCard } from "@dohc/workspace-contracts/canvas";
 import { sameFields } from "../../sameFields";
 import type { SignIn } from "../../server/account";
 import type { Model } from "../../server/api";
@@ -18,10 +13,10 @@ import {
 import type { ChatGroup, WorkspaceFile } from "../../server/workspaceReads";
 
 export type CanvasLayout = Model<typeof Layout>;
-export type CanvasCard = Model<typeof KnownCard>;
-/** The cards this build shows. A card type from a newer dohc keeps its place without a tile. */
+export type CanvasCard = Model<typeof WorkCard>;
+/** The cards the phone shows. Browsers and newer card types keep their place without a tile. */
 export const shownCards = (layout: CanvasLayout) =>
-  layout.cards.filter((card): card is CanvasCard => isKnownReference(card.reference));
+  layout.cards.filter((card): card is CanvasCard => isWorkCard(card));
 export type ConnectedCanvas =
   | {
       readonly id: string;

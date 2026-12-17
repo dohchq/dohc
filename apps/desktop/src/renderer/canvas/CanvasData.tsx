@@ -23,6 +23,8 @@ export function canvasConnections(
               return n.kind === "dataset" && n.datasetId === s.datasetId && n.path === s.path;
             case "room":
               return n.kind === "group" && n.channelId === channelId;
+            case "browser":
+              return false;
             case "file":
               return (
                 n.kind === "document-collection" &&

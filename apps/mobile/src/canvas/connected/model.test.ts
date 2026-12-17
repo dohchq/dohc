@@ -409,7 +409,7 @@ it("bounds marker reads on initial load and feed replacement, isolating a busy m
   data.stop();
 });
 
-it("opens a canvas with a newer card type and shows only the cards it knows", async () => {
+it("opens a canvas with browser and newer cards and shows only the Room and work", async () => {
   const { open, server } = fixture();
   const browser = {
     id: crypto.randomUUID(),
@@ -418,7 +418,8 @@ it("opens a canvas with a newer card type and shows only the cards it knows", as
     bounds: { x: 0, y: 400, width: 540, height: 560 },
     browser: { url: "https://example.com" },
   };
-  const newer = { ...layout, cards: [...layout.cards, browser] };
+  const map = { ...browser, id: crypto.randomUUID(), reference: "map", map: { zoom: 3 } };
+  const newer = { ...layout, cards: [...layout.cards, browser, map] };
   server.on("POST", prefix + "readText", read(newer));
   const { rows } = open();
   await expect.poll(() => rows()[0]).toMatchObject({ status: "ready", layout: newer });

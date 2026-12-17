@@ -1,23 +1,25 @@
 import type { CollectionTableView } from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
-  isKnownCard,
+  isWorkCard,
   type Bounds,
   type CanvasView,
   type KnownCard as Card,
   type Layout,
   type Point,
   type Source,
+  type WorkCard,
 } from "./canvasLayout";
 
-type Shown = Pick<Card, "reference" | "view">;
+type Shown = Pick<WorkCard, "reference" | "view">;
 
 /** A Widget on the stage. `source` is null while its reference can't be opened. */
 export type Placement = Pick<Card, "id" | "bounds" | "z"> & { source: Source | null };
 
 export function placement(card: Card, source: Source | undefined): Placement & Card {
   if (!source) return { ...card, source: null };
-  return { ...card, source: source.kind === "table" ? { ...source, view: card.view } : source };
+  const view = source.kind === "table" && isWorkCard(card) ? card.view : undefined;
+  return { ...card, source: source.kind === "table" ? { ...source, view } : source };
 }
 
 /** The key a running App is kept under. Card ids are unique only within one canvas. */
@@ -70,12 +72,16 @@ const settings = (view: CanvasView | undefined) => JSON.stringify(tableView("", 
 /**
  * Put a removed card back, unless it is already there or the same Widget is there with the same
  * saved search, filters and sort. Skipping for any other match would lose what this card saved.
+ * Each browser is its own Widget, even at the same address.
  */
 export function restoreCard(layout: Layout, card: Card): Layout {
   const back = layout.cards.some(
     (c) =>
       c.id === card.id ||
-      (isKnownCard(c) && sameWidget(c, card) && settings(c.view) === settings(card.view)),
+      (isWorkCard(c) &&
+        isWorkCard(card) &&
+        sameWidget(c, card) &&
+        settings(c.view) === settings(card.view)),
   );
   return back ? layout : { ...layout, cards: [...layout.cards, card] };
 }
@@ -89,6 +95,7 @@ const sizes = {
   app: [540, 560],
   table: [748, 470],
   file: [530, 490],
+  browser: [760, 580],
 } as const;
 export function widgetSize(source: Source) {
   const [width, height] =
@@ -168,24 +175,30 @@ export function placeCards(
   let z = nextZ(cards);
   for (const [i, { reference, source }] of items.entries()) {
     const view = source.kind === "table" ? source.view : undefined;
-    const present = cards
-      .filter(isKnownCard)
-      .find((c) =>
-        match === "reference" ? c.reference === reference : sameWidget(c, { reference, view }),
-      );
+    // Every browser placed is a new one, even at an address already on the canvas.
+    const present =
+      source.kind !== "browser" &&
+      cards
+        .filter(isWorkCard)
+        .find((c) =>
+          match === "reference" ? c.reference === reference : sameWidget(c, { reference, view }),
+        );
     if (present) {
       focus = present;
       continue;
     }
     const origin = at && { x: Math.round(at.x + i * 26), y: Math.round(at.y + i * 50) };
     const bounds = position(cards, source, center, size, items.length, origin);
-    focus = {
-      id: crypto.randomUUID(),
-      reference,
-      bounds,
-      view,
-      z: z++,
-    };
+    const id = crypto.randomUUID();
+    if (source.kind === "browser") {
+      const { url, title, profile } = source;
+      const browser = {
+        url,
+        ...(title ? { title } : {}),
+        ...(profile === "incognito" && { profile }),
+      };
+      focus = { id, reference: "browser", bounds, z: z++, browser };
+    } else focus = { id, reference, bounds, view, z: z++ };
     cards.push(focus);
   }
   return { layout: cards.length === layout.cards.length ? layout : { ...layout, cards }, focus };

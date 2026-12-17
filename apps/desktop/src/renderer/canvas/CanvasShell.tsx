@@ -23,6 +23,7 @@ import {
   Menu as MenuIcon,
   Files,
   FolderOpen,
+  Globe,
   History,
   LayoutGrid,
   LockKeyhole,
@@ -111,7 +112,9 @@ import { OwnerAppReviewDialog } from "../OwnerAppPublication";
 import {
   canvasFolder,
   createCanvas,
+  isBrowserCard,
   isKnownCard,
+  isWorkCard,
   loadHome,
   markerId,
   newCanvas,
@@ -122,6 +125,7 @@ import {
   workReferences,
   type CanvasRecord,
 } from "./canvasStore";
+import { browserCardSource, type Card } from "../../canvasLayout";
 import type { CanvasContext, Camera, Placement, Point, Source } from "./types";
 import {
   appKey,
@@ -218,7 +222,12 @@ function starterLayout(records: CanvasRecord[], source?: Layout) {
     area,
   ).layout;
 }
-const shortName = (source: Source) => (source.kind === "room" ? "Room" : basenameOf(source.path));
+const shortName = (source: Source) =>
+  source.kind === "room"
+    ? "Room"
+    : source.kind === "browser"
+      ? (source.title ?? new URL(source.url).host)
+      : basenameOf(source.path);
 function Panel({
   title,
   close,
@@ -683,8 +692,12 @@ function Desk({
     const timer = setTimeout(() => void lookup.retry(), 1000);
     return () => clearTimeout(timer);
   }, [unresolved, lookup.retry, files]);
-  const sourceFor = (ref: string): Source | undefined =>
-    ref === "room" ? { kind: "room" } : (lookup.value ?? sources.current).get(ref);
+  const sourceFor = (card: Card): Source | undefined =>
+    isBrowserCard(card)
+      ? browserCardSource(card)
+      : card.reference === "room"
+        ? { kind: "room" }
+        : (lookup.value ?? sources.current).get(card.reference);
   useEffect(() => {
     if (lookup.error)
       report(
@@ -891,7 +904,7 @@ function Desk({
         !placedHere.current.delete(c.id) &&
         before &&
         !before.has(c.id) &&
-        isKnownCard(c) &&
+        isWorkCard(c) &&
         c.reference !== "room",
     );
     const last = added.at(-1);
@@ -1570,7 +1583,7 @@ function Desk({
         const cards = record.layout.cards.filter(isKnownCard);
         const front = nextZ(record.layout.cards);
         const placements = cards.map((c) => ({
-          ...placement(c, sourceFor(c.reference)),
+          ...placement(c, sourceFor(c)),
           z: visible && c.id === active ? front : c.z,
         }));
         const keyOf = (p: Placement) => appKey(canvas, p.id);
@@ -1666,7 +1679,9 @@ function Desk({
                     ? MessageCircle
                     : source.kind === "app"
                       ? AppWindow
-                      : Table2;
+                      : source.kind === "browser"
+                        ? Globe
+                        : Table2;
                 const name =
                   source.kind === "file"
                     ? fileDisplayName(source.path)
@@ -1773,6 +1788,14 @@ function Desk({
                     </div>
                   );
                 }
+                // A saved browser shows its address until the live page can open here.
+                if (source.kind === "browser")
+                  return (
+                    <div className="cv-empty">
+                      <Globe />
+                      <p className="select-text break-all">{source.url}</p>
+                    </div>
+                  );
                 if (!namesFor.current.has(key))
                   namesFor.current.set(key, (title) =>
                     setNames((old) => (old[key] === title ? old : { ...old, [key]: title })),
@@ -2029,16 +2052,14 @@ function Desk({
                 ctx={ctx}
                 connections={sheet === "connections"}
                 sources={current.layout.cards.flatMap((c) =>
-                  sheet === "connections" || c.id === recordsFor
-                    ? (sourceFor(c.reference) ?? [])
-                    : [],
+                  sheet === "connections" || c.id === recordsFor ? (sourceFor(c) ?? []) : [],
                 )}
                 open={(source) => {
                   close();
                   const card = current.layout.cards.find((c) => {
-                    const s = sourceFor(c.reference);
+                    const s = sourceFor(c);
                     return (
-                      isKnownCard(c) &&
+                      isWorkCard(c) &&
                       s?.kind === "table" &&
                       s.datasetId === source.datasetId &&
                       s.tableId === source.tableId &&

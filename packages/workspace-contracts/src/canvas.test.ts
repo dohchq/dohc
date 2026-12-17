@@ -1,16 +1,23 @@
 import { expect, it } from "vitest";
-import { isKnownCard, Layout, workReferences } from "./canvas";
+import { isBrowserCard, isKnownCard, isWorkCard, Layout, workReferences } from "./canvas";
 
 const bounds = { x: 0, y: 0, width: 400, height: 300 };
 const room = { id: crypto.randomUUID(), reference: "room", z: 1, bounds };
 const work = { id: crypto.randomUUID(), reference: "A".repeat(43), z: 2, bounds };
+const newer = {
+  id: crypto.randomUUID(),
+  reference: "map",
+  z: 3,
+  bounds,
+  map: { center: [1, 2] },
+  pinned: [1, { deep: null }],
+};
 const browser = {
   id: crypto.randomUUID(),
   reference: "browser",
-  z: 3,
+  z: 4,
   bounds,
-  browser: { url: "https://example.com", profile: "incognito" },
-  pinned: [1, { deep: null }],
+  browser: { url: "https://example.com/docs?q=1", title: "Docs", profile: "incognito" },
 };
 const layout = (cards: unknown[]) => ({
   version: 1,
@@ -22,9 +29,11 @@ const layout = (cards: unknown[]) => ({
 });
 
 it("keeps a card type from a newer dohc with every field it saved", () => {
-  const parsed = Layout.parse(layout([room, work, browser]));
-  expect(parsed.cards).toEqual([room, work, browser]);
-  expect(parsed.cards.map(isKnownCard)).toEqual([true, true, false]);
+  const parsed = Layout.parse(layout([room, work, newer, browser]));
+  expect(parsed.cards).toEqual([room, work, newer, browser]);
+  expect(parsed.cards.map(isKnownCard)).toEqual([true, true, false, true]);
+  expect(parsed.cards.map(isWorkCard)).toEqual([true, true, false, false]);
+  expect(parsed.cards.map(isBrowserCard)).toEqual([false, false, false, true]);
   expect(workReferences(parsed.cards)).toEqual([work.reference]);
 });
 
@@ -35,13 +44,13 @@ it("still rejects malformed Room and work cards", () => {
     [{ ...work, color: "red" }],
     [{ ...room, sticky: false }],
     [unplaced],
-    [{ ...browser, bounds: undefined }],
-    [{ ...browser, bounds: { ...bounds, width: 10 } }],
-    [{ ...browser, id: "browser-1" }],
-    [{ ...browser, z: -1 }],
-    [{ ...browser, reference: "" }],
-    [{ ...browser, reference: "x".repeat(129) }],
-    [work, { ...browser, id: work.id }],
+    [{ ...newer, bounds: undefined }],
+    [{ ...newer, bounds: { ...bounds, width: 10 } }],
+    [{ ...newer, id: "browser-1" }],
+    [{ ...newer, z: -1 }],
+    [{ ...newer, reference: "" }],
+    [{ ...newer, reference: "x".repeat(129) }],
+    [work, { ...newer, id: work.id }],
     [room, { ...room, id: crypto.randomUUID() }],
   ])
     expect(Layout.safeParse(layout(cards)).success, JSON.stringify(cards)).toBe(false);
@@ -50,4 +59,28 @@ it("still rejects malformed Room and work cards", () => {
 it("writes cards with their fields in the same order as before", () => {
   const parsed = Layout.parse(layout([{ bounds, z: 2, reference: work.reference, id: work.id }]));
   expect(Object.keys(parsed.cards[0]!)).toEqual(["id", "reference", "z", "bounds"]);
+});
+
+it("rejects a browser card it can't open safely instead of keeping it as a newer card", () => {
+  const at = (url: string) => ({ ...browser, browser: { url } });
+  const { browser: _, ...bare } = browser;
+  for (const card of [
+    at("javascript:alert(1)"),
+    at("file:///C:/Users/me/secret.txt"),
+    at("mailto:me@example.com"),
+    at("https://me:hunter2@example.com/"),
+    at("https://me@example.com/"),
+    at("http://"),
+    at("example.com"),
+    at("https://example.com/" + "a".repeat(2048)),
+    bare,
+    { ...browser, browser: { ...browser.browser, cookies: "a=b" } },
+    { ...browser, browser: { ...browser.browser, profile: "work" } },
+    { ...browser, browser: { ...browser.browser, title: " " } },
+    { ...browser, view: { kind: "table" } },
+  ])
+    expect(Layout.safeParse(layout([card])).success, JSON.stringify(card)).toBe(false);
+  const twin = { ...browser, id: crypto.randomUUID() };
+  expect(Layout.parse(layout([browser, twin])).cards).toEqual([browser, twin]);
+  expect(Layout.parse(layout([at("http://localhost:5173/")])).cards).toHaveLength(1);
 });
