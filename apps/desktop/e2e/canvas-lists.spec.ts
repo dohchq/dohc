@@ -343,6 +343,16 @@ test("canvas widget menus and popovers open beside their trigger after panning a
     };
     // On screen, and touching the trigger's top or bottom edge within the menu gap.
     const beside = async (opened: Locator, trigger: Box, shot: string) => {
+      await expect(opened).toBeVisible();
+      // Measure where it settles, not the first frame of its entrance.
+      await expect
+        .poll(() =>
+          opened.evaluate(
+            (el) =>
+              el.getAnimations({ subtree: true }).filter((a) => a.playState === "running").length,
+          ),
+        )
+        .toBe(0);
       const box = await boxOf(opened);
       await page.screenshot({ path: info.outputPath(shot + ".png") });
       expect(box.x).toBeGreaterThanOrEqual(0);
@@ -389,9 +399,18 @@ test("canvas widget menus and popovers open beside their trigger after panning a
     };
 
     // Away from where the plane starts: a pan, then a zoom out.
-    const widgetBox = await boxOf(list);
-    await page.mouse.move(widgetBox.x / 2, widgetBox.y + widgetBox.height / 2);
+    // Pan from bare canvas: no widget may take the wheel.
+    const bare = await page.evaluate(() => {
+      for (let y = window.innerHeight - 160; y > 120; y -= 16)
+        for (let x = 40; x < window.innerWidth - 40; x += 16)
+          if (document.elementFromPoint(x, y)?.matches(".cv-stage, .cv-plane")) return { x, y };
+      return null;
+    });
+    if (!bare) throw new Error("no bare canvas to pan from");
+    const before = await boxOf(list);
+    await page.mouse.move(bare.x, bare.y);
     await page.mouse.wheel(-40, -30);
+    await expect.poll(async () => (await list.boundingBox())?.x).not.toBe(before.x);
     await checkAll("panned");
     await button(page, "Zoom out").click();
     await expect(page.locator(".cv-plane")).not.toHaveAttribute("style", /scale\(1\)/);
