@@ -977,6 +977,18 @@ export function createSyncRelayHandler({
           claimPendingShares(userId, signal, MEMBER_IDENTITY_MAX_AGE_MS),
         serverUrl: relayPublicOrigin,
         phoneApps,
+        ...(linkKey && shareWebOrigin
+          ? {
+              phoneShareLinks: {
+                linkKey,
+                shareWebOrigin,
+                newId,
+                newShareId,
+                newGrantId,
+                newLinkBearer,
+              },
+            }
+          : {}),
         phoneCollections,
         ...(phonePages ? { phonePages } : {}),
         ...(liveHost ? { liveHost } : {}),

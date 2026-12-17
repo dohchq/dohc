@@ -69,6 +69,11 @@ import {
   SAVE_SKETCH_MAX_BODY_BYTES,
 } from "./phoneSketches";
 import { pathShown, type PhoneMember } from "./phoneMember";
+import {
+  PHONE_SHARE_FILE_LINK,
+  runPhoneShareFileLink,
+  type PhoneShareLinksConfig,
+} from "./phoneShareLinks";
 import { PHONE_WORK_REFERENCES, runPhoneWorkReferences } from "./phoneWorkReferences";
 import { memberShare } from "./storage/workspaceStanding";
 import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
@@ -247,6 +252,8 @@ export function createAccountOperationRoute(options: {
   serverUrl?: string;
   /** The workspace's published apps, their review and approval, and launch grants. */
   phoneApps?: PhoneApps;
+  /** Owner-only single-file link creation from a phone session. */
+  phoneShareLinks?: PhoneShareLinksConfig;
   /** The workspace's transactional Collections, read through the dataset host. */
   phoneCollections?: PhoneCollections;
   /** Opens a page for the phone to edit live. Absent while this server hosts no live pages. */
@@ -326,6 +333,8 @@ export function createAccountOperationRoute(options: {
     const write = isPhoneWriteOperation(route.operation);
     const search = route.operation === "searchWorkspace";
     const workReferences = route.operation === PHONE_WORK_REFERENCES;
+    const shareFileLink =
+      options.phoneShareLinks !== undefined && route.operation === PHONE_SHARE_FILE_LINK;
     const memberWrite =
       route.operation === "post" || route.operation === "reply" || route.operation === "comment";
     if (
@@ -341,6 +350,7 @@ export function createAccountOperationRoute(options: {
       !docCollectionRead &&
       !docCollectionWrite &&
       !workReferences &&
+      !shareFileLink &&
       options.copies() === undefined
     )
       throw copiesUnavailable();
@@ -350,6 +360,7 @@ export function createAccountOperationRoute(options: {
       app ||
       collection ||
       page ||
+      route.operation === "readSketch" ||
       search ||
       workReferences ||
       memberWrite ||
@@ -382,6 +393,7 @@ export function createAccountOperationRoute(options: {
         write ||
         search ||
         workReferences ||
+        shareFileLink ||
         sketch ||
         mark ||
         retry ||
@@ -596,6 +608,15 @@ export function createAccountOperationRoute(options: {
           authorize,
         }),
       });
+    if (shareFileLink) {
+      const result = runPhoneShareFileLink(storage, options.phoneShareLinks!, {
+        caller,
+        workspaceId: route.workspaceId,
+        args,
+        nowMs: options.nowMs(),
+      });
+      return jsonResponse({ ok: true, result }, 200, { "cache-control": "no-store" });
+    }
     // Synchronous on the relay's tables, so nothing changes between the check above and the answer. A read that shows
     // authors' names looks them up first, then checks the sign-in again.
     if (app) {
@@ -886,6 +907,8 @@ export function createAccountOperationRoute(options: {
         { storage, copies },
         {
           owner,
+          member,
+          resolveMember: () => memberOf(caller.userId),
           workspaceId: route.workspaceId,
           operation: route.operation,
           args,

@@ -173,10 +173,10 @@ describe("resolvePageLink", () => {
     expect(resolvePageLink("plan.md", "docs/a.md", null, false)).toBeNull();
   });
 
-  it("opens a sketch for its owner, and as a file for a member who joined", () => {
+  it("opens a sketch for both its owner and a member who joined", () => {
     expect(resolve("board.excalidraw")).toEqual({ kind: "sketch", path: "docs/board.excalidraw" });
     expect(resolve("board.excalidraw", true)).toEqual({
-      kind: "file",
+      kind: "sketch",
       path: "docs/board.excalidraw",
     });
   });

@@ -1,8 +1,9 @@
 import { documentWords } from "@dohc/interface-words/documents";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { File } from "expo-file-system";
 import { Stack, useLocalSearchParams } from "expo-router";
-import { ExternalLink, File as FileIcon, Share as ShareIcon } from "../icons";
+import { ExternalLink, File as FileIcon, Link2, Share as ShareIcon } from "../icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -28,6 +29,8 @@ import {
   type FilePreview,
 } from "../server/binaryFiles";
 import { ServerError, shownProblem } from "../server/client";
+import { offerFileShareLink } from "../server/phoneShareLinks";
+import { writesIn } from "../server/phoneWrites";
 import { useTheme } from "../theme";
 import { RipplePressable } from "../RipplePressable";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
@@ -193,6 +196,18 @@ export function FileViewerScreen() {
     () => (preview?.kind === "csv" ? parseCsv(preview.text, preview.delimiter) : null),
     [preview],
   );
+  const canShareLink = filePath !== null && !attachment && writesIn(data) && !elsewhere;
+  const shareLink = useCallback(() => {
+    if (!workspaceId || !filePath || !canShareLink) return;
+    void offerFileShareLink({
+      client: signIn.client,
+      workspaceId,
+      path: filePath,
+      subjectName: title,
+      ...(typeof params.objectId === "string" ? { expectedObjectId: params.objectId } : {}),
+      showToast,
+    });
+  }, [workspaceId, filePath, canShareLink, signIn.client, title, params.objectId, showToast]);
   const options = useMemo(
     () => ({
       title: elsewhere ? "" : title,
@@ -202,26 +217,45 @@ export function FileViewerScreen() {
       headerRight: loaded
         ? () =>
             Platform.OS === "android" ? (
-              <HeaderButton
-                icon={ExternalLink}
-                label={actionLabel}
-                onPress={() => void openExternal(loaded)}
-              />
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                {canShareLink ? (
+                  <HeaderButton icon={Link2} label={sharingWords.shareLink} onPress={shareLink} />
+                ) : null}
+                <HeaderButton
+                  icon={ExternalLink}
+                  label={actionLabel}
+                  onPress={() => void openExternal(loaded)}
+                />
+              </View>
             ) : (
-              <Pressable
-                onPress={() => void openExternal(loaded)}
-                hitSlop={8}
-                android_ripple={ripple(theme, true)}
-                style={({ pressed }) => [styles.headerBtn, pressOpacity(pressed)]}
-                accessibilityRole="button"
-                accessibilityLabel={actionLabel}
-              >
-                <ShareIcon size={20} color={theme.ink} strokeWidth={2} />
-              </Pressable>
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                {canShareLink ? (
+                  <Pressable
+                    onPress={shareLink}
+                    hitSlop={8}
+                    android_ripple={ripple(theme, true)}
+                    style={({ pressed }) => [styles.headerBtn, pressOpacity(pressed)]}
+                    accessibilityRole="button"
+                    accessibilityLabel={sharingWords.shareLink}
+                  >
+                    <Link2 size={20} color={theme.ink} strokeWidth={2} />
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  onPress={() => void openExternal(loaded)}
+                  hitSlop={8}
+                  android_ripple={ripple(theme, true)}
+                  style={({ pressed }) => [styles.headerBtn, pressOpacity(pressed)]}
+                  accessibilityRole="button"
+                  accessibilityLabel={actionLabel}
+                >
+                  <ShareIcon size={20} color={theme.ink} strokeWidth={2} />
+                </Pressable>
+              </View>
             )
         : undefined,
     }),
-    [title, elsewhere, theme, loaded, actionLabel, openExternal],
+    [title, elsewhere, theme, loaded, actionLabel, openExternal, canShareLink, shareLink],
   );
 
   if (elsewhere) {

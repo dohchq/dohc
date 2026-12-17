@@ -86,7 +86,7 @@ function useOpenFile(path: string, heading?: string) {
         pathname: "/page",
         params: { path, t0: String(Date.now()), ...(heading ? { heading } : {}) },
       });
-    else if (kind === "drawing" && data !== null && !data.joined)
+    else if (kind === "drawing" && data !== null)
       router.push({ pathname: "/sketch", params: { path } });
     else router.push({ pathname: "/file", params: { path } });
   };

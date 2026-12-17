@@ -1,10 +1,12 @@
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import { Platform, Share } from "react-native";
 import { choose, type Choice } from "../confirm";
 import { writeCachedBinary } from "../server/binaryFiles";
 
 export interface DocumentActionsInput {
+  readonly shareLink?: () => void;
   readonly copyMarkdown: () => void;
   readonly exportMarkdown: () => void;
   readonly rename?: () => void;
@@ -14,6 +16,9 @@ export interface DocumentActionsInput {
 /** Android's document menu, in the platform's sheet. iOS shows the same actions in the bar's menu. */
 export async function documentActions(actions: DocumentActionsInput): Promise<void> {
   const items: Array<{ choice: Choice; run: () => void }> = [
+    ...(actions.shareLink
+      ? [{ choice: { label: sharingWords.shareLink }, run: actions.shareLink }]
+      : []),
     { choice: { label: documentWords.copyAsMarkdown }, run: actions.copyMarkdown },
     { choice: { label: documentWords.exportMarkdown }, run: actions.exportMarkdown },
     ...(actions.rename ? [{ choice: { label: documentWords.rename }, run: actions.rename }] : []),

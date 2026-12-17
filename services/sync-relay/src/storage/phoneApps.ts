@@ -133,14 +133,6 @@ export function retainedOwnerRollbackCandidates(
     .map((row) => String(row.publication_id));
 }
 
-function demoteIfNewerCurrent(storage: SyncRelayStorage, input: PhoneAppTarget): void {
-  db(storage)
-    .prepare(
-      `UPDATE sync_relay_app_publications AS p SET owner_state='replaced' WHERE p.publication_id=? AND p.workspace_id=? AND p.owner_user_id=? AND p.audience='owner' AND p.active=1 AND p.owner_state='current' AND EXISTS (SELECT 1 FROM sync_relay_app_publications next WHERE next.workspace_id=p.workspace_id AND next.owner_user_id=p.owner_user_id AND next.app_root=p.app_root AND next.audience='owner' AND next.active=1 AND next.owner_state='current' AND (p.created_at_ms,p.rowid)<(next.created_at_ms,next.rowid))`,
-    )
-    .run(input.publicationId, input.workspaceId, input.userId);
-}
-
 function approvedOwnerAppPredecessors(
   storage: SyncRelayStorage,
   input: PhoneAppTarget,

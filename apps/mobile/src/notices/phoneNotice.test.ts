@@ -70,7 +70,7 @@ describe("where a Notice about a file opens on the phone", () => {
     target: { path, ...more },
   });
 
-  it("opens a sketch in a workspace the account owns, and nothing in one it joined", () => {
+  it("opens a sketch in both owned and joined workspaces, and stays pending while workspace list loads", () => {
     expect(phoneTarget(about("plans/route.excalidraw"), listed([trip]))).toEqual({
       kind: "sketch",
       workspaceId: "w1",
@@ -78,7 +78,18 @@ describe("where a Notice about a file opens on the phone", () => {
     });
     expect(
       phoneTarget(about("plans/route.excalidraw"), listed([{ ...trip, role: "member" }])),
-    ).toBeNull();
+    ).toEqual({
+      kind: "sketch",
+      workspaceId: "w1",
+      path: "plans/route.excalidraw",
+    });
+    const pendingRow = presentNotice(about("plans/route.excalidraw"), {
+      list: { status: "loading" },
+      currentWorkspaceId: null,
+      open: () => {},
+    });
+    expect(pendingRow.elsewhere).toBeUndefined();
+    expect(pendingRow.open).toBeUndefined();
   });
 
   it("opens an image, a PDF, a table, text, or audio in the file viewer", () => {

@@ -353,7 +353,7 @@ function Files({
       openActions({ title: item.name, path: item.path, objectId: item.objectId }),
     [openActions],
   );
-  const canOpenSketch = data !== null && !data.joined;
+  const canOpenSketch = data !== null;
   const canCreateSketch =
     writesIn(data) && rows !== null && !state.fromCache && state.problem === null;
   useEffect(() => () => createAbort.current?.abort(), []);

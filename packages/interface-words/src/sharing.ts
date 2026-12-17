@@ -75,7 +75,7 @@ export const sharingWords = {
     granted: {
       label: "Shared by me",
       scope: "for this workspace",
-      empty: "No shares from this workspace. Share a file from dohc on a computer.",
+      empty: "No shares from this workspace yet.",
     },
     received: {
       label: "Shared with me",
@@ -99,6 +99,11 @@ export const sharingWords = {
     string
   >,
   shareActions: "Share actions",
+  shareLink: "Share link",
+  shareLinkView: "Anyone with link can view",
+  shareLinkComment: "Anyone with link can comment",
+  linkCopied: "Share link copied",
+  linkUnavailable: "Could not create a share link.",
   copyInvitation: "Copy invitation",
   endShareMenu: "End share…",
   endShare: "End share",
