@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, readConfig } from "./config";
+import { ConfigError, readConfig, readSignInProviders } from "./config";
 
 const SECRET = "0123456789abcdef0123456789abcdef";
 
@@ -214,5 +214,31 @@ describe("readConfig", () => {
         }),
       ),
     ).toThrow(ConfigError);
+  });
+});
+
+describe("readSignInProviders", () => {
+  it("offers a provider only when both its client ID and secret are set", () => {
+    expect(readSignInProviders(env(), "smtp")).toEqual({ providers: {}, magicLink: true });
+    expect(
+      readSignInProviders(
+        env({ DOHC_AUTH_GITHUB_CLIENT_ID: "gh-id", DOHC_AUTH_GITHUB_CLIENT_SECRET: "gh-secret" }),
+        "none",
+      ),
+    ).toEqual({
+      providers: { github: { clientId: "gh-id", clientSecret: "gh-secret" } },
+      magicLink: false,
+    });
+  });
+
+  it("names the missing half of a provider's pair", () => {
+    expect(() => readSignInProviders(env({ DOHC_AUTH_GOOGLE_CLIENT_ID: "g-id" }), "smtp")).toThrow(
+      new ConfigError(
+        "DOHC_AUTH_GOOGLE_CLIENT_SECRET must be set with DOHC_AUTH_GOOGLE_CLIENT_ID.",
+      ),
+    );
+    expect(() => readConfig(env({ DOHC_AUTH_GITHUB_CLIENT_SECRET: "gh-secret" }))).toThrow(
+      "DOHC_AUTH_GITHUB_CLIENT_ID must be set with DOHC_AUTH_GITHUB_CLIENT_SECRET.",
+    );
   });
 });

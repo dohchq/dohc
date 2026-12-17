@@ -254,6 +254,28 @@ Listed addresses can still sign up.
 Outside the self-host bundle, set `WORKSPACE_API_RELAY_URL` on `workspace-api` to the relay's internal origin.
 Both services must use the same `BETTER_AUTH_SECRET`.
 
+### Offer Google, GitHub, and emailed sign-in links
+
+The sign-in page always offers **Email me a sign-in link** when the server can send email.
+A link works once, for 15 minutes, and opens a page with a **Sign in to dohc** button, so mail scanners that open links don't use it up.
+With a closed list, the server sends a link only to an address that already has an account or that it would admit.
+
+To add **Continue with Google** or **Continue with GitHub**, create an OAuth client with that provider.
+Use `${WORKSPACE_API_BASE_URL}/api/auth/callback/google` or `${WORKSPACE_API_BASE_URL}/api/auth/callback/github` as the redirect address.
+In the self-host bundle, that is your `DOHC_PUBLIC_ORIGIN`.
+Then set both values of each pair in `.env.self-host`:
+
+```dotenv
+DOHC_AUTH_GOOGLE_CLIENT_ID=your-google-client-id
+DOHC_AUTH_GOOGLE_CLIENT_SECRET=your-google-client-secret
+DOHC_AUTH_GITHUB_CLIENT_ID=your-github-client-id
+DOHC_AUTH_GITHUB_CLIENT_SECRET=your-github-client-secret
+```
+
+A provider turns on only with both its values. The server refuses to start with only one and names the missing variable.
+dohc accepts a provider's address only after the provider verified it, and a closed list applies to these sign-ups too.
+A person who signs in this way has no password. To delete their account, they first set one with **Forgot your password?**.
+
 ## Keep server data on an attached disk
 
 To keep server data on an attached disk, set it up before the first start.

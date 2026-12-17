@@ -194,6 +194,12 @@ button.secondary:hover { background: var(--panel-2); color: var(--ink); }
 
 .actions { display: flex; gap: 0.5rem; }
 
+.quick { display: grid; gap: 0.5rem; margin-bottom: 1rem; }
+.quick form { margin-top: 0.5rem; }
+.provider { color: var(--ink) !important; }
+details.password summary { margin-bottom: 0.875rem; color: var(--muted); font-size: 12px; cursor: pointer; }
+details.password summary:hover { color: var(--ink); }
+
 #verified a,
 #after a,
 .button-link {
@@ -408,6 +414,37 @@ function onSubmit(form, working, run) {
 
 function samePath(value) {
   return typeof value === "string" && /^\\/(?![/\\\\])/.test(value) ? value : null;
+}
+
+// Google or GitHub: the server answers with the provider's address, which
+// returns to the server's callback and then to the page this one continues.
+for (const button of document.querySelectorAll("button[data-provider]")) {
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    setStatus("working", "Opening sign-in\u2026");
+    try {
+      const data = await call("/api/auth/sign-in/social", {
+        provider: button.dataset.provider,
+        callbackURL: samePath(document.body.dataset.next) || "/account",
+        errorCallbackURL: "/account/sign-in?error=1",
+      });
+      if (typeof data.url !== "string" || !data.url.startsWith("https://")) throw new Error("The server could not start this sign-in. Try again.");
+      location.assign(data.url);
+    } catch (error) {
+      setStatus("error", error.message);
+      button.disabled = false;
+    }
+  });
+}
+
+if (byId("magic-form")) {
+  const form = byId("magic-form");
+  onSubmit(form, "Sending a sign-in link\u2026", async () => {
+    const email = byId("magic-email").value.trim();
+    await call("/api/auth/sign-in/magic-link", { email, callbackURL: samePath(document.body.dataset.next) || "/account" });
+    form.hidden = true;
+    setStatus("done", "Check " + email + " for a sign-in link. It works for 15 minutes. If it does not arrive, contact the server owner.");
+  });
 }
 
 if (page === "sign-in") {

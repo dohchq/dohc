@@ -7,6 +7,7 @@ export function accountEmailDelivery(deliver: SendEmail) {
   const privateEmailRoutes = new Set([
     "/api/auth/request-password-reset",
     "/api/auth/send-verification-email",
+    "/api/auth/sign-in/magic-link",
   ]);
   const sendEmail: SendEmail = async (message) => {
     try {
@@ -32,7 +33,7 @@ export function accountEmailDelivery(deliver: SendEmail) {
         const path = new URL(request.url).pathname;
         if (privateEmailRoutes.has(path) && (await signedInEmail()) !== failedTo) {
           await response.body?.cancel();
-          const body = path.endsWith("/send-verification-email")
+          const body = !path.endsWith("/request-password-reset")
             ? { status: true }
             : {
                 status: true,

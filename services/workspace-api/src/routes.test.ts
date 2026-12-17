@@ -90,12 +90,90 @@ describe("server descriptor", () => {
   });
 });
 
+describe("server descriptor keys", () => {
+  it("publishes exactly the version 1 keys", async () => {
+    const response = await router()(get("/.well-known/dohc-server"));
+    expect(await response.json()).toEqual({
+      version: 1,
+      authUrl: ORIGIN,
+      relayUrl: ORIGIN,
+      shareUrl: ORIGIN,
+    });
+  });
+});
+
+describe("one-step sign-in", () => {
+  const github = { github: { clientId: "id", clientSecret: "secret" } };
+
+  it("keeps the password form open when nothing else is configured", async () => {
+    const body = await (await router()(get("/account/sign-in"))).text();
+    expect(body).not.toContain("data-provider");
+    expect(body).not.toContain("magic-form");
+    expect(body).not.toContain("Use a password instead");
+    expect(body).toContain('<form id="form">');
+  });
+
+  it("offers only the configured providers and the emailed link above the password form", async () => {
+    const body = await (
+      await router({ signIn: { providers: github, magicLink: true } })(get("/account/sign-in"))
+    ).text();
+    expect(body).toContain('data-provider="github"');
+    expect(body).toContain("Continue with GitHub");
+    expect(body).not.toContain('data-provider="google"');
+    expect(body).toContain("Email me a sign-in link");
+    expect(body.indexOf("magic-form")).toBeLessThan(body.indexOf("Use a password instead"));
+  });
+
+  it("offers no emailed link when the server cannot send mail", async () => {
+    const body = await (
+      await router({ emailTransport: "none", signIn: { providers: github, magicLink: true } })(
+        get("/account/sign-in"),
+      )
+    ).text();
+    expect(body).toContain('data-provider="github"');
+    expect(body).not.toContain("magic-form");
+  });
+
+  it("shows fixed words for a failed sign-in and never the query", async () => {
+    const body = await (
+      await router()(get(`/account/sign-in?error=${encodeURIComponent("<b>injected</b>")}`))
+    ).text();
+    expect(body).toContain("dohc could not sign you in that way.");
+    expect(body).not.toContain("injected");
+  });
+
+  it("asks for a click before spending an emailed link", async () => {
+    const body = await (
+      await router()(get("/account/magic-link?token=tok-1&next=%2Fdevice%3Fuser_code%3DABCD-EFGH"))
+    ).text();
+    expect(body).toContain(
+      "/api/auth/magic-link/verify?token=tok-1&amp;callbackURL=%2Fdevice%3Fuser_code%3DABCD-EFGH",
+    );
+    expect(body).toContain("Sign in to dohc");
+    const hostile = await (
+      await router()(get("/account/magic-link?token=tok-1&next=https%3A%2F%2Fevil.example"))
+    ).text();
+    expect(hostile).not.toContain("evil.example");
+    expect(await (await router()(get("/account/magic-link"))).text()).toContain("incomplete");
+  });
+
+  it("returns a refused emailed link to the sign-in page", async () => {
+    const handler = async () => Response.json({ code: "SIGN_UP_CLOSED" }, { status: 403 });
+    const response = await router({ auth: gateway({}, handler) })(
+      get("/api/auth/magic-link/verify?token=tok-1"),
+    );
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/account/sign-in?error=1");
+  });
+});
+
 describe("email delivery gate", () => {
   const routes = [
     "/api/auth/sign-up/email",
     "/api/auth/request-password-reset",
     "/api/auth/forget-password",
     "/api/auth/send-verification-email",
+    "/api/auth/sign-in/magic-link",
   ];
 
   it("refuses the routes that would send mail when no transport is configured", async () => {

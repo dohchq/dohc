@@ -7,6 +7,7 @@ import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { bridge } from "./bridge";
 import { CloudLogin } from "./CloudLogin";
+import { SyncedHomesList } from "./settings/SyncedHomesList";
 import type { WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import type { ConnectionNoticeHost } from "./shell/connectionNotices";
 import { FieldError, IconButton, PrimaryButton, RetryRow } from "./ui/controls";
@@ -265,6 +266,15 @@ export function JoinSyncedWorkspace(
           state={fieldState}
           labelFor="join-sync-code"
         >
+          {signedIn ? (
+            <SyncedHomesList
+              disabled={joining}
+              onPick={(picked) => {
+                setCode(picked);
+                setFieldError("code", undefined);
+              }}
+            />
+          ) : null}
           <input
             ref={codeField}
             id="join-sync-code"

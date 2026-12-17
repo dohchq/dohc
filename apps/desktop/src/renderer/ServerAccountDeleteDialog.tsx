@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatStoredBytes, type ServerAccountDeletionPreview } from "@dohc/cli/account";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
+import { openLinkExternally } from "./linkActivation";
 import { Overlay } from "./Overlay";
 import { DangerButton, SecondaryButton } from "./ui/controls";
 import {
@@ -254,39 +255,56 @@ function Delete(props: ServerAccountDeleteDialogProps) {
                 </p>
                 <p className="m-0">The server's backups keep this data until they expire.</p>
               </div>
-              <div className="flex flex-col gap-1">
-                <label className="block text-[12px] font-medium text-subtle">
-                  Server account password
-                  <input
-                    type="password"
-                    autoComplete="current-password"
-                    data-testid="server-account-delete-password"
-                    value={password}
-                    disabled={busy}
-                    aria-invalid={passwordProblem !== null}
-                    aria-describedby={
-                      passwordProblem !== null
-                        ? "server-account-delete-password-problem"
-                        : undefined
+              {preview.hasPassword === false ? (
+                <p data-testid="server-account-delete-set-password" className="m-0 text-[13px]">
+                  This account signs in without a password.{" "}
+                  <button
+                    type="button"
+                    className="text-ink underline underline-offset-2"
+                    onClick={() =>
+                      void openLinkExternally(
+                        `${preview.server.replace(/\/+$/u, "")}/account/forgot-password`,
+                      )
                     }
-                    onChange={(event) => {
-                      setPassword(event.currentTarget.value);
-                      setPasswordProblem(null);
-                    }}
-                    className="mt-1 w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle focus:border-ink"
-                  />
-                </label>
-                {passwordProblem ? (
-                  <p
-                    id="server-account-delete-password-problem"
-                    role="alert"
-                    data-testid="server-account-delete-password-problem"
-                    className="m-0 text-xs text-danger"
                   >
-                    {passwordProblem}
-                  </p>
-                ) : null}
-              </div>
+                    Set a password first to confirm account deletion
+                  </button>
+                </p>
+              ) : (
+                <div className="flex flex-col gap-1">
+                  <label className="block text-[12px] font-medium text-subtle">
+                    Server account password
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      data-testid="server-account-delete-password"
+                      value={password}
+                      disabled={busy}
+                      aria-invalid={passwordProblem !== null}
+                      aria-describedby={
+                        passwordProblem !== null
+                          ? "server-account-delete-password-problem"
+                          : undefined
+                      }
+                      onChange={(event) => {
+                        setPassword(event.currentTarget.value);
+                        setPasswordProblem(null);
+                      }}
+                      className="mt-1 w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle focus:border-ink"
+                    />
+                  </label>
+                  {passwordProblem ? (
+                    <p
+                      id="server-account-delete-password-problem"
+                      role="alert"
+                      data-testid="server-account-delete-password-problem"
+                      className="m-0 text-xs text-danger"
+                    >
+                      {passwordProblem}
+                    </p>
+                  ) : null}
+                </div>
+              )}
             </>
           )}
           <ConfirmActions>

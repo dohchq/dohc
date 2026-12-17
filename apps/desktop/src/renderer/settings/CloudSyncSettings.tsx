@@ -9,7 +9,7 @@ import {
 } from "@dohc/security-contract/secret-passphrase";
 import type { CloudStatusResult, SyncStatusResult } from "../../ipc/bridgeContract";
 import { listAgents, type DesktopUserSettings } from "../../settings/userSettings";
-import { canonicalCloudOrigin } from "../../workspaces/cloudConfiguration";
+import { canonicalCloudOrigin, DRIVE_SERVER_ORIGIN } from "../../workspaces/cloudConfiguration";
 import { buildSyncCode } from "../../workspaces/syncCode";
 import { bridge } from "../bridge";
 import { stopKeepingEngineDocs } from "../collab/engineDocLease";
@@ -19,6 +19,7 @@ import {
   SYNC_UNCONFIRMED_ACCOUNT,
 } from "../cloudSyncWords";
 import { ipcErrorMessage } from "../ipcError";
+import { openLinkExternally } from "../linkActivation";
 import type { ConnectionErrorReport } from "../shell/connectionNotices";
 import { formatChatTime } from "../time";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
@@ -87,6 +88,16 @@ type WorkspaceSync = Required<
 
 type PassphrasePurpose = "protect" | "unlock";
 
+// Turning on dohc Drive from a signed-out page: the browser signs in, then
+// this workspace starts syncing.
+type DriveSignIn =
+  | { kind: "idle" }
+  | { kind: "starting" }
+  | { kind: "waiting"; userCode: string }
+  | { kind: "refused"; reason: string };
+
+const DRIVE_POLL_MS = 3000;
+
 // Settings' Sync and sharing page: the server account and this workspace's
 // local sync setting. Pausing needs no account.
 export function CloudSyncSettings(props: {
@@ -102,6 +113,7 @@ export function CloudSyncSettings(props: {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [passphrasePurpose, setPassphrasePurpose] = useState<PassphrasePurpose | null>(null);
   const [passphrase, setPassphrase] = useState("");
+  const [drive, setDrive] = useState<DriveSignIn>({ kind: "idle" });
   // Bumped on a workspace switch and when the page closes, so an answer that
   // arrives after either paints nothing here.
   const requests = useRequestSequence([props.workspaceId]);
@@ -116,6 +128,7 @@ export function CloudSyncSettings(props: {
     setSyncError(null);
     setPassphrasePurpose(null);
     setPassphrase("");
+    setDrive({ kind: "idle" });
   }, [props.workspaceId]);
   useEffect(() => setChanged(null), [status, props.workspaceId]);
   useEffect(() => {
@@ -248,6 +261,54 @@ export function CloudSyncSettings(props: {
     }
   }
 
+  // One click: sign in to dohc Drive in the browser, then sync this workspace.
+  // Enabling asks for the passphrase here when protected files need one.
+  async function turnOnDrive() {
+    const request = requests.next();
+    const here = () => requests.isCurrent(request);
+    const cloud = props.cloud;
+    setDrive({ kind: "starting" });
+    try {
+      const started = await bridge().cloudLoginStart({ serverUrl: DRIVE_SERVER_ORIGIN });
+      if (!here()) return;
+      setDrive({ kind: "waiting", userCode: started.userCode });
+      void openLinkExternally(started.verificationUri);
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, DRIVE_POLL_MS));
+        if (!here()) return;
+        const result = await bridge().cloudLoginPoll();
+        if (!here()) return;
+        if (result.status === "pending") continue;
+        if (result.status !== "complete") {
+          setDrive({
+            kind: "refused",
+            reason:
+              result.status === "denied"
+                ? "The request was denied in the browser."
+                : "This code expired. Try again.",
+          });
+          return;
+        }
+        break;
+      }
+      setDrive({ kind: "idle" });
+      cloud.onChanged();
+      if (!props.sharedView) await enableSync();
+    } catch (cause) {
+      if (here()) setDrive({ kind: "idle" });
+      cloud.onError({
+        message: ipcErrorMessage(cause, "dohc could not reach dohc Drive."),
+        cause,
+        serverUrl: DRIVE_SERVER_ORIGIN,
+        retry: () => {
+          if (!here()) return false;
+          void turnOnDrive();
+          return true;
+        },
+      });
+    }
+  }
+
   // A local pause: main keeps the workspace's relay claim, shares, and history,
   // and turning sync on again resumes it.
   async function stopSync() {
@@ -311,14 +372,38 @@ export function CloudSyncSettings(props: {
     );
   }
 
+  const driveBusy = drive.kind === "starting" || drive.kind === "waiting";
   const connectRow = (
-    <SettingRow title="Server" testId="settings-row-server">
-      <PrimaryButton
-        ref={connectButton}
+    <SettingRow
+      title="Server"
+      testId="settings-row-server"
+      description={
+        drive.kind === "waiting" ? (
+          <span data-testid="settings-drive-waiting">
+            Approve code <span className="font-mono text-ink">{drive.userCode}</span> in your
+            browser.
+          </span>
+        ) : drive.kind === "refused" ? (
+          <span data-testid="settings-drive-refused" role="alert" className="text-danger">
+            {drive.reason}
+          </span>
+        ) : undefined
+      }
+    >
+      <SecondaryButton
         data-testid="settings-cloud-connect"
+        disabled={driveBusy}
         onClick={props.cloud.onConnect}
       >
-        Connect server
+        Use a different server
+      </SecondaryButton>
+      <PrimaryButton
+        ref={connectButton}
+        data-testid="settings-cloud-drive"
+        disabled={driveBusy}
+        onClick={() => void turnOnDrive()}
+      >
+        {driveBusy ? "Waiting for sign-in…" : "Turn on dohc Drive"}
       </PrimaryButton>
     </SettingRow>
   );

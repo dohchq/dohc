@@ -30,6 +30,8 @@ const bridgeMock = {
 vi.mock("./bridge", () => ({
   bridge: () => bridgeMock,
 }));
+const opened = vi.hoisted(() => vi.fn());
+vi.mock("./linkActivation", () => ({ openLinkExternally: opened }));
 
 const server = "https://dohc.example.test";
 const preview: ServerAccountDeletionPreview = {
@@ -116,6 +118,22 @@ describe("ServerAccountDeleteDialog", () => {
     expect(confirm.disabled).toBe(true);
     typePassword("correct horse");
     expect(confirm.disabled).toBe(false);
+  });
+
+  it("sends an account without a password to set one before it can confirm", async () => {
+    bridgeMock.previewServerAccountDeletion.mockResolvedValue({ ...preview, hasPassword: false });
+    renderDialog();
+    const notice = await screen.findByTestId("server-account-delete-set-password");
+
+    expect(screen.queryByTestId("server-account-delete-password")).toBeNull();
+    expect(
+      (screen.getByTestId("server-account-delete-confirm") as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Set a password first to confirm account deletion" }),
+    );
+    expect(notice.textContent).toContain("This account signs in without a password.");
+    expect(opened).toHaveBeenCalledWith(`${server}/account/forgot-password`);
   });
 
   it("deletes with the reviewed token and the typed password, and passes on a failed disconnect", async () => {

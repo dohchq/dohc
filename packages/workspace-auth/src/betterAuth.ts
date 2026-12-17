@@ -9,7 +9,7 @@ import {
   createAuthMiddleware,
   sessionMiddleware,
 } from "better-auth/api";
-import { bearer, deviceAuthorization, organization } from "better-auth/plugins";
+import { bearer, deviceAuthorization, magicLink, organization } from "better-auth/plugins";
 import type { Pool } from "pg";
 import type { SessionKind } from "./session";
 import { SIGN_UP_INVITE_LINK_HEADER, type AdmitAccount, type SignUpAdmission } from "./signUp";
@@ -18,6 +18,15 @@ import type { SendEmail } from "./smtp";
 
 /** Verification and reset links expire one hour after dohc sends them. */
 export const EMAIL_LINK_TTL_SECONDS = 3600;
+
+/** A magic link works for 15 minutes and only once. */
+export const MAGIC_LINK_TTL_SECONDS = 900;
+
+/** The OAuth providers an operator can turn on, each with its own client. */
+export interface SignInProviders {
+  google?: { clientId: string; clientSecret: string };
+  github?: { clientId: string; clientSecret: string };
+}
 
 /** The device sign-in clients this server accepts, and the kind of session each one gets. */
 const DEVICE_CLIENT_KINDS: ReadonlyMap<string, "phone" | "desktop"> = new Map([
@@ -50,6 +59,10 @@ interface WorkspaceAuthOptions {
   // sign-up password, so on a closed server no password works until someone
   // opens the emailed link and chooses one there.
   admitAccount?: AdmitAccount;
+  // Google and GitHub sign-in, each only when the operator configured it.
+  socialProviders?: SignInProviders;
+  // Emailed sign-in links. Only a server that can send email turns them on.
+  magicLink?: boolean;
   accountDeletion?: {
     preview(user: { id: string; email: string }): Promise<Record<string, unknown>>;
     delete(
@@ -92,56 +105,70 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
   // so a hook reads it first and hands it over through the request they share.
   const setupNames = new WeakMap<Request, string>();
   const auth = betterAuth({
-    ...(admitAccount
-      ? {
-          hooks: {
-            before: createAuthMiddleware(async (ctx) => {
-              const body: unknown = ctx.body;
-              if (
-                ctx.path !== "/reset-password" ||
-                !ctx.request ||
-                !body ||
-                typeof body !== "object" ||
-                !("name" in body)
-              )
-                return;
-              setupNames.set(ctx.request, chosenName(body.name));
-            }),
-          },
-        }
-      : {}),
-    databaseHooks: {
-      ...(admitAccount || (!closed && options.onAuthEvent)
-        ? {
-            user: {
-              create: {
-                ...(admitAccount
-                  ? {
-                      before: async (
-                        user: { email: string },
-                        context: { headers?: Headers; request?: Request } | null,
-                      ) => {
-                        const headers = context?.headers ?? context?.request?.headers;
-                        refuseUnadmitted(
-                          await admitAccount(
-                            user.email,
-                            headers?.get(SIGN_UP_INVITE_LINK_HEADER) || null,
-                          ),
-                        );
-                      },
-                    }
-                  : {}),
-                ...(!closed && options.onAuthEvent
-                  ? {
-                      after: async () => {
-                        options.onAuthEvent?.({ kind: "signup_completed" });
-                      },
-                    }
-                  : {}),
-              },
-            },
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        const body: unknown = ctx.body;
+        if (!body || typeof body !== "object") return;
+        // An ID token from the client would skip the browser round trip, and
+        // with it the provider's own consent screen.
+        if (ctx.path === "/sign-in/social" && "idToken" in body) refuseSignInKind();
+        if (ctx.path === "/sign-in/magic-link") {
+          // Anyone could type the name for someone else's address.
+          delete (body as { name?: unknown }).name;
+          // A closed server sends no link to an address it would not admit,
+          // so it can't be used to mail strangers, and answers the same either way.
+          const email = "email" in body && typeof body.email === "string" ? body.email : "";
+          if (
+            admitAccount &&
+            email &&
+            !(await ctx.context.internalAdapter.findUserByEmail(email))
+          ) {
+            const admission = await admitAccount(email, null);
+            if (admission === "unavailable") refuseUnadmitted(admission);
+            if (admission === "refused") return ctx.json({ status: true });
           }
-        : {}),
+        }
+        if (admitAccount && ctx.path === "/reset-password" && ctx.request && "name" in body)
+          setupNames.set(ctx.request, chosenName(body.name));
+      }),
+    },
+    databaseHooks: {
+      user: {
+        create: {
+          before: async (
+            user: { email: string; emailVerified?: boolean },
+            context: { path?: string; headers?: Headers; request?: Request } | null,
+          ) => {
+            // A provider that has not verified the address can't claim it here,
+            // or someone could open work shared with it.
+            if (isOAuthCallback(context?.path) && user.emailVerified !== true)
+              throw new APIError("FORBIDDEN", {
+                code: "PROVIDER_EMAIL_UNVERIFIED",
+                message: "Verify this email with your sign-in provider, then try again.",
+              });
+            if (!admitAccount) return;
+            const headers = context?.headers ?? context?.request?.headers;
+            refuseUnadmitted(
+              await admitAccount(user.email, headers?.get(SIGN_UP_INVITE_LINK_HEADER) || null),
+            );
+          },
+          after: async (_user, context: { path?: string } | null) => {
+            // A closed server counts a password sign-up once its owner sets the
+            // password. A provider or a link proves the address at once.
+            if (!closed || isOAuthCallback(context?.path) || context?.path === "/magic-link/verify")
+              options.onAuthEvent?.({ kind: "signup_completed" });
+          },
+        },
+        update: {
+          // Opening a sign-in link proves the mailbox, and Better Auth already
+          // removed any password and session from before. The name came with
+          // that earlier sign-up, so it goes too.
+          before: async (data: Record<string, unknown>, context: { path?: string } | null) => {
+            if (context?.path === "/magic-link/verify" && data.emailVerified === true)
+              return { data: { ...data, name: "" } };
+          },
+        },
+      },
       session: {
         // The kind goes into the same insert that creates the session, so no
         // token exists without one.
@@ -177,6 +204,13 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
     // Its answer carries every session's token. The relay lists sessions without them.
     disabledPaths: ["/list-sessions"],
     database: options.pool,
+    ...(options.socialProviders ? { socialProviders: options.socialProviders } : {}),
+    // Linking a provider to an existing account needs that account's address
+    // verified (Better Auth's default), and provider tokens are stored encrypted.
+    account: { encryptOAuthTokens: true, accountLinking: { requireLocalEmailVerified: true } },
+    // A failed provider or link sign-in comes back to the sign-in page, which
+    // shows fixed words and never the error it was sent.
+    onAPIError: { errorURL: page("/account/sign-in?error=1") },
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: closed,
@@ -288,6 +322,8 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
         "/forget-password": { window: 3600, max: 5 },
         "/send-verification-email": { window: 3600, max: 5 },
         "/reset-password": { window: 3600, max: 10 },
+        "/sign-in/magic-link": { window: 3600, max: 5 },
+        "/sign-in/social": { window: 60, max: 20 },
       },
     },
     plugins: [
@@ -300,9 +336,13 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
                   "/account/deletion-preview",
                   { method: "POST", use: [sessionMiddleware], requireHeaders: true },
                   async (ctx) => {
-                    return ctx.json(
-                      await options.accountDeletion!.preview(ctx.context.session.user),
-                    );
+                    const user = ctx.context.session.user;
+                    return ctx.json({
+                      ...(await options.accountDeletion!.preview(user)),
+                      // An account from a provider or a link has no password to
+                      // confirm with until its owner sets one.
+                      hasPassword: await hasPassword(ctx.context.internalAdapter, user.id),
+                    });
                   },
                 ),
                 deleteServerAccount: createAuthEndpoint(
@@ -328,6 +368,16 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
                             body && typeof body === "object" && "password" in body
                               ? body.password
                               : undefined;
+                          if (
+                            !(await hasPassword(
+                              ctx.context.internalAdapter,
+                              ctx.context.session.user.id,
+                            ))
+                          )
+                            throw new APIError("BAD_REQUEST", {
+                              code: "PASSWORD_NOT_SET",
+                              message: "Set a password first to confirm account deletion.",
+                            });
                           if (typeof password !== "string" || password.length === 0)
                             throw new APIError("BAD_REQUEST", {
                               code: "PASSWORD_REQUIRED",
@@ -363,6 +413,32 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
       // <session token>` (the device flow's access_token IS a session token).
       bearer(),
       phoneSessionGuard(),
+      ...(options.magicLink
+        ? [
+            magicLink({
+              expiresIn: MAGIC_LINK_TTL_SECONDS,
+              storeToken: "hashed",
+              // The email opens a dohc page with a button, so a mail scanner
+              // that fetches every link can't use up the token.
+              sendMagicLink: async ({ email, token, url: originalUrl }) => {
+                const next = emailedLinkNextPage(originalUrl);
+                await send(
+                  accountEmail({
+                    to: email,
+                    url: page(
+                      `/account/magic-link?token=${encodeURIComponent(token)}${next ? `&next=${encodeURIComponent(next)}` : ""}`,
+                    ),
+                    subject: "Sign in to dohc",
+                    heading: "Sign in to dohc",
+                    body: "Use this link to sign in. It works once, for 15 minutes.",
+                    action: "Sign in",
+                    note: "If you did not ask to sign in, ignore this email. Nobody can sign in without it.",
+                  }),
+                );
+              },
+            }),
+          ]
+        : []),
       organization(),
       deviceAuthorization({
         // Desktop polls every few seconds; keep the code lifetime short.
@@ -425,13 +501,36 @@ function kindOfNewSession(context: { path?: string; body?: unknown } | null): Se
       body && typeof body === "object" && "client_id" in body ? body.client_id : undefined;
     const kind = typeof clientId === "string" ? DEVICE_CLIENT_KINDS.get(clientId) : undefined;
     if (kind) return kind;
-  } else if (context?.path === "/sign-in/email" || context?.path === "/sign-up/email") {
+  } else if (
+    context?.path === "/sign-in/email" ||
+    context?.path === "/sign-up/email" ||
+    context?.path === "/magic-link/verify" ||
+    isOAuthCallback(context?.path)
+  ) {
     return "browser";
   }
+  return refuseSignInKind();
+}
+
+function refuseSignInKind(): never {
   throw new APIError("FORBIDDEN", {
     code: "SIGN_IN_KIND_UNKNOWN",
     message: "dohc can't start a sign-in this way.",
   });
+}
+
+/** Better Auth names the route when called directly, and the request path through its router. */
+function isOAuthCallback(path: string | undefined): boolean {
+  return path === "/callback/:id" || /^\/callback\/[a-z]+$/.test(path ?? "");
+}
+
+async function hasPassword(
+  adapter: { findAccounts(userId: string): Promise<{ providerId: string }[]> },
+  userId: string,
+): Promise<boolean> {
+  return (await adapter.findAccounts(userId)).some(
+    (account) => account.providerId === "credential",
+  );
 }
 
 /**
@@ -496,12 +595,21 @@ function decoded(value: string): string {
  * invite link again when its tab lost it.
  */
 export function emailedLinkNextPage(betterAuthUrl: string): string | null {
-  const callback = new URL(betterAuthUrl).searchParams.get("callbackURL");
-  return callback &&
-    (callback === "/join" ||
-      callback === "/workspaces" ||
-      /^\/device\?user_code=[A-Za-z0-9%_-]+$/.test(callback))
-    ? callback
+  const callback = isAccountNextPath(new URL(betterAuthUrl).searchParams.get("callbackURL"));
+  return callback === "/account" ? null : callback;
+}
+
+/**
+ * The pages an account page may continue to: the account, a device sign-in,
+ * the workspaces page, or the join page that holds an invite link's token in
+ * its tab. `//host` and `/\host` leave this origin, so only these exact paths pass.
+ */
+export function isAccountNextPath(value: string | null): string | null {
+  return value === "/account" ||
+    value === "/join" ||
+    value === "/workspaces" ||
+    (value !== null && /^\/device\?user_code=[A-Za-z0-9%_-]+$/.test(value))
+    ? value
     : null;
 }
 

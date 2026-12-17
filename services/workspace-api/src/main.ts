@@ -78,6 +78,8 @@ const auth = createWorkspaceAuth({
   baseURL: config.baseURL,
   secret: config.secret,
   sendEmail: email.sendEmail,
+  socialProviders: config.signIn.providers,
+  magicLink: config.signIn.magicLink,
   ...(analytics
     ? {
         onAuthEvent: (event) => {
@@ -173,6 +175,7 @@ const router = createRouter({
   emailTransport: config.emailTransport,
   allowedOrigins: config.allowedOrigins,
   closedSignUp: config.signUp !== null,
+  signIn: config.signIn,
   ...(config.crashReports
     ? { crashReports: createCrashReportIntake({ store: crashReportStore }) }
     : {}),

@@ -4354,6 +4354,14 @@ export const CloudLoginPollResult = z.object({
 });
 export type CloudLoginPollResult = z.infer<typeof CloudLoginPollResult>;
 
+// Homes this account owns on its server that this computer hasn't opened.
+export const CloudSyncedHomesResult = z.object({
+  homes: z.array(
+    z.object({ workspaceId: z.string().min(1), name: z.string().nullable(), relayUrl: z.string() }),
+  ),
+});
+export type CloudSyncedHomesResult = z.infer<typeof CloudSyncedHomesResult>;
+
 export const CloudStatusPayload = z.object({
   workspaceId: WORKSPACE_ID.optional(),
 });
@@ -9047,6 +9055,15 @@ export const serverAccountOperations = {
     channel: "desktop:cloud-account-usage",
     payload: z.object({}).strict(),
     result: CloudAccountUsageResult,
+    guard: "trusted-sender",
+  },
+  // Homes this account owns on its server that this computer hasn't opened.
+  listCloudSyncedHomes: {
+    capabilityId: "account.homes.list",
+    scope: "device",
+    channel: "desktop:cloud-synced-homes",
+    payload: z.object({}).strict(),
+    result: CloudSyncedHomesResult,
     guard: "trusted-sender",
   },
   // Runs a disconnect that failed after a deletion again.

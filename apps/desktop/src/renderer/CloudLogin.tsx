@@ -13,14 +13,7 @@ import {
   useConnectionNotices,
   type ConnectionNoticeHost,
 } from "./shell/connectionNotices";
-import {
-  FieldError,
-  IconButton,
-  Pill,
-  PrimaryButton,
-  RetryRow,
-  SecondaryButton,
-} from "./ui/controls";
+import { FieldError, IconButton, PrimaryButton, RetryRow, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 
 // A link can arrive while someone is signing in. Keep the address they
@@ -512,7 +505,6 @@ export function CloudLogin(
             <div data-testid="cloud-drive" className="mt-4 border-t border-line pt-3">
               <p className="m-0 flex items-center gap-1.5 text-[12px] font-semibold text-ink">
                 dohc Drive
-                <Pill>Invite-only alpha</Pill>
               </p>
               <p className="m-0 mt-1 text-[12px] leading-relaxed text-muted">
                 dohc handles hosting, setup, and maintenance.

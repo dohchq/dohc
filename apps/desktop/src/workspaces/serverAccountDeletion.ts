@@ -172,6 +172,7 @@ export function createServerAccountDeletion(options: ServerAccountDeletionOption
         ownedShareCount: scope.ownedShareCount,
         heldGrantCount: scope.heldGrantCount,
         previewToken: scope.previewToken,
+        ...(typeof scope.hasPassword === "boolean" ? { hasPassword: scope.hasPassword } : {}),
       });
       if (!parsed.success)
         throw new Error(

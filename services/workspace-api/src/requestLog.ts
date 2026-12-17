@@ -13,6 +13,11 @@ const AUTH_PATTERNS = [
   "/api/auth/reset-password",
   "/api/auth/send-verification-email",
   "/api/auth/verify-email",
+  "/api/auth/sign-in/social",
+  "/api/auth/sign-in/magic-link",
+  "/api/auth/magic-link/verify",
+  "/api/auth/callback/google",
+  "/api/auth/callback/github",
   "/api/auth/device",
   "/api/auth/device/code",
   "/api/auth/device/token",
@@ -35,6 +40,7 @@ export const PAGE_PATTERNS = [
   "/account/forgot-password",
   "/account/reset-password",
   "/account/verify-email",
+  "/account/magic-link",
   "/device",
 ] as const;
 

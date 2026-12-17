@@ -79,7 +79,44 @@ function newHere(next: string | undefined, serverName: string | undefined): stri
 <p>New here? <a href="${DOWNLOAD_URL}">Download dohc</a>, then choose Connect server in the app.</p></div>`;
 }
 
-export function signInPage(options: { next?: string; serverName?: string } = {}): string {
+/** The ways to sign in this server offers besides a password. */
+export interface QuickSignIn {
+  providers: readonly ("google" | "github")[];
+  magicLink: boolean;
+}
+
+const PROVIDER_NAMES = { google: "Google", github: "GitHub" } as const;
+
+// Fixed words: the query that brought the person here is never shown.
+const SIGN_IN_FAILED =
+  '<p class="status error" role="alert">dohc could not sign you in that way. Try again, or choose another way to sign in. If this server accepts only approved addresses, ask its owner to approve yours.</p>';
+
+// Provider buttons and the emailed link come first. The password form folds
+// away under them, and stays open when the server offers nothing else.
+function quickSignIn(quick: QuickSignIn | undefined, passwordForm: string): string {
+  if (!quick || (quick.providers.length === 0 && !quick.magicLink)) return passwordForm;
+  const buttons = quick.providers
+    .map(
+      (provider) =>
+        `<button type="button" class="secondary provider" data-provider="${provider}">Continue with ${PROVIDER_NAMES[provider]}</button>`,
+    )
+    .join("\n");
+  const link = quick.magicLink
+    ? `<form id="magic-form">
+${field("magic-email", "Email", 'type="email" name="email" autocomplete="username" required')}
+<button type="submit">Email me a sign-in link</button>
+</form>`
+    : "";
+  return `<div class="quick">${buttons}
+${link}</div>
+<details class="password"><summary>Use a password instead</summary>
+${passwordForm}
+</details>`;
+}
+
+export function signInPage(
+  options: { next?: string; serverName?: string; failed?: boolean; quick?: QuickSignIn } = {},
+): string {
   const next = options.next;
   const signUpHref = next
     ? `/account/sign-up?next=${encodeURIComponent(next)}`
@@ -89,19 +126,23 @@ export function signInPage(options: { next?: string; serverName?: string } = {})
     page: "sign-in",
     data: { next },
     main: `<h1>Sign in to dohc</h1>
+${options.failed ? SIGN_IN_FAILED : ""}
 ${newHere(next, options.serverName)}
-<form id="form">
+${quickSignIn(
+  options.quick,
+  `<form id="form">
 ${field("email", "Email", 'type="email" name="email" autocomplete="username" required autofocus')}
 ${field("password", "Password", 'type="password" name="password" autocomplete="current-password" required')}
 <button type="submit">Sign in</button>
-</form>
+</form>`,
+)}
 ${STATUS}
 <p class="links"><a href="${escapeHtml(signUpHref)}">Create an account</a><a href="/account/forgot-password">Forgot your password?</a></p>`,
   });
 }
 
 export function signUpPage(
-  options: { next?: string; closed?: boolean; serverName?: string } = {},
+  options: { next?: string; closed?: boolean; serverName?: string; quick?: QuickSignIn } = {},
 ): string {
   const { next, closed } = options;
   return shell({
@@ -110,12 +151,15 @@ export function signUpPage(
     data: { next },
     main: `<h1>Create your dohc account</h1>
 ${newHere(next, options.serverName)}
-<form id="form">
+${quickSignIn(
+  options.quick,
+  `<form id="form">
 ${closed ? "" : field("name", "Name", 'type="text" name="name" autocomplete="name" required autofocus')}
 ${field("email", "Email", `type="email" name="email" autocomplete="username" required${closed ? " autofocus" : ""}`)}
 ${closed ? "" : field("password", "Password", 'type="password" name="password" autocomplete="new-password" minlength="8" required')}
 <button type="submit">Create account</button>
-</form>
+</form>`,
+)}
 ${STATUS}
 <p class="links"><a href="${escapeHtml(next ? `/account/sign-in?next=${encodeURIComponent(next)}` : "/account/sign-in")}">Sign in instead</a>${closed ? "" : `<a href="${escapeHtml(`/account/verify-email?next=${encodeURIComponent(next ?? "/account")}`)}">Send a verification link</a>`}</p>`,
   });
@@ -154,6 +198,32 @@ ${field("email", "Email", `type="email" name="email" autocomplete="username" req
 </form>
 ${STATUS}
 <p class="links">${sent ? `<a href="${escapeHtml(resend)}">Send a new link</a>` : ""}<a href="/account">Your account</a><a href="/account/sign-in">Sign in</a></p>`,
+  });
+}
+
+// The emailed sign-in link opens this page rather than signing in, so a mail
+// scanner that fetches every link can't use up the token.
+export function magicLinkPage(options: { token?: string; next?: string } = {}): string {
+  if (!options.token) {
+    return shell({
+      title: "Sign in",
+      page: "magic-link-invalid",
+      main: `<h1>This sign-in link is incomplete</h1>
+<p>Open the link straight from the email, or ask dohc for a new one.</p>
+<p class="links"><a href="/account/sign-in">Back to sign in</a></p>`,
+    });
+  }
+  const verify = `/api/auth/magic-link/verify?${new URLSearchParams({
+    token: options.token,
+    callbackURL: options.next ?? "/account",
+    errorCallbackURL: "/account/sign-in?error=1",
+  }).toString()}`;
+  return shell({
+    title: "Sign in",
+    page: "magic-link",
+    main: `<h1>Sign in to dohc</h1>
+<p>Continue to sign in with the link dohc emailed you.</p>
+<a class="button-link" rel="nofollow" href="${escapeHtml(verify)}">Sign in to dohc</a>`,
   });
 }
 

@@ -21,6 +21,9 @@ export const ServerAccountDeletionPreview = z
     heldGrantCount: count,
     // Valid for five minutes. delete needs it with the account password.
     previewToken: z.string().min(1).max(512),
+    // False for an account from a provider or an emailed link, which sets a
+    // password before it can confirm deletion. Older servers leave it out.
+    hasPassword: z.boolean().optional(),
   })
   .strict();
 export type ServerAccountDeletionPreview = z.infer<typeof ServerAccountDeletionPreview>;

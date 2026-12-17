@@ -462,6 +462,7 @@ import {
 } from "./workspaces/backgroundLiveStart";
 import { createShowOnPhone } from "./workspaces/showOnPhone";
 import { readCloudAccountUsage } from "./workspaces/cloudAccountUsage";
+import { listCloudSyncedHomes } from "./workspaces/cloudSyncedHomes";
 import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
@@ -831,6 +832,7 @@ import { createShareMountCommands } from "./workspaces/shareMountCommands";
 import { createShareSkipRecorder } from "./workspaces/shareSkipRecorder";
 import {
   AUTOMATION_SERVER_INSTALL_ID,
+  RelayUnauthorizedError,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
 import { type ShareAccess } from "@dohc/security-contract/share-selector";
@@ -10579,8 +10581,23 @@ function registerIpcHandlers(): AgentDoors {
   registerSystemPrivacySettingsIpc(operationBoundary, process.platform, (url) =>
     shell.openExternal(url),
   );
-  registerServerAccountIpc(operationBoundary, serverAccountDeletion, () =>
-    readCloudAccountUsage(relayAccountSession),
+  registerServerAccountIpc(
+    operationBoundary,
+    serverAccountDeletion,
+    () => readCloudAccountUsage(relayAccountSession),
+    async () => {
+      const session = await relayAccountSession();
+      if (!session) return [];
+      try {
+        return await listCloudSyncedHomes({
+          relay: session.relay,
+          localWorkspaceIds: new Set(listWorkspaces().map((workspace) => workspace.workspaceId)),
+        });
+      } catch (error) {
+        if (error instanceof RelayUnauthorizedError) await session.unauthorized();
+        throw error;
+      }
+    },
   );
   shareDirectWriteDelivery.register(operationBoundary);
   const shareCopyHandler = createShareCopyHandler<
