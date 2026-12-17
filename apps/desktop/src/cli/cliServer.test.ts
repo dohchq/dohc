@@ -918,7 +918,7 @@ describe("CLI socket server", () => {
       author: { kind: "human", displayName: "Sam" },
     });
     const wireId = (await context.store.getChannelWireId({ workspaceId, channelId: channel.id }))!;
-    // A card type from a newer dohc is neither read as a work reference nor dropped on placement.
+    // A browser card is neither read as a work reference nor dropped on placement.
     const browser = {
       id: "6f1d1f43-9a4e-4d3c-9f8e-3c1a2b0d5e71",
       reference: "browser",

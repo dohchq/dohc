@@ -36,7 +36,8 @@ const placed = {
     height: z.number().min(160).max(8000),
   }),
 };
-export const KnownCard = z.strictObject({
+/** The Room or a widget for a work reference. */
+export const WorkCard = z.strictObject({
   sticky: z.literal(true).optional(),
   view: z
     .strictObject({ ...view, field: fieldId.optional() })
@@ -46,8 +47,40 @@ export const KnownCard = z.strictObject({
   reference: z.union([z.literal("room"), WorkReference]),
   ...placed,
 });
-export const isKnownReference = (reference: string) =>
-  reference === "room" || WorkReference.safeParse(reference).success;
+// Only a web address the person can visit. A saved name or password would sync with the canvas.
+const BrowserStartUrl = z
+  .string()
+  .min(1)
+  .max(2048)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return (
+        (url.protocol === "http:" || url.protocol === "https:") &&
+        url.hostname.length > 0 &&
+        !url.username &&
+        !url.password
+      );
+    } catch {
+      return false;
+    }
+  }, "Use an http or https address without a name or password.");
+/** A web page placed on the canvas. Each card is its own browser, even for the same address. */
+export const BrowserCard = z.strictObject({
+  id: z.uuid(),
+  reference: z.literal("browser"),
+  ...placed,
+  sticky: z.literal(true).optional(),
+  browser: z.strictObject({
+    url: BrowserStartUrl,
+    title: z.string().trim().min(1).max(200).optional(),
+    profile: z.enum(["default", "incognito"]).optional(),
+  }),
+});
+export const KnownCard = z.union([WorkCard, BrowserCard]);
+const isWork = (reference: string) => WorkReference.safeParse(reference).success;
+const isKnownReference = (reference: string) =>
+  reference === "room" || reference === "browser" || isWork(reference);
 // A card type from a newer dohc. Keep every field it saved and show no widget for it.
 const opaque = z.looseObject({
   id: z.uuid(),
@@ -59,14 +92,17 @@ const opaque = z.looseObject({
   ...placed,
 });
 const placement = z.union([KnownCard, opaque]);
+export type WorkCard = z.infer<typeof WorkCard>;
+export type BrowserCard = z.infer<typeof BrowserCard>;
 export type KnownCard = z.infer<typeof KnownCard>;
 export type Card = z.infer<typeof placement>;
 export const isKnownCard = (card: Card): card is KnownCard => isKnownReference(card.reference);
-/** The work references a canvas's widgets show. The Room and newer card types have none. */
+export const isWorkCard = (card: Card): card is WorkCard =>
+  card.reference === "room" || isWork(card.reference);
+export const isBrowserCard = (card: Card): card is BrowserCard => card.reference === "browser";
+/** The work references a canvas's widgets show. The Room, browsers and newer card types have none. */
 export const workReferences = (cards: readonly Card[]) =>
-  cards.flatMap((card) =>
-    WorkReference.safeParse(card.reference).success ? [card.reference] : [],
-  );
+  cards.flatMap((card) => (isWork(card.reference) ? [card.reference] : []));
 
 export const Layout = z.strictObject({
   version: z.literal(1),
@@ -100,6 +136,6 @@ export const CanvasReadResult = z.strictObject({
   title: z.string(),
   folder: z.string(),
   references: z.array(WorkReference),
-  widgets: z.array(KnownCard.pick({ id: true, bounds: true }).extend({ reference: WorkReference })),
+  widgets: z.array(WorkCard.pick({ id: true, bounds: true }).extend({ reference: WorkReference })),
   drawing: z.string().optional(),
 });

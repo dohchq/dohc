@@ -24,7 +24,7 @@ import {
   type PointerEvent,
   type RefObject,
 } from "react";
-import type { Layout } from "../../canvasLayout";
+import { isWorkCard, type Layout } from "../../canvasLayout";
 import * as Y from "yjs";
 import { exportPortableScene } from "@dohc/excalidraw-scene";
 import { inkPath } from "../../canvasFolder";
@@ -422,6 +422,7 @@ export function CanvasInk(props: Props) {
     try {
       const nearby = cards.filter(
         (c) =>
+          isWorkCard(c) &&
           c.reference !== "room" &&
           placements.some((p) => p.id === c.id && p.source) &&
           (intersects(selected, c.bounds) ||

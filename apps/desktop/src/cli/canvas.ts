@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
-import { isKnownCard, type Layout, marker, print, widgetSource } from "../canvasLayout";
+import { isWorkCard, type Layout, marker, print, widgetSource } from "../canvasLayout";
 import { inkPath, isCanvasFolder } from "../canvasFolder";
 import { placeCards, widgetSize } from "../canvasPlacement";
 import { awaitingTitle, readRoomLayout } from "../workspaces/roomLayout";
@@ -175,7 +175,7 @@ export async function roomCanvas(
     const { title, cards } = layout;
     if (!reference) {
       const widgets = cards.flatMap((c) =>
-        isKnownCard(c) && c.reference !== "room"
+        isWorkCard(c) && c.reference !== "room"
           ? [{ id: c.id, bounds: c.bounds, reference: c.reference }]
           : [],
       );

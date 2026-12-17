@@ -14,7 +14,7 @@ import type { Source } from "./types";
 export type LibraryItem = {
   title: string;
   detail: string;
-  source: Exclude<Source, { kind: "room" }>;
+  source: Exclude<Source, { kind: "room" | "browser" }>;
   fields?: TransactionalField[];
 };
 

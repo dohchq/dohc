@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { CollectionTableView } from "@dohc/workspace-contracts/canvas";
-import { isKnownCard, Layout, newCanvas } from "./canvasStore";
+import { CollectionTableView, type WorkCard } from "@dohc/workspace-contracts/canvas";
+import { isWorkCard, Layout, newCanvas } from "./canvasStore";
 import {
   changeView,
   placeCards,
@@ -109,7 +109,7 @@ it.each(["board", "calendar"] as const)(
     );
     const again = placeCards(layout, [{ source, reference }], center, size, undefined, "reference");
     expect(again.layout).toBe(layout);
-    expect(again.focus?.view).toEqual(view);
+    expect(again.focus).toMatchObject({ view });
     expect(placeCards(layout, [{ source, reference }], center, size).layout.cards).toHaveLength(2);
   },
 );
@@ -161,7 +161,7 @@ function shopWithTwoTables() {
     center,
     size,
   );
-  const [a, b] = layout.cards.filter(isKnownCard);
+  const [a, b] = layout.cards.filter(isWorkCard);
   // A keeps a saved search. B was added as a Board, then switched to Table.
   const searched = changeView(layout, a!.id, { kind: "table", search: "blue" });
   const switched = savedView({ ...tableView(b!.id, b!.view), kind: "table" });
@@ -170,9 +170,9 @@ function shopWithTwoTables() {
 
 it("brings back a removed table that another table of the same list doesn't replace", () => {
   const { layout } = shopWithTwoTables();
-  const a = layout.cards[0]!;
+  const [a, b] = layout.cards.filter(isWorkCard) as [WorkCard, WorkCard];
   expect(a.view).toEqual({ kind: "table", search: "blue" });
-  expect(layout.cards[1]!.view).toEqual({ kind: "table" });
+  expect(b.view).toEqual({ kind: "table" });
   const removed = removeCard(layout, a.id);
   expect(removed.cards.map((c) => c.id)).toEqual([layout.cards[1]!.id]);
   const restored = restoreCard(removed, a);
@@ -260,7 +260,7 @@ it("drops a board's field when the view becomes a table", () => {
 
 it("marks a card whose source can't be opened as unavailable", () => {
   const { layout } = shopWithTwoTables();
-  const card = layout.cards[0]!;
+  const card = layout.cards.filter(isWorkCard)[0]!;
   expect(placement(card, undefined).source).toBeNull();
   expect(placement(card, list).source).toEqual({ ...list, view: card.view });
   expect(placement(card, { kind: "app", path: "orders" }).source).toEqual({
@@ -288,4 +288,23 @@ it("places around a newer card type without matching or replacing it", () => {
   const removed = removeCard(placed, focus!.id);
   expect(removed.cards).toEqual([browser]);
   expect(restoreCard(removed, focus!).cards).toEqual([browser, focus]);
+});
+
+it("places each browser as its own widget and brings back the one removed", () => {
+  const source = {
+    kind: "browser" as const,
+    url: "https://example.com/",
+    profile: "default" as const,
+  };
+  const item = { source, reference: "browser" };
+  const first = placeCards(newCanvas("Research"), [item], center, size).layout;
+  const { layout, focus } = placeCards(first, [item], center, size, undefined, "reference");
+  expect(layout.cards).toHaveLength(2);
+  const [a, b] = layout.cards;
+  expect(a!.id).not.toBe(b!.id);
+  expect(focus).toEqual({ ...b, browser: { url: "https://example.com/" } });
+  expect(Layout.parse(layout)).toEqual(layout);
+
+  const restored = restoreCard(removeCard(layout, a!.id), a as typeof focus & {});
+  expect(restored.cards.map((c) => c.id)).toEqual([b!.id, a!.id]);
 });

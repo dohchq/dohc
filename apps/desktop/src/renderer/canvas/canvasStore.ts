@@ -2,13 +2,21 @@ import { z } from "zod";
 import {
   Layout,
   canvasFolder,
-  isKnownCard,
+  isWorkCard,
   marker,
   print,
   widgetSource,
-  type KnownCard,
+  type WorkCard,
 } from "../../canvasLayout";
-export { Layout, canvasFolder, isKnownCard, marker, workReferences } from "../../canvasLayout";
+export {
+  Layout,
+  canvasFolder,
+  isBrowserCard,
+  isKnownCard,
+  isWorkCard,
+  marker,
+  workReferences,
+} from "../../canvasLayout";
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
 import { isCanvasFolder } from "../../canvasFolder";
 import { bridge } from "../bridge";
@@ -99,16 +107,16 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
     index(disk),
   ] as const;
   // Equivalent concurrent placements can differ only in generated identity.
-  // Preserve the local widget and its mounted guest; keep unfamiliar card types by id.
-  const placement = (c: KnownCard) =>
+  // Preserve the local widget and its mounted guest; keep browsers and unfamiliar card types by id.
+  const placement = (c: WorkCard) =>
     JSON.stringify([c.reference, c.bounds, c.view ?? { kind: "table" }, c.sticky]);
   const added = new Set(
     [...mine.values()]
-      .filter((c): c is KnownCard => !before.has(c.id) && isKnownCard(c))
+      .filter((c): c is WorkCard => !before.has(c.id) && isWorkCard(c))
       .map(placement),
   );
   for (const c of theirs.values()) {
-    if (!mine.has(c.id) && !before.has(c.id) && isKnownCard(c) && added.has(placement(c)))
+    if (!mine.has(c.id) && !before.has(c.id) && isWorkCard(c) && added.has(placement(c)))
       theirs.delete(c.id);
   }
   const cards = [...new Set([...mine.keys(), ...theirs.keys()])].flatMap(
@@ -257,7 +265,7 @@ export async function readCanvases(
 }
 
 export async function referenceFor(workspaceId: string, source: Source) {
-  if (source.kind === "room") return "room";
+  if (source.kind === "room" || source.kind === "browser") return source.kind;
   return bridge().makeWorkReference({
     workspaceId,
     target:
