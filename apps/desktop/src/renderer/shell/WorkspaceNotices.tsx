@@ -155,7 +155,7 @@ export interface WorkspaceNoticesProps {
   onOpenConflicts?: (() => void) | undefined;
   onRebuildEngineStore?: (() => void) | undefined;
   onRetryLiveDelivery?: (() => void) | undefined;
-  onConnectServer?: (() => void) | undefined;
+  onConnectServer?: ((serverUrl?: string) => void) | undefined;
   onSignInAgain?: (() => void) | undefined;
   onConfirmSyncAccount?: (() => void) | undefined;
   onOpenSyncSettings?: (() => void) | undefined;
@@ -269,7 +269,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
           if (latest.current.reviewingAccountDeletion?.()) return false;
           if (error.retry?.()) return;
           if (error.serverUrl !== null && latest.current.onConnectServer) {
-            latest.current.onConnectServer();
+            latest.current.onConnectServer(error.serverUrl);
           } else {
             latest.current.onOpenSyncSettings?.();
           }
@@ -689,7 +689,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       refreshShareView: () => undefined,
       rebuildEngineStore: () => latest.current.onRebuildEngineStore?.(),
       retryLiveDelivery: props.onRetryLiveDelivery,
-      connectServer: props.onConnectServer,
+      connectServer: props.onConnectServer ? () => latest.current.onConnectServer?.() : undefined,
       signInAgain: props.onSignInAgain,
       confirmSyncAccount: props.onConfirmSyncAccount,
       openSyncSettings: props.onOpenSyncSettings,

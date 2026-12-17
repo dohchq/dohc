@@ -241,7 +241,6 @@
   "apps/desktop/src/renderer/DesktopRoot.accountDeletion.test.tsx": 4,
   "apps/desktop/src/renderer/DesktopRoot.openFailed.test.tsx": 3.6,
   "apps/desktop/src/renderer/DesktopRoot.test.tsx": 3.555,
-  "apps/desktop/src/renderer/DesktopWorkspaceShell.accountDeletion.test.tsx": 11.44,
   "apps/desktop/src/renderer/DocumentMenu.test.tsx": 4.444,
   "apps/desktop/src/renderer/documentVersionKey.test.ts": 3.764,
   "apps/desktop/src/renderer/editor/artifactSource.test.ts": 0.648,

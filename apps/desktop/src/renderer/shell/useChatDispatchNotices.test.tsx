@@ -145,7 +145,7 @@ it("does not open the trust dialog from a row left by another workspace", async 
   expect(h.trust).not.toHaveBeenCalled();
 });
 
-it("includes both channel and thread in the budget-paused notice target", async () => {
+it("includes both channel and thread in the budget-paused notice target and preserves focusThreadId when Open runs on a single-thread channel", async () => {
   const h = setup();
   h.store.report("a", {
     reason: "budget-paused",
@@ -155,9 +155,21 @@ it("includes both channel and thread in the budget-paused notice target", async 
   });
   const hook = h.mount();
   await act(async () => {});
-  expect(hook.result.current.shellErrors[0]?.target).toEqual({
+  const row = hook.result.current.shellErrors[0]!;
+  expect(row.target).toEqual({
     to: "chat",
     channel: GROUP.id,
     thread: GROUP_CHAT.id,
+  });
+  await act(async () => {
+    row.action!.run();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(h.openChat).toHaveBeenCalledWith({
+    level: "channel",
+    channel: GROUP,
+    lane: "chat",
+    focusThreadId: GROUP_CHAT.id,
   });
 });

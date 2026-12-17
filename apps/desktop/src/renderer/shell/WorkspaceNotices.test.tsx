@@ -20,6 +20,7 @@ import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { deferred } from "../../testing/deferred";
 import { resetOrphanedDrafts } from "../orphanedDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { reportInstallationFailure } from "./installationNotices";
 import { CAPTURE_RECOVERY_TITLE } from "./useCaptureRecoveryNotices";
 import {
   WorkspaceNotices,
@@ -673,5 +674,104 @@ describe("WorkspaceNotices", () => {
     const waitingRow = within(center4).getByText("Collection updates are waiting").closest("li")!;
     await user.click(within(waitingRow).getByRole("button", { name: "Pause sync" }));
     await waitFor(() => expect(onSyncPaused).toHaveBeenCalledOnce());
+  });
+
+  it("preserves channel and thread on Open for a single-thread paused Room and forwards serverUrl on installation-error retry", async () => {
+    const user = userEvent.setup();
+    const onOpenTarget = vi.fn().mockResolvedValue(null);
+    const onConnectServer = vi.fn();
+    let reviewing = false;
+    answers.listChatChannels = async () => ({
+      channels: [
+        {
+          id: "chan-single",
+          name: "Room",
+          slug: "room",
+          kind: "channel",
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          threadCount: 1,
+          unreadCount: 0,
+        },
+      ],
+      fileThreads: [],
+    });
+    answers.listChannelThreads = async ({ lane }) => ({
+      threads:
+        lane === "chat"
+          ? [
+              {
+                id: "thread-only",
+                channelId: "chan-single",
+                lane: "chat",
+                title: "",
+                createdAtMs: 1,
+                updatedAtMs: 1,
+                messageCount: 1,
+                lastReadSequence: 1,
+                unreadCount: 0,
+              },
+            ]
+          : [],
+    });
+    render(
+      <Owner
+        onOpenTarget={onOpenTarget}
+        onConnectServer={onConnectServer}
+        reviewingAccountDeletion={() => reviewing}
+      />,
+    );
+
+    await waitFor(() => expect(chatDispatchListener).not.toBeNull());
+    act(() =>
+      chatDispatchListener?.({
+        workspaceId: HOME_A.workspaceId,
+        revision: 1,
+        notices: [
+          {
+            id: "n-single",
+            reason: "budget-paused",
+            channelId: "chan-single",
+            threadId: "thread-only",
+            message: "Replies paused in single-thread Room.",
+          },
+        ],
+      }),
+    );
+
+    const center = await openNotices(user);
+    const pausedRow = (await within(center).findByText("Agent replies paused")).closest("li")!;
+    await user.click(within(pausedRow).getByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect(onOpenTarget).toHaveBeenCalledWith(
+        { to: "chat", channel: "chan-single", thread: "thread-only" },
+        expect.any(AbortSignal),
+      ),
+    );
+
+    // Installation error retry forwards serverUrl unless account deletion is under review.
+    act(() =>
+      reportInstallationFailure({
+        message: "dohc could not reach this server.",
+        cause: null,
+        serverUrl: "https://cloud.dohc.test",
+        retry: () => false,
+      }),
+    );
+    reviewing = true;
+    const center2 = await openNotices(user);
+    const connRow = (await within(center2).findByText("dohc could not reach this server.")).closest(
+      "li",
+    )!;
+    await user.click(within(connRow).getByRole("button", { name: "Try again" }));
+    expect(onConnectServer).not.toHaveBeenCalled();
+
+    reviewing = false;
+    const center3 = await openNotices(user);
+    const connRow2 = (
+      await within(center3).findByText("dohc could not reach this server.")
+    ).closest("li")!;
+    await user.click(within(connRow2).getByRole("button", { name: "Try again" }));
+    expect(onConnectServer).toHaveBeenCalledWith("https://cloud.dohc.test");
   });
 });
