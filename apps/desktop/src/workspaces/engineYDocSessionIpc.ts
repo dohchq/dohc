@@ -78,6 +78,9 @@ import {
 import type { WorkspaceFileMutationYDocPort } from "./workspaceFileMutationOwner";
 import {
   YDocSessionClosedError,
+  type WorkspaceEngineYDocProviderSession,
+} from "./restartSafeYDocSession";
+import {
   isYDocPathNotInVersionError,
   isYDocRemovalInProgressError,
   isYDocOutsideWriteWaitingError,
@@ -88,7 +91,6 @@ import {
   type EngineYDocSaveEvent,
   type WorkspaceEngineCapture,
   type WorkspaceEngineYDocOpenedSession,
-  type WorkspaceEngineYDocProviderSession,
 } from "./workspaceEngineCapture";
 
 // Main records each editor update as one engine row. While the server has

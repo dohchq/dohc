@@ -18,11 +18,9 @@ import { engineSaveState } from "./engineYDocSaveState";
 import {
   flushTypingCheckpoints,
   readTypingCheckpoints,
-  retireTypingCheckpoint,
   typingRecoveryStateVectorSha256,
-  writeTypingCheckpoint,
-  type OutageTypingCheckpoint,
 } from "./outageTypingRecovery";
+import { workspaceDraftStore } from "./liveDraftRecovery";
 import { createTestScratch } from "./testTemp";
 
 // Counts checkpoint snapshots: only a snapshot hashes its base's state vector.
@@ -203,18 +201,16 @@ async function openBusyNote(engine: "busy" | "held" | "held apart" = "busy") {
   const refused: string[] = [];
   let recorded!: (id: string) => void;
   const held = new Map<string, () => void>();
-  const retire = vi.fn(async (checkpoint: OutageTypingCheckpoint) => {
-    for (const row of await readTypingCheckpoints(directory, workspaceId)) {
-      if (row.content === JSON.stringify(checkpoint)) await retireTypingCheckpoint(row);
-    }
-  });
+  // The checkpoint calls main gives the capture.
+  const checkpoints = workspaceDraftStore(directory, workspaceId, () => {});
+  const retire = vi.fn(checkpoints.retireTypingCheckpoint);
   const capture = createWorkspaceEngineCapture({
     rootPath,
     workspaceId,
     attachmentId: Symbol("busy-typing"),
     rustEngineSessions: mockLiveSessions(loopback),
     onError: () => undefined,
-    writeTypingCheckpoint: (checkpoint) => writeTypingCheckpoint(directory, checkpoint),
+    writeTypingCheckpoint: checkpoints.writeTypingCheckpoint,
     retireTypingCheckpoint: retire,
     openRustYDocProviderSession: async (options: EngineYdocProviderSessionOptions) => {
       const doc = new Y.Doc();
@@ -270,6 +266,7 @@ async function openBusyNote(engine: "busy" | "held" | "held apart" = "busy") {
     renderer.destroy();
   };
   return {
+    rootPath,
     workspaceId,
     capture,
     refused,
@@ -342,6 +339,46 @@ it.each(["held", "held apart"] as const)(
       await vi.waitFor(async () => expect(await saved()).toEqual([]));
       expect(retire).toHaveBeenCalledOnce();
     } finally {
+      await close();
+    }
+  },
+);
+
+// Quit cancels capture waits at once, but a save accepted before quit keeps the
+// capture busy until it lands, and a large Page's save can outlast the quit
+// budget. The typing checkpoint must not wait for that save.
+it.each(["held", "held apart"] as const)(
+  "keeps typing in a typing checkpoint when quit begins during a save accepted before it (%s)",
+  async (engine) => {
+    const { rootPath, workspaceId, capture, refused, type, saved, close } =
+      await openBusyNote(engine);
+    const admitted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      const accepted = capture
+        .writeAuthoredFile(
+          join(rootPath, "large.md"),
+          "large\n",
+          { kind: "human", humanId: "local-person" },
+          {
+            beforeWrite: async () => {
+              admitted.resolve();
+              await release.promise;
+            },
+          },
+        )
+        .catch(() => undefined);
+      await admitted.promise;
+      type("QUIT");
+      await vi.waitFor(() => expect(refused).toHaveLength(1));
+
+      capture.beginShutdown();
+      await flushTypingCheckpoints(workspaceId);
+      expect((await saved()).map((checkpoint) => checkpoint.text)).toEqual(["QUIT"]);
+      release.resolve();
+      await accepted;
+    } finally {
+      release.resolve();
       await close();
     }
   },

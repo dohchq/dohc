@@ -4,12 +4,12 @@ import {
   writeTypingCheckpointSync,
   flushTypingCheckpoints,
   readTypingCheckpoints,
-  retireTypingCheckpoint,
   writeTypingCheckpoint,
 } from "./outageTypingRecovery";
+import { workspaceDraftStore } from "./liveDraftRecovery";
 import * as Y from "yjs";
 import { insertElementRevision } from "@dohc/excalidraw-scene";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as nodeFs from "node:fs";
 import { Readable } from "node:stream";
@@ -36,10 +36,15 @@ import {
 } from "@dohc/workspace-engine-client/daemon";
 import {
   createWorkspaceEngineCapture as createAttachedWorkspaceEngineCapture,
-  YDOC_UNCERTAIN_FAILURE_BACKOFF_MS,
   type WorkspaceEngineCapture,
   type WorkspaceEngineCaptureOptions,
 } from "./workspaceEngineCapture";
+import {
+  openRestartSafeRustYDocSession,
+  YDOC_UNCERTAIN_FAILURE_BACKOFF_MS,
+  type RestartSafeYDocSessionDeps,
+  type RestartSafeYDocSessionInput,
+} from "./restartSafeYDocSession";
 import { createTestScratch } from "./testTemp";
 import { HistoryStillPausedError } from "../ipc/errorWords";
 import { daemonCaptureLifecycleAnswer, mockDaemonSessions } from "../testing/liveEngineSessions";
@@ -1387,6 +1392,7 @@ async function daemonDeathCapture(
   prefix: string,
   workspaceId: string,
 ): Promise<{
+  workspaceId: string;
   rootPath: string;
   sessions: EngineWorkspaceSessions;
   openProvider: (options: EngineYdocProviderSessionOptions) => Promise<EngineYdocProviderSession>;
@@ -1639,6 +1645,7 @@ async function daemonDeathCapture(
     };
   };
   return {
+    workspaceId,
     rootPath,
     sessions,
     openProvider,
@@ -1660,6 +1667,55 @@ async function daemonDeathCapture(
       state.durableUpdates.push(Y.encodeStateAsUpdate(scratch, before));
     },
   };
+}
+
+// The session alone, opened the way the capture opens it, with no capture
+// around it. The test owns the quit signal, and the capture's callbacks only
+// record. Cleanup closes the session and ends quit, as a capture's stop would.
+async function openSessionAlone(
+  fixture: Awaited<ReturnType<typeof daemonDeathCapture>>,
+  input: Partial<RestartSafeYDocSessionInput> = {},
+  deps: Partial<RestartSafeYDocSessionDeps> = {},
+) {
+  const quit = new AbortController();
+  const errors: string[] = [];
+  const { session } = await openRestartSafeRustYDocSession(
+    {
+      workspace: {
+        workspaceId: fixture.workspaceId,
+        rootPath: fixture.rootPath,
+        attachmentId: Symbol(fixture.workspaceId),
+      },
+      sessions: fixture.sessions,
+      openProvider: fixture.openProvider,
+      createId: randomUUID,
+      onError: (context) => errors.push(context),
+      stopped: () => false,
+      quitSignal: quit.signal,
+      settleFence: () => undefined,
+      healthNotice: { sessionDied: () => undefined, sessionCleared: () => undefined },
+      durableLocalEdit: () => undefined,
+      ...deps,
+    },
+    {
+      versionId: "main",
+      path: "note.md",
+      onDead: () => undefined,
+      onAlive: () => undefined,
+      onObjectChanged: () => undefined,
+      onRemoteUpdate: () => undefined,
+      onLineageReplaced: () => undefined,
+      onSettled: () => undefined,
+      onSettleStart: () => undefined,
+      onSettleError: () => undefined,
+      ...input,
+    },
+  );
+  onTestFinished(async () => {
+    await session.close({ settle: false });
+    quit.abort();
+  });
+  return { session, errors };
 }
 
 function typeInto(
@@ -1738,18 +1794,7 @@ it.each(["insert", "delete"] as const)(
     const advanceBackoff = uncertainFailureClock();
     const fixture = await daemonDeathCapture("dohc-ydoc-third-commit-", "ydoc-third-commit");
     const notices = vi.fn();
-    const capture = createWorkspaceEngineCapture({
-      workspaceId: "ydoc-third-commit",
-      rootPath: fixture.rootPath,
-      rustEngineSessions: fixture.sessions,
-      openRustYDocProviderSession: fixture.openProvider,
-      onError: () => undefined,
-    });
-    const session = await capture.openYDocSession({
-      path: "note.md",
-      onRemoteUpdate: () => undefined,
-      onEditRefused: notices,
-    });
+    const { session } = await openSessionAlone(fixture, { onEditRefused: notices });
     await session.applyDecidedLocalUpdate(() => keyedUpdate(session.doc, "Base"));
     const mirror = new Y.Doc();
     Y.applyUpdate(mirror, Y.encodeStateAsUpdate(session.doc));
@@ -1783,7 +1828,6 @@ it.each(["insert", "delete"] as const)(
     expect(notices).not.toHaveBeenCalled();
     mirror.destroy();
     await session.close({ settle: false });
-    await capture.stop();
   },
 );
 
@@ -1794,18 +1838,7 @@ it("retires an unanswered deletion whose clocks are durable but whose delete set
     "ydoc-unrecorded-delete",
   );
   const notices = vi.fn();
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-unrecorded-delete",
-    rootPath: fixture.rootPath,
-    rustEngineSessions: fixture.sessions,
-    openRustYDocProviderSession: fixture.openProvider,
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-    onEditRefused: notices,
-  });
+  const { session } = await openSessionAlone(fixture, { onEditRefused: notices });
   await session.applyDecidedLocalUpdate(() => keyedUpdate(session.doc, "Keep me"));
   const mirror = new Y.Doc();
   Y.applyUpdate(mirror, Y.encodeStateAsUpdate(session.doc));
@@ -1836,7 +1869,6 @@ it("retires an unanswered deletion whose clocks are durable but whose delete set
   expect(notices.mock.calls[0]?.[1]).toContain("No answer after three attempts.");
   mirror.destroy();
   await session.close({ settle: false });
-  await capture.stop();
 });
 
 it.each(["definitive", "frozen", "uncertain", "uncertain-after-busy"])(
@@ -1846,17 +1878,8 @@ it.each(["definitive", "frozen", "uncertain", "uncertain-after-busy"])(
     const fixture = await daemonDeathCapture("dohc-ydoc-causal-refusal-", "ydoc-causal-refusal");
     const notices: string[] = [];
     const paused: (boolean | undefined)[] = [];
-    const capture = createWorkspaceEngineCapture({
-      workspaceId: "ydoc-causal-refusal",
-      rootPath: fixture.rootPath,
-      rustEngineSessions: fixture.sessions,
-      openRustYDocProviderSession: fixture.openProvider,
-      onError: () => undefined,
-    });
     const mirror = new Y.Doc();
-    const session = await capture.openYDocSession({
-      path: "note.md",
-      onRemoteUpdate: () => undefined,
+    const { session } = await openSessionAlone(fixture, {
       onEditRefused: (_id, message, isPaused) => {
         notices.push(message);
         paused.push(isPaused);
@@ -1922,23 +1945,13 @@ it.each(["definitive", "frozen", "uncertain", "uncertain-after-busy"])(
     expect(fixture.state.journalKeys).toContain("other-client");
     mirror.destroy();
     await session.close({ settle: false });
-    await capture.stop();
   },
 );
 
 it("names the pending queue limit and releases its byte budget after draining", async () => {
   const fixture = await daemonDeathCapture("dohc-ydoc-queue-limit-", "ydoc-queue-limit");
   const notices: string[] = [];
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-queue-limit",
-    rootPath: fixture.rootPath,
-    rustEngineSessions: fixture.sessions,
-    openRustYDocProviderSession: fixture.openProvider,
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
+  const { session } = await openSessionAlone(fixture, {
     onEditRefused: (_id, message) => notices.push(message),
   });
   const empty = new Uint8Array([0, 0]);
@@ -1955,25 +1968,12 @@ it("names the pending queue limit and releases its byte budget after draining", 
   expect((await session.settleNow())?.content).toBe("later");
   expect(notices).toHaveLength(1);
   await session.close({ settle: false });
-  await capture.stop();
 });
 
 it("sends a keyed write again under its key after its daemon died, so the key still refuses changed content", async () => {
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "dohc-ydoc-death-key-reuse-",
-    "ydoc-death-key-reuse",
-  );
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-death-key-reuse",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
+  const fixture = await daemonDeathCapture("dohc-ydoc-death-key-reuse-", "ydoc-death-key-reuse");
+  const { state } = fixture;
+  const { session } = await openSessionAlone(fixture);
   await session.applyDecidedLocalUpdate((doc) => keyedUpdate(doc, "FIRST "), undefined, {
     idempotencyKey: "claim/1/0",
   });
@@ -1993,28 +1993,15 @@ it("sends a keyed write again under its key after its daemon died, so the key st
   expect(state.journalKeys).toEqual(["claim/1/0", "claim/1/1"]);
   expect((await session.settleNow())?.content).toBe("FIRST NEXT");
   await session.close({ settle: false });
-  await capture.stop();
 });
 
-async function keyedFaultCapture(prefix: string) {
+async function keyedFaultSession(prefix: string) {
   const fixture = await daemonDeathCapture(prefix, prefix.replace(/-+$/, ""));
-  const errors: string[] = [];
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: prefix.replace(/-+$/, ""),
-    rootPath: fixture.rootPath,
-    rustEngineSessions: fixture.sessions,
-    openRustYDocProviderSession: fixture.openProvider,
-    onError: (context) => errors.push(context),
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
-  return { ...fixture, capture, session, errors };
+  return { ...fixture, ...(await openSessionAlone(fixture)) };
 }
 
 it("says a keyed write may have been recorded when its retry's answer is lost with the daemon", async () => {
-  const { capture, session, state, errors } = await keyedFaultCapture("dohc-ydoc-keyed-uncertain-");
+  const { session, state, errors } = await keyedFaultSession("dohc-ydoc-keyed-uncertain-");
   state.applyFaults.push("drop", "commit-then-die");
   await expect(
     session.applyDecidedLocalUpdate((doc) => keyedUpdate(doc, "KEYED"), undefined, {
@@ -2029,11 +2016,10 @@ it("says a keyed write may have been recorded when its retry's answer is lost wi
   expect(state.dropWhenUnrecorded[0]).toBe(true);
   expect(state.dropWhenUnrecorded.slice(1)).not.toContain(true);
   await session.close({ settle: false });
-  await capture.stop();
 });
 
 it("says a keyed write the engine recorded none of was not recorded, and never replays it", async () => {
-  const { capture, session, state } = await keyedFaultCapture("dohc-ydoc-keyed-busy-");
+  const { session, state } = await keyedFaultSession("dohc-ydoc-keyed-busy-");
   state.applyRefusals.push(new YdocUpdateNotRecordedError());
   await expect(
     session.applyDecidedLocalUpdate((doc) => keyedUpdate(doc, "KEYED"), undefined, {
@@ -2049,7 +2035,6 @@ it("says a keyed write the engine recorded none of was not recorded, and never r
   expect(state.journalKeys).toEqual(["claim/1/1"]);
   expect(state.dropWhenUnrecorded).toEqual([true, true]);
   await session.close({ settle: false });
-  await capture.stop();
 });
 
 it("a workspace close fails while the daemon is still down, and reopens nothing", async () => {
@@ -2181,20 +2166,16 @@ it("does not duplicate the document when the reopen finds no durable lineage", a
 
 it("does not adopt an absent lineage as the winner of an acknowledged claim", async () => {
   const fixture = await daemonDeathCapture("dohc-ydoc-lost-claim-", "ydoc-lost-claim");
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-lost-claim",
-    rootPath: fixture.rootPath,
-    rustEngineSessions: fixture.sessions,
-    openRustYDocProviderSession: async (options) => ({
-      ...(await fixture.openProvider(options)),
-      lineageClaimId: fixture.state.generation === 1 ? "saved-claim" : null,
-    }),
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
+  const { session } = await openSessionAlone(
+    fixture,
+    {},
+    {
+      openProvider: async (options) => ({
+        ...(await fixture.openProvider(options)),
+        lineageClaimId: fixture.state.generation === 1 ? "saved-claim" : null,
+      }),
+    },
+  );
   const mirror = new Y.Doc();
   Y.applyUpdate(mirror, session.initialUpdate);
   typeInto(mirror, session, "Saved ");
@@ -2210,7 +2191,6 @@ it("does not adopt an absent lineage as the winner of an acknowledged claim", as
   expect(fixture.state.recoveryBases).toHaveLength(0);
   mirror.destroy();
   await session.close({ settle: false });
-  await capture.stop();
 });
 
 // AUDIT-KILLREC N1. `will-quit` races the whole shutdown chain against one 3s
@@ -3390,7 +3370,7 @@ it("a folder move settles and closes a live child session before opening its win
   );
   expect(
     settleRefusal,
-    "drop the removal-window check from the settle door (capture.ts ~2137-2145) -> this settle reaches the daemon instead of refusing.",
+    "make the capture's settleFence a no-op -> this settle reaches the daemon instead of refusing.",
   ).toMatchObject({
     name: "YDocRemovalInProgressError",
     code: "removal-in-progress",
@@ -4028,6 +4008,8 @@ it("retires already admitted typing without losing later outage edits", async ()
   );
   const directory = join(rootPath, "recovery");
   let notifyDeath!: (error: unknown) => void;
+  // The checkpoint calls main gives the capture.
+  const checkpoints = workspaceDraftStore(directory, workspaceId, () => {});
   const capture = createWorkspaceEngineCapture({
     workspaceId,
     rootPath,
@@ -4037,12 +4019,8 @@ it("retires already admitted typing without losing later outage edits", async ()
       return { ...(await openProvider(options)), objectId: "object", versionId: "main" };
     },
     onError: () => undefined,
-    writeTypingCheckpoint: (checkpoint) => writeTypingCheckpoint(directory, checkpoint),
-    retireTypingCheckpoint: async (checkpoint) => {
-      for (const row of await readTypingCheckpoints(directory, workspaceId)) {
-        if (row.content === JSON.stringify(checkpoint)) await retireTypingCheckpoint(row);
-      }
-    },
+    writeTypingCheckpoint: checkpoints.writeTypingCheckpoint,
+    retireTypingCheckpoint: checkpoints.retireTypingCheckpoint,
   });
   const renderer = new Y.Doc();
   onTestFinished(async () => {
@@ -4161,6 +4139,8 @@ it("retires the final synchronous checkpoint after an aborted OS session end", a
     release = r;
   });
   let held = false;
+  // The checkpoint calls main gives the capture.
+  const checkpoints = workspaceDraftStore(directory, workspaceId, () => {});
   const capture = createWorkspaceEngineCapture({
     workspaceId,
     rootPath,
@@ -4179,11 +4159,8 @@ it("retires the final synchronous checkpoint after an aborted OS session end", a
       }
       await write;
     },
-    writeTypingCheckpointSync: (checkpoint) => writeTypingCheckpointSync(directory, checkpoint),
-    retireTypingCheckpoint: async (checkpoint) => {
-      for (const row of await readTypingCheckpoints(directory, workspaceId))
-        if (row.content === JSON.stringify(checkpoint)) await retireTypingCheckpoint(row);
-    },
+    writeTypingCheckpointSync: checkpoints.writeTypingCheckpointSync,
+    retireTypingCheckpoint: checkpoints.retireTypingCheckpoint,
   });
   const renderer = new Y.Doc();
   onTestFinished(async () => {
@@ -4315,6 +4292,8 @@ it("retires the checkpoint actually stored by A when newer B fails", async () =>
   let notifyDeath!: (error: unknown) => void;
   const gate = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
+  // The checkpoint calls main gives the capture.
+  const checkpoints = workspaceDraftStore(directory, workspaceId, () => {});
   const capture = createWorkspaceEngineCapture({
     workspaceId,
     rootPath,
@@ -4332,10 +4311,7 @@ it("retires the checkpoint actually stored by A when newer B fails", async () =>
       }
       await writeTypingCheckpoint(directory, checkpoint);
     },
-    retireTypingCheckpoint: async (checkpoint) => {
-      for (const row of await readTypingCheckpoints(directory, workspaceId))
-        if (row.content === JSON.stringify(checkpoint)) await retireTypingCheckpoint(row);
-    },
+    retireTypingCheckpoint: checkpoints.retireTypingCheckpoint,
   });
   const renderer = new Y.Doc();
   onTestFinished(async () => {
