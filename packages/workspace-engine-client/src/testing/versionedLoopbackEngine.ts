@@ -1767,12 +1767,16 @@ export class VersionedLoopbackEngine implements EngineTransport {
       ![...version.files.values()].some((file) => file.objectId === historySource.wire.objectId)
         ? historySource.wire.objectId
         : undefined;
-    const objectId =
-      revivedObjectId ??
+    const requestedObjectId =
       parsed.objectId ??
       (requestId !== undefined
         ? this.generatedWriteId("object", requestId, parsed.path)
-        : (version.files.get(path)?.objectId ?? `object-${this.nextObjectId++}`));
+        : undefined);
+    const objectId =
+      revivedObjectId ??
+      requestedObjectId ??
+      version.files.get(path)?.objectId ??
+      `object-${this.nextObjectId++}`;
     const momentId =
       parsed.momentId ??
       (requestId !== undefined
@@ -1783,7 +1787,8 @@ export class VersionedLoopbackEngine implements EngineTransport {
       { ...params, path },
       bytes,
       origin,
-      objectId,
+      // A retry finds its object revived, so fingerprint the requested id.
+      requestedObjectId ?? objectId,
       momentId,
     );
     const replay = this.replay(state, requestId, params, replayFingerprint);
