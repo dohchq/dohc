@@ -50,7 +50,7 @@ function fakeDebugger() {
 function fixture(
   extra: Pick<
     Parameters<typeof registerAppViews>[0],
-    "askAgent" | "appFile" | "liveLaunch" | "liveReloadAllowed"
+    "askAgent" | "appFile" | "liveLaunch" | "liveReloadAllowed" | "releaseVisitorPreview"
   > = {},
   limit?: number,
 ) {
@@ -280,7 +280,7 @@ it("allows a pressed canvas app to open verified targets but gives camera gestur
     inEditorTab: false,
     colorScheme: "dark",
   })) as { url: string };
-  expect(opened).toMatchObject({ liveReload: false, visitors: false });
+  expect(opened).toMatchObject({ liveReload: true, visitors: true });
   const actions = f.launches[0]!.actions;
   expect(actions.beginAskAgent).toBeUndefined();
   expect(actions.workSummary).toBeUndefined();
@@ -934,10 +934,10 @@ it("live reload moves the owner's Main tab to a new session for each clean build
   const sent = () => f.owner.send.mock.calls.map(([, event]) => event as { kind: string });
 
   await attach("synced", true);
-  await expect(live("synced", true)).rejects.toThrow(/doesn't sync/);
+  await expect(live("synced", true)).rejects.toThrow(/without other editors/);
   allowed = true;
   await attach("side", false);
-  await expect(live("side", true)).rejects.toThrow(/Main, in the app's own tab/);
+  await expect(live("side", true)).rejects.toThrow(/without other editors/);
   const guest = await attach("tab", true);
   const approved = f.launches.at(-1)!;
   // On, it builds at once. Source that matches the approval leaves the tab as it is.
@@ -1086,4 +1086,93 @@ it("waits for an in-flight close at the app cap and avoids deadlocking rapid ope
   expect(results[1]).toMatchObject({ status: "fulfilled", value: { kind: "closed", viewId: "e" } });
   expect(results[2].status).toBe("rejected");
   expect(results[3]).toMatchObject({ status: "fulfilled", value: { kind: "closed", viewId: "f" } });
+});
+
+it("keeps a Canvas widget's visitor preview session across visitor switches and releases it when returning to owner or closing", async () => {
+  const released: Array<{ workspaceId: string; sessionId: string }> = [];
+  let allowed = true;
+  const f = fixture({
+    liveLaunch: vi.fn(),
+    liveReloadAllowed: async () => allowed,
+    releaseVisitorPreview: (workspaceId, sessionId) => {
+      released.push({ workspaceId, sessionId });
+    },
+  });
+  f.activePublication.mockResolvedValue({
+    publicationId: "approved",
+    versionId: "main",
+    signIn: true,
+  });
+
+  const asA = (await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "cv-1",
+    canvasPlacementId: "card-1",
+    colorScheme: "light",
+    visitor: "a",
+  })) as { kind: "opened"; liveReload: boolean; visitors: boolean };
+  expect(asA).toMatchObject({ kind: "opened", liveReload: true, visitors: true });
+  const firstSession = f.launches[0]!.actions.visitor?.sessionId;
+  expect(firstSession).toBeTruthy();
+  expect(f.launches[0]!.actions.visitor?.user?.appUserId).toBe("preview-a");
+
+  // Switching Visitor A -> Visitor B on the same canvas widget reuses the preview session without releasing it.
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "cv-1",
+    canvasPlacementId: "card-1",
+    colorScheme: "light",
+    visitor: "b",
+  });
+  expect(f.launches[1]!.actions.visitor?.sessionId).toBe(firstSession);
+  expect(f.launches[1]!.actions.visitor?.user?.appUserId).toBe("preview-b");
+  expect(released).toEqual([]);
+
+  // Returning to Owner releases the visitor preview session.
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "cv-1",
+    canvasPlacementId: "card-1",
+    colorScheme: "light",
+  });
+  expect(released).toEqual([{ workspaceId: "w", sessionId: firstSession! }]);
+
+  // Opening a fresh visitor preview and closing the widget releases that new session too.
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "cv-1",
+    canvasPlacementId: "card-1",
+    colorScheme: "light",
+    visitor: "signedOut",
+  });
+  const secondSession = f.launches.at(-1)!.actions.visitor?.sessionId;
+  expect(secondSession).toBeTruthy();
+  expect(secondSession).not.toBe(firstSession);
+  await f.invoke({ action: "close", workspaceId: "w", viewId: "cv-1" });
+  expect(released).toEqual([
+    { workspaceId: "w", sessionId: firstSession! },
+    { workspaceId: "w", sessionId: secondSession! },
+  ]);
+
+  // Once liveReloadAllowed turns false (e.g. an editor joined), opening with visitor falls back to owner without visitor access.
+  allowed = false;
+  const blocked = (await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "cv-1",
+    canvasPlacementId: "card-1",
+    colorScheme: "light",
+    visitor: "a",
+  })) as { kind: "opened"; liveReload: boolean; visitors: boolean };
+  expect(blocked).toMatchObject({ kind: "opened", liveReload: false, visitors: false });
+  expect(f.launches.at(-1)!.actions.visitor).toBeUndefined();
 });

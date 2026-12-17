@@ -522,14 +522,19 @@ export function createLocalDatasetApps(options: {
         },
       );
     },
-    datasetRevisions: (publicationId: string, expected: number) =>
+    datasetRevisions: (publicationId: string, expected: number, _visitor?: AppPreviewVisitor) =>
       Object.fromEntries(
         current(publicationId, expected).capabilities.map((cap) => [
           cap.alias ?? "",
           options.datasetRevision?.(cap.datasetId) ?? 0,
         ]),
       ),
-    subscribeDatasetChanges: (publicationId: string, expected: number, onWake: () => void) =>
+    subscribeDatasetChanges: (
+      publicationId: string,
+      expected: number,
+      onWake: () => void,
+      _visitor?: AppPreviewVisitor,
+    ) =>
       options.subscribeDatasets?.(
         current(publicationId, expected).capabilities.map((cap) => cap.datasetId),
         onWake,

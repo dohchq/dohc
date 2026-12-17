@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -487,4 +487,23 @@ it("passes ownerUserId into ctx.caller and enforces standard input byte limits o
       ownerUserId: "user-42",
     }),
   ).rejects.toBeInstanceOf(AppBackendLimitError);
+});
+
+it("returns verified snapshot bytes for preview seeding and fails closed if tampered", async () => {
+  const f = await fixture();
+  f.add("seeded");
+  const replica = await f.open();
+  expect(await replica.snapshot()).toBeNull();
+  await replica.catchUp(f.remote);
+  const snap = await replica.snapshot();
+  expect(snap).not.toBeNull();
+  expect(snap!.cursor).toEqual(f.head());
+  expect(snap!.checkpoint.source).toBeTruthy();
+  expect(snap!.bytes.byteLength).toBeGreaterThan(0);
+
+  // Tampering the on-disk snapshot invalidates the hash check and returns null.
+  const replicaDir = join(f.directory, "copy");
+  const snapshotName = (await readdir(replicaDir)).find((name) => name.endsWith(".sqlite"))!;
+  await writeFile(join(replicaDir, snapshotName), Buffer.from("corrupted"));
+  await expect(replica.snapshot()).rejects.toThrow("Collection copy changed");
 });

@@ -10,7 +10,11 @@ import {
   parseAppBackendInvokeRequest,
   parseAppBackendUploadMeta,
 } from "@dohc/security-contract/app-backend";
-import { isAppBackendRuntimeError, type JsonValue } from "@dohc/app-backend-runtime";
+import {
+  isAppBackendRuntimeError,
+  type AppBackendRuntimeOptions,
+  type JsonValue,
+} from "@dohc/app-backend-runtime";
 import {
   parseDatasetAttemptRequest,
   parseDatasetAttemptResult,
@@ -34,8 +38,10 @@ import {
   LocalAppConflictError,
   LocalAppRateLimitError,
   LocalAppUnavailableError,
+  type AppPreviewVisitor,
   type LocalAppAction,
 } from "./localAppLaunch";
+import { createSyncedVisitorPreview, type SyncedVisitorPreviewSeed } from "./syncedVisitorPreview";
 import { PREVIEW_READ_ONLY } from "./localPreviewStore";
 import type { AppDatasetCapability } from "@dohc/security-contract/app-publication";
 import type { LocalDatasetAgent } from "./localDatasetHost";
@@ -218,6 +224,12 @@ export interface ServerOwnerDatasetCopy {
     revisionSha256: string;
     signal: AbortSignal;
   }): Promise<boolean>;
+  previewSeed?(input: {
+    datasetId: string;
+    revision: number;
+    revisionSha256: string;
+    signal: AbortSignal;
+  }): Promise<SyncedVisitorPreviewSeed | null>;
   noteServerWrite(datasetId: string, revision?: number): void;
 }
 
@@ -277,8 +289,11 @@ export function createServerDatasetApps(options: {
   subscribeDatasets?(datasetIds: readonly string[], onWake: () => void): () => void;
   onDatasetRevision?(datasetId: string, revision: number): void;
   ownerCopy?(): ServerOwnerDatasetCopy | null;
+  runtime?: AppBackendRuntimeOptions;
+  compile?(source: string, path: string, signal: AbortSignal): Promise<string>;
 }): DatasetAppKind & {
   close(): Promise<void>;
+  releaseVisitorPreview(sessionId: string): void;
   external(
     publicationId: string,
     input: { authorityRevision: number; operation: string; input: unknown },
@@ -287,6 +302,13 @@ export function createServerDatasetApps(options: {
 } {
   // The server's approval revision for each app this computer approved, once the server has it.
   const approvals = new Map<string, Promise<number>>();
+  const visitorPreview = createSyncedVisitorPreview({
+    ownerCopy: options.ownerCopy,
+    runtime: options.runtime,
+    compile: options.compile,
+    assertCurrent: options.assertCurrent,
+    lifetime: options.lifetime,
+  });
   const declared = (row: LocalAppRow) => serverCapabilities(row.candidate);
   // Each app's approvals and withdrawal on their way to the server. The server keeps whichever reaches it last, so
   // an approval and a withdrawal of the same app never go at once:
@@ -762,10 +784,15 @@ export function createServerDatasetApps(options: {
       ),
     withdrawBinding(value: LocalAppRow, commit: () => void) {
       commit();
+      visitorPreview.releasePublication(value.publicationId);
       if (!options.preview) withdraw(value);
+    },
+    releaseVisitorPreview(sessionId: string) {
+      visitorPreview.release(sessionId);
     },
     /** Waits for the work on its way to the server, once the lifetime has stopped it. */
     async close() {
+      visitorPreview.close();
       while (owned.size) await Promise.all(owned);
     },
     describe(value: LocalAppRow) {
@@ -793,7 +820,20 @@ export function createServerDatasetApps(options: {
       raw: unknown,
       signal?: AbortSignal,
       activated = false,
+      visitor?: AppPreviewVisitor,
     ): Promise<unknown> {
+      if (visitor) {
+        if (options.preview) throw new Error(PREVIEW_READ_ONLY);
+        const authorityRevision =
+          raw && typeof raw === "object" && "authorityRevision" in raw
+            ? Number((raw as { authorityRevision?: unknown }).authorityRevision)
+            : undefined;
+        const { capabilities } = current(
+          publicationId,
+          Number.isSafeInteger(authorityRevision) ? authorityRevision : undefined,
+        );
+        return visitorPreview.request(publicationId, capabilities, action, raw, visitor, signal);
+      }
       if (action === "list" || action === "create")
         throw new Error("This app is not approved for document Collection access.");
       if (options.preview && (action === "attempt" || action === "upload"))
@@ -931,18 +971,36 @@ export function createServerDatasetApps(options: {
           )
         : sendServer();
     },
-    datasetRevisions: (publicationId: string, expected: number) =>
-      Object.fromEntries(
-        current(publicationId, expected).capabilities.map((cap) => [
-          cap.alias ?? "",
-          options.datasetRevision?.(cap.datasetId) ?? 0,
-        ]),
-      ),
-    subscribeDatasetChanges: (publicationId: string, expected: number, onWake: () => void) =>
-      options.subscribeDatasets?.(
-        current(publicationId, expected).capabilities.map((cap) => cap.datasetId),
-        onWake,
-      ) ?? (() => {}),
+    datasetRevisions: (publicationId: string, expected: number, visitor?: AppPreviewVisitor) => {
+      const { capabilities } = current(publicationId, expected);
+      if (visitor)
+        return visitorPreview.datasetRevisions(publicationId, expected, capabilities, visitor);
+      return Object.fromEntries(
+        capabilities.map((cap) => [cap.alias ?? "", options.datasetRevision?.(cap.datasetId) ?? 0]),
+      );
+    },
+    subscribeDatasetChanges: (
+      publicationId: string,
+      expected: number,
+      onWake: () => void,
+      visitor?: AppPreviewVisitor,
+    ) => {
+      const { capabilities } = current(publicationId, expected);
+      if (visitor)
+        return visitorPreview.subscribeDatasetChanges(
+          publicationId,
+          expected,
+          capabilities,
+          visitor,
+          onWake,
+        );
+      return (
+        options.subscribeDatasets?.(
+          capabilities.map((cap) => cap.datasetId),
+          onWake,
+        ) ?? (() => {})
+      );
+    },
     readBrowserFile(
       publicationId: string,
       raw: {
@@ -953,7 +1011,13 @@ export function createServerDatasetApps(options: {
         dataset?: string;
       },
       signal?: AbortSignal,
+      visitor?: AppPreviewVisitor,
     ): Promise<unknown> {
+      if (visitor) {
+        if (options.preview) return Promise.reject(new Error(PREVIEW_READ_ONLY));
+        const { capabilities } = current(publicationId, raw.authorityRevision);
+        return visitorPreview.readBrowserFile(publicationId, capabilities, raw, visitor, signal);
+      }
       const input = parseAppBackendInvokeRequest({
         authorityRevision: raw.authorityRevision,
         operation: raw.operation,

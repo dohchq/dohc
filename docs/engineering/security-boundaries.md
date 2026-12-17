@@ -270,14 +270,25 @@ Apps receive only approved data and operations, subject to current grants and
 server policy. Their browser origins remain isolated from viewer credentials.
 
 Live reload is the one exception, and it stays inside the approval. The owner
-turns it on in a Main app's own tab, only in a workspace that doesn't sync, so
-no one else's edit runs unreviewed with the owner's access. Each clean build of
-the saved source then runs in that tab in a new session, with its own origin and
-policy, bound to the approved publication: every request still checks that
-approval. A build that needs different capabilities, outside services, work
-summary, agent, or Collection revision doesn't run, and the tab asks for review.
-Nothing is saved. Phones, share links, and other tabs keep the approved app, and
-turning live reload off returns the tab to it.
+turns it on for a Main app (in its own tab or on a Canvas widget), only in a
+personal workspace this computer created where no other person or share link can
+edit files (an unsynced home, a paused-sync personal home without edit grants, or
+a solo synced personal home verified against the relay roster), so no one else's
+edit runs unreviewed with the owner's access. Joined workspaces, received shares,
+and synced workspaces with any edit/admin member or edit link refuse live reload.
+Each clean build of the saved source then runs in that view in a new session,
+with its own origin and policy, bound to the approved publication: every request
+still checks that approval. A build that needs different capabilities, outside
+services, work summary, agent, or Collection revision doesn't run, and the view
+asks for review. Nothing is saved. Phones, share links, and other views keep the
+approved app, and turning live reload off returns the view to it.
+
+Visitor preview runs under the same solo-personal-workspace gate. On synced
+homes, visitor preview runs against an isolated local in-memory copy seeded from
+the owner's verified Collection replica (scoped to that view's preview session
+and disposed when exiting preview or closing the view), refuses outside calls,
+and isolates change events so preview writes and state never reach the relay or
+collaborators.
 
 Collection-create responses are ordinary shared files. Anyone with the share can
 read every response field, including fields outside `readFields`.

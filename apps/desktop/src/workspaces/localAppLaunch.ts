@@ -90,11 +90,13 @@ export interface LocalAppLaunchBackend {
   datasetRevisions?(
     publicationId: string,
     authorityRevision: number,
+    visitor?: AppPreviewVisitor,
   ): Record<string, number> | null;
   subscribeDatasetChanges?(
     publicationId: string,
     authorityRevision: number,
     onWake: () => void,
+    visitor?: AppPreviewVisitor,
   ): () => void;
   openCollection?(
     publicationId: string,
@@ -120,6 +122,7 @@ export interface AppCollectionTarget {
 /** A share link's visitor the owner runs the app as, on this computer: signed out when `user` is null. */
 export interface AppPreviewVisitor {
   readonly user: AppUser | null;
+  readonly sessionId?: string;
 }
 export type AppLaunchActions = {
   onNotice?(notice: AppNotice): void;
@@ -706,6 +709,7 @@ export async function createLocalAppLaunchHost(options: {
                   woken = true;
                   wake?.();
                 },
+                visitor,
               );
               try {
                 for (;;) {
@@ -715,6 +719,7 @@ export async function createLocalAppLaunchHost(options: {
                   const revisions = options.backend.datasetRevisions(
                     publicationId,
                     authorityRevision,
+                    visitor,
                   );
                   if (revisions === null) return reply(response, 204);
                   const changed = diffDatasetRevisions(revisions, parsed.since);

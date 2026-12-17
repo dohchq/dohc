@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -15,7 +16,7 @@ import { markDatasetServerNotFound } from "../ipc/errorWords";
 import { compileClosedApp } from "./closedAppCompiler";
 import { generateDatasetFormSources } from "./datasetFormGenerator";
 import { createLocalDatasetHost } from "./localDatasetHost";
-import { createLocalAppLaunchHost } from "./localAppLaunch";
+import { createLocalAppLaunchHost, LocalAppUnavailableError } from "./localAppLaunch";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
 import { sendCollectionsUp } from "./collectionMove";
 import { createServerCollectionsTransport, type ServerOwnerDatasetCopy } from "./serverDatasetApps";
@@ -866,6 +867,10 @@ it("serves single-Collection warm reads via ownerCopy, falls back on null/operat
     compile: createDatasetFixtureCompiler(),
     collectionsServer: () => f.server,
     ownerCopy: () => ownerCopy,
+    external: {
+      unavailable: () => null,
+      call: () => Promise.reject(new Error("Sent from this computer.")),
+    },
   });
   cleanups.push(() => host.close());
   const published = await host.apps.activate(readWriteApp, new AbortController().signal);
@@ -1010,6 +1015,10 @@ it("serves each Collection of a multi-Collection app from its own warm copy, and
     compile: createDatasetFixtureCompiler(),
     collectionsServer: () => f.server,
     ownerCopy: () => ownerCopy,
+    external: {
+      unavailable: () => null,
+      call: () => Promise.reject(new Error("Sent from this computer.")),
+    },
   });
   cleanups.push(() => host.close());
   const published = await host.apps.activate(app, new AbortController().signal);
@@ -1049,4 +1058,377 @@ it("serves each Collection of a multi-Collection app from its own warm copy, and
   notReady.add(id(11));
   expect(await read("one")).toMatchObject({ result: [{ name: "Ada" }] });
   expect(f.trips.filter((trip) => trip.endsWith("invoke"))).toHaveLength(1);
+});
+
+it("runs synced Visitor Preview completely locally in memory with zero relay traffic, blocks external calls, and clears on release", async () => {
+  const f = await computerWithApp();
+  const previewDefinition: typeof definition = {
+    ...definition,
+    datasetId: id(21),
+    tables: [
+      {
+        tableId: id(22),
+        name: "Orders",
+        sqlName: "orders",
+        primaryKey: "id",
+        fields: [
+          {
+            fieldId: id(23),
+            name: "ID",
+            sqlColumn: "id",
+            type: "number",
+            required: true,
+            unique: true,
+          },
+          {
+            fieldId: id(24),
+            name: "Item",
+            sqlColumn: "item",
+            type: "text",
+            required: true,
+            unique: false,
+          },
+          {
+            fieldId: id(25),
+            name: "Who",
+            sqlColumn: "who",
+            type: "text",
+            required: true,
+            unique: false,
+          },
+        ],
+      },
+    ],
+    operations: [
+      {
+        operationId: id(26),
+        name: "place",
+        label: "Place order",
+        kind: "create",
+        tableId: id(22),
+        access: "link",
+        readOnly: false,
+        fieldIds: [id(24), id(25)],
+      },
+      {
+        operationId: id(27),
+        name: "mine",
+        label: "My orders",
+        kind: "read",
+        tableId: id(22),
+        access: "link",
+        readOnly: true,
+        fieldIds: [id(24), id(25)],
+      },
+      {
+        operationId: id(28),
+        name: "allOrders",
+        label: "All orders",
+        kind: "read",
+        tableId: id(22),
+        access: "owner",
+        readOnly: true,
+        fieldIds: [id(24), id(25)],
+      },
+    ],
+  };
+  const previewSchemaSql =
+    "CREATE TABLE orders(id INTEGER PRIMARY KEY,item TEXT NOT NULL,who TEXT NOT NULL);";
+  const previewOpSource = `globalThis.operations={
+    place(ctx,input){
+      const who = ctx.caller.appUserId || 'anon';
+      ctx.db.execute('INSERT INTO orders(item,who) VALUES(?,?)',[input.item,who]);
+      return { item: input.item, who };
+    },
+    mine(ctx){
+      const who = ctx.caller.appUserId || 'anon';
+      return ctx.db.query('SELECT item,who FROM orders WHERE who=? ORDER BY id',[who]);
+    },
+    allOrders(ctx){
+      return ctx.db.query('SELECT item,who FROM orders ORDER BY id');
+    }
+  };`;
+  const previewRevision = describeDatasetRevision({
+    definition: previewDefinition,
+    revision: 1,
+    schemaSql: previewSchemaSql,
+    operationSource: previewOpSource,
+  });
+  await f.relay.activate({
+    revision: previewRevision,
+    schemaSql: previewSchemaSql,
+    operationSource: previewOpSource,
+  });
+
+  // Build a real SQLite snapshot seeded with one pre-existing visitor-a row.
+  const seedDir = await mkdtemp(join(tmpdir(), "dohc-preview-seed-"));
+  cleanups.push(() => rm(seedDir, { recursive: true, force: true }));
+  const seedPath = join(seedDir, "seed.sqlite");
+  const seedDb = new DatabaseSync(seedPath);
+  seedDb.exec(previewSchemaSql);
+  seedDb.prepare("INSERT INTO orders(item,who) VALUES(?,?)").run("Seeded Mug", "preview-a");
+  seedDb.close();
+  const snapshotBytes = new Uint8Array(await readFile(seedPath));
+
+  const appFiles = new Map([
+    ["orders/dataset.json", JSON.stringify(previewDefinition)],
+    [
+      "app/app.publish.json",
+      JSON.stringify({
+        version: 2,
+        entryPath: "main.ts",
+        inputs: ["main.ts"],
+        datasets: {
+          orders: {
+            kind: "dataset",
+            datasetPath: "orders/dataset.json",
+            operations: ["place", "mine", "allOrders"],
+          },
+        },
+        external: {
+          ping: {
+            method: "GET",
+            url: "https://api.example.com/ping",
+            access: "viewers",
+            secret: { name: "API_KEY", header: "Authorization", prefix: "Bearer " },
+          },
+        },
+      }),
+    ],
+    ["app/main.ts", "export {};"],
+  ]);
+  const app = await prepareLocalAppPublication(
+    { workspaceId: "w", appRoot: "app", versionId: "main" },
+    {
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(appFiles),
+      compile: compileClosedApp,
+      signal: new AbortController().signal,
+      assertCurrent() {},
+      resolveDatasetRevision: async () => previewRevision,
+    },
+  );
+
+  let seedAvailable = false;
+  const ownerCopy: ServerOwnerDatasetCopy = {
+    readIfReady: async () => null,
+    isReady: async () => seedAvailable,
+    noteServerWrite() {},
+    async previewSeed(input) {
+      if (!seedAvailable || input.datasetId !== id(21)) return null;
+      return {
+        snapshotBytes,
+        revision: previewRevision,
+        schemaSql: previewSchemaSql,
+        operationSource: previewOpSource,
+      };
+    },
+  };
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-server-preview-"));
+  cleanups.push(() => rm(workspaceRoot, { recursive: true, force: true }));
+  await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
+  const host = await createLocalDatasetHost({
+    holder: unguardedCollections,
+    localPersonId: () => "person-local",
+    workspaceId: "w",
+    workspaceRoot,
+    compile: createDatasetFixtureCompiler(),
+    collectionsServer: () => f.server,
+    ownerCopy: () => ownerCopy,
+    external: {
+      unavailable: () => null,
+      call: () => Promise.reject(new Error("Sent from this computer.")),
+    },
+  });
+  cleanups.push(() => host.close());
+  const published = await host.apps.activate(app, new AbortController().signal);
+  const visitorA = {
+    sessionId: "sess-1",
+    user: { appUserId: "preview-a", email: "visitor-a@example.com" },
+  };
+  const visitorB = {
+    sessionId: "sess-1",
+    user: { appUserId: "preview-b", email: "visitor-b@example.com" },
+  };
+
+  // Fails closed without touching the server while the local copy isn't ready yet.
+  f.trips.length = 0;
+  await expect(
+    host.apps.request(
+      published.publicationId,
+      "query",
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "mine",
+        idempotencyKey: "q-cold",
+        input: {},
+        dataset: "orders",
+      },
+      undefined,
+      false,
+      visitorA,
+    ),
+  ).rejects.toBeInstanceOf(LocalAppUnavailableError);
+  expect(f.trips).toEqual([]);
+
+  // Once the copy is warm, preview runs entirely locally in memory.
+  seedAvailable = true;
+  let wakes = 0;
+  const unsub = host.apps.subscribeDatasetChanges?.(
+    published.publicationId,
+    published.authorityRevision,
+    () => {
+      wakes += 1;
+    },
+    visitorA,
+  );
+  const initialRev = host.apps.datasetRevisions?.(
+    published.publicationId,
+    published.authorityRevision,
+    visitorA,
+  );
+  expect(initialRev).toEqual({ orders: 1 });
+
+  // Visitor A sees the seeded row and can place a preview order with zero server trips.
+  expect(
+    await host.apps.request(
+      published.publicationId,
+      "query",
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "mine",
+        idempotencyKey: "q-a-0",
+        input: {},
+        dataset: "orders",
+      },
+      undefined,
+      false,
+      visitorA,
+    ),
+  ).toMatchObject({ result: [{ item: "Seeded Mug", who: "preview-a" }] });
+
+  await host.apps.request(
+    published.publicationId,
+    "invoke",
+    {
+      authorityRevision: published.authorityRevision,
+      operation: "place",
+      idempotencyKey: "p-a-1",
+      input: { item: "Preview Tea" },
+      dataset: "orders",
+    },
+    undefined,
+    false,
+    visitorA,
+  );
+  expect(wakes).toBe(1);
+  expect(
+    host.apps.datasetRevisions?.(published.publicationId, published.authorityRevision, visitorA),
+  ).toEqual({ orders: 2 });
+
+  // Visitor A sees their new preview row; Visitor B on the same session does not.
+  expect(
+    await host.apps.request(
+      published.publicationId,
+      "query",
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "mine",
+        idempotencyKey: "q-a-1",
+        input: {},
+        dataset: "orders",
+      },
+      undefined,
+      false,
+      visitorA,
+    ),
+  ).toMatchObject({
+    result: [
+      { item: "Seeded Mug", who: "preview-a" },
+      { item: "Preview Tea", who: "preview-a" },
+    ],
+  });
+  expect(
+    await host.apps.request(
+      published.publicationId,
+      "query",
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "mine",
+        idempotencyKey: "q-b-1",
+        input: {},
+        dataset: "orders",
+      },
+      undefined,
+      false,
+      visitorB,
+    ),
+  ).toMatchObject({ result: [] });
+
+  // Owner-only operations are refused in visitor preview.
+  await expect(
+    host.apps.request(
+      published.publicationId,
+      "query",
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "allOrders",
+        idempotencyKey: "q-owner",
+        input: {},
+        dataset: "orders",
+      },
+      undefined,
+      false,
+      visitorA,
+    ),
+  ).rejects.toMatchObject({ refusal: { code: "operation_not_approved" } });
+
+  // External HTTP calls fail closed in synced visitor preview without contacting the server.
+  await expect(
+    host.apps.external!(
+      published.publicationId,
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "ping",
+        input: {},
+      },
+      new AbortController().signal,
+      visitorA,
+    ),
+  ).rejects.toMatchObject({ refusal: { code: "external_unavailable" } });
+
+  // Zero network trips reached the relay during the entire visitor preview session.
+  expect(f.trips).toEqual([]);
+  unsub?.();
+
+  // Releasing the preview session discards in-memory mutations.
+  host.apps.releaseVisitorPreview("sess-1");
+  expect(
+    await host.apps.request(
+      published.publicationId,
+      "query",
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "mine",
+        idempotencyKey: "q-a-after-release",
+        input: {},
+        dataset: "orders",
+      },
+      undefined,
+      false,
+      visitorA,
+    ),
+  ).toMatchObject({ result: [{ item: "Seeded Mug", who: "preview-a" }] });
+  expect(f.trips).toEqual([]);
+
+  // And the live synced Collection on the server has zero preview rows.
+  expect(
+    await host.apps.request(published.publicationId, "query", {
+      authorityRevision: published.authorityRevision,
+      operation: "allOrders",
+      idempotencyKey: "q-live",
+      input: {},
+      dataset: "orders",
+    }),
+  ).toMatchObject({ result: [] });
 });

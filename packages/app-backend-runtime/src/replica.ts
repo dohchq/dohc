@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, mkdtemp, open, readdir, realpath, rm } from "node:fs/promises";
+import { lstat, mkdtemp, open, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -561,6 +561,26 @@ export async function createDatasetReplica(options: {
             maxRows: input.limit,
           }),
         );
+      });
+    },
+    snapshot(signal?: AbortSignal): Promise<{
+      bytes: Uint8Array;
+      checkpoint: Checkpoint;
+      cursor: DatasetCursor;
+    } | null> {
+      return enqueue(async () => {
+        authorize(signal);
+        const state = read();
+        if (!state) return null;
+        const path = join(root, state.snapshot);
+        if ((await digestFile(path, signal)) !== state.sha256)
+          throw Error("The Collection copy changed. Download it again.");
+        authorize(signal);
+        return {
+          bytes: new Uint8Array(await readFile(path)),
+          checkpoint: state.checkpoint,
+          cursor: state.cursor,
+        };
       });
     },
     async revoke() {

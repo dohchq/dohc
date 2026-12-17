@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -40,7 +40,7 @@ import { registerWebviewKind, webviewCount, webviewLimit } from "./webviewGate";
 
 type ColorScheme = "light" | "dark";
 export const LIVE_RELOAD_UNAVAILABLE =
-  "Live reload works only for Main, in the app's own tab, in a workspace that doesn't sync.";
+  "Live reload works only for Main in your own personal workspace without other editors.";
 // One partition per app: every launch is on 127.0.0.1, so apps sharing one would share its cache and cookies.
 export function appViewPartition(workspaceId: string, appRoot: string, versionId: string): string {
   return `dohc-app:${createHash("sha256")
@@ -231,6 +231,9 @@ interface Entry {
   colorScheme: ColorScheme;
   // The owner's Main tab in the editor.
   editorTab: boolean;
+  // The owner's Main view, either in the editor tab or on a Canvas widget.
+  ownerMain: boolean;
+  visitorSessionId?: string;
   launch?: LocalAppLaunchSession;
   actions?: AppLaunchActions;
   live?: Live;
@@ -372,7 +375,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     actions: AppLaunchActions,
   ): Promise<LocalAppLaunchSession>;
   /** Whether the owner can turn on live reload in this workspace. */
-  liveReloadAllowed?(workspace: Workspace): boolean;
+  liveReloadAllowed?(workspace: Workspace): boolean | Promise<boolean>;
+  /** Releases isolated in-memory visitor preview state for a closed or exited preview session. */
+  releaseVisitorPreview?(workspaceId: string, sessionId: string): void;
   /** Launches the approved app again, or with `build`, a build of its current source within what its approval allows. */
   liveLaunch?(input: {
     workspaceId: string;
@@ -405,11 +410,16 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     const url = appViewExternalUrl(raw);
     if (url && pressed) emit(entry, { kind: "external-link", viewId: entry.viewId, url });
   };
-  const close = (entry: Entry): Promise<void> => {
+  const close = (entry: Entry, keepVisitorSession = false): Promise<void> => {
     if (entry.closing) return entry.closing;
     entry.closed = true;
     clearTimeout(entry.live?.timer);
     entry.live = undefined;
+    if (!keepVisitorSession && entry.visitorSessionId) {
+      const sessionId = entry.visitorSessionId;
+      entry.visitorSessionId = undefined;
+      dependencies.releaseVisitorPreview?.(entry.workspaceId, sessionId);
+    }
     if (issuedByOwner.get(entry.owner.id)?.get(entry.viewId) === entry)
       issuedByOwner.get(entry.owner.id)?.delete(entry.viewId);
     if (entry.guest) partitions.get(entry.partition)?.delete(entry.guest.id);
@@ -424,7 +434,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     return entry.closing;
   };
   const closeOwner = async (ownerId: number) => {
-    await Promise.all([...(issuedByOwner.get(ownerId)?.values() ?? [])].map(close));
+    await Promise.all(
+      [...(issuedByOwner.get(ownerId)?.values() ?? [])].map((entry) => close(entry)),
+    );
   };
   const ownerEntries = (owner: WebContents) => {
     let entries = issuedByOwner.get(owner.id);
@@ -710,9 +722,11 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     },
     (ownerId) => issuedByOwner.get(ownerId)?.size ?? 0,
   );
-  // The owner's Main tab in the editor, in a workspace no one else edits.
-  const liveReloadable = (entry: Entry, workspace: Workspace) =>
-    entry.editorTab && !!dependencies.liveLaunch && !!dependencies.liveReloadAllowed?.(workspace);
+  // The owner's Main view (editor tab or Canvas widget), in a personal workspace no one else edits.
+  const liveReloadable = async (entry: Entry, workspace: Workspace) =>
+    entry.ownerMain &&
+    !!dependencies.liveLaunch &&
+    !!(await dependencies.liveReloadAllowed?.(workspace));
   // An ended approval removes the page. Any other ending keeps it on screen until the tab reloads or closes. A session
   // live reload replaced ends quietly.
   const watchEnd = (entry: Entry, launch: LocalAppLaunchSession) => {
@@ -824,8 +838,10 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         throw Error("Open this app before turning on live reload.");
       const live = entry.live;
       if (input.on && !live) {
-        if (!entry.guest || !liveReloadable(entry, operation.workspace))
+        if (!entry.guest || !(await liveReloadable(entry, operation.workspace)))
           throw Error(LIVE_RELOAD_UNAVAILABLE);
+        if (entry.closed || entry.live)
+          return { kind: "liveReload", viewId: input.viewId, on: input.on };
         entry.live = { inputs: new Set(), running: false, again: false };
         void rebuild(entry, entry.live);
       } else if (!input.on && live) {
@@ -849,12 +865,25 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       const previous = entries.get(input.viewId);
       if (previous && previous.workspaceId !== input.workspaceId)
         throw Error("This app belongs to another workspace.");
-      if (previous) await close(previous);
+      const keepVisitorSession =
+        input.action === "open" &&
+        input.visitor !== undefined &&
+        previous?.appRoot === input.appRoot &&
+        previous.visitorSessionId !== undefined
+          ? previous.visitorSessionId
+          : undefined;
+      if (previous) await close(previous, keepVisitorSession !== undefined);
       if (input.action === "close") return { kind: "closed", viewId: input.viewId };
-      if (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot))
+      if (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot)) {
+        if (keepVisitorSession)
+          dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
         throw Error("Choose an app in your workspace.");
-      if (pendingByView.get(key) !== pending)
+      }
+      if (pendingByView.get(key) !== pending) {
+        if (keepVisitorSession)
+          dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
         throw Error("This app tab closed. Open the app again.");
+      }
       if (webviewCount(event.sender.id) >= webviewLimit(event.sender.id)) {
         const closing = pendingClosesByOwner.get(event.sender.id);
         const otherCloses = closing
@@ -863,13 +892,20 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         if (otherCloses.length > 0) {
           await Promise.allSettled(otherCloses);
           operation.assertCurrent();
-          if (pendingByView.get(key) !== pending)
+          if (pendingByView.get(key) !== pending) {
+            if (keepVisitorSession)
+              dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
             throw Error("This app tab closed. Open the app again.");
+          }
         }
       }
       const used = webviewCount(event.sender.id);
       const limit = webviewLimit(event.sender.id);
-      if (used >= limit) throw Error(appViewLimitError(used, limit));
+      if (used >= limit) {
+        if (keepVisitorSession)
+          dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
+        throw Error(appViewLimitError(used, limit));
+      }
       const entry: Entry = {
         owner: event.sender,
         workspaceId: input.workspaceId,
@@ -880,6 +916,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         partition: "",
         colorScheme: input.colorScheme,
         editorTab: false,
+        ownerMain: false,
+        visitorSessionId: keepVisitorSession,
         attached: false,
         closed: false,
         frames: new Set(),
@@ -914,9 +952,20 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         const workspace = operation.workspace;
         const main = active.versionId === "main";
         entry.editorTab = main && !entry.canvasPlacementId && input.inEditorTab === true;
-        // Only where live reload runs: no one else's data or sign-ins reach this computer to test against.
-        const visitors = liveReloadable(entry, workspace) && active.signIn === true;
+        entry.ownerMain = main && (entry.editorTab || Boolean(entry.canvasPlacementId));
+        const liveReload = await liveReloadable(entry, workspace);
+        operation.assertCurrent();
+        if (entry.closed) throw Error("This app tab closed. Open the app again.");
+        // Only where live reload runs: the owner's own personal workspace without other editors.
+        const visitors = liveReload && active.signIn === true;
         const visitor = visitors ? input.visitor : undefined;
+        if (visitor) {
+          entry.visitorSessionId ??= randomUUID();
+        } else if (entry.visitorSessionId) {
+          const staleSession = entry.visitorSessionId;
+          entry.visitorSessionId = undefined;
+          dependencies.releaseVisitorPreview?.(entry.workspaceId, staleSession);
+        }
         const actions: AppLaunchActions = {
           onNotice: (notice) =>
             emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
@@ -924,6 +973,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           ...(visitor && {
             visitor: {
               user: visitor === "signedOut" ? null : APP_PREVIEW_VISITORS[visitor],
+              sessionId: entry.visitorSessionId,
               switchTo: (signedIn) => {
                 emit(entry, {
                   kind: "app-visitor",
@@ -1023,7 +1073,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           publicationId,
           url,
           partition: entry.partition,
-          liveReload: liveReloadable(entry, operation.workspace),
+          liveReload,
           visitors,
         };
       } catch (error) {
@@ -1082,7 +1132,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         [...issuedByOwner.values()]
           .flatMap((entries) => [...entries.values()])
           .filter((entry) => entry.workspaceId === workspaceId)
-          .map(close),
+          .map((entry) => close(entry)),
       );
     },
   };

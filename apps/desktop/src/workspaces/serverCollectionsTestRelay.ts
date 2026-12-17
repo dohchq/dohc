@@ -181,7 +181,11 @@ export async function startTestRelay(
           .get(appId)?.authority_revision ?? 1,
       ),
     /** Creates the Collection, or another one from `other`, on the server, as the owner. */
-    activate: (other?: { revision: typeof revision; operationSource: string }) =>
+    activate: (other?: {
+      revision: typeof revision;
+      schemaSql?: string;
+      operationSource: string;
+    }) =>
       host.activate(
         { kind: "named", workspaceId: "w", userId: "owner" },
         { workspaceId: "w", revision, schemaSql, operationSource, ...other },

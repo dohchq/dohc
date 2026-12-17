@@ -921,6 +921,26 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
 
     // Missing dataset.json stops warm local reads until restored.
     expect(copy.isReady(pinned)).toBe(true);
+    // previewSeed returns verified snapshot bytes + revision + sources matching the pinned revision.
+    const seed = await copy.previewSeed({
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      signal: new AbortController().signal,
+    });
+    expect(seed).not.toBeNull();
+    expect(seed!.snapshotBytes.byteLength).toBeGreaterThan(0);
+    expect(seed!.revision.revisionSha256).toBe(revision.revisionSha256);
+    expect(seed!.schemaSql).toContain("CREATE TABLE");
+    expect(seed!.operationSource).toContain("entries");
+    // A mismatched revision fails closed with null.
+    expect(
+      await copy.previewSeed({
+        revision: 2,
+        revisionSha256: "0".repeat(64),
+        signal: new AbortController().signal,
+      }),
+    ).toBeNull();
+
     copy.setCollectionFileMissing(true);
     expect(await copy.readIfReady(pinned)).toBeNull();
     expect(copy.isReady(pinned)).toBe(false);

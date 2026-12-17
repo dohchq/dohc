@@ -690,6 +690,42 @@ export async function createOwnerDatasetCopy(
       signal: AbortSignal,
       saveOptions?: { allowSubsetOnly?: boolean },
     ) => offlineWrites.save(tableId, entries, signal, saveOptions),
+    /** A verified local SQLite snapshot + approved revision sources for isolated in-memory visitor preview. */
+    async previewSeed(input: {
+      revision: number;
+      revisionSha256: string;
+      signal: AbortSignal;
+    }): Promise<{
+      snapshotBytes: Uint8Array;
+      revision: ReturnType<typeof parseDatasetRevision>;
+      schemaSql: string;
+      operationSource: string;
+    } | null> {
+      if (input.signal.aborted) return null;
+      let dataset = ready(input, 0);
+      if (!dataset) {
+        await update();
+        if (input.signal.aborted) return null;
+        dataset = ready(input, 0);
+      }
+      if (!dataset) return null;
+      const snap = await replica.snapshot(input.signal);
+      if (
+        !snap ||
+        snap.cursor.approvedRevisionHash !== input.revisionSha256 ||
+        snap.checkpoint.cursor.approvedRevisionHash !== input.revisionSha256
+      )
+        return null;
+      const revision = parseDatasetRevision(JSON.parse(snap.checkpoint.definitionJson));
+      if (revision.revision !== input.revision || revision.revisionSha256 !== input.revisionSha256)
+        return null;
+      return {
+        snapshotBytes: snap.bytes,
+        revision,
+        schemaSql: snap.checkpoint.schemaSql,
+        operationSource: snap.checkpoint.source,
+      };
+    },
     close: async () => {
       closing = true;
       clearTimeout(retry);

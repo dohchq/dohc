@@ -631,6 +631,7 @@ import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { syncPauseFor } from "./workspaces/syncPauseFor";
 import { createShareRosters, createHistoryLabels } from "./automations/shareRoster";
 import { listRosterGrants, lookupHistoryAccounts } from "@dohc/automation-executor/roster-listing";
+import { isSoloPersonalLiveReloadAllowed } from "./workspaces/liveReloadPolicy";
 import {
   CollectionAutomations,
   type CollectionAutomationsOptions,
@@ -657,6 +658,7 @@ import { skippedRunsNotice } from "@dohc/automation-executor/skipped-runs-notice
 import { groupMessagesNotice } from "@dohc/automation-executor/group-messages-notice";
 import { createRunNowIntents, type RunNowIntent } from "./automations/runNowIntents";
 import {
+  joinedThroughServer,
   provedNeverShared,
   readSyncHistory,
   recordSynced,
@@ -7951,6 +7953,10 @@ function ownerAppCopyFor(
       const found = await open(input.datasetId, input.signal);
       return found ? found.copy.isReady(input) : false;
     },
+    async previewSeed(input) {
+      const found = await open(input.datasetId, input.signal);
+      return found ? found.copy.previewSeed(input) : null;
+    },
     noteServerWrite(datasetId, revision) {
       void open(datasetId, lifetime)
         .then((found) => found?.copy.noteServerWrite(revision))
@@ -12289,10 +12295,22 @@ function registerIpcHandlers(): AgentDoors {
       return { deferredWrites: settled.unjournalablePaths.map((entry) => entry.path) };
     },
   });
-  // Only where no one else edits the app's source, so no one else's change runs unreviewed with the owner's access.
-  const liveReloadAllowed = (workspaceId: string) => {
+  // Only in the owner's own personal workspace without other editors, so no one else's change runs unreviewed with the owner's access.
+  const liveReloadAllowed = async (workspaceId: string): Promise<boolean> => {
     const entry = findWorkspace(workspaceId);
-    return !!entry && !entry.remote && !entry.pausedRemote && !shareViewIsPresent(entry.shareView);
+    if (!entry) return false;
+    const joined = await joinedThroughServer(entry.rootPath);
+    if (entry.remote || entry.pausedRemote) {
+      await warmCredentialCache().catch(() => undefined);
+    }
+    const roster = await shareRosters.forRun(workspaceId);
+    return isSoloPersonalLiveReloadAllowed({
+      entry,
+      joinedThroughServer: joined,
+      credentials: cachedCredentials,
+      normalizeServerUrl,
+      roster,
+    });
   };
   const appNetwork =
     process.env.DOHC_DESKTOP_TEST === "1" && !app.isPackaged
@@ -12356,12 +12374,21 @@ function registerIpcHandlers(): AgentDoors {
         { keepAlive: true, ...actions },
       ),
     liveReloadAllowed: (workspace) => liveReloadAllowed(workspace.workspaceId),
+    releaseVisitorPreview: (workspaceId, sessionId) => {
+      withWorkspaceAttachment({ workspaceId }, (lease) => {
+        void lease.state.datasetHost.pending?.then(
+          (host) => host.apps.releaseVisitorPreview(sessionId),
+          () => {},
+        );
+      });
+    },
     liveLaunch: ({ workspaceId, appRoot, publicationId, actions, build, after, onSelected }) =>
       workspaceAuthorities.withOperation(workspaceId, async (operation) => {
         const { workspace, signal } = operation;
         const current = () => operation.assertCurrent();
         // Only a build runs unreviewed source. Going back to the approved app works even once the workspace syncs.
-        if (build && !liveReloadAllowed(workspaceId)) throw new Error(LIVE_RELOAD_UNAVAILABLE);
+        if (build && !(await liveReloadAllowed(workspaceId)))
+          throw new Error(LIVE_RELOAD_UNAVAILABLE);
         let built: { files: LocalAppPrepared["files"]; sourceRevision: string } | undefined;
         if (build) {
           const approved = (
