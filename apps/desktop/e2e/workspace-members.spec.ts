@@ -34,8 +34,6 @@ import {
   writeWorkspaceFiles,
   openSettings,
   openSharingView,
-  openSearchView,
-  openHistoryView,
 } from "./helpers/workspace";
 
 // Workspace members against a real relay. The owner invites one account by
@@ -304,12 +302,6 @@ test("@two-client an owner invites, opens the link, and sets roles; members see 
     await cleanupDesktopWorkspace(owner, ownerTemp);
   }
 });
-
-async function showSharing(page: Page) {
-  await openSharingView(page);
-  // The view opens on what this person shares; every caller reads what they received.
-  await page.getByTestId("sharing-lane-received").click();
-}
 
 async function setTheme(page: Page, theme: "Light" | "Dark") {
   await openSettings(page);
