@@ -349,7 +349,11 @@ export function CanvasStage(props: Props) {
     if (!g) return;
     const p = g.placement;
     const saved = p && placements.find((item) => item.id === p.id);
-    if (!active() || expandedId || (p && (!saved || !same(p.bounds, saved.bounds)))) finish();
+    if (!active() || expandedId || (p && (!saved || !same(p.bounds, saved.bounds)))) {
+      finish();
+      return;
+    }
+    if (draftCard.current) applyCardStyle(draftCard.current.id, draftCard.current.bounds);
   });
 
   function escape() {
@@ -651,7 +655,7 @@ export function CanvasStage(props: Props) {
       <div className="cv-plane" ref={plane}>
         {contents.map(({ p, body, title }) => {
           const expanded = expandedId === p.id;
-          const b = draftCard.current?.id === p.id ? draftCard.current.bounds : p.bounds;
+          const b = p.bounds;
           const actions: MenuEntry[] = [];
           if (p.source?.kind === "app" && props.onPublish) {
             const appRoot = p.source.path;

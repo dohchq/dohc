@@ -133,6 +133,7 @@ export function createWorkspaceFileMutationOwner<
   /** This computer's person, read when a request arrives. */
   localPerson(): Promise<LocalPersonAuthor>;
   notifyRenderer(workspaceId: string): void;
+  onPathSetChanged?(workspaceId: string): void;
   recordShareMove?: RecordShareMove;
   /** Catches a live page, or a folder holding one, up with the server before it moves. */
   beforeMove?(workspaceId: string, storedSpelling: () => Promise<string>): Promise<void>;
@@ -284,6 +285,7 @@ export function createWorkspaceFileMutationOwner<
             if (typeof path !== "string") {
               throw new Error("Shared file create returned an invalid result.");
             }
+            dependencies.onPathSetChanged?.(workspace.workspaceId);
             return CreateWorkspaceFileResult.parse({ path });
           });
         },
@@ -298,13 +300,13 @@ export function createWorkspaceFileMutationOwner<
         async ({ input, workspace, receivedShare }) => {
           if (receivedShare) throw new Error(SHARE_VIEW_EMPTY_FOLDER_REFUSAL);
           assertWritableWorkspace(workspace);
-          return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async () =>
-            CreateWorkspaceFileResult.parse({
-              path: await createFolder(workspace.rootPath, input.relativePath, {
-                exclusive: input.exclusive,
-              }),
-            }),
-          );
+          return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async () => {
+            const path = await createFolder(workspace.rootPath, input.relativePath, {
+              exclusive: input.exclusive,
+            });
+            dependencies.onPathSetChanged?.(workspace.workspaceId);
+            return CreateWorkspaceFileResult.parse({ path });
+          });
         },
       );
     },
@@ -317,7 +319,7 @@ export function createWorkspaceFileMutationOwner<
         request,
         async ({ input, workspace, assertCurrent, capture }) => {
           if (!capture) throw new Error("Restart dohc before duplicating this file.");
-          return DuplicateWorkspaceFileResult.parse(
+          const duplicated = DuplicateWorkspaceFileResult.parse(
             await duplicateWorkspaceFile(
               { workspace, assertCurrent },
               input.relativePath,
@@ -325,6 +327,8 @@ export function createWorkspaceFileMutationOwner<
               capture,
             ),
           );
+          dependencies.onPathSetChanged?.(workspace.workspaceId);
+          return duplicated;
         },
       );
     },
@@ -373,6 +377,7 @@ export function createWorkspaceFileMutationOwner<
                     }
                   : undefined,
                 onRecorded: (path, operationId) => {
+                  dependencies.onPathSetChanged?.(workspace.workspaceId);
                   const value = MoveWorkspacePathResult.parse({
                     path,
                     operationId,
@@ -409,6 +414,7 @@ export function createWorkspaceFileMutationOwner<
             );
             if (typeof path !== "string")
               throw new Error("Shared file move returned an invalid result.");
+            dependencies.onPathSetChanged?.(workspace.workspaceId);
             return MoveWorkspacePathResult.parse({ path });
           });
         },
@@ -435,11 +441,22 @@ export function createWorkspaceFileMutationOwner<
     undoHistoryOperation: async (event, payload) => {
       const request = admitMutation(event, payload, UndoHistoryOperationPayload.parse);
       const person = await dependencies.localPerson();
-      return runAdmittedMutation(event, request, ({ input, workspace, signal, assertCurrent }) =>
-        undoWorkspaceHistoryOperation({ workspace, signal, assertCurrent }, input, person, {
-          history: dependencies.historyFor(workspace),
-          agent: false,
-        }),
+      return runAdmittedMutation(
+        event,
+        request,
+        async ({ input, workspace, signal, assertCurrent }) => {
+          const undone = await undoWorkspaceHistoryOperation(
+            { workspace, signal, assertCurrent },
+            input,
+            person,
+            {
+              history: dependencies.historyFor(workspace),
+              agent: false,
+            },
+          );
+          dependencies.onPathSetChanged?.(workspace.workspaceId);
+          return undone;
+        },
       );
     },
 
@@ -463,7 +480,7 @@ export function createWorkspaceFileMutationOwner<
             throw new Error(SHARE_VIEW_EMPTY_FOLDER_REFUSAL);
           if (!receivedShare) {
             assertWritableWorkspace(workspace);
-            return DeleteWorkspacePathResult.parse(
+            const deleted = DeleteWorkspacePathResult.parse(
               await deleteWorkspacePathByHand(
                 { workspace, assertCurrent },
                 input.relativePath,
@@ -478,6 +495,8 @@ export function createWorkspaceFileMutationOwner<
                 },
               ),
             );
+            dependencies.onPathSetChanged?.(workspace.workspaceId);
+            return deleted;
           }
           return await withExclusiveWorkspaceOperation(
             workspace.rootPath,
@@ -493,6 +512,7 @@ export function createWorkspaceFileMutationOwner<
               if (typeof result !== "object" || result === null || !("trashed" in result)) {
                 throw new Error("Shared file delete returned an invalid result.");
               }
+              dependencies.onPathSetChanged?.(workspace.workspaceId);
               return DeleteWorkspacePathResult.parse(result);
             },
           );
@@ -572,6 +592,7 @@ export function createWorkspaceFileMutationOwner<
             await yDocSessions.withDocumentUnowned(authorityId, path.resolvedPath, () =>
               writeWorkspaceAssetInLease(workspace.rootPath, lease, path, input.bytes),
             );
+            dependencies.onPathSetChanged?.(workspace.workspaceId);
           });
         },
       );

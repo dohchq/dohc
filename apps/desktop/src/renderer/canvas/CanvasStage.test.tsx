@@ -570,3 +570,52 @@ it("previews pan and drag imperatively without re-rendering CanvasStage or rewri
   });
   expect(app.style.transform).toBe(saved);
 });
+
+it("keeps a dragged card at its committed drop position even when the parent re-renders mid-drag", () => {
+  function ControlledSurface() {
+    const [items, setItems] = useState(placements);
+    const [tick, setTick] = useState(0);
+    return (
+      <>
+        <button type="button" onClick={() => setTick((n) => n + 1)}>
+          Re-render {tick}
+        </button>
+        <CanvasStage
+          placements={items}
+          camera={initial}
+          activeId="stock"
+          expandedId={null}
+          onFocus={vi.fn()}
+          onMove={(id, bounds) =>
+            setItems((current) =>
+              current.map((item) => (item.id === id ? { ...item, bounds } : item)),
+            )
+          }
+          onCamera={vi.fn()}
+          onExpand={vi.fn()}
+          onDropFiles={vi.fn()}
+          onRemove={vi.fn()}
+          renderTitle={(p) => p.id}
+          renderBody={(p) => <div data-tick={tick}>{p.id}</div>}
+        />
+      </>
+    );
+  }
+  render(<ControlledSurface />);
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
+  const app = screen.getByRole("article", { name: "stock" });
+  const grip = screen.getByRole("group", { name: "stock" });
+
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, next);
+  expect(app.style.transform).toBe("translate(20px, 108px)");
+
+  // Trigger an unrelated parent re-render while the pointer is held at `next`.
+  fireEvent.click(screen.getByRole("button", { name: /Re-render/ }));
+  expect(app.style.transform).toBe("translate(20px, 108px)");
+
+  // Drop at the exact same point: DOM must stay at the committed drop bounds.
+  fireEvent.pointerUp(stage, next);
+  expect(app.style.transform).toBe("translate(20px, 108px)");
+});

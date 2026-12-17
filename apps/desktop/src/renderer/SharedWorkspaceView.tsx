@@ -228,7 +228,7 @@ function View(props: SharedWorkspaceViewProps) {
   const files = useWorkspaceQuery(session, {
     key: "files",
     manual: true,
-    load: () => bridge().listWorkspaceFiles({ workspaceId, allowCached: true }),
+    load: () => bridge().listWorkspaceFiles({ workspaceId }),
   });
   const datasets = useWorkspaceQuery(session, {
     key: "datasets",

@@ -175,6 +175,7 @@ async function harness(history?: OperationHistory) {
   const renderPdf = vi.fn<() => Promise<Uint8Array>>(async () => new Uint8Array([37, 80, 68, 70]));
   const notify = vi.fn();
   const listings = new WorkspaceFileListingCache();
+  let allowCachedListings = true;
   const fileOwner = createWorkspaceFilesIpc<Sender, Event, Workspace, Operation>({
     app: { isPackaged: false },
     dialog: { showOpenDialog: openDialog, showSaveDialog: saveDialog },
@@ -183,6 +184,7 @@ async function harness(history?: OperationHistory) {
     withRendererWorkspaceOperation: withOperation,
     exactRendererWorkspaceReferences: references,
     workspaceFileListings: listings,
+    canUseCachedFileListing: () => allowCachedListings,
     workspaceFileMutations: mutations,
     listOwnedWorkspaceFilesFor: listing,
     readOwnedWorkspaceTextFor: readText,
@@ -271,6 +273,9 @@ async function harness(history?: OperationHistory) {
     },
     setSharedScope: (scope: ShareViewWriteScope | null) => {
       sharedScope = scope;
+    },
+    setAllowCachedListings: (allowed: boolean) => {
+      allowCachedListings = allowed;
     },
     setMemberRole: (role: "admin" | "member" | undefined) => {
       memberRole = role;
@@ -626,5 +631,44 @@ describe("registered native menu handlers", () => {
     await writeFile(join(h.workspace.rootPath, "notes.md"), "body");
     await expect(reveal("notes.md")).resolves.toBeUndefined();
     expect(h.reveal).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/notes\.md$/));
+  });
+
+  it("bypasses WorkspaceFileListingCache when canUseCachedFileListing returns false", async () => {
+    const h = await harness();
+    h.listing.mockResolvedValueOnce({
+      files: [{ path: "first.md", kind: "file" }],
+      folders: [],
+    });
+    const first = (await h.invoke(workspaceFileOperations.listWorkspaceFiles.channel, {
+      workspaceId: "workspace",
+      allowCached: true,
+    })) as { files: Array<{ path: string }> };
+    expect(first.files.map((file) => file.path)).toEqual(["first.md"]);
+    expect(h.listing).toHaveBeenCalledTimes(1);
+
+    // Warm cache hit while observation is healthy.
+    const cached = (await h.invoke(workspaceFileOperations.listWorkspaceFiles.channel, {
+      workspaceId: "workspace",
+      allowCached: true,
+    })) as { files: Array<{ path: string }>; cached?: boolean };
+    expect(cached.cached).toBe(true);
+    expect(h.listing).toHaveBeenCalledTimes(1);
+
+    // Degraded observation forces a fresh listing even when allowCached is requested.
+    h.setAllowCachedListings(false);
+    h.listing.mockResolvedValueOnce({
+      files: [
+        { path: "first.md", kind: "file" },
+        { path: "external.md", kind: "file" },
+      ],
+      folders: [],
+    });
+    const refreshed = (await h.invoke(workspaceFileOperations.listWorkspaceFiles.channel, {
+      workspaceId: "workspace",
+      allowCached: true,
+    })) as { files: Array<{ path: string }>; cached?: boolean };
+    expect(refreshed.cached).toBeUndefined();
+    expect(refreshed.files.map((file) => file.path)).toEqual(["first.md", "external.md"]);
+    expect(h.listing).toHaveBeenCalledTimes(2);
   });
 });
