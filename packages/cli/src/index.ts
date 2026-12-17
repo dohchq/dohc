@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseCliArguments, type ParsedCliCommand } from "./args";
-import { sendCliRequest, VERSION_CHANGE_VERBS, type CliClientOptions } from "./client";
+import { sendCliRequest, type CliClientOptions } from "./client";
 import { cliErrorLine, DohcCliError } from "./errors";
 import { renderCliHelp } from "./help";
 import {
@@ -13,7 +13,6 @@ import {
   parseCliResult,
   isDeclaredVerb,
   DECLARED_WRITES,
-  declaredWait,
   isDeclaredWriteVerb,
   type CliRequestWithoutToken,
   type CliResultByVerb,
@@ -29,8 +28,6 @@ import {
   MAX_CHAT_MESSAGE_BODY_BYTES,
   normalizeChatMessageBody,
 } from "@dohc/workspace-contracts/chat-message-body";
-
-const DEFAULT_RESPONSE_TIMEOUT_MS = 30_000;
 
 interface CliExecutionResult {
   exitCode: 0 | 1;
@@ -844,29 +841,9 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
           throw new DohcCliError("desktop app returned an invalid response");
         }
       } else {
-        const wait = declaredWait(command.verb);
         result = await sendCliRequest<typeof command.verb>(request, {
           ...options.client,
           signal: options.signal ?? options.client?.signal,
-          timeoutMs:
-            options.client?.timeoutMs ??
-            (wait === "until-answered"
-              ? undefined
-              : (wait ??
-                (command.verb === "accountDelete"
-                  ? 120_000
-                  : // The server may take 5 minutes to prepare an earlier store, and dohc waits up to 6.
-                    command.verb === "saveRecoveryCopy"
-                    ? 420_000
-                    : // A paced Access refresh waits up to a minute for the next roster check.
-                      command.verb === "historyUndo" ||
-                        command.verb === "accessRefresh" ||
-                        command.verb === "dataset" ||
-                        command.verb === "appPublication" ||
-                        command.verb === "ownerAppResponses" ||
-                        VERSION_CHANGE_VERBS.has(command.verb)
-                      ? 90_000
-                      : DEFAULT_RESPONSE_TIMEOUT_MS))),
           env,
         });
       }

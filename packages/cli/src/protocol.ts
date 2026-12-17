@@ -403,7 +403,7 @@ export const DECLARED_WRITES = byName(declaredWrites, (write) => write.socket.ve
 export function isDeclaredWriteVerb(verb: string): verb is DeclaredWriteVerb {
   return Object.hasOwn(DECLARED_WRITES, verb);
 }
-// How long the CLI and MCP wait for a declared write's answer, when not their own default.
+// How long the CLI and MCP wait for a declared write's answer, when not responseWaitMs's default.
 export function declaredWait(verb: string): WriteDeclaration["socket"]["wait"] {
   if (!isDeclaredWriteVerb(verb)) return undefined;
   const write: WriteDeclaration = DECLARED_WRITES[verb];

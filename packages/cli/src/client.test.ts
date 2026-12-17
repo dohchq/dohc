@@ -56,7 +56,8 @@ describe("sendCliRequest", () => {
         verb: "groups",
         args: { cwd: "/workspace", actor: "human" },
       }),
-      undefined,
+      // The verb's wait from responseWaitMs.
+      30_000,
     );
   });
 
@@ -258,7 +259,7 @@ describe("sendCliRequest", () => {
     expect(result).toEqual({ groups: [] });
     // The app randomizes the pipe name each boot, so it must come from the
     // descriptor rather than from the state dir path.
-    expect(transport).toHaveBeenCalledWith(PIPE, expect.any(String), undefined);
+    expect(transport).toHaveBeenCalledWith(PIPE, expect.any(String), 30_000);
   });
 
   it("never sends the boot token to a descriptor that does not name a dohc pipe", async () => {

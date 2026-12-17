@@ -12,6 +12,7 @@ import {
   UPLOAD_PART_CHARS,
   cliRequestSchema,
   cliTransportResponseSchema,
+  declaredWait,
   parseCliResult,
   type CliRequest,
   type CliRequestWithoutToken,
@@ -194,7 +195,7 @@ async function readToken(path: string): Promise<string> {
 }
 
 // A version change waits up to 30 s for open windows to save before it runs.
-export const VERSION_CHANGE_VERBS: ReadonlySet<CliVerb> = new Set([
+const VERSION_CHANGE_VERBS: ReadonlySet<CliVerb> = new Set([
   "versionCreate",
   "versionSwitch",
   "versionMerge",
@@ -202,6 +203,34 @@ export const VERSION_CHANGE_VERBS: ReadonlySet<CliVerb> = new Set([
   "versionArchive",
   "versionResolve",
 ]);
+
+// How long the CLI and MCP wait for the desktop's answer to a verb, in
+// milliseconds. Undefined waits until it answers.
+function responseWaitMs(verb: CliVerb): number | undefined {
+  const wait = declaredWait(verb);
+  if (wait === "until-answered") return undefined;
+  if (wait !== undefined) return wait;
+  if (verb === "accountDelete") return 120_000;
+  // The server may take 5 minutes to prepare an earlier store, and dohc waits up to 6.
+  if (verb === "saveRecoveryCopy") return 420_000;
+  // A paced Access refresh waits up to a minute for the next roster check. A
+  // Group made through the relay waits up to 30 s more for it to arrive here.
+  if (
+    verb === "historyUndo" ||
+    verb === "groupCreate" ||
+    verb === "accessRefresh" ||
+    verb === "dataset" ||
+    verb === "appPublication" ||
+    verb === "ownerAppResponses" ||
+    VERSION_CHANGE_VERBS.has(verb)
+  )
+    return 90_000;
+  return 30_000;
+}
+
+function waitWords(ms: number): string {
+  return ms % 1000 === 0 ? `${ms / 1000} seconds` : `${ms} ms`;
+}
 
 function uploadHeader(request: CliRequest) {
   if (request.verb !== "dataset" || request.args.request.action !== "upload") return;
@@ -282,16 +311,15 @@ function readResponseLine(
       }
     });
     socket.once("timeout", () => {
+      const next = upload
+        ? retry
+        : verb === "historyUndo"
+          ? "Undo may still be finishing. Run the same command again to get its result."
+          : VERSION_CHANGE_VERBS.has(verb)
+            ? "The version change may still be finishing. Run dohc version list or dohc version conflicts before you try again."
+            : "If you asked for a change, check whether it happened before you try again.";
       rejectOnce(
-        new DohcCliError(
-          upload
-            ? retry
-            : verb === "historyUndo"
-              ? "Undo may still be finishing. Run the same command again to get its result."
-              : VERSION_CHANGE_VERBS.has(verb)
-                ? "The version change may still be finishing. Run dohc version list or dohc version conflicts before you try again."
-                : "desktop app did not respond",
-        ),
+        new DohcCliError(`desktop app did not respond within ${waitWords(timeoutMs!)}. ${next}`),
       );
     });
     socket.once("error", () => {
@@ -333,9 +361,10 @@ export async function sendCliRequest<Verb extends CliVerb>(
         token,
         ...runSecretOf(options),
       });
+      const timeoutMs = options.timeoutMs ?? responseWaitMs(request.verb);
       const rawResponse = options.transport
-        ? await options.transport(endpoint.socketPath, JSON.stringify(request), options.timeoutMs)
-        : await readResponseLine(request, endpoint.socketPath, options.timeoutMs, options.signal);
+        ? await options.transport(endpoint.socketPath, JSON.stringify(request), timeoutMs)
+        : await readResponseLine(request, endpoint.socketPath, timeoutMs, options.signal);
       const responseVersion = responseVersionEnvelopeSchema.safeParse(rawResponse);
       if (!responseVersion.success) {
         throw new DohcCliError("desktop app returned an invalid response");
