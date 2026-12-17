@@ -42,7 +42,6 @@ export function resolvePageLink(
   rawHref: string,
   currentPath: string,
   files: readonly WorkspaceFile[] | null,
-  _joined: boolean,
   linkKind: LinkKind = "markdown",
 ): ResolvedPageLink | null {
   const href = rawHref.trim();

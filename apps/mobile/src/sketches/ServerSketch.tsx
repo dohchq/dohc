@@ -194,7 +194,13 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
 
   useEffect(() => {
     if (data?.joined && refusal !== null) {
-      if (latchedScene !== null) setLatchedScene(null);
+      if (latchedScene !== null) {
+        loadedIntoWeb.current = false;
+        startedWithInitial.current = false;
+        sceneRef.current = null;
+        setWebPhase("idle");
+        setLatchedScene(null);
+      }
       return;
     }
     if (!checkedMountRef.current) {
@@ -602,11 +608,13 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   const shareLink = () => {
     if (!data || !canShareLink) return;
     void offerFileShareLink({
+      signIn,
       client: signIn.client,
       workspaceId: data.workspaceId,
       path,
       subjectName: sketchTitle(path),
       ...(objectId ? { expectedObjectId: objectId } : {}),
+      isLive: () => data.isOpen(),
       showToast,
     });
   };

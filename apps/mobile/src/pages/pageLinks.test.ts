@@ -20,7 +20,7 @@ const files = listed(
   "shared/b.md",
 );
 
-const resolve = (href: string, joined = false) => resolvePageLink(href, "docs/a.md", files, joined);
+const resolve = (href: string) => resolvePageLink(href, "docs/a.md", files);
 
 describe("resolvePageLink", () => {
   it("goes to a heading on the same page", () => {
@@ -74,11 +74,11 @@ describe("resolvePageLink", () => {
     expect(resolve("../shared/./b.md")).toEqual({ kind: "page", path: "shared/b.md" });
     expect(resolve("/docs/plan.md")).toEqual({ kind: "page", path: "docs/plan.md" });
     expect(resolve("/readme.md?raw=1")).toEqual({ kind: "page", path: "readme.md" });
-    expect(resolvePageLink("b.md", "shared/b.md", files, false)).toEqual({
+    expect(resolvePageLink("b.md", "shared/b.md", files)).toEqual({
       kind: "page",
       path: "shared/b.md",
     });
-    expect(resolvePageLink("docs/plan.md", "readme.md", files, false)).toEqual({
+    expect(resolvePageLink("docs/plan.md", "readme.md", files)).toEqual({
       kind: "page",
       path: "docs/plan.md",
     });
@@ -104,7 +104,7 @@ describe("resolvePageLink", () => {
     expect(resolve("plan")).toEqual({ kind: "page", path: "docs/plan.md" });
     expect(resolve("/readme#intro")).toEqual({ kind: "page", path: "readme.md", heading: "intro" });
     expect(resolve("data")).toEqual({ kind: "file", path: "docs/data.csv" });
-    expect(resolvePageLink("report", "a.md", listed("report.mdx"), false)).toEqual({
+    expect(resolvePageLink("report", "a.md", listed("report.mdx"))).toEqual({
       kind: "file",
       path: "report.mdx",
     });
@@ -114,33 +114,33 @@ describe("resolvePageLink", () => {
     const paths = listed("docs/plan.markdown", "docs/plan.md", "docs/plan");
     for (const order of [paths, paths.slice().reverse()]) {
       for (const href of ["plan", "Plan"])
-        expect(resolvePageLink(href, "docs/a.md", order, false)).toEqual({
+        expect(resolvePageLink(href, "docs/a.md", order)).toEqual({
           kind: "file",
           path: "docs/plan",
         });
     }
     expect(resolve("Plan")).toEqual({ kind: "page", path: "docs/plan.md" });
-    expect(resolvePageLink("plan", "docs/a.md", paths.slice(0, 1), false)).toEqual({
+    expect(resolvePageLink("plan", "docs/a.md", paths.slice(0, 1))).toEqual({
       kind: "page",
       path: "docs/plan.markdown",
     });
     expect(
-      resolvePageLink("plan", "docs/a.md", listed("docs/plan.markdown", "Docs/Plan.MD"), false),
+      resolvePageLink("plan", "docs/a.md", listed("docs/plan.markdown", "Docs/Plan.MD")),
     ).toEqual({ kind: "page", path: "Docs/Plan.MD" });
   });
 
   it("prefers exact spelling and skips ambiguous matches within each candidate", () => {
     const paths = listed("docs/PLAN.md", "docs/plan.md");
-    expect(resolvePageLink("plan", "docs/a.md", paths, false)).toEqual({
+    expect(resolvePageLink("plan", "docs/a.md", paths)).toEqual({
       kind: "page",
       path: "docs/plan.md",
     });
-    expect(resolvePageLink("Plan", "docs/a.md", paths, false)).toBeNull();
-    expect(resolvePageLink("Plan.md", "docs/a.md", paths, false)).toBeNull();
+    expect(resolvePageLink("Plan", "docs/a.md", paths)).toBeNull();
+    expect(resolvePageLink("Plan.md", "docs/a.md", paths)).toBeNull();
     expect(
-      resolvePageLink("Plan", "docs/a.md", [...paths, ...listed("docs/Plan.markdown")], false),
+      resolvePageLink("Plan", "docs/a.md", [...paths, ...listed("docs/Plan.markdown")]),
     ).toEqual({ kind: "page", path: "docs/Plan.markdown" });
-    expect(resolvePageLink("Plan", "docs/a.md", paths.slice(1), true)).toEqual({
+    expect(resolvePageLink("Plan", "docs/a.md", paths.slice(1))).toEqual({
       kind: "page",
       path: "docs/plan.md",
     });
@@ -148,7 +148,7 @@ describe("resolvePageLink", () => {
 
   it("keeps dotted names, headings, and the visible path's spelling and kind", () => {
     const paths = listed("notes/report.v2.markdown", "report.v2.mdx", "folder/a b.md");
-    const link = (href: string) => resolvePageLink(href, "notes/source.md", paths, true);
+    const link = (href: string) => resolvePageLink(href, "notes/source.md", paths);
     expect(link("./Report.v2?query#Day%202")).toEqual({
       kind: "page",
       path: "notes/report.v2.markdown",
@@ -166,19 +166,15 @@ describe("resolvePageLink", () => {
     expect(resolve("./")).toBeNull();
     expect(resolve("../docs/")).toBeNull();
     expect(resolve("?page=1")).toBeNull();
-    expect(resolvePageLink("?page=1", "a.md", listed("?page=1.md"), false)).toEqual({
+    expect(resolvePageLink("?page=1", "a.md", listed("?page=1.md"))).toEqual({
       kind: "page",
       path: "?page=1.md",
     });
-    expect(resolvePageLink("plan.md", "docs/a.md", null, false)).toBeNull();
+    expect(resolvePageLink("plan.md", "docs/a.md", null)).toBeNull();
   });
 
-  it("opens a sketch for both its owner and a member who joined", () => {
+  it("opens a sketch for any workspace member", () => {
     expect(resolve("board.excalidraw")).toEqual({ kind: "sketch", path: "docs/board.excalidraw" });
-    expect(resolve("board.excalidraw", true)).toEqual({
-      kind: "sketch",
-      path: "docs/board.excalidraw",
-    });
   });
 
   it("opens any other file in the file viewer", () => {
@@ -188,7 +184,7 @@ describe("resolvePageLink", () => {
 
 describe("a wikilink", () => {
   const wikilink = (target: string, from = "docs/a.md", list = files) =>
-    resolvePageLink(target, from, list, false, "wikilink");
+    resolvePageLink(target, from, list, "wikilink");
 
   it("opens the page it names in the page's folder, by its path, or by its name alone anywhere", () => {
     expect(wikilink("plan")).toEqual({ kind: "page", path: "docs/plan.md" });
@@ -212,7 +208,7 @@ describe("a wikilink", () => {
 
   it("goes to a heading on this page, as the desktop does", () => {
     expect(wikilink("#Getting started")).toEqual({ kind: "heading", heading: "Getting started" });
-    expect(resolvePageLink("#Next", "docs/a.md", null, false, "wikilink")).toEqual({
+    expect(resolvePageLink("#Next", "docs/a.md", null, "wikilink")).toEqual({
       kind: "heading",
       heading: "Next",
     });
@@ -228,7 +224,7 @@ describe("a wikilink", () => {
     expect(wikilink("missing")).toBeNull();
     expect(wikilink("plan\u0000")).toBeNull();
     expect(wikilink("https://example.com")).toBeNull();
-    expect(resolvePageLink("plan", "docs/a.md", null, false, "wikilink")).toBeNull();
+    expect(resolvePageLink("plan", "docs/a.md", null, "wikilink")).toBeNull();
   });
 });
 

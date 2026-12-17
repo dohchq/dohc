@@ -90,6 +90,12 @@ describe("where a Notice about a file opens on the phone", () => {
     });
     expect(pendingRow.elsewhere).toBeUndefined();
     expect(pendingRow.open).toBeUndefined();
+    const failedRow = presentNotice(about("plans/route.excalidraw"), {
+      list: { status: "failed", problem: "offline" },
+      currentWorkspaceId: null,
+      open: () => {},
+    });
+    expect(failedRow.elsewhere).toBe(true);
   });
 
   it("opens an image, a PDF, a table, text, or audio in the file viewer", () => {

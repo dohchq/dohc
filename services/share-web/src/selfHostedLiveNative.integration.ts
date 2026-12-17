@@ -5517,15 +5517,27 @@ it(
       // The ACK came after the session host applied the edit.
       expect(proof.settlement(page.objectId).applied).toBeGreaterThanOrEqual(ack.journalCursor);
 
-      // A page no computer opened live has no lineage to host. The open says so and enrolls nothing.
+      // A bounded Markdown page no computer opened live is seeded server-side when opened from a phone.
       const untouched = await proof.ownerDocument("notes/untouched.md", "Never live\n", {
         seeded: false,
       });
-      expect(await phone.open("notes/untouched.md")).toEqual({
-        status: "refused",
-        reason: "live-document-without-lineage",
-      });
-      expect(proof.storage.readServiceHostEnrollment("workspace", "notes/untouched.md")).toBeNull();
+      const seededOpen = await vi.waitFor(
+        async () => {
+          const answer = await phone.open("notes/untouched.md");
+          expect(answer.status).toBe("ready");
+          return answer;
+        },
+        { timeout: 30000 },
+      );
+      if (seededOpen.status !== "ready")
+        throw new Error("The phone's unopened page did not seed and become ready.");
+      expect(seededOpen.objectId).toBe(untouched.objectId);
+      const seededRedeemed = await phone.redeem(seededOpen.ticket);
+      const seededAck = await phone.edit(seededRedeemed!.binding, "fromPhoneSeed", "seeded edit");
+      expect(proof.journal(untouched.objectId)).toContainEqual(journaled(seededAck));
+      expect(proof.settlement(untouched.objectId).applied).toBeGreaterThanOrEqual(
+        seededAck.journalCursor,
+      );
       return {
         objectId: page.objectId,
         lineageClaimId: opened.lineageClaimId,

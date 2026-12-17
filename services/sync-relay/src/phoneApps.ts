@@ -21,7 +21,6 @@ import {
   workspaceAppPage,
 } from "./storage/memberApps";
 import {
-  approvedOwnerAppPredecessor,
   approvePhoneApp,
   currentOwnerApp,
   endPhoneAppLaunches,
@@ -536,11 +535,7 @@ export function createPhoneApps(options: {
         const expectedApprovedPublicationId = restorable
           ? currentOwnerApp(storage, { userId, workspaceId, appRoot: candidate.appRoot })
           : null;
-        const previousPublicationId = restorable
-          ? expectedApprovedPublicationId
-          : !approved && "ownerState" in row && row.ownerState === "current"
-            ? approvedOwnerAppPredecessor(storage, { userId, workspaceId, publicationId: id })
-            : null;
+        const previousPublicationId = restorable ? expectedApprovedPublicationId : null;
         let capabilityChange;
         if (previousPublicationId && options.limits) {
           try {
@@ -602,12 +597,12 @@ export function createPhoneApps(options: {
           sources: candidate.inputs
             .filter((file) => !hiddenFile(file.path))
             .map(({ path, byteLength }) => ({ path, byteLength })),
+          approved,
           revocable: "member" in row ? approved || row.member.consent !== "none" : false,
-          approval: approved
-            ? approval && approval.authorityRevision === row.authorityRevision
+          approval:
+            approved && approval && approval.authorityRevision === row.authorityRevision
               ? { approvalId: approval.approvalId, approvedAtMs: approval.approvedAtMs }
-              : { approvalId: "direct", approvedAtMs: row.createdAtMs }
-            : null,
+              : null,
           ...("member" in row
             ? {
                 name: row.member.slug,
@@ -803,10 +798,10 @@ export function createPhoneApps(options: {
       };
       await guard.recheck();
       const now = options.nowMs();
-      const cap = launchMaxExpiry.get(launchHash) ?? now + PHONE_APP_MAX_LAUNCH_MS;
-      launchMaxExpiry.set(launchHash, cap);
+      // Fail closed if the relay restarted and no longer holds this launch's original 12h cap.
+      const cap = launchMaxExpiry.get(launchHash) ?? binding.expiresAtMs;
       const desired = Math.min(cap, now + PHONE_APP_LAUNCH_MS);
-      if (desired > binding.expiresAtMs && binding.expiresAtMs - now < PHONE_APP_LAUNCH_MS / 2) {
+      if (desired > binding.expiresAtMs && desired - binding.expiresAtMs >= 60_000) {
         renewPhoneAppLaunch(storage, { launchHash, nowMs: now, expiresAtMs: desired });
       }
       return { userId: binding.userId, guard };

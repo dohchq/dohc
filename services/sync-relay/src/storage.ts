@@ -489,14 +489,18 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
 
   ensureOwnedLiveDocument(input: serviceHostEnrollmentStorage.EnsureOwnedLiveDocumentInput) {
-    const result = serviceHostEnrollmentStorage.ensureOwnedLiveDocument(this, input);
+    const result = serviceHostEnrollmentStorage.ensureOwnedLiveDocument(this, input, (evicted) =>
+      notifyDesktopReadiness(this, { workspaceId: evicted.workspaceId, path: evicted.path }),
+    );
     notifyDesktopReadiness(this, { workspaceId: result.workspaceId, path: result.path });
     return result;
   }
   ensureOwnedLiveDocuments(
     inputs: readonly serviceHostEnrollmentStorage.EnsureOwnedLiveDocumentInput[],
   ) {
-    const result = serviceHostEnrollmentStorage.ensureOwnedLiveDocuments(this, inputs);
+    const result = serviceHostEnrollmentStorage.ensureOwnedLiveDocuments(this, inputs, (evicted) =>
+      notifyDesktopReadiness(this, { workspaceId: evicted.workspaceId, path: evicted.path }),
+    );
     for (const enrollment of result)
       notifyDesktopReadiness(this, { workspaceId: enrollment.workspaceId, path: enrollment.path });
     return result;

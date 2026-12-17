@@ -34,7 +34,6 @@ export interface RunningApp extends AppScope, AppLaunch {
   readonly name: string;
   readonly appRoot: string | null;
   readonly startedAtMs: number;
-  readonly startedAt: number;
 }
 
 export interface AppRunner {
@@ -107,7 +106,7 @@ export function createAppRunner(): AppRunner {
       }
       if (pending?.key !== key) return false;
       pending = null;
-      set({ ...scope, ...answer, key, startedAtMs: Date.now(), startedAt: performance.now() });
+      set({ ...scope, ...answer, key, startedAtMs: Date.now() });
       return true;
     },
     stop() {

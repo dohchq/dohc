@@ -68,7 +68,10 @@ const SHARE_WEB = "https://share.test",
 async function phone(
   options: {
     waitMs?: number;
-    blocked?: (doc: { workspaceId: string; objectId: string }) => "seed-fidelity" | undefined;
+    blocked?: (doc: {
+      workspaceId: string;
+      objectId: string;
+    }) => "seed-fidelity" | "without-lineage" | undefined;
   } = {},
 ) {
   // Without the agents' route, whose readiness would attach a second history authority to the same storage.
@@ -730,6 +733,14 @@ it("enrolls unopened Markdown pages for server-side seeding on phone open while 
   // Mismatched blob without lineage refuses live-document-without-lineage and enrolls nothing.
   expect(await f.open("notes/mismatched.md")).toEqual(refused("live-document-without-lineage"));
   expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "notes/mismatched.md")).toBeNull();
+
+  // Stale without-lineage host block on a seedable desktop-opened page returns preparing instead of terminal refusal.
+  const fBlock = await phone({
+    blocked: (doc) => (doc.objectId === "obj-stale" ? "without-lineage" : undefined),
+  });
+  fBlock.revoke();
+  fBlock.seed("notes/stale.md", "obj-stale");
+  expect(await fBlock.open("notes/stale.md")).toEqual(preparing);
 });
 
 it("evicts idle, disconnected, share-covered, and fidelity-blocked owner enrollments at the 16-page cap while protecting active editors", async () => {
@@ -761,8 +772,14 @@ it("evicts idle, disconnected, share-covered, and fidelity-blocked owner enrollm
   // All 16 are freshly enrolled within RECLAIM_MIN_HOLD_MS with no completed editor session: refuses live_host_full.
   expect(await f.open("notes/p16.md")).toEqual(refused("live_host_full"));
 
-  // Tier 3: once p0 completes a live editor session and disconnects, opening p16 evicts p0 immediately.
+  // Tier 3: once p0 completes a live editor session and disconnects, reopening p0 protects it from immediate eviction.
   const editors = liveEditors(f.storage);
+  editors.acquire({ workspaceId: scope.workspaceId, objectId: "obj-p0" })();
+  f.setNow(2_500);
+  expect(await f.open("notes/p0.md")).toEqual(preparing);
+  markLive("obj-p0");
+  expect(await f.open("notes/p16.md")).toEqual(refused("live_host_full"));
+  // Once p0 disconnects AFTER its latest open, opening p16 evicts p0 immediately.
   editors.acquire({ workspaceId: scope.workspaceId, objectId: "obj-p0" })();
   expect(await f.open("notes/p16.md")).toEqual(preparing);
   markLive("obj-p16");

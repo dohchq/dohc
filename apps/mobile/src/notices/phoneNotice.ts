@@ -139,7 +139,9 @@ export function listedWorkspace(
 export function isWorkspacePendingForTarget(record: NoticeRecord, list: WorkspaceList): boolean {
   const target = record.target;
   if (!target || target.settings === "agents" || record.workspaceId === null) return false;
-  if (list.status === "ready" && !list.pending.has(record.workspaceId)) return false;
+  const pending =
+    list.status === "loading" || (list.status === "ready" && list.pending.has(record.workspaceId));
+  if (!pending) return false;
   if (target.thread !== undefined) return true;
   if (target.path === undefined || target.automation !== undefined) return false;
   switch (fileKindForPath(target.path).displayKind) {

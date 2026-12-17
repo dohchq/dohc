@@ -31,11 +31,12 @@ import {
 import { ServerError, shownProblem } from "../server/client";
 import { offerFileShareLink } from "../server/phoneShareLinks";
 import { writesIn } from "../server/phoneWrites";
+import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { RipplePressable } from "../RipplePressable";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { ScreenFailure } from "../workspace/ListStates";
-import { useProblemText } from "../workspace/useView";
+import { useProblemText, useView } from "../workspace/useView";
 import { CsvTable } from "./CsvTable";
 import { parseCsv } from "./csvParse";
 import { ZoomableImage } from "./ZoomableImage";
@@ -84,6 +85,15 @@ export function FileViewerScreen() {
       : null;
   const paramPath = typeof params.path === "string" ? params.path : undefined;
   const filePath = !attachment && paramPath ? paramPath : null;
+  const { state: filesState } = useView(
+    filePath !== null && typeof params.objectId !== "string" ? views.files : null,
+  );
+  const resolvedObjectId =
+    typeof params.objectId === "string"
+      ? params.objectId
+      : filePath !== null
+        ? (filesState.value?.find((file) => file.path === filePath)?.objectId ?? null)
+        : null;
   const title = params.name || (filePath ? filePath.slice(filePath.lastIndexOf("/") + 1) : "File");
   const [state, setState] = useState<State>({ status: "loading" });
   const [imageError, setImageError] = useState(false);
@@ -196,18 +206,21 @@ export function FileViewerScreen() {
     () => (preview?.kind === "csv" ? parseCsv(preview.text, preview.delimiter) : null),
     [preview],
   );
-  const canShareLink = filePath !== null && !attachment && writesIn(data) && !elsewhere;
+  const canShareLink =
+    filePath !== null && !attachment && writesIn(data) && !elsewhere && resolvedObjectId !== null;
   const shareLink = useCallback(() => {
-    if (!workspaceId || !filePath || !canShareLink) return;
+    if (!workspaceId || !filePath || !canShareLink || !resolvedObjectId) return;
     void offerFileShareLink({
+      signIn,
       client: signIn.client,
       workspaceId,
       path: filePath,
       subjectName: title,
-      ...(typeof params.objectId === "string" ? { expectedObjectId: params.objectId } : {}),
+      expectedObjectId: resolvedObjectId,
+      isLive: () => data?.isOpen() === true,
       showToast,
     });
-  }, [workspaceId, filePath, canShareLink, signIn.client, title, params.objectId, showToast]);
+  }, [workspaceId, filePath, canShareLink, resolvedObjectId, signIn, data, title, showToast]);
   const options = useMemo(
     () => ({
       title: elsewhere ? "" : title,

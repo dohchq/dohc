@@ -386,7 +386,8 @@ it("lists, reviews and shows the source of the owner's published apps, and nothi
     audience: "link",
     authorityRevision: 1,
     capabilities: [capability],
-    approval: { approvalId: "direct", approvedAtMs: 2_000 },
+    approved: true,
+    approval: null,
     revocable: false,
     sources: [
       { path: "docs/app/index.ts", byteLength: source.byteLength },
@@ -505,7 +506,8 @@ it("launches updated private apps directly, keeps running launches alive, and re
   expect((await launch(first)).status).toBe(404);
   r.activateOwner(first);
   expect((await review(first)).body.result).toMatchObject({
-    approval: { approvalId: "direct", approvedAtMs: 2_000 },
+    approved: true,
+    approval: null,
     revocable: false,
   });
   expect((await launch(first)).status).toBe(200);
@@ -571,13 +573,19 @@ it("launches updated private apps directly, keeps running launches alive, and re
   });
   const thirdLaunch = (await r.redeem(await r.grantFor(1, third), third, "b".repeat(48)))!;
   expect(await r.descriptor(thirdLaunch, third)).toBe(200);
-  // Restoring `first` atomically demotes `third` and ends `third`'s launches.
+  // Start a concurrent pending upload v4; restoring `first` must demote `third` AND `fourth` so `fourth` cannot overwrite it.
+  const fourth = await r.publishOwner("4".repeat(64), third, [capability]);
   const restored = await r.op("phone:ana", "appApprove", {
     publicationId: first,
     authorityRevision: 1,
     expectedApprovedPublicationId: third,
   });
   expect(restored.status).toBe(200);
+  // `fourth` was demoted and reclaimed by the restore, so activating it cannot overwrite `first`.
+  r.activateOwner(fourth);
+  expect(await r.ownerPage()).toMatchObject({
+    publications: [expect.objectContaining({ publicationId: first, ownerState: "current" })],
+  });
   expect(r.ended).toEqual(expect.arrayContaining([digest(thirdLaunch)]));
   expect(await r.descriptor(thirdLaunch, third)).toBe(404);
   expect(
@@ -619,7 +627,8 @@ it("lists and launches an app that requests nothing in the workspace, and serves
   expect((await r.op("phone:ana", "appReview", { publicationId: app })).body.result).toMatchObject({
     authorityRevision: 1,
     capabilities: [],
-    approval: { approvalId: "direct", approvedAtMs: 2_000 },
+    approved: true,
+    approval: null,
   });
   const launchId = (await r.redeem(await r.grantFor(1, app), app))!;
   const described = await r.shareWeb("descriptor", { launchId, app });
@@ -692,7 +701,7 @@ it("takes approval only from a phone, for one revision, and needs it again after
   });
   expect(
     (await r.op("phone:ana", "appReview", { publicationId: r.publicationId })).body.result,
-  ).toMatchObject({ approval: { approvalId: "direct" }, revocable: false });
+  ).toMatchObject({ approved: true, approval: null, revocable: false });
   expect((await r.approve(1)).status).toBe(409);
   expect(
     (await r.op("phone:ana", "appLaunch", { publicationId: r.publicationId, authorityRevision: 1 }))
@@ -933,11 +942,11 @@ it("shows a Member the workspace's official apps, never the owner's link apps, a
 it("renews an active phone launch past thirty minutes, expires idle launches, and caps at twelve hours", async () => {
   const r = await relay();
   const active = (await r.redeem(await r.grantFor()))!;
-  // Active calls extend the launch past its initial 30m30s window.
-  for (let step = 0; step < 3; step++) {
-    r.tick(20 * 60_000);
-    expect(await r.descriptor(active)).toBe(200);
-  }
+  // Activity at minute 14 renews the full 30m window, so 20 minutes of subsequent idle time still succeeds.
+  r.tick(14 * 60_000);
+  expect(await r.descriptor(active)).toBe(200);
+  r.tick(20 * 60_000);
+  expect(await r.descriptor(active)).toBe(200);
   // Idle for 31 minutes expires it.
   r.tick(31 * 60_000);
   expect(await r.descriptor(active)).toBe(404);

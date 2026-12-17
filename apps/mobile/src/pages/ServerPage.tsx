@@ -647,13 +647,7 @@ function PageScreen(props: {
   const openLink = (href: string, linkKind: LinkKind) => {
     const token = (linkRequest.current += 1);
     const filesState = data?.state(views.files);
-    const immediate = resolvePageLink(
-      href,
-      path,
-      filesState?.value ?? null,
-      data?.joined ?? true,
-      linkKind,
-    );
+    const immediate = resolvePageLink(href, path, filesState?.value ?? null, linkKind);
     if (immediate) {
       navigateLink(immediate, path);
       return;
@@ -677,7 +671,6 @@ function PageScreen(props: {
           href,
           targetPath,
           targetData.state(views.files).value ?? null,
-          targetData.joined,
           linkKind,
         );
         if (loaded) navigateLink(loaded, targetPath);
@@ -988,11 +981,13 @@ function PageScreen(props: {
   const shareLink = () => {
     if (!data || !canShareLink) return;
     void offerFileShareLink({
+      signIn,
       client: signIn.client,
       workspaceId: data.workspaceId,
       path,
       subjectName: name,
       ...(objectId ? { expectedObjectId: objectId } : {}),
+      isLive: () => mountedRef.current && data.isOpen(),
       showToast,
     });
   };

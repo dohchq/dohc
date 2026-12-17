@@ -15,6 +15,7 @@ import {
 import { validateShareSelector } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import { accountIsFenced } from "./storage/accountDeletion";
+import type { StorageContext } from "./storage/context";
 
 export const PHONE_SHARE_FILE_LINK = "shareFileLink";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -107,15 +108,6 @@ export function runPhoneShareFileLink(
   const parsed = parseShareFileLinkArgs(input.args);
   if (storage.workspaces.intake(workspaceId) !== null)
     throw relayError("conflict", "An intake has one View link to its app folder.");
-  const currentObjectId = storage.objectIdAtPathInVersion({
-    workspaceId,
-    versionId: "main",
-    path: parsed.path,
-  });
-  if (!currentObjectId) throw notFound();
-  if (parsed.expectedObjectId !== undefined && currentObjectId !== parsed.expectedObjectId)
-    throw relayError("conflict", "This file changed before it could be shared. Try again.");
-
   const validation = validateShareSelector({ paths: [parsed.path], versionId: null });
   if (!validation.ok) throw relayError(validation.code, validation.message);
   const selector = validation.selector;
@@ -152,6 +144,15 @@ export function runPhoneShareFileLink(
     }
   }
 
+  const currentObjectId = storage.objectIdAtPathInVersion({
+    workspaceId,
+    versionId: "main",
+    path: parsed.path,
+  });
+  if (!currentObjectId) throw notFound();
+  if (parsed.expectedObjectId !== undefined && currentObjectId !== parsed.expectedObjectId)
+    throw relayError("conflict", "This file changed before it could be shared. Try again.");
+
   let cursor = undefined;
   for (let pageIndex = 0; pageIndex < MAX_REUSE_SCAN_PAGES; pageIndex++) {
     const page = storage.listLinkGrantsByWorkspace(workspaceId, cursor);
@@ -169,6 +170,23 @@ export function runPhoneShareFileLink(
           config.shareWebOrigin,
         );
         if (url !== null) {
+          if (parsed.operationId) {
+            const ctx = storage as StorageContext;
+            ctx.tx(() => {
+              ctx.db
+                .prepare(
+                  "INSERT OR IGNORE INTO sync_relay_link_creations(workspace_id,operation_id,owner_user_id,share_id,grant_id,request_json) VALUES(?,?,?,?,?,?)",
+                )
+                .run(
+                  workspaceId,
+                  parsed.operationId!,
+                  caller.userId,
+                  row.share.shareId,
+                  row.grant.grantId,
+                  requestJson,
+                );
+            });
+          }
           return {
             shareId: row.share.shareId,
             grantId: row.grant.grantId,

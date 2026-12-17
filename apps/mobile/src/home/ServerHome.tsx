@@ -372,7 +372,8 @@ function Files({
         router.push({ pathname: "/page", params: { path: row.path, t0: String(Date.now()) } });
       else if (row.kind === "sketch" && canOpenSketch)
         router.push({ pathname: "/sketch", params: { path: row.path } });
-      else if (row.kind === "other") router.push({ pathname: "/file", params: { path: row.path } });
+      else if (row.kind === "other")
+        router.push({ pathname: "/file", params: { path: row.path, objectId: row.objectId } });
     },
     [router, toggle, canOpenSketch],
   );

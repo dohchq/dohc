@@ -23,10 +23,9 @@ import { LiveHostingRefusal, type ServiceHostEnrollment } from "./storage/servic
 
 // The phone, or the owner's browser through share-web, opens one of its account's pages to edit it live. The account
 // route has already checked the sign-in, its fence, the workspace's
-// owner or joined member and, for a phone, Show on phone. This enrolls a page that already has live history
-// as the owner's or member's open, and once the live host is ready, mints the one-use
-// ticket the phone connection presents. A page no computer has opened
-// live is refused, as it is for agents: its owner opens it on a desktop first.
+// owner or joined member and, for a phone, Show on phone. This enrolls a page as the owner's or member's open
+// (marking bounded Markdown pages without prior Y.Doc lineage for safe server-side seeding on owner opens),
+// and once the live host is ready, mints the one-use ticket the phone connection presents.
 
 /** The account's documents the live host keeps for its owner's opens. Past it, a phone enrolls no new one. */
 export const PHONE_OWNER_DOCUMENTS_PER_ACCOUNT = 16;
@@ -349,8 +348,17 @@ export function createPhonePages(options: {
       if (now.status === "ready")
         return await mint(caller, member, row, now.document.binding, authorize, signal);
       if (now.status === "paused") return refused(member ? "live_paused_by_owner" : "paused");
-      // Preparing, or unavailable without a reason: the host is still activating the page, or not running yet.
-      if (now.status === "preparing" || now.reason === undefined) return preparing;
+      // Preparing, unavailable without a reason, or holding a stale without-lineage block on a now-seedable owner page:
+      // wait for the live host reconciliation pass to seed and activate it.
+      if (
+        now.status === "preparing" ||
+        now.reason === undefined ||
+        (!member &&
+          now.reason === "live-document-without-lineage" &&
+          hostedSeedSource(storage, { workspaceId, objectId: row.objectId, path: row.path }) !==
+            null)
+      )
+        return preparing;
       return refused(now.reason);
     },
   };

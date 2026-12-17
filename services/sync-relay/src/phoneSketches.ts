@@ -903,6 +903,11 @@ export async function runPhoneSketchOperation(
     (replica) =>
       replica.withRecordWork(async () => {
         await authorize();
+        // For reads, capture the cursor before sync so it never overtakes changes the copy hasn't synced.
+        const readCursor =
+          parsed.operation === "readSketch"
+            ? currentAccountFeedCursor(server.storage, input.workspaceId, currentMember())
+            : null;
         await replica.sync(signal);
         await authorize();
         const syncedMember = currentMember();
@@ -944,7 +949,8 @@ export async function runPhoneSketchOperation(
         if (result.ok) server.copies.hold(input.visitor.userId, input.workspaceId);
         return {
           result,
-          cursor: currentAccountFeedCursor(server.storage, input.workspaceId, finalMember),
+          cursor:
+            readCursor ?? currentAccountFeedCursor(server.storage, input.workspaceId, finalMember),
         };
       }),
   );

@@ -3,6 +3,7 @@ import * as Crypto from "expo-crypto";
 import { Platform, Share } from "react-native";
 import { choose } from "../confirm";
 import { copyText } from "../copy";
+import type { SignIn } from "./account";
 import type { ServerClient } from "./client";
 
 export interface FileShareLinkResult {
@@ -72,27 +73,38 @@ export async function createFileShareLink(
 
 /** Prompts the owner for View or Comment link access, creates/reuses the link, and shares or copies it. */
 export async function offerFileShareLink(input: {
+  readonly signIn: Pick<SignIn, "isCurrent">;
   readonly client: ServerClient;
   readonly workspaceId: string;
   readonly path: string;
   readonly subjectName?: string;
   readonly expectedObjectId?: string;
+  readonly isLive?: () => boolean;
+  readonly signal?: AbortSignal;
   readonly showToast: (toast: { tone: "success" | "failure"; title: string }) => void;
 }): Promise<void> {
+  const stillLive = () =>
+    input.signIn.isCurrent() && input.isLive?.() !== false && !input.signal?.aborted;
   const chosen = await choose({
     title: sharingWords.shareLink,
     options: [{ label: sharingWords.shareLinkView }, { label: sharingWords.shareLinkComment }],
   });
-  if (chosen === null) return;
+  if (chosen === null || !stillLive()) return;
   const access = chosen === 0 ? "view" : "comment";
   try {
-    const created = await createFileShareLink(input.client, input.workspaceId, {
-      path: input.path,
-      access,
-      ...(input.subjectName ? { subjectName: input.subjectName } : {}),
-      ...(input.expectedObjectId ? { expectedObjectId: input.expectedObjectId } : {}),
-      operationId: Crypto.randomUUID(),
-    });
+    const created = await createFileShareLink(
+      input.client,
+      input.workspaceId,
+      {
+        path: input.path,
+        access,
+        ...(input.subjectName ? { subjectName: input.subjectName } : {}),
+        ...(input.expectedObjectId ? { expectedObjectId: input.expectedObjectId } : {}),
+        operationId: Crypto.randomUUID(),
+      },
+      input.signal,
+    );
+    if (!stillLive()) return;
     if (created.urlUnavailable || !created.url) {
       input.showToast({ tone: "failure", title: sharingWords.linkUnavailable });
       return;
@@ -105,6 +117,6 @@ export async function offerFileShareLink(input: {
         : { message: created.url, title: input.subjectName ?? input.path },
     ).catch(() => undefined);
   } catch {
-    input.showToast({ tone: "failure", title: sharingWords.linkUnavailable });
+    if (stillLive()) input.showToast({ tone: "failure", title: sharingWords.linkUnavailable });
   }
 }

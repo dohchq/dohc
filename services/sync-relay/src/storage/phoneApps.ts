@@ -94,10 +94,6 @@ export function phoneAppApproval(
     : null;
 }
 
-export function approvedOwnerAppPredecessor(storage: SyncRelayStorage, input: PhoneAppTarget) {
-  return approvedOwnerAppPredecessors(storage, input, false)[0] ?? null;
-}
-
 export function currentOwnerApp(
   storage: SyncRelayStorage,
   input: { userId: string; workspaceId: string; appRoot: string },
@@ -112,13 +108,6 @@ export function currentOwnerApp(
     )
     .get(input.workspaceId, input.userId, input.appRoot);
   return row ? String(row.publication_id) : null;
-}
-
-export function currentApprovedOwnerApp(
-  storage: SyncRelayStorage,
-  input: { userId: string; workspaceId: string; appRoot: string },
-): string | null {
-  return currentOwnerApp(storage, input);
 }
 
 export function retainedOwnerRollbackCandidates(
@@ -309,6 +298,14 @@ function prepareRestore(
       )
       .run(previous.publicationId);
   }
+  // Demote any concurrent pending publish so it cannot activate and silently overwrite this restore.
+  db(storage)
+    .prepare(
+      `UPDATE sync_relay_app_publications SET owner_state='replaced'
+       WHERE workspace_id=? AND owner_user_id=? AND app_root=? AND audience='owner'
+         AND active=1 AND owner_state='pending' AND publication_id<>?`,
+    )
+    .run(workspaceId, userId, appRoot, publicationId);
   db(storage)
     .prepare("UPDATE sync_relay_app_publications SET owner_state='current' WHERE publication_id=?")
     .run(publicationId);

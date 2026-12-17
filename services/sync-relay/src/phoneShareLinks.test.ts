@@ -140,6 +140,31 @@ it("creates, reuses, and enforces idempotency for owner single-file phone share 
   expect(comment.body.result?.reused).toBe(false);
   expect(comment.body.result?.access).toBe("comment");
   expect(comment.body.result?.grantId).not.toBe(first.body.result?.grantId);
+
+  // Reusing a link with an operationId records a receipt, so revoking the link and replaying returns urlUnavailable instead of minting a new link.
+  const reuseOpId = "22222222-2222-4222-8222-222222222222";
+  const reusedWithOp = await f.call("phone:ana", {
+    path: "docs/plan.md",
+    access: "view",
+    operationId: reuseOpId,
+  });
+  expect(reusedWithOp.status).toBe(200);
+  expect(reusedWithOp.body.result?.grantId).toBe(first.body.result?.grantId);
+  f.storage.revokeShareGrant({
+    shareId: first.body.result!.shareId,
+    grantId: first.body.result!.grantId,
+    revokedAtMs: 3_000,
+  });
+  const afterRevokeReplay = await f.call("phone:ana", {
+    path: "docs/plan.md",
+    access: "view",
+    operationId: reuseOpId,
+  });
+  expect(afterRevokeReplay.status).toBe(200);
+  expect(afterRevokeReplay.body.result).toMatchObject({
+    grantId: first.body.result?.grantId,
+    urlUnavailable: true,
+  });
 });
 
 it("refuses non-phone sessions, members, hidden files, Edit links, stale objectIds, hidden workspaces, and fenced accounts", async () => {
