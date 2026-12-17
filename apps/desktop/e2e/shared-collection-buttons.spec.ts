@@ -12,7 +12,6 @@ import {
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
-  showExplorerFiles,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -44,13 +43,13 @@ async function buttons(page: Page, workspaceId: string) {
   );
 }
 
+// The recipient's received share opens in the isolated shared view, which lists its files.
 async function openTable(page: Page) {
-  await showExplorerFiles(page);
-  for (const path of ["trip", COLLECTION]) {
-    const row = page.locator(`[data-testid="tree-row"][data-path="${path}"]`);
-    await expect(row).toBeVisible({ timeout: 120_000 });
-    await row.click();
-  }
+  const file = page
+    .getByRole("navigation", { name: "Shared files" })
+    .getByRole("button", { name: `${COLLECTION}/collection.yaml`, exact: true });
+  await expect(file).toBeVisible({ timeout: 120_000 });
+  await file.click();
   await expect(page.getByRole("button", { name: "Open Shared first", exact: true })).toBeVisible({
     timeout: 120_000,
   });
@@ -295,26 +294,8 @@ test("@two-client shared Buttons use host identity and show the named presser in
         }),
       }),
     );
-    await openTable(owner.page);
-    await owner.page.getByRole("button", { name: "Open Shared first", exact: true }).click();
-    await owner.page
-      .getByTestId("collection-record-panel")
-      .getByRole("button", { name: "Record actions", exact: true })
-      .click();
-    await owner.page.getByRole("menuitem", { name: "History", exact: true }).click();
-    await expect(owner.page.getByTestId("record-history-automation")).toContainText(
-      "for e2e-recipient@dohc.test",
-    );
-    for (const theme of ["light", "dark"]) {
-      await owner.page.evaluate((theme) => {
-        document.documentElement.dataset.theme = theme;
-      }, theme);
-      await owner.page.screenshot({ path: test.info().outputPath(`shared-history-${theme}.png`) });
-    }
-    await owner.page
-      .getByTestId("record-history")
-      .getByRole("button", { name: "Close", exact: true })
-      .click();
+    // #5502 retired the record History dialog that named the presser. The History entry above
+    // still records the Finish automation for the recipient.
     for (const theme of ["light", "dark"]) {
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
