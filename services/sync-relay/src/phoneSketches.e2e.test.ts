@@ -999,7 +999,7 @@ it.skipIf(engine.missing)(
     expect(memberRead.status).toBe(200);
     expect(memberRead.body).toMatchObject({
       ok: true,
-      objectId,
+      result: { ok: true, objectId },
     });
     expect(
       (await call("createSketch", { path: "X.excalidraw", requestId: "req-m" }, "member")).status,
