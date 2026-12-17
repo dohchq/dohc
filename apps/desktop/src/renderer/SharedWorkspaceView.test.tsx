@@ -707,3 +707,32 @@ it("opens a Collection that arrives while the view is open as a Collection", asy
   expect(view.dataset.path).toBe("Volunteers/dataset.json");
   expect(screen.queryByTestId("inspector")).toBeNull();
 });
+
+it("opens a Collection that a Refresh pulled in as a Collection", async () => {
+  refreshResult = (payload) => ({
+    ok: true,
+    status: payload.trigger === "manual" ? "updated" : "unchanged",
+    changedPaths: payload.trigger === "manual" ? 3 : 0,
+    excludedPaths: [],
+    unjournalablePaths: [],
+    refusedOps: 0,
+    refusedDetail: null,
+  });
+  render(show(VIEW_SHARE));
+  await screen.findByRole("button", { name: "Notes.md" });
+  files = [...files, "Volunteers/dataset.json"];
+  fake("dataset").mockResolvedValue({
+    kind: "list",
+    datasets: [
+      {
+        datasetId: "ds-new",
+        datasetPath: "Volunteers/dataset.json",
+        tables: [{ tableId: "people", name: "Volunteers" }],
+      },
+    ],
+    nextCursor: null,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Volunteers/dataset.json" }));
+  expect((await screen.findByTestId("collection")).dataset.path).toBe("Volunteers/dataset.json");
+});

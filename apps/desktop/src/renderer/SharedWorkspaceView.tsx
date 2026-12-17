@@ -322,8 +322,10 @@ function View(props: SharedWorkspaceViewProps) {
       if (ended) return "ended";
       const background = trigger !== "manual";
       const retry = () => void refreshRef.current();
+      // A pull can bring a new Collection, which opens from the list of Collections.
+      const reload = () => Promise.all([reloadFiles(), reloadDatasets()]);
       const repaint = async () => {
-        await reloadFiles();
+        await reload();
         if (!admission.superseded) setEpoch((n) => n + 1);
       };
       if (!background) setRefreshing(true);
@@ -367,7 +369,7 @@ function View(props: SharedWorkspaceViewProps) {
         }
         setExcluded(outcome.status === "ended" ? [] : outcome.unjournalablePaths);
         // A live session already shows what the pull wrote.
-        if (outcome.shownLive) await reloadFiles();
+        if (outcome.shownLive) await reload();
         else if (outcome.changedPaths > 0) await repaint();
         if (!background) await reloadSkipped().catch(NOOP);
         if (outcome.status === "ended") return "ended";
@@ -381,7 +383,18 @@ function View(props: SharedWorkspaceViewProps) {
         if (!background && !admission.superseded) setRefreshing(false);
       }
     },
-    [ready, admission, damaged, ended, workspaceId, view, endedRefusal, reloadFiles, reloadSkipped],
+    [
+      ready,
+      admission,
+      damaged,
+      ended,
+      workspaceId,
+      view,
+      endedRefusal,
+      reloadFiles,
+      reloadDatasets,
+      reloadSkipped,
+    ],
   );
   refreshRef.current = refreshShareView;
 
