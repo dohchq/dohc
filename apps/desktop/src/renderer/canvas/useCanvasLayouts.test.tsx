@@ -552,7 +552,7 @@ it("keeps a newer card type in recovery copies, restores and saves", async () =>
     bounds: { x: 500, y: 0, width: 540, height: 560 },
     browser: { url: "https://example.com", profile: "incognito" },
   };
-  desk.disk = { ...desk.disk, cards: [browser] } as Layout;
+  desk.disk = { ...desk.disk, cards: [] } as Layout;
   await loadDraftFiles();
   const gate = deferred<void>();
   vi.spyOn(desk, "writeWorkspaceText").mockImplementationOnce(async () => {
@@ -560,7 +560,13 @@ it("keeps a newer card type in recovery copies, restores and saves", async () =>
     throw Error("interrupted");
   });
   const first = open();
-  act(() => first.result.current.edit(id, (l) => ({ ...l, title: "Reading" })));
+  act(() =>
+    first.result.current.edit(id, (l) => ({
+      ...l,
+      title: "Reading",
+      cards: [...l.cards, browser] as Layout["cards"],
+    })),
+  );
   try {
     await waitFor(() =>
       expect(store.rows()).toMatchObject([{ draft: { title: "Reading", cards: [browser] } }]),
@@ -571,13 +577,17 @@ it("keeps a newer card type in recovery copies, restores and saves", async () =>
   }
   clearStoredDrafts();
   await loadDraftFiles();
-  desk.disk = { ...desk.disk, cards: [browser, card] } as Layout;
+  const syncedBrowser = { ...browser, id: crypto.randomUUID(), z: 3 };
+  desk.disk = { ...desk.disk, cards: [syncedBrowser, card] } as Layout;
   const { result } = open();
   act(() => result.current.resolveDraft(result.current.recoveries[0]!, "restore"));
   await waitFor(() => expect(desk.disk).toMatchObject({ title: "Reading" }));
-  expect(desk.disk.cards).toEqual([browser, card]);
+  expect(desk.disk.cards).toEqual([browser, syncedBrowser, card]);
   act(() =>
-    result.current.edit(id, (l) => ({ ...l, cards: l.cards.filter((c) => c !== l.cards[1]) })),
+    result.current.edit(id, (l) => ({
+      ...l,
+      cards: l.cards.filter((c) => c.id !== card.id),
+    })),
   );
-  await waitFor(() => expect(desk.disk.cards).toEqual([browser]));
+  await waitFor(() => expect(desk.disk.cards).toEqual([browser, syncedBrowser]));
 });

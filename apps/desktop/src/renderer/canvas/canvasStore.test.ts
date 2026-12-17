@@ -229,18 +229,21 @@ it("keeps a newer card type through saves, merges and placement matching", async
   const opened = await openCanvas(home, first.layout.id, desk.channels);
   expect(opened.layout.cards).toEqual([docs, work]);
 
-  // Another window moves the work card while this one removes it: the newer card stays.
+  // Another window moves the work card while this one renames the canvas: the newer card stays.
   const moved = { ...work, bounds: { ...bounds, x: 500 } };
   await saveCanvas(home, { ...opened.layout, cards: [docs, moved] }, opened.hash);
   const saved = await saveChanges(home, opened, { ...opened.layout, title: "Reading" });
   expect(saved.layout.cards).toEqual([docs, moved]);
   expect(JSON.parse(desk.files.get(path)!).cards).toEqual([docs, moved]);
 
-  // Matching concurrent additions compare everything a newer card saved, not only its place.
+  // Unfamiliar cards are preserved strictly by id even when their bounds and fields match.
   const base = { ...first.layout, cards: [] };
   const mine = { ...base, cards: [docs] };
-  const same = { ...docs, id: crypto.randomUUID() };
+  const sameFields = { ...docs, id: crypto.randomUUID(), z: 2 };
   const other = browser("https://example.com/other");
-  expect(mergeLayout(base, mine, { ...base, cards: [same] }).cards).toEqual([docs]);
+  expect(mergeLayout(base, mine, { ...base, cards: [sameFields] }).cards).toEqual([
+    docs,
+    sameFields,
+  ]);
   expect(mergeLayout(base, mine, { ...base, cards: [other] }).cards).toEqual([docs, other]);
 });
