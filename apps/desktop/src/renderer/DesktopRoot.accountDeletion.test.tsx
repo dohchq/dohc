@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../testing/legendListMock";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ServerAccountDeletionPreview, ServerAccountDeleteResult } from "@dohc/cli/account";
 import type {
   MenuCommand,
@@ -90,6 +90,14 @@ const preview: ServerAccountDeletionPreview = {
   previewToken: "token-1",
 };
 const DELETED = `Deleted me@dohc.test on ${server}. Workspaces on this computer stay.`;
+
+// The screens under test sit inside the canvas home, which DesktopRoot loads
+// lazily. Its first import transforms the whole canvas module graph, which took
+// 41 to 70 s on a busy Windows machine, far past one test's 10 s wait.
+// Loading it once here keeps that cold transform out of the tests' waits.
+beforeAll(async () => {
+  await import("./canvas/CanvasShell");
+}, 120_000);
 
 afterEach(() => {
   cleanup();

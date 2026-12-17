@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../testing/legendListMock";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   ShareHandoffStatus,
   SyncStatusResult,
@@ -61,6 +61,14 @@ const INSIDE_SETTINGS =
   "This folder is inside the folder that holds dohc's own settings, so it cannot be a workspace.";
 const refused = (channel: string, message: string) =>
   new Error(`Error invoking remote method '${channel}': WorkspaceFolderRefusalError: ${message}`);
+
+// The screens under test sit inside the canvas home, which DesktopRoot loads
+// lazily. Its first import transforms the whole canvas module graph, which took
+// 41 to 70 s on a busy Windows machine, far past one test's 10 s wait.
+// Loading it once here keeps that cold transform out of the tests' waits.
+beforeAll(async () => {
+  await import("./canvas/CanvasShell");
+}, 120_000);
 
 afterEach(() => {
   cleanup();
