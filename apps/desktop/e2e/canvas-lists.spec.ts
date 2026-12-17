@@ -15,6 +15,7 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   seedWorkspaceManifest,
+  writeWorkspaceFiles,
   type TempWorkspace,
 } from "./helpers/workspace";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
@@ -303,6 +304,157 @@ test("canvas Undo brings back a removed table beside another table of the same l
     await page.screenshot({ path: info.outputPath("unavailable.png") });
     await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
     await expect(gone).toHaveCount(1);
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+// The canvas plane is transformed, so a fixed list placed in window
+// coordinates would land as far from its trigger as the widget is from the
+// plane's corner. Each menu and popover opens beside what opened it.
+test("canvas widget menus and popovers open beside their trigger after panning and zooming", async ({}, info) => {
+  test.setTimeout(150_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launch>> | null = null;
+  try {
+    desktop = await launch(workspace);
+    const { page } = desktop;
+    await writeWorkspaceFiles(workspace, [
+      { path: "proof.md", contents: "# Notes\n\nOriginal.\n" },
+    ]);
+    await button(page, "Open an existing folder").click();
+    await createCanvas(page);
+    const list = await createList(page, "Table", "Orders");
+    await createRecord(list, "Blue print");
+    await page.keyboard.press("Escape");
+    const names = await fieldCells(list, "Name");
+    await expect(names).toHaveText(["Blue print"]);
+    const viewport = await page.evaluate(() => ({
+      width: window.innerWidth,
+      height: window.innerHeight,
+    }));
+    type Box = { x: number; y: number; width: number; height: number };
+    const boxOf = async (locator: Locator): Promise<Box> => {
+      await expect(locator).toBeVisible();
+      const box = await locator.boundingBox();
+      if (!box) throw new Error("no box");
+      return box;
+    };
+    // On screen, and touching the trigger's top or bottom edge within the menu gap.
+    const beside = async (opened: Locator, trigger: Box, shot: string) => {
+      await expect(opened).toBeVisible();
+      // Measure where it settles, not the first frame of its entrance.
+      await expect
+        .poll(() =>
+          opened.evaluate(
+            (el) =>
+              el.getAnimations({ subtree: true }).filter((a) => a.playState === "running").length,
+          ),
+        )
+        .toBe(0);
+      const box = await boxOf(opened);
+      await page.screenshot({ path: info.outputPath(shot + ".png") });
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+      expect(box.x + box.width).toBeGreaterThanOrEqual(trigger.x - 8);
+      expect(box.x).toBeLessThanOrEqual(trigger.x + trigger.width + 8);
+      const gap = Math.min(
+        Math.abs(box.y - (trigger.y + trigger.height)),
+        Math.abs(box.y + box.height - trigger.y),
+      );
+      expect(gap).toBeLessThanOrEqual(8);
+    };
+    const checkAll = async (step: string) => {
+      const cell = await boxOf(names.first());
+      const at = { x: cell.x + 12, y: cell.y + cell.height / 2, width: 0, height: 0 };
+      await page.mouse.click(at.x, at.y, { button: "right" });
+      const records = page.getByRole("menu", { name: "Record actions" });
+      await beside(records, at, step + "-record-actions");
+      await page.keyboard.press("Escape");
+      await expect(records).toBeHidden();
+
+      const manage = button(list, "Manage list");
+      const manageBox = await boxOf(manage);
+      await manage.click();
+      await beside(page.getByRole("menu", { name: "Manage list" }), manageBox, step + "-manage");
+      await page.keyboard.press("Escape");
+
+      const filter = button(list, "Filter");
+      const filterBox = await boxOf(filter);
+      await filter.click();
+      const filtering = page.getByRole("dialog", { name: "Filter records" });
+      await beside(filtering, filterBox, step + "-filter");
+      await page.keyboard.press("Escape");
+      await expect(filtering).toBeHidden();
+
+      await button(list, "Options for Name").click();
+      await page.getByRole("menuitem", { name: "Filter by this field…" }).click();
+      const header = await boxOf(list.getByRole("columnheader").filter({ hasText: "Name" }));
+      await beside(filtering, header, step + "-filter-field");
+      await page.keyboard.press("Escape");
+      await expect(filtering).toBeHidden();
+    };
+
+    // Away from where the plane starts: a pan, then a zoom out.
+    // Pan from bare canvas: no widget may take the wheel.
+    const bare = await page.evaluate(() => {
+      for (let y = window.innerHeight - 160; y > 120; y -= 16)
+        for (let x = 40; x < window.innerWidth - 40; x += 16)
+          if (document.elementFromPoint(x, y)?.matches(".cv-stage, .cv-plane")) return { x, y };
+      return null;
+    });
+    if (!bare) throw new Error("no bare canvas to pan from");
+    const before = await boxOf(list);
+    await page.mouse.move(bare.x, bare.y);
+    await page.mouse.wheel(-40, -30);
+    await expect.poll(async () => (await list.boundingBox())?.x).not.toBe(before.x);
+    await checkAll("panned");
+    await button(page, "Zoom out").click();
+    await expect(page.locator(".cv-plane")).not.toHaveAttribute("style", /scale\(1\)/);
+    await checkAll("zoomed");
+
+    await settings(list, "Board", "menuitemradio");
+    const group = list.getByRole("button", { name: /^(Group board by|Group by )/ });
+    const groupBox = await boxOf(group);
+    await group.click();
+    await beside(page.getByRole("menu").last(), groupBox, "group-by");
+    await page.keyboard.press("Escape");
+
+    // The editor's own popovers place themselves at the caret.
+    await button(page, "Add").click();
+    await page.getByLabel("Search library").fill("proof.md");
+    await page.getByRole("button", { name: /^Add proof\.md, file/ }).click();
+    const editor = page.getByTestId("markdown-editor");
+    await editor.getByText("Original.").click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("/");
+    const caret = await page.evaluate(() => {
+      const box = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+      return { x: box.x, y: box.y, width: 1, height: box.height };
+    });
+    await beside(page.locator(".dohc-slash-menu"), caret, "slash-menu");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".dohc-slash-menu")).toBeHidden();
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("[[pro");
+    const linkCaret = await page.evaluate(() => {
+      const box = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+      return { x: box.x, y: box.y, width: 1, height: box.height };
+    });
+    const picker = page.locator(".dohc-wikilink-picker");
+    await beside(picker, linkCaret, "link-picker");
+    // A dialog drawn over the canvas covers the editor's popovers too.
+    await button(page, "Add").click();
+    await expect(page.getByLabel("Search library")).toBeVisible();
+    await expect(picker).toBeHidden();
+    // One Escape closes the dialog, and the picker comes back at the caret.
+    await page.keyboard.press("Escape");
+    await expect(page.getByLabel("Search library")).toBeHidden();
+    await expect(picker).toBeVisible();
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

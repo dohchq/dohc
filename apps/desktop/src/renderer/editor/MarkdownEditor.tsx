@@ -192,6 +192,7 @@ import {
   parseMarkdownListClipboard,
 } from "@dohc/ydoc-projection/outline-editing";
 import { clipboardText } from "./clipboardText";
+import { CanvasTopLayer } from "../ui/CanvasTopLayer";
 import { PendingState } from "../ui/PendingState";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
 
@@ -1531,7 +1532,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
           </BubbleMenu>
         ) : null}
         {chromeReady ? (
-          <>
+          <CanvasTopLayer>
             <SlashCommandMenu
               state={slashState}
               view={pickerView}
@@ -1590,7 +1591,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               onOpenMomentDiff={onOpenMomentDiff}
               onDismissMarks={onDismissChangeMarks}
             />
-          </>
+          </CanvasTopLayer>
         ) : null}
         {visualBlocks.map((block) =>
           createPortal(

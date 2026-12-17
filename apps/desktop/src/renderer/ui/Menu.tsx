@@ -1,5 +1,6 @@
 import { Check, MoreHorizontal } from "lucide-react";
 import {
+  useContext,
   useId,
   useLayoutEffect,
   useRef,
@@ -10,6 +11,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { PortalOverlays } from "../Overlay";
 import { IconButton, ROW_PRESS } from "./controls";
 import { focusedElementIn } from "./focusedElement";
 import { useDismiss } from "./useDismiss";
@@ -229,12 +231,15 @@ export function Menu(props: {
   /** The list opens under or over this box instead of the trigger, still lined up with the trigger. */
   anchor?: RefObject<HTMLElement | null>;
   closeOnPick?: boolean;
-  /** The list opens over the page, for a trigger inside a box that clips it, such as a chat row. */
+  /** The list opens over the page, for a trigger inside a box that clips it, such as a chat row. A menu on the canvas always does. */
   topLayer?: boolean;
   /** Rendered under the rows, inside the list. */
   children?: ReactNode;
 }) {
   const { open, onOpenChange } = props;
+  // The canvas plane's transform would hold a fixed list in plane coordinates.
+  const onCanvas = useContext(PortalOverlays);
+  const topLayer = props.topLayer === true || onCanvas;
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
   const container = useRef<HTMLDivElement | null>(null);
@@ -269,7 +274,7 @@ export function Menu(props: {
   useLayoutEffect(() => {
     if (!open) return;
     if (fromKeyboard) setMarked(true);
-    if (props.topLayer) list.current?.showPopover?.();
+    if (topLayer) list.current?.showPopover?.();
     const computePlace = () => {
       const box = at
         ? { left: at.x, right: at.x, top: at.y, bottom: at.y }
@@ -324,7 +329,7 @@ export function Menu(props: {
       setPointerMoved(false);
       setMarked(false);
     };
-  }, [open, width, at?.x, at?.y, fromKeyboard, props.align, props.anchor, props.topLayer]);
+  }, [open, width, at?.x, at?.y, fromKeyboard, props.align, props.anchor, topLayer]);
 
   // Focus waits until placement clears `invisible`, because Chromium ignores
   // `.focus()` on `visibility: hidden` elements. Once placed, a list shorter
@@ -443,7 +448,7 @@ export function Menu(props: {
       {open ? (
         <div
           ref={list}
-          popover={props.topLayer ? "manual" : undefined}
+          popover={topLayer ? "manual" : undefined}
           role="menu"
           aria-label={props.label}
           data-testid={props.menuTestId}
@@ -460,7 +465,7 @@ export function Menu(props: {
           style={
             {
               width,
-              ...(props.topLayer ? { margin: 0, right: "auto" } : {}),
+              ...(topLayer ? { margin: 0, right: "auto" } : {}),
               ...(place
                 ? {
                     left: place.left,

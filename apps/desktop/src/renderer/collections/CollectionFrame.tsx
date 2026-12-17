@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -37,6 +38,7 @@ import { MENU_EDGE_PX, MENU_GAP_PX, Menu, type MenuEntry, type MenuItem } from "
 import { useDismiss } from "../ui/useDismiss";
 import { ObjectGlyph } from "../ui/KindGlyph";
 import { IconPicker } from "../IconPicker";
+import { PortalOverlays } from "../Overlay";
 import { inputClass, selectClass } from "./FieldForm";
 import { SidePanelHidden } from "./sidePanelHidden";
 
@@ -1045,7 +1047,12 @@ export function Popover(props: {
   children: ReactNode;
 }) {
   const panel = useRef<HTMLDivElement | null>(null);
-  const [place, setPlace] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
+  const [place, setPlace] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    maxHeight: number;
+  } | null>(null);
   const held = useRef(props.held);
   held.current = props.held;
   useDismiss({
@@ -1056,21 +1063,28 @@ export function Popover(props: {
       if (!held.current) props.onClose();
     },
   });
-  // Placed before the first paint, as a menu is.
+  // Placed before the first paint, as a menu is: under its control, or over it
+  // when its content needs more room than is left below and there is more above.
   useLayoutEffect(() => {
     const box = props.anchor.current?.getBoundingClientRect();
     if (!box) return;
-    const top = box.bottom + MENU_GAP_PX;
-    setPlace({
-      left: Math.max(
-        MENU_EDGE_PX,
-        Math.min(box.left, window.innerWidth - MENU_EDGE_PX - POPOVER_WIDTH_PX),
-      ),
-      top,
-      maxHeight: Math.max(0, window.innerHeight - top - MENU_EDGE_PX),
-    });
+    const left = Math.max(
+      MENU_EDGE_PX,
+      Math.min(box.left, window.innerWidth - MENU_EDGE_PX - POPOVER_WIDTH_PX),
+    );
+    const height = panel.current?.offsetHeight ?? 0;
+    const below = Math.max(0, window.innerHeight - box.bottom - MENU_GAP_PX - MENU_EDGE_PX);
+    const above = box.top - MENU_GAP_PX - MENU_EDGE_PX;
+    setPlace(
+      height > below && above > below
+        ? { left, bottom: window.innerHeight - box.top + MENU_GAP_PX, maxHeight: above }
+        : { left, top: box.bottom + MENU_GAP_PX, maxHeight: below },
+    );
   }, [props.anchor]);
-  return (
+  // On the canvas, the plane's transform is the containing block for a fixed
+  // panel, so it draws over the page there, as the canvas's dialogs do.
+  const onCanvas = useContext(PortalOverlays);
+  const shown = (
     <div
       ref={panel}
       role="dialog"
@@ -1078,7 +1092,8 @@ export function Popover(props: {
       style={{
         width: POPOVER_WIDTH_PX,
         left: place?.left ?? 0,
-        top: place?.top ?? 0,
+        top: place ? place.top : 0,
+        bottom: place?.bottom,
         maxHeight: place?.maxHeight,
       }}
       // One Escape closes one surface: useDismiss closed this one.
@@ -1090,6 +1105,7 @@ export function Popover(props: {
       {props.children}
     </div>
   );
+  return onCanvas ? createPortal(shown, document.body) : shown;
 }
 
 const NAME_MISSING = "Give the view a name.";
