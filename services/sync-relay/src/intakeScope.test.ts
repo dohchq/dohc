@@ -247,11 +247,16 @@ it("registers an intake once, for its owner and its pin, only on a publishing re
     { deploymentId: DEPLOYMENT, intake: { ...pin, revisionSha256: "A".repeat(64) } },
   ])
     expect((await register(r, malformed)).status).toBe(400);
-  // The pin is fixed in storage, and leaves with its workspace.
+  // The intake scope's workspace/dataset identity is immutable in storage, and leaves with its workspace.
   expect(() =>
     r.storage.db
-      .prepare("UPDATE sync_relay_intake_scopes SET revision_sha256=? WHERE workspace_id=?")
-      .run("b".repeat(64), DEPLOYMENT),
+      .prepare("UPDATE sync_relay_intake_scopes SET dataset_id=? WHERE workspace_id=?")
+      .run(id(99), DEPLOYMENT),
+  ).toThrow(/immutable/);
+  expect(() =>
+    r.storage.db
+      .prepare("UPDATE sync_relay_intake_scopes SET workspace_id=? WHERE workspace_id=?")
+      .run(id(98), DEPLOYMENT),
   ).toThrow(/immutable/);
   // A relay that can't publish never creates the workspace.
   const old = await relay(false);
@@ -460,4 +465,321 @@ it("hosts one app on one View link, takes records from visitors, and keeps every
   });
   expect(ended.status).toBe(200);
   expect((await submit("Late")).status).not.toBe(200);
+});
+
+it("supports broader field types, atomic intake migration with stale-attempt cleanup, and A->B->A reactivation", async () => {
+  const r = await relay();
+  const [COUNT, AGREE, CHOICE, TAGS] = [10, 11, 12, 13].map(id) as [string, string, string, string];
+  const makeRev = (
+    revisionNumber: number,
+    fields: DatasetDefinition["tables"][0]["fields"],
+    createFieldIds: string[],
+    sql: string,
+  ) => {
+    const def: DatasetDefinition = {
+      formatVersion: 1,
+      datasetId: DEPLOYMENT,
+      name: "Orders",
+      schemaPath: "app/schema.sql",
+      operationsPath: "app/operations.js",
+      tables: [
+        {
+          tableId: TABLE,
+          name: "Entries",
+          sqlName: "entries",
+          primaryKey: "id",
+          fields,
+        },
+      ],
+      operations: [
+        op(LIST, "intake.read", "read", "owner", createFieldIds),
+        op(CREATE, "orders.create", "create", "link", createFieldIds),
+        op(REMOVE, "intake.delete", "delete", "owner", []),
+      ],
+    };
+    const operationSource = generateDatasetOperations(def);
+    return {
+      revision: describeDatasetRevision({
+        definition: def,
+        revision: revisionNumber,
+        schemaSql: sql,
+        operationSource,
+      }),
+      schemaSql: sql,
+      operationSource,
+    };
+  };
+
+  const baseFields: DatasetDefinition["tables"][0]["fields"] = [
+    {
+      fieldId: KEY,
+      name: "ID",
+      sqlColumn: "id",
+      type: "text",
+      required: true,
+      unique: true,
+      generated: "record-id",
+    },
+    { fieldId: NAME, name: "Name", sqlColumn: "f1", type: "text", required: true, unique: false },
+    {
+      fieldId: COUNT,
+      name: "Quantity",
+      sqlColumn: "f2",
+      type: "number",
+      required: false,
+      unique: false,
+      default: 1,
+    },
+    {
+      fieldId: AGREE,
+      name: "Newsletter",
+      sqlColumn: "f3",
+      type: "checkbox",
+      required: false,
+      unique: false,
+      default: false,
+    },
+    {
+      fieldId: CHOICE,
+      name: "Size",
+      sqlColumn: "f4",
+      type: "select",
+      required: false,
+      unique: false,
+      options: ["S", "M", "L"],
+      default: "M",
+    },
+  ];
+  const v1Sql = `CREATE TABLE "entries"("id" TEXT PRIMARY KEY NOT NULL,"f1" TEXT NOT NULL,"f2" REAL DEFAULT 1,"f3" INTEGER CHECK("f3" IS NULL OR "f3" IN (0,1)) DEFAULT 0,"f4" TEXT CHECK("f4" IS NULL OR "f4" IN ('S','M','L')) DEFAULT 'M',"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;`;
+  const v1 = makeRev(1, baseFields, [NAME, COUNT, AGREE, CHOICE], v1Sql);
+  const ws = DEPLOYMENT;
+  const dataset = `${ws}/datasets/${DEPLOYMENT}`;
+
+  expect(
+    (
+      await register(r, {
+        deploymentId: DEPLOYMENT,
+        intake: { datasetId: DEPLOYMENT, revisionSha256: v1.revision.revisionSha256 },
+      })
+    ).status,
+  ).toBe(200);
+  expect((await r.http(`${dataset}/activate`, v1)).status).toBe(200);
+
+  // Publish v1 and v2 on the same view link, then revert to v1 via reactivate.
+  const bytes1 = new TextEncoder().encode("document.body.textContent='v1'");
+  const bytes2 = new TextEncoder().encode("document.body.textContent='v2'");
+  expect((await r.http(`${ws}/blobs/${sha(bytes1)}`, bytes1, {}, "PUT")).status).toBeLessThan(300);
+  expect((await r.http(`${ws}/blobs/${sha(bytes2)}`, bytes2, {}, "PUT")).status).toBeLessThan(300);
+  const link = (await (
+    await r.http(`${ws}/shares/links`, { paths: ["app"], versionId: null, access: "view" })
+  ).json()) as { shareId: string; grantId: string };
+  const capV1 = resolveAppDatasetCapability(
+    {
+      kind: "dataset",
+      datasetId: DEPLOYMENT,
+      revision: 1,
+      revisionSha256: v1.revision.revisionSha256,
+      operationIds: [CREATE],
+      createFields: [{ operationId: CREATE, fieldIds: [NAME, COUNT, AGREE, CHOICE] }],
+    },
+    v1.revision,
+  );
+  const pubV1 = (await (
+    await r.http(`${ws}/app-publications`, {
+      shareId: link.shareId,
+      grantId: link.grantId,
+      expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: null,
+      candidate: candidateFor([capV1], bytes1),
+    })
+  ).json()) as { publicationId: string; authorityRevision: number };
+  expect(
+    (
+      await r.http(`${ws}/app-publications/${pubV1.publicationId}/backend/activate`, {
+        authorityRevision: pubV1.authorityRevision,
+      })
+    ).status,
+  ).toBe(200);
+
+  // Leave a stale uncommitted visitor attempt on the intake dataset to confirm migration clears it safely.
+  r.storage.mintLinkSession({
+    session: {
+      sessionId: "visitor-attempt",
+      capabilityHash: hashLinkBearer(token, linkKey),
+      grantId: link.grantId,
+      generation: 1,
+      mintedAtMs: r.now,
+      expiresAtMs: r.now + 10 * 60_000,
+    },
+  });
+  const visitor = {
+    authorization: `LinkCapability ${token}`,
+    "x-dohc-link-profile-secret": "P".repeat(43),
+  };
+  expect(
+    (
+      await r.http(
+        `link/app-publications/${pubV1.publicationId}/backend/attempt`,
+        {
+          action: "save",
+          authorityRevision: pubV1.authorityRevision,
+          operation: "orders.create",
+          input: { values: { [NAME]: "Interrupted" } },
+          idempotencyKey: "abandoned-attempt",
+        },
+        visitor,
+      )
+    ).status,
+  ).toBe(200);
+
+  // Owner can read artifacts & describe; stranger cannot.
+  expect(
+    (await r.http(`${dataset}/artifacts`, undefined, { authorization: "Bearer stranger" })).status,
+  ).toBe(404);
+  expect((await r.http(dataset, undefined, { authorization: "Bearer stranger" })).status).toBe(404);
+  const currentArtifacts = (await (await r.http(`${dataset}/artifacts`)).json()) as {
+    cursor: unknown;
+  };
+
+  // Reject an attachment field on intake migration.
+  const badFields: DatasetDefinition["tables"][0]["fields"] = [
+    ...baseFields,
+    {
+      fieldId: TAGS,
+      name: "File",
+      sqlColumn: "f5",
+      type: "attachment",
+      required: false,
+      unique: false,
+    },
+  ];
+  const badSql = `CREATE TABLE "entries"("id" TEXT PRIMARY KEY NOT NULL,"f1" TEXT NOT NULL,"f2" REAL DEFAULT 1,"f3" INTEGER CHECK("f3" IS NULL OR "f3" IN (0,1)) DEFAULT 0,"f4" TEXT CHECK("f4" IS NULL OR "f4" IN ('S','M','L')) DEFAULT 'M',"f5" TEXT,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;`;
+  const badRev = makeRev(2, badFields, [NAME, COUNT, AGREE, CHOICE, TAGS], badSql);
+  expect(
+    (
+      await r.http(`${dataset}/prepare-migration`, {
+        ...badRev,
+        expected: currentArtifacts.cursor,
+        migrationSql: `DROP TABLE "entries";\n${badSql}`,
+      })
+    ).status,
+  ).toBe(409);
+
+  // Valid v2 adds a multi-select field and migrates cleanly (clearing the stale uncommitted attempt).
+  const v2Fields: DatasetDefinition["tables"][0]["fields"] = [
+    ...baseFields,
+    {
+      fieldId: TAGS,
+      name: "Tags",
+      sqlColumn: "f5",
+      type: "multi-select",
+      required: false,
+      unique: false,
+      options: ["Rush", "Gift"],
+    },
+  ];
+  const v2Sql = `CREATE TABLE "entries"("id" TEXT PRIMARY KEY NOT NULL,"f1" TEXT NOT NULL,"f2" REAL DEFAULT 1,"f3" INTEGER CHECK("f3" IS NULL OR "f3" IN (0,1)) DEFAULT 0,"f4" TEXT CHECK("f4" IS NULL OR "f4" IN ('S','M','L')) DEFAULT 'M',"f5" TEXT,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;`;
+  const v2 = makeRev(2, v2Fields, [NAME, COUNT, AGREE, CHOICE, TAGS], v2Sql);
+  const prepared = await r.http(`${dataset}/prepare-migration`, {
+    ...v2,
+    expected: currentArtifacts.cursor,
+    migrationSql: `DROP TABLE "entries";\n${v2Sql}`,
+  });
+  expect(prepared.status).toBe(200);
+  const candidate = (await prepared.json()) as { candidateId: string; checkpointSha256: string };
+  const approved = await r.http(`${dataset}/approve-migration`, {
+    candidateId: candidate.candidateId,
+    checkpointSha256: candidate.checkpointSha256,
+  });
+  expect(approved.status).toBe(200);
+  // Pin advanced atomically with migration.
+  expect(r.storage.workspaces.intake(DEPLOYMENT)).toEqual({
+    datasetId: DEPLOYMENT,
+    revisionSha256: v2.revision.revisionSha256,
+  });
+
+  // Reactivating v1 against the migrated rev-2 pin is refused; publishing v2 succeeds and A->B->A on rev-2 works.
+  expect(
+    (
+      await r.http(`${ws}/app-publications/${pubV1.publicationId}/reactivate`, {
+        expectedAuthorityRevision: pubV1.authorityRevision,
+      })
+    ).status,
+  ).toBe(409);
+
+  const capV2 = resolveAppDatasetCapability(
+    {
+      kind: "dataset",
+      datasetId: DEPLOYMENT,
+      revision: 2,
+      revisionSha256: v2.revision.revisionSha256,
+      operationIds: [CREATE],
+      createFields: [{ operationId: CREATE, fieldIds: [NAME, COUNT, AGREE, CHOICE, TAGS] }],
+    },
+    v2.revision,
+  );
+  const pubV2a = (await (
+    await r.http(`${ws}/app-publications`, {
+      shareId: link.shareId,
+      grantId: link.grantId,
+      expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: pubV1.publicationId,
+      candidate: candidateFor([capV2], bytes1),
+    })
+  ).json()) as { publicationId: string; authorityRevision: number };
+  expect(
+    (
+      await r.http(`${ws}/app-publications/${pubV2a.publicationId}/backend/activate`, {
+        authorityRevision: pubV2a.authorityRevision,
+      })
+    ).status,
+  ).toBe(200);
+
+  const pubV2b = (await (
+    await r.http(`${ws}/app-publications`, {
+      shareId: link.shareId,
+      grantId: link.grantId,
+      expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: pubV2a.publicationId,
+      candidate: candidateFor([capV2], bytes2),
+    })
+  ).json()) as { publicationId: string; authorityRevision: number };
+  expect(
+    (
+      await r.http(`${ws}/app-publications/${pubV2b.publicationId}/backend/activate`, {
+        authorityRevision: pubV2b.authorityRevision,
+      })
+    ).status,
+  ).toBe(200);
+
+  // Revert back to pubV2a via reactivate + backend/activate.
+  const reverted = (await (
+    await r.http(`${ws}/app-publications`, {
+      shareId: link.shareId,
+      grantId: link.grantId,
+      expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: pubV2b.publicationId,
+      candidate: candidateFor([capV2], bytes1),
+    })
+  ).json()) as { publicationId: string; active: boolean; authorityRevision: number };
+  expect(reverted.publicationId).toBe(pubV2a.publicationId);
+  expect(reverted.active).toBe(false);
+  const reactivated = (await (
+    await r.http(`${ws}/app-publications/${reverted.publicationId}/reactivate`, {
+      expectedAuthorityRevision: reverted.authorityRevision,
+    })
+  ).json()) as { publicationId: string; active: boolean; authorityRevision: number };
+  expect(reactivated.active).toBe(true);
+  expect(
+    (
+      await r.http(`${ws}/app-publications/${reactivated.publicationId}/backend/activate`, {
+        authorityRevision: reactivated.authorityRevision,
+      })
+    ).status,
+  ).toBe(200);
+
+  // Original v1 publication URL resolves cleanly to the currently active reactivated publication!
+  const opened = await r.http(`link/app-publications/${pubV1.publicationId}`, undefined, visitor);
+  expect(opened.status).toBe(200);
+  expect((await opened.json()).publicationId).toBe(pubV2a.publicationId);
 });

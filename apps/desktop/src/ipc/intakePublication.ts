@@ -14,8 +14,18 @@ import type { createOwnerAppPublicationHandler } from "./ownerAppPublicationIpc"
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { PhysicalWorkspace } from "../workspaces/workspaceAuthorityOwner";
 import type { LocalDatasetHost } from "../workspaces/localDatasetHost";
-import type { IntakeRecord } from "../workspaces/localIntakes";
-import { prepareIntake } from "../workspaces/intakeProjection";
+import {
+  intakeColumns,
+  intakeInput,
+  intakeOperationId,
+  intakeRetryKey,
+  type IntakeRecord,
+} from "../workspaces/localIntakes";
+import {
+  buildIntakeMigrationSql,
+  INTAKE_NOT_EMPTY_MARKER,
+  prepareIntake,
+} from "../workspaces/intakeProjection";
 import { createRemoteDatasetData } from "../workspaces/remoteDataset";
 import { credentialScopedOperation } from "../workspaces/credentialScopedOperation";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
@@ -51,20 +61,46 @@ const summary = ({ appRoot, listName, fields, files, action }: IntakeRecord) => 
   files,
   action,
 });
-const matches = (record: IntakeRecord, credentials: CloudCredentials | null) =>
+export const intakeMatchesCredentials = (
+  record: IntakeRecord,
+  credentials: CloudCredentials | null,
+) =>
   credentials !== null &&
   credentials.userId === record.userId &&
   credentials.serverUrl === record.serverUrl &&
   credentials.relayUrl === record.relayUrl;
+const intakeFieldValue = z.union([
+  z.string(),
+  z.number().finite(),
+  z.boolean(),
+  z.array(z.string()),
+  z.null(),
+]);
 const pendingRow = z.object({
   id: z.string().min(1).max(256),
   version: z.number().int().positive(),
-  values: z.record(z.string(), z.string().nullable()),
+  values: z.record(z.string(), intakeFieldValue),
+});
+const publishedAppRow = z.object({
+  publicationId: z.string().regex(/^[a-f0-9]{64}$/),
+  authorityRevision: z.number().int().positive(),
+  active: z.boolean(),
+  operatorTakedown: z.never().optional(),
+  owner: z.object({
+    workspaceId: z.string(),
+    shareId: z.string(),
+    grantId: z.string(),
+    generation: z.literal(1),
+  }),
+  candidate: z.unknown(),
 });
 
 // One empty relay scope per publication. Never derive its address from the home or the local list.
 function onRelay(
-  deps: Dependencies,
+  workspaceId: string,
+  deps: Pick<Dependencies, "currentCredentialGeneration" | "relayJson" | "findWorkspace"> & {
+    upload?: Dependencies["upload"];
+  },
   host: LocalDatasetHost,
   record: IntakeRecord,
   credentials: CloudCredentials,
@@ -72,7 +108,7 @@ function onRelay(
   session: ReturnType<typeof credentialScopedOperation>,
   credentialGeneration: number,
 ) {
-  if (!matches(record, credentials))
+  if (!intakeMatchesCredentials(record, credentials))
     throw new Error("Sign in to the account that published this app.");
   const { deploymentId, remote } = record;
   const base = "/sync/" + deploymentId;
@@ -102,7 +138,103 @@ function onRelay(
     if (!link) throw new Error("The server could not confirm this app link.");
     return link;
   };
+  const deliverRow = async (row: z.infer<typeof pendingRow>): Promise<boolean> => {
+    const { datasetId } = record.local;
+    if (host.transferInFlight(datasetId)) return false;
+    const transfer = host.transferStatus(datasetId);
+    if (transfer?.state === "ready") return false;
+    if (transfer?.state === "imported") {
+      const currentWorkspace = deps.findWorkspace(workspaceId);
+      if (!currentWorkspace?.remote)
+        throw new Error("Resume syncing this workspace to deliver submissions.");
+      if (
+        credentials.serverUrl !== currentWorkspace.remote.serverUrl ||
+        credentials.userId !== currentWorkspace.remote.ownerUserId
+      )
+        throw new Error("Sign in to the account syncing this workspace to deliver submissions.");
+      const remoteTarget = createRemoteDatasetData({
+        workspaceId,
+        credentials,
+        credentialGeneration,
+        currentCredentialGeneration: deps.currentCredentialGeneration,
+        assertCurrent: session.assertCurrent,
+        relayJson: deps.relayJson,
+        signal,
+      });
+      const targetArtifacts = await remoteTarget.approvedArtifacts(datasetId);
+      intakeColumns(
+        targetArtifacts.revision,
+        {
+          ...record.local,
+          revision: targetArtifacts.revision.revision,
+          revisionSha256: targetArtifacts.revision.revisionSha256,
+        },
+        record.fields,
+      );
+      await remoteTarget.invoke({
+        datasetId,
+        revision: targetArtifacts.revision.revision,
+        revisionSha256: targetArtifacts.revision.revisionSha256,
+        operationId: intakeOperationId(record),
+        input: intakeInput(record, row.values),
+        idempotencyKey: intakeRetryKey(record.deploymentId, row.id),
+        signal,
+      });
+      return true;
+    }
+    await host.intakes.deliver({
+      deploymentId,
+      rowId: row.id,
+      values: row.values,
+      signal,
+      assertCurrent: session.assertCurrent,
+    });
+    return true;
+  };
+  const receive = async (overrideScope?: {
+    revision: number;
+    revisionSha256: string;
+  }): Promise<number> => {
+    const scope = {
+      datasetId: deploymentId,
+      revision: overrideScope?.revision ?? remote.revision,
+      revisionSha256: overrideScope?.revisionSha256 ?? remote.revisionSha256,
+    };
+    let drained = 0;
+    // A single row fits even for the largest accepted form. Bound each turn so End link can take priority.
+    for (let n = 0; n < 8; n++) {
+      const page = await data.invoke({
+        ...scope,
+        operationId: remote.readId,
+        input: { limit: 1 },
+        idempotencyKey: randomUUID(),
+      });
+      const row = z.object({ rows: z.array(pendingRow).max(1) }).parse(page.result).rows[0];
+      if (!row) {
+        if (record.phase === "draining") host.intakes.remove(deploymentId);
+        return drained;
+      }
+      if (!(await deliverRow(row))) return drained;
+      await data.invoke({
+        ...scope,
+        operationId: remote.deleteId,
+        input: { id: row.id, expectedVersion: row.version },
+        idempotencyKey: hash([deploymentId, row.id, "ack"]),
+      });
+      drained += 1;
+    }
+    return drained;
+  };
+  const drainAll = async (overrideScope?: { revision: number; revisionSha256: string }) => {
+    for (let turn = 0; turn < 64; turn++) {
+      const count = await receive(overrideScope);
+      if (count < 8) return;
+    }
+    throw new Error("Submissions are still arriving. Try again in a moment.");
+  };
   return {
+    receive,
+    drainAll,
     async publish(prepared: Prepared) {
       const intake = { datasetId: deploymentId, revisionSha256: remote.revisionSha256 };
       // Older relays require workspaceId and reject this request before creating a home.
@@ -146,33 +278,26 @@ function onRelay(
       host.intakes.save(record);
       for (const file of prepared.files)
         await session.run(() =>
-          deps.upload(credentials, deploymentId, file.sha256, file.bytes, signal),
+          deps.upload!(credentials, deploymentId, file.sha256, file.bytes, signal),
         );
-      const row = z
-        .object({
-          publicationId: z.string().regex(/^[a-f0-9]{64}$/),
-          authorityRevision: z.number().int().positive(),
-          active: z.literal(true),
-          operatorTakedown: z.never().optional(),
-          owner: z.object({
-            workspaceId: z.literal(deploymentId),
-            shareId: z.literal(grant.shareId),
-            grantId: z.literal(grant.grantId),
-            generation: z.literal(1),
-          }),
-          candidate: z.unknown(),
-        })
-        .parse(
-          await request(base + "/app-publications", {
-            ...record.grant,
-            expectedGrantGeneration: 1,
-            expectedCurrentPublicationId: null,
-            candidate: prepared.candidate,
-          }),
-        );
-      if (!isDeepStrictEqual(row.candidate, prepared.candidate))
+      const row = publishedAppRow.parse(
+        await request(base + "/app-publications", {
+          ...record.grant,
+          expectedGrantGeneration: 1,
+          expectedCurrentPublicationId: null,
+          candidate: prepared.candidate,
+        }),
+      );
+      if (
+        !row.active ||
+        row.owner.workspaceId !== deploymentId ||
+        row.owner.shareId !== grant.shareId ||
+        row.owner.grantId !== grant.grantId ||
+        !isDeepStrictEqual(row.candidate, prepared.candidate)
+      )
         throw new Error("The server returned a different app. Review it again.");
       record.publicationId = row.publicationId;
+      record.linkPublicationId = record.linkPublicationId ?? row.publicationId;
       host.intakes.save(record);
       z.object({
         publicationId: z.literal(row.publicationId),
@@ -184,6 +309,152 @@ function onRelay(
         }),
       );
       host.intakes.save({ ...record, phase: "live" });
+    },
+    async update(nextRecord: IntakeRecord, prepared: Prepared) {
+      if (!record.grant)
+        throw new Error("This link is missing its server grant. End it and publish again.");
+      if (record.local.datasetId !== nextRecord.local.datasetId)
+        throw new Error(
+          "A published link keeps its list. End the link and publish again to switch lists.",
+        );
+      const currentArtifacts = await data.approvedArtifacts(deploymentId);
+      if (
+        currentArtifacts.revision.revisionSha256 !== prepared.projection.revision.revisionSha256
+      ) {
+        if (prepared.projection.revision.revision !== currentArtifacts.revision.revision + 1) {
+          host.intakes.save({
+            ...record,
+            remote: {
+              ...record.remote,
+              revision: currentArtifacts.revision.revision,
+              revisionSha256: currentArtifacts.revision.revisionSha256,
+            },
+          });
+          throw new Error(
+            "A previous update changed this form's fields. Review it again before updating.",
+          );
+        }
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await drainAll({
+            revision: currentArtifacts.revision.revision,
+            revisionSha256: currentArtifacts.revision.revisionSha256,
+          });
+          const fresh = await data.approvedArtifacts(deploymentId);
+          if (fresh.revision.revisionSha256 === prepared.projection.revision.revisionSha256) break;
+          const currentTable = fresh.revision.definition.tables[0]?.sqlName ?? "entries";
+          const migrationSql = buildIntakeMigrationSql(prepared.projection.schemaSql, currentTable);
+          let candidateId: string | undefined;
+          try {
+            if (
+              !data.prepareMigrationCandidate ||
+              !data.approveMigrationCandidate ||
+              !data.discardMigrationCandidate
+            )
+              throw new Error("This server does not support updating published form fields.");
+            const candidate = await data.prepareMigrationCandidate({
+              workspaceId: deploymentId,
+              revision: prepared.projection.revision,
+              schemaSql: prepared.projection.schemaSql,
+              operationSource: prepared.projection.operationSource,
+              expected: fresh.cursor,
+              migrationSql,
+              signal,
+            });
+            candidateId = candidate.candidateId;
+            await data.approveMigrationCandidate({
+              workspaceId: deploymentId,
+              datasetId: deploymentId,
+              candidateId: candidate.candidateId,
+              checkpointSha256: candidate.checkpointSha256,
+              signal,
+            });
+            break;
+          } catch (error) {
+            if (candidateId && data.discardMigrationCandidate) {
+              await data
+                .discardMigrationCandidate({
+                  workspaceId: deploymentId,
+                  datasetId: deploymentId,
+                  candidateId,
+                  signal,
+                })
+                .catch(() => {});
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            if (
+              attempt === 0 &&
+              (message.includes(INTAKE_NOT_EMPTY_MARKER) || /conflict|changed/i.test(message))
+            ) {
+              continue;
+            }
+            throw error;
+          }
+        }
+      }
+      for (const file of prepared.files)
+        await session.run(() =>
+          deps.upload!(credentials, deploymentId, file.sha256, file.bytes, signal),
+        );
+      const page = OwnerAppPublicationResult.parse({
+        ...z.looseObject({}).parse(await request(base + "/app-publications?appRoot=app")),
+        kind: "listed",
+      });
+      const currentLive =
+        page.kind === "listed"
+          ? page.publications.find((p) => p.active && !p.manifestUnavailable && p.appRoot === "app")
+              ?.publicationId
+          : undefined;
+      const expectedCurrentPublicationId = currentLive ?? record.publicationId ?? null;
+      const published = publishedAppRow.parse(
+        await request(base + "/app-publications", {
+          ...record.grant,
+          expectedGrantGeneration: 1,
+          expectedCurrentPublicationId,
+          candidate: prepared.candidate,
+        }),
+      );
+      if (
+        published.owner.workspaceId !== deploymentId ||
+        published.owner.shareId !== record.grant.shareId ||
+        published.owner.grantId !== record.grant.grantId ||
+        !isDeepStrictEqual(published.candidate, prepared.candidate)
+      )
+        throw new Error("The server returned a different app. Review it again.");
+      let activePubId = published.publicationId;
+      let activeAuthorityRevision = published.authorityRevision;
+      if (!published.active) {
+        const reactivated = z
+          .object({
+            publicationId: z.literal(published.publicationId),
+            authorityRevision: z.number().int().positive(),
+            active: z.literal(true),
+          })
+          .parse(
+            await request(base + "/app-publications/" + published.publicationId + "/reactivate", {
+              expectedAuthorityRevision: published.authorityRevision,
+            }),
+          );
+        activePubId = reactivated.publicationId;
+        activeAuthorityRevision = reactivated.authorityRevision;
+      }
+      const saved: IntakeRecord = {
+        ...nextRecord,
+        registered: true,
+        grant: record.grant,
+        publicationId: activePubId,
+        linkPublicationId: record.linkPublicationId ?? record.publicationId ?? activePubId,
+        phase: "live",
+      };
+      host.intakes.save(saved);
+      z.object({
+        publicationId: z.literal(activePubId),
+        authorityRevision: z.literal(activeAuthorityRevision),
+        datasetIds: z.tuple([z.literal(deploymentId)]),
+      }).parse(
+        await request(base + "/app-publications/" + activePubId + "/backend/activate", {
+          authorityRevision: activeAuthorityRevision,
+        }),
+      );
     },
     async link() {
       const link = await links();
@@ -214,7 +485,7 @@ function onRelay(
         )
       )
         throw new Error("The server could not confirm a live app link.");
-      return { url: link.url, publicationId: record.publicationId };
+      return { url: link.url, publicationId: record.linkPublicationId ?? record.publicationId };
     },
     async end() {
       // A failed response can still have created a grant in this deployment. No other app shares its scope.
@@ -242,41 +513,59 @@ function onRelay(
       if (record.publicationId) host.intakes.save({ ...record, phase: "draining" });
       else host.intakes.remove(deploymentId);
     },
-    async receive() {
-      const scope = {
-        datasetId: deploymentId,
-        revision: remote.revision,
-        revisionSha256: remote.revisionSha256,
-      };
-      // A single row fits even for the largest accepted form. Bound each turn so End link can take priority.
-      for (let n = 0; n < 8; n++) {
-        const page = await data.invoke({
-          ...scope,
-          operationId: remote.readId,
-          input: { limit: 1 },
-          idempotencyKey: randomUUID(),
-        });
-        const row = z.object({ rows: z.array(pendingRow).max(1) }).parse(page.result).rows[0];
-        if (!row) {
-          if (record.phase === "draining") host.intakes.remove(deploymentId);
-          return;
-        }
-        await host.intakes.deliver({
-          deploymentId,
-          rowId: row.id,
-          values: row.values,
-          signal,
-          assertCurrent: session.assertCurrent,
-        });
-        await data.invoke({
-          ...scope,
-          operationId: remote.deleteId,
-          input: { id: row.id, expectedVersion: row.version },
-          idempotencyKey: hash([deploymentId, row.id, "ack"]),
-        });
-      }
-    },
   };
+}
+
+/**
+ * Drains pending submissions for every pre-sync local intake into the local
+ * Collections before a workspace starts syncing, refusing only if an active
+ * intake belongs to a different signed-in account.
+ */
+export async function drainLocalIntakesBeforeSync(input: {
+  workspace: RegistryEntry;
+  credentials: CloudCredentials | null;
+  credentialGeneration: number;
+  signal: AbortSignal;
+  deps: Pick<Dependencies, "currentCredentialGeneration" | "relayJson" | "findWorkspace"> & {
+    hostForWorkspace(workspace: RegistryEntry, signal: AbortSignal): Promise<LocalDatasetHost>;
+  };
+}): Promise<void> {
+  const { workspace, credentials, credentialGeneration, signal, deps } = input;
+  const host = await deps.hostForWorkspace(workspace, signal);
+  const items = host.intakes.list();
+  if (!items.length) return;
+  for (const record of items) {
+    if (!intakeMatchesCredentials(record, credentials)) {
+      throw new Error(
+        `Sign in to the account that published ${record.appRoot}, or end its link in Published apps before syncing this workspace.`,
+      );
+    }
+  }
+  if (!credentials?.relayUrl)
+    throw new Error("Sign in to a server that supports app publishing before syncing.");
+  const session = credentialScopedOperation({
+    capturedGeneration: credentialGeneration,
+    currentGeneration: deps.currentCredentialGeneration,
+    assertCurrent: () => {
+      signal.throwIfAborted();
+      const current = deps.findWorkspace(workspace.workspaceId);
+      if (!current || current.rootPath !== workspace.rootPath)
+        throw new Error("Workspace changed while receiving form submissions.");
+    },
+  });
+  for (const record of items) {
+    if (!record.publicationId) continue;
+    await onRelay(
+      workspace.workspaceId,
+      deps,
+      host,
+      record,
+      credentials,
+      signal,
+      session,
+      credentialGeneration,
+    ).drainAll();
+  }
 }
 
 // A review belongs to one window session. Its digest covers the exact bundle, delivery binding and destination.
@@ -302,6 +591,7 @@ export function createIntakePublication(deps: Dependencies) {
   ): Promise<IntakeResult> => {
     const { workspace, signal } = operation;
     const { workspaceId } = workspace;
+    const requiresUnsynced = input.action === "review" || input.action === "publish";
     function assertHome() {
       signal.throwIfAborted();
       operation.assertCurrent();
@@ -312,15 +602,24 @@ export function createIntakePublication(deps: Dependencies) {
         current.kind !== "personal" ||
         current.mode !== "local-first" ||
         current.shareView !== undefined ||
-        current.remote ||
-        current.pausedRemote ||
-        current.joinBootstrapPending
+        current.joinBootstrapPending ||
+        (requiresUnsynced && (current.remote || current.pausedRemote))
       )
         throw new Error("Open the original local workspace to manage this form.");
     }
     assertHome();
-    if (input.action === "receive" && !(await deps.storeExists(workspace.rootPath)))
-      return { items: [], account: null };
+    if (
+      (input.action === "receive" || input.action === "list") &&
+      !(await deps.storeExists(workspace.rootPath))
+    ) {
+      const credentials = await deps.credentials();
+      return {
+        items: [],
+        account: credentials
+          ? { serverUrl: credentials.serverUrl, email: credentials.email }
+          : null,
+      };
+    }
     const host = await deps.hostForWorkspace(workspace, signal);
     const credentials = await deps.credentials();
     const generation = deps.currentCredentialGeneration();
@@ -340,10 +639,11 @@ export function createIntakePublication(deps: Dependencies) {
         items: host.intakes.list().map((r) => ({
           ...summary(r),
           deploymentId: r.deploymentId,
+          digest: r.digest,
           serverUrl: r.serverUrl,
-          accountMatches: matches(r, credentials),
+          accountMatches: intakeMatchesCredentials(r, credentials),
           phase: r.phase,
-          problem: matches(r, credentials)
+          problem: intakeMatchesCredentials(r, credentials)
             ? problems.get(r.deploymentId)
             : "Sign in to the account that published this app to receive submissions or end its link.",
         })),
@@ -354,11 +654,16 @@ export function createIntakePublication(deps: Dependencies) {
       throw new Error("Sign in to a server that supports app publishing.");
     const relayUrl = credentials.relayUrl;
     const relay = (r: IntakeRecord) =>
-      onRelay(deps, host, r, credentials, signal, session, generation);
+      onRelay(workspaceId, deps, host, r, credentials, signal, session, generation);
     if (input.action === "receive") {
       for (const record of host.intakes.list()) {
         const id = record.deploymentId;
-        if (!record.publicationId || !matches(record, credentials) || receiving.has(id)) continue;
+        if (
+          !record.publicationId ||
+          !intakeMatchesCredentials(record, credentials) ||
+          receiving.has(id)
+        )
+          continue;
         receiving.add(id);
         try {
           await relay(record).receive();
@@ -409,8 +714,12 @@ export function createIntakePublication(deps: Dependencies) {
       if (!isShareablePath(appRoot) || isSharedWithMePath(appRoot))
         throw new Error("Choose a form in your own Library.");
       const previous = items.find((item) => item.appRoot === appRoot);
-      if (previous && (previous.phase !== "starting" || !matches(previous, credentials)))
+      if (
+        previous &&
+        (!intakeMatchesCredentials(previous, credentials) || previous.phase === "draining")
+      )
         throw new Error("Manage the existing link in Published apps.");
+      const updatingLive = previous?.phase === "live";
       const deploymentId =
         previous?.deploymentId ??
         (input.action === "publish" ? pending!.deploymentId : randomUUID());
@@ -420,7 +729,19 @@ export function createIntakePublication(deps: Dependencies) {
       const prepared = await session.run(() =>
         deps.withAdapter(workspace, (adapter) =>
           prepareIntake(
-            { workspaceId, appRoot, deploymentId },
+            {
+              workspaceId,
+              appRoot,
+              deploymentId,
+              ...(updatingLive
+                ? {
+                    previousRemote: {
+                      revision: previous.remote.revision,
+                      revisionSha256: previous.remote.revisionSha256,
+                    },
+                  }
+                : {}),
+            },
             {
               adapter,
               signal,
@@ -436,6 +757,10 @@ export function createIntakePublication(deps: Dependencies) {
       const { projection, local, listName, fields, action, candidate, readId, deleteId } = prepared;
       if (host.transferStatus(local.datasetId) || host.transferInFlight(local.datasetId))
         throw new Error("Choose a list kept on this computer.");
+      if (updatingLive && previous.local.datasetId !== local.datasetId)
+        throw new Error(
+          "A published link keeps its list. End the link and publish again to switch lists.",
+        );
       const record: IntakeRecord = {
         deploymentId,
         appRoot,
@@ -457,7 +782,8 @@ export function createIntakePublication(deps: Dependencies) {
         digest: "",
       };
       record.digest = hash([record, candidate]);
-      if (previous && previous.digest !== record.digest)
+      if (updatingLive) record.phase = "live";
+      if (previous && !updatingLive && previous.digest !== record.digest)
         throw new Error(
           "This draft changed. End the previous link before publishing the new draft.",
         );
@@ -475,6 +801,10 @@ export function createIntakePublication(deps: Dependencies) {
       }
       if (record.digest !== input.digest)
         throw new Error("The form or list changed. Review it again.");
+      if (updatingLive) {
+        await relay(previous).update(record, prepared);
+        return result();
+      }
       if (!previous) host.intakes.save(record);
       await relay(previous ?? record).publish(prepared);
       return result();

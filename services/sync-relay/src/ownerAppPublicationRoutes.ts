@@ -273,6 +273,17 @@ export function createOwnerAppPublicationRoutes(options: {
       }
       if (route.action === "reactivate") {
         const { candidate } = storage.readAppPublication(lookup!);
+        const pin = storage.workspaces.intake(route.workspaceId);
+        if (
+          pin &&
+          (agent ||
+            input.movedFromPublicationId !== undefined ||
+            !isIntakeCandidate(pin, candidate))
+        )
+          throw relayError(
+            "conflict",
+            "This deployment publishes only its registered intake app on its link.",
+          );
         const refused = appGrantRefusal("share", candidate, false);
         if (refused?.rule === "window") await desktopOnly(fromDesktop, refused.reason);
         else if (refused) throw badRequest(refused.reason);

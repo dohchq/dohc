@@ -332,6 +332,16 @@ export async function response(run: () => unknown, deadline?: AbortSignal): Prom
             ? "bad_request"
             : "conflict",
       );
+    if (error instanceof Error && error.name === "PersistentRuntimeError") {
+      const code = (error as { code?: unknown }).code;
+      if (
+        code === "stale_revision" ||
+        code === "pending_operation" ||
+        (code === "operation_failed" && error.message.includes("intake_not_empty:"))
+      )
+        throw relayError("conflict", error.message);
+      if (code === "invalid_schema" || code === "invalid_input") throw badRequest(error.message);
+    }
     throw error;
   }
 }
@@ -638,7 +648,13 @@ export function createDatasetRoutes(
                 : [],
           );
           const candidate = { ...scope, candidateId: datasetId(text(body.candidateId)), signal };
-          if (route.action === "approve-migration")
+          if (route.action === "approve-migration") {
+            const pin = storage.workspaces.intake(scope.workspaceId);
+            if (pin && body.approvalAgent !== undefined)
+              throw relayError(
+                "conflict",
+                "This deployment hosts only its registered intake revision.",
+              );
             return host.approveMigration(auth, {
               ...candidate,
               checkpointSha256: digest(body.checkpointSha256),
@@ -649,6 +665,7 @@ export function createDatasetRoutes(
                 ? {}
                 : { approvalAgent: approvalAgent(body.approvalAgent) }),
             });
+          }
           if (route.action === "discard-migration") {
             await host.discardMigration(auth, candidate);
             return { discarded: true };
@@ -773,7 +790,13 @@ export function createDatasetRoutes(
           if (revision.datasetId !== scope.datasetId)
             throw badRequest("Dataset identity does not match this route.");
           const pin = storage.workspaces.intake(scope.workspaceId);
-          if (pin && (route.action !== "activate" || !isIntakeRevision(pin, revision)))
+          if (
+            pin &&
+            (route.action === "activate"
+              ? !isIntakeRevision(pin, revision)
+              : body.restore === true ||
+                !isIntakeRevision(pin, revision, { allowRevisionAdvance: true }))
+          )
             throw relayError(
               "conflict",
               "This deployment hosts only its registered intake revision.",

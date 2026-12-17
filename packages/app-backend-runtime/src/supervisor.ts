@@ -723,7 +723,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       const current = head(input),
         expected = candidate.committed ?? candidate.result.expected;
       if (!current.active || !sameCursor(current.cursor, expected))
-        throw new Error("The Collection changed after this preview. Preview the change again.");
+        throw new DatasetChangedError(
+          "The Collection changed after this preview. Preview the change again.",
+        );
     }
     return candidate;
   }
@@ -1434,7 +1436,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       throw new Error("This Collection already has a change waiting for review. Discard it first.");
     const captured = head(input);
     if (!captured.active || !sameCursor(captured.cursor, input.expected))
-      throw new Error("The Collection changed before this preview. Preview the change again.");
+      throw new DatasetChangedError(
+        "The Collection changed before this preview. Preview the change again.",
+      );
     preparingCandidates++;
     let worker: Worker | undefined, directory: string | undefined;
     const reservations: CheckpointStage[] = [];
@@ -1531,7 +1535,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       }
       standing(input);
       if (!sameCursor(head(input).cursor, captured.cursor))
-        throw new Error("The Collection changed during this preview. Preview the change again.");
+        throw new DatasetChangedError(
+          "The Collection changed during this preview. Preview the change again.",
+        );
       const result: DatasetMigrationCandidate = {
         candidateId: randomUUID(),
         expected: { ...captured.cursor },
@@ -1627,7 +1633,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       throw new Error("Dataset migration requires checkpoint staging quota accounting.");
     const captured = head(input);
     if (!captured.active || !sameCursor(captured.cursor, input.expected))
-      throw new Error("The Collection changed after you approved this change. Preview it again.");
+      throw new DatasetChangedError(
+        "The Collection changed after you approved this change. Preview it again.",
+      );
     let worker: Worker | undefined, stage: CheckpointStage | undefined;
     const abort = () => {
       void worker?.runtime
@@ -1726,7 +1734,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       standing(input);
       const current = head(input);
       if (!current.active || !sameCursor(current.cursor, captured.cursor))
-        throw new Error("The Collection changed while dohc applied this change. Preview it again.");
+        throw new DatasetChangedError(
+          "The Collection changed while dohc applied this change. Preview it again.",
+        );
       const committed = options.journal.transitionCheckpoint({
         approvalAgent: input.approvalAgent,
         expected: captured.cursor,

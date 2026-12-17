@@ -26,53 +26,70 @@ const form = {
 const deploymentId = "ff392bf1-8a03-46d5-a37f-c85c673ddf45";
 const scoped = {
   ...form,
+  digest: "d".repeat(64),
   accountMatches: true,
   serverUrl: account.serverUrl,
   phase: "live" as const,
   deploymentId,
 };
-it.each(["on", "paused"] as const)(
-  "skips intake on mount, session refresh and scheduled retries with sync %s",
-  async (sync) => {
-    vi.useFakeTimers();
-    const publishIntake = vi.fn(async () => ({ account, items: [scoped] }));
-    const listeners = new Set<(event: { phase: string }) => void>();
-    vi.stubGlobal("dohcDesktop", {
-      publishIntake,
-      onCloudSessionChanged(listener: (event: { phase: string }) => void) {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
+it("skips intake completely with sync paused, checks once without polling on synced homes with no pre-sync links, and polls when pre-sync links exist", async () => {
+  vi.useFakeTimers();
+  let items: IntakeResult["items"] = [];
+  const publishIntake = vi.fn(async () => ({ account, items }));
+  const listeners = new Set<(event: { phase: string }) => void>();
+  vi.stubGlobal("dohcDesktop", {
+    publishIntake,
+    onCloudSessionChanged(listener: (event: { phase: string }) => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
+  const refresh = () =>
+    act(async () => {
+      for (const listener of listeners) listener({ phase: "ready" });
     });
-    const refresh = () =>
-      act(async () => {
-        for (const listener of listeners) listener({ phase: "ready" });
-      });
-    const { result, rerender } = renderHook(
-      (state: WorkspaceSummary["sync"]) => useIntakeDelivery({ workspaceId: "home", sync: state }),
-      {
-        initialProps: sync,
-        wrapper: ({ children }) => (
-          <WorkspaceSessionProvider workspaceId="home">{children}</WorkspaceSessionProvider>
-        ),
-      },
-    );
-    await refresh();
-    expect(publishIntake).not.toHaveBeenCalled();
-    expect(result.current).toBeNull();
-    await act(async () => rerender(undefined));
-    expect(publishIntake).toHaveBeenCalledWith({ workspaceId: "home", action: "receive" });
-    await refresh();
-    expect(publishIntake).toHaveBeenCalledTimes(2);
-    rerender(sync);
-    await refresh();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
-    });
-    expect(publishIntake).toHaveBeenCalledTimes(2);
-    expect(result.current).toBeNull();
-  },
-);
+  const { result, rerender } = renderHook(
+    (state: WorkspaceSummary["sync"]) => useIntakeDelivery({ workspaceId: "home", sync: state }),
+    {
+      initialProps: "paused" as WorkspaceSummary["sync"],
+      wrapper: ({ children }) => (
+        <WorkspaceSessionProvider workspaceId="home">{children}</WorkspaceSessionProvider>
+      ),
+    },
+  );
+  await refresh();
+  expect(publishIntake).not.toHaveBeenCalled();
+  expect(result.current).toBeNull();
+
+  // Synced home with zero pre-sync links checks once and schedules zero background polls.
+  await act(async () => rerender("on"));
+  expect(publishIntake).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  await refresh();
+  expect(publishIntake).toHaveBeenCalledTimes(1);
+
+  // Synced home WITH pre-sync links polls until drained.
+  items = [scoped];
+  await act(async () => rerender(undefined));
+  expect(publishIntake).toHaveBeenCalledTimes(2);
+  await act(async () => rerender("on"));
+  expect(publishIntake).toHaveBeenCalledTimes(3);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3_000);
+  });
+  expect(publishIntake).toHaveBeenCalledTimes(4);
+
+  // Pausing sync stops all polling immediately.
+  rerender("paused");
+  await refresh();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  expect(publishIntake).toHaveBeenCalledTimes(4);
+  expect(result.current).toBeNull();
+});
 function setup(handler: (input: IntakeRequest) => Promise<IntakeResult>, root?: string) {
   const publishIntake = vi.fn(handler);
   vi.stubGlobal("dohcDesktop", {
@@ -123,17 +140,75 @@ it("reviews locally and sends only the confirmed digest", async () => {
 });
 it("keeps End link reachable after removing an app and does not report an unconfirmed end", async () => {
   const { publishIntake } = setup(async (input) => {
+    if (input.action === "review") throw Error("Choose a form in your own Library.");
     if (input.action === "end") throw Error("Server disconnected");
     return { account, items: [scoped] };
   });
   fireEvent.click(await screen.findByText(form.appRoot));
   fireEvent.click(screen.getByRole("button", { name: "End link" }));
-  expect(publishIntake).toHaveBeenCalledTimes(1);
+  expect(publishIntake.mock.calls.map(([input]) => input.action)).toEqual(["list", "review"]);
   fireEvent.click(screen.getByRole("button", { name: "Confirm end" }));
   expect(await screen.findByText("Server disconnected")).toBeTruthy();
   expect(screen.getByRole("button", { name: "End link" })).toBeTruthy();
   expect(screen.queryByText(/Link ended\./)).toBeNull();
   expect(publishIntake).toHaveBeenCalledWith({ action: "end", deploymentId, workspaceId: "home" });
+});
+
+it("shows updated draft fields and Update published app when a live form has changes", async () => {
+  const updatedDigest = "e".repeat(64);
+  const updatedForm = {
+    ...form,
+    fields: [
+      { name: "Name", fieldId: "f", required: true, type: "text" as const },
+      { name: "Quantity", fieldId: "q", required: false, type: "number" as const },
+    ],
+  };
+  const { publishIntake } = setup(
+    async (input) => ({
+      account,
+      items: [scoped],
+      ...(input.action === "review" ? { review: { ...updatedForm, digest: updatedDigest } } : {}),
+    }),
+    form.appRoot,
+  );
+  const updateButton = await screen.findByRole("button", { name: "Update published app" });
+  expect(screen.getByText("Quantity")).toBeTruthy();
+  expect(screen.getByText("Number")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Copy app link" })).toBeTruthy();
+  fireEvent.click(updateButton);
+  expect(publishIntake).toHaveBeenCalledWith({
+    action: "publish",
+    workspaceId: "home",
+    digest: updatedDigest,
+  });
+});
+
+it("shows Sync settings shortcut when a local app needs sync for full capabilities", async () => {
+  const onOpenSync = vi.fn();
+  const publishIntake = vi.fn(async (input: IntakeRequest) => {
+    if (input.action === "review")
+      throw Error(
+        "A link app can only add records to one list. Remove its other lists, actions, sign-in, outside services and agent access.",
+      );
+    return { account, items: [] };
+  });
+  vi.stubGlobal("dohcDesktop", {
+    publishIntake,
+    onCloudSessionChanged: () => () => {},
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasPublish
+        workspaceId="home"
+        appRoot={form.appRoot}
+        receive={async () => {}}
+        onOpenSync={onOpenSync}
+      />
+    </WorkspaceSessionProvider>,
+  );
+  const syncBtn = await screen.findByRole("button", { name: "Sync settings" });
+  fireEvent.click(syncBtn);
+  expect(onOpenSync).toHaveBeenCalledOnce();
 });
 it("drops an old home's late review and offers no action under another account", async () => {
   const pending = Promise.withResolvers<IntakeResult>();

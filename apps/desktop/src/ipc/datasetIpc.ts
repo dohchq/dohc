@@ -1564,7 +1564,11 @@ export function createDatasetHandler<
               );
               current();
               if (place?.kind === "here") {
-                const refusal = (await localHost()).intakes.changeRefusal(input.datasetId);
+                const refusal = (await localHost()).intakes.changeRefusal(
+                  input.datasetId,
+                  expected,
+                  generated.schemaSql,
+                );
                 if (refusal) throw new FieldChangeRefusalError(refusal);
               }
             }

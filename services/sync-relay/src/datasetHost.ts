@@ -173,7 +173,25 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   const transaction = <T>(run: () => T): T => storage.tx(run);
   // A deferred read takes no write lock and stamps nothing; the journal refuses a read that writes.
   const readTransaction = <T>(run: () => T): T => storage.readShareTx(run);
-  const journal = createDatasetJournal({ db: storage.db, transaction, readTransaction, nowMs });
+  const rawJournal = createDatasetJournal({ db: storage.db, transaction, readTransaction, nowMs });
+  const journal: typeof rawJournal = {
+    ...rawJournal,
+    transitionCheckpoint(input) {
+      const pin = storage.workspaces.intake(input.expected.workspaceId);
+      if (!pin) return rawJournal.transitionCheckpoint(input);
+      return rawJournal.transitionCheckpoint({
+        ...input,
+        account(allocation) {
+          input.account?.(allocation);
+          storage.db
+            .prepare(
+              "UPDATE sync_relay_intake_scopes SET revision_sha256 = ? WHERE workspace_id = ? AND dataset_id = ?",
+            )
+            .run(input.approvedRevisionHash, input.expected.workspaceId, input.expected.datasetId);
+        },
+      });
+    },
+  };
   storage.tx(() =>
     storage.db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_dataset_usage (
     workspace_id TEXT NOT NULL, dataset_id TEXT NOT NULL, storage_bytes INTEGER NOT NULL CHECK(storage_bytes>=0),
@@ -1916,12 +1934,46 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         });
       },
       prepareMigration(auth: AppBackendAuth, input: Parameters<typeof host.prepareMigration>[1]) {
+        const pin = storage.workspaces.intake(input.workspaceId);
+        if (pin && pin.datasetId === input.expected.datasetId) {
+          owner(auth, input.workspaceId);
+          storage.tx(() => {
+            const rows = storage.db
+              .prepare(
+                "SELECT storage_bytes FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?",
+              )
+              .all(input.workspaceId, pin.datasetId) as Array<{ storage_bytes: number }>;
+            if (!rows.length) return;
+            const released = rows.reduce((sum, row) => sum + Number(row.storage_bytes), 0);
+            storage.db
+              .prepare("DELETE FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?")
+              .run(input.workspaceId, pin.datasetId);
+            if (released > 0) account(input.workspaceId, pin.datasetId, -released);
+          });
+        }
         return host.prepareMigration(auth, {
           ...input,
           signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
         });
       },
       approveMigration(auth: AppBackendAuth, input: Parameters<typeof host.approveMigration>[1]) {
+        const pin = storage.workspaces.intake(input.workspaceId);
+        if (pin && pin.datasetId === input.datasetId) {
+          owner(auth, input.workspaceId);
+          storage.tx(() => {
+            const rows = storage.db
+              .prepare(
+                "SELECT storage_bytes FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?",
+              )
+              .all(input.workspaceId, pin.datasetId) as Array<{ storage_bytes: number }>;
+            if (!rows.length) return;
+            const released = rows.reduce((sum, row) => sum + Number(row.storage_bytes), 0);
+            storage.db
+              .prepare("DELETE FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?")
+              .run(input.workspaceId, pin.datasetId);
+            if (released > 0) account(input.workspaceId, pin.datasetId, -released);
+          });
+        }
         return host.approveMigration(auth, {
           ...input,
           signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
