@@ -529,8 +529,9 @@ describe("outbound webhook relay routes (Model E1)", () => {
       (await handler(request(OWNER, `/sync/${WORKSPACE}/members/${memberId}/remove`, jsonBody({}))))
         .status,
     ).toBe(200);
-    expect((await dispatchAs("delivery-after-pending-edit-invite")).status).toBe(403);
-    expect(sent).toHaveLength(4);
+    // An unclaimed pending Edit invite does not hold outbound HTTP steps until claimed.
+    expect((await dispatchAs("delivery-after-pending-edit-invite")).status).toBe(200);
+    expect(sent).toHaveLength(5);
     const viewRule = await handler(
       request(
         OWNER,
@@ -552,7 +553,7 @@ describe("outbound webhook relay routes (Model E1)", () => {
     ]);
     const afterViewRule = await dispatchAs("delivery-pending-edit-invite-under-view-rule");
     expect(afterViewRule.status, await afterViewRule.clone().text()).toBe(200);
-    expect(sent).toHaveLength(5);
+    expect(sent).toHaveLength(6);
 
     // Sharing Collection with Edit access immediately stops dispatch authoritatively.
     await createShare(handler, OWNER, WORKSPACE, {
@@ -572,12 +573,12 @@ describe("outbound webhook relay routes (Model E1)", () => {
     );
     expect(afterShare.status).toBe(403);
     expect(await afterShare.json()).toMatchObject({ ok: false, error: "reach_stopped" });
-    expect(sent).toHaveLength(5);
+    expect(sent).toHaveLength(6);
 
     // Account deletion cascade purges approvals and dispatches.
     const dbPath = storagePath(storage);
-    expect(countRows(dbPath, "sync_relay_http_approvals")).toBe(1);
-    expect(countRows(dbPath, "sync_relay_http_dispatches")).toBe(6);
+    expect(countRows(dbPath, "sync_relay_http_approvals")).toBe(2);
+    expect(countRows(dbPath, "sync_relay_http_dispatches")).toBe(7);
     initializeAccountDeletion(storage, LINK_KEY);
     const fenced = fenceAccount(storage, LINK_KEY, OWNER, "owner@dohc.test");
     expect(fenced.manifest).not.toBeNull();
@@ -679,8 +680,10 @@ automations:
   });
 
   it("rechecks account fence and solo reach after DNS, redacts secret URL hostname on host-pin denial, and accepts JSON-expanded 64 KiB bodies", async () => {
+    let clock = 1_700_000_000_000;
     let duringDns: (() => Promise<void>) | null = null;
     const { storage, handler, sent } = await setup({
+      nowMs: () => clock,
       resolveOutboundDestination: async (rawUrl) => {
         if (duringDns) {
           const action = duringDns;
@@ -847,7 +850,51 @@ automations:
       beforeSend: true,
     });
     expect(sent).toHaveLength(1);
-    const staleLink = await handler(
+    // Retrying after a clean URL rotation succeeds without re-approval, while deleting and recreating requires re-approval.
+    const rotatedLink = await handler(
+      request(
+        OWNER,
+        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
+        jsonBody({
+          collectionId: "obj-schema",
+          collectionPath: COLLECTION,
+          automationId: "secret-hook",
+          stepOrdinal: 0,
+          approvalDigest: digest,
+          deliveryId: createHash("sha256").update("rotated-link").digest("hex"),
+          chainDepth: 0,
+          evaluatedSafeHeaders: [],
+          evaluatedBody: "hello",
+          defaultContentType: "text/plain; charset=utf-8",
+        }),
+      ),
+    );
+    expect(rotatedLink.status).toBe(200);
+    expect(sent).toHaveLength(2);
+    expect(
+      (
+        await handler(
+          request(OWNER, `/sync/${WORKSPACE}/secrets/PRIVATE_HOOK_URL`, { method: "DELETE" }),
+        )
+      ).status,
+    ).toBe(200);
+    // Advance clock so the recreated secret gets a distinct createdAtMs.
+    clock += 1_000;
+    expect(
+      (
+        await handler(
+          request(OWNER, `/sync/${WORKSPACE}/secrets/PRIVATE_HOOK_URL`, {
+            ...jsonBody({
+              mode: "create",
+              usage: "http-url",
+              value: "https://secret-internal-host.example.com/hook-recreated",
+            }),
+            method: "PUT",
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    const recreatedLink = await handler(
       request(
         OWNER,
         `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
@@ -865,8 +912,8 @@ automations:
         }),
       ),
     );
-    expect(staleLink.status).toBe(409);
-    expect(await staleLink.json()).toMatchObject({ error: "definition_not_synced" });
+    expect(recreatedLink.status).toBe(409);
+    expect(await recreatedLink.json()).toMatchObject({ error: "definition_not_synced" });
     digest = secretHookDigest(storage);
     await approveStep(handler, digest, "secret-hook", 0);
 
@@ -904,7 +951,7 @@ automations:
       error: "definition_not_synced",
       beforeSend: true,
     });
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
 
     // Re-enable automation, then add an Edit share during DNS -> must abort before sendOutboundRequest runs.
     await commitFiles(handler, [
@@ -941,7 +988,7 @@ automations:
       error: "reach_stopped",
       beforeSend: true,
     });
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
 
     // Fencing the account during DNS resolution must abort before sendOutboundRequest runs.
     const {

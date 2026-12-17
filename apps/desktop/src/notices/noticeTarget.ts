@@ -22,7 +22,7 @@ export type NoticeTarget =
   // count when Open was chosen, so a later input keeps the person's focus.
   | { to: "chats-invitation"; shareId: string; inputs: number }
   // An automation's runs in the ⚡ panel, at a run this computer ran.
-  | { to: "automation"; automation: string; run?: string }
+  | { to: "automation"; automation: string; run?: string; collectionPath?: string }
   // An automation's switch. Through a share, `sharedFile` is its automations.yaml.
   | { to: "automation-controls"; automation: string; sharedFile?: string }
   | { to: "share-changes"; proposalId: string }

@@ -224,6 +224,36 @@ describe("automation notices", () => {
     await userEvent.click(within(onServer).getByRole("button", { name: "Allow" }));
     expect(onAllowAutomationHold).toHaveBeenLastCalledWith({ ...hold, onServer: true });
   });
+
+  it("lets the owner allow local and server outbound HTTP holds directly with destination and secret details", async () => {
+    const httpHold = {
+      automationId: "collection:Orders#notify",
+      automationName: "Notify Slack",
+      definitionHash: "0123456789abcdef",
+      step: "0",
+      seq: 2,
+      collection: "Orders",
+      collectionPath: "Orders",
+      target: "hooks.slack.com",
+      action: "send-http" as const,
+      stepOrdinal: 0,
+      httpDetails: {
+        method: "POST" as const,
+        secretNames: ["SLACK_HOOK"],
+        readsResponse: false,
+      },
+      stoppedFor: null,
+      fileUnread: false,
+      onServer: false,
+    };
+    const onAllowAutomationHold = vi.fn();
+    renderNotices({ automationHolds: [httpHold], onAllowAutomationHold });
+    await userEvent.click(screen.getByTestId("notice-center-toggle"));
+    const notice = await screen.findByTestId("notice-automation-hold-collection:Orders#notify-0");
+    expect(notice.textContent).toContain("sends POST to hooks.slack.com using secret SLACK_HOOK");
+    await userEvent.click(within(notice).getByRole("button", { name: "Allow" }));
+    expect(onAllowAutomationHold).toHaveBeenCalledWith(httpHold);
+  });
 });
 
 describe("notice center", () => {

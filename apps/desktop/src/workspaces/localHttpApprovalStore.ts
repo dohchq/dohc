@@ -137,16 +137,6 @@ export function createLocalHttpApprovalStore(options: {
           throw new Error("Collection path must be a normalized owned Collection path.");
         }
         const approvals = await readApprovals(workspaceId);
-        for (const [digestKey, entry] of Object.entries(approvals)) {
-          if (
-            digestKey !== input.approvalDigest &&
-            entry.collectionPath === input.collectionPath &&
-            entry.automationId === input.automationId &&
-            entry.stepOrdinal === input.stepOrdinal
-          ) {
-            delete approvals[digestKey];
-          }
-        }
         const existing = Object.hasOwn(approvals, input.approvalDigest);
         const count = Object.keys(approvals).length;
         if (!existing && count >= MAX_WORKSPACE_HTTP_APPROVALS) {

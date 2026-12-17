@@ -916,6 +916,26 @@ export function releaseAutomationHost(
 // generation: the generation it started, and the Group handover when a
 // release left it for the current host. It stays across a handover the owner
 // called off, until the next release or take over replaces it.
+/** Whether any share grant in this workspace ever carried Edit/workspace/retuned access or direct writes. */
+export function workspaceEverHadEditor(storage: StorageContext, workspaceId: string): boolean {
+  const row = storage.db
+    .prepare(
+      `SELECT 1 FROM sync_relay_shares s
+       JOIN sync_relay_share_grants g ON g.share_id = s.share_id
+       WHERE s.workspace_id = ?
+         AND (
+           g.access = 'edit'
+           OR json_extract(s.selector_json, '$.kind') = 'workspace'
+           OR g.generation > 1
+         )
+       UNION ALL
+       SELECT 1 FROM sync_relay_collection_writes WHERE workspace_id = ?
+       LIMIT 1`,
+    )
+    .get(workspaceId, workspaceId);
+  return row !== undefined;
+}
+
 export function readAutomationGroupHandover(
   storage: StorageContext,
   input: AutomationGroupHandoverInput,
@@ -924,10 +944,7 @@ export function readAutomationGroupHandover(
     requireOwner(storage, input);
     const host = readHost(storage, input.workspaceId);
     if (!host || host.generation !== input.generation) throw relayError("conflict");
-    const everShared =
-      storage.db
-        .prepare("SELECT 1 FROM sync_relay_shares WHERE workspace_id = ? LIMIT 1")
-        .get(input.workspaceId) !== undefined;
+    const everShared = workspaceEverHadEditor(storage, input.workspaceId);
     const row = storage.db
       .prepare(
         "SELECT generation, for_install_id, took_over, groups_json FROM sync_relay_automation_group_handovers WHERE workspace_id = ?",

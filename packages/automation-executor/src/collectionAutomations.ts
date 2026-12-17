@@ -16,8 +16,10 @@ import {
 } from "@dohc/workspace-contracts/automations";
 import {
   computeHttpStepApprovalDigest,
+  computeLegacyHttpStepApprovalDigest,
   httpStepSecretNames,
   httpStepSecretProblem,
+  legacyWorkspaceSecretApprovalBindings,
   workspaceSecretApprovalBindings,
 } from "@dohc/workspace-contracts/http-step-approvals";
 import {
@@ -804,6 +806,12 @@ export interface CollectionAutomationHold {
   action: "change" | "find" | "post" | "notify" | "wake" | "read" | "send-http";
   /** The place of the http step among all the automation's steps, for a send-http hold. */
   stepOrdinal?: number;
+  /** Details of an outbound HTTP step so Notice Center can show informed one-click Allow. */
+  httpDetails?: {
+    method: "GET" | "POST";
+    secretNames: string[];
+    readsResponse: boolean;
+  };
   /** A person a formula named, or a Collection a code step named: the hold is theirs, not the step's. */
   recipient?: string;
   /** The editor whose reach stopped the step. */
@@ -3184,6 +3192,18 @@ export class CollectionAutomations {
         if (!stored || !matches(stored, automation)) return;
         const held = reachDestination(reach);
         if (held === null) return;
+        const httpEntry =
+          reach.kind === "http"
+            ? stepsInOrder(automation).find(({ ordinal }) => ordinal === reach.stepOrdinal)?.step
+            : undefined;
+        const httpDetails =
+          httpEntry?.kind === "http"
+            ? {
+                method: httpEntry.method,
+                secretNames: httpStepSecretNames(httpEntry),
+                readsResponse: httpEntry.as !== null,
+              }
+            : undefined;
         steps.push({
           automationId,
           automationName: automation.name,
@@ -3194,6 +3214,7 @@ export class CollectionAutomations {
           collection: collection.name,
           collectionPath,
           ...held,
+          ...(httpDetails ? { httpDetails } : {}),
           stoppedFor: stored.stoppedFor,
           fileUnread: this.fileUnread(stored),
         });
@@ -3347,18 +3368,13 @@ export class CollectionAutomations {
       ({ ordinal }) => ordinal === matched.stepOrdinal,
     );
     if (!stepEntry || stepEntry.step.kind !== "http") return null;
-    const codeFileHashes = await this.codeFileHashesFor(located.collectionPath, automation);
-    if (codeFileHashes === null) return null;
     const approvals = this.options.httpApprovals ? await this.options.httpApprovals.read() : null;
     const secrets = approvals?.secrets ?? null;
     const approvalDigest = computeHttpStepApprovalDigest({
       collectionId,
       collectionPath: located.collectionPath,
       automationId: automation.id,
-      stepOrdinal: matched.stepOrdinal,
       step: stepEntry.step,
-      definitionDigest: definitionDigest(automation),
-      codeFileHashes,
       secretBindings: workspaceSecretApprovalBindings(secrets),
     });
     if (approvalDigest === null) return null;
@@ -7048,19 +7064,19 @@ export class CollectionAutomations {
       ? await this.options.httpApprovals.read()
       : { approved: new Set(), secrets: [] };
     const secretBindings = workspaceSecretApprovalBindings(approvals?.secrets ?? null);
+    const legacySecretBindings = legacyWorkspaceSecretApprovalBindings(approvals?.secrets ?? null);
     for (const { automationId, collectionPath, automation } of owned) {
       const steps = inventories.get(automationId);
       if (!steps || !steps.some((step) => step.kind === "http")) continue;
       const collectionId = this.collectionIdOf(collectionPath);
       const hash = definitionHash(automation);
       const digest = definitionDigest(automation);
-      const codeFileHashes =
-        collectionId === null ? null : await this.codeFileHashesFor(collectionPath, automation);
+      let codeFileHashes: Array<{ file: string; sha256: string }> | null | undefined;
       const ordered = stepsInOrder(automation);
       for (const [index, reachStep] of steps.entries()) {
         if (reachStep.kind !== "http") continue;
         const key = reachVerdictKey(automationId, hash, reachStepId(reachStep, index));
-        if (collectionId === null || codeFileHashes === null) {
+        if (collectionId === null) {
           states.set(key, { state: "unavailable", approvalDigest: null });
           continue;
         }
@@ -7073,18 +7089,36 @@ export class CollectionAutomations {
           collectionId,
           collectionPath,
           automationId: automation.id,
-          stepOrdinal: reachStep.stepOrdinal,
           step: entry.step,
-          definitionDigest: digest,
-          codeFileHashes,
           secretBindings,
         });
         if (approvals === null || approvalDigest === null) {
           states.set(key, { state: "unavailable", approvalDigest: null });
           continue;
         }
+        let approved = approvals.approved.has(approvalDigest);
+        if (!approved && approvals.approved.size > 0) {
+          if (codeFileHashes === undefined) {
+            codeFileHashes = await this.codeFileHashesFor(collectionPath, automation);
+          }
+          if (codeFileHashes !== null) {
+            const legacyDigest = computeLegacyHttpStepApprovalDigest({
+              collectionId,
+              collectionPath,
+              automationId: automation.id,
+              stepOrdinal: reachStep.stepOrdinal,
+              step: entry.step,
+              definitionDigest: digest,
+              codeFileHashes,
+              secretBindings: legacySecretBindings,
+            });
+            if (legacyDigest !== null && approvals.approved.has(legacyDigest)) {
+              approved = true;
+            }
+          }
+        }
         states.set(key, {
-          state: approvals.approved.has(approvalDigest) ? "approved" : "unapproved",
+          state: approved ? "approved" : "unapproved",
           approvalDigest,
         });
       }
@@ -7112,6 +7146,20 @@ export class CollectionAutomations {
       }
     }
     const httpApprovalStates = await this.httpApprovalStatesFor(owned, inventories);
+    const codeDigests = new Map<string, string | undefined>();
+    for (const { automationId, collectionPath, automation } of owned) {
+      const files = await this.codeFileHashesFor(collectionPath, automation);
+      codeDigests.set(
+        automationId,
+        files === null
+          ? undefined
+          : files.length === 0
+            ? ""
+            : createHash("sha256")
+                .update(JSON.stringify(files.map((entry) => [entry.file, entry.sha256])))
+                .digest("hex"),
+      );
+    }
     return await this.updateVerdicts(() => {
       // Without the saved verdicts every step waits.
       if (this.verdictsUnreadable) return owned.length > 0 ? "held" : null;
@@ -7119,6 +7167,7 @@ export class CollectionAutomations {
       for (const { automationId, collectionPath, automation } of owned) {
         const collection = collectionNamed(collectionPath);
         const hash = definitionHash(automation);
+        const codeDigest = codeDigests.get(automationId);
         const steps = inventories.get(automationId);
         if (steps === undefined) continue;
         checkAutomationReach(roster, {
@@ -7135,7 +7184,7 @@ export class CollectionAutomations {
             automationId,
             hash,
             previous,
-            nextReachVerdict(previous, reach, automation.enabled),
+            nextReachVerdict(previous, reach, automation.enabled, codeDigest),
           );
           if (reachStep.kind === "http") {
             const info = httpApprovalStates.get(key);

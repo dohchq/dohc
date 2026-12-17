@@ -103,13 +103,13 @@ describe("localHttpApprovalStore", () => {
     expect(await store.approved("ws-1")).toEqual(new Set([digest(3)]));
   });
 
-  it("retires superseded revisions for the same step and enforces the per-workspace cap across distinct steps", async () => {
+  it("preserves distinct approvals even at the same stepOrdinal and enforces the per-workspace cap", async () => {
     const dir = await tempDir();
     const store = createLocalHttpApprovalStore({ dir, cipher: fakeCipher(), nowMs: () => 1000 });
     for (let i = 0; i < 3; i += 1) {
-      await store.approve("ws-1", approval(digest(i + 1), "edited-many-times"));
+      await store.approve("ws-1", approval(digest(i + 1), "reordered-steps"));
     }
-    expect(await store.approved("ws-1")).toEqual(new Set([digest(3)]));
+    expect(await store.approved("ws-1")).toEqual(new Set([digest(1), digest(2), digest(3)]));
 
     const store2 = createLocalHttpApprovalStore({
       dir: await tempDir(),

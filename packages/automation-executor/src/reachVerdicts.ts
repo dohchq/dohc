@@ -46,6 +46,10 @@ export interface StoredReachVerdict {
   stoppedFor: string | null;
   /** The step could run before reach narrowed, and nobody has dismissed its notice. */
   narrowed?: true;
+  /** The step was already allowed at this exact definition and code digest before narrowing. */
+  wasAllowed?: true;
+  /** SHA-256 of referenced run-file code files when `wasAllowed` was captured ("" when none). */
+  allowedCodeDigest?: string;
   /** The former links' evidence this step has already waited for, as "grant#generation". */
   accountedLinks?: readonly string[];
   /** The exact approval digest shown when an outbound HTTP step hold was issued. */
@@ -60,6 +64,8 @@ export const StoredReachVerdictSchema = z.object({
   verdict: z.enum(["allowed", "stopped", "held"]),
   stoppedFor: z.string().nullable(),
   narrowed: z.literal(true).optional(),
+  wasAllowed: z.literal(true).optional(),
+  allowedCodeDigest: z.string().max(64).optional(),
   accountedLinks: z.array(z.string().min(1)).optional(),
   httpApprovalDigest: z
     .string()
@@ -140,18 +146,28 @@ export function mergedReachVerdict(
 
 type Verdict = Pick<
   StoredReachVerdict,
-  "verdict" | "stoppedFor" | "narrowed" | "accountedLinks" | "httpApprovalDigest"
+  | "verdict"
+  | "stoppedFor"
+  | "narrowed"
+  | "wasAllowed"
+  | "allowedCodeDigest"
+  | "accountedLinks"
+  | "httpApprovalDigest"
 >;
 
 /**
  * The verdict to keep for one step, given its last one and what the roster
  * says now. `switchedOn` says whether its automation runs, so a step that
- * never ran is not announced as stopped.
+ * never ran is not announced as stopped. `codeDigest` is the SHA-256 of the
+ * automation's referenced code files ("" when none, or undefined when unread);
+ * a previously allowed step that was only narrowed without any definition or
+ * code change auto-resumes when the editor leaves.
  */
 export function nextReachVerdict(
   previous: Verdict | undefined,
   reach: StepReach,
   switchedOn: boolean,
+  codeDigest?: string,
 ): Verdict {
   const accounted = previous?.accountedLinks ?? [];
   const kept = accounted.length === 0 ? {} : { accountedLinks: accounted };
@@ -160,10 +176,18 @@ export function nextReachVerdict(
       switchedOn &&
       (previous?.verdict === "allowed" ||
         (previous?.verdict === "stopped" && previous.narrowed === true));
+    const wasAllowed =
+      (previous?.verdict === "allowed" && codeDigest !== undefined) ||
+      (previous?.verdict === "stopped" && previous.wasAllowed === true);
+    const allowedCodeDigest =
+      previous?.verdict === "allowed" ? codeDigest : previous?.allowedCodeDigest;
     return {
       verdict: "stopped",
       stoppedFor: reach.person ?? null,
       ...(narrowed ? { narrowed: true } : {}),
+      ...(wasAllowed && allowedCodeDigest !== undefined
+        ? { wasAllowed: true, allowedCodeDigest }
+        : {}),
       ...kept,
     };
   }
@@ -172,11 +196,22 @@ export function nextReachVerdict(
     ...new Set([...accounted, ...formerStops.map((stop) => stop.evidence)]),
   ].sort();
   const withLinks = accountedLinks.length === 0 ? {} : { accountedLinks };
-  if (previous?.verdict === "stopped" || previous?.verdict === "held") {
+  const unaccounted = formerStops.find((stop) => !accounted.includes(stop.evidence));
+  if (previous?.verdict === "held") {
     return { verdict: "held", stoppedFor: previous.stoppedFor, ...withLinks };
   }
-  const unaccounted = formerStops.find((stop) => !accounted.includes(stop.evidence));
   if (unaccounted) return { verdict: "held", stoppedFor: unaccounted.name, ...withLinks };
+  if (
+    previous?.verdict === "stopped" &&
+    previous.wasAllowed === true &&
+    codeDigest !== undefined &&
+    previous.allowedCodeDigest === codeDigest
+  ) {
+    return { verdict: "allowed", stoppedFor: null, ...withLinks };
+  }
+  if (previous?.verdict === "stopped") {
+    return { verdict: "held", stoppedFor: previous.stoppedFor, ...withLinks };
+  }
   return { verdict: "allowed", stoppedFor: null, ...kept };
 }
 
@@ -186,6 +221,8 @@ export function sameReachVerdict(left: Verdict | undefined, right: Verdict): boo
     left?.verdict === right.verdict &&
     left.stoppedFor === right.stoppedFor &&
     left.narrowed === right.narrowed &&
+    left.wasAllowed === right.wasAllowed &&
+    left.allowedCodeDigest === right.allowedCodeDigest &&
     left.httpApprovalDigest === right.httpApprovalDigest &&
     (left.accountedLinks ?? []).join("\n") === (right.accountedLinks ?? []).join("\n")
   );

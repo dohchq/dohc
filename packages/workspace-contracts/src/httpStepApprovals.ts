@@ -107,22 +107,47 @@ export function httpStepSecretNames(
   return [...names].sort(compareCodeUnits);
 }
 
-/**
- * What an approval remembers about a secret: a header secret's websites and
- * when it was first added, so rotating its value keeps the approval; a link
- * secret's exact version, so any new link needs a new approval.
- */
-export function workspaceSecretApprovalBinding(secret: {
+type SecretIdentity = {
   readonly usage: "http-header" | "http-url";
   readonly allowedHosts: readonly string[];
   readonly createdAtMs: number;
   readonly generation: number;
-}): string {
+};
+
+/**
+ * What an approval remembers about a secret: its usage and creation time, so
+ * rotating a value or widening a header secret's allowed websites keeps the
+ * approval while deleting and recreating the secret requires a new approval.
+ */
+export function workspaceSecretApprovalBinding(secret: SecretIdentity): string {
+  return JSON.stringify([secret.usage, secret.createdAtMs]);
+}
+
+/** Legacy v1/v2 secret binding kept only for dual-accepting pre-upgrade approvals. */
+export function legacyWorkspaceSecretApprovalBinding(secret: SecretIdentity): string {
   return JSON.stringify(
     secret.usage === "http-header"
       ? [secret.usage, [...secret.allowedHosts].sort(compareCodeUnits), secret.createdAtMs]
       : [secret.usage, secret.createdAtMs, secret.generation],
   );
+}
+
+/** Accepts both current `[usage, createdAtMs]` and legacy 3-element bindings. */
+export function secretApprovalBindingMatches(
+  approvedBinding: string | undefined,
+  secret: SecretIdentity,
+): boolean {
+  if (approvedBinding === undefined) return false;
+  if (approvedBinding === workspaceSecretApprovalBinding(secret)) return true;
+  try {
+    const parsed: unknown = JSON.parse(approvedBinding);
+    if (!Array.isArray(parsed) || parsed.length !== 3 || parsed[0] !== secret.usage) return false;
+    return secret.usage === "http-header"
+      ? parsed[2] === secret.createdAtMs
+      : parsed[1] === secret.createdAtMs;
+  } catch {
+    return false;
+  }
 }
 
 export function httpStepSecretProblem(
@@ -143,22 +168,95 @@ export function httpStepSecretProblem(
   return null;
 }
 
-export function workspaceSecretApprovalBindings(
+const mapSecretBindings = (
   secrets: readonly WorkspaceSecretSummary[] | null,
-): Map<string, string> | null {
-  return secrets === null
-    ? null
-    : new Map(secrets.map((secret) => [secret.name, workspaceSecretApprovalBinding(secret)]));
+  encode: (secret: SecretIdentity) => string,
+): Map<string, string> | null =>
+  secrets === null ? null : new Map(secrets.map((secret) => [secret.name, encode(secret)]));
+
+export const workspaceSecretApprovalBindings = (
+  secrets: readonly WorkspaceSecretSummary[] | null,
+) => mapSecretBindings(secrets, workspaceSecretApprovalBinding);
+
+export const legacyWorkspaceSecretApprovalBindings = (
+  secrets: readonly WorkspaceSecretSummary[] | null,
+) => mapSecretBindings(secrets, legacyWorkspaceSecretApprovalBinding);
+
+function hashApprovalFields(
+  tagNoSecrets: string,
+  tagWithSecrets: string,
+  fields: readonly unknown[],
+  step: Pick<AutomationHttpStep, "url" | "secretHeaders">,
+  secretBindings: ReadonlyMap<string, string> | null,
+): string | null {
+  const secretNames = httpStepSecretNames(step);
+  if (secretNames.length === 0) {
+    return createHash("sha256")
+      .update(JSON.stringify([tagNoSecrets, ...fields]))
+      .digest("hex");
+  }
+  if (secretBindings === null) return null;
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        tagWithSecrets,
+        ...fields,
+        secretNames.map((name) => [name, secretBindings.get(name) ?? null]),
+      ]),
+    )
+    .digest("hex");
+}
+
+function stepUrlAndSecrets(step: Pick<AutomationHttpStep, "url" | "secretHeaders">) {
+  return {
+    urlBinding:
+      step.url.kind === "literal" ? ["literal", step.url.url] : ["secret", step.url.secret],
+    secretHeaderRefs: step.secretHeaders
+      .map((header) => [header.name.toLowerCase(), header.secret, header.prefix ?? ""] as const)
+      .sort((left, right) => compareCodeUnits(left[0], right[0])),
+  };
 }
 
 /**
  * Deterministic SHA-256 digest binding an owner's Desktop UI approval of one
- * outbound HTTP step to its Collection id and path, automation definition, step
- * ordinal, destination, header declarations, every referenced code file, and
- * each named secret's approval binding. Null when the step names a secret and
- * the secret bindings could not be read.
+ * outbound HTTP step to its Collection id and path, automation id, destination,
+ * HTTP method, response-reading mode (`as !== null`), secret header references,
+ * and each named secret's approval binding.
  */
 export function computeHttpStepApprovalDigest(input: {
+  readonly collectionId: string;
+  readonly collectionPath: string;
+  readonly automationId: string;
+  readonly stepOrdinal?: number;
+  readonly step: Pick<AutomationHttpStep, "url" | "method" | "secretHeaders"> & {
+    readonly headers?: AutomationHttpStep["headers"];
+    readonly body?: AutomationHttpStep["body"];
+    readonly as?: AutomationHttpStep["as"];
+  };
+  readonly definitionDigest?: string;
+  readonly codeFileHashes?: ReadonlyArray<{ readonly file: string; readonly sha256: string }>;
+  readonly secretBindings: ReadonlyMap<string, string> | null;
+}): string | null {
+  const { urlBinding, secretHeaderRefs } = stepUrlAndSecrets(input.step);
+  return hashApprovalFields(
+    "dohc-http-step-approval-v3",
+    "dohc-http-step-approval-v3",
+    [
+      input.collectionId,
+      input.collectionPath,
+      input.automationId,
+      urlBinding,
+      input.step.method,
+      (input.step.as ?? null) !== null,
+      secretHeaderRefs,
+    ],
+    input.step,
+    input.secretBindings,
+  );
+}
+
+/** Legacy v1/v2 approval digest retained for read-side dual acceptance during upgrades. */
+export function computeLegacyHttpStepApprovalDigest(input: {
   readonly collectionId: string;
   readonly collectionPath: string;
   readonly automationId: string;
@@ -168,48 +266,31 @@ export function computeHttpStepApprovalDigest(input: {
   readonly codeFileHashes: ReadonlyArray<{ readonly file: string; readonly sha256: string }>;
   readonly secretBindings: ReadonlyMap<string, string> | null;
 }): string | null {
-  const urlBinding =
-    input.step.url.kind === "literal"
-      ? ["literal", input.step.url.url]
-      : ["secret", input.step.url.secret];
+  const { urlBinding, secretHeaderRefs } = stepUrlAndSecrets(input.step);
   const headerNames = input.step.headers
     .map((header) => header.name.toLowerCase())
     .sort(compareCodeUnits);
-  const secretHeaderRefs = input.step.secretHeaders
-    .map((header) => [header.name.toLowerCase(), header.secret, header.prefix ?? ""] as const)
-    .sort((left, right) => compareCodeUnits(left[0], right[0]));
   const codeFiles = [...input.codeFileHashes]
     .map((entry) => [entry.file, entry.sha256] as const)
     .sort((left, right) => compareCodeUnits(left[0], right[0]));
-  const fields = [
-    input.collectionId,
-    input.collectionPath,
-    input.automationId,
-    input.stepOrdinal,
-    urlBinding,
-    input.step.method,
-    headerNames,
-    secretHeaderRefs,
-    input.definitionDigest,
-    codeFiles,
-  ];
-  const secretNames = httpStepSecretNames(input.step);
-  if (secretNames.length === 0) {
-    return createHash("sha256")
-      .update(JSON.stringify(["dohc-http-step-approval-v1", ...fields]))
-      .digest("hex");
-  }
-  const bindings = input.secretBindings;
-  if (bindings === null) return null;
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        "dohc-http-step-approval-v2",
-        ...fields,
-        secretNames.map((name) => [name, bindings.get(name) ?? null]),
-      ]),
-    )
-    .digest("hex");
+  return hashApprovalFields(
+    "dohc-http-step-approval-v1",
+    "dohc-http-step-approval-v2",
+    [
+      input.collectionId,
+      input.collectionPath,
+      input.automationId,
+      input.stepOrdinal,
+      urlBinding,
+      input.step.method,
+      headerNames,
+      secretHeaderRefs,
+      input.definitionDigest,
+      codeFiles,
+    ],
+    input.step,
+    input.secretBindings,
+  );
 }
 
 /**

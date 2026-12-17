@@ -107,6 +107,38 @@ describe("reach verdicts", () => {
         .narrowed,
     ).toBeUndefined();
   });
+
+  it("auto-resumes a previously allowed step when an editor leaves and code files are unchanged, but holds if code changed", () => {
+    const narrowed = nextReachVerdict(
+      { verdict: "allowed", stoppedFor: null },
+      stoppedByBob,
+      true,
+      "code-hash-1",
+    );
+    expect(narrowed).toEqual({
+      verdict: "stopped",
+      stoppedFor: "bob@dohc.test",
+      narrowed: true,
+      wasAllowed: true,
+      allowedCodeDigest: "code-hash-1",
+    });
+    // Still auto-resumes even after the narrowed notice was dismissed, as long as codeDigest matches.
+    const dismissed = { ...narrowed, narrowed: undefined };
+    expect(nextReachVerdict(dismissed, allowed, true, "code-hash-1")).toEqual({
+      verdict: "allowed",
+      stoppedFor: null,
+    });
+    // If a referenced code file changed while stopped, hold until confirmed.
+    expect(nextReachVerdict(narrowed, allowed, true, "code-hash-2")).toEqual({
+      verdict: "held",
+      stoppedFor: "bob@dohc.test",
+    });
+    // If code files could not be read (codeDigest undefined), hold safely.
+    expect(nextReachVerdict(narrowed, allowed, true, undefined)).toEqual({
+      verdict: "held",
+      stoppedFor: "bob@dohc.test",
+    });
+  });
 });
 
 describe("verdicts taken from the last host", () => {

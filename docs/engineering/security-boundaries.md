@@ -561,8 +561,10 @@ The executor checks each target even when it runs on the owner's computer.
 Personal steps use one person's access and remain limited to Collections only
 that person can edit. Sharing can stop steps that exceed the editors' common access.
 
-When unchanged steps become allowed after an editor is removed, a current editor
-must confirm them. Removing an editor cannot silently activate their stopped code.
+When unchanged steps become allowed after an editor is removed, a step that was never allowed
+before (or whose code files changed while stopped) waits for a current editor to confirm it; a step
+that was already allowed at the exact same definition and code files before narrowing resumes
+automatically. Removing an editor cannot silently activate their stopped code.
 
 Record-triggered runs originate on the device that journals the triggering change.
 Schedules, Group messages, and buttons pressed in a received share run on the
@@ -800,22 +802,23 @@ Storage follows the workspace's sync mode:
   keyring before its rows are resealed leaves those secrets unreadable until re-entered.
   Account deletion purges all workspace secret rows automatically.
 
-An owner's approval of an HTTP step binds the step's destination as well as its
-definition. For a step that names secrets, the approval digest includes each named
-secret's usage and creation time, plus its allowed hosts for an `http-header` secret and
-its generation for an `http-url` secret. Replacing a webhook link, deleting and
-recreating a secret, or changing a header secret's allowed hosts holds the step until the
-owner allows it again; rotating a header secret's value with the same hosts keeps the
-approval. Each run reads approvals and secrets together before it sends. Just before
-sending, the relay rereads every secret it loaded and refuses the request if one changed,
-and the desktop executor compares each secret it reads with the one the approval saw,
-checking a webhook link again after it looks up the link's address.
+An owner's approval of an HTTP step binds the step's destination, method, response-reading
+mode (`as !== null`), and secret references. For a step that names secrets, the approval digest
+includes each named secret's usage and creation time. Rotating a header secret's value or allowed
+websites, or replacing a webhook link in Desktop Settings (which lists every automation using it),
+keeps the approval while deleting and recreating a secret holds the step until the owner allows it
+again. Execution still checks each secret's usage and allowed hosts right before sending. Each run
+reads approvals and secrets together before it sends. Just before sending, the relay rereads every
+secret it loaded and refuses the request if one changed, and the desktop executor compares each
+secret's generation and allowed hosts with the snapshot the approval saw, checking a webhook link
+again after it looks up the link's address.
 
 An HTTP step runs only while nobody but the owner can edit its Collection, its
 automations file, or code it runs. A workspace member counts only when their access
 reaches Edit on one of those paths: members at the default Comment level or at View don't
-hold the step. A pending member invite counts the same way, by its invited level and the
-folder rules, because it becomes that access as soon as someone claims it. See the
+hold the step. Unclaimed pending invites don't hold the step until claimed, because nobody
+can edit through an unclaimed invite; claiming an Edit invite stops the step before its next
+send. See the
 [outbound webhook route tests](../../services/sync-relay/src/outboundWebhookRoutes.test.ts).
 
 Shared outbound HTTPS transport (`packages/service-http/src/safeOutboundHttps.ts`)
@@ -841,13 +844,16 @@ and [local secret store tests](../../apps/desktop/src/workspaces/localWorkspaceS
 
 An automation's `http` step sends `POST` (the default) or `GET` to a static HTTPS URL or an
 `http-url` secret, with optional `http-header` secrets. It runs only while no one else can
-edit the Collection. The owner must Allow it in Desktop. That approval is a digest of
-the Collection, the step's place, its URL target, method, header names, secret names and
-prefixes, the whole automation definition, and the hash of each code file it runs. Any edit
-to the automation or its code files holds the step until the owner allows it again. A
-synced workspace sends through the relay. The relay reads the method and the destination
-from the committed definition, never from the request, and checks the committed definition,
-the approval, and that no one else can edit the Collection again right before it sends.
+edit the Collection. The owner must Allow it in Desktop (directly from Notice Center or the
+Automations panel). That approval is a digest of the Collection, automation, URL target,
+method, response-reading mode (`as !== null`), secret header names/secrets/prefixes, and each
+named secret's usage and creation time. Unrelated edits (renaming, step reordering, body/formula
+tweaks, or helper script fixes) preserve the approval; changing destination, method,
+response-reading mode, or secret bindings requires a new approval. Existing v1/v2 digests remain
+accepted on read for upgrade compatibility. A synced workspace sends through the relay. The relay
+reads the method and the destination from the committed definition, never from the request, and
+checks the committed definition, the approval, and that no one else can edit the Collection again
+right before it sends.
 
 Without `as`, the step reads only the status, and the response cap is 64 KiB. With
 `as: name`, the step fetches data: it reads up to 192 KiB of uncompressed, strict UTF-8
@@ -910,10 +916,11 @@ sync is paused.
 The relay runs a published app's operations with its own sealed secret vault. Publishing
 never copies a local secret to the server. The relay accepts publishing or reactivating such
 an app only from the owner's desktop session. When the owner publishes, the relay records each
-secret's identity (usage, allowed hosts, and creation time) with the approval, and refuses
+secret's identity (usage and creation time) with the approval, and refuses
 to publish if the secret is missing or doesn't fit. Before each send it checks that the
-secret still has that identity, so a rotated value keeps working and a recreated or
-widened secret needs a new approval. The secret's AAD binds it to the workspace and its
+secret still has that identity and still allows the operation's host, so rotating a value or
+widening a secret's allowed hosts keeps working without unsharing and resharing, while a deleted
+and recreated secret or narrowed host list stops it. The secret's AAD binds it to the workspace and its
 owner. An `owner` operation runs only for the owner. A `viewers` operation runs for any
 caller the publication serves, so a share-link visitor spends the owner's secret. The
 relay limits that: per workspace 120 calls in a row then 1/s, per link grant 30 then

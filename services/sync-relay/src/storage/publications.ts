@@ -32,7 +32,10 @@ import { authorizeLinkSession } from "../linkSecurity";
 import { readLinkEnrollment } from "./linkEnrollment";
 import { readCurrentShareGrant } from "./currentShareGrant";
 import { readWorkspaceSecretForExecution } from "./workspaceSecrets";
-import { workspaceSecretApprovalBinding } from "@dohc/workspace-contracts/http-step-approvals";
+import {
+  secretApprovalBindingMatches,
+  workspaceSecretApprovalBinding,
+} from "@dohc/workspace-contracts/http-step-approvals";
 import { deletePhoneAppLaunches, PHONE_APP_APPROVALS } from "./phoneApps";
 
 export interface LinkPublicationOwner {
@@ -1194,10 +1197,23 @@ function assertMovedSecretBindings(
     publicationId,
     Number(previous.authority_revision) - 1,
   );
-  const current = Object.entries(appSecretBindings(storage, owner, candidate.external));
+  const currentEntries = candidate.external.map(({ host, secret: { name } }) => {
+    const stored = readWorkspaceSecretForExecution(storage, owner.workspaceId, name);
+    if (
+      !stored ||
+      stored.summary.usage !== "http-header" ||
+      !stored.summary.allowedHosts.includes(host)
+    )
+      throw relayError(
+        "conflict",
+        `Add secret ${name} in Settings > Secrets as a header value allowed for ${host}, then share this app again.`,
+      );
+    return [name, stored.summary] as const;
+  });
+  const uniqueNames = new Set(currentEntries.map(([name]) => name));
   if (
-    Object.keys(approved).length !== current.length ||
-    current.some(([name, binding]) => approved[name] !== binding)
+    Object.keys(approved).length !== uniqueNames.size ||
+    currentEntries.some(([name, summary]) => !secretApprovalBindingMatches(approved[name], summary))
   )
     throw relayError("conflict", "The app's secrets changed. Approve it again to update its link.");
 }

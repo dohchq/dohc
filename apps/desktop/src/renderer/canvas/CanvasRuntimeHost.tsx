@@ -508,7 +508,7 @@ export function CanvasRuntimeHost(props: {
   });
 
   const openNoticeTarget = useCallback(
-    (target: NoticeTarget, _signal: AbortSignal): RowOpen => {
+    (target: NoticeTarget, signal: AbortSignal): RowOpen => {
       if (target.to === "file") {
         openHomeFile(target.path);
         return Promise.resolve(null);
@@ -516,6 +516,29 @@ export function CanvasRuntimeHost(props: {
       if (target.to === "collection") {
         openHomeFile(target.path ? `${target.path}/collection.yaml` : "collection.yaml");
         return Promise.resolve(null);
+      }
+      if (target.to === "automation") {
+        if (!target.collectionPath) {
+          return Promise.resolve("dohc cannot open this automation from the canvas.");
+        }
+        const collectionPath = target.collectionPath;
+        const datasetPath = `${collectionPath}/dataset.json`;
+        return refreshFilesForHooks().then(
+          (listed) => {
+            if (!signal.aborted) {
+              openHomeFile(
+                listed.files.some((entry) => entry.path === datasetPath)
+                  ? datasetPath
+                  : `${collectionPath}/collection.yaml`,
+              );
+            }
+            return null;
+          },
+          () => {
+            if (!signal.aborted) openHomeFile(`${collectionPath}/collection.yaml`);
+            return null;
+          },
+        );
       }
       if (target.to === "folder") {
         openHomeFiles(target.path);
@@ -586,6 +609,7 @@ export function CanvasRuntimeHost(props: {
       openSyncSheet,
       openConnectServer,
       setDialog,
+      refreshFilesForHooks,
     ],
   );
 

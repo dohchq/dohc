@@ -12,7 +12,7 @@ import {
   TokenBucketLimiter,
   type DeclaredHttpsTransport,
 } from "@dohc/service-http";
-import { workspaceSecretApprovalBinding } from "@dohc/workspace-contracts/http-step-approvals";
+import { secretApprovalBindingMatches } from "@dohc/workspace-contracts/http-step-approvals";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
 import { approvedSecretBindings } from "./storage/publications";
@@ -139,11 +139,14 @@ export function createAppExternalCalls(options: {
             );
           if (
             !served.local &&
-            approvedSecretBindings(
-              options.storage as StorageContext,
-              served.publicationId,
-              served.authorityRevision,
-            )[name] !== workspaceSecretApprovalBinding(stored.summary)
+            !secretApprovalBindingMatches(
+              approvedSecretBindings(
+                options.storage as StorageContext,
+                served.publicationId,
+                served.authorityRevision,
+              )[name],
+              stored.summary,
+            )
           )
             throw unavailable(
               `Secret ${name} was replaced after you shared this app. Stop sharing it, then share it again to approve the new secret.`,

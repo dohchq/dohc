@@ -157,6 +157,13 @@ const Hold = z.object({
   target: z.string(),
   action: z.enum(["change", "find", "post", "notify", "wake", "read", "send-http"]),
   stepOrdinal: z.number().int().nonnegative().optional(),
+  httpDetails: z
+    .object({
+      method: z.enum(["GET", "POST"]),
+      secretNames: z.array(z.string()),
+      readsResponse: z.boolean(),
+    })
+    .optional(),
   recipient: z.string().optional(),
   stoppedFor: z.string().nullable(),
   fileUnread: z.boolean(),
