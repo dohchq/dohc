@@ -1348,11 +1348,15 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
 
   // This decides only what a Room run is told. The run's start checks trust
   // and the Room's privacy again, and each canvas command checks both again.
-  async function mayBuildOnCanvas(workspace: ChatDispatchWorkspace, wireId: string) {
+  async function mayBuildOnCanvas(
+    workspace: ChatDispatchWorkspace,
+    wireId: string,
+    trusted: () => void,
+  ) {
     const check = options.canvasBuildCheck;
     if (!check) return false;
     try {
-      (await check(workspace, wireId))();
+      (await check(workspace, wireId, trusted))();
       return true;
     } catch {
       return false;
@@ -1399,7 +1403,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         );
         if (!room) throw new Error("Cannot verify this room.");
       }
-      const roomId = room?.wireId;
       const checkRoom = () => {
         if (room) assertPrivateRoom(options.roomWorkspace?.(workspaceId) ?? null, room.wireId);
       };
@@ -1435,9 +1438,9 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           ? await options.agentMemory.take({
               workspaceId: workspace.workspaceId,
               agentId: agent.id,
-              roomId,
+              roomId: room?.wireId,
               memoryId: agentMemoryId(
-                roomId ? `${profile.tool}:${agent.memory ?? ""}` : agent.memory,
+                room ? `${profile.tool}:${agent.memory ?? ""}` : agent.memory,
                 profile,
                 workspace.rootPath,
               ),
@@ -1455,11 +1458,13 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           )
         : undefined;
       const inRoom =
-        !!room && dohcTools === "all" && (await mayBuildOnCanvas(workspace, room.wireId));
+        !!room &&
+        dohcTools === "all" &&
+        (await mayBuildOnCanvas(workspace, room.wireId, assertMayStart));
       const canNameCanvas =
-        inRoom &&
         !!room &&
         !!channel &&
+        inRoom &&
         (await offersCanvasTitle(
           workspace,
           claim.run.threadId,

@@ -91,19 +91,28 @@ export interface CanvasBuildHost {
 
 // May an agent build on this canvas: a local home, on Main, trusted, with a
 // private Room. The answer is a synchronous check that all of it still holds,
-// for the moment the build happens.
-export type CanvasBuildCheck = (home: CanvasBuildHome, wireId: string) => Promise<() => void>;
+// for the moment the build happens. A caller that already holds Main's trust
+// check passes it as `trusted`.
+export type CanvasBuildCheck = (
+  home: CanvasBuildHome,
+  wireId: string,
+  trusted?: () => void,
+) => Promise<() => void>;
 
 export function createCanvasBuildCheck(host: CanvasBuildHost): CanvasBuildCheck {
-  return async (home, wireId) => {
-    if ((await host.activeVersionId(home)) !== "main")
-      throw new CanvasBuildRefusal("Open the owning home on Main and ask again.");
-    const trusted = await host.assertTrusted(home);
-    return () => {
-      trusted();
+  return async (home, wireId, trusted) => {
+    const localHome = () => {
       const owner = host.home(home.workspaceId);
       if (!isLocalRoomHome(owner)) throw new CanvasBuildRefusal("Choose a private local home.");
-      assertPrivateRoom(owner, wireId);
+      return owner;
+    };
+    localHome();
+    if ((await host.activeVersionId(home)) !== "main")
+      throw new CanvasBuildRefusal("Open the owning home on Main and ask again.");
+    const stillTrusted = trusted ?? (await host.assertTrusted(home));
+    return () => {
+      stillTrusted();
+      assertPrivateRoom(localHome(), wireId);
     };
   };
 }
@@ -155,8 +164,8 @@ export async function offersCanvasTitle(
   return true;
 }
 
-// A run's one chance to name its canvas, taken by its first reply that
-// carries a title.
+// A run's one chance to name its canvas. Its first reply in its own thread
+// takes the offer, with or without a title.
 export interface CanvasTitleOffer {
   take(runId: string, threadId: string): boolean;
 }

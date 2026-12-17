@@ -181,12 +181,12 @@ export function agentWriteAuthor(origin: LiveDocumentEditOrigin): MomentWriteAut
   };
 }
 
-// With no editor open, the file holds the document's settled text.
 // A canvas build refusal is the command's answer to the agent.
 function refusedToAgent(error: unknown): never {
   throw error instanceof CanvasBuildRefusal ? new CliCommandError(error.message) : error;
 }
 
+// With no editor open, the file holds the document's settled text.
 async function settledMarkdown(rootPath: string, path: string): Promise<string> {
   const read = await readWorkspaceText(rootPath, path);
   if (read.truncated) throw new Error(`${path} is too large to open as a live document.`);
