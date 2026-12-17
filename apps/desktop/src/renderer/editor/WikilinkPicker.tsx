@@ -67,10 +67,16 @@ function defaultDisplayName(file: WikilinkFile): string {
 }
 
 /** An option's accessible name: its display name, then its path without
- *  `.md` unless that is the same words. */
+ *  `.md` (or its folder in words) unless that is the same words. */
 function optionName(file: WikilinkFile): string {
   const display = defaultDisplayName(file);
-  const subpath = file.path.replace(/\.md$/i, "");
+  const subpath =
+    file.where !== undefined
+      ? [file.where, file.path.slice(file.path.lastIndexOf("/") + 1)]
+          .filter(Boolean)
+          .join("/")
+          .replace(/\.md$/i, "")
+      : file.path.replace(/\.md$/i, "");
   return subpath === display ? display : `${display} ${subpath}`;
 }
 
@@ -85,7 +91,7 @@ export function applyWikilinkPick(
   insertMode: WikilinkInsertMode = "text",
 ): void {
   const cursorPos = view.state.selection.from;
-  const pathNoExt = file.path.replace(/\.md$/i, "");
+  const pathNoExt = file.link ?? file.path.replace(/\.md$/i, "");
   let content: ProseMirrorNode;
   let insertedSize: number;
   if (insertMode === "node") {
@@ -267,7 +273,12 @@ export function WikilinkPicker({ state, files, view, insertMode = "text", onDism
               }}
               onClick={() => commit(f)}
             >
-              <Ref path={f.path} title={f.title?.trim() || undefined} folder />
+              <Ref
+                path={f.path}
+                title={f.title?.trim() || undefined}
+                folder
+                {...(f.where !== undefined ? { folderLabel: f.where } : {})}
+              />
             </button>
           ))}
         </div>

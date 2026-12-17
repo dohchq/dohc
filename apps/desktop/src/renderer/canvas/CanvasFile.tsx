@@ -10,6 +10,7 @@ import { basenameOf, extensionOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { useRequestSequence } from "../useRequestSequence";
 import { chatFileLook } from "../workbench/chatFileLook";
+import { canvasPages } from "./canvasPages";
 import { DocumentPreview } from "./DocumentPreview";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
 import type { CanvasContext } from "./types";
@@ -53,7 +54,9 @@ const sameFile = (a: Props, b: Props) =>
       "openToEditFor",
     ] as const
   ).every((key) => a.ctx[key] === b.ctx[key]) &&
-  (sameMarkdownFiles(a.ctx.files, b.ctx.files) ||
+  ((sameMarkdownFiles(a.ctx.files, b.ctx.files) &&
+    a.ctx.folders === b.ctx.folders &&
+    a.ctx.canvasTitles === b.ctx.canvasTitles) ||
     fileKindForPath(b.path).displayKind !== "markdown");
 
 export const CanvasFile = memo(function CanvasFile({ ctx, path, revision, onEditorReady }: Props) {
@@ -67,12 +70,10 @@ export const CanvasFile = memo(function CanvasFile({ ctx, path, revision, onEdit
   );
   const onOpenToEdit = useMemo(() => openToEditFor?.(path), [openToEditFor, path]);
   const onOpenPath = useCallback((next: string) => open({ kind: "file", path: next }), [open]);
+  const { folders, canvasTitles } = ctx;
   const pages = useMemo(
-    () =>
-      kind === "markdown"
-        ? files.filter((file) => fileKindForPath(file.path).displayKind === "markdown")
-        : undefined,
-    [files, kind],
+    () => (kind === "markdown" ? canvasPages(files, folders, path, canvasTitles) : undefined),
+    [files, folders, path, canvasTitles, kind],
   );
   if (/\.(docx?|xlsx?|pdf)$/i.test(path))
     return <DocumentPreview workspaceId={workspaceId} path={path} revision={revision} />;

@@ -741,6 +741,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         map.set(file.path, file);
         const withoutExt = file.path.replace(/\.(md|markdown)$/i, "");
         map.set(withoutExt, file);
+        if (file.link) map.set(file.link, file);
         const stem = withoutExt.split("/").pop();
         if (stem && stemCounts.get(stem) === 1 && !map.has(stem)) {
           map.set(stem, file);

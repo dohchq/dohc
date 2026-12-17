@@ -26,6 +26,8 @@ export function Ref(props: {
   objectKind?: ObjectKind;
   heading?: string;
   folder?: boolean;
+  // The folder in words, in place of its path.
+  folderLabel?: string;
   missing?: boolean;
   selected?: boolean;
   // The button's accessible name; it defaults to the path it opens.
@@ -37,9 +39,14 @@ export function Ref(props: {
 }) {
   const base = fileDisplayName(props.path);
   const name = props.title || base;
-  const dir = dirnameOf(props.path);
+  const dir = props.folderLabel ?? dirnameOf(props.path);
   const heading = props.heading ? `#${props.heading}` : "";
-  const target = `${props.path}${heading}`;
+  // A folder in words stands in for the path wherever the path is spelled.
+  const target = `${
+    props.folderLabel !== undefined
+      ? [props.folderLabel, basenameOf(props.path)].filter(Boolean).join("/")
+      : props.path
+  }${heading}`;
   // A span has no name of its own: the row holding it reads its text. Only a
   // basename with its folder spells the path; after a title, whatever its
   // words, the path stands in for the folder, so a title or a truncated name

@@ -115,6 +115,8 @@ function sameJson(a: unknown, b: unknown): boolean {
 export interface CanvasDeskCallbacks {
   files: readonly WorkspaceFileEntry[];
   folders?: readonly string[];
+  // Canvas folder → canvas title.
+  canvasTitles?: ReadonlyMap<string, string>;
   hasActiveCanvas: boolean;
   refreshFiles: () => Promise<unknown> | void;
   openCanvasSettings: () => void;
@@ -189,6 +191,7 @@ export function CanvasRuntimeHost(props: {
   const [hasActiveCanvas, setHasActiveCanvas] = useState(false);
   const [deskFiles, setDeskFiles] = useState<readonly WorkspaceFileEntry[] | null>(null);
   const [deskFolders, setDeskFolders] = useState<readonly string[] | null>(null);
+  const [deskCanvasTitles, setDeskCanvasTitles] = useState<ReadonlyMap<string, string>>();
   const [bellSlot, setBellSlot] = useState<HTMLSpanElement | null>(null);
   const [engineRebuild, setEngineRebuild] = useState<
     | { phase: "confirm"; refusal: EngineStoreRefusal }
@@ -208,6 +211,7 @@ export function CanvasRuntimeHost(props: {
     setDeskFiles((prev) => (sameFiles(prev, nextFiles) ? prev : nextFiles));
     const nextFolders = desk?.folders ?? null;
     setDeskFolders((prev) => (sameStrings(prev, nextFolders) ? prev : nextFolders));
+    setDeskCanvasTitles(desk?.canvasTitles);
   }, []);
 
   // An unchanged poll answers with the status already shown, so it repaints
@@ -642,6 +646,7 @@ export function CanvasRuntimeHost(props: {
             hasActiveCanvas={hasActiveCanvas}
             deskFiles={deskFiles}
             deskFolders={deskFolders}
+            deskCanvasTitles={deskCanvasTitles}
             folderMissing={folderMissing}
             storeUpdateRefusal={storeUpdateRefusal}
             workspaceStopped={workspaceStopped}
@@ -707,6 +712,7 @@ function RuntimeInner(props: {
   hasActiveCanvas: boolean;
   deskFiles: readonly WorkspaceFileEntry[] | null;
   deskFolders: readonly string[] | null;
+  deskCanvasTitles: ReadonlyMap<string, string> | undefined;
   folderMissing: boolean;
   storeUpdateRefusal: NonNullable<SyncStatusResult["engineStoreRefused"]> | null;
   workspaceStopped: boolean;
@@ -1391,6 +1397,7 @@ function RuntimeInner(props: {
           path={props.homeFileModal}
           files={allFiles}
           folders={allFolders}
+          {...(props.deskCanvasTitles ? { canvasTitles: props.deskCanvasTitles } : {})}
           revision={props.fileRevision}
           versionEpoch={props.versionEpoch}
           mountContentEpoch={notices.shareMounts.mountContentEpoch}
