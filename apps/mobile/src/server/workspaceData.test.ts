@@ -14,6 +14,7 @@ import {
   views,
   type ReadCache,
 } from "./workspaceData";
+import { checkCollections, COLLECTIONS_RECHECK_MS } from "../home/homeModel";
 import { PREFETCH_AT_ONCE } from "./readLane";
 import { FEED_HOLD_MS } from "./workspaceReads";
 
@@ -648,30 +649,54 @@ describe("what a relaunch restores from cache.db", () => {
     expect(count(server, CHATS)).toBe(1);
   });
 
-  it("reads the Collections list Home asks for while the cache restores, though the saved names are fresh", async () => {
-    const server = testServer();
+  describe("Home's check of the Collections list", () => {
     const D = "00000000-0000-4000-8000-000000000001";
-    server.on("POST", "/sync/ws-a/ops/collections", () =>
-      ops({ collections: [{ datasetId: D, name: "Sign-ups" }], nextCursor: null }, "0.5.2"),
-    );
-    server.on("GET", feedPath("ws-a", "0.5.2"), held);
-    const cache = await savedEarlier(server, [
-      {
-        id: "collections",
-        value: [{ datasetId: D, name: "Registrations" }],
-        cursor: "0.5.2",
-        stale: false,
-      },
-    ]);
-    const { data } = open(server, "ws-a", cache);
-    // Home and a chip in a chat that links to the Collection. Until the cache restores, the list shows as loading.
-    data.subscribe(views.collections, () => {});
-    data.subscribe(views.collections, () => {});
-    expect(data.state(views.collections).loading).toBe(true);
+    const LIST = "/sync/ws-a/ops/collections";
+    const saved = (stale: boolean): SavedView => ({
+      id: "collections",
+      value: [{ datasetId: D, name: "Registrations" }],
+      cursor: "0.5.2",
+      stale,
+    });
 
-    await data.refresh(views.collections);
-    expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Sign-ups" }]);
-    expect(data.state(views.collections).fromCache).toBeFalsy();
+    // Home and a chip in a chat that links to the Collection. Home checks as it shows and again as each read ends.
+    async function launch(cached: SavedView[], answers = [ok("Sign-ups")]) {
+      const server = testServer();
+      server.on("POST", LIST, ...answers);
+      server.on("GET", feedPath("ws-a", "0.5.2"), held);
+      const cache = await savedEarlier(server, cached);
+      const { data } = open(server, "ws-a", cache);
+      data.subscribe(views.collections, () => checkCollections(data));
+      data.subscribe(views.collections, () => {});
+      checkCollections(data);
+      await cache.restore(cacheScope(signInTo(server), "ws-a"));
+      await vi.waitFor(() => expect(data.state(views.collections).loading).toBe(false));
+      await vi.waitFor(() => expect(data.state(views.collections).fromCache).toBeFalsy());
+      return { data, reads: () => count(server, LIST) };
+    }
+    const ok = (name: string) => () =>
+      ops({ collections: [{ datasetId: D, name }], nextCursor: null }, "0.5.2");
+
+    it.each([
+      ["none", []],
+      ["a stale list", [saved(true)]],
+      ["a fresh list", [saved(false)]],
+    ] as const)("reads once at launch when the cache keeps %s", async (_kept, cached) => {
+      const { data, reads } = await launch([...cached]);
+      expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Sign-ups" }]);
+      expect(reads()).toBe(1);
+    });
+
+    it("reads again only once its spacing has passed", async () => {
+      const { data, reads } = await launch([saved(false)], [ok("Sign-ups"), ok("Members")]);
+      checkCollections(data, Date.now() + 1_000);
+      expect(reads()).toBe(1);
+      checkCollections(data, Date.now() + COLLECTIONS_RECHECK_MS + 1);
+      await vi.waitFor(() =>
+        expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Members" }]),
+      );
+      expect(reads()).toBe(2);
+    });
   });
 
   it("reads a thread saved before messages kept their reactions afresh, so its next read lands", async () => {

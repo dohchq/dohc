@@ -69,6 +69,7 @@ import { useStartUpload } from "./UploadProvider";
 import {
   appGroups,
   buildHomeTree,
+  checkCollections,
   flattenHomeTree,
   homeItems,
   keepHomeItems,
@@ -84,9 +85,6 @@ import { Rotating } from "../Rotating";
 import { useLatest } from "../useLatest";
 
 const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
-// Renaming, archiving or restoring a Collection changes no file, so no change feed reports it: Home reads the list
-// again when it shows, at most this often.
-const COLLECTIONS_RECHECK_MS = 30_000;
 const nothing = () => () => undefined;
 
 // All work in a signed-in build, in the desktop Home's order: the open workspace's apps, one row per root folder or Member
@@ -469,15 +467,11 @@ function Files({
   useEffect(() => {
     if (focused) void apps?.check(30_000);
   }, [focused, apps]);
-  const collectionsReadAt = useRef<{ readonly data: object; readonly at: number } | null>(null);
+  // Each time Home shows, and again once a read on its way ends.
+  const collectionsLoading = collectionsState.loading;
   useEffect(() => {
-    // A read asked for while the cache restores waits for it, so a name the cache kept is checked too.
-    if (!focused || !data) return;
-    const last = collectionsReadAt.current;
-    if (last?.data === data && Date.now() - last.at < COLLECTIONS_RECHECK_MS) return;
-    collectionsReadAt.current = { data, at: Date.now() };
-    void data.refresh(views.collections);
-  }, [focused, data]);
+    if (focused && data) checkCollections(data);
+  }, [focused, data, collectionsLoading]);
   const retryApps = useCallback(() => void apps?.refresh(), [apps]);
   const appsFailed = appWords.appsFailed(workspace);
   useFailureNotice(`read:${workspaceId}:apps`, appsFailed, appsState, retryApps, "store");

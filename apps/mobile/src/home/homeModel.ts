@@ -2,6 +2,7 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { sameFields } from "../sameFields";
 import type { QueuedCapture } from "../server/captureQueue";
 import type { PhoneApp } from "../server/phoneApps";
+import { views, type WorkspaceData } from "../server/workspaceData";
 import type { WorkspaceFile } from "../server/workspaceReads";
 
 export type HomeRow =
@@ -521,3 +522,27 @@ const sameItem = (before: HomeItem, item: HomeItem) =>
     ? sameFields({ ...before, row: null }, { ...item, row: null }) &&
       sameFields(before.row, item.row)
     : sameFields(before, item);
+
+// Renaming, archiving or restoring a Collection changes no file, so no change feed reports it: Home reads the list
+// again when it shows, at most this often.
+export const COLLECTIONS_RECHECK_MS = 30_000;
+// When Home last checked each open workspace's list, so the spacing holds when Home mounts again.
+const collectionsCheckedAt = new WeakMap<object, number>();
+
+/**
+ * Home's check of the Collections list as it shows. It never reads over a read on its way, which would drop that
+ * read's answer. The first time for a workspace, a list the server has given since the workspace opened counts as
+ * checked; a list the cache kept, or none, reads again.
+ */
+export function checkCollections(
+  data: Pick<WorkspaceData, "state" | "refresh">,
+  now = Date.now(),
+): void {
+  const state = data.state(views.collections);
+  if (state.loading) return;
+  const at = collectionsCheckedAt.get(data);
+  if (at !== undefined && now - at < COLLECTIONS_RECHECK_MS) return;
+  collectionsCheckedAt.set(data, now);
+  if (at !== undefined || state.fromCache || state.value === null)
+    void data.refresh(views.collections);
+}
