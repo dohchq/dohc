@@ -93,6 +93,7 @@ import { useCanvasListChanges } from "./canvasListChanges";
 import { CanvasLive } from "./CanvasLive";
 import { CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
+import { useWindowFullScreen } from "../windowFullScreen";
 import { CanvasAgents } from "./CanvasAgents";
 import { ReportsPrivacyContent } from "../settings/ReportsPrivacyDialog";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
@@ -359,6 +360,8 @@ function HomeContent(
       "canvas-home-refresh",
     );
   }, [opened, homeError, notices.reportError, notices.clearIdentity, retryHome]);
+  // A full-screen Mac window has no traffic lights to make room for.
+  const fullScreen = useWindowFullScreen();
   useCanvasListChanges(props.workspace.workspaceId, Boolean(opened), {
     reportError: notices.reportError,
     clearIdentity: notices.clearIdentity,
@@ -370,6 +373,7 @@ function HomeContent(
       data-testid="workspace-shell"
       data-ready={opened ? "true" : "false"}
       data-platform={bridge().platform}
+      data-full-screen={fullScreen ? "" : undefined}
     >
       {!opened && <div className="cv-top" />}
       {opened ? (

@@ -37,7 +37,7 @@
 .cv-shell[data-platform=win32] [data-cv-paper]:is([data-cv-paper=Lakeside],[data-cv-paper=Dusk]) .cv-top::after {
   background:var(--cv-glass);
 }
-.cv-shell[data-platform=darwin] .cv-top {padding-left:84px}
+.cv-shell[data-platform=darwin]:not([data-full-screen]) .cv-top {padding-left:84px}
 .cv-top :is(button,input,.cv-pop),.cv-panel { -webkit-app-region:no-drag; }
 :root[data-menu-open] .cv-top,.cv-shell:has([aria-modal=true]) .cv-top { -webkit-app-region:no-drag; }
 .cv-bar,.cv-tools,.cv-dock,.cv-icon,.cv-primary,.cv-add-button,.cv-heading,.cv-btn,.cv-row,.cv-choice,.cv-option,.cv-form,.cv-panel>header,.cv-panel>footer {
@@ -167,7 +167,7 @@
 .cv-heading svg {flex:none;stroke-width:1.85}
 .cv-pop {position:absolute;border-radius:16px;padding:6px;width:276px;max-height:calc(100vh - 100px);overflow:auto;outline:none}
 .cv-top .cv-pop {left:16px;top:58px}
-[data-platform=darwin] .cv-top .cv-pop {left:84px}
+.cv-shell[data-platform=darwin]:not([data-full-screen]) .cv-top .cv-pop {left:84px}
 .cv-strip .cv-pop {left:0;bottom:calc(100% + 9px)}
 .cv-list-heading {display:flex;align-items:center;gap:5px;padding:6px 10px;font-weight:600}
 .cv-shell .cv-row {
