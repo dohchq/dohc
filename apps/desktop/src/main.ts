@@ -631,7 +631,10 @@ import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { syncPauseFor } from "./workspaces/syncPauseFor";
 import { createShareRosters, createHistoryLabels } from "./automations/shareRoster";
 import { listRosterGrants, lookupHistoryAccounts } from "@dohc/automation-executor/roster-listing";
-import { isSoloPersonalLiveReloadAllowed } from "./workspaces/liveReloadPolicy";
+import {
+  checkLiveReloadSourceProvenance,
+  isSoloPersonalLiveReloadAllowed,
+} from "./workspaces/liveReloadPolicy";
 import {
   CollectionAutomations,
   type CollectionAutomationsOptions,
@@ -12391,15 +12394,38 @@ function registerIpcHandlers(): AgentDoors {
         );
       });
     },
-    liveLaunch: ({ workspaceId, appRoot, publicationId, actions, build, after, onSelected }) =>
+    liveLaunch: ({
+      workspaceId,
+      appRoot,
+      publicationId,
+      actions,
+      build,
+      after,
+      baselineRemoteChanges,
+      onSelected,
+    }) =>
       workspaceAuthorities.withOperation(workspaceId, async (operation) => {
         const { workspace, signal } = operation;
         const current = () => operation.assertCurrent();
         // Only a build runs unreviewed source. Going back to the approved app works even once the workspace syncs.
         if (build && !(await liveReloadAllowed(workspaceId)))
           throw new Error(LIVE_RELOAD_UNAVAILABLE);
-        let built: { files: LocalAppPrepared["files"]; sourceRevision: string } | undefined;
+        let built:
+          | { files: LocalAppPrepared["files"]; sourceRevision: string; remoteChanges?: number }
+          | undefined;
         if (build) {
+          const readRemoteChanges = () =>
+            withEngineAdapter(workspace, (adapter) => adapter.remoteChangesApplied()).catch(
+              () => null,
+            );
+          const beforeCaptureRemoteChanges = await readRemoteChanges();
+          current();
+          if (
+            baselineRemoteChanges !== undefined &&
+            beforeCaptureRemoteChanges !== baselineRemoteChanges
+          ) {
+            return { kind: "needs-review" as const, latch: true };
+          }
           const approved = (
             await localDatasetHostFor(workspace, signal)
           ).apps.verificationPublication(publicationId).candidate;
@@ -12434,11 +12460,29 @@ function registerIpcHandlers(): AgentDoors {
           current();
           if (!prepared)
             throw new Error("dohc could not capture this app. Restart dohc and try again.");
+          const afterCaptureRemoteChanges = await readRemoteChanges();
+          current();
           if (!diffAppCapabilities(approved, prepared.candidate).unchanged)
             return { kind: "needs-review" as const };
+          const matchesApproved = prepared.candidate.sourceRevision === approved.sourceRevision;
+          if (
+            checkLiveReloadSourceProvenance({
+              initial: after === undefined,
+              matchesApproved,
+              baselineRemoteChanges,
+              beforeCaptureRemoteChanges,
+              afterCaptureRemoteChanges,
+            }) !== "allow"
+          ) {
+            return { kind: "needs-review" as const, latch: true };
+          }
           if (prepared.candidate.sourceRevision === (after ?? approved.sourceRevision))
-            return { kind: "unchanged" as const };
-          built = { files: prepared.files, sourceRevision: prepared.candidate.sourceRevision };
+            return { kind: "unchanged" as const, remoteChanges: afterCaptureRemoteChanges! };
+          built = {
+            files: prepared.files,
+            sourceRevision: prepared.candidate.sourceRevision,
+            remoteChanges: afterCaptureRemoteChanges!,
+          };
         }
         const launch = await (
           await localAppLauncher(workspace, signal)
@@ -12447,7 +12491,12 @@ function registerIpcHandlers(): AgentDoors {
           ...actions,
           ...(built && { files: built.files }),
         });
-        return { kind: "launched" as const, launch, sourceRevision: built?.sourceRevision };
+        return {
+          kind: "launched" as const,
+          launch,
+          sourceRevision: built?.sourceRevision,
+          ...(built?.remoteChanges !== undefined ? { remoteChanges: built.remoteChanges } : {}),
+        };
       }),
   });
   const publishIntake = createIntakePublication({

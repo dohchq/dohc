@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
 import type { RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { RegistryEntry } from "./registryStore";
-import { grantCanEditFiles, isSoloPersonalLiveReloadAllowed } from "./liveReloadPolicy";
+import {
+  checkLiveReloadSourceProvenance,
+  grantCanEditFiles,
+  isSoloPersonalLiveReloadAllowed,
+} from "./liveReloadPolicy";
 
 type OwnerGrant = Extract<ReachRoster, { kind: "owner" }>["grants"][number];
 const emptyListing: RosterListing = {
@@ -369,5 +373,82 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
         roster: { kind: "shared-view" },
       }),
     ).toBe(false);
+  });
+});
+
+describe("checkLiveReloadSourceProvenance", () => {
+  it("allows pre-existing local diffs when zero remote changes have ever been applied", () => {
+    expect(
+      checkLiveReloadSourceProvenance({
+        initial: true,
+        matchesApproved: false,
+        baselineRemoteChanges: undefined,
+        beforeCaptureRemoteChanges: 0,
+        afterCaptureRemoteChanges: 0,
+      }),
+    ).toBe("allow");
+  });
+
+  it("refuses and latches pre-existing unreviewed diffs when remote changes exist (covering downgraded Edit->View grants and revoked Edit links)", () => {
+    expect(
+      checkLiveReloadSourceProvenance({
+        initial: true,
+        matchesApproved: false,
+        baselineRemoteChanges: undefined,
+        beforeCaptureRemoteChanges: 3,
+        afterCaptureRemoteChanges: 3,
+      }),
+    ).toBe("needs-review-latched");
+  });
+
+  it("allows starting from approved source on a multi-device owner workspace and rebuilding subsequent local edits", () => {
+    expect(
+      checkLiveReloadSourceProvenance({
+        initial: true,
+        matchesApproved: true,
+        baselineRemoteChanges: undefined,
+        beforeCaptureRemoteChanges: 5,
+        afterCaptureRemoteChanges: 5,
+      }),
+    ).toBe("allow");
+    expect(
+      checkLiveReloadSourceProvenance({
+        initial: false,
+        matchesApproved: false,
+        baselineRemoteChanges: 5,
+        beforeCaptureRemoteChanges: 5,
+        afterCaptureRemoteChanges: 5,
+      }),
+    ).toBe("allow");
+  });
+
+  it("refuses and latches if remote changes arrive mid-session, during capture, or cannot be read", () => {
+    expect(
+      checkLiveReloadSourceProvenance({
+        initial: false,
+        matchesApproved: false,
+        baselineRemoteChanges: 5,
+        beforeCaptureRemoteChanges: 6,
+        afterCaptureRemoteChanges: 6,
+      }),
+    ).toBe("needs-review-latched");
+    expect(
+      checkLiveReloadSourceProvenance({
+        initial: false,
+        matchesApproved: false,
+        baselineRemoteChanges: 5,
+        beforeCaptureRemoteChanges: 5,
+        afterCaptureRemoteChanges: 6,
+      }),
+    ).toBe("needs-review-latched");
+    expect(
+      checkLiveReloadSourceProvenance({
+        initial: true,
+        matchesApproved: true,
+        baselineRemoteChanges: undefined,
+        beforeCaptureRemoteChanges: null,
+        afterCaptureRemoteChanges: 0,
+      }),
+    ).toBe("needs-review-latched");
   });
 });

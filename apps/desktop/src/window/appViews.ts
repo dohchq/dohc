@@ -213,14 +213,21 @@ interface AppViewOperation<Workspace> {
 interface Live {
   inputs: Set<string>;
   revision?: string;
+  remoteChangesBaseline?: number;
+  remoteDirty?: boolean;
   timer?: ReturnType<typeof setTimeout>;
   running: boolean;
   again: boolean;
 }
 export type LiveLaunch =
-  | { kind: "launched"; launch: LocalAppLaunchSession; sourceRevision?: string }
-  | { kind: "unchanged" }
-  | { kind: "needs-review" };
+  | {
+      kind: "launched";
+      launch: LocalAppLaunchSession;
+      sourceRevision?: string;
+      remoteChanges?: number;
+    }
+  | { kind: "unchanged"; remoteChanges?: number }
+  | { kind: "needs-review"; latch?: boolean };
 const LIVE_RELOAD_DEBOUNCE_MS = 300;
 interface Entry {
   owner: WebContents;
@@ -388,6 +395,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     actions: AppLaunchActions;
     build: boolean;
     after: string | undefined;
+    baselineRemoteChanges: number | undefined;
     onSelected(paths: readonly string[]): void;
   }): Promise<LiveLaunch>;
   /** Test builds only: a stand-in for DNS and for the connections the network guard opens. */
@@ -771,6 +779,10 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   };
   // A new session gets its own origin and policy, so the tab moves to it rather than changing the running one.
   const relaunch = async (entry: Entry, live: Live, build: boolean) => {
+    if (build && live.remoteDirty) {
+      if (entry.live === live) emit(entry, { kind: "live-needs-review", viewId: entry.viewId });
+      return;
+    }
     const inputs = new Set<string>();
     const result = await dependencies.liveLaunch!({
       workspaceId: entry.workspaceId,
@@ -779,6 +791,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       actions: entry.actions!,
       build,
       after: live.revision,
+      baselineRemoteChanges: live.remoteChangesBaseline,
       // Watched from the moment the build picks them, so a save while it compiles rebuilds again.
       onSelected: (paths) =>
         paths.forEach((path) => {
@@ -789,11 +802,17 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       if (inputs.size) live.inputs = inputs;
     });
     // The tab keeps its running app until a later save fits the approval again, or the owner reviews it.
-    if (result.kind === "needs-review" && entry.live === live)
+    if (result.kind === "needs-review" && entry.live === live) {
+      if (result.latch) live.remoteDirty = true;
       emit(entry, { kind: "live-needs-review", viewId: entry.viewId });
+    }
     // Saved back to what the tab runs, so an earlier error or review no longer applies.
-    if (result.kind === "unchanged" && entry.live === live)
+    if (result.kind === "unchanged" && entry.live === live) {
+      if (live.remoteChangesBaseline === undefined && result.remoteChanges !== undefined) {
+        live.remoteChangesBaseline = result.remoteChanges;
+      }
       emit(entry, { kind: "live-reloaded", viewId: entry.viewId });
+    }
     if (result.kind !== "launched") return;
     const next = result.launch;
     const url = appViewLaunchUrl(next.url);
@@ -801,6 +820,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     if (entry.closed || (build && entry.live !== live) || !url || !guest || guest.isDestroyed()) {
       await next.stop();
       return;
+    }
+    if (build && live.remoteChangesBaseline === undefined && result.remoteChanges !== undefined) {
+      live.remoteChangesBaseline = result.remoteChanges;
     }
     const previous = entry.launch;
     entry.launch = next;

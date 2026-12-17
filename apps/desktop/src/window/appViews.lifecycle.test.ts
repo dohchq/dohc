@@ -1031,6 +1031,67 @@ it("live reload moves the owner's Main tab to a new session for each clean build
   expect(sent()).toContainEqual({ kind: "approval-ended", viewId: "tab" });
 });
 
+it("latches needs-review when remote provenance blocks a live reload session so later local edits cannot bypass review", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  cleanups.push(async () => void vi.useRealTimers());
+  const seenBaselines: Array<number | undefined> = [];
+  const results: LiveLaunch[] = [
+    { kind: "unchanged", remoteChanges: 4 },
+    { kind: "needs-review", latch: true },
+  ];
+  const liveLaunch = vi.fn(
+    async (
+      input: Parameters<NonNullable<Parameters<typeof registerAppViews>[0]["liveLaunch"]>>[0],
+    ) => {
+      seenBaselines.push(input.baselineRemoteChanges);
+      input.onSelected(["app/main.tsx"]);
+      return results.shift() ?? { kind: "unchanged" as const };
+    },
+  );
+  const f = fixture({ liveLaunch, liveReloadAllowed: () => true });
+  const opened = (await f.open("latched", true)) as { url: string };
+  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
+  app.emit(
+    "web-contents-created",
+    {},
+    Object.assign(new EventEmitter(), {
+      id: nextId++,
+      hostWebContents: f.owner,
+      session: f.isolated,
+      getType: () => "webview",
+      isDestroyed: () => false,
+      close: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+      setWebRTCIPHandlingPolicy: vi.fn(),
+      loadURL: vi.fn(async () => {}),
+      navigationHistory: { clear: vi.fn() },
+      debugger: fakeDebugger(),
+    }),
+  );
+
+  await f.invoke({ action: "liveReload", workspaceId: "w", viewId: "latched", on: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(seenBaselines).toEqual([undefined]);
+
+  // First file change triggers a build with baselineRemoteChanges = 4, which latches needs-review.
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(seenBaselines).toEqual([undefined, 4]);
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    kind: "live-needs-review",
+    viewId: "latched",
+  });
+
+  // A subsequent local edit on top of the latched state does not even invoke liveLaunch again.
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(liveLaunch).toHaveBeenCalledTimes(2);
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    kind: "live-needs-review",
+    viewId: "latched",
+  });
+});
+
 it("waits for an in-flight close at the app cap and avoids deadlocking rapid open+close", async () => {
   const f = fixture();
   const makeOp = () => {

@@ -70,3 +70,47 @@ export function isSoloPersonalLiveReloadAllowed(input: {
   if ((roster.formerEditors ?? []).length > 0) return false;
   return true;
 }
+
+/**
+ * Verifies local-edit provenance for a Live Reload build using the engine's
+ * durable `remoteChangesApplied` counter.
+ *
+ * Even if a former editor was downgraded to View or used an Edit link that was
+ * later revoked (and omitted from the share listing), any synced change they
+ * made increments `remoteChangesApplied`. Refusing unreviewed diffs when remote
+ * changes exist, and latching `needs-review` whenever `remoteChangesApplied`
+ * moves during a Live Reload session or capture, guarantees another person's
+ * synced change never builds and runs unreviewed.
+ */
+export function checkLiveReloadSourceProvenance(input: {
+  initial: boolean;
+  matchesApproved: boolean;
+  baselineRemoteChanges: number | undefined;
+  beforeCaptureRemoteChanges: number | null;
+  afterCaptureRemoteChanges: number | null;
+}): "allow" | "needs-review-latched" {
+  const {
+    initial,
+    matchesApproved,
+    baselineRemoteChanges,
+    beforeCaptureRemoteChanges,
+    afterCaptureRemoteChanges,
+  } = input;
+  if (
+    beforeCaptureRemoteChanges === null ||
+    afterCaptureRemoteChanges === null ||
+    !Number.isSafeInteger(beforeCaptureRemoteChanges) ||
+    !Number.isSafeInteger(afterCaptureRemoteChanges) ||
+    beforeCaptureRemoteChanges < 0 ||
+    afterCaptureRemoteChanges !== beforeCaptureRemoteChanges
+  ) {
+    return "needs-review-latched";
+  }
+  if (baselineRemoteChanges !== undefined && beforeCaptureRemoteChanges !== baselineRemoteChanges) {
+    return "needs-review-latched";
+  }
+  if (initial && !matchesApproved && beforeCaptureRemoteChanges > 0) {
+    return "needs-review-latched";
+  }
+  return "allow";
+}
