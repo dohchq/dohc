@@ -26,7 +26,7 @@ interface SitePackageDerivedFactsInput {
   configuredScripts: SiteScripts;
 }
 
-export function preferredBuildOutput(
+function preferredBuildOutput(
   site: Pick<SitePackageDerivedFactsInput, "configuredBuildOutput" | "buildOutputs">,
 ): string | null {
   return site.configuredBuildOutput ?? site.buildOutputs[0] ?? null;

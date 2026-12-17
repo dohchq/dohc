@@ -7,7 +7,6 @@ import { createSettingsIpc } from "./settingsIpc";
 import { settingsOperations } from "./settingsOperations";
 import { registerOperations } from "./operationTable";
 import { OPERATION_TABLES } from "./operationTables";
-import { WorkspaceUiState } from "./bridgeContract";
 import {
   DEFAULT_USER_SETTINGS,
   type DesktopUserSettings,
@@ -15,7 +14,6 @@ import {
 } from "../settings/userSettings";
 import * as userSettingsStore from "../settings/userSettingsStore";
 import * as workspaceSettingsFile from "../workspaces/workspaceSettingsFile";
-import * as uiStateStore from "../workspaces/workspaceUiState";
 import { fakeLocalStateOpens } from "../testing/preparedLocalState";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import {
@@ -36,19 +34,10 @@ import { settingsWithAgent } from "../testing/agentSettings";
 import { deferred } from "../testing/deferred";
 
 const DOCUMENT = "123e4567-e89b-42d3-a456-426614174001";
-const state = WorkspaceUiState.parse({
-  version: 3,
-  activeView: "explorer",
-  sidebarVisible: true,
-  sidebarWidth: 320,
-  editorGroups: [{ id: "main", tabs: [], activeTab: null, size: 1 }],
-  activeEditorGroup: "main",
-});
 const settingsPayload = { settings: DEFAULT_USER_SETTINGS, base: DEFAULT_USER_SETTINGS };
 const workspacePayload = { workspaceId: "workspace-a" };
 const policyPayload = { ...workspacePayload, file: ".dohc/visibility.toml" };
 const patchPayload = { ...workspacePayload, patch: { privacy: { confirmExternalLinks: false } } };
-const uiPayload = { ...workspacePayload, state };
 const localState = fakeLocalStateOpens();
 const settingsRequests = [
   [settingsOperations.getUserSettings.channel, undefined],
@@ -80,10 +69,8 @@ const workspaceRequests = [
   [settingsOperations.getWorkspaceSettings.channel, workspacePayload],
   [settingsOperations.setWorkspaceSettings.channel, patchPayload],
   [settingsOperations.resetWorkspaceSettings.channel, workspacePayload],
-  [settingsOperations.getWorkspaceUiState.channel, workspacePayload],
-  [settingsOperations.setWorkspaceUiState.channel, uiPayload],
 ] as const;
-const requests = [...settingsRequests, ...workspaceRequests.slice(3)];
+const requests = settingsRequests;
 const dispose: Array<() => Promise<void>> = [];
 
 function sender(id: number) {
@@ -277,20 +264,9 @@ describe("registered settings IPC", () => {
     const workspaceReads = vi.spyOn(workspaceSettingsFile, "readWorkspaceSettingsFile");
     const workspaceWrites = vi.spyOn(workspaceSettingsFile, "saveWorkspaceSettingsFile");
     const resets = vi.spyOn(workspaceSettingsFile, "resetWorkspaceSettingsFile");
-    const uiReads = vi.spyOn(uiStateStore, "readUiStateFile");
-    const uiWrites = vi.spyOn(uiStateStore, "writeUiStateFile");
     for (const [channel, payload] of requests)
       await expect(h.invoke(channel, payload, h.first, false)).rejects.toThrow("untrusted");
-    for (const port of [
-      reads,
-      writes,
-      workspaceReads,
-      workspaceWrites,
-      resets,
-      uiReads,
-      uiWrites,
-      h.openPath,
-    ])
+    for (const port of [reads, writes, workspaceReads, workspaceWrites, resets, h.openPath])
       expect(port).not.toHaveBeenCalled();
     expect(h.effects).toEqual([]);
     expect(h.refreshDispatchTray).not.toHaveBeenCalled();
@@ -303,8 +279,6 @@ describe("registered settings IPC", () => {
     const workspaceReads = vi.spyOn(workspaceSettingsFile, "readWorkspaceSettingsFile");
     const workspaceWrites = vi.spyOn(workspaceSettingsFile, "saveWorkspaceSettingsFile");
     const resets = vi.spyOn(workspaceSettingsFile, "resetWorkspaceSettingsFile");
-    const uiReads = vi.spyOn(uiStateStore, "readUiStateFile");
-    const uiWrites = vi.spyOn(uiStateStore, "writeUiStateFile");
     for (const channel of [
       settingsOperations.setUserSettings.channel,
       ...workspaceRequests.map(([channel]) => channel),
@@ -317,13 +291,7 @@ describe("registered settings IPC", () => {
         base: DEFAULT_USER_SETTINGS,
       }),
     ).rejects.toThrow();
-    await expect(
-      h.invoke(settingsOperations.setWorkspaceUiState.channel, {
-        ...uiPayload,
-        state: { ...state, sidebarWidth: -1 },
-      }),
-    ).rejects.toThrow();
-    for (const port of [writes, workspaceReads, workspaceWrites, resets, uiReads, uiWrites])
+    for (const port of [writes, workspaceReads, workspaceWrites, resets])
       expect(port).not.toHaveBeenCalled();
     expect(h.effects).toEqual([]);
   });
@@ -444,7 +412,7 @@ describe("registered settings IPC", () => {
   });
 });
 
-describe("registered workspace settings and UI state", () => {
+describe("registered workspace settings", () => {
   it.each([
     [
       "getWorkspaceSettings",
@@ -460,16 +428,6 @@ describe("registered workspace settings and UI state", () => {
       "resetWorkspaceSettings",
       workspacePayload,
       "Workspace settings reset stopped because this window changed workspaces.",
-    ],
-    [
-      "getWorkspaceUiState",
-      workspacePayload,
-      "UI state read stopped because this window changed workspaces.",
-    ],
-    [
-      "setWorkspaceUiState",
-      uiPayload,
-      "UI state write stopped because this window changed workspaces.",
     ],
   ] as const)(
     "the %s row keeps its exact foreign-workspace refusal",
@@ -547,20 +505,19 @@ describe("registered workspace settings and UI state", () => {
     ).resolves.toMatchObject({ settings: { privacy: { confirmExternalLinks: false } } });
   });
 
-  it("denies a UI-state read from a renderer until its open admits it", async () => {
+  it("denies a workspace settings read from a renderer until its open admits it", async () => {
     const h = await harness();
     const fresh = sender(3);
     dispose.unshift(() => h.sessions.retireAfterCrash(fresh));
-    await uiStateStore.writeUiStateFile(await h.prepareLocalState(), state);
-    const uiReads = vi.spyOn(uiStateStore, "readUiStateFile");
+    const reads = vi.spyOn(workspaceSettingsFile, "readWorkspaceSettingsFile");
     await expect(
-      h.invoke(settingsOperations.getWorkspaceUiState.channel, workspacePayload, fresh),
-    ).rejects.toThrow("UI state read stopped because this window changed workspaces.");
-    expect(uiReads).not.toHaveBeenCalled();
+      h.invoke(settingsOperations.getWorkspaceSettings.channel, workspacePayload, fresh),
+    ).rejects.toThrow("Workspace settings read stopped because this window changed workspaces.");
+    expect(reads).not.toHaveBeenCalled();
     await h.open(fresh, "workspace-a");
     await expect(
-      h.invoke(settingsOperations.getWorkspaceUiState.channel, workspacePayload, fresh),
-    ).resolves.toEqual(state);
+      h.invoke(settingsOperations.getWorkspaceSettings.channel, workspacePayload, fresh),
+    ).resolves.toEqual({ settings: DEFAULT_WORKSPACE_SETTINGS, source: "default" });
   });
 });
 

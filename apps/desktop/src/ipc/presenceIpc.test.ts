@@ -96,7 +96,6 @@ async function harness() {
   const sessions = new RendererWorkspaceSessionOwner<Sender>({
     retirement: createDesktopRendererWorkspaceRetirement({
       engineYDoc: { retireSender: async () => undefined },
-      sitePreviews: { cancelSender: () => undefined, stopWorkspace: async () => undefined },
       workspaceSearch: { disposeSender: async () => undefined },
       presencePolls: {
         disposeSender: (id) => {

@@ -3,9 +3,7 @@ import { join } from "node:path";
 import { CAPABILITIES } from "@dohc/workspace-contracts/capabilities";
 import { describe, expect, it, vi } from "vitest";
 import { workspaceTrustOperations } from "./bridgeContract";
-import { STOP_FAILED_MESSAGE, workspaceTrustHandlers } from "./workspaceTrustIpc";
-import { createSitePreviewLifecycle } from "../workspaces/sitePreviewLifecycle";
-import type { SiteProcessHandle } from "../workspaces/siteRunner";
+import { restrictFailure, workspaceTrustHandlers } from "./workspaceTrustIpc";
 import { createTestScratch } from "../workspaces/testTemp";
 import { createWorkspaceTrust, folderIdentity } from "../workspaces/workspaceTrust";
 
@@ -16,7 +14,6 @@ async function harness(
     answer?: boolean;
     sharedView?: boolean;
     failWrites?: { value: boolean };
-    stop?: () => Promise<void>;
     stopAgents?: (workspaceId: string) => Promise<void>;
     onAsk?: (workspaceId: string) => void;
     onChange?: (workspaceId: string, trusted: boolean) => void;
@@ -39,11 +36,9 @@ async function harness(
       await writeFile(path, text);
     },
   });
-  const lifecycle = createSitePreviewLifecycle({ allowOrigin: () => () => undefined });
   let current = true;
   const operation = {
     workspace,
-    state: { sitePreviews: lifecycle },
     assertCurrent: () => {
       if (!current) throw new Error("Open this workspace to trust it.");
     },
@@ -57,9 +52,6 @@ async function harness(
     identify: folderIdentity,
     isSharedView: () => input.sharedView ?? false,
     confirm,
-    stopAppCommands: (held) =>
-      input.stop?.() ??
-      held.state.sitePreviews.stopWorkspace(held.workspace.workspaceId, { rejectOnFailure: true }),
     stopAgents: input.stopAgents ?? (async () => undefined),
     ...(input.onAsk || input.asked
       ? {
@@ -81,7 +73,6 @@ async function harness(
     file,
     scratch,
     workspace,
-    lifecycle,
     confirm,
     notified,
     context,
@@ -97,33 +88,6 @@ async function harness(
   };
 }
 
-function devServer(
-  h: Awaited<ReturnType<typeof harness>>,
-  stop: () => Promise<void>,
-): Promise<unknown> {
-  const handle: SiteProcessHandle = {
-    url: "http://127.0.0.1:43210/",
-    command: "node",
-    args: ["server.js"],
-    cwd: h.workspace.rootPath,
-    logs: () => [],
-    onExit: () => undefined,
-    stop,
-    stillRunning: async () => [],
-  };
-  return h.lifecycle.acquire({
-    holderId: "tab",
-    senderId: 1,
-    workspaceId: "trip",
-    versionId: "main",
-    siteRoot: "portal",
-    mode: "dev",
-    restart: false,
-    isCurrent: () => true,
-    prepare: async () => async () => ({ handle, result: { logs: [] } }),
-  });
-}
-
 describe("main's workspace trust operations", () => {
   it("trusts only the folder the person was asked about, not one put at its path while the dialog was open", async () => {
     const h = await harness();
@@ -137,28 +101,22 @@ describe("main's workspace trust operations", () => {
     expect(h.notified).toEqual([]);
   });
 
-  it("reports a stop that failed, keeps the workspace restricted, and stops it on Try again", async () => {
-    const h = await harness({ answer: true });
-    await h.request();
+  it("reports an agent stop that failed, keeps the workspace restricted, and stops it on Try again", async () => {
     let failStop = true;
-    const stop = vi.fn(async () => {
+    const stopAgents = vi.fn(async () => {
       if (failStop) throw new Error("access denied");
     });
-    await devServer(h, stop);
+    const h = await harness({ answer: true, stopAgents });
+    await h.request();
 
-    await expect(h.restrict()).rejects.toThrow(STOP_FAILED_MESSAGE);
+    await expect(h.restrict()).rejects.toThrow(restrictFailure(true, false)!);
     expect(await h.trust.isTrusted(h.workspace)).toBe(false);
     expect(h.notified.at(-1)).toEqual(["trip", false]);
-    expect(
-      h.lifecycle.status({ workspaceId: "trip", versionId: "main", siteRoot: "portal" }).running,
-    ).toBe(true);
 
     failStop = false;
     await expect(h.restrict()).resolves.toEqual({ workspaceId: "trip", trusted: false });
-    expect(stop).toHaveBeenCalledTimes(2);
-    expect(
-      h.lifecycle.status({ workspaceId: "trip", versionId: "main", siteRoot: "portal" }).running,
-    ).toBe(false);
+    expect(stopAgents).toHaveBeenCalledTimes(2);
+    expect(stopAgents).toHaveBeenCalledWith("trip");
   });
 
   it("trusts a workspace only when the person chooses Trust workspace in main's dialog", async () => {
@@ -209,45 +167,25 @@ describe("main's workspace trust operations", () => {
     expect(await h.trust.isTrusted(h.workspace)).toBe(false);
   });
 
-  it("stops the workspace's running dev server when the person turns Restricted Mode back on", async () => {
-    const h = await harness({ answer: true });
+  it("stops the workspace's running agents and saves revocation when turning Restricted Mode back on", async () => {
+    const failWrites = { value: false };
+    const stopAgents = vi.fn(async () => undefined);
+    const h = await harness({ answer: true, stopAgents, failWrites });
     await h.request();
-    const stop = vi.fn(async () => undefined);
-    const handle: SiteProcessHandle = {
-      url: "http://127.0.0.1:43210/",
-      command: "node",
-      args: ["server.js"],
-      cwd: h.workspace.rootPath,
-      logs: () => [],
-      onExit: () => undefined,
-      stop,
-      stillRunning: async () => [],
-    };
-    await h.lifecycle.acquire({
-      holderId: "tab",
-      senderId: 1,
-      workspaceId: "trip",
-      versionId: "main",
-      siteRoot: "portal",
-      mode: "dev",
-      restart: false,
-      isCurrent: () => true,
-      prepare: async () => async () => ({ handle, result: { logs: [] } }),
-    });
-    expect(
-      h.lifecycle.status({ workspaceId: "trip", versionId: "main", siteRoot: "portal" }).running,
-    ).toBe(true);
 
     await expect(h.restrict()).resolves.toEqual({ workspaceId: "trip", trusted: false });
 
-    expect(stop).toHaveBeenCalledTimes(1);
-    expect(
-      h.lifecycle.status({ workspaceId: "trip", versionId: "main", siteRoot: "portal" }).running,
-    ).toBe(false);
+    expect(stopAgents).toHaveBeenCalledTimes(1);
+    expect(stopAgents).toHaveBeenCalledWith("trip");
     expect(await h.trust.isTrusted(h.workspace)).toBe(false);
     expect(h.notified).toEqual([
       ["trip", true],
       ["trip", false],
     ]);
+
+    await h.request();
+    failWrites.value = true;
+    await expect(h.restrict()).rejects.toThrow(restrictFailure(false, true)!);
+    expect(await h.trust.isTrusted(h.workspace)).toBe(false);
   });
 });

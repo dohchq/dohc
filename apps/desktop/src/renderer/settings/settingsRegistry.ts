@@ -90,7 +90,7 @@ export const SETTINGS_SECTIONS = [
       "shortcut",
       "shortcuts",
       "keys",
-      ...shownShortcutNames(desktop?.platform, desktop?.devTools ?? false),
+      ...shownShortcutNames(desktop?.platform),
     ],
     Icon: Keyboard,
   },

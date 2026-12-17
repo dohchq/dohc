@@ -5,13 +5,9 @@ import { createTestScratch } from "./testTemp";
 import {
   listSitePackages as listKnownSitePackages,
   requireExactSiteRoot,
-  sharedStaticEntryRelativeToSite,
   shareMountRootForSite,
   type SitePackageInfo,
-  staticPreviewOwnerFiles,
-  staticPreviewTargetForSite,
 } from "./sitePackage";
-import { startStaticSitePreview } from "./siteRunner";
 import { listFiles } from "./workspaceFiles";
 import { createOwnedSiteCatalog } from "./ownedSiteCatalog";
 import { createOwnedWorkspaceReadPort } from "./ownedWorkspaceReadPort";
@@ -125,50 +121,6 @@ describe("shareMountRootForSite", () => {
     expect(manifestOf(site)?.assets).not.toContain(
       "shared-with-me/alex/portal/dist/alternate.html",
     );
-    expect(sharedStaticEntryRelativeToSite(site!)).toBe("dist/index.html");
-    expect(staticPreviewTargetForSite(site!)).toEqual({
-      root: "shared-with-me/alex/portal/dist",
-      entry: "index.html",
-    });
-    const sharedViewSite = {
-      ...site!,
-      root: "portal",
-      entryPath: "portal/index.html",
-      packagePath: "portal/package.json",
-      sourceFiles: site!.sourceFiles.map((path) =>
-        path.replace("shared-with-me/alex/portal", "portal"),
-      ),
-      authority: { kind: "workspace" as const },
-    };
-    expect(staticPreviewTargetForSite(sharedViewSite)).toEqual({
-      root: "portal",
-      entry: "index.html",
-    });
-    expect(staticPreviewTargetForSite(sharedViewSite, { sharedView: true })).toEqual({
-      root: "portal/dist",
-      entry: "index.html",
-    });
-    const target = staticPreviewTargetForSite(site!);
-    const ownerFiles = staticPreviewOwnerFiles(site!, target);
-    expect(ownerFiles.has("index.html")).toBe(true);
-    expect(ownerFiles.has("recipient-only.js")).toBe(false);
-    const preview = await startStaticSitePreview(root, target.root, {
-      authority: site!.authority,
-      entry: target.entry ?? undefined,
-    });
-    try {
-      await expect(fetch(preview.url).then((response) => response.text())).resolves.toContain(
-        "/assets/main.js",
-      );
-    } finally {
-      await preview.stop();
-    }
-    expect(
-      sharedStaticEntryRelativeToSite({
-        ...site!,
-        sourceFiles: site!.sourceFiles.filter((path) => !path.endsWith("dist/index.html")),
-      }),
-    ).toBeNull();
   });
 });
 
@@ -185,7 +137,7 @@ describe("listSitePackages", () => {
     expect(await listKnownSitePackages(root, { files: [] })).toEqual([]);
   });
 
-  it("serves a configured subdirectory entry from its containing directory", async () => {
+  it("resolves a configured subdirectory entry's relative assets from its containing directory", async () => {
     await mkdir(join(root, "public", "assets"), { recursive: true });
     await writeFile(
       join(root, "dohc.json"),
@@ -198,22 +150,11 @@ describe("listSitePackages", () => {
     await writeFile(join(root, "public", "assets", "app.js"), "window.ready = true;");
     const site = (await listSitePackages(root)).find((candidate) => candidate.root === ".");
     if (!site) throw new Error("Expected the configured root site.");
-    const target = staticPreviewTargetForSite(site);
-    const preview = await startStaticSitePreview(root, target.root, {
-      authority: site.authority,
-      entry: target.entry ?? undefined,
-    });
-    let assetStatus = 0;
-    try {
-      assetStatus = await fetch(new URL("/assets/app.js", preview.url)).then(
-        (response) => response.status,
-      );
-    } finally {
-      await preview.stop();
-    }
 
-    expect.soft(target).toEqual({ root: "public", entry: "index.html" });
-    expect.soft(assetStatus).toBe(200);
+    expect(manifestOf(site)).toEqual({
+      entryPath: "public/index.html",
+      assets: ["public/assets/app.js"],
+    });
   });
 
   it("returns static and package sites with inferred scripts and manager", async () => {

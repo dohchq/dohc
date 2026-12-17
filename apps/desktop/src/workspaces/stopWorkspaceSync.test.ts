@@ -24,7 +24,6 @@ import { idleObservation } from "./workspaceActivity.testSupport";
 import { createTestScratch } from "./testTemp";
 import { deferred } from "../testing/deferred";
 import { assertSyncEnrollmentCredentials } from "./chatRelayIdentity";
-import type { AgentRunStateEvent } from "../ipc/bridgeContract";
 import type { ActiveAgentRun } from "../agents/activeAgentRun";
 import type { WorkspaceObservationCallbacks } from "./workspaceFileObservation";
 
@@ -92,7 +91,6 @@ async function fixture(synced = true, collectionsWaiting = false) {
   const watcherStop = vi.fn(async () => {
     steps.push("watcher-stop");
   });
-  const runStates: AgentRunStateEvent[] = [];
   const captureRuns: ReturnType<typeof vi.fn<(run: ActiveAgentRun | null) => Promise<void>>>[] = [];
   const capturedWrites: (ActiveAgentRun | null)[] = [];
   let observation!: WorkspaceObservationCallbacks;
@@ -116,7 +114,6 @@ async function fixture(synced = true, collectionsWaiting = false) {
       reads.push(read);
       return read;
     },
-    onAgentRunState: (event) => runStates.push(event),
     observationFor: (_workspace, callbacks) => {
       observation = callbacks;
       return { ...idleObservation(workspace, callbacks), stop: watcherStop };
@@ -236,7 +233,6 @@ async function fixture(synced = true, collectionsWaiting = false) {
     operation,
     cleanupFailed,
     person,
-    runStates,
     captureRuns,
     capturedWrites,
     openActivity,
@@ -262,8 +258,7 @@ describe("stop one workspace's sync", () => {
     await h.service.claimAgentRun(h.workspace, h.state, run);
     try {
       await h.stop(h.operation());
-      expect(h.service.agentRunState(h.workspace, h.state).active).toBe(true);
-      expect(h.runStates.map((event) => event.active)).toEqual([true]);
+      expect(h.service.hasAgentRun(h.state)).toBe(true);
       expect(h.service.agentRunSlot(h.state)).toEqual({ run, secret: null });
       const collectionRun = h.service.agentRun(h.state);
       expect(collectionRun).toEqual(run);
@@ -279,7 +274,7 @@ describe("stop one workspace's sync", () => {
         }),
       ).toBe(false);
       await h.service.clearAgentRun(h.state, run.agentRunId);
-      expect(h.service.agentRunState(h.workspace, h.state).active).toBe(false);
+      expect(h.service.hasAgentRun(h.state)).toBe(false);
       expect(h.service.agentRunSlot(h.state)).toBeNull();
       expect(h.service.agentRun(h.state)).toBeNull();
     } finally {

@@ -1,6 +1,4 @@
-import { z } from "zod";
-
-export const LAST_SEEN_FORMAT_VERSION = 1 as const;
+const LAST_SEEN_FORMAT_VERSION = 1 as const;
 const LAST_SEEN_MAX_OBJECTS = 128;
 // Fits every valid workspace path (up to IPC's 4096-char ceiling) plus the longest object prefix.
 const LAST_SEEN_MAX_KEY_CHARS = 4_128;
@@ -111,32 +109,6 @@ export const markWorkspaceSeen = (
     maxAtMs,
   );
 
-export const markObjectSeen = (
-  c: WorkspaceLastSeenCursor | null,
-  key: string,
-  atMs: number,
-  maxAtMs?: number,
-) =>
-  compactLastSeenCursor(
-    c?.workspaceSeenAtMs ?? 0,
-    [
-      ...(c ? Object.entries(c.objects) : []),
-      ...(isValidLastSeenKey(key) ? [[key, clampTs(atMs, maxAtMs)] as const] : []),
-    ],
-    maxAtMs,
-  );
-
-export function cursorsEqual(
-  left: WorkspaceLastSeenCursor | null,
-  right: WorkspaceLastSeenCursor | null,
-): boolean {
-  if (left === right) return true;
-  if (!left || !right || left.workspaceSeenAtMs !== right.workspaceSeenAtMs) return false;
-  const lk = Object.keys(left.objects);
-  if (lk.length !== Object.keys(right.objects).length) return false;
-  return lk.every((k) => Object.hasOwn(right.objects, k) && left.objects[k] === right.objects[k]);
-}
-
 export function parseWorkspaceLastSeenCursor(
   raw: unknown,
 ): { ok: true; cursor: WorkspaceLastSeenCursor } | { ok: false; reason: string } {
@@ -201,19 +173,3 @@ export function parseWorkspaceLastSeenCursor(
   }
   return { ok: true, cursor: compactLastSeenCursor(rec.workspaceSeenAtMs, validated) };
 }
-
-export const LastSeenObjectKeySchema = z
-  .string()
-  .min(1)
-  .max(LAST_SEEN_MAX_KEY_CHARS)
-  .refine(isValidLastSeenKey, "Invalid last-seen object key.");
-
-export const WorkspaceLastSeenCursorSchema = z.custom<WorkspaceLastSeenCursor>(
-  (value) => parseWorkspaceLastSeenCursor(value).ok,
-  {
-    error: (issue) => {
-      const parsed = parseWorkspaceLastSeenCursor(issue.input);
-      return parsed.ok ? "Invalid last-seen cursor." : parsed.reason;
-    },
-  },
-);

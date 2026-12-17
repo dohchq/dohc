@@ -201,8 +201,8 @@ function fixture(configure?: (dependencies: Dependencies) => void) {
       stopSearch: vi.fn(async () => {
         log.push("search-stop");
       }),
-      stopSitePreviews: vi.fn(async () => {
-        log.push("site-previews-stop");
+      stopVisualPreviews: vi.fn(async () => {
+        log.push("visual-previews-stop");
       }),
       removeMarkedCopies: vi.fn(async () => {
         log.push("marked-copies-remove");
@@ -462,7 +462,7 @@ describe("desktop shutdown", () => {
       notices: deferred(),
       automationWakes: deferred(),
       search: deferred(),
-      sitePreviews: deferred(),
+      visualPreviews: deferred(),
       dispatch: deferred(),
       ydoc: deferred(),
       integration: deferred(),
@@ -476,7 +476,7 @@ describe("desktop shutdown", () => {
       d.shutdown.stopNoticeRefusals = vi.fn(() => gates.notices.promise);
       d.shutdown.stopAutomationWakes = vi.fn(() => gates.automationWakes.promise);
       d.shutdown.stopSearch = () => gates.search.promise;
-      d.shutdown.stopSitePreviews = () => gates.sitePreviews.promise;
+      d.shutdown.stopVisualPreviews = () => gates.visualPreviews.promise;
       d.services.dispatch.stop = () => gates.dispatch.promise;
       d.shutdown.settleYDocs = () => gates.ydoc.promise;
       d.shutdown.stopAgentIntegration = () => {
@@ -515,7 +515,7 @@ describe("desktop shutdown", () => {
     gates.dispatch.resolve();
     await cliStarted.promise;
     gates.search.resolve();
-    gates.sitePreviews.resolve();
+    gates.visualPreviews.resolve();
     gates.integration.resolve();
     gates.cli.resolve();
     await vi.advanceTimersByTimeAsync(0);

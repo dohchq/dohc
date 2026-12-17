@@ -25,6 +25,12 @@ export const RETIRED_CAPABILITY_IDS: readonly string[] = [
   "workspace.example.create",
   "workspace.example.add",
   "workspace.example.approve",
+  "workspace.ui.read",
+  "workspace.ui.write",
+  "workspace.last.seen.read",
+  "workspace.last.seen.write",
+  "app.recognition.read",
+  "agent.run.state.read",
 ];
 
 export interface CapabilityMetadata {
@@ -140,14 +146,6 @@ const LISTED_CAPABILITIES = {
   "settings.workspace.read": capability("Read the admitted workspace's settings."),
   "settings.workspace.write": capability("Save a patch to the admitted workspace's settings."),
   "settings.workspace.reset": capability("Reset the admitted workspace's settings."),
-  "workspace.ui.read": capability("Read saved workbench state for the admitted workspace."),
-  "workspace.ui.write": capability("Save workbench state for the admitted workspace."),
-  "workspace.last.seen.read": capability(
-    "Read when this person last viewed the admitted workspace or its objects.",
-  ),
-  "workspace.last.seen.write": capability(
-    "Record when this person viewed the admitted workspace or an object in it.",
-  ),
   "file.create": capability("Create a workspace file, optionally refusing an existing path."),
   "file.zip.export": capability("Export workspace files to a user-selected zip archive."),
   "document.file.export": capability("Export supplied document content to a user-selected file."),
@@ -392,7 +390,6 @@ const LISTED_CAPABILITIES = {
     "Retry saving protected files that wait on the workspace secret key.",
   ),
   "file.observation.retry": capability("Retry reading a workspace's file changes."),
-  "app.recognition.read": capability("Read folder app recognition for contextual offers."),
   "version.list": capability("List workspace versions.", {
     mcp: { owner: ["dohc_list_versions"] },
   }),
@@ -492,9 +489,6 @@ const LISTED_CAPABILITIES = {
   "chat.dispatch.pause.switch": capability("Pause or resume agent replies on this computer."),
   "chat.wakes.retry": capability(
     "Try again to start this computer's agents for messages from your phone.",
-  ),
-  "agent.run.state.read": capability(
-    "Read whether this computer's agent is working in this workspace.",
   ),
   "agent.run.retry": capability(
     "Run an agent's stopped request in a conversation again, as Try again does.",

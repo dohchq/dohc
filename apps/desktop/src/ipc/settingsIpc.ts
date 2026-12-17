@@ -1,11 +1,7 @@
 import { agentKeyForGroup, agentColorChanges } from "../workspaces/actorPresentation";
 import type { AgentColorChangedEvent } from "./bridgeContract";
 import { join } from "node:path";
-import {
-  DesktopUserSettingsResult,
-  WorkspaceSettingsResult,
-  GetWorkspaceUiStateResult,
-} from "./bridgeContract";
+import { DesktopUserSettingsResult, WorkspaceSettingsResult } from "./bridgeContract";
 import type { settingsOperations } from "./settingsOperations";
 import type { OperationHandlers } from "./operationTable";
 import {
@@ -41,7 +37,6 @@ import {
   saveWorkspaceSettingsFile,
   workspaceSettingsPath,
 } from "../workspaces/workspaceSettingsFile";
-import { readUiStateFile, writeUiStateFile } from "../workspaces/workspaceUiState";
 import { workspacePolicyFilePath } from "../workspaces/workspaceEnginePolicyFile";
 import { nextZoomLevel } from "../window/windowZoom";
 
@@ -385,24 +380,6 @@ export function createSettingsIpc<
 
     resetWorkspaceSettings: async (_input, { operation }) =>
       WorkspaceSettingsResult.parse(await resetWorkspaceSettingsFile(operation.workspace)),
-
-    // Per-workspace workbench UI state (.dohc/local/ui-state.json). The
-    // renderer cannot write .dohc through writeWorkspaceText (reserved path),
-    // so this narrow pair is the only writer. Both directions are zod-bounded;
-    // a corrupt/foreign on-disk file reads as null ("no saved state"), never
-    // an error. A Windows read without the engine's open, or of a file another
-    // program keeps busy, is refused, and the renderer then saves nothing
-    // until a later read works. A write is refused unless the engine's
-    // current open of the workspace prepared .dohc/local.
-    getWorkspaceUiState: async (_input, { operation }) => {
-      const parsed = GetWorkspaceUiStateResult.safeParse(
-        await readUiStateFile(operation.workspace.rootPath),
-      );
-      return parsed.success ? parsed.data : null;
-    },
-
-    setWorkspaceUiState: async (input, { operation }) =>
-      writeUiStateFile(operation.workspace, input.state),
   } satisfies OperationHandlers<typeof settingsOperations, Event, Operation>;
 
   return {

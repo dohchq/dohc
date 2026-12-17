@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { projectTreePath } from "./file-tree-optimistic";
-import { SetWorkspaceUiStatePayload } from "../../ipc/bridgeContract";
 import {
   parseTab,
   TAB_KINDS,
@@ -15,7 +14,6 @@ import {
   defaultWorkbenchState,
   fitWorkbenchSidebars,
   DEFAULT_EDITOR_GROUP_ID,
-  ABOUT_MAX_WIDTH,
   CHATS_TAB_PATH,
   chatTabPath,
   momentDiffTabPath,
@@ -25,22 +23,12 @@ import {
   openMomentDiff,
   openTab,
   openTabBeside,
-  parseUiState,
   pruneMissingRestoredTabs,
-  serializeUiState,
-  MAX_DIRECT_NAMES,
-  setSidebarWidth,
-  setAboutWidth,
-  setView,
-  SIDEBAR_MIN_WIDTH,
-  toggleAbout,
   MAX_OPEN_RECORD_CHARS,
   MAX_OPEN_TABS,
-  MAX_COLLECTION_VIEWS,
   mergeSavedTabs,
   setCollectionOpenRecord,
   setRecordPanelWidth,
-  RECORD_PANEL_DEFAULT_WIDTH,
   recordClosedTabs,
   reorderEditorGroup,
   remapClosedTabs,
@@ -58,12 +46,6 @@ import {
 
 function withTabs(...paths: string[]): WorkbenchState {
   return paths.reduce((state, path) => openTab(state, path), defaultWorkbenchState());
-}
-
-// The tabs each group showed before are not saved, so a restored state has none.
-function unsaved(state: WorkbenchState): WorkbenchState {
-  const editorGroups = state.editorGroups.map(({ previous: _previous, ...group }) => group);
-  return { ...state, editorGroups: editorGroups as WorkbenchState["editorGroups"] };
 }
 
 describe("openTabBeside", () => {
@@ -169,14 +151,6 @@ describe("tabs", () => {
       kind: "chat",
       target: { kind: "channel", id: "channel/with spaces" },
     });
-    const restored = parseUiState(serializeUiState(state));
-    expect(allTabs(restored).map((tab) => tab.path)).toEqual(allTabs(state).map((tab) => tab.path));
-    expect(
-      SetWorkspaceUiStatePayload.safeParse({
-        workspaceId: "workspace",
-        state: serializeUiState(state),
-      }).success,
-    ).toBe(true);
   });
 
   it.each([
@@ -296,7 +270,6 @@ describe("tabs", () => {
     // A tab closed since is skipped for the one shown before it.
     const skipped = closeTab(followed, DEFAULT_EDITOR_GROUP_ID, "a.md");
     expect(activeTabPath(closeTab(skipped, DEFAULT_EDITOR_GROUP_ID, "e.md"))).toBe("b.md");
-    expect(serializeUiState(followed).editorGroups[0]).not.toHaveProperty("previous");
   });
 
   it("returns to the tab shown before through a rename and a tab moved in", () => {
@@ -364,159 +337,16 @@ describe("mergeSavedTabs (Restore tabs)", () => {
   });
 });
 
-describe("ui-state persistence round-trip", () => {
-  it("restores Apps tabs and drops tabs from genuinely removed surfaces", () => {
+describe("tab path classification", () => {
+  it("classifies app, removed, graph, and ordinary file paths", () => {
     const sitePath = siteTabPath("client-portal");
     const removedPath = "tab://retired-dashboard/client-portal";
-    const restored = parseUiState({
-      ...serializeUiState(withTabs("notes/a.md")),
-      editorGroups: [
-        {
-          id: DEFAULT_EDITOR_GROUP_ID,
-          tabs: ["notes/a.md", sitePath, removedPath],
-          activeTab: sitePath,
-          size: 1,
-        },
-      ],
-    });
 
-    expect(allTabs(restored).map((tab) => tab.path)).toEqual(["notes/a.md", sitePath]);
-    expect(restored.editorGroups[0]!.activeTab).toBe(sitePath);
     expect(parseTab(sitePath).kind).toBe("site");
     expect(parseTab(removedPath).kind).toBe("removed");
     expect(parseTab(GRAPH_TAB_PATH).kind).toBe("graph");
     expect(parseTab("notes/tab://app/a.md").kind).toBe("file");
     expect(parseTab("notes/a.md").kind).toBe("file");
-  });
-
-  it("serialize → parse restores the workbench state", () => {
-    let state = withTabs("notes/a.md", "notes/b.md");
-    state = moveTabToNewGroup(state, DEFAULT_EDITOR_GROUP_ID, "notes/b.md", "right");
-    state = openTab(state, "notes/a.md", "right");
-    state = resizeEditorGroups(state, DEFAULT_EDITOR_GROUP_ID, "right", 0.35);
-    state = setView(state, "search");
-    state = setSidebarWidth(state, 333);
-    state = setAboutWidth(state, 444);
-    state = toggleAbout(state);
-    expect(parseUiState(serializeUiState(state))).toEqual(unsaved(state));
-  });
-
-  it("repairs groups field by field and normalizes positive sizes", () => {
-    const state = parseUiState({
-      version: 3,
-      sidebarWidth: 5,
-      aboutWidth: 9999,
-      editorGroups: [
-        {
-          id: "left",
-          tabs: ["a.md", "a.md", 42, "", "b.md"],
-          activeTab: "missing.md",
-          size: 3,
-        },
-        {
-          id: "right",
-          tabs: ["b.md", "c.md"],
-          activeTab: "c.md",
-          size: -1,
-        },
-        { id: "left", tabs: ["ignored.md"], activeTab: "ignored.md", size: 1 },
-      ],
-      activeEditorGroup: "missing",
-    });
-    expect(state.sidebarWidth).toBe(SIDEBAR_MIN_WIDTH);
-    expect(state.aboutWidth).toBe(ABOUT_MAX_WIDTH);
-    expect(state.editorGroups.map((group) => group.id)).toEqual(["left", "right"]);
-    expect(state.editorGroups[0].tabs.map((tab) => tab.path)).toEqual(["a.md", "b.md"]);
-    expect(state.editorGroups[0].activeTab).toBe("a.md");
-    expect(state.editorGroups[1].tabs.map((tab) => tab.path)).toEqual(["b.md", "c.md"]);
-    expect(state.editorGroups[1].activeTab).toBe("c.md");
-    expect(state.editorGroups.map((group) => group.size)).toEqual([0.75, 0.25]);
-    expect(state.activeEditorGroup).toBe("left");
-  });
-
-  it("parse stops collecting tabs at the total cap across adversarial groups", () => {
-    // 100k entries, junk interleaved: the collector must stop once it has
-    // MAX_OPEN_TABS valid group-local paths (never filter/dedupe the whole array)
-    // and keep the first valid entries in order.
-    const huge: unknown[] = [];
-    for (let i = 0; i < 100_000; i++) {
-      huge.push(42, "", `f${i}.md`, `f${i}.md`);
-    }
-    const state = parseUiState({
-      version: 3,
-      editorGroups: [
-        { id: "left", tabs: huge, activeTab: "f0.md", size: 1 },
-        { id: "right", tabs: ["too-late.md"], activeTab: "too-late.md", size: 1 },
-      ],
-      activeEditorGroup: "left",
-    });
-    expect(allTabs(state)).toHaveLength(MAX_OPEN_TABS);
-    expect(allTabs(state)[0].path).toBe("f0.md");
-    expect(allTabs(state)[MAX_OPEN_TABS - 1].path).toBe(`f${MAX_OPEN_TABS - 1}.md`);
-    expect(activeTabPath(state)).toBe("f0.md");
-  });
-});
-
-describe("direct tab names", () => {
-  const ann = "https://server#https://relay#ann";
-  const alice = chatTabPath({ kind: "dm", id: "c-alice" });
-
-  it("parse drops foreign entries, names without a tab, and entries past the cap", () => {
-    const serialized = serializeUiState(withTabs(alice));
-    expect(
-      parseUiState({
-        ...serialized,
-        directNames: {
-          "c-alice": { account: ann, name: "Alice Moreno" },
-          "c-lee": { account: ann, name: "Lee Park" },
-        },
-      }).directNames,
-    ).toEqual({ "c-alice": { account: ann, name: "Alice Moreno" } });
-    for (const entry of [
-      { account: ann },
-      { account: "", name: "A" },
-      { account: ann, name: "x".repeat(201) },
-      "Alice",
-    ]) {
-      expect(
-        parseUiState({ ...serialized, directNames: { "c-alice": entry } }).directNames,
-      ).toEqual({});
-    }
-    expect(
-      parseUiState({ ...serialized, directNames: { "c alice": { account: ann, name: "A" } } })
-        .directNames,
-    ).toEqual({});
-    const paths: string[] = [];
-    const flood: Record<string, unknown> = {};
-    for (let i = 0; i < MAX_DIRECT_NAMES + 20; i++) {
-      flood[`c-${i}`] = { account: ann, name: `Person ${i}` };
-      paths.push(chatTabPath({ kind: "dm", id: `c-${i}` }));
-    }
-    const restored = parseUiState({ ...serializeUiState(withTabs(...paths)), directNames: flood });
-    expect(Object.keys(restored.directNames).length).toBeLessThanOrEqual(MAX_DIRECT_NAMES);
-  });
-});
-
-describe("collection views", () => {
-  it("parse drops foreign entries and stops collecting at the cap", () => {
-    const serialized = serializeUiState(defaultWorkbenchState());
-    expect(parseUiState({ ...serialized, collectionViews: ["Board"] }).collectionViews).toEqual({});
-    expect(
-      parseUiState({
-        ...serialized,
-        collectionViews: {
-          tasks: 3,
-          "": "Board",
-          ok: "Board",
-          huge: "x".repeat(5000),
-        },
-      }).collectionViews,
-    ).toEqual({ ok: "Board" });
-    const flood: Record<string, string> = {};
-    for (let i = 0; i < MAX_COLLECTION_VIEWS + 50; i++) flood[`c-${i}`] = "Board";
-    expect(
-      Object.keys(parseUiState({ ...serialized, collectionViews: flood }).collectionViews),
-    ).toHaveLength(MAX_COLLECTION_VIEWS);
   });
 });
 
@@ -596,7 +426,7 @@ describe("the record a Collection tab shows open, and the record panel's width",
     "123e4567-e89b-42d3-a456-426614174002",
   );
 
-  it("stores no record whose key is longer than a saved layout takes, so the layout still saves", () => {
+  it("stores no record whose key is longer than MAX_OPEN_RECORD_CHARS", () => {
     // A Data record's key is its id as JSON. An id of 1024 control characters is 6146 characters there.
     const long = JSON.stringify("\u0001".repeat(1024));
     expect(long.length).toBeGreaterThan(MAX_OPEN_RECORD_CHARS);
@@ -605,36 +435,11 @@ describe("the record a Collection tab shows open, and the record panel's width",
     state = setCollectionOpenRecord(state, data, long);
     expect(state.openRecords).toEqual({});
     expect(setCollectionOpenRecord(state, data, long)).toBe(state);
-    expect(
-      SetWorkspaceUiStatePayload.safeParse({
-        workspaceId: "workspace-a",
-        state: serializeUiState(state),
-      }).success,
-    ).toBe(true);
     const longest = "x".repeat(MAX_OPEN_RECORD_CHARS);
     state = setCollectionOpenRecord(state, data, longest);
     expect(state.openRecords).toEqual({ [data]: longest });
-    expect(
-      SetWorkspaceUiStatePayload.safeParse({
-        workspaceId: "workspace-a",
-        state: serializeUiState(state),
-      }).success,
-    ).toBe(true);
-  });
-
-  it("survives a restart through the saved layout, for tabs that restore", () => {
-    let state = setCollectionOpenRecord(withTabs(data, "a.md"), data, "7");
     state = setRecordPanelWidth(state, 512);
-    const saved = serializeUiState(state);
-    expect(
-      SetWorkspaceUiStatePayload.safeParse({ workspaceId: "workspace-a", state: saved }).success,
-    ).toBe(true);
-    const restored = parseUiState(JSON.parse(JSON.stringify(saved)));
-    expect(restored.openRecords).toEqual({ [data]: "7" });
-    expect(restored.recordPanelWidth).toBe(512);
-    const { openRecords: _records, recordPanelWidth: _width, ...before } = saved;
-    expect(parseUiState(before).openRecords).toEqual({});
-    expect(parseUiState(before).recordPanelWidth).toBe(RECORD_PANEL_DEFAULT_WIDTH);
+    expect(state.recordPanelWidth).toBe(512);
   });
 });
 

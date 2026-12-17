@@ -27,8 +27,6 @@ import {
   ResolveWorkspaceVersionConflictPayload,
   SwitchWorkspaceVersionPayload,
   ListSitesResult,
-  StartSitePreviewPayload,
-  StartSitePreviewResult,
   SetUserSettingsPayload,
   SetWorkspaceSettingsPayload,
   EngineYDocRemoteUpdateEvent,
@@ -943,88 +941,6 @@ describe("site IPC contract", () => {
         ],
       }).success,
     ).toBe(false);
-  });
-
-  it("rejects unknown preview modes and non-local preview URLs", () => {
-    expect(
-      StartSitePreviewPayload.safeParse({
-        workspaceId: "ws-sites",
-        siteRoot: "site",
-        mode: "native",
-      }).success,
-    ).toBe(false);
-    expect(
-      StartSitePreviewResult.safeParse({
-        siteRoot: "site",
-        mode: "static",
-        url: "http://127.0.0.1:43210",
-        logs: [],
-        exited: false,
-        generation: 1,
-      }).success,
-    ).toBe(true);
-    expect(
-      StartSitePreviewResult.safeParse({
-        siteRoot: "site",
-        mode: "static",
-        url: "http://[::1]:43210/",
-        logs: [],
-        exited: false,
-        generation: 1,
-      }).success,
-    ).toBe(true);
-    expect(
-      StartSitePreviewResult.safeParse({
-        siteRoot: "site",
-        mode: "static",
-        url: "http://[::ffff:127.0.0.1]:43210/",
-        logs: [],
-        exited: false,
-        generation: 1,
-      }).success,
-    ).toBe(true);
-    expect(
-      StartSitePreviewResult.safeParse({
-        siteRoot: "site",
-        mode: "static",
-        url: "http://127.0.0.1/",
-        logs: [],
-        exited: false,
-        generation: 1,
-      }).success,
-    ).toBe(true);
-    expect(
-      StartSitePreviewResult.safeParse({
-        siteRoot: "site",
-        mode: "static",
-        url: "http://127.42.0.7:43210/",
-        logs: [],
-        exited: false,
-        generation: 1,
-      }).success,
-    ).toBe(true);
-    for (const url of [
-      "https://example.com/",
-      "file:///tmp/site/index.html",
-      "javascript:alert(1)",
-      "data:text/html,<h1>x</h1>",
-      "http://0.0.0.0:43210/",
-      "http://user:pass@127.0.0.1:43210/",
-      "http://127.0.0.1:abc/",
-      "http://127.0.0.1:0/",
-      "http://127.0.0.1:70000/",
-    ]) {
-      expect(
-        StartSitePreviewResult.safeParse({
-          siteRoot: "site",
-          mode: "static",
-          url,
-          logs: [],
-          exited: false,
-          generation: 1,
-        }).success,
-      ).toBe(false);
-    }
   });
 });
 

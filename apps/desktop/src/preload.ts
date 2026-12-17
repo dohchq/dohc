@@ -36,7 +36,6 @@ import { workspaceFileOperations } from "./ipc/workspaceFileOperations";
 import { workspaceSecretsOperations } from "./ipc/workspaceSecretsOperations";
 import { incomingWebhooksOperations } from "./ipc/incomingWebhooksOperations";
 import { explorerMenuOperations } from "./ipc/explorerMenuOperations";
-import { devToolsGranted } from "./ipc/devToolsIpc";
 import { insecureLoopbackServersForTests } from "./workspaces/cloudConfiguration";
 import {
   OwnerAppPublicationRequest,
@@ -48,11 +47,8 @@ import { isAlphaBuildFromArgv } from "./updates/updateMachine";
 import type {
   CreateLocalWorkspacePayload,
   DohcDesktopBridge,
-  GetSitePreviewLogsPayload,
   ListSitesPayload,
   SitePackagePayload,
-  StartSitePreviewPayload,
-  StopSitePreviewPayload,
   WorkspaceActivityEvent,
 } from "./ipc/bridgeContract";
 import {
@@ -66,7 +62,6 @@ import {
   systemPrivacySettingsOperations,
   serverAccountOperations,
   connectServerOperations,
-  SitePreviewReplacedEvent,
   updateOperations,
   DesktopUserSettingsResult,
   AgentColorChangedEvent,
@@ -108,17 +103,14 @@ import {
   scheduleHostOperations,
   chatDispatchNoticeOperations,
   phoneAppOperations,
-  agentRunStateOperations,
   chatDispatchPauseOperations,
   agentThreadOperations,
   agentsListeningOperations,
   personalAgentsOperations,
   sharedViewAccessOperations,
   workspaceSearchOperations,
-  folderAppOfferOperations,
   workspaceVersionOperations,
   historyOperations,
-  lastSeenOperations,
   engineYDocAdmissionOperations,
   engineYDocSaveOperations,
   parseWorkspaceActivityEventForIpc,
@@ -211,7 +203,6 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(serverAccountOperations, invoke),
   ...operationBridge(connectServerOperations, invoke),
   ...operationBridge(historyOperations, invoke),
-  ...operationBridge(lastSeenOperations, invoke),
   ...operationBridge(shareDirectWriteDeliveryOperations, invoke),
   ...operationBridge(shareCopyOperations, invoke),
   ...operationBridge(linksOperations, invoke),
@@ -224,7 +215,6 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(memberOperations, invoke),
   ...operationBridge(directMessageOperations, invoke),
   platform: process.platform,
-  devTools: devToolsGranted(process.argv),
   isAlpha: isAlphaBuildFromArgv(process.argv),
   ...machineProfileFromArgv(process.argv),
   insecureLoopbackServersForTests: insecureLoopbackServersForTests(process.env),
@@ -277,14 +267,6 @@ const bridge: DohcDesktopBridge = {
   listSites: (payload: ListSitesPayload) => ipcRenderer.invoke(CHANNELS.listSites, payload),
   getSitePackage: (payload: SitePackagePayload) =>
     ipcRenderer.invoke(CHANNELS.getSitePackage, payload),
-  startSitePreview: (payload: StartSitePreviewPayload) =>
-    ipcRenderer.invoke(CHANNELS.startSitePreview, payload),
-  getSitePreviewLogs: (payload: GetSitePreviewLogsPayload) =>
-    ipcRenderer.invoke(CHANNELS.getSitePreviewLogs, payload),
-  stopSitePreview: (payload: StopSitePreviewPayload) =>
-    ipcRenderer.invoke(CHANNELS.stopSitePreview, payload),
-  onSitePreviewReplaced: (listener) =>
-    onEvent(CHANNELS.sitePreviewReplaced, SitePreviewReplacedEvent, listener),
   openExternalUrl: (payload) => ipcRenderer.invoke(CHANNELS.openExternalUrl, payload),
   cloudLoginStart: (payload) => ipcRenderer.invoke(CHANNELS.cloudLoginStart, payload),
   cloudLoginPoll: () => ipcRenderer.invoke(CHANNELS.cloudLoginPoll),
@@ -515,7 +497,6 @@ const bridge: DohcDesktopBridge = {
   // Content search: results stream main→renderer as bounded
   // batches; the searchId round-trips so stale batches drop renderer-side.
   ...operationBridge(workspaceSearchOperations, invoke),
-  ...operationBridge(folderAppOfferOperations, invoke),
   onSearchResults: (listener) => onEvent(CHANNELS.searchResults, SearchResultsEvent, listener),
   ...operationBridge(noticeOperations, invoke),
   ...operationBridge(scheduleHostOperations, invoke),
@@ -525,7 +506,6 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(phoneAppOperations, invoke),
   onSetAsideDraftChanged: (listener) =>
     onEvent(CHANNELS.setAsideDraftChanged, SetAsideDraftChange, listener),
-  ...operationBridge(agentRunStateOperations, invoke),
   ...operationBridge(stoppedRunOperations, invoke),
   ...operationBridge(automationChangeOperations, invoke),
   ...operationBridge(protectedCopyOperations, invoke),

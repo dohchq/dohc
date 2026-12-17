@@ -16,7 +16,7 @@ import type { WorkspaceObservationCallbacks } from "./workspaceFileObservation";
 import { observeWorkspaceFiles } from "./workspaceFileObservation";
 import { createTestScratch } from "./testTemp";
 import type { ActiveAgentRun } from "../agents/activeAgentRun";
-import { SyncStatusResult, type AgentRunStateEvent } from "../ipc/bridgeContract";
+import { SyncStatusResult } from "../ipc/bridgeContract";
 
 let root: string;
 
@@ -339,13 +339,11 @@ describe("workspaceActivity agent run state", () => {
 
   async function opened() {
     const capture = heldCapture();
-    const pushed: AgentRunStateEvent[] = [];
     const activity = createWorkspaceActivity(() => {}, {
       captureFor: capture.decision,
-      onAgentRunState: (event) => pushed.push(event),
     });
     await activity.open(workspace());
-    return { activity, capture, pushed };
+    return { activity, capture };
   }
 
   it("stops recording when restoring the agent author fails during reopen", async () => {

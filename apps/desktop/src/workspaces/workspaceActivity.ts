@@ -3,7 +3,7 @@ import { workspaceRootsMatch } from "./workspaceRootsMatch";
 import { stat } from "node:fs/promises";
 import { deriveSyncStatus, type WatcherEvent } from "@dohc/workspace-core";
 import { engineStoreRefusalOf, type EngineStoreRefusal } from "@dohc/workspace-engine-client";
-import type { AgentRunStateEvent, SyncStatusResult } from "../ipc/bridgeContract";
+import type { SyncStatusResult } from "../ipc/bridgeContract";
 import type { CloudSyncEngine } from "./relaySyncEngine";
 import type { CreatedWorkspace } from "./createWorkspaceFolder";
 import type {
@@ -153,27 +153,6 @@ export interface WorkspaceActivityOptions {
   // Receives the watcher's already-settled path-rich batch. The callback is
   // internal to main and runs before the path-free renderer notification.
   onWatcherBatch?: (workspace: ActivityWorkspace, events: readonly WatcherEvent[]) => void;
-  // Whether this computer's agent is running changed in one workspace.
-  onAgentRunState?: (event: AgentRunStateEvent) => void;
-}
-
-function isAgentAtWork(run: ActiveAgentRun | null): boolean {
-  return run !== null && run.dispatch !== "self-test";
-}
-
-function activeRunSummary(run: ActiveAgentRun | null): AgentRunStateEvent["run"] {
-  if (!isAgentAtWork(run) || run === null) return undefined;
-  return {
-    agentId: run.agentId,
-    agentRunId: run.agentRunId,
-    ...(run.threadId !== undefined ? { threadId: run.threadId } : {}),
-  };
-}
-
-function sameActiveRun(a: AgentRunStateEvent["run"], b: AgentRunStateEvent["run"]): boolean {
-  return (
-    a?.agentId === b?.agentId && a?.agentRunId === b?.agentRunId && a?.threadId === b?.threadId
-  );
 }
 
 // What the open-time gate decided: the recorder, and why there is none.
@@ -260,23 +239,6 @@ export function createWorkspaceActivity(
   notify: (scope?: WorkspaceActivityScope) => void,
   options: WorkspaceActivityOptions,
 ) {
-  // Rises on every run state change, in any workspace.
-  let agentRunRevision = 0;
-
-  // The run state is read from the live slot only, never from stored runs.
-  function agentRunState(
-    workspace: Pick<ActivityWorkspace, "workspaceId">,
-    state: WorkspaceActivityState,
-  ): AgentRunStateEvent {
-    const run = activeRunSummary(state.agentRun?.run ?? null);
-    return {
-      workspaceId: workspace.workspaceId,
-      revision: agentRunRevision,
-      active: run !== undefined,
-      ...(run ? { run } : {}),
-    };
-  }
-
   // Sync never waits for the name, and a failed send is only logged.
   function sendWorkspaceName(workspace: CreatedWorkspace): void {
     const send = options.sendWorkspaceName;
@@ -286,29 +248,13 @@ export function createWorkspaceActivity(
     );
   }
 
-  function publishAgentRunState(workspaceId: string, run: AgentRunStateEvent["run"]): void {
-    agentRunRevision += 1;
-    options.onAgentRunState?.({
-      workspaceId,
-      revision: agentRunRevision,
-      active: run !== undefined,
-      ...(run ? { run } : {}),
-    });
-  }
-
-  // Every slot write goes through here, so each change pushes once.
   function assignAgentRun(
     state: WorkspaceActivityState,
     workspace: ActivityWorkspace,
     run: ActiveAgentRun | null,
     secret?: string,
   ): void {
-    const previous = activeRunSummary(state.agentRun?.run ?? null);
     state.agentRun = run ? { workspace, run, ...(secret === undefined ? {} : { secret }) } : null;
-    const next = activeRunSummary(run);
-    if (!sameActiveRun(previous, next)) {
-      publishAgentRunState(workspace.workspaceId, next);
-    }
   }
 
   // Empties the slot only while it still holds this run.
@@ -1342,7 +1288,6 @@ export function createWorkspaceActivity(
     hasAgentRun,
     agentRunSlot,
     agentRun,
-    agentRunState,
     engineCaptureFor,
     workspaceRootPath,
     registerExpectedEngineEvents,

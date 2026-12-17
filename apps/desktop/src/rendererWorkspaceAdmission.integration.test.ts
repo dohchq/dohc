@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createStartSitePreviewHandler, type SitePreviewResultBody } from "./ipc/sitePreviewIpc";
 import { workspaceSearchHandlers } from "./ipc/workspaceSearchIpc";
-import { createSitePreviewLifecycle } from "./workspaces/sitePreviewLifecycle";
 import { createEngineYDocSessionIpc } from "./workspaces/engineYDocSessionIpc";
 import { PresenceMutationOwner } from "./collab/presenceMutationOwner";
 import { RendererWorkspaceSessionOwner } from "./window/rendererWorkspaceSessionOwner";
@@ -51,35 +49,6 @@ describe("renderer reload admission", () => {
     };
     await sessions.open(renderer, workspace, "document-1");
 
-    const siteLifecycle = createSitePreviewLifecycle<SitePreviewResultBody>({
-      allowOrigin: () => () => undefined,
-    });
-    const catalogGet = vi.fn(async () => null);
-    const startSitePreview = createStartSitePreviewHandler({
-      activeVersionId: async () => "main",
-      authority: {
-        requireTrustedSender: (event: { sender: typeof renderer }) => event.sender,
-        withActiveWorkspace: async (
-          requestSender: typeof renderer,
-          _workspaceId,
-          _subject,
-          _action,
-          work,
-        ) => {
-          const session = sessions.current(requestSender);
-          if (!session) throw new Error("Site preview has no active lease.");
-          return work({ workspace, session });
-        },
-      },
-      catalog: { list: async () => [], get: catalogGet },
-      lifecycle: siteLifecycle,
-      isSharedView: () => false,
-      assertMayRunAppCode: async () => undefined,
-      execute: vi.fn(async () => {
-        throw new Error("site execution must not start");
-      }),
-    });
-
     const openYDocSession = vi.fn();
     const yDoc = createEngineYDocSessionIpc({
       localPersonId: () => "person-local",
@@ -122,19 +91,6 @@ describe("renderer reload admission", () => {
     const reload = sessions.retireForReload(renderer, "document-1");
 
     await expect(
-      startSitePreview(
-        { sender: renderer },
-        {
-          workspaceId: workspace.workspaceId,
-          versionId: "main",
-          siteRoot: "site",
-          mode: "static",
-          holderId: "tab",
-          restart: false,
-        },
-      ),
-    ).rejects.toThrow("no active lease");
-    await expect(
       yDoc.open(renderer, {
         workspaceId: workspace.workspaceId,
         sessionId: "renderer-doc-1",
@@ -152,7 +108,6 @@ describe("renderer reload admission", () => {
       ),
     ).rejects.toThrow("no active lease");
 
-    expect(catalogGet).not.toHaveBeenCalled();
     expect(openYDocSession).not.toHaveBeenCalled();
     expect(searchStart).not.toHaveBeenCalled();
 

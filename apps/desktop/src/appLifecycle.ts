@@ -148,7 +148,7 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
     // Admits no new agent wake at once; settles when the admitted one finishes or parks.
     stopAutomationWakes(): Promise<void>;
     stopSearch(): Promise<void>;
-    stopSitePreviews(): Promise<void>;
+    stopVisualPreviews(): Promise<void>;
     // This run's copies of other people's files that dohc opened in other apps.
     removeMarkedCopies(): Promise<void>;
     settleYDocs(): Promise<void>;
@@ -213,7 +213,9 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
     // writes keep retrying until settlement or the overall shutdown budget.
     shutdown.beginEngineShutdown();
     const searchStop = step("stopSearch", shutdown.stopSearch()).catch(() => undefined);
-    const sitePreviewStop = step("stopSitePreviews", shutdown.stopSitePreviews());
+    const visualPreviewStop = step("stopVisualPreviews", shutdown.stopVisualPreviews()).catch(
+      () => undefined,
+    );
     const chatDispatchStop = step(
       "stopDispatch",
       settledWithin(services.dispatch.stop(), DISPATCH_STOP_LIMIT_MS),
@@ -242,8 +244,8 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
       chatDispatchStop,
       cliServerStop,
       searchStop,
+      visualPreviewStop,
       agentIntegrationStop,
-      sitePreviewStop,
     ])
       .then(() => step("closeWorkspaces", shutdown.closeWorkspaces()))
       .catch(() => undefined);
