@@ -1358,13 +1358,14 @@ export function disableAppPublication(
       )
       .run(input.publicationId, now, operatorTakedown.reason);
     recordPublicationEvent(storage, input.publicationId, "taken_down", now);
-    if (pendingSharedState(storage, input.publicationId) === "published") {
+    const takedownPendingState = pendingSharedState(storage, input.publicationId);
+    if (takedownPendingState === "published") {
       storage.db
         .prepare(
           "UPDATE sync_relay_pending_shared_publications SET event_type='cancelled', require_active_bindings_from=NULL WHERE publication_id=?",
         )
         .run(input.publicationId);
-    } else {
+    } else if (takedownPendingState === "reactivated") {
       storage.db
         .prepare("DELETE FROM sync_relay_pending_shared_publications WHERE publication_id=?")
         .run(input.publicationId);

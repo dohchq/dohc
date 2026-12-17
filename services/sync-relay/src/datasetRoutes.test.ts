@@ -3550,6 +3550,44 @@ describe("guarded dataset deployment activation", () => {
       ).status,
     ).toBe(200);
 
+    // Guarded publish -> withdraw -> operator takedown preserves the cancellation tombstone so the
+    // never-activated build stays out of the owner's publication list and publication feed.
+    const v5Candidate = buildCandidate(f, "5".repeat(64));
+    const v5FileSha = v5Candidate.files[0]!.sha256;
+    const v5 = (await (
+      await f.http("w/app-publications", {
+        shareId: "s",
+        grantId: "g",
+        expectedGrantGeneration: 1,
+        expectedCurrentPublicationId: redeployedV2.publicationId,
+        requireActiveBindingsFrom: redeployedV2.publicationId,
+        candidate: v5Candidate,
+      })
+    ).json()) as { publicationId: string; authorityRevision: number };
+    expect(
+      (
+        await f.http(`w/app-publications/${v5.publicationId}/withdraw`, {
+          expectedAuthorityRevision: v5.authorityRevision,
+        })
+      ).status,
+    ).toBe(200);
+    f.storage.disableAppPublication({
+      publicationId: v5.publicationId,
+      reason: "Operator takedown after cancellation",
+      nowMs: 21,
+    });
+    expect(readPublicationFeedFile(f.storage, v5.publicationId, v5FileSha)).toBeNull();
+    const listedAfterCancelledTakedown = (await (
+      await f.http("w/app-publications?appRoot=app")
+    ).json()) as { publications: Array<{ publicationId: string }> };
+    expect(
+      listedAfterCancelledTakedown.publications.some(
+        (row) => row.publicationId === v5.publicationId,
+      ),
+    ).toBe(false);
+    // Lift hold so v4 takedown check below can publish cleanly.
+    f.storage.liftAppPublishingHold(v5.publicationId);
+
     // Taking down a never-activated pending build must still leave its files unreadable via the publication feed.
     const v4Candidate = buildCandidate(f, "4".repeat(64));
     const v4FileSha = v4Candidate.files[0]!.sha256;
