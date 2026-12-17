@@ -329,3 +329,77 @@ it("lists the live public apps of a relay that published before the feed existed
   expect(reopen()).toEqual(backfilled);
   expect(reopen()).toEqual(backfilled);
 });
+
+it("excludes named-reader share grants from changes, files, and backfill, and records move withdrawals", async () => {
+  const { storage, raw, path, close } = seededStorage();
+  storage.createShare({
+    share: {
+      shareId: "s-named",
+      workspaceId: "w",
+      granterUserId: "owner",
+      selectorJson: JSON.stringify({ paths: ["private-app"], versionId: null }),
+      createdAtMs: 1,
+    },
+    grant: {
+      grantId: "g-named",
+      shareId: "s-named",
+      principalKind: "user",
+      principalUserId: "reader",
+      principalEmail: null,
+      access: "view",
+      generation: 1,
+      status: "active",
+      createdAtMs: 1,
+      revokedAtMs: null,
+      parentGrantId: null,
+    },
+  });
+  const named = publish(
+    storage,
+    {
+      workspaceId: "w",
+      shareId: "s-named",
+      grantId: "g-named",
+      generation: 1,
+      ownerUserId: "owner",
+    },
+    "private-app",
+    10,
+  );
+  const moved = publish(storage, link, "app", 15);
+  storage.moveSharePath(
+    "s",
+    "owner",
+    "app",
+    "moved-app",
+    JSON.stringify({ paths: ["app", "poll", "own"], versionId: null }),
+    new Map(),
+    25,
+  );
+
+  const ask = await relayFor(storage, KEY);
+  const feed = (await (await ask("/internal/app-publications/changes")).json()) as {
+    items: Array<{ seq: number; eventType: string; occurredAtMs: number; publicationId: string }>;
+    nextAfter: number;
+  };
+  expect(feed.items.map((item) => [item.eventType, item.occurredAtMs, item.publicationId])).toEqual(
+    [
+      ["published", 15, moved.publicationId],
+      ["withdrawn", 25, moved.publicationId],
+    ],
+  );
+  expect(
+    (await ask(`/internal/app-publications/${named.publicationId}/files/${digest(script)}`)).status,
+  ).toBe(404);
+
+  // Re-run backfill migration and confirm named-reader publication is never seeded.
+  raw.exec(`DROP TABLE sync_relay_publication_events;
+    DELETE FROM sync_relay_migrations WHERE migration_id='publication-feed-v1'`);
+  close();
+  const reopened = openSyncRelayStorage(path, { blobGraceMs: 0 });
+  cleanups.push(() => reopened.close());
+  const rows = (reopened as StorageContext).db
+    .prepare("SELECT publication_id FROM sync_relay_publication_events")
+    .all();
+  expect(rows).toEqual([]);
+});

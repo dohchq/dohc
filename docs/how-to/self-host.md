@@ -511,7 +511,7 @@ Leave these settings empty to run the bundle unchanged.
   ```
 
   Use paths that dohc does not serve. Never match `/` alone, `/internal`, `/sync`, `/account`, `/api/auth`, `/device` or `/.well-known`: Caddy tries longer paths first, so a route there can take over dohc's own.
-  The setup and recovery commands recreate the gateway when a route file changes.
+  The setup, upgrade, and move commands recreate the gateway when a route file changes.
 
 Both commands refuse a relative path, a missing path, or a file where they expect a folder and the reverse.
 

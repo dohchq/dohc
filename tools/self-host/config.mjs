@@ -77,6 +77,7 @@ export function validateSettings(settings) {
   for (const name of [
     "DOHC_RELAY_EXCHANGE_KEY",
     "DOHC_RELAY_LINK_KEY",
+    "DOHC_RELAY_PUBLICATION_FEED_KEY",
     "DOHC_SNAPSHOT_KEY",
     "BETTER_AUTH_SECRET",
     "POSTGRES_PASSWORD",
@@ -348,6 +349,19 @@ const apnsSettings = [
 const apnsAlerts = (settings) => apnsSettings.some((name) => settings[name]);
 /** Where the relay reads the APNs auth key. A deployment archive leaves the file bound here out. */
 export const apnsKeyTarget = "/etc/dohc/apns-key.p8";
+/** Where the gateway mounts optional operator Caddy route snippets. Left out of deployment archives. */
+export const caddyRoutesTarget = "/etc/caddy/routes.d";
+/** Services defined by the bundled self-host Compose files. */
+export const bundledComposeServices = new Set([
+  "postgres",
+  "postgres-migrate",
+  "relay-initialize",
+  "workspace-api",
+  "sync-relay",
+  "share-web",
+  "gateway",
+  "relay-snapshot",
+]);
 
 /** Refuses invalid settings, so a command stops before any Docker or database operation uses them. */
 export function readValidSettings(path, settings = readSettings(path)) {
@@ -413,7 +427,10 @@ export function composeEnv(settings, cwd = process.cwd(), base = process.env) {
   return { ...base, DOHC_GATEWAY_CONFIG_HASH: gatewayConfigHash(settings, cwd) };
 }
 
-export function rollingUpdateSteps(settings, alreadyRunning) {
+export function rollingUpdateSteps(settings, alreadyRunning, extraServices = []) {
+  const extra = [...new Set(extraServices)].filter(
+    (service) => service && !bundledComposeServices.has(service),
+  );
   return [
     ...(settings.DOHC_POSTGRES_HOST
       ? []
@@ -439,6 +456,9 @@ export function rollingUpdateSteps(settings, alreadyRunning) {
             ["--profile", "snapshots", "rm", "-f", "relay-snapshot"],
           ]
         : []),
+    ...(extra.length
+      ? [["up", "-d", "--no-deps", "--wait", "--wait-timeout", "120", ...extra]]
+      : []),
   ];
 }
 

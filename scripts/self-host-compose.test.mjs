@@ -719,4 +719,29 @@ test("rollingUpdateSteps updates services in dependency order and stops disabled
     ["--profile", "snapshots", "stop", "relay-snapshot"],
     ["--profile", "snapshots", "rm", "-f", "relay-snapshot"],
   ]);
+
+  const withExtra = rollingUpdateSteps(settings(), running, [
+    "relay-initialize",
+    "billing",
+    "abuse-guard",
+    "billing",
+  ]);
+  assert.deepEqual(withExtra.at(-1), [
+    "up",
+    "-d",
+    "--no-deps",
+    "--wait",
+    "--wait-timeout",
+    "120",
+    "billing",
+    "abuse-guard",
+  ]);
+  const sameKey = "s".repeat(32);
+  assert.ok(
+    validateSettings({
+      ...settings(),
+      DOHC_SHARE_WEB_SESSION_SEAL_KEY: sameKey,
+      DOHC_RELAY_PUBLICATION_FEED_KEY: sameKey,
+    }).some((message) => message.includes("DOHC_RELAY_PUBLICATION_FEED_KEY")),
+  );
 });

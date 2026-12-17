@@ -3,9 +3,10 @@ import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { apnsKeyTarget } from "../../tools/self-host/config.mjs";
+import { initialSettings } from "../../tools/self-host/bootstrap.mjs";
+import { apnsKeyTarget, caddyRoutesTarget } from "../../tools/self-host/config.mjs";
 import { archiveDeployment } from "./archive.mjs";
-import { parseRecoveryArguments, runRecovery } from "./recovery.mjs";
+import { parseRecoveryArguments, recoveryComposeArgs, runRecovery } from "./recovery.mjs";
 
 const config = {
   name: "recovery-test",
@@ -403,4 +404,87 @@ test("an archive refuses an APNs auth key inside the deployment's storage before
     mock.calls.some((args) => args.includes("stop")),
     false,
   );
+});
+
+test("an archive skips the extra Caddy routes directory with a limitation note and rejects other bind directories before stop", async (t) => {
+  const root = await fixture(t);
+  const routesDir = join(root, "routes.d");
+  const otherDir = join(root, "other-dir");
+  const envFile = join(root, ".env.self-host");
+  await mkdir(routesDir);
+  await mkdir(otherDir);
+  await writeFile(join(routesDir, "billing.caddy"), "handle /billing/* {}\n");
+  await writeFile(envFile, `DOHC_CADDY_ROUTES_DIR=${routesDir}\n`);
+
+  const archived = {
+    name: "archive-routes",
+    services: {
+      gateway: {
+        image: "caddy",
+        volumes: [{ type: "bind", source: routesDir, target: caddyRoutesTarget, read_only: true }],
+      },
+    },
+    volumes: {},
+  };
+  const directory = join(root, "archive-ok");
+  await archiveDeployment({ directory, envFile }, archived, () => "[]");
+  const manifest = JSON.parse(await readFile(join(directory, "archive.json"), "utf8"));
+  assert.ok(
+    manifest.limitations.includes(
+      `Leaves out the extra Caddy routes folder ${routesDir}. Keep your own copy of those route files.`,
+    ),
+  );
+
+  const mock = runner({
+    served: {
+      ...config,
+      services: {
+        ...config.services,
+        gateway: {
+          image: "caddy",
+          volumes: [{ type: "bind", source: otherDir, target: "/etc/custom-dir", read_only: true }],
+        },
+      },
+    },
+  });
+  await assert.rejects(
+    runRecovery(
+      parseRecoveryArguments(["archive", join(root, "archive-fail"), "--env-path", envFile]),
+      mock.run,
+      () => {},
+      ["compose"],
+    ),
+    /a bound directory needs separate backup/,
+  );
+  assert.equal(
+    mock.calls.some((args) => args.includes("stop")),
+    false,
+  );
+});
+
+test("recovery verify strips missing operator extra compose and Caddy routes settings", async (t) => {
+  const root = await fixture(t);
+  const envFile = join(root, ".env.self-host");
+  const base = {
+    ...initialSettings({ origin: "https://drive.team.invalid", image: "dohc-self-host:test" }),
+    DOHC_SMTP_HOST: "mail.team.invalid",
+    DOHC_SMTP_PORT: "587",
+    DOHC_SMTP_SECURE: "false",
+    DOHC_SMTP_FROM: "dohc@team.invalid",
+    DOHC_EXTRA_COMPOSE_FILE: "/missing/compose.extra.yml",
+    DOHC_CADDY_ROUTES_DIR: "/missing/routes.d",
+  };
+  await writeFile(
+    envFile,
+    Object.entries(base)
+      .map(([k, v]) => `${k}=${v}`)
+      .join("\n") + "\n",
+  );
+  const args = recoveryComposeArgs({
+    action: "verify",
+    envFile,
+    composeFiles: [],
+  });
+  assert.equal(args.includes("/missing/compose.extra.yml"), false);
+  assert.equal(args.includes("tools/self-host/compose.caddy-routes.yml"), false);
 });

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import {
+  bundledComposeServices,
   composeArgs,
   composeEnv,
   deploymentChecks,
@@ -129,8 +130,11 @@ else {
             ["workspace-api", "sync-relay", "share-web", "gateway"].every((service) =>
               alreadyRunning.has(service),
             );
+          const extraServices = [...services]
+            .filter((service) => !bundledComposeServices.has(service))
+            .sort();
           if (rolling) {
-            for (const step of rollingUpdateSteps(settings, alreadyRunning)) {
+            for (const step of rollingUpdateSteps(settings, alreadyRunning, extraServices)) {
               if (!runUp(...step)) {
                 upOk = false;
                 break;
@@ -154,7 +158,16 @@ else {
           { encoding: "utf8" },
         );
         const running = new Set((ready.stdout ?? "").trim().split(/\r?\n/).filter(Boolean));
-        for (const service of ["workspace-api", "sync-relay", "share-web", "gateway"])
+        const extraServices = [...services]
+          .filter((service) => !bundledComposeServices.has(service))
+          .sort();
+        for (const service of [
+          "workspace-api",
+          "sync-relay",
+          "share-web",
+          "gateway",
+          ...extraServices,
+        ])
           record(`running service:${service}`, ready.status === 0 && running.has(service));
         for (const service of ["workspace-api", "sync-relay", "share-web"]) {
           const health = spawnSync(

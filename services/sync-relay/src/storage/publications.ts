@@ -884,7 +884,16 @@ export function withdrawMovedLinkPublications(
   share: { shareId: string; workspaceId: string },
   from: string,
   to: string,
+  nowMs = Date.now(),
 ): void {
+  const activeMoved = storage.db
+    .prepare(`SELECT p.publication_id
+    FROM sync_relay_app_publications p JOIN sync_relay_blobs b
+      ON b.workspace_id=p.workspace_id AND b.sha256=p.manifest_sha256
+    WHERE p.workspace_id=? AND p.share_id=? AND p.audience='link' AND p.active=1
+      AND (json_extract(CAST(b.content AS TEXT),'$.appRoot')=?3
+        OR substr(json_extract(CAST(b.content AS TEXT),'$.appRoot'),1,length(?3)+1)=?3||'/')`)
+    .all(share.workspaceId, share.shareId, from);
   storage.db
     .prepare(`WITH roots AS MATERIALIZED (
     SELECT p.publication_id, CASE WHEN p.active=1
@@ -900,6 +909,9 @@ export function withdrawMovedLinkPublications(
   FROM roots WHERE p.publication_id=roots.publication_id
     AND (roots.root=?4 OR substr(roots.root,1,length(?4)+1)=?4||'/')`)
     .run(share.workspaceId, share.shareId, to, from);
+  for (const row of activeMoved) {
+    recordPublicationEvent(storage, String(row.publication_id), "withdrawn", nowMs);
+  }
 }
 
 function linkMovedPredecessors(
