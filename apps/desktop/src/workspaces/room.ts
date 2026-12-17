@@ -91,8 +91,10 @@ export interface CanvasBuildHost {
 
 // May an agent build on this canvas: a local home, on Main, trusted, with a
 // private Room. The answer is a synchronous check that all of it still holds,
-// for the moment the build happens. A caller that already holds Main's trust
-// check passes it as `trusted`.
+// for the moment the build happens. A run's start already holds Main's trust
+// check and passes it as `trusted`; it then hears about a home that isn't
+// local before any lookup. The canvas verbs look up Main and trust first, so
+// their refusal words stay in that order.
 export type CanvasBuildCheck = (
   home: CanvasBuildHome,
   wireId: string,
@@ -106,7 +108,7 @@ export function createCanvasBuildCheck(host: CanvasBuildHost): CanvasBuildCheck 
       if (!isLocalRoomHome(owner)) throw new CanvasBuildRefusal("Choose a private local home.");
       return owner;
     };
-    localHome();
+    if (trusted) localHome();
     if ((await host.activeVersionId(home)) !== "main")
       throw new CanvasBuildRefusal("Open the owning home on Main and ask again.");
     const stillTrusted = trusted ?? (await host.assertTrusted(home));

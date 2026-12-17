@@ -170,12 +170,19 @@ describe("whether an agent may build on the canvas", () => {
   it.each([
     ["a synced home", { remote, shareRoster: roster() }],
     ["a paused synced home", { pausedRemote: remote, shareRoster: roster() }],
-  ])("refuses %s even when its Room is private, before any lookup", async (_, home) => {
+  ])("refuses %s even when its Room is private, before a run's lookups", async (_, home) => {
     const { state, check } = host();
     state.home = home;
     expect(() => assertPrivateRoom(home, WIRE)).not.toThrow();
-    await expect(check()).rejects.toThrow(new CanvasBuildRefusal("Choose a private local home."));
+    await expect(check(() => {})).rejects.toThrow(
+      new CanvasBuildRefusal("Choose a private local home."),
+    );
     expect(state.lookups).toEqual([]);
+    const still = await check();
+    expect(state.lookups).toEqual(["version", "trust"]);
+    expect(still).toThrow(new CanvasBuildRefusal("Choose a private local home."));
+    state.version = "branch";
+    await expect(check()).rejects.toThrow("Open the owning home on Main and ask again.");
   });
 
   it("uses a trust check the caller already holds instead of looking again", async () => {
