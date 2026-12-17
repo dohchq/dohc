@@ -13,10 +13,8 @@ import {
   type DocumentEdit,
 } from "@dohc/ydoc-projection";
 
-import {
-  type WorkspaceEngineYDocOpenedSession,
-  type WorkspaceEngineYDocProviderSession,
-} from "./workspaceEngineCapture";
+import { type WorkspaceEngineYDocOpenedSession } from "./workspaceEngineCapture";
+import { type WorkspaceEngineYDocProviderSession } from "./restartSafeYDocSession";
 import {
   createEngineYDocSessionIpc,
   DOCUMENT_EDIT_SHARED_WARNING,

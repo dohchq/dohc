@@ -5,6 +5,13 @@ import * as Y from "yjs";
 import type { YdocContentKind } from "@dohc/workspace-engine-client";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { KeptTyping, LiveDraftRecoveryRecord } from "../ipc/bridgeContract";
+import {
+  readTypingCheckpoints,
+  retireTypingCheckpoint,
+  writeTypingCheckpoint,
+  writeTypingCheckpointSync,
+  type OutageTypingCheckpoint,
+} from "./outageTypingRecovery";
 
 // `reason` "deleted": the text of a file deleted outside dohc.
 export type LiveDraft = {
@@ -285,10 +292,19 @@ export async function removeLiveDraft(directory: string, handle: string): Promis
 }
 
 /**
- * The draft calls a workspace's capture makes. After each write, and each
- * removal that removed a draft, it calls `changed`.
+ * The draft and typing checkpoint calls a workspace's capture makes, all in
+ * `directory`. After each draft write, and each removal that removed a draft,
+ * it calls `changed`. `typing.resolved` runs once a checkpoint write lands and
+ * once the engine records the typing a checkpoint held. `typing.failed` runs
+ * before a failed checkpoint write rethrows. The synchronous write runs while
+ * the OS ends the session, so it calls neither.
  */
-export function workspaceDraftStore(directory: string, workspaceId: string, changed: () => void) {
+export function workspaceDraftStore(
+  directory: string,
+  workspaceId: string,
+  changed: () => void,
+  typing?: { resolved: (path: string) => void; failed: (path: string, error: unknown) => void },
+) {
   return {
     preserveUnsentState: async (
       draft: Parameters<typeof preserveUnsentLiveDraft>[2],
@@ -299,6 +315,30 @@ export function workspaceDraftStore(directory: string, workspaceId: string, chan
     },
     discardUnsentState: async (handle: string): Promise<void> => {
       if (await removeLiveDraft(directory, handle)) changed();
+    },
+    hasRetainedLiveDraft: (path: string, objectId: string): Promise<boolean> =>
+      hasRetainedLiveDraft(directory, workspaceId, path, objectId),
+    writeTypingCheckpoint: async (checkpoint: OutageTypingCheckpoint): Promise<void> => {
+      try {
+        await writeTypingCheckpoint(directory, checkpoint);
+        typing?.resolved(checkpoint.path);
+      } catch (error) {
+        typing?.failed(checkpoint.path, error);
+        throw error;
+      }
+    },
+    writeTypingCheckpointSync: (checkpoint: OutageTypingCheckpoint): void =>
+      writeTypingCheckpointSync(directory, checkpoint),
+    onTypingCheckpointRecovered: (path: string): void => typing?.resolved(path),
+    // Only the checkpoint exactly as written: a newer write for the Page stays.
+    retireTypingCheckpoint: async (checkpoint: OutageTypingCheckpoint): Promise<void> => {
+      for (const row of await readTypingCheckpoints(directory, workspaceId)) {
+        if (
+          row.checkpoint.objectId === checkpoint.objectId &&
+          row.content === JSON.stringify(checkpoint)
+        )
+          await retireTypingCheckpoint(row);
+      }
     },
   };
 }

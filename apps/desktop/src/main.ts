@@ -44,13 +44,9 @@ import {
 } from "./workspaces/resolveEngineFiles";
 import { createTypingQuitRecovery } from "./workspaces/typingQuitRecovery";
 import {
-  writeTypingCheckpointSync,
   typingRecoveryFailure,
   hasUnresolvedTypingCheckpoints,
   flushTypingCheckpoints,
-  writeTypingCheckpoint,
-  readTypingCheckpoints,
-  retireTypingCheckpoint,
   importTypingCheckpoints,
   type TypingRecoveryFailure,
 } from "./workspaces/outageTypingRecovery";
@@ -92,7 +88,6 @@ import { createChatDispatchNotices } from "./agents/chatDispatchNotices";
 import {
   finishRebuildDrafts,
   hasWorkspaceLiveDrafts,
-  hasRetainedLiveDraft,
   listKeptTyping,
   listLiveDraftRecovery,
   removeKeptTyping,
@@ -3921,50 +3916,24 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
             phoneAppSender?.versionSwitched(workspace.workspaceId);
           }
         },
-        writeTypingCheckpoint: async (checkpoint) => {
-          try {
-            await writeTypingCheckpoint(join(stateDir(), "live-draft-recovery"), checkpoint);
-            typingRecoveryFailures
-              .get(workspace.workspaceId)
-              ?.delete("checkpoint:" + checkpoint.path);
-            notifyRenderer({ workspaceId: workspace.workspaceId });
-          } catch (error) {
-            reportTypingRecoveryFailure(
-              workspace.workspaceId,
-              typingRecoveryFailure("checkpoint", checkpoint.path, error),
-            );
-            throw error;
-          }
-        },
-        writeTypingCheckpointSync: (checkpoint) =>
-          writeTypingCheckpointSync(join(stateDir(), "live-draft-recovery"), checkpoint),
-        onTypingCheckpointRecovered: (path) => {
-          typingRecoveryFailures.get(workspace.workspaceId)?.delete("checkpoint:" + path);
-          notifyRenderer({ workspaceId: workspace.workspaceId });
-        },
-        retireTypingCheckpoint: async (checkpoint) => {
-          for (const row of await readTypingCheckpoints(
-            join(stateDir(), "live-draft-recovery"),
-            workspace.workspaceId,
-          )) {
-            if (
-              row.checkpoint.objectId === checkpoint.objectId &&
-              row.content === JSON.stringify(checkpoint)
-            )
-              await retireTypingCheckpoint(row);
-          }
-        },
-        // Notices shows the drafts main keeps as they change.
-        ...workspaceDraftStore(join(stateDir(), "live-draft-recovery"), workspace.workspaceId, () =>
-          windowEmit.liveDraftRecoveryChanged({ workspaceId: workspace.workspaceId }),
+        // Notices shows the drafts main keeps as they change, and typing
+        // recovery each checkpoint write that fails or lands.
+        ...workspaceDraftStore(
+          join(stateDir(), "live-draft-recovery"),
+          workspace.workspaceId,
+          () => windowEmit.liveDraftRecoveryChanged({ workspaceId: workspace.workspaceId }),
+          {
+            resolved: (path) => {
+              typingRecoveryFailures.get(workspace.workspaceId)?.delete("checkpoint:" + path);
+              notifyRenderer({ workspaceId: workspace.workspaceId });
+            },
+            failed: (path, error) =>
+              reportTypingRecoveryFailure(
+                workspace.workspaceId,
+                typingRecoveryFailure("checkpoint", path, error),
+              ),
+          },
         ),
-        hasRetainedLiveDraft: (path, objectId) =>
-          hasRetainedLiveDraft(
-            join(stateDir(), "live-draft-recovery"),
-            workspace.workspaceId,
-            path,
-            objectId,
-          ),
       },
     ),
   onWatcherBatch: (workspace, events) => {
