@@ -6,6 +6,7 @@ import type {
   ListHistoryPayload,
   ListHistoryResult,
   TimelineEntry,
+  WorkspaceActivityEvent,
 } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
 import { historyCursor, timelineCursor, timelinePage } from "../../testing/historyPageFixture";
@@ -16,11 +17,33 @@ import type { CanvasContext } from "./types";
 const listHistory = vi.hoisted(() =>
   vi.fn<(input: ListHistoryPayload) => Promise<ListHistoryResult>>(),
 );
-vi.mock("../bridge", () => ({ bridge: () => ({ listHistory }) }));
+const listeners = vi.hoisted(() => ({
+  activity: new Set<(event: WorkspaceActivityEvent) => void>(),
+  names: new Set<(event: { workspaceId: string }) => void>(),
+}));
+vi.mock("../bridge", () => ({
+  bridge: () => ({
+    listHistory,
+    platform: "linux",
+    onWorkspaceActivity: (listener: (event: WorkspaceActivityEvent) => void) => {
+      listeners.activity.add(listener);
+      return () => listeners.activity.delete(listener);
+    },
+    onHistoryNamesChanged: (listener: (event: { workspaceId: string }) => void) => {
+      listeners.names.add(listener);
+      return () => listeners.names.delete(listener);
+    },
+  }),
+}));
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   listHistory.mockReset();
 });
+const activity = (event: WorkspaceActivityEvent) =>
+  act(() => listeners.activity.forEach((listener) => listener(event)));
+// Lets the activity coalescer's trailing edge fire, then the read settle.
+const settle = () => act(() => vi.advanceTimersByTimeAsync(2_000));
 
 const folder = "canvas-b537f412-cb5f-483c-a3be-01fc7308c54e";
 const source = folder + "/fair/flyer.pdf";
@@ -166,4 +189,53 @@ it("drops a late page when switching canvases in the same workspace", async () =
   expect(screen.queryByText(/flyer\.pdf/)).toBeNull();
   expect(screen.queryByText(/stale\.md/)).toBeNull();
   expect(screen.getByText("new.md saved")).toBeTruthy();
+});
+
+it("reads again when this canvas's files change while History is open", async () => {
+  listHistory
+    .mockResolvedValueOnce(timelinePage([file(source)]))
+    .mockResolvedValueOnce(timelinePage([file(folder + "/notes.md"), file(source)]))
+    .mockResolvedValueOnce(timelinePage([file(folder + "/notes.md"), file(source)]));
+  setup();
+  await screen.findByText("flyer.pdf saved");
+  vi.useFakeTimers();
+  // Another workspace, another canvas's folder, and a chat-only ping leave the panel alone.
+  await activity({ workspaceId: "other", paths: [folder + "/notes.md"] });
+  await activity({ workspaceId: "workspace", paths: [folder + "-other/notes.md"] });
+  await activity({ workspaceId: "workspace", paths: [], chatChanged: true });
+  await act(() => listeners.names.forEach((listener) => listener({ workspaceId: "other" })));
+  await settle();
+  expect(listHistory).toHaveBeenCalledTimes(1);
+  // A save in this canvas's folder, from an agent or an editor outside dohc.
+  await activity({ workspaceId: "workspace", paths: [folder + "/notes.md"] });
+  await activity({ workspaceId: "workspace", paths: [folder + "/notes.md"] });
+  await settle();
+  expect(screen.getByText("notes.md saved")).toBeTruthy();
+  expect(listHistory).toHaveBeenCalledTimes(2);
+  // Names History learns later show without a Refresh.
+  await act(() => listeners.names.forEach((listener) => listener({ workspaceId: "workspace" })));
+  await settle();
+  expect(listHistory).toHaveBeenCalledTimes(3);
+});
+
+it("returns to the newest page when the workspace changes broadly, as a version switch does", async () => {
+  const cursor = timelineCursor({ ...historyCursor(3), pathPrefix: folder });
+  listHistory
+    .mockResolvedValueOnce(timelinePage([file(source)], { nextCursor: cursor }))
+    .mockResolvedValueOnce(timelinePage([file(folder + "/earlier.md")]))
+    .mockResolvedValueOnce(timelinePage([file(folder + "/draft.md")], { versionId: "draft" }));
+  setup();
+  fireEvent.click(await screen.findByText("Load older"));
+  await screen.findByText("earlier.md saved");
+  vi.useFakeTimers();
+  // A version switch announces no paths: every row may now belong to the version left behind.
+  await activity({ workspaceId: "workspace" });
+  await settle();
+  expect(screen.getByText("draft.md saved")).toBeTruthy();
+  expect(screen.queryByText(/flyer\.pdf|earlier\.md/)).toBeNull();
+  expect(listHistory.mock.lastCall?.[0]).toEqual({
+    workspaceId: "workspace",
+    pathPrefix: folder,
+    limit: 50,
+  });
 });

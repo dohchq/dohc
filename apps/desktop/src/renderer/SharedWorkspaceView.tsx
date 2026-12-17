@@ -40,6 +40,7 @@ import { forwardEditHistory } from "./editHistory";
 import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
 import { FileInspector } from "./FileInspector";
 import { loadLiveDraftRecovery, useAllOrphanedDrafts } from "./orphanedDrafts";
+import { isDatasetDescriptor } from "./path";
 import { pathAllows } from "./shell/pathAllows";
 import { settlePendingEditorDrafts } from "./pendingEditorDrafts";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
@@ -93,8 +94,6 @@ const NOT_READY_ROW = "share-editing-not-ready";
 const REOPEN =
   "This share must be reopened. In Manage workspaces, choose Remove from list on its row, then open the share code again. Its folder stays.";
 const NOOP = () => undefined;
-const isDatasetDescriptor = (path: string) =>
-  path === "dataset.json" || path.endsWith("/dataset.json");
 
 export function SharedWorkspaceView(props: SharedWorkspaceViewProps) {
   return (

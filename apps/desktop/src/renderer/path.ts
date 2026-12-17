@@ -12,6 +12,10 @@ export function extensionOf(path: string): string {
   return dot === -1 ? "" : path.slice(dot + 1).toLowerCase();
 }
 
+// A Data Collection's descriptor, the file that names its Lists.
+export const isDatasetDescriptor = (path: string) =>
+  path === "dataset.json" || path.endsWith("/dataset.json");
+
 export const isHtmlPath = (path: string) => ["html", "htm"].includes(extensionOf(path));
 
 // The folder each listed file shows beside its name when another file in the
