@@ -1,6 +1,6 @@
 import { chatWords as messageWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
-import { Ban, CircleAlert } from "../icons";
+import { CircleAlert } from "../icons";
 import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { AgentMark } from "../AgentMark";
@@ -30,14 +30,14 @@ export const ChatRow = memo(function ChatRow({
   // An agent that gave no name is "Agent", as on the desktop.
   const name = row.kind === "agent" && row.name.trim() === "" ? chatWords.unnamedAgent : row.name;
   const tone = textTone(row, theme);
-  const quiet = Boolean(row.muted || row.blocked);
+  const quiet = Boolean(row.muted);
   return (
     <Pressable
       {...press.handlers}
       android_ripple={ripple(theme)}
       style={[styles.row, press.pressed && { backgroundColor: theme.panel2 }]}
       accessibilityRole="button"
-      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.blocked ? ", blocked" : row.muted ? ", muted" : ""}${row.unsent ? `, ${messageWords.unsentInChat}` : ""}`}
+      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.muted ? ", muted" : ""}${row.unsent ? `, ${messageWords.unsentInChat}` : ""}`}
     >
       <Leading row={row} theme={theme} pressed={press.pressed} />
       <Text
@@ -51,11 +51,7 @@ export const ChatRow = memo(function ChatRow({
           <CircleAlert size={17} color={theme.danger} strokeWidth={2} />
         </View>
       ) : null}
-      {row.blocked ? (
-        <View style={styles.trailing}>
-          <Ban size={15} color={theme.subtle} strokeWidth={2} />
-        </View>
-      ) : row.muted ? (
+      {row.muted ? (
         <View style={styles.trailing}>
           <SymbolView
             name="bell.slash"
@@ -128,11 +124,11 @@ function Leading({ row, theme, pressed }: { row: ChatRowData; theme: Theme; pres
 }
 
 function textTone(row: ChatRowData, theme: Theme) {
-  if (row.muted || row.blocked) return theme.subtle;
+  if (row.muted) return theme.subtle;
   return row.unread ? theme.ink : theme.muted;
 }
 
-// The desktop's unread count in its two tones: ink when you were addressed (a direct message or your agent), quiet for
+// The desktop's unread count in its two tones: ink when you were addressed (a person or your agent), quiet for
 // a group you only follow. Past 99 it says 99+.
 function Count({ count, addressed, theme }: { count: number; addressed: boolean; theme: Theme }) {
   return (

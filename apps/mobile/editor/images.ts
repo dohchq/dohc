@@ -2,7 +2,7 @@
 // page, it asks the app for it by the `src` the page wrote, under a token made for this page, and the app answers with
 // the file's type and bytes (src/pages/pageImages.ts). The page shows only a PNG, JPEG, GIF, or WebP whose bytes
 // match its type, from an object URL of its own.
-import { isSafeRasterImage } from "@dohc/security-contract/direct-messages";
+import { isSafeRasterImage } from "../src/pages/rasterImage";
 import { fromBase64 } from "../src/pages/liveBridge";
 import { post } from "./bridge";
 

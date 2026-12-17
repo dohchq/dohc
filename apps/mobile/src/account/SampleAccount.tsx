@@ -80,7 +80,6 @@ const sampleStores = (): AccountStores => ({
   captureQueue: inert("capture queue"),
   data: createSampleWorkspace(demoMode),
   notices: createSampleNoticeStore(demoMode),
-  direct: null,
   wakes: createSampleWakes(demoMode),
   runner: inert("app runner"),
   apps: null,

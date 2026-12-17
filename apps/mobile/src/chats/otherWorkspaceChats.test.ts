@@ -327,21 +327,19 @@ describe("mobile cross-workspace chats strictly from cache.db", () => {
     expect(otherChatWorkspaces([], null)).toEqual([]);
     expect(buildOtherWorkspaceSections(signIn, [], null, new Map(), toRow)).toEqual([]);
 
-    // 4. Sol polish: active workspace loading/empty alongside non-empty directSection preserves { type: "state" }.
-    const directSection = {
-      key: "direct-people",
+    // 4. An active state asked for alongside non-empty sections keeps { type: "state" } after them.
+    const peopleSection = {
+      key: "dm",
       title: workspaceWords.people,
-      rows: [
-        { id: "dm-1", kind: "person" as const, name: "Alex", unread: false, direct: true as const },
-      ],
+      rows: [{ id: "dm-1", kind: "person" as const, name: "Alex", unread: false }],
     };
-    const loadingWithDms = buildChatsListItems({
-      sections: [directSection],
+    const loadingWithRows = buildChatsListItems({
+      sections: [peopleSection],
       otherSections,
       showActiveState: true,
       toggled: new Set(),
     });
-    expect(loadingWithDms.map((item) => item.type)).toEqual([
+    expect(loadingWithRows.map((item) => item.type)).toEqual([
       "header",
       "row",
       "state",

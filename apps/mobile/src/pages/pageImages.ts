@@ -1,4 +1,4 @@
-import { isSafeRasterImage } from "@dohc/security-contract/direct-messages";
+import { isSafeRasterImage } from "./rasterImage";
 import type { WorkspaceData } from "../server/workspaceData";
 import type { WorkspaceFile } from "../server/workspaceReads";
 import { views } from "../server/workspaceData";

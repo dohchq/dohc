@@ -8,7 +8,7 @@ export interface ChatRowData {
   readonly kind: ChatKind;
   readonly name: string;
   readonly unread: boolean;
-  /** Unread messages: ink when you were addressed (a direct message or your agent), quiet for a group you follow. */
+  /** Unread messages: ink when you were addressed (a person or your agent), quiet for a group you follow. */
   readonly count?: number;
   readonly muted?: boolean;
   readonly online?: boolean;
@@ -20,9 +20,6 @@ export interface ChatRowData {
   readonly initials?: string;
   readonly hue?: string;
   readonly unsent?: boolean;
-  /** Account-scoped direct conversation: opens /direct/[id] instead of /chat/[id]. */
-  readonly direct?: true;
-  readonly blocked?: boolean;
   /** Other-workspace cached chat row: tapping switches workspace and opens this chat. */
   readonly workspaceId?: string;
 }

@@ -118,7 +118,7 @@ export const ChatGroup = z.object({
 });
 export type ChatGroup = Model<typeof ChatGroup>;
 
-/** The workspace's groups, direct messages and agent chats, with the account's unread counts. A phone's read never creates General. */
+/** The workspace's groups, person chats and agent chats, with the account's unread counts. A phone's read never creates General. */
 export function readChats(
   client: ServerClient,
   workspaceId: string,
