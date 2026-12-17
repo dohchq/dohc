@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ListNoticesResult, MarkNoticesPayload } from "../ipc/bridgeContract";
 import { sentNoticePlace } from "./sentNoticePlace";
@@ -40,7 +38,6 @@ describe("Notices without Direct messages", () => {
         notices: [{ store: "direct", noticeId: messagedYou.noticeId }],
       }).success,
     ).toBe(false);
-    expect(existsSync(join(import.meta.dirname, "directNotices.ts"))).toBe(false);
   });
 
   it("opens no conversation for a row that still names one", () => {

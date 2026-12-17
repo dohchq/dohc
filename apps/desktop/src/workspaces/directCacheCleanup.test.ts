@@ -95,6 +95,27 @@ describe("the copy older dohc versions kept of Direct messages", () => {
     expect(await listed(dir)).toBeNull();
   });
 
+  it("removes every file on the next login after a sign-out cleanup failed", async () => {
+    const root = await makeTempDir();
+    const dir = join(root, "direct-cache");
+    const elsewhere = await makeTempDir();
+    // A sign-out that cannot clean up: the folder is a link, so nothing is removed.
+    await symlink(elsewhere, dir, process.platform === "win32" ? "junction" : "dir");
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await removeDirectCache(dir);
+    await rm(dir, { recursive: true, force: true });
+    await oldCopy(dir, ANN);
+
+    // The same account signs back in: its file goes too, because the last cleanup did not finish.
+    await removeDirectCache(dir, ANN);
+    expect(await listed(dir)).toBeNull();
+
+    // Once a cleanup has finished, the signed-in account's file is kept again.
+    await oldCopy(dir, ANN);
+    await removeDirectCache(dir, ANN);
+    expect(await listed(dir)).toEqual([fileOf(ANN)]);
+  });
+
   it("keeps the signed-in account's file at startup and removes everyone else's", async () => {
     const dir = await makeTempDir();
     await oldCopy(dir, ANN);
