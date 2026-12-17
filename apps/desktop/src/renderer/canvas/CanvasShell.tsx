@@ -678,11 +678,11 @@ function Desk({
   const references = Array.from(
     new Set(workReferences(visited.flatMap((r) => r.layout.cards))),
   ).sort();
+  const sources = useRef(new Map<string, Source>());
   const lookup = useWorkspaceQuery(session, {
     key: references.join(","),
-    load: () => resolveCards(workspaceId, references),
+    load: () => resolveCards(workspaceId, references, sources.current),
   });
-  const sources = useRef(new Map<string, Source>());
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
     // answer replaces the entire cache, including unavailable references.

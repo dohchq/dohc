@@ -269,6 +269,9 @@ it("keeps the widgets a lookup answered when another batch of them fails", async
       } as never;
     });
   expect((await resolveCards(home, references)).size).toBe(64);
+  const running = { kind: "app", path: "apps/stock" } as never;
+  const kept = new Map([[references[64]!, running]]);
+  expect((await resolveCards(home, references, kept)).get(references[64]!)).toBe(running);
   await expect(resolveCards(home, references.slice(64))).rejects.toThrow("could not read");
   describe.mockRestore();
 });

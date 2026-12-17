@@ -280,22 +280,28 @@ export async function referenceFor(workspaceId: string, source: Source) {
   });
 }
 
-// A batch that fails leaves only its widgets unresolved. When every batch
+// Widgets in a batch that fails keep the sources they had. When every batch
 // fails, as when the engine stops, the lookup fails so widgets keep their sources.
-export async function resolveCards(workspaceId: string, references: string[]) {
+export async function resolveCards(
+  workspaceId: string,
+  references: string[],
+  kept: ReadonlyMap<string, Source> = new Map(),
+) {
   const sources = new Map<string, Source>();
   let failure: { error: unknown } | null = null;
   let answered = false;
   for (let i = 0; i < references.length; i += 64) {
+    const batch = references.slice(i, i + 64);
     let links;
     try {
-      ({ links } = await bridge().describeWorkReferences({
-        workspaceId,
-        references: references.slice(i, i + 64),
-      }));
+      ({ links } = await bridge().describeWorkReferences({ workspaceId, references: batch }));
       answered = true;
     } catch (error) {
       failure ??= { error };
+      for (const reference of batch) {
+        const source = kept.get(reference);
+        if (source) sources.set(reference, source);
+      }
       continue;
     }
     for (const { reference, open } of links) {
