@@ -26,7 +26,8 @@ import {
 // Refusal is a thrown error: callers that must stay tolerant (readers)
 // catch it; writers surface it instead of writing outside the workspace.
 // With `create: false`, a missing .dohc (or workspace root) answers null and
-// nothing is made.
+// nothing is made. Only a path that is not there is missing: a lookup dohc
+// may not make, such as one EACCES refuses, throws.
 export async function resolveWorkspaceMetadataDir(rootPath: string): Promise<string>;
 export async function resolveWorkspaceMetadataDir(
   rootPath: string,
@@ -37,10 +38,10 @@ export async function resolveWorkspaceMetadataDir(
   options?: { create: false },
 ): Promise<string | null> {
   const create = options?.create !== false;
-  if (!create && (await lstat(join(rootPath, ".dohc")).catch(() => null)) === null) return null;
+  if (!create && (await lstatIfThere(join(rootPath, ".dohc"))) === null) return null;
   const realRoot = await realpath(rootPath);
   const dir = join(realRoot, ".dohc");
-  let stats = await lstat(dir).catch(() => null);
+  let stats = await lstatIfThere(dir);
   if (stats === null) {
     if (!create) return null;
     await mkdir(dir, { recursive: true });
@@ -58,4 +59,11 @@ export async function resolveWorkspaceMetadataDir(
     throw new Error(outsideWorkspaceRefusal(DOHC_METADATA_GUARD));
   }
   return dir;
+}
+
+function lstatIfThere(path: string) {
+  return lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  });
 }

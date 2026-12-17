@@ -3,6 +3,7 @@ import {
   type AutomationStoreFolder,
 } from "@dohc/automation-executor/automation-run-store";
 import {
+  deniedWords,
   localStateDir,
   LocalStateUnavailableError,
   readOwnedLocalState,
@@ -15,6 +16,7 @@ import {
 // They describe what ran here, so they stay out of iCloud Drive.
 
 function notSaved(refusal: LocalStateRefusal): string {
+  if (refusal === "denied") return deniedWords("save automation progress");
   return refusal === "not-opened"
     ? "dohc did not save automation progress because the workspace has not finished opening. Try again when it opens."
     : "dohc did not save automation progress because it can't keep this computer's automation progress out of iCloud Drive. Restart dohc to try again.";

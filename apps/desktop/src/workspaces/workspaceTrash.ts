@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { DOHC_TRASH_GUARD } from "@dohc/workspace-core";
 import {
+  deniedWords,
   localStateFolder,
   LocalStateUnavailableError,
   type LocalStateRefusal,
@@ -16,6 +17,7 @@ export const stagedTrashEntry = (rootPath: string, staged: string) =>
 
 /** What dohc says when it did not do `what` because the engine has not prepared `.dohc/local`. */
 function trashNotReady(what: string, refusal: LocalStateRefusal): string {
+  if (refusal === "denied") return deniedWords(what);
   return refusal === "not-opened"
     ? `dohc did not ${what} because the workspace has not finished opening. Try again when it opens.`
     : `dohc did not ${what} because it can't keep this workspace's trash out of iCloud Drive. Restart dohc to try again.`;

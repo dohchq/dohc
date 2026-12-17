@@ -134,6 +134,25 @@ describe("this computer's .dohc/local", () => {
     expect(await readdir(outside)).toEqual([]);
   });
 
+  // Root ignores modes, and Windows has none.
+  it
+    .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+    .each([".dohc", "root"] as const)(
+    "tells a writer it may not read the workspace's %s, not that it is still opening",
+    async (at) => {
+      const { workspace, open } = await engine();
+      await open();
+      const locked = at === "root" ? workspace.rootPath : join(workspace.rootPath, ".dohc");
+      await chmod(locked, 0o000);
+      try {
+        expect(await refusal(localStateDir(workspace))).toBe("denied");
+      } finally {
+        await chmod(locked, 0o700);
+      }
+      await expect(localStateDir(workspace)).resolves.toMatch(/local$/);
+    },
+  );
+
   // A SQLite database in `.dohc/local` can decide what dohc does, such as the
   // next operation number, so each of its files must be one only this user can change.
   it.skipIf(process.platform === "win32")(

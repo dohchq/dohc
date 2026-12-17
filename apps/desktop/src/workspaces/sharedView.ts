@@ -44,6 +44,7 @@ import {
   type UnjournalablePath,
 } from "./shareViewRecords";
 import {
+  deniedWords,
   localStateFolder,
   LocalStateFolderError,
   LocalStateUnavailableError,
@@ -688,9 +689,11 @@ async function recordsFolderForWrite(records: ShareViewRecords): Promise<string>
     if (!(error instanceof LocalStateUnavailableError)) throw error;
     throw new LocalStateUnavailableError(
       error.refusal,
-      error.refusal === "not-opened"
-        ? NOT_OPENED_REFUSAL
-        : `dohc did not update these shared files because it can't keep ${posix.dirname(records.shown)} out of iCloud Drive. Restart dohc to try again.`,
+      error.refusal === "denied"
+        ? deniedWords("update these shared files")
+        : error.refusal === "not-opened"
+          ? NOT_OPENED_REFUSAL
+          : `dohc did not update these shared files because it can't keep ${posix.dirname(records.shown)} out of iCloud Drive. Restart dohc to try again.`,
     );
   }
 }
