@@ -310,6 +310,14 @@ if (relayExchangeKey !== undefined && relayExchangeKey.length < 32) {
   fatal("FATAL: DOHC_RELAY_EXCHANGE_KEY must be at least 32 characters.");
 }
 
+// Empty leaves the public app review feed off.
+const publicationFeedKey = process.env.DOHC_RELAY_PUBLICATION_FEED_KEY || undefined;
+if (publicationFeedKey !== undefined && publicationFeedKey.length < 32) {
+  fatal(
+    `FATAL: DOHC_RELAY_PUBLICATION_FEED_KEY must be at least 32 characters, got ${publicationFeedKey.length}. Leave it empty to turn the feed off.`,
+  );
+}
+
 if (process.env.SYNC_RELAY_TEST_AUTH === "1" && !isDevOrTest) {
   fatal(
     `FATAL: SYNC_RELAY_TEST_AUTH=1 requires NODE_ENV=development or test, got NODE_ENV=${nodeEnv ?? "(unset)"}. ` +
@@ -1043,6 +1051,7 @@ const relay = await startRelay({
   },
   linkKey,
   exchangeKey: relayExchangeKey,
+  ...(publicationFeedKey ? { publicationFeedKey } : {}),
   serviceReplication: selfHostedLive || undefined,
   automationReplication: copiesOn || undefined,
   shareWeb: shareWebOrigin

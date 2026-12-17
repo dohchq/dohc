@@ -77,6 +77,7 @@ import {
   type LiveRouteHandlers,
 } from "./relayRoutes";
 import type { LiveHostChanges } from "./relayWriteChanges";
+import { createPublicationFeedRoutes, publicationFeedPattern } from "./publicationFeedRoutes";
 import { relayEntryPattern, SYNC_RELAY_REQUEST_LOG } from "./requestLog";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { selfHostedLiveHostId, type startSelfHostedLiveHost } from "./selfHostedLiveHost";
@@ -173,6 +174,8 @@ export interface RelayOptions {
     | "automationServer"
   >;
   engineApiMin?: number;
+  /** Keys the public app review feed. Absent: its routes answer 404. */
+  publicationFeedKey?: string;
   trustedProxies?: ReadonlySet<string>;
   /** /health also reports the presence hub, for tests. */
   healthPresence?: true;
@@ -461,13 +464,19 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
           inviteLinkKey: accounts.inviteLinkSignUp ? (linkKey ?? null) : null,
         })
       : undefined;
+  const publicationFeed = options.publicationFeedKey
+    ? createPublicationFeedRoutes({
+        storage: storage as StorageContext,
+        key: options.publicationFeedKey,
+      })
+    : undefined;
   const fetchHandler = async (request: Request): Promise<Response> => {
     const entry = relayEntryPattern(
       request.headers.get("authorization"),
       new URL(request.url).pathname,
     );
     if (entry) SYNC_RELAY_REQUEST_LOG.mark(request, entry);
-    // These four answer before relayHandler, whatever the bearer, so each marks its own route.
+    // These answer before relayHandler, whatever the bearer, so each marks its own route.
     if (internalKey.length >= 32 && new URL(request.url).pathname === ACCOUNT_DELETION_PATH) {
       SYNC_RELAY_REQUEST_LOG.mark(request, "/internal/account-deletion");
       return deletions.handle(request);
@@ -475,6 +484,11 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     if (signUpInvites && new URL(request.url).pathname === SIGN_UP_INVITE_PATH) {
       SYNC_RELAY_REQUEST_LOG.mark(request, "/internal/sign-up-invite");
       return signUpInvites(request);
+    }
+    const feedPattern = publicationFeedPattern(new URL(request.url).pathname);
+    if (feedPattern) {
+      SYNC_RELAY_REQUEST_LOG.mark(request, feedPattern);
+      return publicationFeed?.(request) ?? NOT_FOUND();
     }
     if (new URL(request.url).pathname === "/ready") {
       SYNC_RELAY_REQUEST_LOG.mark(request, "/ready");

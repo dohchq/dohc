@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isDeepStrictEqual, parseEnv } from "node:util";
 import { posix, resolve } from "node:path";
 
@@ -77,6 +77,7 @@ export function validateSettings(settings) {
   for (const name of [
     "DOHC_RELAY_EXCHANGE_KEY",
     "DOHC_RELAY_LINK_KEY",
+    "DOHC_RELAY_PUBLICATION_FEED_KEY",
     "DOHC_SNAPSHOT_KEY",
     "BETTER_AUTH_SECRET",
     "POSTGRES_PASSWORD",
@@ -265,6 +266,26 @@ export function validateSettings(settings) {
       "Set DOHC_DATA_DIRECTORY to an absolute folder on the data disk, or leave it empty.",
     );
   }
+  const feedKey = settings.DOHC_RELAY_PUBLICATION_FEED_KEY;
+  if (feedKey && feedKey.length < 32)
+    errors.push(
+      `DOHC_RELAY_PUBLICATION_FEED_KEY must contain at least 32 characters, got ${feedKey.length}. Leave it empty to turn the feed off.`,
+    );
+  // Operator extensions: Compose services and gateway routes the release doesn't bundle.
+  if (
+    settings.DOHC_EXTRA_COMPOSE_FILE &&
+    !absoluteEntry(settings.DOHC_EXTRA_COMPOSE_FILE, "isFile")
+  )
+    errors.push(
+      "Set DOHC_EXTRA_COMPOSE_FILE to the absolute path of your own Compose file on this server, or leave it empty.",
+    );
+  if (
+    settings.DOHC_CADDY_ROUTES_DIR &&
+    !absoluteEntry(settings.DOHC_CADDY_ROUTES_DIR, "isDirectory")
+  )
+    errors.push(
+      "Set DOHC_CADDY_ROUTES_DIR to the absolute path of a folder of .caddy route files on this server, or leave it empty.",
+    );
   const invalidSignUpEmail = parseSignUpEmails(settings.DOHC_SIGN_UP_EMAILS).find(
     (email) => !/^[^\s@]+@[^\s@]+$/.test(email),
   );
@@ -291,6 +312,31 @@ const isFile = (path) => {
     return false;
   }
 };
+const absoluteEntry = (path, kind) => {
+  try {
+    return /^(\/(?!\.\.?(\/|$))[a-zA-Z0-9._-]+)+$/.test(path) && statSync(path)[kind]();
+  } catch {
+    return false;
+  }
+};
+
+/** The gateway imports each of these into the public site. */
+export function caddyRouteFiles(settings) {
+  const directory = settings.DOHC_CADDY_ROUTES_DIR;
+  if (!directory) return [];
+  let names;
+  try {
+    names = readdirSync(directory);
+  } catch {
+    throw new Error(
+      `Could not read DOHC_CADDY_ROUTES_DIR ${directory}. Run with permissions that can read it, such as sudo.`,
+    );
+  }
+  return names
+    .filter((name) => name.endsWith(".caddy"))
+    .sort()
+    .map((name) => posix.join(directory, name));
+}
 
 const apnsSettings = [
   "DOHC_RELAY_APNS_TOPIC",
@@ -303,6 +349,19 @@ const apnsSettings = [
 const apnsAlerts = (settings) => apnsSettings.some((name) => settings[name]);
 /** Where the relay reads the APNs auth key. A deployment archive leaves the file bound here out. */
 export const apnsKeyTarget = "/etc/dohc/apns-key.p8";
+/** Where the gateway mounts optional operator Caddy route snippets. Left out of deployment archives. */
+export const caddyRoutesTarget = "/etc/caddy/routes.d";
+/** Services defined by the bundled self-host Compose files. */
+export const bundledComposeServices = new Set([
+  "postgres",
+  "postgres-migrate",
+  "relay-initialize",
+  "workspace-api",
+  "sync-relay",
+  "share-web",
+  "gateway",
+  "relay-snapshot",
+]);
 
 /** Refuses invalid settings, so a command stops before any Docker or database operation uses them. */
 export function readValidSettings(path, settings = readSettings(path)) {
@@ -316,6 +375,10 @@ export const cloudflareApps = (settings) =>
   settings.DOHC_BEHIND_CLOUDFLARE === "1" && Boolean(settings.DOHC_SHARE_WEB_APP_DOMAIN);
 
 export function gatewayConfigFiles(settings, cwd = process.cwd()) {
+  return [...bundledGatewayConfigFiles(settings, cwd), ...caddyRouteFiles(settings)];
+}
+
+function bundledGatewayConfigFiles(settings, cwd) {
   const local = (path) => resolve(cwd, path);
   if (settings.DOHC_SERVER_NETWORK_ACCESS === "private")
     return [local("tools/self-host/Caddyfile.private")];
@@ -364,7 +427,192 @@ export function composeEnv(settings, cwd = process.cwd(), base = process.env) {
   return { ...base, DOHC_GATEWAY_CONFIG_HASH: gatewayConfigHash(settings, cwd) };
 }
 
-export function rollingUpdateSteps(settings, alreadyRunning) {
+function serviceDependencies(service) {
+  const deps = service?.depends_on;
+  if (!deps) return [];
+  return Array.isArray(deps) ? deps : Object.keys(deps);
+}
+
+function topoSortServices(names, services) {
+  const set = new Set(names);
+  const inDegree = new Map(names.map((name) => [name, 0]));
+  const dependents = new Map(names.map((name) => [name, []]));
+  for (const name of names) {
+    for (const dep of new Set(serviceDependencies(services[name]))) {
+      if (!set.has(dep) || dep === name) continue;
+      inDegree.set(name, inDegree.get(name) + 1);
+      dependents.get(dep).push(name);
+    }
+  }
+  const ready = [...set].filter((name) => inDegree.get(name) === 0).sort();
+  const ordered = [];
+  while (ready.length) {
+    const current = ready.shift();
+    ordered.push(current);
+    for (const next of dependents.get(current)) {
+      const remaining = inDegree.get(next) - 1;
+      inDegree.set(next, remaining);
+      if (remaining === 0) {
+        ready.push(next);
+        ready.sort();
+      }
+    }
+  }
+  for (const name of [...set].sort()) {
+    if (!ordered.includes(name)) ordered.push(name);
+  }
+  return ordered;
+}
+
+/**
+ * Splits extra Compose services into one-shot completion dependencies
+ * (`depends_on.<name>.condition === "service_completed_successfully"`) and
+ * long-running services, plus dependency-ordered startup waves (`waves`) across
+ * both classes so prerequisites start before dependents without touching bundled services.
+ */
+export function extraComposeServices(config) {
+  const services = config?.services ?? {};
+  const completedDeps = new Set();
+  for (const service of Object.values(services)) {
+    const deps = service?.depends_on;
+    if (!deps || Array.isArray(deps)) continue;
+    for (const [depName, depSpec] of Object.entries(deps)) {
+      if (depSpec?.condition === "service_completed_successfully") completedDeps.add(depName);
+    }
+  }
+  const extraNames = Object.keys(services)
+    .filter((name) => !bundledComposeServices.has(name))
+    .sort();
+  const ordered = topoSortServices(extraNames, services);
+  const oneShot = ordered.filter((name) => completedDeps.has(name));
+  const longRunning = ordered.filter((name) => !completedDeps.has(name));
+  const waves = [];
+  let batch = [];
+  let batchSet = new Set();
+  const flush = () => {
+    if (!batch.length) return;
+    waves.push({ kind: "long-running", services: batch });
+    batch = [];
+    batchSet = new Set();
+  };
+  for (const name of ordered) {
+    if (completedDeps.has(name)) {
+      flush();
+      waves.push({ kind: "one-shot", service: name });
+      continue;
+    }
+    const deps = serviceDependencies(services[name]);
+    if (deps.some((dep) => batchSet.has(dep))) flush();
+    batch.push(name);
+    batchSet.add(name);
+  }
+  flush();
+  return { oneShot, longRunning, waves };
+}
+
+function isOneOffContainer(entry) {
+  const labels = entry?.Labels;
+  if (typeof labels === "string")
+    return /(?:^|,)com\.docker\.compose\.oneoff=true(?:,|$)/i.test(labels);
+  if (labels && typeof labels === "object")
+    return String(labels["com.docker.compose.oneoff"] ?? "").toLowerCase() === "true";
+  return false;
+}
+
+/** Parses `docker compose ps --all --format json` (NDJSON or JSON array) and returns services whose non-one-off containers exited cleanly with code 0. */
+export function completedComposeServices(stdout) {
+  const trimmed = (stdout ?? "").trim();
+  if (!trimmed) return new Set();
+  const entries = trimmed.startsWith("[")
+    ? JSON.parse(trimmed)
+    : trimmed
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+  const byService = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry?.Service || isOneOffContainer(entry)) continue;
+    const list = byService.get(entry.Service) ?? [];
+    list.push(entry);
+    byService.set(entry.Service, list);
+  }
+  const completed = new Set();
+  for (const [service, list] of byService) {
+    if (
+      list.length > 0 &&
+      list.every(
+        (entry) =>
+          String(entry.State ?? "").toLowerCase() === "exited" && Number(entry.ExitCode) === 0,
+      )
+    )
+      completed.add(service);
+  }
+  return completed;
+}
+
+export function rollingUpdateSteps(settings, alreadyRunning, extraServices = []) {
+  let extraSteps = [];
+  if (!Array.isArray(extraServices) && Array.isArray(extraServices.waves)) {
+    extraSteps = extraServices.waves.flatMap((wave) => {
+      if (wave.kind === "one-shot") {
+        if (!wave.service || bundledComposeServices.has(wave.service)) return [];
+        return [
+          ["up", "--no-deps", "--force-recreate", "--exit-code-from", wave.service, wave.service],
+        ];
+      }
+      const names = [...new Set(wave.services ?? [])].filter(
+        (service) => service && !bundledComposeServices.has(service),
+      );
+      return names.length
+        ? [
+            [
+              "up",
+              "-d",
+              "--no-deps",
+              "--wait",
+              "--wait-timeout",
+              String(startupWaitSeconds),
+              ...names,
+            ],
+          ]
+        : [];
+    });
+  } else {
+    const oneShotList = Array.isArray(extraServices) ? [] : (extraServices.oneShot ?? []);
+    const longRunningList = Array.isArray(extraServices)
+      ? extraServices
+      : (extraServices.longRunning ?? []);
+    const oneShot = [...new Set(oneShotList)].filter(
+      (service) => service && !bundledComposeServices.has(service),
+    );
+    const oneShotSet = new Set(oneShot);
+    const longRunning = [...new Set(longRunningList)].filter(
+      (service) => service && !bundledComposeServices.has(service) && !oneShotSet.has(service),
+    );
+    extraSteps = [
+      ...oneShot.map((service) => [
+        "up",
+        "--no-deps",
+        "--force-recreate",
+        "--exit-code-from",
+        service,
+        service,
+      ]),
+      ...(longRunning.length
+        ? [
+            [
+              "up",
+              "-d",
+              "--no-deps",
+              "--wait",
+              "--wait-timeout",
+              String(startupWaitSeconds),
+              ...longRunning,
+            ],
+          ]
+        : []),
+    ];
+  }
   return [
     ...(settings.DOHC_POSTGRES_HOST
       ? []
@@ -390,6 +638,7 @@ export function rollingUpdateSteps(settings, alreadyRunning) {
             ["--profile", "snapshots", "rm", "-f", "relay-snapshot"],
           ]
         : []),
+    ...extraSteps,
   ];
 }
 
@@ -410,6 +659,9 @@ export function composeArgs(envFile, settings, ...args) {
       ? ["-f", "tools/self-host/compose.cloudflare.yml"]
       : []),
     ...(cloudflareApps(settings) ? ["-f", "tools/self-host/compose.cloudflare-apps.yml"] : []),
+    // After every overlay that replaces the gateway's mounts, and the operator's own file last.
+    ...(settings.DOHC_CADDY_ROUTES_DIR ? ["-f", "tools/self-host/compose.caddy-routes.yml"] : []),
+    ...(settings.DOHC_EXTRA_COMPOSE_FILE ? ["-f", settings.DOHC_EXTRA_COMPOSE_FILE] : []),
     // Hourly snapshots run only when off-site storage is configured.
     ...(settings.DOHC_SNAPSHOT_S3_BUCKET ? ["--profile", "snapshots"] : []),
     ...args,

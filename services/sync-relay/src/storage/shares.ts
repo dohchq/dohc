@@ -410,7 +410,7 @@ export function moveSharePath(
       access: "view",
       nowMs,
     });
-    withdrawMovedLinkPublications(storage, share, from, to);
+    withdrawMovedLinkPublications(storage, share, from, to, nowMs);
   });
 }
 

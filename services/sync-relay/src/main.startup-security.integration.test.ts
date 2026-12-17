@@ -165,6 +165,23 @@ describe("sync relay startup guards", () => {
     expect(stderr).toContain("FATAL: DOHC_RELAY_EXCHANGE_KEY must be at least 32 characters.");
   });
 
+  it("refuses to start when DOHC_RELAY_PUBLICATION_FEED_KEY is shorter than 32 characters", async () => {
+    const dbPath = join(await tempRoot("short-publication-feed-key"), "relay.sqlite");
+    const { code, stderr } = await spawnRelayExpectExit({
+      NODE_ENV: "test",
+      SYNC_RELAY_TEST_AUTH: "1",
+      DOHC_RELAY_PUBLICATION_FEED_KEY: "x".repeat(31),
+      SYNC_RELAY_PORT: "0",
+      SYNC_RELAY_DB_PATH: dbPath,
+      FORCE_COLOR: "0",
+    });
+    expect(code).toBe(1);
+    expect(stderr).toContain(
+      "FATAL: DOHC_RELAY_PUBLICATION_FEED_KEY must be at least 32 characters, got 31.",
+    );
+    expect(stderr).not.toContain("x".repeat(31));
+  });
+
   it("refuses to start when SMTP is partly configured", async () => {
     const dbPath = join(await tempRoot("partial-smtp"), "relay.sqlite");
     const { code, stderr } = await spawnRelayExpectExit({

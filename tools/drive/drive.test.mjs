@@ -55,6 +55,7 @@ const baseSettings = () => ({
   DOHC_SNAPSHOT_HEARTBEAT_URL: "https://heartbeat.provider.invalid/ping/private-check",
   DOHC_DISK_HEARTBEAT_URL: "https://heartbeat.provider.invalid/ping/private-disk-check",
   DOHC_RELAY_SECRET_KEYS: "drive-2026:relay-secret-key-with-at-least-32-bytes",
+  DOHC_RELAY_PUBLICATION_FEED_KEY: "drive-publication-feed-key-with-32-or-more-characters",
 });
 
 const stat = (kind, { mode = kind === "dir" ? 0o700 : 0o600, uid = 0, gid = 0, dev = 2 } = {}) => ({
@@ -565,6 +566,10 @@ test("no secret reaches the terminal, in release output or in errors", async () 
     "token [redacted] and [redacted]",
   );
   assert.equal(redact("drive.team.invalid"), "drive.team.invalid");
+  assert.equal(
+    redact(`x-dohc-publication-feed-key: ${settings.DOHC_RELAY_PUBLICATION_FEED_KEY}`),
+    "x-dohc-publication-feed-key: [redacted]",
+  );
 });
 
 test("a secret setting that spans lines refuses before anything runs, without its value", async () => {

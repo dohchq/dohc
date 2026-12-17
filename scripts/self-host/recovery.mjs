@@ -11,7 +11,7 @@ import {
   readValidSettings,
   storageWriters,
 } from "../../tools/self-host/config.mjs";
-import { archiveDeployment } from "./archive.mjs";
+import { archiveDeployment, validateArchiveBindSources } from "./archive.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const usage = `node scripts/self-host/recovery.mjs <backup|check-backup|restore|archive|snapshot> <directory>
@@ -104,9 +104,12 @@ export function parseRecoveryArguments(args) {
 
 export function recoveryComposeArgs(options) {
   const settings = readSettings(options.envFile);
-  if (options.action === "verify")
+  if (options.action === "verify") {
     for (const name of Object.keys(settings))
       if (name.startsWith("DOHC_RELAY_APNS_")) delete settings[name];
+    delete settings.DOHC_EXTRA_COMPOSE_FILE;
+    delete settings.DOHC_CADDY_ROUTES_DIR;
+  }
   return composeArgs(
     options.envFile,
     readValidSettings(options.envFile, settings),
@@ -251,6 +254,7 @@ export async function runRecovery(options, run = docker, log = console.log, comp
       `The APNs auth key ${keys.join(", ")} is inside the deployment's storage, which an archive copies. ` +
         "Move it out and update DOHC_RELAY_APNS_KEY_FILE, then try again.",
     );
+  if (options.action === "archive") await validateArchiveBindSources(config);
   const writers = storageWriters(config, volumes, run);
   const current = run([...compose, "ps", "--services", "--filter", "status=running"])
     .trim()

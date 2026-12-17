@@ -34,6 +34,7 @@ import { readCurrentShareGrant } from "./currentShareGrant";
 import { readWorkspaceSecretForExecution } from "./workspaceSecrets";
 import { workspaceSecretApprovalBinding } from "@dohc/workspace-contracts/http-step-approvals";
 import { deletePhoneAppLaunches, PHONE_APP_APPROVALS } from "./phoneApps";
+import { recordPublicationEvent } from "./publicationFeed";
 
 export interface LinkPublicationOwner {
   workspaceId: string;
@@ -504,6 +505,8 @@ export function publishAppPublication(
       input.agent,
     );
     if (own) placeOwnerPublication(storage, owner, candidate.appRoot, publicationId, state, now);
+    // Anyone with the link opens it from now, even before its Collections are bound.
+    recordPublicationEvent(storage, publicationId, "published", now);
     linkMovedPredecessors(storage, owner, candidate.appRoot, publicationId);
     // An app with Collections replaces the older versions once they are bound.
     if (!own && !candidate.capabilities.length) activateSharedPublication(storage, publicationId);
@@ -611,7 +614,10 @@ export function activateSharedPublication(storage: StorageContext, publicationId
   const retire = storage.db.prepare(
     "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1,successor_publication_id=? WHERE publication_id=?",
   );
-  for (const older of live.slice(1)) retire.run(publicationId, older);
+  for (const older of live.slice(1)) {
+    retire.run(publicationId, older);
+    recordPublicationEvent(storage, older, "withdrawn", Date.now());
+  }
   forwardPredecessors(storage, workspaceId, publicationId);
 }
 
@@ -878,7 +884,16 @@ export function withdrawMovedLinkPublications(
   share: { shareId: string; workspaceId: string },
   from: string,
   to: string,
+  nowMs = Date.now(),
 ): void {
+  const activeMoved = storage.db
+    .prepare(`SELECT p.publication_id
+    FROM sync_relay_app_publications p JOIN sync_relay_blobs b
+      ON b.workspace_id=p.workspace_id AND b.sha256=p.manifest_sha256
+    WHERE p.workspace_id=? AND p.share_id=? AND p.audience='link' AND p.active=1
+      AND (json_extract(CAST(b.content AS TEXT),'$.appRoot')=?3
+        OR substr(json_extract(CAST(b.content AS TEXT),'$.appRoot'),1,length(?3)+1)=?3||'/')`)
+    .all(share.workspaceId, share.shareId, from);
   storage.db
     .prepare(`WITH roots AS MATERIALIZED (
     SELECT p.publication_id, CASE WHEN p.active=1
@@ -894,6 +909,9 @@ export function withdrawMovedLinkPublications(
   FROM roots WHERE p.publication_id=roots.publication_id
     AND (roots.root=?4 OR substr(roots.root,1,length(?4)+1)=?4||'/')`)
     .run(share.workspaceId, share.shareId, to, from);
+  for (const row of activeMoved) {
+    recordPublicationEvent(storage, String(row.publication_id), "withdrawn", nowMs);
+  }
 }
 
 function linkMovedPredecessors(
@@ -973,6 +991,7 @@ export function withdrawAppPublication(
       );
     if (row.audience === "owner" && row.app_root)
       clearUnsentApp(storage, input.workspaceId, String(row.app_root));
+    recordPublicationEvent(storage, input.publicationId, "withdrawn", Date.now());
     // Unpublishing ends the links copied from earlier versions, even if this version is shared again.
     if (row.audience !== "owner")
       storage.db
@@ -1062,6 +1081,7 @@ export function disableAppPublication(
         "INSERT INTO sync_relay_app_publication_takedowns(publication_id,actor,disabled_at_ms,reason) VALUES(?,'operator',?,?)",
       )
       .run(input.publicationId, now, operatorTakedown.reason);
+    recordPublicationEvent(storage, input.publicationId, "taken_down", now);
     storage.db
       .prepare(
         "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1 WHERE publication_id=?",
@@ -1243,6 +1263,7 @@ export function reactivateAppPublication(
         "UPDATE sync_relay_app_publications SET active=1,authority_revision=authority_revision+1,moved_to_root=NULL,successor_publication_id=NULL,created_at_ms=? WHERE publication_id=?",
       )
       .run(createdAtMs, input.publicationId);
+    recordPublicationEvent(storage, input.publicationId, "reactivated", integer(input.nowMs));
     linkMovedPredecessors(storage, current.owner, candidate.appRoot, input.publicationId);
     if (!candidate.capabilities.length) activateSharedPublication(storage, input.publicationId);
     const approvalProvenance = recordApproval(

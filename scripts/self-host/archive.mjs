@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { apnsKeyTarget, realPath } from "../../tools/self-host/config.mjs";
+import { apnsKeyTarget, caddyRoutesTarget, realPath } from "../../tools/self-host/config.mjs";
 
 const archiveVolumeScript = `
 const {spawnSync}=require('node:child_process');
@@ -30,8 +30,37 @@ async function syncPath(path, directory = false) {
   }
 }
 
+function classifyArchiveBinds(config) {
+  const binds = Object.values(config.services).flatMap((service) =>
+    (service.volumes ?? []).filter((volume) => volume.type === "bind"),
+  );
+  const sources = (keep) => [
+    ...new Set(binds.filter((volume) => keep(volume.target)).map((volume) => volume.source)),
+  ];
+  const apnsKeys = sources((target) => target === apnsKeyTarget);
+  const caddyRoutesDirs = sources((target) => target === caddyRoutesTarget);
+  const excluded = new Set([...apnsKeys, ...caddyRoutesDirs].map(realPath));
+  const bindSources = sources(
+    (target) => target !== apnsKeyTarget && target !== caddyRoutesTarget,
+  ).filter((source) => !excluded.has(realPath(source)));
+  return { apnsKeys, caddyRoutesDirs, bindSources };
+}
+
+/** Checks that every archived bind mount is an individual file before stopping services. */
+export async function validateArchiveBindSources(config) {
+  const { bindSources } = classifyArchiveBinds(config);
+  for (const source of bindSources) {
+    if (!(await stat(source)).isFile())
+      throw new Error(
+        "Archive supports named data volumes and individual bound config files; a bound directory needs separate backup.",
+      );
+  }
+}
+
 /** Archive stopped volumes for safekeeping. There is deliberately no archive restore command. */
 export async function archiveDeployment(options, config, run) {
+  const { apnsKeys, caddyRoutesDirs, bindSources } = classifyArchiveBinds(config);
+  await validateArchiveBindSources(config);
   await mkdir(options.directory, { mode: 0o700 });
   const files = [];
   const save = async (name, contents) => {
@@ -49,22 +78,7 @@ export async function archiveDeployment(options, config, run) {
     ),
   ];
   await save("images.json", run(["image", "inspect", ...images]));
-  const binds = Object.values(config.services).flatMap((service) =>
-    (service.volumes ?? []).filter((volume) => volume.type === "bind"),
-  );
-  const sources = (keep) => [
-    ...new Set(binds.filter((volume) => keep(volume.target)).map((volume) => volume.source)),
-  ];
-  const apnsKeys = sources((target) => target === apnsKeyTarget);
-  const apnsFiles = new Set(apnsKeys.map(realPath));
-  const bindSources = sources((target) => target !== apnsKeyTarget).filter(
-    (source) => !apnsFiles.has(realPath(source)),
-  );
   for (const [index, source] of bindSources.entries()) {
-    if (!(await stat(source)).isFile())
-      throw new Error(
-        "Archive supports named data volumes and individual bound config files; a bound directory needs separate backup.",
-      );
     const name = `bound-config-${index}`;
     await save(name, await readFile(source));
     files.at(-1).source = source;
@@ -131,6 +145,10 @@ export async function archiveDeployment(options, config, run) {
           ...apnsKeys.map(
             (source) =>
               `Leaves out the APNs auth key ${source}. Keep your own copy: Apple lets you download it only once.`,
+          ),
+          ...caddyRoutesDirs.map(
+            (source) =>
+              `Leaves out the extra Caddy routes folder ${source}. Keep your own copy of those route files.`,
           ),
         ],
       },
