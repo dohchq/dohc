@@ -497,7 +497,7 @@ export function ChatLane(props: {
     };
   }, [liveAgentId, liveAgentName, liveRunId, liveStartedAtMs, props.agents, stopping, stopRun]);
   // The messages that wait for the agent to end its run, which none do while
-  // a pause holds them. Another agent asked here takes the default agent color.
+  // a pause holds them.
   const waiting = dispatchPaused ? undefined : dispatch?.waiting;
   const busyCanvas = waiting?.roomFolder ? room.canvasTitles?.get(waiting.roomFolder) : undefined;
   const waitingIds = useMemo(() => new Set(waiting?.triggerMessageIds), [waiting]);
@@ -505,7 +505,7 @@ export function ChatLane(props: {
   // earlier post's.
   const reactionThreads = useMemo(() => [...laneIds, ...postThreadIds], [laneIds, postThreadIds]);
   const { viewerAuthorId } = view.reactions;
-  // Only a Group's messages can be deleted: not General's, an agent's or a DM's.
+  // Only a Group's messages can be deleted, not General's.
   const messageDelete = useMessageDelete({
     workspaceId,
     viewerAuthorId,
