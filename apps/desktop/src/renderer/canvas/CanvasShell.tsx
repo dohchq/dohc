@@ -1315,7 +1315,7 @@ function Desk({
     try {
       reference = await referenceFor(workspaceId, chosen);
     } catch (cause) {
-      report("Couldn’t point the widget at " + shortName(chosen) + ".", cause, () =>
+      report("Couldn’t point the widget at " + sourceName(chosen) + ".", cause, () =>
         pointWidgetAt(target, chosen),
       );
       return;
@@ -1353,7 +1353,7 @@ function Desk({
     // Undo would close an app the person may have started using, without
     // the warning Remove gives, so an app keeps its place.
     notice(
-      "Changed the widget to " + shortName(chosen) + ".",
+      "Changed the widget to " + sourceName(chosen) + ".",
       chosen.kind === "app" ? undefined : undo,
     );
   }
