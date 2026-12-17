@@ -18,7 +18,7 @@ it("admits a workspace Admin on their own member grant at the Owner's rate, and 
     (auth: { userId: string; grantId?: string; launch?: unknown }) =>
       roles[auth.userId] === "admin" && auth.grantId === "member" && !auth.launch,
   );
-  const host = { approvedArtifacts, memberAdmin } as unknown as RelayDatasetHost;
+  const host = { approvedArtifacts, memberAdmin, keeps: () => true } as unknown as RelayDatasetHost;
   const route = createDatasetRoutes(host, storage, {
     nowMs: () => 1000,
     limits: { participant: { capacity: 2, refillPerSecond: 0.001 } },
