@@ -169,8 +169,7 @@ type Sheet =
   | "records"
   | "connections"
   | "publish"
-  | "file"
-  | "limit";
+  | "file";
 const Preferences = z.object({
   current: z.uuid().optional(),
   wheelZoom: z.boolean().optional(),
@@ -186,7 +185,6 @@ const CameraState = z.object({
 type View = { key: string; canvas: string; title: string };
 const widgetCount = ({ cards }: Layout) =>
   cards.length === 1 ? "1 widget" : cards.length + " widgets";
-type Confirmation = { title: string; detail: string; label: string; accept: () => void };
 const toggle = (ids: string[], id: string) =>
   ids.includes(id) ? ids.filter((i) => i !== id) : [id, ...ids];
 const blankCamera = { x: 0, y: 0, zoom: 1 };
@@ -557,7 +555,6 @@ function Desk({
     messageId?: string;
   } | null>(null);
   const handledActivationRef = useRef<number | null>(null);
-  const [confirm, setConfirm] = useState<Confirmation | null>(null);
   const [creating, setCreating] = useState(false);
   const inFlight = useRef(false);
   const navigateOnCreate = useRef(false);
@@ -591,7 +588,6 @@ function Desk({
     if (active && !current?.layout.cards.some((c) => c.id === active)) setActive(null);
     if (expanded && !current?.layout.cards.some((c) => c.id === expanded)) setExpanded(null);
   }, [current, active, expanded]);
-  const [waiting, setWaiting] = useState<View | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
   const namesFor = useRef(new Map<string, (title: string) => void>());
   // Per-canvas actions keep one identity so memoized widgets skip unrelated desk renders.
@@ -709,11 +705,18 @@ function Desk({
     );
     setRunning((before) => {
       const keep = before.filter((v) => apps.some((a) => a.key === v.key));
+      // Keep running apps in recency order (LRU first, active canvas last) without evicting on switch.
+      const background = keep.filter((v) => v.canvas !== id);
+      const foreground = keep.filter((v) => v.canvas === id);
+      const ordered = [...background, ...foreground];
       const candidates = apps.filter((a) => a.canvas === id);
       const extra = candidates
-        .filter((c) => !keep.some((v) => v.key === c.key))
-        .slice(0, Math.max(0, limit - keep.length));
-      return keep.length === before.length && !extra.length ? before : [...keep, ...extra];
+        .filter((c) => !ordered.some((v) => v.key === c.key))
+        .slice(0, Math.max(0, limit - ordered.length));
+      const next = [...ordered, ...extra];
+      return next.length === before.length && next.every((v, i) => v.key === before[i]?.key)
+        ? before
+        : next;
     });
   }, [lookup.value, records, id, limit]);
   useEffect(() => {
@@ -826,7 +829,7 @@ function Desk({
   });
   // Search, from ⌘K or Edit > Find, while no dialog is open.
   function openSearch() {
-    if (sheet || confirm || document.querySelector('[aria-modal="true"]')) return;
+    if (sheet || document.querySelector('[aria-modal="true"]')) return;
     if (id) show("find");
     else runtime.openHomeFiles();
   }
@@ -837,8 +840,7 @@ function Desk({
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || sheet || confirm || document.querySelector('[aria-modal="true"]'))
-        return;
+      if (e.defaultPrevented || sheet || document.querySelector('[aria-modal="true"]')) return;
       if (e.key === "Escape" && !e.isComposing && !e.repeat) {
         if (!list && !menu) {
           if (expanded) setExpanded(null);
@@ -972,41 +974,22 @@ function Desk({
   }
   function settle(record: CanvasRecord) {
     const canvas = record.layout.id;
-    const putAway = () => {
-      setRunning((all) => all.filter((v) => v.canvas !== canvas));
-      const next = deskCallbackRef.current.replacementFor(canvas);
-      setPrefs((p) => ({
-        ...p,
-        current: selected.current === canvas ? next : p.current,
-        settled: [canvas, ...p.settled],
-      }));
-      if (id === canvas) {
-        setActive(null);
-        setExpanded(null);
-      }
-      close();
-      notice("Canvas settled.", () => {
-        if (id === canvas) select(canvas);
-        else setPrefs((p) => ({ ...p, settled: p.settled.filter((i) => i !== canvas) }));
-      });
-    };
-    const count = running.filter((v) => v.canvas === canvas).length;
-    // While run state is loading or failed, an agent may be working here. Ask rather than guess.
-    if (
-      count ||
-      status.value === undefined ||
-      status.pending ||
-      status.error !== null ||
-      runFor(record)
-    )
-      setConfirm({
-        title: `Settle “${record.layout.title}”?`,
-        detail:
-          "Open apps will close. Save any unfinished forms first. Running agents and rules will continue.",
-        label: "Settle",
-        accept: putAway,
-      });
-    else putAway();
+    setRunning((all) => all.filter((v) => v.canvas !== canvas));
+    const next = deskCallbackRef.current.replacementFor(canvas);
+    setPrefs((p) => ({
+      ...p,
+      current: selected.current === canvas ? next : p.current,
+      settled: [canvas, ...p.settled],
+    }));
+    if (id === canvas) {
+      setActive(null);
+      setExpanded(null);
+    }
+    close();
+    notice("Canvas settled.", () => {
+      if (id === canvas) select(canvas);
+      else setPrefs((p) => ({ ...p, settled: p.settled.filter((i) => i !== canvas) }));
+    });
   }
   async function changeDeletion(record: CanvasRecord, deleting: boolean) {
     const { id: canvas, title } = record.layout;
@@ -1015,6 +998,7 @@ function Desk({
       if (!saved || !live.current) return;
       if (deleting) {
         const next = deskCallbackRef.current.replacementFor(canvas);
+        setRunning((all) => all.filter((v) => v.canvas !== canvas));
         setPrefs((p) => ({
           ...p,
           current: p.current === canvas ? next : p.current,
@@ -1034,18 +1018,11 @@ function Desk({
   function retryDeletion(canvas: string, deleting: boolean) {
     const target = allRecords.find((r) => r.layout.id === canvas);
     if (!live.current || !target || !!target.layout.deleted === deleting) return;
-    if (deleting) confirmDelete(target);
-    else void changeDeletion(target, false);
+    void changeDeletion(target, deleting);
   }
-  function confirmDelete(record: CanvasRecord) {
+  function deleteCanvas(record: CanvasRecord) {
     close();
-    setConfirm({
-      title: `Delete “${record.layout.title}”?`,
-      detail:
-        "This moves the canvas to Deleted on all synced devices. Open apps will close. Save unfinished forms first. You keep your files, lists, apps and the Room. Restore the canvas from Deleted canvases.",
-      label: "Delete",
-      accept: () => void changeDeletion(record, true),
-    });
+    void changeDeletion(record, true);
   }
   function openGroup(name: typeof archive) {
     setArchive(name);
@@ -1100,7 +1077,7 @@ function Desk({
         label: "Delete canvas",
         danger: true,
         icon: <Trash2 size={15} />,
-        onSelect: () => confirmDelete(record),
+        onSelect: () => deleteCanvas(record),
       },
     ];
   }
@@ -1392,7 +1369,7 @@ function Desk({
                 <button
                   className="cv-icon"
                   aria-label={`Delete ${layout.title}`}
-                  onClick={() => confirmDelete(r)}
+                  onClick={() => deleteCanvas(r)}
                 >
                   <Trash2 size={14} />
                 </button>
@@ -1526,7 +1503,6 @@ function Desk({
       closeTop: () => deskCallbackRef.current.closeTop(),
       closeSheets: () => {
         deskCallbackRef.current.close();
-        setConfirm(null);
       },
       openChat: (target) => deskCallbackRef.current.openChatTarget(target),
     });
@@ -1590,22 +1566,11 @@ function Desk({
           const card = cards.find((c) => c.id === cardId);
           if (!card) return;
           const key = appKey(canvas, cardId);
-          function discard() {
-            setExpanded(null);
-            setActive(null);
-            edit(canvas, (v) => removeCard(v, cardId));
-            setRunning((all) => all.filter((v) => v.key !== key));
-            notice("Removed from canvas.", () => edit(canvas, (v) => restoreCard(v, card!)));
-          }
-          if (running.some((v) => v.key === key))
-            setConfirm({
-              title: "Close this app?",
-              detail:
-                "Unfinished forms may be lost. The app and its saved data stay in your library.",
-              label: "Remove",
-              accept: discard,
-            });
-          else discard();
+          setExpanded(null);
+          setActive(null);
+          edit(canvas, (v) => removeCard(v, cardId));
+          setRunning((all) => all.filter((v) => v.key !== key));
+          notice("Removed from canvas.", () => edit(canvas, (v) => restoreCard(v, card)));
         }
         return (
           <div
@@ -1647,7 +1612,15 @@ function Desk({
                 if (visible) position.current = chosen;
               }}
               onFocus={(key) => {
-                if (visible) setActive(key);
+                if (!visible) return;
+                setActive(key);
+                const focusedAppKey = appKey(canvas, key);
+                setRunning((before) => {
+                  const index = before.findIndex((v) => v.key === focusedAppKey);
+                  if (index === -1 || index === before.length - 1) return before;
+                  const entry = before[index]!;
+                  return [...before.slice(0, index), ...before.slice(index + 1), entry];
+                });
               }}
               onMove={(key, bounds) =>
                 edit(canvas, (v) => ({
@@ -1728,10 +1701,22 @@ function Desk({
                         className="cv-btn"
                         onClick={() => {
                           const target = { key, canvas, title: shortName(source) };
-                          if (running.length >= limit) {
-                            setWaiting(target);
-                            show("limit");
-                          } else setRunning((before) => [...before, target]);
+                          setRunning((before) => {
+                            if (limit <= 0) return before;
+                            if (before.some((v) => v.key === target.key)) return before;
+                            if (before.length < limit) return [...before, target];
+                            const activeAppKey = active ? appKey(canvas, active) : null;
+                            let victimIndex = before.findIndex((v) => v.canvas !== canvas);
+                            if (victimIndex === -1 && activeAppKey) {
+                              victimIndex = before.findIndex((v) => v.key !== activeAppKey);
+                            }
+                            if (victimIndex === -1) victimIndex = 0;
+                            return [
+                              ...before.slice(0, victimIndex),
+                              ...before.slice(victimIndex + 1),
+                              target,
+                            ];
+                          });
                         }}
                       >
                         Open
@@ -1768,7 +1753,7 @@ function Desk({
                         path={path}
                         revision={changedFiles[path] ?? 0}
                         onEditorReady={
-                          focusFile === p.id && active === p.id && !sheet && !confirm
+                          focusFile === p.id && active === p.id && !sheet
                             ? focusCreatedFile
                             : undefined
                         }
@@ -2300,30 +2285,6 @@ function Desk({
               )}
             </Panel>
           )}
-          {sheet === "limit" && waiting && (
-            <Panel title="Choose an app to pause" close={close}>
-              <p>
-                {running.length} of {limit} apps are open. Pausing an app closes its unfinished
-                forms. Save them first. Its widget stays on the canvas.
-              </p>
-              {running.map((v) => (
-                <button
-                  className="cv-row"
-                  key={v.key}
-                  onClick={() => {
-                    setRunning((all) => [
-                      ...all.filter((item) => item.key !== v.key && item.key !== waiting.key),
-                      waiting,
-                    ]);
-                    close();
-                  }}
-                >
-                  {names[v.key] ?? v.title} ·{" "}
-                  {records.find((item) => item.layout.id === v.canvas)?.layout.title}
-                </button>
-              ))}
-            </Panel>
-          )}
           {recovery && restored && review !== later && current && (
             <Panel
               title={recovery.active ? "Review layout changes" : "Recover unsaved changes?"}
@@ -2367,25 +2328,6 @@ function Desk({
                   onClick={() => resolveDraft(recovery, "restore")}
                 >
                   Restore draft
-                </button>
-              </footer>
-            </Panel>
-          )}
-          {confirm && (
-            <Panel title={confirm.title} close={() => setConfirm(null)}>
-              <p>{confirm.detail}</p>
-              <footer>
-                <button className="cv-btn" onClick={() => setConfirm(null)}>
-                  Cancel
-                </button>
-                <button
-                  className="cv-primary"
-                  onClick={() => {
-                    setConfirm(null);
-                    confirm.accept();
-                  }}
-                >
-                  {confirm.label}
                 </button>
               </footer>
             </Panel>

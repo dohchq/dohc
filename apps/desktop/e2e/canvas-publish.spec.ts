@@ -222,16 +222,11 @@ window.addEventListener("message",event=>{
       await expect(publishDialog()).toBeHidden();
     };
     const quitOwner = async () => {
-      // An open canvas app prompts on quit, even when its form is empty.
+      // An open canvas app does not block quitting.
       await expect(widget("app").getByTestId("app-view-webview")).toHaveCount(1);
       const owner = desktop!;
       const child = owner.app.process();
       await owner.app.evaluate(({ app }) => app.quit());
-      const warning = page.getByTestId("recovery-close-warning");
-      await expect(warning.getByTestId("recovery-change-row")).toContainText(
-        "Save any unfinished forms",
-      );
-      await warning.getByRole("button", { name: "Quit anyway" }).click();
       await expect.poll(() => child.exitCode, { timeout: DESKTOP_CLOSE_GRACE_MS }).toBe(0);
       await owner.close();
       desktop = null;

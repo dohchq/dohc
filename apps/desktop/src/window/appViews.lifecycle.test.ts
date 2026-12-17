@@ -996,3 +996,67 @@ it("live reload moves the owner's Main tab to a new session for each clean build
   f.launches.at(-1)!.end("needs-approval");
   expect(sent()).toContainEqual({ kind: "approval-ended", viewId: "tab" });
 });
+
+it("waits for an in-flight close at the app cap and avoids deadlocking rapid open+close", async () => {
+  const f = fixture();
+  const makeOp = () => {
+    const controller = new AbortController();
+    return {
+      workspace: { workspaceId: "w" },
+      signal: controller.signal,
+      assertCurrent: () => controller.signal.throwIfAborted(),
+    };
+  };
+  const call = (payload: Parameters<typeof f.manager.appView>[0]) =>
+    f.manager.appView(payload, {
+      event: { sender: f.owner } as unknown as IpcMainInvokeEvent,
+      operation: makeOp(),
+    });
+  // Fill all 8 slots in one window.
+  for (let i = 0; i < 8; i++) {
+    const opened = await call({
+      action: "open",
+      workspaceId: "w",
+      appRoot: "app",
+      viewId: `v${i}`,
+      colorScheme: "dark",
+    });
+    expect(opened.kind).toBe("opened");
+  }
+
+  // Evicting v0 while opening v8 waits for v0's close instead of throwing at the cap.
+  const closingV0 = call({ action: "close", workspaceId: "w", viewId: "v0" });
+  const openingV8 = call({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "v8",
+    colorScheme: "dark",
+  });
+  expect((await closingV0).kind).toBe("closed");
+  expect((await openingV8).kind).toBe("opened");
+
+  // Rapid open+close on two views at the cap must never self-deadlock or cross-deadlock.
+  const openE = call({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "e",
+    colorScheme: "dark",
+  });
+  const closeE = call({ action: "close", workspaceId: "w", viewId: "e" });
+  const openF = call({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "f",
+    colorScheme: "dark",
+  });
+  const closeF = call({ action: "close", workspaceId: "w", viewId: "f" });
+
+  const results = await Promise.allSettled([openE, closeE, openF, closeF]);
+  expect(results[0].status).toBe("rejected");
+  expect(results[1]).toMatchObject({ status: "fulfilled", value: { kind: "closed", viewId: "e" } });
+  expect(results[2].status).toBe("rejected");
+  expect(results[3]).toMatchObject({ status: "fulfilled", value: { kind: "closed", viewId: "f" } });
+});

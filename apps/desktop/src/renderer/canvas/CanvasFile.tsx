@@ -5,13 +5,13 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
 import type { PageEditor } from "../MarkdownView";
-import { FileInspector } from "../FileInspector";
 import { ImageView } from "../ImageView";
 import { basenameOf, extensionOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { useRequestSequence } from "../useRequestSequence";
 import { chatFileLook } from "../workbench/chatFileLook";
 import { DocumentPreview } from "./DocumentPreview";
+import { CanvasFileInspector } from "./useHtmlAppCheck";
 import type { CanvasContext } from "./types";
 
 type Props = {
@@ -84,10 +84,10 @@ export const CanvasFile = memo(function CanvasFile({ ctx, path, revision, onEdit
     return <ImageView path={path} url={assetUrl(workspaceId, path) + "?v=" + revision} />;
   if (kind === "binary") return <FileDetails ctx={ctx} path={path} />;
   return (
-    <FileInspector
+    <CanvasFileInspector
       workspaceId={workspaceId}
       path={path}
-      appLookup="unknown"
+      siteRevision={revision}
       autoFocus={false}
       onEditorReady={onEditorReady}
       onButtonError={ctx.report}

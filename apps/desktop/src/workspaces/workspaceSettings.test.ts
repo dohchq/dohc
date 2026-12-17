@@ -56,10 +56,10 @@ it("applies settings beside one unknown key and names it in one file notice", as
   expect(settingsFileNotice(".dohc/local/settings.local.json", read)).toBe(
     "dohc ignored sites.futurePreview in .dohc/local/settings.local.json because dohc does not recognize that setting. The other settings apply.",
   );
-  await saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: false } });
+  await saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: true } });
   expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
     sites: raw.sites,
-    privacy: { confirmExternalLinks: false },
+    privacy: { confirmExternalLinks: true },
   });
 });
 // A seam on the one open each settings read makes: `stat` changes what that
@@ -147,17 +147,17 @@ describe("workspace settings file store", () => {
     "uses a settings file another user made in no case, and Reset replaces it",
     async () => {
       const workspace = await openedWorkspace();
-      await saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: false } });
+      await saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: true } });
       const path = settingsFile(workspace.rootPath);
       engine.close(workspace);
       expect(
         (await readWorkspaceSettingsFile(workspace)).settings.privacy.confirmExternalLinks,
-      ).toBe(false);
+      ).toBe(true);
       await engine.open(workspace);
       openSeam.stat = madeByAnotherUser;
       const read = await readWorkspaceSettingsFile(workspace);
       expect(read.source).toBe("recovered");
-      expect(read.settings.privacy.confirmExternalLinks).toBe(true);
+      expect(read.settings.privacy.confirmExternalLinks).toBe(false);
       expect(read.warning).toBe(
         `Another user made the workspace settings file. dohc is using default settings. Fix ${path}. Or select Reset workspace in Advanced to replace it.`,
       );
@@ -180,7 +180,7 @@ describe("workspace settings file store", () => {
         settingsFile(workspace.rootPath),
         JSON.stringify({
           ...DEFAULT_WORKSPACE_SETTINGS,
-          privacy: { confirmExternalLinks: false },
+          privacy: { confirmExternalLinks: true },
         }),
       );
       // Everything in the swapped folder is the other user's.
@@ -188,7 +188,7 @@ describe("workspace settings file store", () => {
       try {
         // With every uid but this user's, .dohc itself reads as theirs too.
         const read = await readWorkspaceSettingsFile(workspace);
-        expect(read.settings.privacy.confirmExternalLinks).toBe(true);
+        expect(read.settings.privacy.confirmExternalLinks).toBe(false);
         expect(read.warning).toMatch(
           /^This workspace's \.dohc(\/local)? belongs to another user, so dohc is using default settings\. Make it and everything in it yours again, then try again\.$/,
         );
@@ -205,12 +205,12 @@ describe("workspace settings file store", () => {
     "refuses a settings file other users can write, and Reset writes one only this user can",
     async () => {
       const workspace = await openedWorkspace();
-      await saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: false } });
+      await saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: true } });
       const path = settingsFile(workspace.rootPath);
       expect((await lstat(path)).mode & 0o777).toBe(0o600);
       await chmod(path, 0o664);
       const read = await readWorkspaceSettingsFile(workspace);
-      expect(read.settings.privacy.confirmExternalLinks).toBe(true);
+      expect(read.settings.privacy.confirmExternalLinks).toBe(false);
       expect(read.warning).toBe(
         `Other users can change the workspace settings file. dohc is using default settings. Fix ${path}. Or select Reset workspace in Advanced to replace it.`,
       );
@@ -269,14 +269,14 @@ describe("workspace settings file store", () => {
     await writeWorkspaceSettingsFile(workspace, DEFAULT_WORKSPACE_SETTINGS);
 
     const [first, second] = await Promise.all([
-      saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: false } }),
+      saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: true } }),
       saveWorkspaceSettingsFile(workspace, { files: { attachmentFolderName: "media" } }),
     ]);
     expect(first.refusal).toBeUndefined();
     expect(second.refusal).toBeUndefined();
 
     const onDisk = await readWorkspaceSettingsFile(workspace);
-    expect(onDisk.settings.privacy.confirmExternalLinks).toBe(false);
+    expect(onDisk.settings.privacy.confirmExternalLinks).toBe(true);
     expect(onDisk.settings.files.attachmentFolderName).toBe("media");
   });
 
@@ -309,7 +309,7 @@ describe("workspace settings file store", () => {
       outsideSettings,
       JSON.stringify({
         ...DEFAULT_WORKSPACE_SETTINGS,
-        privacy: { confirmExternalLinks: false },
+        privacy: { confirmExternalLinks: true },
       }),
     );
     await unlink(settingsFile(root));
@@ -317,7 +317,7 @@ describe("workspace settings file store", () => {
 
     const result = await readWorkspaceSettingsFile(workspace);
     expect(result.source).toBe("recovered");
-    expect(result.settings.privacy.confirmExternalLinks).toBe(true);
+    expect(result.settings.privacy.confirmExternalLinks).toBe(false);
     expect(result.warning).toContain("not a file dohc can read");
 
     const reset = await resetWorkspaceSettingsFile(workspace);
@@ -329,7 +329,7 @@ describe("workspace settings file store", () => {
       source: "stored",
     });
     expect(JSON.parse(await readFile(outsideSettings, "utf8")).privacy.confirmExternalLinks).toBe(
-      false,
+      true,
     );
   });
 });

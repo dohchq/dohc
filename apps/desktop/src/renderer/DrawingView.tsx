@@ -41,6 +41,7 @@ export function DrawingView({
   workspaceId,
   path,
   readOnly,
+  receivedShare,
   autoFocus,
   truncated,
   reopenKey,
@@ -66,6 +67,7 @@ export function DrawingView({
   workspaceId: string;
   path: string;
   readOnly: boolean;
+  receivedShare?: boolean;
   autoFocus?: boolean;
   truncated: boolean;
   reopenKey?: number;
@@ -369,6 +371,7 @@ export function DrawingView({
               hydrateAssets={hydrateAssets}
               presence={presence}
               readOnly={canvasReadOnly}
+              receivedShare={receivedShare}
               autoFocus={autoFocus}
               onAssetRefusedChange={setAssetRefused}
               onChange={canvasReadOnly || engineMode ? undefined : editor.setDraft}

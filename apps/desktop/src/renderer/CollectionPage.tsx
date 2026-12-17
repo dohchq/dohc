@@ -309,8 +309,6 @@ export interface CollectionPageProps extends RecordPanelHost {
   onBackTrailChange?: (trail: readonly CollectionRecordReturn[], recordId: string | null) => void;
 }
 
-const openCellLink = (url: string) => void openLink(url);
-
 export function CollectionPage({
   readOnly = false,
   receivedShare = false,
@@ -346,6 +344,10 @@ export function CollectionPage({
   suppressRightPanel = false,
   onOpenRightPanel,
 }: CollectionPageProps) {
+  const openCellLink = useCallback(
+    (url: string) => void openLink(url, receivedShare ? { forceConfirm: true } : undefined),
+    [receivedShare],
+  );
   const [details, setDetails] = useState<{ schema: CollectionSchema; objectId: string } | null>(
     null,
   );

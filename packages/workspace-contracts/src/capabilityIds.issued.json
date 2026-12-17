@@ -286,6 +286,7 @@
   "settings.workspace.file.open",
   "settings.workspace.read",
   "settings.workspace.reset",
+  "settings.workspace.update",
   "settings.workspace.write",
   "share.access.read",
   "share.access.saved.dismiss",

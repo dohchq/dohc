@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasFile } from "./CanvasFile";
 import type { CanvasContext } from "./types";
 
@@ -10,14 +11,22 @@ vi.mock("../FileInspector", () => ({
     path,
     onOpenPath,
     refreshCauses,
+    appLookup,
+    inAppFolder,
   }: {
     path: string;
     onOpenPath: (path: string) => void;
     refreshCauses: { history: number };
+    appLookup?: string;
+    inAppFolder?: boolean;
   }) => {
     inspector.renders++;
     return (
-      <button onClick={() => onOpenPath("More.md")}>
+      <button
+        data-app-lookup={appLookup ?? ""}
+        data-in-app={String(Boolean(inAppFolder))}
+        onClick={() => onOpenPath("More.md")}
+      >
         {path} {refreshCauses.history}
       </button>
     );
@@ -64,13 +73,109 @@ it.each(["docx", "DOC", "xls", "xlsx", "pdf"])("opens %s in the document reader"
 it.each(["md", "html", "csv", "png", "txt"])(
   "keeps the inspector's navigation for %s",
   (extension) => {
+    vi.stubGlobal("dohcDesktop", { listSites: vi.fn(async () => ({ sites: [] })) });
     const ctx = context();
     const path = "Note." + extension;
-    render(<CanvasFile ctx={ctx} path={path} revision={3} />);
+    render(
+      <WorkspaceSessionProvider workspaceId="private">
+        <CanvasFile ctx={ctx} path={path} revision={3} />
+      </WorkspaceSessionProvider>,
+    );
     fireEvent.click(screen.getByRole("button", { name: path + " 3" }));
     expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path: "More.md" });
   },
 );
+
+it("classifies standalone private HTML as known and app-folder HTML as inAppFolder", async () => {
+  vi.stubGlobal("dohcDesktop", {
+    listSites: vi.fn(async () => ({ sites: [{ root: "apps/shop", title: "Shop" }] })),
+  });
+  const ctx = context();
+  const view = render(
+    <WorkspaceSessionProvider workspaceId="private">
+      <CanvasFile ctx={ctx} path="notes/chart.html" revision={1} />
+    </WorkspaceSessionProvider>,
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("known"),
+  );
+  expect(screen.getByRole("button").getAttribute("data-in-app")).toBe("false");
+
+  view.rerender(
+    <WorkspaceSessionProvider workspaceId="private">
+      <CanvasFile ctx={ctx} path="apps/shop/index.html" revision={2} />
+    </WorkspaceSessionProvider>,
+  );
+  await waitFor(() => expect(screen.getByRole("button").getAttribute("data-in-app")).toBe("true"));
+  expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("known");
+});
+
+it("keeps app-folder HTML classified as inAppFolder while revalidating after a file revision bump", async () => {
+  let resolveSecond!: (value: { sites: Array<{ root: string; title: string }> }) => void;
+  const listSites = vi
+    .fn()
+    .mockResolvedValueOnce({ sites: [{ root: "apps/shop", title: "Shop" }] })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSecond = resolve;
+        }),
+    );
+  vi.stubGlobal("dohcDesktop", { listSites });
+  const ctx = context();
+  const view = render(
+    <WorkspaceSessionProvider workspaceId="private">
+      <CanvasFile ctx={ctx} path="apps/shop/index.html" revision={1} />
+    </WorkspaceSessionProvider>,
+  );
+  await waitFor(() => expect(screen.getByRole("button").getAttribute("data-in-app")).toBe("true"));
+  expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("known");
+
+  view.rerender(
+    <WorkspaceSessionProvider workspaceId="private">
+      <CanvasFile ctx={ctx} path="apps/shop/index.html" revision={2} />
+    </WorkspaceSessionProvider>,
+  );
+  // While the refreshed listSites call is in flight, previous classification stays intact.
+  await waitFor(() => expect(listSites).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("button").getAttribute("data-in-app")).toBe("true");
+  expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("known");
+
+  resolveSecond({ sites: [{ root: "apps/shop", title: "Shop" }] });
+  await waitFor(() => expect(screen.getByRole("button").getAttribute("data-in-app")).toBe("true"));
+});
+
+it("classifies workspace-root app HTML (site.root === '.') as inAppFolder", async () => {
+  vi.stubGlobal("dohcDesktop", {
+    listSites: vi.fn(async () => ({ sites: [{ root: ".", title: "Root App" }] })),
+  });
+  const ctx = context();
+  render(
+    <WorkspaceSessionProvider workspaceId="private">
+      <CanvasFile ctx={ctx} path="pages/detail.html" revision={1} />
+    </WorkspaceSessionProvider>,
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("known"),
+  );
+  expect(screen.getByRole("button").getAttribute("data-in-app")).toBe("true");
+});
+
+it("falls back to unknown appLookup when HTML site discovery fails", async () => {
+  vi.stubGlobal("dohcDesktop", {
+    listSites: vi.fn(async () => {
+      throw new Error("listSites failed");
+    }),
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="private">
+      <CanvasFile ctx={context()} path="notes/chart.html" revision={1} />
+    </WorkspaceSessionProvider>,
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("unknown"),
+  );
+});
 
 it.each([
   ["Clip #2.webm", "video"],

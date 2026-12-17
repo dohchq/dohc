@@ -383,6 +383,10 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   // Each partition's network guard, ready once its session sends every connection through it.
   const guarded = new Map<string, Promise<void>>();
   const pendingByView = new Map<string, Promise<AppViewResult>>();
+  const pendingClosesByOwner = new Map<
+    number,
+    Set<{ viewId: string; promise: Promise<unknown> }>
+  >();
   const emit = (entry: Entry, event: AppViewEvent) => {
     if (!entry.closed && !entry.owner.isDestroyed()) entry.owner.send(CHANNELS.appViewEvent, event);
   };
@@ -846,6 +850,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       }
       return { kind: "liveReload", viewId: input.viewId, on: input.on };
     }
+    const key = `${event.sender.id}:${input.viewId}`;
+    let pending!: Promise<AppViewResult>;
     const execute = async (): Promise<AppViewResult> => {
       operation.assertCurrent();
       const previous = entries.get(input.viewId);
@@ -855,6 +861,20 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       if (input.action === "close") return { kind: "closed", viewId: input.viewId };
       if (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot))
         throw Error("Choose an app in your workspace.");
+      if (pendingByView.get(key) !== pending)
+        throw Error("This app tab closed. Open the app again.");
+      if (entries.size >= APP_VIEWS_PER_WINDOW) {
+        const closing = pendingClosesByOwner.get(event.sender.id);
+        const otherCloses = closing
+          ? [...closing].filter((item) => item.viewId !== input.viewId).map((item) => item.promise)
+          : [];
+        if (otherCloses.length > 0) {
+          await Promise.allSettled(otherCloses);
+          operation.assertCurrent();
+          if (pendingByView.get(key) !== pending)
+            throw Error("This app tab closed. Open the app again.");
+        }
+      }
       if (entries.size >= APP_VIEWS_PER_WINDOW)
         throw Error("Close another app before opening this one.");
       const entry: Entry = {
@@ -1028,13 +1048,27 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         });
       }
     };
-    const key = `${event.sender.id}:${input.viewId}`;
-    const pending = (pendingByView.get(key) ?? Promise.resolve()).catch(() => {}).then(execute);
+    pending = (pendingByView.get(key) ?? Promise.resolve()).catch(() => {}).then(execute);
     pendingByView.set(key, pending);
+    let ownerCloses: Set<{ viewId: string; promise: Promise<unknown> }> | undefined;
+    let closeItem: { viewId: string; promise: Promise<unknown> } | undefined;
+    if (input.action === "close") {
+      ownerCloses = pendingClosesByOwner.get(event.sender.id);
+      if (!ownerCloses) {
+        ownerCloses = new Set();
+        pendingClosesByOwner.set(event.sender.id, ownerCloses);
+      }
+      closeItem = { viewId: input.viewId, promise: pending };
+      ownerCloses.add(closeItem);
+    }
     try {
       return await pending;
     } finally {
       if (pendingByView.get(key) === pending) pendingByView.delete(key);
+      if (ownerCloses && closeItem) {
+        ownerCloses.delete(closeItem);
+        if (ownerCloses.size === 0) pendingClosesByOwner.delete(event.sender.id);
+      }
     }
   };
   return {

@@ -831,7 +831,7 @@ const demoBridge = {
       settings: {
         version: 1 as const,
         sites: { defaultPreviewMode: "auto" as const },
-        privacy: { confirmExternalLinks: true },
+        privacy: { confirmExternalLinks: false },
         files: { attachmentLocation: "per-document" as const, attachmentFolderName: "assets" },
       },
       source: "default" as const,

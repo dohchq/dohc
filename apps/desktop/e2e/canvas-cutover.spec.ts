@@ -235,19 +235,8 @@ test("@canvas-cutover-home @canvas-tab-actions handle a canvas changed or delete
     const marker = join(workspace.rootPath, "canvas-" + id, "canvas.dohc.json");
     const renamed = { ...JSON.parse(await readFile(marker, "utf8")), title: "Renamed elsewhere" };
     await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
-    await button("Canvas 2").click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Delete canvas" }).click();
     await writeFile(marker, JSON.stringify(renamed));
     await expect(page.locator(".cv-tabs")).toContainText(renamed.title);
-    await button("Delete").click();
-    await button("Try again").click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toBeVisible();
-    await expect
-      .soft(dialog)
-      .toHaveAccessibleName("Delete “Renamed elsewhere”?", { timeout: 3000 });
-    await page.screenshot({ path: test.info().outputPath("canvas-confirm.png") });
-    await button("Cancel").click();
 
     await button("Add").click();
     await expect(page.getByLabel("Search library")).toBeVisible();
@@ -288,15 +277,17 @@ test("@canvas-cutover-home @canvas-tab-actions delete and restore canvases witho
     await expect(page.locator(".cv-saving")).toBeEmpty();
     await button("Fair").click({ button: "right" });
     await action("Delete canvas").click();
-    await expect(page.getByRole("dialog", { name: "Delete “Fair”?" })).toBeVisible();
-    await button("Cancel").click();
+    await expect(page.getByTestId("workspace-shell-notice")).toContainText(
+      "Moved “Fair” to Deleted",
+    );
+    await page.getByTestId("workspace-shell-notice").getByRole("button", { name: "Undo" }).click();
+    await expect(page.locator(".cv-tabs")).toContainText("Fair");
     await button("Fair").click({ button: "right" });
     await action("Settle canvas").click();
     await expect(page.locator("[data-current-canvas]")).toHaveAccessibleName("Canvas 2");
     await button("Workspace menu").click();
     await action("Settled canvases").click();
     await button("Delete Fair").click();
-    await button("Delete").click();
     await expect(page.getByTestId("workspace-shell-notice")).toContainText(
       "Moved “Fair” to Deleted",
     );
@@ -307,13 +298,11 @@ test("@canvas-cutover-home @canvas-tab-actions delete and restore canvases witho
     await page.keyboard.press("Escape");
     await button("Workspace menu").click();
     await action("Delete canvas").click();
-    await button("Delete").click();
     await expect(button("Deleted canvases")).toBeVisible();
     await page.getByTestId("workspace-shell-notice").getByRole("button", { name: "Undo" }).click();
     await expect(page.locator("[data-current-canvas]")).toHaveAccessibleName("Canvas 2");
     await button("Workspace menu").click();
     await action("Delete canvas").click();
-    await button("Delete").click();
     await expect(button("Deleted canvases")).toBeVisible();
     await desktop.close();
     desktop = await launchDesktopApp({ workspace });

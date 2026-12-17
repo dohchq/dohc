@@ -9,7 +9,7 @@ export const WORKSPACE_SETTINGS_DEFAULTS = {
     defaultPreviewMode: "auto",
   },
   privacy: {
-    confirmExternalLinks: true,
+    confirmExternalLinks: false,
   },
   files: {
     attachmentLocation: "per-document",
