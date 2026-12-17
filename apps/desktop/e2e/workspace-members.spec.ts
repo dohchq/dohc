@@ -1658,10 +1658,18 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
       await openShared(kai, registrationsPath);
     }).toPass({ timeout: 120_000, intervals: [2_000] });
     await sharedViewTheme(kai, "light");
+    // A review writes its draft into the joined copy. Discard closes the
+    // review at once and puts the approved file back after, so the next
+    // change waits for it.
+    const kaiDescriptor = join(await joinedRoot(adminTemp), registrationsPath);
+    const approvedDescriptor = await readFile(kaiDescriptor, "utf8");
     let { guests, review } = await fieldReview();
     await review.screenshot({ path: shot("admin-field-review-light") });
     await review.getByRole("button", { name: "Discard review", exact: true }).click();
     await expect(review).toBeHidden({ timeout: 30_000 });
+    await expect
+      .poll(() => readFile(kaiDescriptor, "utf8"), { timeout: 30_000 })
+      .toBe(approvedDescriptor);
     await sharedViewTheme(kai, "dark");
     ({ guests, review } = await fieldReview());
     await review.screenshot({ path: shot("admin-field-review-dark") });
