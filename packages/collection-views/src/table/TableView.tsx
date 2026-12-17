@@ -245,7 +245,7 @@ export interface TableNewRecord {
    * Takes the table's side, and returns what gives it back. `start` starts
    * the new row, for the host's own New record control. A press on a control
    * marked `data-starts-new-record` does not leave an open row. `shows`
-   * answers whether a record's row is among the rows on screen.
+   * answers whether the table has a row for a record, scrolled into sight or not.
    */
   bind?(table: { start(): void; shows(recordId: string): boolean }): () => void;
   /**
@@ -2059,11 +2059,7 @@ export function TableView({
     rangeExtractor,
   });
   const virtualItems = virtualizer.getVirtualItems();
-  shows.current = (recordId) => {
-    const index = rows.findIndex((row) => row.id === recordId);
-    const range = virtualizer.range;
-    return index >= 0 && range !== null && index >= range.startIndex && index <= range.endIndex;
-  };
+  shows.current = (recordId) => rows.some((row) => row.id === recordId);
 
   // Paging: nearing the end of the loaded rows asks the host for the next
   // page. Driven by the last rendered index, so it also fires when a short

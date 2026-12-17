@@ -854,7 +854,7 @@ export function CollectionPage({
   const rowsMade = useRef<string[]>([]);
   const rowsDue = useRef(false);
   const [rowsRead, setRowsRead] = useState(0);
-  // The records new rows made that no row on screen shows get one notice, so a burst of rows gets one. It waits
+  // The records new rows made that the table has no row for get one notice, so a burst of rows gets one. It waits
   // for the read that started after the last of them was written, which `rowsRead` counts.
   useEffect(() => {
     if (!rowsDue.current || state.status !== "ready" || rowsOut.current > 0) return;
@@ -992,7 +992,7 @@ export function CollectionPage({
         if (out) rowsOut.current--;
         out = false;
         if (rowsOut.current > 0 || !pageOpen.current) return;
-        // The view reads its records, and the table then says which of the records the rows made no row on screen shows.
+        // The view reads its records, and the table then says which of the records the rows made it has no row for.
         const read = () => {
           if (!pageOpen.current) return;
           rowsDue.current = true;

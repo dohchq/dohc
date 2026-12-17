@@ -1810,7 +1810,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         onStore={setChangeMarksStore}
       />
     ) : null;
-  // The records new rows made that no row on screen shows get one notice, once a read that started after the
+  // The records new rows made that the table has no row for get one notice, once a read that started after the
   // last of them shows its records. The queue reads when it has nothing more to send, so a burst of rows gets one.
   useEffect(() => {
     if (rowMade.current.length === 0 || rowMade.current.some((made) => made.at > shownRead.current))
