@@ -4742,7 +4742,7 @@ export const appViewOperations = {
     result: IntakeResult,
     guard: "active-workspace",
     scope: "workspace",
-    inactiveMessage: "Open the original home to manage this published app.",
+    inactiveMessage: "Open the original workspace to manage this published app.",
   },
   appView: {
     capabilityId: "app.view",

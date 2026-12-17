@@ -191,9 +191,7 @@ it("keeps a taken name and a refused store from creating anything", async () => 
   fireEvent.click(await screen.findByRole("button", { name: "New board" }));
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Orders" } });
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  expect(screen.getByRole("alert").textContent).toBe(
-    "Orders is already in this home. Choose another name.",
-  );
+  expect(screen.getByRole("alert").textContent).toBe("Orders already exists. Choose another name.");
   cleanup();
   api.dataset.mockRejectedValueOnce(
     collectionsRefusalError({ kind: "unclaimed", words: "Choose a computer." }),

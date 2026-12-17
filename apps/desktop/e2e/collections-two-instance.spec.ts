@@ -154,7 +154,7 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
     await waitForWorkspaceFile(page, workspaceId, apolloPath);
     expect(await readFile(join(temp.rootPath, apolloPath), "utf8")).toContain("Status: Todo");
 
-    // Open the document Collection through Home files: opening collection.yaml
+    // Open the document Collection through Files: opening collection.yaml
     // renders the live Collection board inside CanvasFileModal.
     await openHomeFile(page, schemaPath);
     await expect(page.getByTestId("collection-page")).toBeVisible({

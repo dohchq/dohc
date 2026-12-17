@@ -99,6 +99,7 @@ export interface CanvasDeskCallbacks {
   hasActiveCanvas: boolean;
   refreshFiles: () => Promise<unknown> | void;
   openCanvasSettings: () => void;
+  openCanvasHistory: () => void;
   placeFileOnCanvas: (path: string) => void;
   importFiles: () => void;
   closeSheets?: () => void;
@@ -1298,6 +1299,14 @@ function RuntimeInner(props: {
       {!props.workspaceStopped && props.historyModal ? (
         <CanvasHomeHistoryModal
           workspaceId={workspaceId}
+          onShowCanvas={
+            props.hasActiveCanvas
+              ? () => {
+                  props.setHistoryModal(null);
+                  props.deskRef.current?.openCanvasHistory();
+                }
+              : undefined
+          }
           initialMoment={props.historyModal === "timeline" ? null : props.historyModal}
           paused={isHistoryPaused(syncStatus)}
           beginLineageOperation={beginLineageOperation}

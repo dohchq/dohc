@@ -324,8 +324,13 @@ export async function openWorkspaceFromFirstRun(
 export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
   const sheet = page.getByTestId("canvas-sync-sheet");
   if (!(await sheet.isVisible())) {
-    await page.getByRole("button", { name: "Workspace menu", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+    const menu = page.getByRole("button", { name: "Workspace menu", exact: true });
+    const settings = page.getByRole("button", { name: "Settings", exact: true });
+    await expect(menu.or(settings)).toBeVisible();
+    if (await menu.isVisible()) {
+      await menu.click();
+      await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+    } else await settings.click();
     await page.getByTestId("canvas-settings-sync").click();
   }
   await expect(sheet).toBeVisible();
@@ -335,8 +340,17 @@ export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
 export async function openHomeFilesModal(page: Page): Promise<Locator> {
   const modal = page.getByTestId("canvas-home-files-modal");
   if (!(await modal.isVisible())) {
-    await page.getByRole("button", { name: "Workspace menu", exact: true }).click();
-    await page.getByTestId("canvas-menu-home-files").click();
+    const add = page.getByRole("button", { name: "Add", exact: true });
+    const settings = page.getByRole("button", { name: "Settings", exact: true });
+    await expect(add.or(settings)).toBeVisible();
+    if (await add.isVisible()) {
+      await add.click();
+      await page.getByRole("button", { name: "Files", exact: true }).click();
+      await page.getByRole("button", { name: "Open file…", exact: true }).click();
+    } else {
+      await settings.click();
+      await page.getByRole("button", { name: "Files", exact: true }).click();
+    }
   }
   await expect(modal).toBeVisible();
   return modal;
@@ -380,8 +394,16 @@ export async function createHomeNote(page: Page, title: string, body: string): P
 export async function openHomeHistory(page: Page): Promise<Locator> {
   const modal = page.getByTestId("canvas-home-history-modal");
   if (!(await modal.isVisible())) {
-    await page.getByRole("button", { name: "Workspace menu", exact: true }).click();
-    await page.getByTestId("canvas-menu-home-history").click();
+    const history = page.getByRole("button", { name: "History", exact: true });
+    const settings = page.getByRole("button", { name: "Settings", exact: true });
+    await expect(history.or(settings)).toBeVisible();
+    if (await history.isVisible()) {
+      await history.click();
+      await page.getByRole("button", { name: "All changes", exact: true }).click();
+    } else {
+      await settings.click();
+      await history.click();
+    }
   }
   await expect(modal).toBeVisible();
   return modal;

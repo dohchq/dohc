@@ -217,7 +217,7 @@ function Timeline({ ctx, close, openHomeHistory }: Props) {
           {help ? "Back to changes" : "What’s included?"}
         </button>
         <button className="cv-btn" data-testid="canvas-open-home-history" onClick={openHomeHistory}>
-          All home history <ArrowRight size={15} />
+          All changes <ArrowRight size={15} />
         </button>
       </footer>
     </Overlay>

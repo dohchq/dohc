@@ -59,7 +59,7 @@ it("refuses names that would land elsewhere or collide before anything is writte
     error: "This column uses 202 bytes. Shorten it to 200 bytes or less.",
   });
   expect(plan("board", "Tasks", ["Tasks"])).toEqual({
-    error: "Tasks is already in this home. Choose another name.",
+    error: "Tasks already exists. Choose another name.",
   });
   const same = planList(
     "calendar",

@@ -49,7 +49,7 @@ export function planList(
     const checked = validateUserWritePath(path);
     if (!checked.ok || checked.normalized !== path) return { error: "Choose another name." };
   }
-  if (taken(name)) return { error: `${name} is already in this home. Choose another name.` };
+  if (taken(name)) return { error: `${name} already exists. Choose another name.` };
   const fields: TransactionalFieldDraft[] = [
     { name: draft.first.trim(), type: "text", required: false, unique: false },
   ];

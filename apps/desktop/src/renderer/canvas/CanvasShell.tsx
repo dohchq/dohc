@@ -32,6 +32,7 @@ import {
   PinOff,
   Plus,
   Search,
+  Settings,
   Settings2,
   Sun,
   Monitor,
@@ -699,6 +700,14 @@ function Desk({
       .openWorkspaceWindow({ workspaceId: next.workspaceId })
       .then(close, (cause) => report("Couldn’t open this folder.", cause, () => openFolder(next)));
   }
+  function browseFiles() {
+    close();
+    runtime.openHomeFiles();
+  }
+  function showAllChanges() {
+    close();
+    runtime.openHomeHistory();
+  }
   function show(next: Sheet) {
     close();
     setSheetOwner(selected.current);
@@ -909,7 +918,7 @@ function Desk({
     setConfirm({
       title: `Delete “${record.layout.title}”?`,
       detail:
-        "This moves the canvas to Deleted on all synced devices. Open apps will close. Save unfinished forms first. Files, lists, apps and the Room stay in your home. You can restore it from Deleted canvases.",
+        "This moves the canvas to Deleted on all synced devices. Open apps will close. Save unfinished forms first. You keep your files, lists, apps and the Room. Restore the canvas from Deleted canvases.",
       label: "Delete",
       accept: () => void changeDeletion(record, true),
     });
@@ -1279,20 +1288,6 @@ function Desk({
       : []),
     "separator",
     {
-      id: "files",
-      label: "Home files",
-      icon: <Files size={15} />,
-      testId: "canvas-menu-home-files",
-      onSelect: () => runtime.openHomeFiles(),
-    },
-    {
-      id: "history",
-      label: "Home history",
-      icon: <History size={15} />,
-      testId: "canvas-menu-home-history",
-      onSelect: () => runtime.openHomeHistory(),
-    },
-    {
       id: "settings",
       label: "Settings",
       icon: <Settings2 size={15} />,
@@ -1324,6 +1319,7 @@ function Desk({
       hasActiveCanvas: Boolean(current),
       refreshFiles: () => deskCallbackRef.current.refresh(),
       openCanvasSettings: () => deskCallbackRef.current.show("settings"),
+      openCanvasHistory: () => deskCallbackRef.current.show("history"),
       placeFileOnCanvas: (path) => deskCallbackRef.current.ctx?.open({ kind: "file", path }),
       importFiles: () => {
         const activeCtx = deskCallbackRef.current.ctx;
@@ -1627,6 +1623,11 @@ function Desk({
               Browse files
             </button>
           )}
+          {!settledCount && unavailableIds.length > 0 && (
+            <button className="cv-btn" onClick={() => openGroup("Settled")}>
+              Unavailable canvases
+            </button>
+          )}
           {(["Settled", "Deleted"] as const).map(
             (name) =>
               (name === "Settled" ? settledCount : deleted.length) > 0 && (
@@ -1639,22 +1640,29 @@ function Desk({
       )}
       <div className="cv-top">
         <div className="cv-bar">
-          <Menu
-            label="Workspace menu"
-            topLayer
-            align="start"
-            width={245}
-            open={menu}
-            onOpenChange={setMenu}
-            items={workspaceActions}
-            trigger={(trigger) => (
-              <button {...trigger} className="cv-brand" aria-label="Workspace menu">
-                <DohcMark size={23} title="" />
-                dohc
-                <ChevronDown size={14} />
-              </button>
-            )}
-          />
+          {current ? (
+            <Menu
+              label="Workspace menu"
+              topLayer
+              align="start"
+              width={245}
+              open={menu}
+              onOpenChange={setMenu}
+              items={workspaceActions}
+              trigger={(trigger) => (
+                <button {...trigger} className="cv-brand" aria-label="Workspace menu">
+                  <DohcMark size={23} title="" />
+                  dohc
+                  <ChevronDown size={14} />
+                </button>
+              )}
+            />
+          ) : (
+            <span className="cv-brand">
+              <DohcMark size={23} title="" />
+              dohc
+            </span>
+          )}
           {!multiple && current && (
             <span className="cv-single-title" title={current.layout.title}>
               {current.layout.title}
@@ -1672,6 +1680,16 @@ function Desk({
         </span>
         <div className="cv-tools">
           {runtime.statusBar}
+          {!id && (
+            <button
+              className="cv-icon"
+              title="Settings"
+              aria-label="Settings"
+              onClick={() => show("settings")}
+            >
+              <Settings size={18} />
+            </button>
+          )}
           {id && (
             <>
               <button
@@ -1853,6 +1871,7 @@ function Desk({
               search={sheet === "find"}
               deletedFolders={deletedFolders}
               onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
+              onBrowseFiles={browseFiles}
               filePath={file || undefined}
               preview={(path) => (
                 <CanvasFile ctx={ctx} path={path} revision={changedFiles[path] ?? 0} />
@@ -1862,10 +1881,7 @@ function Desk({
           {sheet === "history" && ctx && (
             <CanvasHistory
               close={close}
-              openHomeHistory={() => {
-                close();
-                runtime.openHomeHistory();
-              }}
+              openHomeHistory={showAllChanges}
               ctx={{
                 ...ctx,
                 open: (source) => {
@@ -1889,6 +1905,18 @@ function Desk({
           {sheet === "settings" && (
             <Panel title="Settings" close={close}>
               <div className="cv-prefs">
+                {!id && (
+                  <>
+                    <button className="cv-row" onClick={browseFiles}>
+                      <Files size={16} />
+                      Files
+                    </button>
+                    <button className="cv-row" onClick={showAllChanges}>
+                      <History size={16} />
+                      History
+                    </button>
+                  </>
+                )}
                 <div className="cv-choice">
                   <span>Appearance</span>
                   {(["system", "light", "dark"] as const).map((themeMode, i) => {

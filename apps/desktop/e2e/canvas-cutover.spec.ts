@@ -258,7 +258,7 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
     );
     await closeHomeFile(reopened);
 
-    // Home history: open the edit change, Restore it, then Undo the restore.
+    // Open the edit in History, restore it, then undo the restore.
     const historyModal = await openHomeHistory(reopened);
     const changeRow = historyModal
       .getByRole("button", { name: "Open diff for notes/legacy.md" })
@@ -313,6 +313,23 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
       await reopened.getByRole("button", { name: "Create", exact: true }).click();
     }
     await expect(addButton).toBeVisible({ timeout: 15_000 });
+    const independent = await openHomeFile(reopened, "notes/legacy.md");
+    await expect(independent.getByTestId("markdown-editor")).toContainText("Updated in canvas.");
+    await closeHomeFile(reopened);
+    await expect(reopened.locator('[data-cv-kind="file"]')).toHaveCount(0);
+
+    await reopened.getByRole("button", { name: "History", exact: true }).click();
+    const scoped = reopened.getByRole("region", { name: "Canvas changes" });
+    await expect(scoped).toContainText(/Layout saved|No saved changes yet/);
+    await expect(scoped).not.toContainText("legacy.md");
+    await reopened.getByRole("button", { name: "All changes" }).click();
+    await expect(changeRow).toBeVisible();
+    await historyModal.getByRole("button", { name: "This canvas" }).click();
+    await expect(scoped).toBeVisible();
+    await expect(changeRow).toHaveCount(0);
+    await reopened.keyboard.press("Escape");
+    await expect(scoped).toHaveCount(0);
+
     await addButton.click();
     await reopened.getByLabel("Search library").fill("notes/legacy.md");
     await reopened
@@ -547,7 +564,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
       await cleanupDesktopWorkspace(editDesktop, editTemp);
     }
 
-    // Mounted share in a private home: opens through Home files and exposes Open to edit.
+    // Mounted share in a private home: opens through Files and exposes Open to edit.
     await seedCloudCredentials(mountHomeTemp, {
       serverUrl: relay.baseUrl,
       relayUrl: relay.baseUrl,

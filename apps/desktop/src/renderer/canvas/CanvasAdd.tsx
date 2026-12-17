@@ -65,6 +65,7 @@ type PickerProps = {
   initialSection?: Section;
   onOpenCanvas?: (folder: string) => void;
   deletedFolders?: ReadonlySet<string>;
+  onBrowseFiles?: () => void;
   filePath?: string;
   preview?: (path: string) => ReactNode;
 };
@@ -294,6 +295,7 @@ const markdown: LibraryItem = {
 export function CanvasAdd({
   ctx,
   close,
+  onBrowseFiles,
   filePath,
   preview,
   search: spotlight,
@@ -655,6 +657,12 @@ export function CanvasAdd({
                   <span title={folder}>
                     {ctx.canvasTitles?.get(folder) ?? (folder || "All files")}
                   </span>
+                  {!folder && onBrowseFiles && (
+                    <button onClick={onBrowseFiles}>
+                      <Files size={15} />
+                      Open file…
+                    </button>
+                  )}
                   {!creating && !isSharedWithMePath(folder) && (
                     <button onClick={() => setCreating(true)}>
                       <FolderPlus size={15} />

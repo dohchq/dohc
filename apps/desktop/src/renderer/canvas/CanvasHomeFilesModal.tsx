@@ -72,14 +72,14 @@ export function CanvasHomeFilesModal(props: {
     <Overlay
       onClose={props.onClose}
       panelProps={{
-        ...dialogPanel("Home files"),
+        ...dialogPanel("Files"),
         "data-testid": "canvas-home-files-modal",
         className:
           "dohc-elevated flex max-h-[min(80vh,680px)] w-[min(560px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-line bg-bg text-ink",
       }}
     >
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
-        <h2 className="m-0 text-base font-semibold text-ink">Home files</h2>
+        <h2 className="m-0 text-base font-semibold text-ink">Files</h2>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -149,7 +149,7 @@ export function CanvasHomeFilesModal(props: {
           type="search"
           autoFocus={!creating}
           aria-label="Filter files"
-          placeholder="Find a file in this home…"
+          placeholder="Find a file…"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           className="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-subtle"
@@ -159,7 +159,7 @@ export function CanvasHomeFilesModal(props: {
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {visibleFiles.length === 0 ? (
           <p className="m-0 px-3 py-8 text-center text-[13px] text-muted">
-            {query.trim() ? "No files match that search." : "No files in this home yet."}
+            {query.trim() ? "No files match that search." : "No files yet."}
           </p>
         ) : (
           <ul className="m-0 flex list-none flex-col gap-0.5 p-0">

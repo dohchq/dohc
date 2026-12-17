@@ -108,6 +108,11 @@ test("@verification-smoke New canvas starts a focused Room and keeps each conver
     const { page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await button("Open an existing folder").click();
+    await expect(page.locator(".cv-bar")).toHaveText("dohc");
+    await expect(button("Workspace menu")).toHaveCount(0);
+    await button("Settings").click();
+    await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    await page.keyboard.press("Escape");
     await button("New canvas").click();
     const input = page.getByTestId("chats-lane-composer");
     await expect(input).toBeFocused();
