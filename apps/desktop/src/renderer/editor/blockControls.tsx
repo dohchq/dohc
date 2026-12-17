@@ -49,9 +49,10 @@ import {
 import { shortcutHint } from "../../shortcuts/shortcutRegistry";
 import { useDismiss } from "../ui/useDismiss";
 import {
+  anchorAt,
   FLOATING_MENU_MAX_HEIGHT,
-  onScrollOutside,
   resolveFloatingMenuPosition,
+  useCloseOnScrollAway,
   type FloatingMenuPlacement,
 } from "./floatingMenuPosition";
 import { escapeHighlightMarkdown } from "@dohc/ydoc-projection/markdown-extensions";
@@ -514,10 +515,8 @@ export type BlockMenuState =
   | {
       open: true;
       pos: number;
-      x: number;
-      y: number;
-      maxHeight: number;
-      placement: FloatingMenuPlacement;
+      /** Where the handle was when the menu opened. The menu opens beside it. */
+      anchor: { left: number; top: number; bottom: number };
       current: BlockMenuTurnIntoId | null;
       /** The handle that opened the menu, where focus goes back. */
       trigger?: HTMLElement | null;
@@ -564,18 +563,10 @@ export function resolveBlockMenuState(
   doc?: ProseMirrorNode,
 ): BlockMenuState {
   const rect = trigger.getBoundingClientRect();
-  const position = resolveFloatingMenuPosition({
-    cursorRect: { left: rect.right + 6, top: rect.top, bottom: rect.bottom },
-    menuWidth: 240,
-    menuMaxHeight: FLOATING_MENU_MAX_HEIGHT,
-  });
   return {
     open: true,
     pos,
-    x: position.x,
-    y: position.y,
-    maxHeight: position.maxHeight,
-    placement: position.placement,
+    anchor: { left: rect.right + 6, top: rect.top, bottom: rect.bottom },
     current: blockMenuCurrent(doc, pos),
     trigger,
   };
@@ -772,10 +763,12 @@ export async function copyBlockAsMarkdown(editor: Editor | null, pos: number): P
 // the selected fill whichever of the keyboard or the pointer moved it there.
 export function BlockMenu({
   state,
+  view,
   onSelect,
   onClose,
 }: {
   state: BlockMenuState;
+  view: EditorView | null;
   onSelect: (entry: BlockMenuEntry) => void;
   onClose: () => void;
 }) {
@@ -807,11 +800,14 @@ export function BlockMenu({
     return () => handle?.setAttribute("aria-expanded", "false");
   }, [open, pos, opening]);
 
-  useEffect(() => {
-    const menu = menuRef.current;
-    if (!open || !menu) return;
-    return onScrollOutside(menu, onClose);
-  }, [open, onClose]);
+  // The menu moves as far as its block does through a scroll, and closes when
+  // the block's top leaves. useDismiss closes it on ⌘W.
+  useCloseOnScrollAway(menuRef, view, open ? pos : null, onClose, { closesOnCmdW: true });
+  const at = open && view ? anchorAt(view, pos) : null;
+  const [origin, setOrigin] = useState<{ pos: number; at: typeof at } | null>(null);
+  if ((origin?.pos ?? -1) !== pos) setOrigin(open ? { pos, at } : null);
+  const shiftX = at && origin?.at ? at.left - origin.at.left : 0;
+  const shiftY = at && origin?.at ? at.top - origin.at.top : 0;
 
   const rowId = (index: number) => `${id}-row-${index}`;
   // The list is taller than its cap, so the active row is scrolled into it
@@ -825,6 +821,18 @@ export function BlockMenu({
   }, [open, active]);
 
   if (!state.open) return null;
+
+  // Placed again from where the handle is now, so the menu stays in the window.
+  const { anchor } = state;
+  const position = resolveFloatingMenuPosition({
+    cursorRect: {
+      left: anchor.left + shiftX,
+      top: anchor.top + shiftY,
+      bottom: anchor.bottom + shiftY,
+    },
+    menuWidth: 240,
+    menuMaxHeight: FLOATING_MENU_MAX_HEIGHT,
+  });
 
   const shortcut = shortcutHint("menu-delete", window.dohcDesktop?.platform);
   const labels = BLOCK_MENU_ENTRIES.map((entry) => entry.label);
@@ -883,12 +891,12 @@ export function BlockMenu({
       aria-label="Block actions"
       aria-activedescendant={rowId(active)}
       tabIndex={-1}
-      data-placement={state.placement}
+      data-placement={position.placement}
       style={{
-        left: state.x,
-        top: state.y,
-        maxHeight: state.maxHeight,
-        ...menuEnterFrom(state.placement),
+        left: position.x,
+        top: position.y,
+        maxHeight: position.maxHeight,
+        ...menuEnterFrom(position.placement),
       }}
       onMouseDown={(event) => event.preventDefault()}
       onKeyDown={(event) => {
