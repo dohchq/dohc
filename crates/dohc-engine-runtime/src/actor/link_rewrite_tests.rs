@@ -300,17 +300,6 @@ impl Fixture {
             .await
             .unwrap()
     }
-    async fn edit(&self, object: &str, path: &str, body: &str) {
-        let input = write(&self.ws, object, path, body, "later-edit");
-        self.actor
-            .run(move |store, _| {
-                VersionedTextStore::new(store).write_text(&input, &NoFaults)?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        std::fs::write(self.root.join(path), body).unwrap();
-    }
     async fn undo(
         &self,
     ) -> Result<super::super::history_operations::HistoryUndoResult, RuntimeError> {

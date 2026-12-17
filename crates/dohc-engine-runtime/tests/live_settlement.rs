@@ -6,9 +6,7 @@ use dohc_engine_collab::{ContentKind, Ydoc};
 use dohc_engine_domain::AgentDeclaration;
 use dohc_engine_runtime::actor::{ActorLiveApplicationHandle, ActorLiveApplicationOwner};
 use dohc_engine_runtime::{RuntimeError, WorkspaceSupervisor};
-use dohc_engine_storage::{
-    EngineStore, FaultAction, FaultInjector, FaultPoint, NoFaults, hex_sha256,
-};
+use dohc_engine_storage::{EngineStore, FaultInjector, NoFaults, hex_sha256};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -326,17 +324,6 @@ type FirstSeen = (Vec<LiveUpdateStructRange>, Vec<LiveUpdateStructRange>);
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.supervisor.close(&self.db).unwrap();
-    }
-}
-
-struct Crash(FaultPoint);
-impl FaultInjector for Crash {
-    fn poll(&self, point: FaultPoint) -> FaultAction {
-        if point == self.0 {
-            FaultAction::Crash
-        } else {
-            FaultAction::Continue
-        }
     }
 }
 

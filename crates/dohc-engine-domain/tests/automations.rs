@@ -425,12 +425,3 @@ fn an_automation_and_the_agent_it_wakes_stop_each_other_at_the_cap() {
     assert!(failures[0].chain_stopped);
     assert_eq!(failures[0].error, AUTOMATION_CHAIN_STOPPED);
 }
-
-fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = pairs
-        .iter()
-        .map(|(automation, message)| ((*automation).to_owned(), (*message).to_owned()))
-        .collect();
-    pairs.sort();
-    pairs
-}

@@ -1,5 +1,4 @@
 use super::*;
-use dohc_engine_collab::markdown_write_obligations as obligations;
 use dohc_engine_collab::{ContentKind, DocKey, WriterDocCache, Ydoc};
 use yrs::{Map, ReadTxn, Transact};
 

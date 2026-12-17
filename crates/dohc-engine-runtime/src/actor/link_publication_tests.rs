@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 
 #[derive(Default)]
 struct Probe {
@@ -91,17 +91,6 @@ pub(in crate::actor) fn faults(ws: &str) -> Arc<dyn FaultInjector> {
 }
 pub(in crate::actor) fn remove(ws: &str) {
     placements().lock().unwrap().remove(ws);
-}
-fn pause(ws: &str) -> (Arc<tokio::sync::Notify>, Sender<()>) {
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let (tx, rx) = std::sync::mpsc::channel();
-    placements()
-        .lock()
-        .unwrap()
-        .entry(ws.into())
-        .or_default()
-        .pause = Some((entered.clone(), rx));
-    (entered, tx)
 }
 impl Fixture {
     async fn wait_disk(&self, sources: usize) {

@@ -535,6 +535,13 @@ fn each_succession_requirement_refuses_without_writes() {
     }
 }
 
+fn write_unchecked(f: &mut Fixture, sql: &str) {
+    let raw = rusqlite::Connection::open(f._scratch.join("engine.db")).unwrap();
+    raw.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    raw.execute_batch(sql).unwrap();
+}
+
 fn quarantine(f: &mut Fixture, reason: &str) {
     let outbox_id: String = f
         .store
@@ -555,6 +562,36 @@ fn quarantine(f: &mut Fixture, reason: &str) {
         5,
     )
     .unwrap();
+}
+
+fn native_append_key(source: &owner_outbox::OwnerOutboxNativeSource) -> String {
+    match source.origin {
+        owner_outbox::OwnerOutboxNativeOrigin::AdoptionSeed => format!(
+            "owner-adoption:{}",
+            hex_sha256(
+                &serde_json::to_vec(&(
+                    &source.adoption_id,
+                    source.native_sequence,
+                    &source.update_digest
+                ))
+                .unwrap()
+            )
+        ),
+        _ => format!(
+            "adopted-local:{}",
+            hex_sha256(&serde_json::to_vec(source).unwrap())
+        ),
+    }
+}
+
+fn write_source(f: &mut Fixture, sequence: i64, source: &owner_outbox::OwnerOutboxNativeSource) {
+    let (key, json) = (
+        native_append_key(source),
+        serde_json::to_string(source).unwrap(),
+    );
+    write(f, &format!(
+        "UPDATE owner_ydoc_outbox_entries SET append_key='{key}',native_source_json='{json}' WHERE sequence={sequence}"
+    ));
 }
 
 fn reopen(f: &mut Fixture) {

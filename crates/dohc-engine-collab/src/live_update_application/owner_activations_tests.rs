@@ -55,6 +55,37 @@ fn add_activation(f: &mut Fixture, id: &str, predecessor: &str, released: bool, 
         .unwrap();
 }
 
+/// A released activation of `object` in `namespace` that never adopted. It
+/// records no baseline, as a capture has none before its relay registers it.
+fn release_unadopted(
+    f: &mut Fixture,
+    namespace: &str,
+    object: &str,
+    id: &str,
+    predecessor: Option<&str>,
+) {
+    let binding = serde_json::to_string(&f.binding).unwrap();
+    let (moment, digest, length) = (
+        f.cut.source_moment_id.clone(),
+        f.cut.source_digest.clone(),
+        f.cut.source_byte_length,
+    );
+    f.store
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO live_owner_activations (relay_database_namespace,activation_id,workspace_id,
+                    main_version_id,object_id,lineage_claim_id,predecessor_activation_id,binding_json,
+                    source_moment_id,source_digest,source_byte_length,host_coordinate_json,released_at_ms,
+                    released_restore_generation,released_accepted_cursor,released_boundary_json,carried_manifest_json)
+                 VALUES (?1,?2,'workspace','main',?3,?4,?5,?6,?7,?8,?9,'{}',20,0,0,'null','[]')",
+                params![namespace, id, object, f.binding.lineage_claim_id, predecessor, binding, moment, digest, length],
+            )
+            .map_err(write_sql)?;
+            Ok::<_, ApplicationError>(())
+        })
+        .unwrap();
+}
+
 fn release(f: &mut Fixture, id: &str) {
     f.store
         .write_with(&NoFaults, |tx| {

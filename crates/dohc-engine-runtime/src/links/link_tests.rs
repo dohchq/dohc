@@ -154,16 +154,6 @@ fn drain(s: &mut EngineStore) {
     }
     panic!("drain did not make progress");
 }
-fn source_hash(s: &EngineStore) -> String {
-    s.read_with(|c| {
-        c.query_row(
-            "SELECT source_hash FROM link_sources WHERE object_id='a'",
-            [],
-            |r| r.get(0),
-        )
-    })
-    .unwrap()
-}
 fn certified_literals(s: &EngineStore) -> Vec<String> {
     s.read_with(|c|c.prepare("SELECT l.literal FROM links l JOIN link_sources s USING(workspace_id,version_id,object_id,index_key) WHERE l.object_id='a' ORDER BY ordinal")?.query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()).unwrap()
 }

@@ -2009,25 +2009,6 @@ fn capture_ingest_batch_with_item_savepoints_in_tx(
     Ok(results)
 }
 
-#[cfg(test)]
-mod capture_batch_fast_path_tests {
-    use super::*;
-
-    struct ExistingRootGuard;
-
-    impl WorkspaceRootGuard for ExistingRootGuard {
-        fn validate(&self, root_dir: &std::path::Path) -> Result<(), RuntimeError> {
-            root_dir
-                .is_dir()
-                .then_some(())
-                .ok_or(RuntimeError::Identity {
-                    reason: "test workspace root disappeared",
-                    source: None,
-                })
-        }
-    }
-}
-
 fn capture_ingest_binary_on_store(
     store: &mut EngineStore,
     input: &CaptureIngestBinary,

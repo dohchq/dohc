@@ -15,7 +15,6 @@ mod retention_tests;
 const WORKSPACE: &str = "ws";
 const ORIGIN: &str = "local";
 const PREFIX_OPS: usize = dohc_engine_sync::MAX_PUSH_OPS_PER_BATCH;
-const FILES: usize = 2 * PREFIX_OPS + 17;
 
 fn fixture_with_files(files: usize) -> (ScratchDir, std::path::PathBuf, EngineStore) {
     let scratch = ScratchDir::new().expect("scratch workspace");
@@ -99,10 +98,7 @@ struct Relay {
     blobs: BTreeSet<String>,
     uploads: BTreeMap<String, usize>,
     ops: BTreeMap<i64, ReplicationEnvelope>,
-    pushes: Vec<PushRequest>,
     inventories: usize,
-    inserted: usize,
-    skipped: usize,
 }
 
 impl Relay {
@@ -153,10 +149,7 @@ impl Relay {
                         inserted += 1;
                     }
                 }
-                self.pushes.push(request.clone());
                 let skipped = request.ops.len() - inserted;
-                self.inserted += inserted;
-                self.skipped += skipped;
                 RelayIoResponse::Push(PushResponse {
                     registered_references: Vec::new(),
                     settlement_refusals: Vec::new(),
@@ -169,18 +162,6 @@ impl Relay {
             }
             other => panic!("unexpected push request: {other:?}"),
         }
-    }
-
-    fn assert_complete(&self) {
-        assert_eq!(self.ops.len(), FILES);
-        assert_eq!(self.inserted, FILES);
-        assert_eq!(self.blobs.len(), FILES);
-        assert_eq!(self.uploads.len(), FILES);
-        assert!(self.uploads.values().all(|count| *count == 1));
-        assert_eq!(
-            self.ops.keys().copied().collect::<Vec<_>>(),
-            (0..FILES as i64).collect::<Vec<_>>()
-        );
     }
 }
 
@@ -230,21 +211,6 @@ fn pump_pass(store: &mut EngineStore, relay: &mut Relay) -> (usize, bool) {
         transport.complete(request, Ok(response));
     }
     panic!("bridge failed to finish a bounded prefix");
-}
-
-fn finish(store: &mut EngineStore, relay: &mut Relay) {
-    for _ in 0..FILES {
-        let (_, has_more) = pump_pass(store, relay);
-        if !has_more {
-            assert_eq!(
-                read_pushed_seq(store, WORKSPACE, ORIGIN).unwrap(),
-                FILES as i64 - 1
-            );
-            relay.assert_complete();
-            return;
-        }
-    }
-    panic!("push passes made no progress");
 }
 
 #[test]

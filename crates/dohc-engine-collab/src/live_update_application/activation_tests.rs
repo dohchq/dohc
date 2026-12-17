@@ -185,6 +185,22 @@ fn owner_adoption_publication_failure_rolls_back_and_replay_skips_publication() 
     assert!(ack.unwrap().adoption_replayed);
 }
 
+fn resume_imported(
+    f: &mut Fixture,
+    id: &str,
+    max_bytes: usize,
+) -> Result<ImportedOwnerActivation, ApplicationError> {
+    resume_imported_owner_activation(
+        &mut f.store,
+        "namespace",
+        &f.key,
+        "owner.md",
+        id,
+        max_bytes,
+        None,
+    )
+}
+
 #[test]
 fn release_reclaims_only_an_unreferenced_captured_full_state() {
     for retain_second_capture in [false, true] {

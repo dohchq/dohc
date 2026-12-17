@@ -102,10 +102,6 @@ impl AtJobStart {
             seen: Mutex::new(None),
         })
     }
-
-    fn seen(&self) -> Temps {
-        self.seen.lock().unwrap().clone().expect("the job started")
-    }
 }
 
 impl FaultInjector for AtJobStart {

@@ -15,11 +15,10 @@
 use dohc_engine_collab::{ContentKind, DocKey, Regime, Ydoc};
 use dohc_engine_domain::{RenameTextFile, VersionedTextStore, WriteText};
 use dohc_engine_runtime::{CancellationToken, CaptureIngest, NoFaults, WorkspaceSupervisor};
-use dohc_engine_storage::{EngineStore, StorageError, TxnOutcome};
+use dohc_engine_storage::{EngineStore, StorageError};
 use dohc_engine_sync::{
-    AlwaysLive, BaseOrigination, NoLiveLeases, RelayCursor, ReplicationEnvelope,
-    apply_ydoc_envelope, commit_relay_cursor, drain_deferred_ydoc_for_key,
-    originate_ydoc_base_in_tx,
+    AlwaysLive, NoLiveLeases, RelayCursor, ReplicationEnvelope, apply_ydoc_envelope,
+    commit_relay_cursor, drain_deferred_ydoc_for_key,
 };
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::path::Path;
