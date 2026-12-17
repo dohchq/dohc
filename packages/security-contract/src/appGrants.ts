@@ -19,7 +19,6 @@ export type AppGrantRule =
   | "allow"
   | "strip"
   | "window"
-  | "noStage"
   | "ownerComputer"
   | "ownerApps"
   | "linkOnly";
@@ -28,7 +27,7 @@ export const APP_GRANTS = {
   external: {
     does: "calls outside services with a workspace secret",
     approve: "window",
-    stage: "noStage",
+    stage: "allow",
     share: "window",
     ownerPhone: "linkOnly",
     member: "ownerApps",
@@ -67,8 +66,6 @@ function reason(rule: AppGrantRefusal["rule"], door: AppGrantDoor, grant: AppGra
       return door === "share"
         ? `${app}. Share it in the dohc window: open the app and choose Share.`
         : `${app}. ${review}`;
-    case "noStage":
-      return `${app}, so it can't be staged. ${review}`;
     case "strip":
       return `${app}, so it runs only on its owner's computer.`;
     case "ownerComputer":

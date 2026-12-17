@@ -224,7 +224,7 @@ function accessOf(capability: AppCapability, approved: readonly AppCapability[] 
 function boundaryLineFor(capabilities: readonly AppCapability[], workSummary: boolean): string {
   const line = boundaryFor(capabilities);
   if (!workSummary) return line;
-  return `${capabilities.length ? line : "No workspace files."} It can see a daily work summary once you turn it on.`;
+  return `${capabilities.length ? line : "No workspace files."} It can see a daily work summary once approved. You can turn it off anytime.`;
 }
 
 function boundaryFor(capabilities: readonly AppCapability[]): string {

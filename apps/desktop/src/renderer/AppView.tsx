@@ -89,6 +89,7 @@ export function useAppView(options: {
   focused: boolean;
   focusRequest: number;
   canvasPlacementId?: string;
+  agentId?: string;
   approvals: number;
   holdFocus: boolean;
   notices?: AppViewNotices | undefined;
@@ -172,6 +173,8 @@ export function useAppView(options: {
     if (!alive.current) return;
     const mine = ++request.current;
     const { workspaceId, appRoot, versionId, notices } = latest.current;
+    const openAgentId = latest.current.agentId;
+    sentAgent.current = openAgentId;
     const current = () =>
       alive.current &&
       mine === request.current &&
@@ -201,6 +204,7 @@ export function useAppView(options: {
         ...(latest.current.canvasPlacementId && {
           canvasPlacementId: latest.current.canvasPlacementId,
         }),
+        ...(openAgentId && { agentId: openAgentId }),
         ...(visitorRef.current && { visitor: visitorRef.current }),
       });
       if (!current()) return;
@@ -450,6 +454,21 @@ export function useAppView(options: {
       .appView({ action: "colorScheme", workspaceId, colorScheme: theme })
       .catch(() => undefined);
   }, [enabled, theme, workspaceId]);
+
+  const sentAgent = useRef<string | undefined>(options.agentId);
+  useEffect(() => {
+    if (!enabled || state.status !== "open") return;
+    if (sentAgent.current === options.agentId) return;
+    sentAgent.current = options.agentId;
+    void bridge()
+      .appView({
+        action: "agent",
+        workspaceId,
+        viewId,
+        agentId: options.agentId ?? null,
+      })
+      .catch(() => undefined);
+  }, [enabled, options.agentId, state.status, viewId, workspaceId]);
 
   // Switching to the tab puts focus in the app. Focus that only makes the app's group the focused one, such as Tab
   // onto the group's tabs or a click on its toolbar, stays where it went. Focus that went nowhere when the other group

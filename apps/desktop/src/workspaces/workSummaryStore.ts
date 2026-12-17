@@ -50,6 +50,27 @@ export function carryWorkSummary(db: JournalDb, appRoot: string, from: number, t
   ).run(to, appRoot, from);
 }
 
+/** Turns the switch on for a newly approved app that asks for the summary. Runs in that approval's commit. */
+export function enableWorkSummary(
+  db: JournalDb,
+  appRoot: string,
+  rootRevision: number,
+  enabledAt: number,
+) {
+  const nextId = Number(
+    (
+      db.prepare("SELECT next_id FROM local_app_tide_ids WHERE app_root=?").get(appRoot) as
+        | { next_id: number }
+        | undefined
+    )?.next_id ?? 1,
+  );
+  db.prepare("DELETE FROM local_app_work_summary WHERE app_root=?").run(appRoot);
+  db.prepare("DELETE FROM local_app_tide WHERE app_root=?").run(appRoot);
+  db.prepare(
+    "INSERT INTO local_app_work_summary(app_root,root_revision,next_day,acked_id,seen_pairs,enabled_at_ms) VALUES(?,?,?,?,0,?)",
+  ).run(appRoot, rootRevision, dayKey(enabledAt), nextId - 1, enabledAt);
+}
+
 type PendingSwitch = {
   appRoot: string;
   rootRevision: number;

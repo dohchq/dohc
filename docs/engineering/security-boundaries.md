@@ -994,8 +994,10 @@ timeout. The app gets `{ status, data }` and can send that data elsewhere. Appro
 so.
 
 Only the owner approves outside calls, and only in the desktop window. The CLI and MCP
-doors, staged approval, and Personal apps refuse them, because an agent could otherwise
-approve an app that spends a secret. Member apps refuse them too. The desktop runs
+doors and Personal apps refuse them, because an agent could otherwise approve an app that
+spends a secret; an agent may still stage an `external` app for review in the desktop
+window, where only the owner approves it and staged previews run without external network
+or workspace secrets. Member apps refuse them too. The desktop runs
 approved operations for local-only workspaces, at most 8 at a time per workspace. In a
 synced workspace it sends them to the relay, which runs them for the owner alone, as the
 app the owner approved on their computer, under the relay's limits. Those approvals don't
@@ -1025,7 +1027,7 @@ See the [declaration tests](../../packages/security-contract/src/appExternal.tes
 [desktop executor tests](../../apps/desktop/src/workspaces/localAppExternal.test.ts), and
 [relay executor tests](../../services/sync-relay/src/appExternalCalls.test.ts).
 
-## An app sees a daily work summary only when the owner turns it on
+## An app sees a daily work summary once the owner approves it
 
 An app whose `app.publish.json` says `"workSummary": true` can ask the desktop how much its
 owner worked each day. The answer names only the kind of work (`page` or `app`) and who did
@@ -1035,18 +1037,19 @@ changes the candidate, so it needs a new approval.
 Only the owner approves such an app, and only in the desktop window. Only the window's own
 IPC registration marks a request as coming from the window. Every other caller, the CLI and
 MCP included, is refused `prepareLocal`, `approve`, `reviewReactivation`, and `approveStaged`
-for it, the last before any Collection step runs. The switch starts off at every
-approval. Only the window turns it on, through its own IPC operation that no CLI or MCP
-route reaches. Remove approval, a new approval without the key, or any other change of the
-app root's active approval ends it. From then on its waiting arrivals can't be read, and the
-desktop deletes them the next time it checks the switch. A new approval of a changed source
-that keeps the key keeps the switch.
+for it, the last before any Collection step runs. Approving the app on Main turns the switch
+on automatically, and the owner can turn it off or back on anytime in the desktop window
+through its own IPC operation that no CLI or MCP route reaches. Remove approval, a new
+approval without the key, or any other change of the app root's active approval ends it. From
+then on its waiting arrivals can't be read, and the desktop deletes them the next time it
+checks the switch. A new approval of a changed source that keeps the key carries the current
+switch state (whether on or explicitly turned off).
 
 The summary stays on the owner's computer. Personal apps, member apps, remote publishing,
 and the relay's owner publish and reactivate routes refuse the app. Sending to the phone
 sends it without the key, so the phone's copy is approved on the phone as one that can't
-read the summary. Only an app open in a Main editor tab can read it. A version preview, a side
-panel, the external browser, and share-web answer that it's off.
+read the summary. Only an app open on Main in an editor tab or on a canvas can read it. A
+version preview, a side panel, the external browser, and share-web answer that it's off.
 
 Work starts counting when the owner turns on the switch. The first day includes only page
 growth and approvals recorded after that time. History records a page edit when the page
@@ -1076,12 +1079,14 @@ and synced work.
 ## An app messages its owner's agent only on a press
 
 An app whose `app.publish.json` says `"agent": true` can post text it writes into its
-owner's chat with their first agent that is on. Approval follows the work summary's rules:
+owner's private chat with the canvas Room's selected local agent (if open on a canvas with a
+private Room agent selected, opening setup if that agent is turned off) or otherwise their
+first agent that is on. Approval follows the work summary's rules:
 only the window approves it, and Personal apps, member apps, sharing, and the relay's owner
 publish and reactivate routes refuse it. Sending to the phone sends it without the key, and
 the phone's app web view offers no agent, so the phone's copy can't message one.
 
-Main offers the call only to an app open in a Main editor tab, and admits it only on a
+Main offers the call only to an app open on Main in an editor tab or on a canvas, and admits it only on a
 pointer press or an Enter or Space key in the focused app within five seconds. Arrow keys
 and other keys don't count. One press allows one call. Each tab sends one message at a time
 and one per 10 seconds. The text is at most 2,000 characters with no control characters

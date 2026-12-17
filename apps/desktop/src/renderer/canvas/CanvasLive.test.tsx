@@ -234,6 +234,94 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
   ]);
 });
 
+it("wires canvas app agent setup, chat open, and Room agent selection", async () => {
+  const openSettings = vi.fn();
+  const openChat = vi.fn();
+  const channel = { id: "room-1", wireId: "wire-1" } as CanvasContext["channel"];
+  const storageKey = `dohc:room:${JSON.stringify(["home", "wire-1"])}:agent`;
+  localStorage.setItem(storageKey, JSON.stringify(["claude", "Claude", "claude-code"]));
+  const ctx = {
+    workspaceId: "home",
+    channel,
+    settings: {
+      settings: {
+        agents: {
+          claude: {
+            id: "claude",
+            name: "Claude",
+            enabled: true,
+            launch: { tool: "claude-code" },
+          },
+        },
+      },
+    },
+    open: vi.fn(),
+    openSettings,
+    openChat,
+    report: vi.fn(),
+    refresh: vi.fn(),
+  } as unknown as CanvasContext;
+  const placement: Placement = {
+    id: "slot",
+    source: { kind: "app", path: "orders" },
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+  };
+  let emit!: (event: AppViewEvent) => void;
+  const appView = vi.fn(async (input: { action: string; viewId?: string }) =>
+    input.action === "open"
+      ? {
+          kind: "opened",
+          viewId: input.viewId,
+          publicationId: "orders",
+          partition: "owner-orders",
+          url: "http://127.0.0.1:43101/",
+          liveReload: false,
+          visitors: false,
+        }
+      : { kind: "agent", viewId: input.viewId },
+  );
+  vi.stubGlobal("dohcDesktop", {
+    appView,
+    onWorkspaceActivity: () => () => {},
+    onAppViewEvent: (listener: typeof emit) => {
+      emit = listener;
+      return () => {};
+    },
+    getSitePackage: async () => ({ root: "orders", title: "Order form" }),
+    onLocalAppsChanged: () => () => {},
+    publishOwnerApp: async () => ({
+      kind: "localChecked",
+      review: "approved",
+      approval: null,
+      ended: [],
+    }),
+  });
+  try {
+    render(
+      <WorkspaceSessionProvider workspaceId="home">
+        <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
+      </WorkspaceSessionProvider>,
+    );
+    const guest = await screen.findByTestId("app-view-webview");
+    const viewId = guest.dataset.cvView!;
+    expect(appView).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "open",
+        canvasPlacementId: "slot",
+        agentId: "claude",
+      }),
+    );
+    emit({ viewId, kind: "app-agent-setup", agentId: "claude" });
+    emit({ viewId, kind: "app-agent-setup" });
+    emit({ viewId, kind: "app-open-chat", channelId: "dm-claude" });
+    expect(openSettings.mock.calls).toEqual([[{ agentId: "claude" }], ["add"]]);
+    expect(openChat.mock.calls).toEqual([[{ channelId: "dm-claude" }]]);
+  } finally {
+    localStorage.removeItem(storageKey);
+  }
+});
+
 it("keeps a saved table bound to its original dataset on open, local storage consent and retry", async () => {
   const ctx = { workspaceId: "home", report: vi.fn() } as unknown as CanvasContext;
   const placement: Placement = {

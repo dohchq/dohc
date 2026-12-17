@@ -7,14 +7,17 @@ export function CanvasAgents({
   ctx,
   name,
   onCancelAdd,
+  openAgent,
 }: {
   ctx: CanvasContext;
   name: string;
   onCancelAdd: (() => void) | undefined;
+  openAgent?: { agentId: string } | undefined;
 }) {
-  const [request] = useState(
+  const [addRequest] = useState(
     () => onCancelAdd && { add: true as const, onCancelFromRoom: onCancelAdd },
   );
+  const request = addRequest ?? openAgent;
   const { workspaceId, settings, report, notice } = ctx;
   const onError = useCallback(
     (message: string, cause?: unknown, retry?: () => Promise<void>) => {

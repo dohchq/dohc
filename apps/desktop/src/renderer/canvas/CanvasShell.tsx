@@ -145,7 +145,9 @@ import { beside, viewport, world } from "./stageGeometry";
 import { takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
-type CanvasActions = Required<Pick<CanvasContext, "open" | "openSettings" | "changeView">>;
+type CanvasActions = Required<
+  Pick<CanvasContext, "open" | "openSettings" | "openChat" | "changeView">
+>;
 
 type CanvasActivation = {
   id: number;
@@ -569,6 +571,7 @@ function Desk({
     thread?: string;
     messageId?: string;
   } | null>(null);
+  const [agentFocus, setAgentFocus] = useState<{ agentId: string } | null>(null);
   const [roomFocus, setRoomFocus] = useState<{
     canvasId: string;
     threadId?: string;
@@ -817,6 +820,7 @@ function Desk({
     setFile("");
     setEarlierTarget(null);
     setRelink(null);
+    setAgentFocus(null);
   }
   function openFolder(next: WorkspaceSummary | null) {
     if (!next || !live.current) return;
@@ -1270,10 +1274,16 @@ function Desk({
       openSettings: (action) => {
         if (action === "automations") {
           openSettingsSection(action);
+        } else if (action === "add") {
+          show("add-agent");
+        } else if (action && typeof action === "object") {
+          show("agents");
+          setAgentFocus({ agentId: action.agentId });
         } else {
-          show(action === "add" ? "add-agent" : "agents");
+          show("agents");
         }
       },
+      openChat: (target) => openChatTarget(target),
       changeView: (key, view) => edit(canvas, (v) => changeView(v, key, view)),
     };
     let actions = actionsFor.current.get(canvas);
@@ -1282,6 +1292,7 @@ function Desk({
       const stable: CanvasActions = {
         open: (...args) => call().open(...args),
         openSettings: (action) => call().openSettings(action),
+        openChat: (target) => call().openChat(target),
         changeView: (key, view) => call().changeView(key, view),
       };
       actionsFor.current.set(canvas, (actions = { latest, stable }));
@@ -2424,6 +2435,7 @@ function Desk({
                   ctx={ctx}
                   name={workspaceName(workspace)}
                   onCancelAdd={sheet === "add-agent" ? close : undefined}
+                  openAgent={agentFocus ?? undefined}
                 />
               )}
               {section === "automations" && (

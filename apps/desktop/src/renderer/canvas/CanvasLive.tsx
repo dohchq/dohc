@@ -9,6 +9,7 @@ import { LazyTransactionalCollection } from "../shell/lazyViews";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { KeepTablesHere, useKeepTablesHere } from "./CanvasAdd";
+import { useRoomAgentId } from "./CanvasRoom";
 import { savedView, tableView } from "./canvasPlacement";
 import type { CollectionTableView } from "../collectionTableViews";
 import type { CanvasContext, Placement } from "./types";
@@ -47,11 +48,13 @@ function CanvasApp({
       }),
     [workspaceId],
   );
+  const roomAgentId = useRoomAgentId(workspaceId, ctx.channel, ctx.settings);
   const view = useAppView({
     workspaceId,
     appRoot,
     versionId: "main",
     canvasPlacementId: placement.id,
+    agentId: roomAgentId,
     enabled: true,
     visible,
     focused,
@@ -62,6 +65,8 @@ function CanvasApp({
     onOpenCollection: ({ datasetPath: path, datasetId, tableId }) =>
       ctx.open({ kind: "table", path, datasetId, tableId }),
     onOpenAccess: () => setReview(true),
+    onAgentSetup: (agentId) => ctx.openSettings(agentId ? { agentId } : "add"),
+    onOpenChat: (channelId) => ctx.openChat?.({ channelId }),
     reportError: report,
     notices: {
       report: ({ message, cause, retry }) => report(message, cause, retry),
@@ -126,7 +131,17 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
       a.expanded === b.expanded &&
       a.focused === b.focused &&
       a.visible === b.visible &&
-      same(["workspaceId", "title", "report", "refresh", "open"])
+      same([
+        "workspaceId",
+        "channel",
+        "settings",
+        "title",
+        "report",
+        "refresh",
+        "open",
+        "openSettings",
+        "openChat",
+      ])
     );
   if (x?.kind === "table" && y?.kind === "table")
     return (

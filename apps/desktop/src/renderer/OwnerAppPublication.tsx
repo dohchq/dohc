@@ -2215,6 +2215,9 @@ function PublicationDialog(
               <AppAccessSummary
                 capabilities={staged.capabilities}
                 approved={approval ? approvedCapabilities(approval) : null}
+                external={staged.external ?? null}
+                approvedExternal={approval?.external ?? null}
+                onServer={synced === true}
                 workSummary={!!staged.workSummary}
                 approvedWorkSummary={approval ? !!approval.workSummary : null}
                 workSummarySwitch={workSummarySwitch}

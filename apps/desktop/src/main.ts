@@ -12327,7 +12327,7 @@ function registerIpcHandlers(): AgentDoors {
           }
         : null;
     },
-    askAgent: async (workspace, { appRoot, text }) =>
+    askAgent: async (workspace, { appRoot, text, agentId }) =>
       askAgentFromApp(
         (await readCachedUserSettingsFile(stateDir())).settings,
         text,
@@ -12347,6 +12347,7 @@ function registerIpcHandlers(): AgentDoors {
             });
             return channel.id;
           }),
+        agentId,
       ),
     appFile: (workspace, appRoot, path) => appFileInside(workspace.rootPath, appRoot, path),
     launch: async (operation, publicationId, actions) =>

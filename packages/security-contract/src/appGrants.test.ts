@@ -14,7 +14,7 @@ describe("app grant placement", () => {
       external: {
         does: "calls outside services with a workspace secret",
         approve: "window",
-        stage: "noStage",
+        stage: "allow",
         share: "window",
         ownerPhone: "linkOnly",
         member: "ownerApps",
@@ -47,8 +47,9 @@ describe("app grant placement", () => {
     expect(reason("share", one.external)).toBe(
       "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
     );
-    expect(reason("stage", one.external)).toBe(
-      "This app calls outside services with a workspace secret, so it can't be staged. Approve it in the dohc window: open the app and choose Review.",
+    expect(appGrantRefusal("stage", one.external, false)).toBeNull();
+    expect(reason("approve", one.external)).toBe(
+      "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose Review.",
     );
     expect(reason("share", one.agent)).toBe(
       'This app sends messages to an agent, so it runs only on its owner\'s computer. Share a version without "agent" in its app.publish.json.',
