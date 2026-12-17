@@ -48,30 +48,57 @@ export function removeDirectMessages(
     return undefined;
   }
   // Dropping the tables and creating the fill table commit together, so a restart finishes the overwrite.
+  // The fill table comes first: a page freed in the same transaction would keep its old bytes as its root.
   write(() => {
-    for (const table of TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
     db.exec(`CREATE TABLE IF NOT EXISTS ${FILL} (zeros BLOB NOT NULL) STRICT`);
+    for (const table of TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
   });
   const pageSize = Number(db.prepare("PRAGMA page_size").get()!.page_size);
   const fill = db.prepare(`INSERT INTO ${FILL} VALUES (zeroblob(?))`);
+  const freePages = () => Number(db.prepare("PRAGMA freelist_count").get()!.freelist_count);
   let zeroedBytes = 0;
-  // Taking a free page for a row of zeros overwrites all of it. One chunk per write keeps the
-  // write-ahead log small and lets requests wait for one chunk at most.
-  for (;;) {
-    const free = Number(db.prepare("PRAGMA freelist_count").get()!.freelist_count);
-    if (free === 0) break;
-    const pages = Math.min(free, FILL_PAGES);
+  // Each row of zeros takes free pages from the free list and writes over them. One chunk per write
+  // keeps the write-ahead log small.
+  for (let free = freePages(); free > 0;) {
     // A page or two of every row holds its record, not the zeros.
-    write(() => fill.run(Math.max(1, pages - 2) * (pageSize - 4)));
-    zeroedBytes += pages * pageSize;
-    db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+    write(() => fill.run(Math.max(1, Math.min(free, FILL_PAGES) - 2) * (pageSize - 4)));
+    checkpoint(db);
+    const left = freePages();
+    zeroedBytes += (free - left) * pageSize;
+    free = left;
   }
-  write(() => {
-    db.exec(`DROP TABLE ${FILL}`);
-    mark(db);
-  });
-  db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+  // The zeros reach the database file before the fill table goes, so a failed start finishes next time.
+  checkpoint(db);
+  // A row of zeros leaves part of some pages unwritten: the fill table's own pages and the end of each
+  // row's last page. With secure_delete on, freeing a page overwrites all of it.
+  const secureDelete = Number(db.prepare("PRAGMA secure_delete").get()!.secure_delete);
+  db.exec("PRAGMA secure_delete = ON");
+  try {
+    const next = db.prepare(`SELECT rowid AS id FROM ${FILL} LIMIT 1`);
+    const remove = db.prepare(`DELETE FROM ${FILL} WHERE rowid = ?`);
+    for (let row = next.get(); row; row = next.get()) {
+      const id = row.id;
+      write(() => remove.run(id));
+      checkpoint(db);
+    }
+    write(() => {
+      db.exec(`DROP TABLE ${FILL}`);
+      mark(db);
+    });
+  } finally {
+    db.exec(`PRAGMA secure_delete = ${secureDelete}`);
+  }
+  checkpoint(db);
   return { zeroedBytes };
+}
+
+/** Copies the write-ahead log into the database file and empties it, or fails while a reader holds older pages. */
+function checkpoint(db: SqliteDb): void {
+  const result = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+  if (Number(result?.busy) !== 0)
+    throw new Error(
+      "could not finish deleting stored Direct messages: another connection is reading the relay database. Close it and start the relay again; the deletion resumes",
+    );
 }
 
 function mark(db: SqliteDb): void {

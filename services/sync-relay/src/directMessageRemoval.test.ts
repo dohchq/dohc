@@ -29,6 +29,7 @@ afterEach(closeTestStorages);
 const KEY = "account-deletion-key-at-least-32-bytes";
 const SECRET = Buffer.from("ana's private photo, sent only to ben");
 const SECRET_TEXT = "a private word for ben";
+const PERSON = "someone-ana-wrote-to-privately";
 const MARKERS = [...DIRECT_MESSAGE_MARKERS, "direct-messages-removed-v1"].sort();
 
 function seed(db: DatabaseSync): void {
@@ -46,14 +47,34 @@ function seed(db: DatabaseSync): void {
     INSERT INTO sync_relay_direct_usage VALUES ('ana', 100);
     INSERT INTO sync_relay_direct_attachment_usage VALUES ('ana', ${SECRET.length});
     INSERT INTO sync_relay_direct_upload_events (user_id, created_at_ms) VALUES ('ana', 0);`);
-  db.prepare("INSERT INTO sync_relay_direct_messages VALUES ('c1', 1, 'm1', 'ana', ?, 0)").run(
-    SECRET_TEXT,
+  // Who wrote to whom is private too, in every small table.
+  db.exec(`INSERT INTO sync_relay_direct_conversations VALUES ('c2', '["ana","${PERSON}"]', 0, 0);
+    INSERT INTO sync_relay_direct_people VALUES ('c2', '${PERSON}', 0);
+    INSERT INTO sync_relay_direct_blocks VALUES ('${PERSON}', 'dan', 0);
+    INSERT INTO sync_relay_direct_revisions VALUES ('${PERSON}', 1);
+    INSERT INTO sync_relay_direct_usage VALUES ('${PERSON}', 100);
+    INSERT INTO sync_relay_direct_attachment_usage VALUES ('${PERSON}', 1);
+    INSERT INTO sync_relay_direct_upload_events (user_id, created_at_ms) VALUES ('${PERSON}', 0);`);
+  // Enough rows to fill whole pages, so no later write lands on all of them.
+  const event = db.prepare(
+    "INSERT INTO sync_relay_direct_upload_events (user_id, created_at_ms) VALUES (?, ?)",
   );
+  const conversation = db.prepare(
+    "INSERT INTO sync_relay_direct_conversations VALUES (?, ?, 0, 0)",
+  );
+  for (let n = 1; n <= 2000; n += 1) {
+    event.run(PERSON, n);
+    conversation.run(`c-${n}`, JSON.stringify([`${PERSON}-${n}`, "ana"]));
+  }
+  const message = db.prepare(
+    "INSERT INTO sync_relay_direct_messages VALUES ('c1', ?, ?, 'ana', ?, 0)",
+  );
+  for (let seq = 1; seq <= 3000; seq += 1) message.run(seq, `m${seq}`, `${SECRET_TEXT} ${seq}`);
   // Photos large enough to spill onto overflow pages. Sending one rewrote its staged row, as the relay did,
   // which freed the staged copy's pages with the bytes still on them; a deleted upload freed its pages too.
   const stage = db.prepare(`INSERT INTO sync_relay_direct_attachments
     VALUES (?, 'ana', NULL, NULL, 0, 'a.png', 'image/png', ?, ?, 0, ?, 0, 5)`);
-  const photo = Buffer.concat([SECRET, Buffer.alloc(20_000, 7), SECRET]);
+  const photo = Buffer.alloc(64 * 1024, SECRET);
   for (const id of ["a-sent", "a-staged", "a-deleted"])
     stage.run(id, photo.length, "0".repeat(64), photo);
   db.exec(`UPDATE sync_relay_direct_attachments SET conversation_id = 'c1', message_seq = 1, position = 0,
@@ -78,7 +99,11 @@ async function oldRelayFile(): Promise<string> {
       db.exec(sql);
     for (const marker of DIRECT_MESSAGE_MARKERS)
       db.prepare("INSERT OR REPLACE INTO sync_relay_migrations VALUES (?, 0)").run(marker);
+    db.exec("BEGIN");
     seed(db);
+    db.exec("COMMIT");
+    // Messages deleted later left their pages on the free list, some of them as its trunk pages.
+    db.exec("DELETE FROM sync_relay_direct_messages WHERE seq % 3 = 0");
   } finally {
     db.close();
   }
@@ -131,6 +156,7 @@ it("deletes every Direct message table, row and attachment byte when an old rela
   expect(oldSchema).toHaveLength(20);
   expect(fileHolds(path, SECRET)).toBe(true);
   expect(fileHolds(path, Buffer.from(SECRET_TEXT))).toBe(true);
+  expect(fileHolds(path, Buffer.from(PERSON))).toBe(true);
 
   const storage = reopenTestStorage(path) as unknown as StorageContext;
   expect(directSchema(storage.db)).toEqual([]);
@@ -142,6 +168,7 @@ it("deletes every Direct message table, row and attachment byte when an old rela
   closeTestStorage(storage as never);
   expect(fileHolds(path, SECRET)).toBe(false);
   expect(fileHolds(path, Buffer.from(SECRET_TEXT))).toBe(false);
+  expect(fileHolds(path, Buffer.from(PERSON))).toBe(false);
 
   const again = reopenTestStorage(path) as unknown as StorageContext;
   expect(() => deleteAccount(again, "ana")).not.toThrow();
@@ -177,22 +204,44 @@ it("finishes overwriting free pages after a restart that stopped it partway", as
   const path = await oldRelayFile();
   const db = new DatabaseSync(path, { enableForeignKeyConstraints: true });
   // As the first start leaves it if it stops after dropping the tables: their pages free, bytes still on them.
-  db.exec(`DROP TABLE sync_relay_direct_push_deliveries; DROP TABLE sync_relay_direct_message_attachment_receipts;
+  db.exec(`CREATE TABLE sync_relay_direct_message_erasure (zeros BLOB NOT NULL) STRICT;
+    DROP TABLE sync_relay_direct_push_deliveries; DROP TABLE sync_relay_direct_message_attachment_receipts;
     DROP TABLE sync_relay_direct_attachments; DROP TABLE sync_relay_direct_people;
     DROP TABLE sync_relay_direct_messages; DROP TABLE sync_relay_direct_conversations;
     DROP TABLE sync_relay_direct_blocks; DROP TABLE sync_relay_direct_revisions; DROP TABLE sync_relay_direct_usage;
-    DROP TABLE sync_relay_direct_attachment_usage; DROP TABLE sync_relay_direct_upload_events;
-    CREATE TABLE sync_relay_direct_message_erasure (zeros BLOB NOT NULL) STRICT;
-    INSERT INTO sync_relay_direct_message_erasure VALUES (zeroblob(10));`);
+    DROP TABLE sync_relay_direct_attachment_usage; DROP TABLE sync_relay_direct_upload_events;`);
+  db.exec("INSERT INTO sync_relay_direct_message_erasure VALUES (zeroblob(10))");
   db.close();
   expect(fileHolds(path, SECRET)).toBe(true);
+  expect(fileHolds(path, Buffer.from(PERSON))).toBe(true);
 
   const storage = reopenTestStorage(path) as unknown as StorageContext;
   expect(directSchema(storage.db)).toEqual([]);
   expect(markers(storage.db)).toEqual(MARKERS);
   closeTestStorage(storage as never);
   expect(fileHolds(path, SECRET)).toBe(false);
+  expect(fileHolds(path, Buffer.from(PERSON))).toBe(false);
 });
+
+it("refuses to start while another connection holds old pages, and finishes on the next start", async () => {
+  const path = await oldRelayFile();
+  // A reader left open, such as a snapshot started before the upgrade, keeps the old pages in use.
+  const reader = new DatabaseSync(path);
+  reader.exec("BEGIN");
+  reader.prepare("SELECT count(*) FROM sync_relay_workspaces").get();
+  try {
+    expect(() => reopenTestStorage(path)).toThrow(/another connection/u);
+  } finally {
+    reader.exec("ROLLBACK");
+    reader.close();
+  }
+
+  const storage = reopenTestStorage(path) as unknown as StorageContext;
+  expect(directSchema(storage.db)).toEqual([]);
+  expect(markers(storage.db)).toEqual(MARKERS);
+  closeTestStorage(storage as never);
+  expect(fileHolds(path, SECRET)).toBe(false);
+}, 30_000);
 
 it("creates no Direct message tables on a fresh relay, keeps older releases off it, and deletes accounts there", async () => {
   const storage = (await testStorage()) as unknown as StorageContext;

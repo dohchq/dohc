@@ -1193,10 +1193,12 @@ reserved workspace id, so no workspace can take those paths. No relay code reads
 tables, and no Direct message alert is sent, including ones queued before the upgrade.
 
 Starting a relay deletes everything Direct messages left on it. It drops their eleven tables,
-then overwrites every free page in the database with zeros in 64 MiB writes, so the words and
-attachment bytes leave the file, including copies that were freed before the upgrade. Dropping the
-tables and creating the table that holds the free pages commit together, so a restart finishes an
-interrupted overwrite. Every relay, fresh or upgraded, keeps the three Direct message migration
+then fills every free page in the database with rows of zeros in 64 MiB writes, and deletes those
+rows one at a time with `secure_delete` on, which zeroes the whole of each page as it is freed. The
+words and attachment bytes leave the file, including copies that were freed before the upgrade.
+Creating the table that holds the free pages and dropping the old tables commit together, so a
+restart finishes an interrupted overwrite. The overwrite stops the start, rather than finishing,
+while another connection keeps older pages in the write-ahead log. Every relay, fresh or upgraded, keeps the three Direct message migration
 markers and adds `direct-messages-removed-v1`, so a release from before the removal refuses to
 start rather than creating empty tables again. Account deletion no longer names these tables.
 [Self-hosting](../how-to/self-host.md#stored-direct-messages-are-deleted-on-upgrade) tells

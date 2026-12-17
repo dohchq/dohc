@@ -403,7 +403,7 @@ export function openSyncRelayStorage(
     const startedAt = performance.now();
     const erased = removeDirectMessages(db, (operation) => owner!.write(operation));
     if (erased)
-      console.log(
+      console.error(
         `[sync-relay] removed stored Direct messages and overwrote ${erased.zeroedBytes} bytes of free pages in ${Math.round(performance.now() - startedAt)} ms`,
       );
     watchLiveAuthorityWrites(db);

@@ -894,14 +894,16 @@ The command refuses a stopped relay, because a read-only mount cannot create the
 
 dohc no longer has Direct messages between two accounts. Chats with people in a workspace are unaffected.
 The first time this release opens the relay database (`sync-relay.sqlite`), it permanently deletes every Direct message and attachment the server stored, with their conversations, blocks and queued alerts.
-This cannot be undone. Any relay command from this release that opens the database runs the deletion, not only starting the server.
+This cannot be undone. Any relay command from this release that opens the database for writing runs the deletion, not only starting the server.
 
 - To keep a copy, take a backup before you upgrade, as [Upgrade the server](#upgrade-the-server) describes. Backups and snapshots taken earlier still hold the messages until you delete them or they expire.
 - Upgrade only after a phone release without Direct messages is out. Older phones keep working, but their Direct message screens show errors.
 
 The upgrade drops the `sync_relay_direct_*` tables, then overwrites every free page in the database with zeros, so the messages and attachment bytes leave the file, including copies freed before the upgrade.
-It writes 64 MiB at a time and finishes before the relay starts listening, so that first start takes longer: about as long as writing the free space twice.
-In a test on a desktop disk, a database holding 2 GiB of attachments and 1 GiB of workspace files took 115 seconds.
+Then it frees those pages again with SQLite's `secure_delete`, which zeroes the parts the first pass could not reach.
+It writes at most 64 MiB at a time and finishes before the relay starts listening, so that first start takes longer: about as long as writing the free space four times.
+In tests on a desktop disk, a database holding 2 GiB of attachments and 1 GiB of workspace files took between 39 and 115 seconds.
+If the start fails with `another connection is reading the relay database`, close the process that has the database open and start the relay again.
 If the relay stops partway, the next start finishes the overwrite.
 The overwrite clears the database file. It cannot reach copies the disk or file system kept underneath, such as volume snapshots.
 
@@ -910,7 +912,8 @@ A server first set up with this release never has these tables.
 
 Every server keeps the `sync_relay_migrations` rows `direct-messages-v1`, `direct-messages-v2` and `push-direct-deliveries-v1`, and adds `direct-messages-removed-v1`.
 A release from before Direct messages were removed then refuses to start with `direct message schema is missing or damaged`.
-Nothing is damaged: the database is newer than that release. Run this release or later, or restore the backup you took before upgrading.
+Nothing is damaged: the database is newer than that release. Run this release or later.
+A backup from before the upgrade is a copy to recover files from, not a way back to the older release.
 
 ## Delete a server account
 

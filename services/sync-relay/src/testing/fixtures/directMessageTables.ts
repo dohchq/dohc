@@ -114,18 +114,3 @@ export const DIRECT_MESSAGE_MARKERS = [
   "direct-messages-v2",
   "push-direct-deliveries-v1",
 ] as const;
-
-/** Every table the markers above created. */
-export const DIRECT_MESSAGE_TABLES = [
-  "sync_relay_direct_conversations",
-  "sync_relay_direct_people",
-  "sync_relay_direct_messages",
-  "sync_relay_direct_blocks",
-  "sync_relay_direct_revisions",
-  "sync_relay_direct_usage",
-  "sync_relay_direct_attachments",
-  "sync_relay_direct_attachment_usage",
-  "sync_relay_direct_message_attachment_receipts",
-  "sync_relay_direct_upload_events",
-  "sync_relay_direct_push_deliveries",
-] as const;
