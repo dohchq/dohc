@@ -1,46 +1,10 @@
-import { agentRunHistoryOperations } from "./ipc/agentRunHistoryOperations";
-import { captureOperations } from "./ipc/captureOperations";
-import { drawingOperations } from "./ipc/drawingOperations";
-import { linksOperations } from "./ipc/linksOperations";
-import { memberAppsReadOperations, memberAppsWriteOperations } from "./ipc/memberAppsOperations";
-import { retrievalOperations } from "./ipc/retrievalOperations";
-import {
-  agentRunUndoOperations,
-  automationChangeOperations,
-  liveNoteOperations,
-  protectedCopyOperations,
-  stoppedRunOperations,
-} from "./ipc/writeOperations";
-import {
-  inboxDesktopOperations,
-  inboxReadOperations,
-  inboxWriteOperations,
-} from "./ipc/inboxOperations";
-import { heldChangeOperations } from "./ipc/heldChangeOperations";
-import {
-  shareHandoffOperations,
-  shareMountOperations,
-  shareProposalOperations,
-  sharedChannelOperations,
-  relayShareOperations,
-} from "./ipc/shareOperations";
-import { chatOperations } from "./ipc/chatOperations";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { machineProfileFromArgv } from "./window/machineProfile";
-import { shareCopyOperations } from "./ipc/shareCopyOperations";
-import { accessOperations } from "./ipc/accessOperations";
-import { memberOperations } from "./ipc/memberOperations";
-import { directMessageOperations } from "./ipc/directMessageOperations";
-import { settingsOperations } from "./ipc/settingsOperations";
-import { workspaceFileOperations } from "./ipc/workspaceFileOperations";
-import { workspaceSecretsOperations } from "./ipc/workspaceSecretsOperations";
-import { explorerMenuOperations } from "./ipc/explorerMenuOperations";
 import { insecureLoopbackServersForTests } from "./workspaces/cloudConfiguration";
 import {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
 } from "./ipc/ownerAppPublicationContract";
-import { datasetOperations } from "./ipc/datasetOperations";
 import { OwnerAppResponsesRequest, OwnerAppResponsesResult } from "@dohc/cli/app-responses";
 import { isAlphaBuildFromArgv } from "./updates/updateMachine";
 import type {
@@ -51,21 +15,10 @@ import type {
   WorkspaceActivityEvent,
 } from "./ipc/bridgeContract";
 import {
-  appViewOperations,
-  appPreviewOperations,
-  visualPreviewOperations,
   AppViewEvent,
-  workspaceSyncOperations,
-  workspaceFolderNameOperations,
-  systemMotionOperations,
-  systemPrivacySettingsOperations,
-  serverAccountOperations,
-  connectServerOperations,
-  updateOperations,
   DesktopUserSettingsResult,
   AgentColorChangedEvent,
   ShareDirectWritesPushedEvent,
-  shareDirectWriteDeliveryOperations,
   EngineYDocLineageReplacementEvent,
   EngineYDocRemoteUpdateEvent,
   EngineYDocOwnerHandoff,
@@ -85,40 +38,13 @@ import {
   WorkspacePathOpenFailedEvent,
   WindowFocusedEvent,
   WindowFullScreenEvent,
-  crashReportOperations,
-  collectionCopiesLeftOperations,
-  workspaceTrustOperations,
-  oldWindowOperations,
-  workLinkOperations,
   OldWindowStateChangedEvent,
-  captureRecoveryOperations,
-  fileObservationOperations,
-  reportingOperations,
-  usageRecordOperations,
-  noticeOperations,
-  liveDraftRecoveryOperations,
-  setAsideDraftOperations,
-  stopAndRestoreRecoveryOperations,
-  scheduleHostOperations,
-  chatDispatchNoticeOperations,
-  phoneAppOperations,
-  chatDispatchPauseOperations,
-  agentThreadOperations,
-  agentsListeningOperations,
-  personalAgentsOperations,
-  sharedViewAccessOperations,
-  workspaceSearchOperations,
-  workspaceVersionOperations,
-  historyOperations,
-  engineYDocAdmissionOperations,
-  engineYDocSaveOperations,
   parseWorkspaceActivityEventForIpc,
-  databaseImportOperations,
   windowEvents,
 } from "./ipc/bridgeContract";
 import { CHANNELS } from "./ipc/channels";
 import { dispatchEditHistory } from "./editHistoryDispatch";
-import { operationBridge } from "./ipc/operationTable";
+import { operationTablesBridge } from "./ipc/operationTables";
 import { windowEventBridge } from "./ipc/windowEventTable";
 import type { z } from "zod";
 
@@ -186,33 +112,7 @@ ipcRenderer.on(CHANNELS.editHistory, (_event, raw: unknown) => {
 const rendererDocumentId = crypto.randomUUID();
 const bridge: DohcDesktopBridge = {
   ...windowEventBridge(windowEvents, subscribe),
-  ...operationBridge(workspaceFileOperations, invoke),
-  ...operationBridge(explorerMenuOperations, invoke),
-  ...operationBridge(settingsOperations, invoke),
-  ...operationBridge(chatOperations, invoke),
-  ...operationBridge(shareHandoffOperations, invoke),
-  ...operationBridge(shareMountOperations, invoke),
-  ...operationBridge(shareProposalOperations, invoke),
-  ...operationBridge(sharedChannelOperations, invoke),
-  ...operationBridge(relayShareOperations, invoke),
-  ...operationBridge(workspaceFolderNameOperations, invoke),
-  ...operationBridge(systemMotionOperations, invoke),
-  ...operationBridge(updateOperations, invoke),
-  ...operationBridge(systemPrivacySettingsOperations, invoke),
-  ...operationBridge(serverAccountOperations, invoke),
-  ...operationBridge(connectServerOperations, invoke),
-  ...operationBridge(historyOperations, invoke),
-  ...operationBridge(shareDirectWriteDeliveryOperations, invoke),
-  ...operationBridge(shareCopyOperations, invoke),
-  ...operationBridge(linksOperations, invoke),
-  ...operationBridge(retrievalOperations, invoke),
-  ...operationBridge(captureOperations, invoke),
-  ...operationBridge(drawingOperations, invoke),
-  ...operationBridge(agentRunHistoryOperations, invoke),
-  ...operationBridge(heldChangeOperations, invoke),
-  ...operationBridge(accessOperations, invoke),
-  ...operationBridge(memberOperations, invoke),
-  ...operationBridge(directMessageOperations, invoke),
+  ...operationTablesBridge(invoke),
   platform: process.platform,
   isAlpha: isAlphaBuildFromArgv(process.argv),
   ...machineProfileFromArgv(process.argv),
@@ -261,7 +161,6 @@ const bridge: DohcDesktopBridge = {
   readWorkspaceDatabasePage: (payload) =>
     ipcRenderer.invoke(CHANNELS.readWorkspaceDatabasePage, payload),
   applyDatabaseEdit: (payload) => ipcRenderer.invoke(CHANNELS.applyDatabaseEdit, payload),
-  ...operationBridge(databaseImportOperations, invoke),
   listSites: (payload: ListSitesPayload) => ipcRenderer.invoke(CHANNELS.listSites, payload),
   getSitePackage: (payload: SitePackagePayload) =>
     ipcRenderer.invoke(CHANNELS.getSitePackage, payload),
@@ -277,23 +176,17 @@ const bridge: DohcDesktopBridge = {
     ipcRenderer.on(CHANNELS.connectServerRequest, handler);
     return () => ipcRenderer.removeListener(CHANNELS.connectServerRequest, handler);
   },
-  ...operationBridge(workspaceSyncOperations, invoke),
   cloudEnableSync: (payload) => ipcRenderer.invoke(CHANNELS.cloudEnableSync, payload),
   cloudJoinWorkspace: (payload) => ipcRenderer.invoke(CHANNELS.cloudJoinWorkspace, payload),
   publishOwnerApp: async (payload: OwnerAppPublicationRequest) =>
     OwnerAppPublicationResult.parse(
       await ipcRenderer.invoke(CHANNELS.publishOwnerApp, OwnerAppPublicationRequest.parse(payload)),
     ),
-  ...operationBridge(appViewOperations, invoke),
-  ...operationBridge(appPreviewOperations, invoke),
-  ...operationBridge(visualPreviewOperations, invoke),
   onAppViewEvent: (listener) => onEvent(CHANNELS.appViewEvent, AppViewEvent, listener),
-  ...operationBridge(datasetOperations, invoke),
   ownerAppResponses: async (payload: OwnerAppResponsesRequest) =>
     OwnerAppResponsesResult.parse(
       await ipcRenderer.invoke(CHANNELS.ownerAppResponses, OwnerAppResponsesRequest.parse(payload)),
     ),
-  ...operationBridge(sharedViewAccessOperations, invoke),
   listCollectionAutomations: (payload) =>
     ipcRenderer.invoke(CHANNELS.listCollectionAutomations, payload),
   switchCollectionAutomation: (payload) =>
@@ -314,9 +207,6 @@ const bridge: DohcDesktopBridge = {
   checkCollectionAutomation: (payload) =>
     ipcRenderer.invoke(CHANNELS.checkCollectionAutomation, payload),
   stopAndRestore: (payload) => ipcRenderer.invoke(CHANNELS.stopAndRestore, payload),
-  ...operationBridge(stopAndRestoreRecoveryOperations, invoke),
-  ...operationBridge(liveDraftRecoveryOperations, invoke),
-  ...operationBridge(setAsideDraftOperations, invoke),
   undoStopAndRestore: (payload) => ipcRenderer.invoke(CHANNELS.undoStopAndRestore, payload),
   confirmCollectionAutomationStep: (payload) =>
     ipcRenderer.invoke(CHANNELS.confirmCollectionAutomationStep, payload),
@@ -337,11 +227,6 @@ const bridge: DohcDesktopBridge = {
   findDatasetCollection: (payload) => ipcRenderer.invoke(CHANNELS.findDatasetCollection, payload),
   onHistoryNamesChanged: (listener) =>
     onEvent(CHANNELS.historyNamesChanged, WorkspaceIdPayload, listener),
-  ...operationBridge(crashReportOperations, invoke),
-  ...operationBridge(reportingOperations, invoke),
-  ...operationBridge(usageRecordOperations, invoke),
-  ...operationBridge(collectionCopiesLeftOperations, invoke),
-  ...operationBridge(workspaceTrustOperations, invoke),
   onAutomationRunSettled: (listener) => {
     const handler = (_event: unknown, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
@@ -408,7 +293,6 @@ const bridge: DohcDesktopBridge = {
       ...payload,
       rendererDocumentId,
     }),
-  ...operationBridge(workspaceVersionOperations, invoke),
   listEngineMoments: (payload) => ipcRenderer.invoke(CHANNELS.listEngineMoments, payload),
   readEngineMoment: (payload) => ipcRenderer.invoke(CHANNELS.readEngineMoment, payload),
   restoreEngineMomentFile: (payload) =>
@@ -423,8 +307,6 @@ const bridge: DohcDesktopBridge = {
   presencePoll: (payload) => ipcRenderer.invoke(CHANNELS.presencePoll, payload),
   presenceCancel: (payload) => ipcRenderer.invoke(CHANNELS.presenceCancel, payload),
   getSyncStatus: (payload) => ipcRenderer.invoke(CHANNELS.getSyncStatus, payload),
-  ...operationBridge(captureRecoveryOperations, invoke),
-  ...operationBridge(fileObservationOperations, invoke),
   retryOwnerLiveDelivery: (payload) => ipcRenderer.invoke(CHANNELS.retryOwnerLiveDelivery, payload),
   retryFileRecovery: (payload) => ipcRenderer.invoke(CHANNELS.retryFileRecovery, payload),
   retryCloudSync: (payload) => ipcRenderer.invoke(CHANNELS.retryCloudSync, payload),
@@ -468,8 +350,6 @@ const bridge: DohcDesktopBridge = {
     ),
   onWorkspacePathOpenFailed: (listener) =>
     onEvent(CHANNELS.workspacePathOpenFailed, WorkspacePathOpenFailedEvent, () => listener()),
-  ...operationBridge(oldWindowOperations, invoke),
-  ...operationBridge(workLinkOperations, invoke),
   onOldWindowStateChanged: (listener) =>
     onEvent(CHANNELS.oldWindowStateChanged, OldWindowStateChangedEvent, () => listener()),
   getUpdateState: () => invokeParsed(CHANNELS.getUpdateState, UpdateStateEvent),
@@ -489,36 +369,14 @@ const bridge: DohcDesktopBridge = {
   },
   // Content search: results stream main→renderer as bounded
   // batches; the searchId round-trips so stale batches drop renderer-side.
-  ...operationBridge(workspaceSearchOperations, invoke),
   onSearchResults: (listener) => onEvent(CHANNELS.searchResults, SearchResultsEvent, listener),
-  ...operationBridge(noticeOperations, invoke),
-  ...operationBridge(scheduleHostOperations, invoke),
-  ...operationBridge(workspaceSecretsOperations, invoke),
-  ...operationBridge(chatDispatchNoticeOperations, invoke),
-  ...operationBridge(phoneAppOperations, invoke),
   onSetAsideDraftChanged: (listener) =>
     onEvent(CHANNELS.setAsideDraftChanged, SetAsideDraftChange, listener),
-  ...operationBridge(stoppedRunOperations, invoke),
-  ...operationBridge(automationChangeOperations, invoke),
-  ...operationBridge(protectedCopyOperations, invoke),
-  ...operationBridge(agentRunUndoOperations, invoke),
-  ...operationBridge(liveNoteOperations, invoke),
-  ...operationBridge(memberAppsReadOperations, invoke),
-  ...operationBridge(memberAppsWriteOperations, invoke),
-  ...operationBridge(inboxReadOperations, invoke),
-  ...operationBridge(inboxWriteOperations, invoke),
-  ...operationBridge(inboxDesktopOperations, invoke),
-  ...operationBridge(chatDispatchPauseOperations, invoke),
-  ...operationBridge(agentThreadOperations, invoke),
-  ...operationBridge(agentsListeningOperations, invoke),
-  ...operationBridge(personalAgentsOperations, invoke),
   // Engine Y.Doc editor binding.
   // Updates cross as raw Uint8Array (structured clone); the sessionId
   // round-trips so the renderer applies forwarded deltas only for the bound
   // session.
   openEngineYDocSession: (payload) => ipcRenderer.invoke(CHANNELS.engineYDocOpen, payload),
-  ...operationBridge(engineYDocAdmissionOperations, invoke),
-  ...operationBridge(engineYDocSaveOperations, invoke),
   readEngineYDocArtifactAsset: (payload) =>
     ipcRenderer.invoke(CHANNELS.engineYDocReadArtifactAsset, payload),
   applyEngineYDocUpdate: (payload) => ipcRenderer.invoke(CHANNELS.engineYDocApplyUpdate, payload),

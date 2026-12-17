@@ -243,7 +243,8 @@ export function registerOperations<Table extends OperationTable, Event, Workspac
     ((input: unknown, result: unknown, event: Event) => void) | undefined
   >;
   for (const [name, definition] of Object.entries<OperationDefinition>(table)) {
-    const handler = bodies[name]!;
+    const handler = bodies[name];
+    if (typeof handler !== "function") throw new Error(`${name} has no handler.`);
     boundary.handle(definition.channel, async (event, payload) => {
       boundary.assertTrustedSender(event);
       let input: unknown;

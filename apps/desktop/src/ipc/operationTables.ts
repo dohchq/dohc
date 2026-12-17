@@ -67,7 +67,12 @@ import { DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-declarations
 import type { OperationFamily } from "@dohc/workspace-contracts/operation-declaration";
 import { WRITE_DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-write-declarations";
 import type { WriteFamily } from "@dohc/workspace-contracts/write-declaration";
-import type { OperationDefinition, OperationTable } from "./operationTable";
+import {
+  operationBridge,
+  type OperationBridge,
+  type OperationDefinition,
+  type OperationTable,
+} from "./operationTable";
 import { shareCopyOperations } from "./shareCopyOperations";
 import { accessOperations } from "./accessOperations";
 import { memberOperations } from "./memberOperations";
@@ -82,6 +87,9 @@ import {
 import { explorerMenuOperations } from "./explorerMenuOperations";
 import { memberAppsReadOperations, memberAppsWriteOperations } from "./memberAppsOperations";
 
+// The only list of operation tables. The preload's bridge and the
+// DohcDesktopBridge type derive from it, and main refuses to start with a row
+// that has no handler or a handled table that is not on it.
 export const OPERATION_TABLES = [
   workspaceFileOperations,
   explorerMenuOperations,
@@ -175,4 +183,34 @@ for (const family of Object.values<WriteFamily>(WRITE_DECLARATION_FAMILIES)) {
   for (const [name, { ipc }] of Object.entries(family))
     if (!("none" in ipc) && !rowChannels.includes(ipc.channel))
       throw new Error(`${name} has no IPC row.`);
+}
+
+type Tables = (typeof OPERATION_TABLES)[number];
+type Joined<Union> = (Union extends unknown ? (member: Union) => void : never) extends (
+  member: infer Members,
+) => void
+  ? Members
+  : never;
+// Every listed row as one bridge member.
+export type OperationTablesBridge = Joined<
+  Tables extends infer Table extends OperationTable ? OperationBridge<Table> : never
+>;
+
+export function operationTablesBridge(
+  invoke: (channel: string, payload: unknown) => Promise<unknown>,
+): OperationTablesBridge {
+  return Object.assign({}, ...OPERATION_TABLES.map((table) => operationBridge(table, invoke)));
+}
+
+// Main calls this once registration ends, with every channel it handles. Each
+// listed row needs a handler, and every handled channel is a listed row or a
+// CHANNELS entry, so a table left off the list cannot skip the checks above.
+export function assertRegistrationComplete(handled: ReadonlySet<string>): void {
+  for (const table of OPERATION_TABLES)
+    for (const [name, { channel }] of Object.entries<OperationDefinition>(table))
+      if (!handled.has(channel)) throw new Error(`${name} has no handler in main.`);
+  const listed = new Set<string>([...rowChannels, ...Object.values(CHANNELS)]);
+  for (const channel of handled)
+    if (!listed.has(channel))
+      throw new Error(`${channel} has a handler but is on no table in OPERATION_TABLES.`);
 }

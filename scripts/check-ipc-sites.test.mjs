@@ -52,6 +52,19 @@ test("accepts an added table row and its derived bridge and registration", (t) =
   );
 });
 
+test("accepts the bridge derived from every listed table", (t) => {
+  const { dir } = fixture(t, {
+    [preload]:
+      "function invoke(channel: string, payload: unknown) { return ipcRenderer.invoke(channel, payload); } const bridge = { old: () => ipcRenderer.invoke(CHANNELS.old), ...operationTablesBridge(invoke) };",
+  });
+  const { failures, sites } = checkIpcSites(dir, { sites: [oldSite] });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(
+    sites.map((site) => site.fingerprint),
+    [oldSite],
+  );
+});
+
 test("accepts removing a legacy site together with its inventory entry", (t) => {
   const { dir } = fixture(t, { [preload]: "" });
   assert.deepEqual(checkIpcSites(dir, { sites: [] }), { failures: [], sites: [] });

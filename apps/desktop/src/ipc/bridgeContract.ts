@@ -2,20 +2,11 @@ import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
 import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
 import { RESTORE_FENCED_RECOVERY_LIMIT } from "../workspaces/ownerLiveRecoveryLimits";
 import { ChatFileMentionEntry } from "@dohc/workspace-contracts/chat-file-mentions";
-import type { agentRunHistoryOperations } from "./agentRunHistoryOperations";
-import type { captureOperations } from "./captureOperations";
-import type { drawingOperations } from "./drawingOperations";
-import type { linksOperations } from "./linksOperations";
-import type { memberAppsReadOperations, memberAppsWriteOperations } from "./memberAppsOperations";
-import type { retrievalOperations } from "./retrievalOperations";
-import { heldChangeOperations } from "./heldChangeOperations";
-import type { workspaceSecretsOperations } from "./workspaceSecretsOperations";
 import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { OutsideChange } from "@dohc/workspace-contracts/outside-changes";
 import { LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
 import { isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
 import { SharedDocumentOpenState } from "./sharedDocumentOpenState";
-import { shareCopyOperations } from "./shareCopyOperations";
 export type { ShareCopyInput, ShareCopyResult } from "@dohc/workspace-contracts/share-copy";
 import {
   RelayShareLinkAgent,
@@ -29,9 +20,6 @@ export {
   ListRelayShareLinkAgentsResult,
   RelayShareLinkAgent,
 } from "@dohc/workspace-contracts/share-link-agents";
-import { accessOperations } from "./accessOperations";
-import { memberOperations } from "./memberOperations";
-import { directMessageOperations } from "./directMessageOperations";
 import { SaveStateSchema } from "@dohc/workspace-contracts/save-state-schema";
 import { EMOJI_GRAPHEME_PATTERN, nameByteLength } from "@dohc/workspace-contracts/names";
 import { LIVE_UPDATE_IDENTIFIER_MAX_BYTES } from "@dohc/live-session-contract/live-update-admission";
@@ -57,7 +45,6 @@ import {
   type UndoRefusal,
 } from "@dohc/workspace-contracts/history-operation";
 import { DatasetHistoryPage } from "@dohc/cli/dataset";
-import type { datasetOperations } from "./datasetOperations";
 import type { OwnerAppResponsesRequest, OwnerAppResponsesResult } from "@dohc/cli/app-responses";
 import { APP_DATASET_MAX_BINDINGS } from "@dohc/security-contract/dataset";
 import { normalizeShareDiscussionBody } from "@dohc/security-contract/share-discussion";
@@ -157,31 +144,10 @@ export {
   UpdateCheckResult,
   UpdateStateEvent,
 } from "@dohc/workspace-contracts/desktop-update";
-import type { chatOperations } from "./chatOperations";
-import type { settingsOperations } from "./settingsOperations";
-import type {
-  shareHandoffOperations,
-  shareMountOperations,
-  shareProposalOperations,
-  sharedChannelOperations,
-  relayShareOperations,
-} from "./shareOperations";
-import type { workspaceFileOperations } from "./workspaceFileOperations";
-import type { explorerMenuOperations } from "./explorerMenuOperations";
 import type { OperationBridge, OperationTable } from "./operationTable";
+import type { OperationTablesBridge } from "./operationTables";
 import type { WindowEventBridge, WindowEventTable } from "./windowEventTable";
-import type {
-  agentRunUndoOperations,
-  automationChangeOperations,
-  liveNoteOperations,
-  protectedCopyOperations,
-  stoppedRunOperations,
-} from "./writeOperations";
-import type {
-  inboxDesktopOperations,
-  inboxReadOperations,
-  inboxWriteOperations,
-} from "./inboxOperations";
+import type { stoppedRunOperations } from "./writeOperations";
 import {
   AgentId,
   AgentThread,
@@ -9347,77 +9313,7 @@ export const windowEvents = {
 } as const satisfies WindowEventTable;
 
 export interface DohcDesktopBridge
-  extends
-    WindowEventBridge<typeof windowEvents>,
-    OperationBridge<typeof databaseImportOperations>,
-    OperationBridge<typeof workspaceSyncOperations>,
-    OperationBridge<typeof workspaceFileOperations>,
-    OperationBridge<typeof explorerMenuOperations>,
-    OperationBridge<typeof settingsOperations>,
-    OperationBridge<typeof chatOperations>,
-    OperationBridge<typeof datasetOperations>,
-    OperationBridge<typeof shareHandoffOperations>,
-    OperationBridge<typeof shareMountOperations>,
-    OperationBridge<typeof shareProposalOperations>,
-    OperationBridge<typeof sharedChannelOperations>,
-    OperationBridge<typeof relayShareOperations>,
-    OperationBridge<typeof shareCopyOperations>,
-    OperationBridge<typeof linksOperations>,
-    OperationBridge<typeof retrievalOperations>,
-    OperationBridge<typeof captureOperations>,
-    OperationBridge<typeof drawingOperations>,
-    OperationBridge<typeof agentRunHistoryOperations>,
-    OperationBridge<typeof heldChangeOperations>,
-    OperationBridge<typeof workspaceFolderNameOperations>,
-    OperationBridge<typeof systemMotionOperations>,
-    OperationBridge<typeof updateOperations>,
-    OperationBridge<typeof systemPrivacySettingsOperations>,
-    OperationBridge<typeof serverAccountOperations>,
-    OperationBridge<typeof connectServerOperations>,
-    OperationBridge<typeof accessOperations>,
-    OperationBridge<typeof memberOperations>,
-    OperationBridge<typeof directMessageOperations>,
-    OperationBridge<typeof workspaceVersionOperations>,
-    OperationBridge<typeof historyOperations>,
-    OperationBridge<typeof captureRecoveryOperations>,
-    OperationBridge<typeof fileObservationOperations>,
-    OperationBridge<typeof workspaceSearchOperations>,
-    OperationBridge<typeof crashReportOperations>,
-    OperationBridge<typeof collectionCopiesLeftOperations>,
-    OperationBridge<typeof workspaceTrustOperations>,
-    OperationBridge<typeof oldWindowOperations>,
-    OperationBridge<typeof workLinkOperations>,
-    OperationBridge<typeof reportingOperations>,
-    OperationBridge<typeof usageRecordOperations>,
-    OperationBridge<typeof noticeOperations>,
-    OperationBridge<typeof scheduleHostOperations>,
-    OperationBridge<typeof workspaceSecretsOperations>,
-    OperationBridge<typeof chatDispatchNoticeOperations>,
-    OperationBridge<typeof phoneAppOperations>,
-    OperationBridge<typeof stoppedRunOperations>,
-    OperationBridge<typeof automationChangeOperations>,
-    OperationBridge<typeof protectedCopyOperations>,
-    OperationBridge<typeof agentRunUndoOperations>,
-    OperationBridge<typeof liveNoteOperations>,
-    OperationBridge<typeof memberAppsReadOperations>,
-    OperationBridge<typeof memberAppsWriteOperations>,
-    OperationBridge<typeof inboxReadOperations>,
-    OperationBridge<typeof inboxWriteOperations>,
-    OperationBridge<typeof inboxDesktopOperations>,
-    OperationBridge<typeof chatDispatchPauseOperations>,
-    OperationBridge<typeof agentThreadOperations>,
-    OperationBridge<typeof agentsListeningOperations>,
-    OperationBridge<typeof personalAgentsOperations>,
-    OperationBridge<typeof sharedViewAccessOperations>,
-    OperationBridge<typeof shareDirectWriteDeliveryOperations>,
-    OperationBridge<typeof engineYDocAdmissionOperations>,
-    OperationBridge<typeof liveDraftRecoveryOperations>,
-    OperationBridge<typeof setAsideDraftOperations>,
-    OperationBridge<typeof stopAndRestoreRecoveryOperations>,
-    OperationBridge<typeof engineYDocSaveOperations>,
-    OperationBridge<typeof appViewOperations>,
-    OperationBridge<typeof appPreviewOperations>,
-    OperationBridge<typeof visualPreviewOperations> {
+  extends WindowEventBridge<typeof windowEvents>, OperationTablesBridge {
   publishOwnerApp(payload: OwnerAppPublicationRequest): Promise<OwnerAppPublicationResult>;
   onAppViewEvent(listener: (event: AppViewEvent) => void): () => void;
   ownerAppResponses(payload: OwnerAppResponsesRequest): Promise<OwnerAppResponsesResult>;

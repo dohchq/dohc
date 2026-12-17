@@ -223,3 +223,21 @@ describe("operation bridge", () => {
     expect(Object.keys(bridge)).toEqual(["rename", "forget", "readNote"]);
   });
 });
+
+it("refuses to register a row whose handler is missing", () => {
+  const handlers: Partial<OperationHandlers<typeof table>> = {
+    rename: ({ name }) => ({ renamed: name }),
+    forget: () => undefined,
+  };
+  expect(() =>
+    registerOperations(
+      {
+        handle: () => undefined,
+        assertTrustedSender: () => undefined,
+        withActiveWorkspace: (_event, _workspaceId, _message, work) => work(undefined),
+      },
+      table,
+      handlers as OperationHandlers<typeof table>,
+    ),
+  ).toThrow("readNote has no handler.");
+});
