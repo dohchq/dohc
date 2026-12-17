@@ -122,8 +122,6 @@ it("refuses the owner's phone on every workspace route, as if it had no sign-in"
     ["POST", `/sync/wakes/${WAKE}/claim`, {}],
     ["POST", `/sync/wakes/${WAKE}/queued`, {}],
     ["PUT", "/sync/workspaces/trip/runners", { installId: "i", computerLabel: "c", runners: [] }],
-    // Only the phone's Direct message picker read the member list, and Direct messages were removed.
-    ["GET", "/sync/trip/members"],
   ] as const;
   for (const route of routes) {
     const label = `${route[0]} ${route[1]}`;
@@ -138,6 +136,21 @@ it("refuses the owner's phone on every workspace route, as if it had no sign-in"
     for (const credential of ["user:ana", "browser:ana"])
       expect((await call(h, credential, route)).status, `${label} as ${credential}`).not.toBe(401);
   }
+});
+
+it("answers a released phone's member-list read like a removed Direct message route, without signing it out", async () => {
+  const h = await relay();
+  // Only the phone's Direct message picker read the member list, and Direct messages were removed.
+  const route = ["GET", "/sync/trip/members"] as const;
+  const removed = await call(h, "phone:ana", ["GET", "/sync/direct/conversations"]);
+  const phone = await call(h, "phone:ana", route);
+  expect({ status: phone.status, body: await phone.text() }).toEqual({
+    status: 404,
+    body: await removed.text(),
+  });
+  expect((await call(h, "nobody:ana", route)).status).toBe(401);
+  for (const credential of ["user:ana", "browser:ana"])
+    expect((await call(h, credential, route)).status, credential).toBe(200);
 });
 
 it("still answers the owner's phone on every relay route the phone calls", async () => {

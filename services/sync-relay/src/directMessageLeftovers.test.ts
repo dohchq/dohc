@@ -198,6 +198,14 @@ it("keeps every Direct message row and attachment byte on an old relay across re
   ).toEqual([...DIRECT_MESSAGE_MARKERS].sort());
 });
 
+it("drops a deleted account's Direct message alerts when it is fenced, before its rows are purged", async () => {
+  const { storage } = await oldRelay();
+  initializeAccountDeletion(storage, KEY);
+  fenceAccount(storage, KEY, "ana", "ana@dohc.test");
+  expect(rowIds(storage).sync_relay_direct_push_deliveries).not.toContain("d-from-ana");
+  expect(rowIds(storage).sync_relay_direct_push_deliveries).not.toContain("d-to-ana");
+});
+
 it("removes exactly a deleted account's Direct message alerts, staged uploads, other rows, and unheld conversations", async () => {
   const { storage } = await oldRelay();
   const before = rowIds(storage);

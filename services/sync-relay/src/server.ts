@@ -59,6 +59,7 @@ import {
   type NamedLiveBrowserHttpLimits,
 } from "./namedLiveBrowserHttp";
 import {
+  UnauthorizedError,
   type AccountSessions,
   type ResolveAccountSession,
   type ResolveActor,
@@ -1998,8 +1999,30 @@ export function createSyncRelayHandler({
     "account-sessions": respondToAccountSessions,
     "account-session-revoke": respondToAccountSessions,
     "account-operation": respondToAccountOperation,
-    members: async (request, route) =>
-      await respondToWorkspaceMembers(request, route, await callers.signedIn(request, route)),
+    members: async (request, route) => {
+      // Phones released with Direct messages read this list for New message; answer like the removed routes
+      // rather than with a 401, which would sign them out.
+      if (
+        resolvePhoneCapableAccountSession &&
+        !request.headers.has("cookie") &&
+        /^Bearer [^\s]+$/.test(request.headers.get("authorization") ?? "")
+      ) {
+        const session = await bearerAccountSession(
+          storage,
+          resolvePhoneCapableAccountSession,
+          request,
+        ).catch((error: unknown) => {
+          if (error instanceof UnauthorizedError) return null;
+          throw error;
+        });
+        if (session?.clientKind === "phone") throw notFound();
+      }
+      return await respondToWorkspaceMembers(
+        request,
+        route,
+        await callers.signedIn(request, route),
+      );
+    },
     "chat-runners": respondToChatWakes,
     "chat-wakes": respondToChatWakes,
     "chat-wake": respondToChatWakes,
