@@ -134,13 +134,13 @@ function position(
       if (b.y >= y + height + 16) break;
       if (x < b.x + b.width + 16 && x + width + 16 > b.x) y = Math.max(y, b.y + 50);
     }
-    // Keep the composer in view without shifting earlier headings off screen.
+    // Fit the view, so the camera needn't move earlier headings under the top controls.
     const remaining = Math.floor(center.y + size.height / 2 - y);
     return {
       x,
       y,
       width,
-      height: source.kind === "room" && remaining >= 360 ? Math.min(height, remaining) : height,
+      height: remaining >= 360 ? Math.min(height, remaining) : height,
     };
   });
   return candidates.reduce((best, b) => (b.y < best.y ? b : best));

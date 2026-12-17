@@ -64,6 +64,23 @@ it("keeps the room composer above the dock when added after the form, board and 
   expect(room.y + room.height).toBeLessThan(812);
 });
 
+it("fits a form made from a list into the view so the camera stays put", () => {
+  let layout = newCanvas("Shop");
+  const sources = [
+    { kind: "room" },
+    { kind: "table", path: "stock/dataset.json", datasetId: "stock", tableId: "items" },
+    { kind: "app", path: "stock-form" },
+  ] as const;
+  const area = viewport({ width: 1280, height: 802 });
+  for (const [i, source] of sources.entries()) {
+    const reference = source.kind === "room" ? "room" : String(i).repeat(43);
+    layout = placeCards(layout, [{ source, reference }], area.center, area).layout;
+  }
+  const form = layout.cards[2]!.bounds;
+  expect(form.y).toBeGreaterThanOrEqual(layout.cards[1]!.bounds.y + 42);
+  expect(form.y + form.height).toBeLessThanOrEqual(area.center.y + area.height / 2);
+});
+
 it("keeps placing files beyond the first screen without reusing coordinates", () => {
   const batch = Array.from({ length: 40 }, (_, i) => ({
     source: items[0]!.source,
