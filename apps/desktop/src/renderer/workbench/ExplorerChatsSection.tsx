@@ -37,11 +37,6 @@ import { markChatRead, setChatArchived } from "./chatRowActions";
 import { chatRowMenuItems, type ChatRowMenuTarget } from "./chatRowMenu";
 import { UnreadPill } from "./ChatsControls";
 import type { ChatsNav } from "./ChatsView";
-import {
-  directPersonName,
-  directPresentation,
-  useDirectConversations,
-} from "./directConversations";
 
 export interface ExplorerChatsSectionProps {
   workspaceId: string;
@@ -67,14 +62,13 @@ export interface ExplorerChatsSectionProps {
   onNotice?: (message: string, undo?: () => void) => void;
 }
 
-type ChatDestination = Extract<ChatsNav, { level: "channel" | "direct" }>;
+type ChatDestination = Extract<ChatsNav, { level: "channel" }>;
 type Row = {
   nav: ChatDestination;
   title: string;
   unread: number;
   running?: boolean;
   presentation?: ActorPresentation;
-  markRead?: () => void;
 };
 
 const NOTHING = () => undefined;
@@ -108,7 +102,6 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
   const { workspaceId, agentFilter, activeChatPath, activeSidePanePath, onOpenAllChats } = props;
   const allOpen = activeChatPath === CHATS_TAB_PATH;
   const openInTab = props.onOpenInTab ?? props.onOpenChat;
-  const { state, store } = useDirectConversations();
   const workspaceRef = useRef(workspaceId);
   workspaceRef.current = workspaceId;
   const [query, setQuery] = useState("");
@@ -158,21 +151,6 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
           threadCount: 0,
         },
       },
-    });
-  }
-  const conversations = state.status === "ready" ? state.conversations : [];
-  for (const { conversationId, person, unread, last } of conversations) {
-    const title = directPersonName(person);
-    const nav = { level: "direct" as const, conversationId, title };
-    rows.push({
-      nav,
-      title,
-      presentation: directPresentation(
-        person.personId,
-        state.status === "ready" ? state.viewerId : null,
-      ),
-      unread: person.blocked ? 0 : unread,
-      markRead: () => store.markRead(conversationId, last.seq),
     });
   }
   rows.sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0));
@@ -226,13 +204,6 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
     if (!onError) return [];
     const unread = row.unread > 0;
     const { nav } = row;
-    if (nav.level === "direct")
-      return row.markRead
-        ? chatRowMenuItems(
-            { kind: "person", unread, block: null },
-            { ...noRowActions, markRead: row.markRead },
-          )
-        : [];
     const channel = { workspaceId, channelId: nav.channel.id, label: row.title, onError };
     const target: ChatRowMenuTarget =
       nav.channel.kind === "agent"
@@ -398,7 +369,7 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
           </div>
         ) : null}
         {matches.map(([path, row]) => {
-          const group = row.nav.level === "channel" && row.nav.channel.kind === "channel";
+          const group = row.nav.channel.kind === "channel";
           const unread = row.unread > 0;
           const beside = path === activeSidePanePath;
           return (
@@ -419,7 +390,7 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
                 row.presentation ? (
                   <ChatAvatar
                     name={row.title}
-                    kind={row.nav.level === "direct" ? "human" : "agent"}
+                    kind="agent"
                     presentation={row.presentation}
                     size="comment"
                   />

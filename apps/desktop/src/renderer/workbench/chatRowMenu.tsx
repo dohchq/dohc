@@ -1,7 +1,6 @@
 import {
   Archive,
   ArchiveRestore,
-  Ban,
   CheckCheck,
   FolderOpen,
   LogOut,
@@ -25,8 +24,6 @@ export type ChatRowMenuTarget =
       hasSettings: boolean;
       hasFolder: boolean;
     }
-  // A direct conversation. Block names the one other person; a group has none.
-  | { kind: "person"; unread: boolean; block: { name: string; blocked: boolean } | null }
   | {
       kind: "agent";
       unread: boolean;
@@ -50,7 +47,6 @@ export type ChatRowMenuActions = {
   setAgentEnabled: (enabled: boolean) => void;
   removeAgent: () => void;
   hideChat: () => void;
-  setBlocked?: (blocked: boolean) => void;
 };
 
 const ICON = 14;
@@ -69,33 +65,6 @@ export function chatRowMenuItems(
       onSelect: actions.markRead,
       testId: "chat-row-menu-mark-read",
     });
-  }
-  if (target.kind === "person") {
-    const block = target.block;
-    if (block && actions.setBlocked) {
-      const setBlocked = actions.setBlocked;
-      bottom.push(
-        block.blocked
-          ? {
-              id: "unblock",
-              label: `Unblock ${block.name}`,
-              icon: <Ban size={ICON} aria-hidden />,
-              onSelect: () => setBlocked(false),
-              testId: "chat-row-menu-unblock",
-            }
-          : {
-              id: "block",
-              label: `Block ${block.name}`,
-              icon: <Ban size={ICON} aria-hidden />,
-              danger: true,
-              onSelect: () => setBlocked(true),
-              testId: "chat-row-menu-block",
-            },
-      );
-    }
-    return top.length > 0 && bottom.length > 0
-      ? [...top, MENU_SEPARATOR, ...bottom]
-      : [...top, ...bottom];
   }
   const archive: MenuEntry = target.archived
     ? {

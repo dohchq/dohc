@@ -13,15 +13,6 @@ import {
   shareListing,
 } from "./ChatsView.testHarness";
 
-function signedIn() {
-  bridgeMock.directConversations.mockResolvedValue({
-    available: true,
-    viewerId: "me",
-    scope: "a".repeat(64),
-    conversations: [],
-  });
-}
-
 const withArchived = {
   ...DEFAULT_USER_SETTINGS,
   sidebar: { ...DEFAULT_USER_SETTINGS.sidebar, archivedChats: { "workspace-a": ["channel-trip"] } },
@@ -55,18 +46,14 @@ describe("Posts in a tab", () => {
     expect((screen.getByTestId("chats-join-shared") as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("starts a Group and a message, and lists Archived with Unarchive, with no Chats list open", async () => {
+  it("starts a Group and lists Archived with Unarchive, with no Chats list open", async () => {
     const user = userEvent.setup();
-    signedIn();
     bridgeMock.listChatChannels.mockResolvedValue({
       channels: [channel(), channel({ id: "channel-trip", name: "trip", slug: "trip" })],
       fileThreads: [],
     });
     bridgeMock.setChatArchived.mockResolvedValue({ settings: DEFAULT_USER_SETTINGS });
-    // New message's member list stays loading; this test only follows the door.
-    bridgeMock.workspaceMembers.mockReturnValue(new Promise(() => {}));
-    const onNavCommand = vi.fn();
-    renderView(vi.fn(), vi.fn(), { variant: "page", userSettings: withArchived, onNavCommand });
+    renderView(vi.fn(), vi.fn(), { variant: "page", userSettings: withArchived });
 
     const feed = await screen.findByTestId("chats-personal-feed");
     expect(screen.queryByTestId("chats-view")).toBeNull();
@@ -90,27 +77,20 @@ describe("Posts in a tab", () => {
         state: "active",
       }),
     );
-
-    await user.click(within(feed).getByRole("button", { name: "New message" }));
-    expect(onNavCommand).toHaveBeenLastCalledWith({ level: "direct-new" });
-    await waitFor(() => expect(screen.queryByTestId("chats-personal-feed")).toBeNull());
   });
 
-  it("offers neither New Group nor New message where the membership cannot start them", async () => {
-    signedIn();
+  it("offers no New Group where the membership cannot start one", async () => {
     renderView(vi.fn(), vi.fn(), {
       variant: "page",
       joinedWorkspace: { createsGroups: false, ended: true },
     });
     const feed = await screen.findByTestId("chats-personal-feed");
     expect(within(feed).queryByTestId("chats-feed-new-group")).toBeNull();
-    expect(within(feed).queryByTestId("chats-feed-new-message")).toBeNull();
     expect(within(feed).queryByTestId("chats-feed-archived")).toBeNull();
   });
 
   it("mounts the Full Chats directory beside Posts for tab://chats and opens conversations in tabs", async () => {
     const user = userEvent.setup();
-    signedIn();
     const general = channel();
     const archivedTrip = channel({ id: "channel-trip", name: "trip", slug: "trip" });
     bridgeMock.listChatChannels.mockResolvedValue({
@@ -133,7 +113,6 @@ describe("Posts in a tab", () => {
     expect(onOpenInTab).toHaveBeenCalledWith({ level: "channel", channel: general });
 
     expect(within(feed).queryByRole("button", { name: "New Group" })).toBeNull();
-    expect(within(feed).queryByRole("button", { name: "New message" })).toBeNull();
     expect(within(feed).queryByTestId("chats-feed-archived")).toBeNull();
     await user.click(within(directory).getByRole("button", { name: "New Group" }));
     expect(await screen.findByRole("dialog")).toBeTruthy();
