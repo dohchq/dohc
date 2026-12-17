@@ -258,8 +258,7 @@ export function WorkspaceManager(props: {
   userSettings?: DesktopUserSettingsResult | null;
   onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
   // May reject: the manager stays open and a toast says why.
-  // `island`: Create and play made it.
-  onOpenWorkspace: (workspace: Workspace, island?: true) => void | Promise<void>;
+  onOpenWorkspace: (workspace: Workspace) => void | Promise<void>;
   onForgot: () => Promise<unknown>;
   handoffStatus?: ShareHandoffStatus;
   onDismissShareHandoff?: () => void;
@@ -519,10 +518,10 @@ export function WorkspaceManager(props: {
   const workspacesRef = useRef(props.workspaces);
   workspacesRef.current = props.workspaces;
 
-  async function open(workspace: Workspace, island?: true) {
+  async function open(workspace: Workspace) {
     setOpening((ids) => [...ids, workspace.workspaceId]);
     try {
-      await props.onOpenWorkspace(workspace, island);
+      await props.onOpenWorkspace(workspace);
       clearIdentity(rowIdentity("open", workspace.workspaceId));
     } catch (cause) {
       reportRowError(
@@ -625,7 +624,7 @@ export function WorkspaceManager(props: {
     await refreshAfterRemoval();
   }
 
-  const onWorkspaceReady = (workspace: Workspace, island?: true) => void open(workspace, island);
+  const onWorkspaceReady = (workspace: Workspace) => void open(workspace);
   // Where Try again goes when the panel that failed is gone. A handoff is
   // driven from outside the manager, so its retry lands on the share route,
   // which is the same connect step the user was on.
@@ -675,11 +674,7 @@ export function WorkspaceManager(props: {
               Keep pages, lists and apps in one folder on this computer. No account needed.
             </p>
           </div>
-          <NewWorkspaceCard
-            onWorkspaceReady={onWorkspaceReady}
-            islandOffered={false}
-            islandFirst={false}
-          />
+          <NewWorkspaceCard onWorkspaceReady={onWorkspaceReady} />
         </div>
         <div className="flex w-full min-w-0 flex-col border-t border-line pt-5 @min-[42rem]:border-t-0 @min-[42rem]:pt-0">
           <h2 className="mb-2 px-3 font-serif text-2xl tracking-tight">Open a workspace</h2>
@@ -835,7 +830,13 @@ export function WorkspaceManager(props: {
           <ReportsPrivacyDialog
             privacy={effectivePrivacy}
             onChange={savePrivacy}
-            onError={(message, cause) => connectionNotices.reportError(message, cause, null)}
+            onError={(message, cause, retry) =>
+              connectionNotices.reportFailure({
+                message,
+                cause,
+                retry: retry ? () => void retry() : null,
+              })
+            }
             onClose={() => setPrivacyOpen(false)}
           />
         </ShellErrorReporter.Provider>

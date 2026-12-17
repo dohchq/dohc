@@ -409,7 +409,7 @@ describe("CanvasRuntimeHost", () => {
   it("does not close the macOS window on close-tab while engine-store rebuild is moving", async () => {
     let resolveMove!: (value: { outcome: "moved" }) => void;
     const closeThisWindow = vi.fn(async () => undefined);
-    const { emitMenuCommand } = setupBridge({
+    const { api, emitMenuCommand } = setupBridge({
       platform: "darwin",
       closeThisWindow,
       getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
@@ -425,7 +425,8 @@ describe("CanvasRuntimeHost", () => {
       ),
     });
     renderHost();
-    await waitFor(() => expect(screen.getByTestId("trigger-rebuild")).toBeTruthy());
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+    await screen.findByTestId("sync-status");
     fireEvent.click(screen.getByTestId("trigger-rebuild"));
     await screen.findByTestId("engine-rebuild-dialog");
     fireEvent.click(screen.getByTestId("engine-rebuild-confirm"));
@@ -500,5 +501,34 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(api.listShareProposals).toHaveBeenCalled());
     expect(api.listShareProposals).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes both syncStatus and cloudStatus when pausing sync from a waiting-Collection notice", async () => {
+    const cloudStopSync = vi.fn(async () => ({
+      workspaceId: WORKSPACE.workspaceId,
+      status: {
+        ...SYNCED,
+        syncPause: { atMs: 1, author: { kind: "person", personId: "self", self: true } },
+      },
+    }));
+    const { api } = setupBridge({
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        collectionsWaitingForSync: "sync",
+      })),
+      cloudStopSync,
+    });
+    renderHost();
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.cloudStatus).toHaveBeenCalledTimes(1));
+
+    const toggle = await screen.findByTestId("notice-center-toggle");
+    fireEvent.click(toggle);
+    const pauseButton = await screen.findByRole("button", { name: "Pause sync" });
+    fireEvent.click(pauseButton);
+
+    await waitFor(() => expect(cloudStopSync).toHaveBeenCalledOnce());
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.cloudStatus).toHaveBeenCalledTimes(2));
   });
 });

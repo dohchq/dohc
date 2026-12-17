@@ -16,9 +16,6 @@
       "raw-curve": 1,
       "raw-duration": 2
     },
-    "apps/desktop/src/renderer/DesktopWorkspaceShell.tsx": {
-      "raw-duration": 1
-    },
     "apps/desktop/src/renderer/Overlay.tsx": {
       "raw-curve": 1,
       "raw-duration": 1
@@ -42,14 +39,8 @@
     "apps/desktop/src/renderer/collections/CollectionFrame.tsx": {
       "raw-duration": 4
     },
-    "apps/desktop/src/renderer/collections/NewCollectionDialog.tsx": {
-      "raw-duration": 2
-    },
     "apps/desktop/src/renderer/collections/RecordPanel.tsx": {
       "raw-duration": 1
-    },
-    "apps/desktop/src/renderer/dev/StatesPage.tsx": {
-      "raw-hex": 1
     },
     "apps/desktop/src/renderer/editor/UrlPasteOffer.tsx": {
       "raw-duration": 1
@@ -59,15 +50,6 @@
     },
     "apps/desktop/src/renderer/editor/mathRender.ts": {
       "raw-hex": 1
-    },
-    "apps/desktop/src/renderer/settings/AttachmentLocationControl.tsx": {
-      "raw-duration": 1
-    },
-    "apps/desktop/src/renderer/settings/ScheduleHostRow.tsx": {
-      "raw-duration": 1
-    },
-    "apps/desktop/src/renderer/settings/SharingSearchResults.tsx": {
-      "raw-duration": 1
     },
     "apps/desktop/src/renderer/ui/DataGrid.tsx": {
       "raw-duration": 5

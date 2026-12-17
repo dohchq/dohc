@@ -1,8 +1,7 @@
 import { DohcMark } from "@dohc/brand";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
-import { Folder, Pencil, Play } from "lucide-react";
+import { Folder, Pencil } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import islandPreview from "./assets/workshop-island-preview.png";
 import { bridge } from "./bridge";
 import type { WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import { FolderSheets } from "./FolderSheets";
@@ -10,8 +9,6 @@ import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
 import { DEFAULT_WORKSPACE_FOLDER_NAME as DEFAULT_FOLDER_NAME } from "../ipc/bridgeContract";
 import { ipcErrorMessage } from "./ipcError";
 import { FieldError, GhostButton, PrimaryButton } from "./ui/controls";
-import { SwitchControl } from "./settings/SettingRow";
-import { LazySitePreviewPage } from "./shell/lazyViews";
 import { useRequestSequence } from "./useRequestSequence";
 
 function isWindows(): boolean {
@@ -34,12 +31,7 @@ function folderNameError(name: string, platform: string): string | null {
 }
 
 export function NewWorkspaceCard(props: {
-  // `island`: the workspace holds Workshop Island, so it opens on the island.
-  onWorkspaceReady: (workspace: Workspace, island?: true) => void;
-  // Whether this computer can run the island; null until the answer arrives.
-  islandOffered: boolean | null;
-  // Where the switch starts when the island is offered.
-  islandFirst: boolean;
+  onWorkspaceReady: (workspace: Workspace) => void;
   canvasHome?: boolean;
   onOpenShare?: () => void;
   onJoinSynced?: () => void;
@@ -52,8 +44,6 @@ export function NewWorkspaceCard(props: {
   // A picked location shows once its suggested name arrives; until then
   // Create would use the location still on screen.
   const [placing, setPlacing] = useState(false);
-  const [islandChosen, setIslandChosen] = useState<boolean | null>(null);
-  const island = props.islandOffered === true && (islandChosen ?? props.islandFirst);
   const nameField = useRef<HTMLInputElement>(null);
   const nameTyped = useRef(false);
   // The default suggestion and the picker race for the same field. The
@@ -125,9 +115,8 @@ export function NewWorkspaceCard(props: {
   }
 
   // Create waits for a location, never for a valid name: pressing it checks
-  // the name and shows what to fix. It also waits to know whether the island
-  // is offered, so an early Enter never makes a different workspace than shown.
-  const canCreate = root !== null && !placing && !creating && props.islandOffered !== null;
+  // the name and shows what to fix.
+  const canCreate = root !== null && !placing && !creating;
 
   function checkName(): string | null {
     const found = folderNameError(folderName, window.dohcDesktop?.platform ?? "");
@@ -145,12 +134,7 @@ export function NewWorkspaceCard(props: {
     setError(null);
     const rootPath = `${root}/${folderName.trim()}`;
     try {
-      if (island) {
-        void LazySitePreviewPage.preload();
-        props.onWorkspaceReady(await bridge().playWorkshopIsland({ rootPath }), true);
-      } else {
-        props.onWorkspaceReady(await bridge().createLocalWorkspace({ rootPath, kind: "personal" }));
-      }
+      props.onWorkspaceReady(await bridge().createLocalWorkspace({ rootPath, kind: "personal" }));
     } catch (cause) {
       if (!isCloudSyncFolderCancelled(cause)) setError(ipcErrorMessage(cause));
       setCreating(false);
@@ -337,47 +321,12 @@ export function NewWorkspaceCard(props: {
             </p>
           ) : null}
 
-          {props.islandOffered ? (
-            <div data-testid="workshop-island" className="flex flex-col gap-4">
-              <div aria-hidden className="-mx-5 h-px bg-line" />
-              <div className="flex items-center gap-3">
-                <div className="h-15 w-24 shrink-0 overflow-hidden rounded-md">
-                  <img
-                    src={islandPreview}
-                    alt=""
-                    draggable={false}
-                    className={`dohc-island-drift h-full w-[115%] max-w-none object-cover transition-opacity [image-rendering:pixelated] ${island ? "" : "opacity-50"}`}
-                  />
-                </div>
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span id="workshop-island-title" className="text-[13px] font-medium text-ink">
-                    Workshop Island
-                  </span>
-                  <p id="workshop-island-detail" className="m-0 text-[12px] leading-5 text-muted">
-                    Light a lamp, then change the game by editing a list.
-                  </p>
-                </div>
-                <SwitchControl
-                  label="Workshop Island"
-                  labelledBy="workshop-island-title"
-                  describedBy="workshop-island-detail"
-                  checked={island}
-                  disabled={creating}
-                  onChange={setIslandChosen}
-                />
-              </div>
-            </div>
-          ) : null}
-
           <PrimaryButton
             type="submit"
             disabled={!canCreate}
             className="inline-flex min-h-9! items-center justify-center gap-1.5"
           >
-            {island && !creating ? (
-              <Play size={14} strokeWidth={1.9} aria-hidden className="shrink-0" />
-            ) : null}
-            {creating ? "Creating…" : island ? "Create and play" : "Create workspace"}
+            {creating ? "Creating…" : "Create workspace"}
           </PrimaryButton>
         </div>
       </div>

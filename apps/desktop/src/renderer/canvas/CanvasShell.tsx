@@ -34,6 +34,7 @@ import {
   Search,
   Settings,
   Settings2,
+  Shield,
   Sun,
   Monitor,
   X,
@@ -1984,6 +1985,17 @@ function Desk({
                 >
                   <Cloud size={16} />
                   Sync and sharing
+                </button>
+                <button
+                  className="cv-row"
+                  data-testid="canvas-settings-privacy"
+                  onClick={() => {
+                    close();
+                    runtime.notices.openPrivacy();
+                  }}
+                >
+                  <Shield size={16} />
+                  Privacy
                 </button>
                 <button
                   className="cv-row"

@@ -45,7 +45,6 @@ import {
   WorkspacePathOpenFailures,
 } from "./shell/workspacePathOpenFailures";
 import type { NoticeTarget } from "../notices/noticeTarget";
-import { useStatesPageOpen } from "./dev/statesRoute";
 import { ReactionStoreProvider } from "./workbench/reactionStore";
 import { PendingSendsProvider } from "./workbench/pendingSends";
 import { useAccountDeletion } from "./shell/useAccountDeletion";
@@ -57,10 +56,6 @@ const CanvasShell = lazy(() =>
 );
 const SharedWorkspaceView = lazy(() =>
   import("./SharedWorkspaceView").then((module) => ({ default: module.SharedWorkspaceView })),
-);
-// Development only, and its own chunk: the app's bundle does not carry it.
-const LazyStatesPage = lazy(() =>
-  import("./dev/StatesPage").then((module) => ({ default: module.StatesPage })),
 );
 
 const NOOP = () => undefined;
@@ -322,7 +317,6 @@ export function DesktopRoot() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const isManagerWindow = bridge().windowRole === "manager";
-  const statesPageOpen = useStatesPageOpen(bridge().devTools);
   const [userSettings, setUserSettings] = useState<DesktopUserSettingsSnapshot | null>(null);
   const [shareHandoffStatus, setShareHandoffStatus] = useState<ShareHandoffStatusSnapshot>({
     status: "idle",
@@ -590,13 +584,6 @@ export function DesktopRoot() {
     }
   }, [loaded]);
 
-  if (statesPageOpen) {
-    return (
-      <Suspense fallback={null}>
-        <LazyStatesPage />
-      </Suspense>
-    );
-  }
   if (!loaded) return null;
   if (loadError) {
     const loadDetailsText = errorDetails([

@@ -79,7 +79,11 @@ export function useChatDispatchNotices(
         });
         if (!isCurrent()) return;
         if (!place || place.open !== "chats") throw new Error("The paused thread is gone.");
-        openChatRef.current(place.nav);
+        openChatRef.current(
+          place.nav.level === "channel" && !place.nav.focusThreadId
+            ? { ...place.nav, focusThreadId: threadId }
+            : place.nav,
+        );
       } catch (cause) {
         if (isCurrent())
           report({ message: "dohc could not open the paused thread. Find it in Chats.", cause });
@@ -153,7 +157,7 @@ export function useChatDispatchNotices(
                           if (isCurrent()) void openPaused(pausedIn, pausedThread);
                         },
                       },
-                      target: { to: "chat", thread: pausedThread } as const,
+                      target: { to: "chat", channel: pausedIn, thread: pausedThread } as const,
                     }
                   : {}),
               }

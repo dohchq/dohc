@@ -29,11 +29,7 @@ import {
   readLocalAppSource,
   type AppPublicationPreparationDependencies,
 } from "../workspaces/ownerAppPublication";
-import {
-  createLocalStagedApps,
-  type StagedAppProposal,
-  type StagedDatasetApproved,
-} from "../workspaces/localStagedApps";
+import { createLocalStagedApps, type StagedDatasetApproved } from "../workspaces/localStagedApps";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "../workspaces/closedAppCompiler";
 import type { LocalDatasetHost } from "../workspaces/localDatasetHost";
 import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration";
@@ -199,7 +195,6 @@ export function createLocalOwnerAppPublicationHandler<
     attribution?: ApprovalAgent | null,
     /** True only from the window's own registration. */
     fromWindow = false,
-    refuse?: (proposal: StagedAppProposal) => Promise<string | undefined>,
   ): Promise<OwnerAppPublicationResult | null> => {
     const agent = parseApprovalAgent(attribution);
     if (
@@ -396,7 +391,6 @@ export function createLocalOwnerAppPublicationHandler<
           agent,
           signal: operation.signal,
           fromWindow,
-          refuse,
         });
         current();
         return OwnerAppPublicationResult.parse({ kind: "stagedApproved", ...result });
@@ -776,34 +770,6 @@ export function createLocalOwnerAppPublicationHandler<
     }
   };
   return Object.assign(handle, {
-    /** Stages the app and approves it as the window, unless `refuse` finds a reason in the stage and this device's
-     * approvals at `appRoot`. Then, or when either step fails, it returns false and leaves the stage for Review app. */
-    async approveUnless(
-      appRoot: string,
-      callerKey: string,
-      operation: Operation,
-      refuse: (
-        proposal: StagedAppProposal,
-        approvals: { active: boolean }[],
-      ) => Promise<string | undefined>,
-    ): Promise<boolean> {
-      const { workspaceId } = operation.workspace;
-      const stage = { action: "stage", workspaceId, appRoot } as const;
-      try {
-        const { apps } = await deps.datasetForWorkspace(operation.workspace, operation.signal);
-        const staged = await handle(stage, callerKey, operation);
-        if (staged?.kind !== "staged") return false;
-        const { stageId, reviewDigest } = staged.stage;
-        const approve = { action: "approveStaged", workspaceId, stageId, reviewDigest } as const;
-        await handle(approve, callerKey, operation, null, true, (proposal) =>
-          refuse(proposal, apps.list(appRoot, "main")),
-        );
-        return true;
-      } catch (error) {
-        console.warn(`[desktop] ${appRoot} needs review`, error);
-        return false;
-      }
-    },
     /** Hands a preparation to its own caller once, for an upload in place of a local approval. */
     take(approvalId: string, callerKey: string, signal: AbortSignal): Prepared {
       const entry = pending.get(approvalId);

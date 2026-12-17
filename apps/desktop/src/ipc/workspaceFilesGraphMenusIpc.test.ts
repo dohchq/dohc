@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerWorkspaceHeadingsIpcHandlers, createWorkspaceFilesIpc } from "./workspaceFilesIpc";
 import { workspaceFileOperations } from "./workspaceFileOperations";
 import { registerOperations } from "./operationTable";
-import { registerNativeMenusIpcHandlers } from "./nativeMenusIpc";
 import { createExplorerMenuIpc } from "./explorerMenuIpc";
 import { explorerMenuOperations } from "./explorerMenuOperations";
 import { CHANNELS } from "./channels";
@@ -215,26 +214,8 @@ async function harness(history?: OperationHistory) {
     readOwnedWorkspaceTextFor: readText,
   });
 
-  type MenuDependencies = Parameters<
-    typeof registerNativeMenusIpcHandlers<Sender, Event, Workspace, Operation>
-  >[0];
-  const buildMenu = vi.fn<MenuDependencies["buildFromTemplate"]>(() => ({
-    popup: (options) => {
-      options?.callback?.();
-    },
-  }));
   let sharedScope: ShareViewWriteScope | null = null;
   let memberRole: "admin" | "member" | undefined;
-  let canInstall = false;
-  registerNativeMenusIpcHandlers<Sender, Event, Workspace, Operation>({
-    registerHandler,
-    assertTrustedSender: trusted,
-    app: { isPackaged: false },
-    exactRendererWorkspaceReferences: references,
-    windowForSender: () => undefined,
-    buildFromTemplate: buildMenu,
-    currentUpdateState: () => ({ canInstall }),
-  });
   registerOperations<typeof explorerMenuOperations, Event, Operation>(
     {
       handle: registerHandler,
@@ -279,7 +260,6 @@ async function harness(history?: OperationHistory) {
     reveal,
     renderPdf,
     notify,
-    buildMenu,
     retireRenderer: () => {
       rendererCurrent = false;
     },
@@ -294,9 +274,6 @@ async function harness(history?: OperationHistory) {
     },
     setMemberRole: (role: "admin" | "member" | undefined) => {
       memberRole = role;
-    },
-    setCanInstall: (value: boolean) => {
-      canInstall = value;
     },
   };
 }
@@ -380,7 +357,6 @@ describe("registered workspace file handlers", () => {
       workspaceFileOperations.openFileExternally.channel,
       workspaceFileOperations.readExternalOpen.channel,
       CHANNELS.listWorkspaceHeadings,
-      CHANNELS.showWorkbenchMenu,
       explorerMenuOperations.readExplorerMenu.channel,
       explorerMenuOperations.revealExplorerPath.channel,
     ]);
@@ -684,6 +660,5 @@ describe("registered native menu handlers", () => {
     await writeFile(join(h.workspace.rootPath, "notes.md"), "body");
     await expect(reveal("notes.md")).resolves.toBeUndefined();
     expect(h.reveal).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/notes\.md$/));
-    expect(h.buildMenu).not.toHaveBeenCalled();
   });
 });

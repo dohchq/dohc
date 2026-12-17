@@ -2,18 +2,25 @@
 import { act, cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  CaptureRecoveryStatusResult,
-  KeptTyping,
-  LiveDraftRecoveryChangedEvent,
-  LiveDraftRecoveryRecord,
-  ReadCrashReportResult,
-  SyncStatusResult,
-  WorkspaceSummary,
+import {
+  INVALID_USAGE_RECORD,
+  type CaptureRecoveryStatusResult,
+  type ChatDispatchNoticesEvent,
+  type CollectionCopiesLeft,
+  type KeptTyping,
+  type ListOwnerLiveRecoveryPackagesResult,
+  type LiveDraftRecoveryChangedEvent,
+  type LiveDraftRecoveryRecord,
+  type ReadCrashReportResult,
+  type SyncStatusResult,
+  type UsageRecordResult,
+  type WorkspaceSummary,
 } from "../../ipc/bridgeContract";
+import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { deferred } from "../../testing/deferred";
 import { resetOrphanedDrafts } from "../orphanedDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { reportInstallationFailure } from "./installationNotices";
 import { CAPTURE_RECOVERY_TITLE } from "./useCaptureRecoveryNotices";
 import {
   WorkspaceNotices,
@@ -63,11 +70,67 @@ type Answers = {
   getCaptureRecoveryStatus: (input: {
     workspaceId: string;
   }) => Promise<CaptureRecoveryStatusResult>;
+  listOwnerLiveRecoveryPackages: (input: {
+    workspaceId: string;
+  }) => Promise<ListOwnerLiveRecoveryPackagesResult>;
+  readCollectionCopiesLeft: () => Promise<CollectionCopiesLeft>;
+  readUsageRecord: () => Promise<UsageRecordResult>;
+  retryFileObservation: (input: { workspaceId: string }) => Promise<SyncStatusResult>;
+  requestWorkspaceTrust: (input: { workspaceId: string }) => Promise<{ workspaceId: string }>;
+  cloudStopSync: () => Promise<{ workspaceId: string; status: SyncStatusResult }>;
+  registerChatDispatchNotices: (input: {
+    workspaceId: string;
+  }) => Promise<ChatDispatchNoticesEvent>;
+  listChatChannels: (input: { workspaceId: string }) => Promise<{
+    channels: Array<{
+      id: string;
+      name: string;
+      slug: string;
+      kind: "channel" | "agent" | "dm";
+      createdAtMs: number;
+      updatedAtMs: number;
+      threadCount: number;
+      unreadCount: number;
+    }>;
+    fileThreads: unknown[];
+  }>;
+  listChannelThreads: (input: {
+    workspaceId: string;
+    channelId: string;
+    lane: "chat" | "posts";
+  }) => Promise<{
+    threads: Array<{
+      id: string;
+      channelId: string;
+      lane: "chat" | "posts";
+      title: string;
+      createdAtMs: number;
+      updatedAtMs: number;
+      messageCount: number;
+      lastReadSequence: number;
+      unreadCount: number;
+    }>;
+  }>;
 };
 let answers: Answers;
 let draftsChanged: ((event: LiveDraftRecoveryChangedEvent) => void) | null;
+let usageRecordStopped: (() => void) | null;
+let chatDispatchListener: ((event: ChatDispatchNoticesEvent) => void) | null;
+let bridgeSpies: {
+  requestWorkspaceTrust: ReturnType<typeof vi.fn>;
+  retryFileObservation: ReturnType<typeof vi.fn>;
+  cloudStopSync: ReturnType<typeof vi.fn>;
+};
 
 function stubBridge(): void {
+  const requestWorkspaceTrust = vi.fn((input: { workspaceId: string }) =>
+    answers.requestWorkspaceTrust(input),
+  );
+  const retryFileObservation = vi.fn((input: { workspaceId: string }) =>
+    answers.retryFileObservation(input),
+  );
+  const cloudStopSync = vi.fn(() => answers.cloudStopSync());
+  bridgeSpies = { requestWorkspaceTrust, retryFileObservation, cloudStopSync };
   const named: Record<string, unknown> = {
     platform: "win32",
     listLiveDraftRecovery: vi.fn((input: { workspaceId: string }) =>
@@ -78,10 +141,38 @@ function stubBridge(): void {
     getCaptureRecoveryStatus: vi.fn((input: { workspaceId: string }) =>
       answers.getCaptureRecoveryStatus(input),
     ),
+    listOwnerLiveRecoveryPackages: vi.fn((input: { workspaceId: string }) =>
+      answers.listOwnerLiveRecoveryPackages(input),
+    ),
+    readCollectionCopiesLeft: vi.fn(() => answers.readCollectionCopiesLeft()),
+    readUsageRecord: vi.fn(() => answers.readUsageRecord()),
+    retryFileObservation,
+    requestWorkspaceTrust,
+    cloudStopSync,
+    registerChatDispatchNotices: vi.fn((input: { workspaceId: string }) =>
+      answers.registerChatDispatchNotices(input),
+    ),
+    listChatChannels: vi.fn((input: { workspaceId: string }) => answers.listChatChannels(input)),
+    listChannelThreads: vi.fn(
+      (input: { workspaceId: string; channelId: string; lane: "chat" | "posts" }) =>
+        answers.listChannelThreads(input),
+    ),
     onLiveDraftRecoveryChanged: (listener: (event: LiveDraftRecoveryChangedEvent) => void) => {
       draftsChanged = listener;
       return () => {
         if (draftsChanged === listener) draftsChanged = null;
+      };
+    },
+    onUsageRecordStopped: (listener: () => void) => {
+      usageRecordStopped = listener;
+      return () => {
+        if (usageRecordStopped === listener) usageRecordStopped = null;
+      };
+    },
+    onChatDispatchNotices: (listener: (event: ChatDispatchNoticesEvent) => void) => {
+      chatDispatchListener = listener;
+      return () => {
+        if (chatDispatchListener === listener) chatDispatchListener = null;
       };
     },
   };
@@ -100,11 +191,44 @@ function stubBridge(): void {
 
 beforeEach(() => {
   draftsChanged = null;
+  usageRecordStopped = null;
+  chatDispatchListener = null;
   answers = {
     listLiveDraftRecovery: async () => [],
     readCrashReport: async () => ({ report: null, sendTo: null }),
     listKeptTyping: async () => [],
     getCaptureRecoveryStatus: async () => ({ captureRecoveries: [], mergeRemovals: [] }),
+    listOwnerLiveRecoveryPackages: async () => ({ packages: [] }),
+    readCollectionCopiesLeft: async () => ({
+      workspaces: [],
+      recordUnreadable: false,
+      sweepPending: false,
+    }),
+    readUsageRecord: async () => ({
+      status: "readable",
+      enabled: false,
+      since: null,
+      incompleteDays: 0,
+      rows: [],
+      file: "/state/usage-record.json",
+      setAside: null,
+    }),
+    retryFileObservation: async () => SYNCED,
+    requestWorkspaceTrust: async ({ workspaceId }) => ({ workspaceId }),
+    cloudStopSync: async () => ({
+      workspaceId: HOME_A.workspaceId,
+      status: {
+        ...SYNCED,
+        syncPause: { atMs: 1, author: { kind: "person", personId: "self", self: true } },
+      },
+    }),
+    registerChatDispatchNotices: async ({ workspaceId }) => ({
+      workspaceId,
+      revision: 0,
+      notices: [],
+    }),
+    listChatChannels: async () => ({ channels: [], fileThreads: [] }),
+    listChannelThreads: async () => ({ threads: [] }),
   };
   stubBridge();
 });
@@ -303,5 +427,351 @@ describe("WorkspaceNotices", () => {
     act(() => handle?.openNotices());
     expect(await screen.findByTestId("notice-center")).toBeTruthy();
     expect(handle?.failedSaves).toBe(0);
+  });
+
+  it("surfaces main-produced phone-app, waiting-Collection, file-watch, leftover-copy, recovery-package, and usage-record notices", async () => {
+    const user = userEvent.setup();
+    answers.listOwnerLiveRecoveryPackages = async () => ({
+      packages: [{ path: "notes/order.md", packagePath: "/tmp/recovery/order.json" }],
+    });
+    answers.readCollectionCopiesLeft = async () => ({
+      workspaces: ["/home/sam/dohc/old-shop"],
+      recordUnreadable: false,
+      sweepPending: false,
+    });
+    render(
+      <Owner
+        syncStatus={{
+          ...SYNCED,
+          collectionsWaitingForSync: "sync",
+          appsNotSent: [{ appRoot: "stock-orders", reason: "offline" }],
+          fileObservationFailure: "unavailable",
+        }}
+      />,
+    );
+
+    const center = await openNotices(user);
+    expect(await within(center).findByText("Collection updates are waiting")).toBeTruthy();
+    expect(within(center).getByText("App not sent to your phones")).toBeTruthy();
+    expect(within(center).getByText(/stock-orders/)).toBeTruthy();
+    expect(within(center).getByText(/Kept edits for notes\/order\.md/)).toBeTruthy();
+    expect(within(center).getByText(/offline Collection copies/)).toBeTruthy();
+    expect(
+      within(center).getByText("dohc could not watch file changes for this workspace."),
+    ).toBeTruthy();
+
+    act(() => usageRecordStopped?.());
+    expect(await within(center).findByText(/usage record changed outside dohc/)).toBeTruthy();
+  });
+
+  it("does not duplicate error words when retrying a stopped usage record fails, and offers Usage record controls in Privacy", async () => {
+    const user = userEvent.setup();
+    let handle = null as WorkspaceNoticesHandle | null;
+    answers.readUsageRecord = async () => {
+      throw new Error("Permission denied.");
+    };
+    render(
+      <Owner
+        userSettings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
+        onChangePrivacy={vi.fn()}
+        onHandle={(next) => (handle = next)}
+      />,
+    );
+    await waitFor(() => expect(handle).not.toBeNull());
+
+    act(() => usageRecordStopped?.());
+    const center = await openNotices(user);
+    const stoppedRow = (
+      await within(center).findByText(/usage record changed outside dohc/)
+    ).closest("li")!;
+    await user.click(within(stoppedRow).getByRole("button", { name: "Try again" }));
+    const retryCenter = await openNotices(user);
+    const retryRow = await within(retryCenter).findByText(
+      "dohc could not open the usage record. Permission denied.",
+    );
+    expect(retryRow.textContent).toBe("dohc could not open the usage record. Permission denied.");
+
+    answers.readUsageRecord = async () => ({
+      status: "unreadable",
+      code: INVALID_USAGE_RECORD,
+      file: "/state/usage-record.json",
+      setAside: null,
+    });
+    act(() => handle?.openPrivacy());
+    const dialog = await screen.findByTestId("first-run-privacy-dialog");
+    expect(within(dialog).getByRole("heading", { name: "Reports" })).toBeTruthy();
+    expect(within(dialog).getByRole("heading", { name: "Usage record" })).toBeTruthy();
+    expect(await within(dialog).findByRole("button", { name: "Start a new record" })).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Close privacy settings" }));
+    expect(screen.queryByTestId("first-run-privacy-dialog")).toBeNull();
+  });
+
+  it("still opens Usage record controls in Privacy when user settings are unavailable", async () => {
+    let handle = null as WorkspaceNoticesHandle | null;
+    answers.readUsageRecord = async () => ({
+      status: "unreadable",
+      code: INVALID_USAGE_RECORD,
+      file: "/state/usage-record.json",
+      setAside: null,
+    });
+    render(<Owner userSettings={null} onHandle={(next) => (handle = next)} />);
+    await waitFor(() => expect(handle).not.toBeNull());
+
+    act(() => handle?.openPrivacy());
+    const dialog = await screen.findByTestId("first-run-privacy-dialog");
+    expect(within(dialog).queryByRole("heading", { name: "Reports" })).toBeNull();
+    expect(within(dialog).getByRole("heading", { name: "Usage record" })).toBeTruthy();
+    expect(await within(dialog).findByRole("button", { name: "Start a new record" })).toBeTruthy();
+  });
+
+  it("keeps file-observation failure across null loading syncStatus and re-files after retry clears and fails again", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <Owner syncStatus={{ ...SYNCED, fileObservationFailure: "unavailable" }} />,
+    );
+    const center = await openNotices(user);
+    const row = (
+      await within(center).findByText("dohc could not watch file changes for this workspace.")
+    ).closest("li")!;
+
+    // Loading syncStatus (null) must not clear an active file-observation failure.
+    rerender(<Owner syncStatus={null} />);
+    expect(
+      within(center).getByText("dohc could not watch file changes for this workspace."),
+    ).toBeTruthy();
+
+    // Retry clears the failure and resets filedObservationFailure so a later same-reason status re-files.
+    await user.click(within(row).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(bridgeSpies.retryFileObservation).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.queryByTestId("notice-center")).toBeNull());
+
+    rerender(<Owner syncStatus={{ ...SYNCED, fileObservationFailure: "unavailable" }} />);
+    const reopened = await openNotices(user);
+    expect(
+      await within(reopened).findByText("dohc could not watch file changes for this workspace."),
+    ).toBeTruthy();
+  });
+
+  it("routes paused-agent notices with channel and focusThreadId on both title click and Open, and handles restricted Trust workspace and Pause sync", async () => {
+    const user = userEvent.setup();
+    const onOpenTarget = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("Room not on stage.");
+    const onSyncPaused = vi.fn();
+    answers.listChatChannels = async () => ({
+      channels: [
+        {
+          id: "chan-room",
+          name: "Room",
+          slug: "room",
+          kind: "channel",
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          threadCount: 2,
+          unreadCount: 0,
+        },
+      ],
+      fileThreads: [],
+    });
+    answers.listChannelThreads = async ({ lane }) => ({
+      threads:
+        lane === "chat"
+          ? [
+              {
+                id: "thread-1",
+                channelId: "chan-room",
+                lane: "chat",
+                title: "",
+                createdAtMs: 1,
+                updatedAtMs: 1,
+                messageCount: 1,
+                lastReadSequence: 1,
+                unreadCount: 0,
+              },
+              {
+                id: "thread-2",
+                channelId: "chan-room",
+                lane: "chat",
+                title: "",
+                createdAtMs: 2,
+                updatedAtMs: 2,
+                messageCount: 2,
+                lastReadSequence: 2,
+                unreadCount: 0,
+              },
+            ]
+          : [],
+    });
+    render(
+      <Owner
+        syncStatus={{ ...SYNCED, collectionsWaitingForSync: "sync" }}
+        onOpenTarget={onOpenTarget}
+        onSyncPaused={onSyncPaused}
+      />,
+    );
+
+    await waitFor(() => expect(chatDispatchListener).not.toBeNull());
+    act(() =>
+      chatDispatchListener?.({
+        workspaceId: HOME_A.workspaceId,
+        revision: 1,
+        notices: [
+          {
+            id: "n-paused",
+            reason: "budget-paused",
+            channelId: "chan-room",
+            threadId: "thread-2",
+            message: "Replies paused after budget limit.",
+          },
+          {
+            id: "n-restricted",
+            reason: "restricted",
+            message: "Trust this workspace so agents can reply.",
+          },
+        ],
+      }),
+    );
+
+    const center = await openNotices(user);
+    const pausedRow = (await within(center).findByText("Agent replies paused")).closest("li")!;
+    // Clicking the title routes with both channel and thread.
+    await user.click(within(pausedRow).getByRole("button", { name: "Agent replies paused" }));
+    await waitFor(() =>
+      expect(onOpenTarget).toHaveBeenNthCalledWith(
+        1,
+        { to: "chat", channel: "chan-room", thread: "thread-2" },
+        expect.any(AbortSignal),
+      ),
+    );
+    // Clicking Open preserves channel + focusThreadId and surfaces a non-null refusal warning.
+    const center2 = await openNotices(user);
+    const pausedRow2 = (await within(center2).findByText("Agent replies paused")).closest("li")!;
+    await user.click(within(pausedRow2).getByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect(onOpenTarget).toHaveBeenNthCalledWith(
+        2,
+        { to: "chat", channel: "chan-room", thread: "thread-2" },
+        expect.any(AbortSignal),
+      ),
+    );
+    const center3 = await openNotices(user);
+    expect(await within(center3).findByText("Room not on stage.")).toBeTruthy();
+
+    // Restricted notice Trust workspace button calls requestWorkspaceTrust.
+    const restrictedRow = within(center3)
+      .getByText("Trust this workspace so agents can reply.")
+      .closest("li")!;
+    await user.click(within(restrictedRow).getByRole("button", { name: "Trust workspace" }));
+    await waitFor(() =>
+      expect(bridgeSpies.requestWorkspaceTrust).toHaveBeenCalledWith({
+        workspaceId: HOME_A.workspaceId,
+      }),
+    );
+
+    // Pausing sync from Collection updates are waiting invokes onSyncPaused.
+    const center4 = await openNotices(user);
+    const waitingRow = within(center4).getByText("Collection updates are waiting").closest("li")!;
+    await user.click(within(waitingRow).getByRole("button", { name: "Pause sync" }));
+    await waitFor(() => expect(onSyncPaused).toHaveBeenCalledOnce());
+  });
+
+  it("preserves channel and thread on Open for a single-thread paused Room and forwards serverUrl on installation-error retry", async () => {
+    const user = userEvent.setup();
+    const onOpenTarget = vi.fn().mockResolvedValue(null);
+    const onConnectServer = vi.fn();
+    let reviewing = false;
+    answers.listChatChannels = async () => ({
+      channels: [
+        {
+          id: "chan-single",
+          name: "Room",
+          slug: "room",
+          kind: "channel",
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          threadCount: 1,
+          unreadCount: 0,
+        },
+      ],
+      fileThreads: [],
+    });
+    answers.listChannelThreads = async ({ lane }) => ({
+      threads:
+        lane === "chat"
+          ? [
+              {
+                id: "thread-only",
+                channelId: "chan-single",
+                lane: "chat",
+                title: "",
+                createdAtMs: 1,
+                updatedAtMs: 1,
+                messageCount: 1,
+                lastReadSequence: 1,
+                unreadCount: 0,
+              },
+            ]
+          : [],
+    });
+    render(
+      <Owner
+        onOpenTarget={onOpenTarget}
+        onConnectServer={onConnectServer}
+        reviewingAccountDeletion={() => reviewing}
+      />,
+    );
+
+    await waitFor(() => expect(chatDispatchListener).not.toBeNull());
+    act(() =>
+      chatDispatchListener?.({
+        workspaceId: HOME_A.workspaceId,
+        revision: 1,
+        notices: [
+          {
+            id: "n-single",
+            reason: "budget-paused",
+            channelId: "chan-single",
+            threadId: "thread-only",
+            message: "Replies paused in single-thread Room.",
+          },
+        ],
+      }),
+    );
+
+    const center = await openNotices(user);
+    const pausedRow = (await within(center).findByText("Agent replies paused")).closest("li")!;
+    await user.click(within(pausedRow).getByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect(onOpenTarget).toHaveBeenCalledWith(
+        { to: "chat", channel: "chan-single", thread: "thread-only" },
+        expect.any(AbortSignal),
+      ),
+    );
+
+    // Installation error retry forwards serverUrl unless account deletion is under review.
+    act(() =>
+      reportInstallationFailure({
+        message: "dohc could not reach this server.",
+        cause: null,
+        serverUrl: "https://cloud.dohc.test",
+        retry: () => false,
+      }),
+    );
+    reviewing = true;
+    const center2 = await openNotices(user);
+    const connRow = (await within(center2).findByText("dohc could not reach this server.")).closest(
+      "li",
+    )!;
+    await user.click(within(connRow).getByRole("button", { name: "Try again" }));
+    expect(onConnectServer).not.toHaveBeenCalled();
+
+    reviewing = false;
+    const center3 = await openNotices(user);
+    const connRow2 = (
+      await within(center3).findByText("dohc could not reach this server.")
+    ).closest("li")!;
+    await user.click(within(connRow2).getByRole("button", { name: "Try again" }));
+    expect(onConnectServer).toHaveBeenCalledWith("https://cloud.dohc.test");
   });
 });

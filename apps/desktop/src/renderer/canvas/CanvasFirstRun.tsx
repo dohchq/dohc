@@ -242,8 +242,6 @@ export function CanvasFirstRun(props: {
       <ShellNoticeClear.Provider value={connectionNotices.clearIdentity}>
         <NewWorkspaceCard
           canvasHome
-          islandOffered={false}
-          islandFirst={false}
           onWorkspaceReady={props.onWorkspaceReady}
           onOpenShare={() => setRoute("share")}
           onJoinSynced={() => setRoute("join")}
@@ -275,7 +273,13 @@ export function CanvasFirstRun(props: {
           <ReportsPrivacyDialog
             privacy={effectivePrivacy}
             onChange={savePrivacy}
-            onError={connectionNotices.reportError}
+            onError={(message, cause, retry) =>
+              connectionNotices.reportFailure({
+                message,
+                cause,
+                retry: retry ? () => void retry() : null,
+              })
+            }
             onClose={() => setPrivacyOpen(false)}
           />
         ) : null}

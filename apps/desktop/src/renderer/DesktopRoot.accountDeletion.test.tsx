@@ -1,28 +1,34 @@
 // @vitest-environment jsdom
-import "./DesktopWorkspaceShell.testSupport";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import "../testing/legendListMock";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ServerAccountDeletionPreview, ServerAccountDeleteResult } from "@dohc/cli/account";
-import type { ShareHandoffStatus } from "../ipc/bridgeContract";
+import type {
+  MenuCommand,
+  ShareHandoffStatus,
+  SyncStatusResult,
+  WorkspaceSummary as Workspace,
+} from "../ipc/bridgeContract";
+import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
 import { deferred } from "../testing/deferred";
+import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { CollectionFieldWriteHost } from "./collections/recordFieldWrites";
 import { DesktopRoot } from "./DesktopRoot";
-import type { Workspace } from "./DesktopWorkspaceShell";
-import {
-  makeBridge,
-  OTHER_WORKSPACE,
-  renderShell,
-  WORKSPACE,
-} from "./DesktopWorkspaceShell.testHarness";
+import { resetOrphanedDrafts } from "./orphanedDrafts";
+import { resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
+import { forgetSyncFailureNoticesForTests } from "./shell/useSyncFailureNotice";
 
-// Settings mounts without its lazy boundary. Each open suspends on a fresh
-// lazy(), and React holds the revealed content 300 ms of real time past its
-// fallback, for every Settings open in every test. LazyDesktopSettings.test.tsx
-// covers the boundary.
-vi.mock("./settings/LazyDesktopSettings", async () => ({
-  LazyDesktopSettings: (await import("./settings/SettingsDialog")).SettingsDialog,
-  preloadDesktopSettings: async () => undefined,
-}));
+vi.hoisted(() => {
+  class ObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords(): never[] {
+      return [];
+    }
+  }
+  Object.assign(globalThis, { ResizeObserver: ObserverStub, IntersectionObserver: ObserverStub });
+});
 
 type SessionEvent = { sessionKey: string | null; phase: "changing" | "ready" };
 type DeleteResult = ServerAccountDeleteResult;
@@ -35,6 +41,28 @@ function announceSession(sessionKey: string | null) {
     for (const listener of [...sessionListeners]) listener({ sessionKey, phase: "ready" });
   });
 }
+
+const WORKSPACE: Workspace = {
+  workspaceId: "ws-shell-test",
+  rootPath: "/home/sam/dohc/personal",
+  kind: "personal",
+  mode: "local-first",
+};
+
+const OTHER_WORKSPACE: Workspace = {
+  ...WORKSPACE,
+  workspaceId: "ws-shell-other",
+  rootPath: "/home/sam/dohc/other",
+};
+
+const SYNCED: SyncStatusResult = {
+  state: "synced",
+  pendingChangeCount: 0,
+  lastSyncedAtMs: 1,
+  historyRecordingUnavailable: false,
+  historyShareView: false,
+  liveSessionsGeneration: 0,
+};
 
 const server = "https://cloud.dohc.test";
 const SIGNED_IN = {
@@ -63,33 +91,140 @@ const preview: ServerAccountDeletionPreview = {
 };
 const DELETED = `Deleted me@dohc.test on ${server}. Workspaces on this computer stay.`;
 
-function deletionBridge(deleteAccount: () => Promise<DeleteResult>) {
+afterEach(() => {
+  cleanup();
+  resetOrphanedDrafts();
+  resetSharedLocalDocumentsForTests();
+  forgetSyncFailureNoticesForTests();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+function renderRoot(deleteAccount: () => Promise<DeleteResult>, registryInput?: Workspace[]) {
   let signedIn = true;
-  const bridge = Object.assign(makeBridge(Promise.resolve(null)), {
-    previewServerAccountDeletion: vi.fn(async () => preview),
-    deleteServerAccount: vi.fn(deleteAccount),
-    retryServerAccountDisconnect: vi.fn(
-      async (_input: Record<string, never>): Promise<null> => null,
-    ),
-    cloudLogout: vi.fn(async () => undefined),
-  });
-  bridge.onCloudSessionChanged = vi.fn((listener: (event: SessionEvent) => void) => {
-    sessionListeners.add(listener);
-    return () => {
-      sessionListeners.delete(listener);
-    };
-  });
-  bridge.cloudStatus = vi.fn(async () => (signedIn ? SIGNED_IN : SIGNED_OUT));
-  const disconnect = () => {
-    signedIn = false;
-    announceSession(null);
+  const registry: Workspace[] = registryInput ?? [{ ...WORKSPACE, sync: "on" }, OTHER_WORKSPACE];
+  const menuListeners = new Set<(command: MenuCommand) => void>();
+  const previewServerAccountDeletion = vi.fn(async () => preview);
+  const deleteServerAccount = vi.fn(deleteAccount);
+  const retryServerAccountDisconnect = vi.fn(
+    async (_input: Record<string, never>): Promise<null> => null,
+  );
+  const cloudLogout = vi.fn(async () => undefined);
+  const openWorkspace = vi.fn(async ({ workspaceId }: { workspaceId: string }) => ({
+    workspace: registry.find((w) => w.workspaceId === workspaceId) ?? WORKSPACE,
+  }));
+  const attachWorkspaceFolder = vi.fn(async () => OTHER_WORKSPACE);
+
+  const named: Record<string, unknown> = {
+    platform: "linux",
+    getWorkspaceRegistry: vi.fn(async () => ({ workspaces: registry })),
+    openWorkspace,
+    getUserSettings: vi.fn(async () => ({
+      settings: DEFAULT_USER_SETTINGS,
+      source: "default" as const,
+    })),
+    getWorkspaceSettings: vi.fn(async () => ({
+      settings: DEFAULT_WORKSPACE_SETTINGS,
+      source: "default" as const,
+    })),
+    getSyncStatus: vi.fn(async () => SYNCED),
+    cloudStatus: vi.fn(async () => (signedIn ? SIGNED_IN : SIGNED_OUT)),
+    onCloudSessionChanged: vi.fn((listener: (event: SessionEvent) => void) => {
+      sessionListeners.add(listener);
+      return () => {
+        sessionListeners.delete(listener);
+      };
+    }),
+    onMenuCommand: vi.fn((listener: (command: MenuCommand) => void) => {
+      menuListeners.add(listener);
+      return () => {
+        menuListeners.delete(listener);
+      };
+    }),
+    previewServerAccountDeletion,
+    deleteServerAccount,
+    retryServerAccountDisconnect,
+    cloudLogout,
+    listWorkspaceFiles: vi.fn(async () => ({ files: [], folders: [] })),
+    listChatChannels: vi.fn(async () => ({ channels: [], fileThreads: [] })),
+    listCollections: vi.fn(async () => ({ collections: [] })),
+    listShareProposals: vi.fn(async () => ({ proposals: [] })),
+    listOwnerLiveDocuments: vi.fn(async () => ({ documents: [] })),
+    listOwnerLiveRefusals: vi.fn(async () => ({ refusals: [] })),
+    listOwnerLiveRecoveryPackages: vi.fn(async () => ({ packages: [] })),
+    listLiveDraftRecovery: vi.fn(async () => []),
+    readCrashReport: vi.fn(async () => ({ report: null, sendTo: null })),
+    listKeptTyping: vi.fn(async () => []),
+    getCaptureRecoveryStatus: vi.fn(async () => ({ captureRecoveries: [], mergeRemovals: [] })),
+    readCollectionCopiesLeft: vi.fn(async () => ({
+      workspaces: [],
+      recordUnreadable: false,
+      sweepPending: false,
+    })),
+    readUsageRecord: vi.fn(async () => ({
+      status: "readable" as const,
+      enabled: false,
+      since: null,
+      incompleteDays: 0,
+      rows: [],
+      file: "/state/usage-record.json",
+      setAside: null,
+    })),
+    listKeptCopies: vi.fn(async () => ({ keptCopies: [], more: false })),
+    listAutomationHolds: vi.fn(async () => ({ holds: [], stops: [], unreadable: false })),
+    registerChatDispatchNotices: vi.fn(async ({ workspaceId }: { workspaceId: string }) => ({
+      workspaceId,
+      revision: 0,
+      notices: [],
+    })),
+    listNotices: vi.fn(async () => ({ account: null, notices: [] })),
+    takeWorkspacePathOpenFailures: vi.fn(async () => []),
+    readOldWindowState: vi.fn(async () => null),
+    takeConnectServerRequest: vi.fn(async () => null),
+    getShareHandoffStatus: vi.fn(async (): Promise<ShareHandoffStatus> => ({ status: "idle" })),
+    pickWorkspaceRoot: vi.fn(async () => OTHER_WORKSPACE.rootPath),
+    attachWorkspaceFolder,
+    getDefaultWorkspaceRoot: vi.fn(async () => "/home/sam/dohc/new"),
   };
-  return { bridge, disconnect };
+
+  const proxy = new Proxy(named, {
+    get(target, key) {
+      if (typeof key !== "string" || key === "then") return undefined;
+      if (key in target) return target[key];
+      if (/^on[A-Z]/u.test(key)) return () => () => undefined;
+      return () => new Promise(() => undefined);
+    },
+  });
+  vi.stubGlobal("dohcDesktop", proxy);
+  render(
+    <>
+      <CollectionFieldWriteHost />
+      <DesktopRoot />
+    </>,
+  );
+
+  return {
+    bridge: {
+      previewServerAccountDeletion,
+      deleteServerAccount,
+      retryServerAccountDisconnect,
+      cloudLogout,
+      openWorkspace,
+      attachWorkspaceFolder,
+      emitMenuCommand(command: MenuCommand) {
+        for (const listener of [...menuListeners]) listener(command);
+      },
+    },
+    disconnect() {
+      signedIn = false;
+      announceSession(null);
+    },
+  };
 }
 
-async function openSyncSettings() {
-  fireEvent.click(await screen.findByTestId("activity-settings"));
-  fireEvent.click(await screen.findByTestId("settings-nav-cloud"));
+async function openCanvasSyncSettings() {
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(screen.getByTestId("canvas-settings-sync"));
   return screen.findByTestId("settings-row-account");
 }
 
@@ -98,8 +233,8 @@ function chooseDeleteAccount(row: HTMLElement) {
   fireEvent.click(screen.getByTestId("cloud-delete-account"));
 }
 
-async function sendDelete(bridge: ReturnType<typeof deletionBridge>["bridge"]) {
-  chooseDeleteAccount(await openSyncSettings());
+async function sendDelete(bridge: ReturnType<typeof renderRoot>["bridge"]) {
+  chooseDeleteAccount(await openCanvasSyncSettings());
   await screen.findByTestId("server-account-delete-scope");
   fireEvent.change(screen.getByTestId("server-account-delete-password"), {
     target: { value: "correct horse" },
@@ -112,9 +247,8 @@ describe("deleting the server account from Settings", () => {
   it("keeps the deletion's message and reports a failed disconnect, whose Try again disconnects again", async () => {
     const DISCONNECT_FAILED = `dohc could not finish disconnecting from ${server}.`;
     const answer = deferred<DeleteResult>();
-    const { bridge, disconnect } = deletionBridge(() => answer.promise);
+    const { bridge, disconnect } = renderRoot(() => answer.promise);
     bridge.retryServerAccountDisconnect.mockRejectedValueOnce(new Error("store still failed"));
-    renderShell(bridge);
     await sendDelete(bridge);
 
     disconnect();
@@ -151,10 +285,9 @@ describe("deleting the server account from Settings", () => {
 
   it("runs nothing and keeps the row on an old notice's Try again while a delete is pending", async () => {
     const answer = deferred<DeleteResult>();
-    const { bridge, disconnect } = deletionBridge(() => answer.promise);
+    const { bridge, disconnect } = renderRoot(() => answer.promise);
     bridge.cloudLogout.mockRejectedValueOnce(new Error("dohc could not finish disconnecting."));
-    renderShell(bridge);
-    fireEvent.click(within(await openSyncSettings()).getByTestId("cloud-disconnect"));
+    fireEvent.click(within(await openCanvasSyncSettings()).getByTestId("cloud-disconnect"));
     await screen.findByTestId("workspace-shell-error");
     await waitFor(() =>
       expect((screen.getByTestId("cloud-disconnect") as HTMLButtonElement).disabled).toBe(false),
@@ -197,60 +330,6 @@ describe("deleting the server account from Settings", () => {
 });
 
 describe("switch during deletion", () => {
-  function renderRoot(deleteAccount: () => Promise<DeleteResult>) {
-    const { bridge, disconnect } = deletionBridge(deleteAccount);
-    let registry: Workspace[] = [{ ...WORKSPACE, sync: "on" }, OTHER_WORKSPACE];
-    const activated = new Set<(workspace: Workspace) => void>();
-    const root = Object.assign(bridge, {
-      windowRole: "workspace" as const,
-      getWorkspaceRegistry: vi.fn(async () => ({ workspaces: registry })),
-      listNotices: vi.fn(async () => ({ account: null, notices: [] })),
-      onNoticesChanged: vi.fn(() => () => undefined),
-      onWorkspacePathOpenFailed: vi.fn(() => () => undefined),
-      takeWorkspacePathOpenFailures: vi.fn(async () => []),
-      readOldWindowState: vi.fn(async () => null),
-      onOldWindowStateChanged: vi.fn(() => () => undefined),
-      takeConnectServerRequest: vi.fn(async () => null),
-      onConnectServerRequest: vi.fn(() => () => undefined),
-      onShareHandoffStatus: vi.fn(() => () => undefined),
-      getShareHandoffStatus: vi.fn(async (): Promise<ShareHandoffStatus> => ({ status: "idle" })),
-      onWorkspaceActivated: vi.fn((callback: (workspace: Workspace) => void) => {
-        activated.add(callback);
-        return () => {
-          activated.delete(callback);
-        };
-      }),
-      pickWorkspaceRoot: vi.fn(async () => OTHER_WORKSPACE.rootPath),
-      attachWorkspaceFolder: vi.fn(async () => OTHER_WORKSPACE),
-      getDefaultWorkspaceRoot: vi.fn(async () => "/home/sam/dohc/new"),
-    });
-    vi.stubGlobal("dohcDesktop", root);
-    render(
-      <>
-        <CollectionFieldWriteHost />
-        <DesktopRoot />
-      </>,
-    );
-    return {
-      bridge: root,
-      disconnect,
-      forgetAll: async () => {
-        registry = [];
-        await act(async () => root.emitWorkspaceActivity());
-      },
-      activate: (workspace: Workspace) =>
-        act(() => {
-          for (const callback of [...activated]) callback(workspace);
-        }),
-    };
-  }
-
-  async function openCanvasSyncSettings() {
-    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-    fireEvent.click(screen.getByTestId("canvas-settings-sync"));
-    return screen.findByTestId("settings-row-account");
-  }
-
   async function switchWhileDeleting(bridge: ReturnType<typeof renderRoot>["bridge"]) {
     chooseDeleteAccount(await openCanvasSyncSettings());
     await screen.findByTestId("server-account-delete-scope");

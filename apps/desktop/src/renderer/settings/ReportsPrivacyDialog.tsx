@@ -4,11 +4,12 @@ import type { PrivacySettings } from "../../settings/userSettings";
 import { Overlay } from "../Overlay";
 import { ReportsSettings } from "./ReportsSettings";
 import { SettingsSection } from "./SettingRow";
+import { UsageRecordSettings } from "./UsageRecordSettings";
 
 export function ReportsPrivacyDialog(props: {
-  privacy: PrivacySettings;
-  onChange(privacy: PrivacySettings): void;
-  onError(message: string, cause?: unknown): void;
+  privacy?: PrivacySettings | null | undefined;
+  onChange?: ((privacy: PrivacySettings) => void) | undefined;
+  onError(message: string, cause?: unknown, retry?: () => Promise<void>): void;
   onClose(): void;
 }) {
   const titleId = useId();
@@ -39,18 +40,29 @@ export function ReportsPrivacyDialog(props: {
             <X size={16} aria-hidden />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-          <section aria-labelledby={`${titleId}-reports`}>
-            <h3 id={`${titleId}-reports`} className="m-0 mb-2.5 text-sm font-semibold text-ink">
-              Reports
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">
+          {props.privacy && props.onChange ? (
+            <section aria-labelledby={`${titleId}-reports`}>
+              <h3 id={`${titleId}-reports`} className="m-0 mb-2.5 text-sm font-semibold text-ink">
+                Reports
+              </h3>
+              <SettingsSection>
+                <ReportsSettings
+                  privacy={props.privacy}
+                  onChange={props.onChange}
+                  onError={props.onError}
+                />
+              </SettingsSection>
+            </section>
+          ) : null}
+          <section aria-labelledby={`${titleId}-usage-record`}>
+            <h3
+              id={`${titleId}-usage-record`}
+              className="m-0 mb-2.5 text-sm font-semibold text-ink"
+            >
+              Usage record
             </h3>
-            <SettingsSection>
-              <ReportsSettings
-                privacy={props.privacy}
-                onChange={props.onChange}
-                onError={props.onError}
-              />
-            </SettingsSection>
+            <UsageRecordSettings onError={props.onError} />
           </section>
         </div>
       </div>

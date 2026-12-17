@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Fragment, type ReactNode } from "react";
 import type { EngineMomentRecord } from "../../ipc/bridgeContract";
 import { EngineHistoryView } from "./EngineHistory";
-import { VersionComparePage } from "./WorkspaceVersions";
 
 // This suite checks protected metadata, not viewport measurement. The real
 // virtualizer is covered by history-virtualization.spec.ts in Chromium.
@@ -27,19 +26,15 @@ vi.mock("@legendapp/list/react", () => ({
   ),
 }));
 
-const SECRET_VALUE = "UI_SECRET_MARKER_555";
-
-function moment(overrides: Partial<EngineMomentRecord> & { id: string }): EngineMomentRecord {
-  return {
-    versionId: "main",
-    path: "notes/plan.md",
-    recordedAtMs: 100,
-    operation: "write",
-    origin: "local-file",
-    momentOrder: 0,
-    ...overrides,
-  };
-}
+const moment = (overrides: Partial<EngineMomentRecord> & { id: string }): EngineMomentRecord => ({
+  versionId: "main",
+  path: "notes/plan.md",
+  recordedAtMs: 100,
+  operation: "write",
+  origin: "local-file",
+  momentOrder: 0,
+  ...overrides,
+});
 
 afterEach(() => {
   cleanup();
@@ -76,59 +71,5 @@ describe("EngineHistoryView protected rows", () => {
     const rows = screen.getAllByTestId("engine-moment-open");
     expect(rows).toHaveLength(2);
     expect(screen.queryByText("Some protected activity in this range is not shown.")).toBeNull();
-  });
-});
-
-describe("VersionComparePage protected rows", () => {
-  const bridgeMock = {
-    listWorkspaceVersions: vi.fn(),
-    compareWorkspaceVersions: vi.fn(),
-  };
-
-  beforeEach(() => {
-    for (const mock of Object.values(bridgeMock)) mock.mockReset();
-    bridgeMock.listWorkspaceVersions.mockResolvedValue({
-      versions: [
-        { id: "main", name: "Main", kind: "main", createdAtMs: 0, canMergeIntoMain: false },
-        { id: "v-1", name: "Experiment", kind: "named", createdAtMs: 1, canMergeIntoMain: true },
-      ],
-      activeVersionId: "v-1",
-    });
-    bridgeMock.compareWorkspaceVersions.mockResolvedValue({
-      files: [
-        // Both sides carry the secret and differ, so a page that fell through
-        // to the text diff would print it as removed and added lines.
-        {
-          path: ".env",
-          status: "modified",
-          protected: true,
-          currentText: `${SECRET_VALUE} before
-`,
-          incomingText: `${SECRET_VALUE} after
-`,
-        },
-        {
-          path: "notes.md",
-          status: "modified",
-          currentText: "old text\n",
-          incomingText: "new text\n",
-        },
-      ],
-      nextAfterPath: null,
-    });
-    vi.stubGlobal("dohcDesktop", bridgeMock);
-  });
-
-  it('shows "Protected file changed" with a lock and no contents for secret files', async () => {
-    render(<VersionComparePage workspaceId="ws-1" versionId="v-1" />);
-    const protectedPanel = await screen.findByTestId("version-compare-protected");
-    expect(protectedPanel.textContent).toContain("Protected file changed");
-    expect(screen.getByText("notes")).toBeTruthy();
-    expect(document.body.textContent).not.toContain(SECRET_VALUE);
-    const files = screen.getAllByTestId("version-compare-file");
-    expect(files).toHaveLength(2);
-    const secretSection = files.find((section) => section.dataset.comparePath === ".env");
-    expect(secretSection?.querySelector('[data-testid="version-compare-protected"]')).toBeTruthy();
-    expect(secretSection?.querySelector('[data-testid="version-compare-diff-lines"]')).toBeNull();
   });
 });

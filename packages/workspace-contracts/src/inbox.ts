@@ -16,11 +16,11 @@ export const MAX_INBOX_BODY_BYTES = 256 * 1024;
 export const MAX_INBOX_PATH_CHARS = 4096;
 export const MAX_INBOX_MOVE_ATTACHMENTS = 5000;
 export const MAX_INBOX_IMAGE_BYTES = 5 * 1024 * 1024;
-export const MAX_INBOX_PASTED_IMAGES = 10;
+const MAX_INBOX_PASTED_IMAGES = 10;
 export const MAX_INBOX_LIST_LIMIT = 100;
 export const DEFAULT_INBOX_LIST_LIMIT = 50;
 
-export const INBOX_PASTED_IMAGE_MIME_TYPES = [
+const INBOX_PASTED_IMAGE_MIME_TYPES = [
   "image/png",
   "image/jpeg",
   "image/webp",

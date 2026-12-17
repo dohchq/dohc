@@ -62,7 +62,6 @@ import {
   AppViewEvent,
   workspaceSyncOperations,
   workspaceFolderNameOperations,
-  workshopIslandOperations,
   systemMotionOperations,
   systemPrivacySettingsOperations,
   serverAccountOperations,
@@ -87,7 +86,6 @@ import {
   SearchResultsEvent,
   ShareHandoffStatus,
   UpdateStateEvent,
-  WorkbenchMenuCommand,
   WorkspaceIdPayload,
   WorkspaceActivated,
   WorkspacePathOpenFailedEvent,
@@ -207,7 +205,6 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(sharedChannelOperations, invoke),
   ...operationBridge(relayShareOperations, invoke),
   ...operationBridge(workspaceFolderNameOperations, invoke),
-  ...operationBridge(workshopIslandOperations, invoke),
   ...operationBridge(systemMotionOperations, invoke),
   ...operationBridge(updateOperations, invoke),
   ...operationBridge(systemPrivacySettingsOperations, invoke),
@@ -234,8 +231,6 @@ const bridge: DohcDesktopBridge = {
   windowRole:
     new URLSearchParams(window.location.search).get("view") === "manager" ? "manager" : "workspace",
   reloadRenderer: () => ipcRenderer.invoke(CHANNELS.reloadRenderer, { rendererDocumentId }),
-  devForgetWorkspaces: () => ipcRenderer.invoke(CHANNELS.devForgetWorkspaces),
-  devRevealPath: (payload) => ipcRenderer.invoke(CHANNELS.devRevealPath, payload),
   pickWorkspaceRoot: () => ipcRenderer.invoke(CHANNELS.pickWorkspaceRoot),
   getWorkspaceRegistry: () => ipcRenderer.invoke(CHANNELS.getWorkspaceRegistry),
   getDefaultWorkspaceRoot: () => ipcRenderer.invoke(CHANNELS.getDefaultWorkspaceRoot),
@@ -255,15 +250,6 @@ const bridge: DohcDesktopBridge = {
   getCollectionRecordHistory: (payload) =>
     ipcRenderer.invoke(CHANNELS.getCollectionRecordHistory, payload),
   locateRecordHistoryRun: (payload) => ipcRenderer.invoke(CHANNELS.locateRecordHistoryRun, payload),
-  // The invoke RESULT is validated like main→renderer events are: only a
-  // member of the closed command set reaches renderer code — anything else
-  // reads as null ("dismissed").
-  showWorkbenchMenu: async (payload) => {
-    const result = WorkbenchMenuCommand.safeParse(
-      await ipcRenderer.invoke(CHANNELS.showWorkbenchMenu, payload),
-    );
-    return result.success ? result.data : null;
-  },
   // OS drag-in: sandboxed renderers lost File.path in Electron 32+;
   // webUtils.getPathForFile in the preload is the sanctioned resolver.
   // TRUST DELTA flagged in the contract: these paths are renderer-supplied
@@ -502,10 +488,8 @@ const bridge: DohcDesktopBridge = {
     };
   },
   onWorkspaceActivated: (listener) =>
-    onEvent(
-      CHANNELS.workspaceActivated,
-      WorkspaceActivated,
-      ({ file, message, seededApp, ...workspace }) => listener(workspace, file, message, seededApp),
+    onEvent(CHANNELS.workspaceActivated, WorkspaceActivated, ({ file, message, ...workspace }) =>
+      listener(workspace, file, message),
     ),
   onWorkspacePathOpenFailed: (listener) =>
     onEvent(CHANNELS.workspacePathOpenFailed, WorkspacePathOpenFailedEvent, () => listener()),

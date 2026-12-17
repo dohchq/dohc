@@ -9,7 +9,7 @@ export const MemberAppSlug = z
 const AppFolder = z.string().min(1).max(255);
 
 /** A workspace app a member can open: an official app the Owner published, or a Member app. */
-export const WorkspaceAppRow = z
+const WorkspaceAppRow = z
   .object({
     kind: z.enum(["workspace", "member"]),
     publicationId: PublicationId,
@@ -24,7 +24,6 @@ export const WorkspaceAppRow = z
     url: z.string().url().nullable(),
   })
   .strict();
-export type WorkspaceAppRow = z.infer<typeof WorkspaceAppRow>;
 
 export const MemberAppsListInput = z
   .object({

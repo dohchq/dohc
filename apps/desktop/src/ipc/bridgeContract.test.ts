@@ -35,7 +35,6 @@ import {
   ExplorerMenuCommand,
   MenuCommand,
   SearchResultsEvent,
-  WorkbenchMenuCommand,
   WriteWorkspaceTextPayload,
   WriteWorkspaceTextResult,
   CreateRelayShareLinkPayload,
@@ -781,9 +780,6 @@ describe("menu command boundaries", () => {
     }
     for (const value of ["RENAME", "rename ", "rm -rf", "", new String("rename"), ["rename"]]) {
       expect(ExplorerMenuCommand.safeParse(value).success).toBe(false);
-    }
-    for (const value of ["CLOSE-TAB", "close-tab ", "open-terminal", new String("close-tab")]) {
-      expect(WorkbenchMenuCommand.safeParse(value).success).toBe(false);
     }
   });
 });

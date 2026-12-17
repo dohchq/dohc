@@ -42,6 +42,7 @@ import { useShareAfterSetup } from "../shell/useShareAfterSetup";
 import { useShellDialogs, type ShellDialog } from "../shell/useShellDialogs";
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
+import { reportInstallationFailure } from "../shell/installationNotices";
 import { WorkspaceNotices, type WorkspaceNoticesHandle } from "../shell/WorkspaceNotices";
 import { StopAndRestoreDialog, useStopAndRestore } from "../StopAndRestoreDialog";
 import { toggleTheme } from "../theme";
@@ -171,6 +172,7 @@ export function CanvasRuntimeHost(props: {
 
   const noticesRef = useRef<WorkspaceNoticesHandle | null>(null);
   const deskRef = useRef<CanvasDeskCallbacks | null>(null);
+  const refreshCloudStatusRef = useRef<(() => Promise<unknown>) | null>(null);
   const registerDesk = useCallback((desk: CanvasDeskCallbacks | null) => {
     deskRef.current = desk;
     const active = desk?.hasActiveCanvas ?? false;
@@ -345,9 +347,15 @@ export function CanvasRuntimeHost(props: {
     },
     [setDialog],
   );
-  const openConnectServer = useCallback(() => {
-    setDialog("cloud", { serverUrl: "", renew: false });
-  }, [setDialog]);
+  const openConnectServer = useCallback(
+    (serverUrl?: string) => {
+      setDialog("cloud", {
+        serverUrl: typeof serverUrl === "string" ? serverUrl : "",
+        renew: false,
+      });
+    },
+    [setDialog],
+  );
   const openSignInAgain = useCallback(() => {
     setDialog("cloud", { serverUrl: "", renew: true });
   }, [setDialog]);
@@ -568,6 +576,11 @@ export function CanvasRuntimeHost(props: {
       onSignInAgain={openSignInAgain}
       onConfirmSyncAccount={() => openSyncSheet("sync")}
       onOpenSyncSettings={() => openSyncSheet("sync")}
+      onSyncPaused={() => {
+        refreshSyncStatus();
+        void refreshCloudStatusRef.current?.();
+      }}
+      reviewingAccountDeletion={props.accountDeletion.reviewing}
       onChangePrivacy={changePrivacy}
       onOpenTarget={openNoticeTarget}
       bellContainer={workspaceStopped ? null : bellSlot}
@@ -588,6 +601,7 @@ export function CanvasRuntimeHost(props: {
             notices={notices}
             syncStatus={syncStatus}
             refreshSyncStatus={refreshSyncStatus}
+            refreshCloudStatusRef={refreshCloudStatusRef}
             versionEpoch={versionEpoch}
             hasActiveCanvas={hasActiveCanvas}
             deskFiles={deskFiles}
@@ -652,6 +666,7 @@ function RuntimeInner(props: {
   notices: WorkspaceNoticesHandle;
   syncStatus: SyncStatusResult | null;
   refreshSyncStatus: () => void;
+  refreshCloudStatusRef: { current: (() => Promise<unknown>) | null };
   versionEpoch: number;
   hasActiveCanvas: boolean;
   deskFiles: readonly WorkspaceFileEntry[] | null;
@@ -681,7 +696,7 @@ function RuntimeInner(props: {
   deskRef: { readonly current: CanvasDeskCallbacks | null };
   registerDesk: (desk: CanvasDeskCallbacks | null) => void;
   openSyncSheet: (tab?: CanvasSyncTab) => void;
-  openConnectServer: () => void;
+  openConnectServer: (serverUrl?: string) => void;
   openSignInAgain: () => void;
   openConflicts: () => void;
   openHomeHistory: (moment?: SelectedHistoryMoment) => void;
@@ -731,6 +746,13 @@ function RuntimeInner(props: {
   );
   const { cloudStatus, cloudStatusUnreadable, refreshCloudStatus, readCloudStatusAgainIfBusy } =
     useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
+  useEffect(() => {
+    const ref = props.refreshCloudStatusRef;
+    ref.current = refreshCloudStatus;
+    return () => {
+      if (ref.current === refreshCloudStatus) ref.current = null;
+    };
+  }, [props.refreshCloudStatusRef, refreshCloudStatus]);
 
   useEffect(() => {
     if (!ready) return;
@@ -748,15 +770,16 @@ function RuntimeInner(props: {
     () =>
       props.accountDeletion.attach({
         cloudStatus,
-        report: ({ message, cause, retry }) =>
+        report: (error) =>
           notices.reportFailure({
-            message,
-            cause,
-            retry: retry
-              ? () => {
-                  if (props.accountDeletion.reviewing() || !retry()) return false;
-                }
-              : null,
+            message: error.message,
+            cause: error.cause,
+            retry: () => {
+              if (props.accountDeletion.reviewing()) return false;
+              if (error.retry?.()) return;
+              if (error.serverUrl !== null) props.openConnectServer(error.serverUrl);
+              else props.openSyncSheet("sync");
+            },
           }),
         showSuccess: notices.showSuccess,
         showWarning: notices.showWarning,
@@ -769,6 +792,8 @@ function RuntimeInner(props: {
       notices.reportFailure,
       notices.showSuccess,
       notices.showWarning,
+      props.openConnectServer,
+      props.openSyncSheet,
     ],
   );
 
@@ -1015,7 +1040,7 @@ function RuntimeInner(props: {
         void refreshCloudStatus();
         refreshSyncStatus();
       },
-      onConnect: props.openConnectServer,
+      onConnect: () => props.openConnectServer(),
       signInExpired: syncStatus?.state === "sign-in-expired",
       onSignInAgain: props.openSignInAgain,
       onError: (error: import("../shell/connectionNotices").ConnectionErrorReport) => {
@@ -1023,18 +1048,12 @@ function RuntimeInner(props: {
           message: error.message,
           cause: error.cause,
           retry: () => {
-            if (error.retry?.()) return;
-            props.openSyncSheet("sync");
+            if (props.accountDeletion.reviewing()) return false;
+            if (!error.retry?.()) props.openSyncSheet("sync");
           },
         });
       },
-      onAccountError: (error: import("../shell/connectionNotices").ConnectionErrorReport) => {
-        notices.reportFailure({
-          message: error.message,
-          cause: error.cause,
-          retry: error.retry ? () => void error.retry?.() : null,
-        });
-      },
+      onAccountError: reportInstallationFailure,
       hasReceivedShares: mountCount > 0,
       onDeleteAccount: props.accountDeletion.start,
     }),
@@ -1049,7 +1068,7 @@ function RuntimeInner(props: {
       notices.reportFailure,
       props.openSyncSheet,
       mountCount,
-      props.accountDeletion.start,
+      props.accountDeletion,
     ],
   );
 
@@ -1069,7 +1088,7 @@ function RuntimeInner(props: {
       },
       server: cloudStatus?.serverUrl ?? null,
       openSyncSettings: () => props.openSyncSheet("sync"),
-      connect: props.openConnectServer,
+      connect: () => props.openConnectServer(),
       share: openSharePath,
       openSharing: (target) => {
         props.setSharingFocus(target);
@@ -1136,7 +1155,7 @@ function RuntimeInner(props: {
             failedSaves={notices.failedSaves}
             onOpenConflicts={props.openConflicts}
             onOpenSyncSettings={() => props.openSyncSheet("sync")}
-            onConnectServer={props.openConnectServer}
+            onConnectServer={() => props.openConnectServer()}
             onSignInAgain={props.openSignInAgain}
             onOpenNotices={notices.openNotices}
           />

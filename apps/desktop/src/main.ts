@@ -144,20 +144,10 @@ import {
 import { registerSystemMotionIpc } from "./ipc/systemMotionIpc";
 import { registerWorkspaceFolderNameIpc } from "./ipc/workspaceFolderNameIpc";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
-import { registerWorkshopIslandIpc, workshopIslandRefusal } from "./ipc/workshopIslandIpc";
-import { createIslandUpdate } from "./workspaces/workshopIslandUpdate";
-import {
-  addWorkshopIsland,
-  createWorkshopIslandPlay,
-  islandChange,
-} from "./workspaces/workshopIsland";
+import { createIslandUpdate, workshopIslandUpdateRefusal } from "./workspaces/workshopIslandUpdate";
 import { registerSystemPrivacySettingsIpc } from "./ipc/systemPrivacySettingsIpc";
 import { createWindowIpc } from "./ipc/windowIpc";
-import {
-  devToolsEnabled,
-  devToolsPreloadArguments,
-  registerDevToolsIpcHandlers,
-} from "./ipc/devToolsIpc";
+import { devToolsEnabled, devToolsPreloadArguments } from "./ipc/devToolsIpc";
 import { createAgentRunsIpc } from "./ipc/agentRunsIpc";
 import { registerCollectionAutomationsIpc } from "./ipc/collectionAutomationsIpc";
 import { registerStopAndRestoreIpc, watchReleaseOutsideFile } from "./ipc/stopAndRestoreIpc";
@@ -358,7 +348,6 @@ import {
 import { settingsOperations } from "./ipc/settingsOperations";
 import { workspaceFileOperations } from "./ipc/workspaceFileOperations";
 import { registerWorkspaceHeadingsIpcHandlers } from "./ipc/workspaceFilesIpc";
-import { registerNativeMenusIpcHandlers } from "./ipc/nativeMenusIpc";
 import { createExplorerMenuIpc } from "./ipc/explorerMenuIpc";
 import { explorerMenuOperations } from "./ipc/explorerMenuOperations";
 import {
@@ -10420,10 +10409,6 @@ const workspaceFileOpens = createWorkspaceFileOpens<WebContents, WorkspaceSummar
   },
 });
 
-// Workspaces Create and play made: the first window to show one opens
-// the island's tab there.
-const islandTabs = new Set<string>();
-
 // A work link's message goes to its window the same way, once the renderer
 // there shows the message's workspace.
 const workLinkOpens = createWorkspaceFileOpens<
@@ -11166,7 +11151,7 @@ function registerIpcHandlers(): AgentDoors {
           signal,
         })
       ).rows.length > 0,
-    refusal: (operation) => workshopIslandRefusal(islandChecks, operation, "update"),
+    refusal: (operation) => workshopIslandUpdateRefusal(islandChecks, operation),
     write: async ({ workspace }, files) => {
       const author = await localPerson();
       const result = await withPhysicalWorkspaceOperation(
@@ -11191,43 +11176,6 @@ function registerIpcHandlers(): AgentDoors {
       );
       if (!result.ok) throw new Error(result.reason);
     },
-  });
-  registerWorkshopIslandIpc(operationBoundary, {
-    ...islandChecks,
-    add: async (operation) => {
-      const { rootPath, workspaceId } = operation.workspace;
-      assertWritableWorkspace(operation.workspace);
-      await addWorkshopIsland(islandExampleRoot, rootPath, () => operation.assertCurrent());
-      notifyRenderer({ workspaceId, paths: [ISLAND_APP_ROOT], pathSetChanged: true });
-    },
-    approve: (operation, event) =>
-      localPublication.approveUnless(
-        ISLAND_APP_ROOT,
-        String(event.sender.id),
-        operation,
-        islandChange(islandExampleRoot),
-      ),
-    play: createWorkshopIslandPlay<IpcMainInvokeEvent>({
-      exampleRoot: islandExampleRoot,
-      usableRoot,
-      confirmNewWorkspaceFolder,
-      create: (rootPath) =>
-        createWorkspaceFolderWithFreshness({
-          rootPath,
-          homeDir: effectiveHome(),
-          stateDir: stateDir(),
-          computer: thisComputer(),
-          kind: "personal",
-        }),
-      trustNewWorkspace: (workspace, fresh) => workspaceTrust.trust(workspace, fresh),
-      register: (workspace) => {
-        // Parsed first, as New workspace does, so a bad row never reaches the registry.
-        WorkspaceSummary.parse(workspace);
-        islandTabs.add(workspace.workspaceId);
-        registerPhysicalWorkspace(workspace);
-      },
-    }),
-    refreshNativeWorkspaceSurfaces,
   });
   registerWorkspaceRegistryIpcHandlers<IpcMainInvokeEvent>({
     registerHandler: handleIpc,
@@ -11286,16 +11234,6 @@ function registerIpcHandlers(): AgentDoors {
     forgottenShareViews,
     refreshNativeWorkspaceSurfaces,
     desktopMarks,
-  });
-
-  registerDevToolsIpcHandlers<IpcMainInvokeEvent>({
-    enabled: devToolsGranted,
-    registerHandler: handleIpc,
-    assertTrustedSender,
-    listWorkspaces,
-    forgetWorkspace,
-    stateDir,
-    showItemInFolder: (path) => shell.showItemInFolder(path),
   });
 
   const withWorkspaceVersionLock = async <T>(
@@ -11508,20 +11446,6 @@ function registerIpcHandlers(): AgentDoors {
   });
   workspaceEngineIpc.registerCollections();
 
-  registerNativeMenusIpcHandlers<
-    WebContents,
-    IpcMainInvokeEvent,
-    DesktopRendererWorkspaceOperation["workspace"],
-    DesktopRendererWorkspaceOperation
-  >({
-    registerHandler: handleIpc,
-    assertTrustedSender,
-    app,
-    exactRendererWorkspaceReferences,
-    windowForSender: (sender) => BrowserWindow.fromWebContents(sender) ?? undefined,
-    buildFromTemplate: (template) => Menu.buildFromTemplate(template),
-    currentUpdateState,
-  });
   registerOperations(
     operationBoundary,
     explorerMenuOperations,
@@ -13825,12 +13749,6 @@ function registerIpcHandlers(): AgentDoors {
     },
     markWorkspaceOpened,
     workspaceShown: (workspaceId, sender) => {
-      const island = islandTabs.delete(workspaceId) ? findWorkspace(workspaceId) : undefined;
-      if (island && !sender.isDestroyed())
-        sender.send(CHANNELS.workspaceActivated, {
-          ...workspaceSummaryFor(island),
-          seededApp: ISLAND_APP_ROOT,
-        });
       workspaceFileOpens.shown(sender, workspaceId);
       workLinkOpens.shown(sender, workspaceId);
       oldWindows.notify();

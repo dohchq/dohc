@@ -34,19 +34,27 @@ import {
   type RowOpen,
   type WorkspaceErrorNotice,
 } from "../workbench/NoticeCenter";
+import type { ChatsNav } from "../workbench/ChatsView";
 import type { ConnectionErrorReport } from "./connectionNotices";
+import { fileObservationFailureCopy } from "./capabilityOffCopy";
 import { errorDetails, shellNoticeFields } from "./copyDetails";
+import { LiveRecoveryPackageNotices, type LiveRecoveryPackage } from "./LiveRecoveryPackageNotices";
 import { useInstallationNotices } from "./installationNotices";
 import { useOpenShareToEdit } from "./shareCopyEdit";
+import { useUsageRecordStops } from "./usageRecordStops";
 import { useAutomationHolds } from "./useAutomationHolds";
 import { useCaptureHoldNotices } from "./useCaptureHoldNotices";
 import { useCaptureRecoveryNotices } from "./useCaptureRecoveryNotices";
+import { useChatDispatchNotices } from "./useChatDispatchNotices";
+import { useCollectionCopiesLeftNotice } from "./useCollectionCopiesLeftNotice";
+import { useCollectionsWaitingNotice } from "./useCollectionsWaitingNotice";
 import { useCrashReport } from "./useCrashReport";
 import { useDocumentSaveNotices } from "./useDocumentSaveNotices";
 import { useKeptCopyNotices } from "./useKeptCopyNotices";
 import { useKeptTyping } from "./useKeptTyping";
 import { useMergeRemovalNotices } from "./useMergeRemovalNotices";
 import { useOutsideChangeNotices } from "./useOutsideChangeNotices";
+import { usePhoneAppNotices } from "./usePhoneAppNotices";
 import { useProtectedCopyNotices } from "./useProtectedCopyNotices";
 import { useReportsNotice } from "./useReportsNotice";
 import { useRetainedCopiesNotice } from "./useRetainedCopiesNotice";
@@ -147,10 +155,14 @@ export interface WorkspaceNoticesProps {
   onOpenConflicts?: (() => void) | undefined;
   onRebuildEngineStore?: (() => void) | undefined;
   onRetryLiveDelivery?: (() => void) | undefined;
-  onConnectServer?: (() => void) | undefined;
+  onConnectServer?: ((serverUrl?: string) => void) | undefined;
   onSignInAgain?: (() => void) | undefined;
   onConfirmSyncAccount?: (() => void) | undefined;
   onOpenSyncSettings?: (() => void) | undefined;
+  onSyncPaused?: (() => void) | undefined;
+  // When true, connection/installation notice retries run nothing and stay open
+  // so no disconnect, sign-in, or sync retry races an active account deletion.
+  reviewingAccountDeletion?: (() => boolean) | undefined;
   // Opens Privacy elsewhere. Without it, Privacy settings opens a dialog
   // here, which saves through onChangePrivacy.
   onOpenPrivacySettings?: (() => void) | undefined;
@@ -192,6 +204,8 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     reportOpenFolderFailure,
     clearKind,
     reportSyncFailure,
+    reportCollectionsWaiting,
+    clearCollectionsWaiting,
     showSyncRefusals,
     clearSyncFailure,
     showRetainedCopies,
@@ -251,7 +265,15 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       reportShellFailure({
         message: error.message,
         cause: error.cause,
-        retry: error.retry ? () => void error.retry?.() : null,
+        retry: () => {
+          if (latest.current.reviewingAccountDeletion?.()) return false;
+          if (error.retry?.()) return;
+          if (error.serverUrl !== null && latest.current.onConnectServer) {
+            latest.current.onConnectServer(error.serverUrl);
+          } else {
+            latest.current.onOpenSyncSettings?.();
+          }
+        },
       }),
     [reportShellFailure],
   );
@@ -448,12 +470,207 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     show: (reports) => showReportsNotice(reports, openPrivacy),
   });
   const keptTyping = useKeptTyping({ reportFailure: reportShellFailure, clearIdentity });
+  const reportUsageRecordStop = useCallback(
+    (message: string, cause?: unknown, retry?: () => Promise<void>) =>
+      reportShellFailure({
+        message,
+        cause,
+        retry: retry ? () => void retry() : null,
+      }),
+    [reportShellFailure],
+  );
+  useUsageRecordStops(reportUsageRecordStop);
+
+  const reportCollectionCopiesLeft = useCallback(
+    (notice: { message: string; toast: boolean; retry: () => void }) =>
+      reportShellFailure({
+        message: notice.message,
+        retry: notice.retry,
+        quiet: !notice.toast,
+        kind: "collection-copies-left",
+      }),
+    [reportShellFailure],
+  );
+  const clearCollectionCopiesLeft = useCallback(
+    () => clearKind("collection-copies-left"),
+    [clearKind],
+  );
+  const collectionCopiesLeftNotice = useCollectionCopiesLeftNotice({
+    report: reportCollectionCopiesLeft,
+    clear: clearCollectionCopiesLeft,
+  });
+
+  usePhoneAppNotices({
+    workspaceId,
+    apps: syncStatus ? syncStatus.appsNotSent : null,
+    report: reportShellFailure,
+    clear: clearIdentity,
+  });
+
+  const showRecoveryPackage = useCallback(
+    (kept: LiveRecoveryPackage) =>
+      showWarningNotice(
+        `${kept.path === null ? "Kept edits" : `Kept edits for ${kept.path}`} have no readable copy. They are saved on this computer, in the file below.`,
+        { paths: [kept.packagePath], identity: `live-recovery-package:${kept.packagePath}` },
+      ),
+    [showWarningNotice],
+  );
+  const failRecoveryPackages = useCallback(
+    (error: unknown, retry: () => void) =>
+      reportShellError("dohc could not check for saved recovery packages.", error, retry),
+    [reportShellError],
+  );
+
+  const trustWorkspaceRef = useRef<() => void>(() => undefined);
+  const trustWorkspace = useCallback(() => {
+    const askedFor = workspaceId;
+    void bridge()
+      .requestWorkspaceTrust({ workspaceId: askedFor })
+      .catch((cause: unknown) => {
+        if (live.current === askedFor)
+          reportShellError("dohc could not trust this workspace.", cause, () =>
+            trustWorkspaceRef.current(),
+          );
+      });
+  }, [workspaceId, reportShellError]);
+  trustWorkspaceRef.current = trustWorkspace;
+
+  const activeChatNavControllers = useRef(new Set<AbortController>());
+  useEffect(
+    () => () => {
+      for (const controller of activeChatNavControllers.current) controller.abort();
+      activeChatNavControllers.current.clear();
+    },
+    [workspaceId],
+  );
+  const openChatNav = useCallback(
+    (nav: ChatsNav) => {
+      const target: NoticeTarget | null =
+        nav.level === "thread"
+          ? {
+              to: "chat",
+              channel: nav.channel.id,
+              thread: nav.thread.id,
+              ...(nav.focusMessageId ? { message: nav.focusMessageId } : {}),
+            }
+          : nav.level === "channel"
+            ? nav.focusThreadId
+              ? {
+                  to: "chat",
+                  channel: nav.channel.id,
+                  thread: nav.focusThreadId,
+                  ...(nav.focusMessageId ? { message: nav.focusMessageId } : {}),
+                }
+              : { to: "chat-channel", channel: nav.channel.id }
+            : nav.level === "direct"
+              ? { to: "direct", conversationId: nav.conversationId }
+              : null;
+      if (!target) return;
+      const controller = new AbortController();
+      activeChatNavControllers.current.add(controller);
+      const run = latest.current.onOpenTarget;
+      void Promise.resolve(run ? run(target, controller.signal) : NOT_HERE)
+        .then(
+          (refusal) => {
+            if (refusal && !controller.signal.aborted) showWarningNotice(refusal);
+          },
+          (error: unknown) => {
+            if (!controller.signal.aborted)
+              reportShellError("dohc could not open this chat.", error);
+          },
+        )
+        .finally(() => {
+          activeChatNavControllers.current.delete(controller);
+        });
+    },
+    [showWarningNotice, reportShellError],
+  );
+  useChatDispatchNotices(
+    workspaceId,
+    ready,
+    reportShellFailure,
+    clearKind,
+    clearIdentity,
+    trustWorkspace,
+    openChatNav,
+  );
 
   const retryCloudSync = useCallback(
     (askedFor: string, reason: "person" | "reconnect") =>
       bridge().retryCloudSync({ workspaceId: askedFor, reason }),
     [],
   );
+  const onSyncPaused = useCallback(() => latest.current.onSyncPaused?.(), []);
+  const collectionsWaitingNotice = useCollectionsWaitingNotice({
+    workspaceId,
+    waiting: syncStatus === null ? undefined : (syncStatus.collectionsWaitingForSync ?? null),
+    paused: Boolean(syncStatus?.syncPause),
+    retryCloudSync,
+    openSyncSettings,
+    report: reportCollectionsWaiting,
+    reportFailure: reportShellError,
+    reportPaused: showSuccessNotice,
+    onPaused: onSyncPaused,
+    clear: clearCollectionsWaiting,
+  });
+
+  const filedObservationFailure = useRef<
+    SyncStatusResult["fileObservationFailure"] | null | undefined
+  >(undefined);
+  const observationFailure =
+    syncStatus === null ? undefined : (syncStatus.fileObservationFailure ?? null);
+  const retryFileObservationRef = useRef<() => void>(() => undefined);
+  const retryFileObservation = useCallback(() => {
+    const askedFor = workspaceId;
+    void bridge()
+      .retryFileObservation({ workspaceId: askedFor })
+      .then(
+        (status) => {
+          if (live.current !== askedFor) return;
+          const next = status.fileObservationFailure ?? null;
+          filedObservationFailure.current = next;
+          if (next) {
+            reportShellFailure({
+              message: fileObservationFailureCopy(next),
+              identity: "file-observation",
+              retry: () => retryFileObservationRef.current(),
+            });
+          } else {
+            clearIdentity("file-observation");
+          }
+        },
+        (error: unknown) => {
+          if (live.current !== askedFor) return;
+          filedObservationFailure.current = undefined;
+          reportShellError(
+            "dohc could not restart file watching.",
+            error,
+            () => retryFileObservationRef.current(),
+            undefined,
+            "file-observation",
+          );
+        },
+      );
+  }, [workspaceId, reportShellFailure, reportShellError, clearIdentity]);
+  retryFileObservationRef.current = retryFileObservation;
+  useEffect(() => {
+    filedObservationFailure.current = undefined;
+  }, [workspaceId]);
+  useEffect(() => {
+    if (observationFailure === undefined || observationFailure === filedObservationFailure.current)
+      return;
+    filedObservationFailure.current = observationFailure;
+    if (observationFailure) {
+      reportShellFailure({
+        message: fileObservationFailureCopy(observationFailure),
+        identity: "file-observation",
+        retry: () => retryFileObservationRef.current(),
+      });
+    } else {
+      clearIdentity("file-observation");
+    }
+  }, [observationFailure, reportShellFailure, clearIdentity]);
+
   const syncFailureNotice = useSyncFailureNotice({
     workspaceId,
     failure: syncStatus === null ? undefined : (syncStatus.syncFailure ?? null),
@@ -472,7 +689,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       refreshShareView: () => undefined,
       rebuildEngineStore: () => latest.current.onRebuildEngineStore?.(),
       retryLiveDelivery: props.onRetryLiveDelivery,
-      connectServer: props.onConnectServer,
+      connectServer: props.onConnectServer ? () => latest.current.onConnectServer?.() : undefined,
       signInAgain: props.onSignInAgain,
       confirmSyncAccount: props.onConfirmSyncAccount,
       openSyncSettings: props.onOpenSyncSettings,
@@ -729,6 +946,8 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     (id: string) => {
       const kind = shellErrors.find((error) => error.id === id)?.kind;
       if (kind === "cloud-sync") syncFailureNotice.noteDismissed();
+      if (kind === "collections-waiting") collectionsWaitingNotice.noteDismissed();
+      if (kind === "collection-copies-left") collectionCopiesLeftNotice.noteDismissed();
       const refusal = sentNotices?.notices.find(
         (notice) => notice.noticeId === id && isRefusalNoticeKind(notice.kind),
       );
@@ -738,7 +957,15 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
         });
       } else dismissShellError(id);
     },
-    [shellErrors, syncFailureNotice, sentNotices, reportShellError, dismissShellError],
+    [
+      shellErrors,
+      syncFailureNotice,
+      collectionsWaitingNotice,
+      collectionCopiesLeftNotice,
+      sentNotices,
+      reportShellError,
+      dismissShellError,
+    ],
   );
 
   const appVersion = desktopUpdate.state?.currentVersion
@@ -952,16 +1179,23 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     <WorkspaceNoticesContext.Provider value={handle}>
       <ShellErrorReporter.Provider value={reportShellFailure}>
         <ShellNoticeClear.Provider value={clearIdentity}>
+          {ready ? (
+            <LiveRecoveryPackageNotices
+              workspaceId={workspaceId}
+              show={showRecoveryPackage}
+              fail={failRecoveryPackages}
+            />
+          ) : null}
           {typeof props.children === "function" ? props.children(handle) : props.children}
           {props.workspaceStopped ? null : typingRecoveryConfirmation}
           {props.workspaceStopped ? null : protectedCopyConfirmation}
           {props.workspaceStopped ? null : retainedCopiesDialog}
           {props.workspaceStopped ? null : sentNoticeRetryDialog}
-          {privacyOpen && privacy && changePrivacy ? (
+          {privacyOpen ? (
             <ReportsPrivacyDialog
               privacy={privacy}
               onChange={changePrivacy}
-              onError={(message, cause) => reportShellError(message, cause)}
+              onError={reportUsageRecordStop}
               onClose={() => setPrivacyOpen(false)}
             />
           ) : null}
