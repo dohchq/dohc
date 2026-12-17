@@ -143,7 +143,7 @@
 [data-cv-focus] {
   & .cv-top:not(:hover,:has(:focus-visible,.cv-pop,[aria-expanded=true])) > :is(.cv-bar,.cv-tools) {opacity:0}
   & .cv-more-tabs {display:block}
-  & .cv-tabs {padding-inline:1px;margin-inline:-1px}
+  & .cv-tabs {padding-inline:2px;margin-inline:-2px;scroll-padding-inline:2px}
   /* Only the current tab shows, as its own pill. The others keep their places,
      so revealing them on hover never moves the tab under the pointer. */
   & .cv-strip:not(:hover,:has(:focus-visible,[aria-expanded=true])) {
