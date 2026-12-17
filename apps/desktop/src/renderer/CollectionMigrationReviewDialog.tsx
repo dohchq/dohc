@@ -36,6 +36,8 @@ export const BOUND_APP_SCOPE_LABEL = {
   owner: "Your phones",
 } as const;
 export interface CollectionMigrationReviewDialogProps {
+  /** On a canvas, where a Collection is a list. */
+  canvas?: boolean;
   workspaceId: string;
   datasetId: string;
   datasetPath?: string;
@@ -512,7 +514,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
       >
         <div>
           <h2 id="collection-migration-title" className="m-0 text-base font-semibold text-ink">
-            {undo ? "Undo Collection change" : "Review Collection change"}
+            {`${undo ? "Undo" : "Review"} ${props.canvas ? "list" : "Collection"} change`}
           </h2>
           <p className="m-0 text-[12px] text-muted">
             {props.generatedChange

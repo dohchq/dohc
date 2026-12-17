@@ -839,27 +839,29 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       setRestoring(false);
     }
   }
+  // On a canvas, a Collection is a list.
+  const noun = props.placementView ? "list" : "Collection";
   if (dataset.archived)
     return (
       <>
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
           <h2 className="m-0 text-sm font-semibold text-ink">
-            The Collection {dataset.name} is archived
+            The {noun} {dataset.name} is archived
           </h2>
           <p className="m-0 text-sm text-muted">
-            Records and files are saved. Restore the Collection to use them.
+            Records and files are saved. Restore the {noun} to use them.
           </p>
           {copy?.offline && (
             <p role="status" className="m-0 text-[12px] text-muted">
               Offline copy.{" "}
               {copy.host && !copy.signedOut
                 ? `Restoring needs ${copy.host}.`
-                : "Connect to restore this Collection."}
+                : `Connect to restore this ${noun}.`}
             </p>
           )}
           {owner && (
             <SecondaryButton disabled={restoring || copy?.offline} onClick={() => void restore()}>
-              {restoring ? "Restoring…" : "Restore Collection"}
+              {restoring ? "Restoring…" : `Restore ${noun}`}
             </SecondaryButton>
           )}
           <SecondaryButton disabled={loading || restoring} onClick={() => void refresh()}>
@@ -1214,6 +1216,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       )}
       {archiving && (
         <CollectionArchiveDialog
+          canvas={!!props.placementView}
           datasetPath={datasetPath}
           workspaceId={workspaceId}
           datasetId={datasetId}
@@ -1228,6 +1231,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       )}
       {mayTransfer && transferringCsv && !pasteChanged && (
         <DatasetTransferDialog
+          canvas={!!props.placementView}
           initialSource={
             transferringCsv === true
               ? undefined
@@ -1355,6 +1359,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       )}
       {reviewingSchema && (
         <CollectionMigrationReviewDialog
+          canvas={!!props.placementView}
           initialPreparation={historyRestore}
           reviewer={reviewer}
           workspaceId={workspaceId}

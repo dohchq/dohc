@@ -1334,6 +1334,33 @@ it.each([
   await screen.findByText("The Collection Fundraiser is archived");
   expect(screen.queryByRole("button", { name: "Delete permanently…" })).toBeNull();
 });
+it("calls an archived list on a canvas a list", async () => {
+  backend.dataset.mockResolvedValue({
+    kind: "description",
+    dataset: { ...dataset, archived: true },
+  });
+  render(
+    <ConnectedTransactionalCollection
+      role="owner"
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      placementView={{
+        value: { viewId: id(20), name: "All", kind: "table", search: "", filters: [], sort: null },
+        change: vi.fn(),
+      }}
+      onError={vi.fn()}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+    />,
+  );
+  await screen.findByText("The list Fundraiser is archived");
+  expect(
+    screen.getByText("Records and files are saved. Restore the list to use them."),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Restore list" })).toBeTruthy();
+});
 it("does not report permanent deletion in a different workspace", async () => {
   const pending = deferred<{ kind: string; deleted: true; datasetId: string }>();
   backend.dataset.mockImplementation(async (input) => {

@@ -407,6 +407,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
   if (review)
     return (
       <CollectionMigrationReviewDialog
+        canvas={props.canvas}
         workspaceId={props.workspaceId}
         datasetId={props.dataset.datasetId}
         initialPreparation={review.preparation}

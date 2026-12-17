@@ -497,8 +497,9 @@ function stagedStateHeading(staged: StagedProposal): string {
   const created = staged.collections.filter((entry) => entry.action === "create").length;
   const updated = staged.collections.filter((entry) => entry.action === "migrate").length;
   const parts: string[] = [];
-  if (created > 0) parts.push(`${created} new ${created === 1 ? "Collection" : "Collections"}`);
-  if (updated > 0) parts.push(`${updated} updated ${updated === 1 ? "Collection" : "Collections"}`);
+  // Apps are reviewed on a canvas, where a Collection is a list.
+  if (created > 0) parts.push(`${created} new ${created === 1 ? "list" : "lists"}`);
+  if (updated > 0) parts.push(`${updated} updated ${updated === 1 ? "list" : "lists"}`);
   if (parts.length === 0) return "Approve this staged version on this device.";
   return `Review ${parts.join(" and ")} and approve this app.`;
 }
