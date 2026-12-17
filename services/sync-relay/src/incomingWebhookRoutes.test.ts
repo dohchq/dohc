@@ -1478,7 +1478,10 @@ describe("incoming webhooks relay routes and drain", () => {
       }),
     );
     expect(createOnComputer.status).toBe(409);
-    expect(await createOnComputer.json()).toMatchObject({ ok: false, code: "host-not-server" });
+    expect(await createOnComputer.json()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("automation host"),
+    });
     expect(countRows(storagePath(storage), "sync_relay_incoming_webhooks")).toBe(0);
 
     // 2b. Desktop-to-server handover in progress (installId = server, handoverFrom = desktop-computer-1)
@@ -1538,7 +1541,10 @@ describe("incoming webhooks relay routes and drain", () => {
       }),
     );
     expect(resumeOnComputer.status).toBe(409);
-    expect(await resumeOnComputer.json()).toMatchObject({ ok: false, code: "host-not-server" });
+    expect(await resumeOnComputer.json()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("automation host"),
+    });
 
     // Unpause directly in DB to verify public ingress also refuses with 503 when host is a computer.
     storage.db
@@ -2429,5 +2435,205 @@ describe("signed incoming webhooks", () => {
         )
       ).status,
     ).toBe(404);
+  });
+
+  it("atomically pauses and clears queued payloads on verified email refresh, admin promotion, and fallback share detection", async () => {
+    const { storage, handler } = await setup();
+    const commitFile = (path: string, text: string, originSeq: number) => {
+      const bytes = new TextEncoder().encode(text);
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 1_000 });
+      storage.appendLogBatch({
+        workspaceId: "ws-1",
+        originId: "owner-origin",
+        ops: [
+          {
+            originSeq,
+            opKind: "moment.append",
+            payloadJson: JSON.stringify({
+              versionId: "main",
+              objectId: `obj_${originSeq}`,
+              momentId: `mom_${originSeq}`,
+              operation: "write",
+              path,
+              payloadAfterPath: path,
+              payloadAfterBlobSha256: sha,
+              payloadAfterContentKind: "text",
+              payloadAfterByteLength: bytes.byteLength,
+              recordedAtMs: 1_000 + originSeq,
+            }),
+            recordedAtMs: 1_000 + originSeq,
+          },
+        ],
+      });
+    };
+    commitFile("Leads/collection.yaml", "id: col_leads\nname: Leads\n", 0);
+
+    // Hide Leads from general members, but grant View to a specific verified email.
+    const rule = storage.changeFolderRule({
+      workspaceId: "ws-1",
+      actorUserId: "owner",
+      change: {
+        kind: "create",
+        folder: "Leads",
+        rule: { members: null, people: new Map([["alice@dohc.test", "view"]]) },
+      },
+      nowMs: 2_000,
+    });
+    expect(rule.ok).toBe(true);
+
+    // Add active member whose verified email does not match alice@dohc.test yet.
+    const invited = storage.members.invite({
+      workspaceId: "ws-1",
+      actorUserId: "owner",
+      email: "other@dohc.test",
+      recipientUserId: "member-alice",
+      workspaceName: "Home",
+      newShareId: () => "shr_members",
+      newMemberId: () => "mem_alice",
+      newGrantId: () => "grt_alice",
+      nowMs: 2_500,
+    });
+    expect(invited.ok).toBe(true);
+    storage.refreshAccountEmail("member-alice", { verifiedEmail: "other@dohc.test" }, 2_600);
+
+    const created = await handler(
+      request("owner", "/sync/ws-1/webhooks", {
+        ...jsonBody({ name: "Leads Hook", collectionPath: "Leads" }),
+        method: "POST",
+      }),
+    );
+    expect(created.status).toBe(201);
+    const { webhook, token } = (await created.json()) as {
+      webhook: { webhookId: string };
+      token: string;
+    };
+
+    // Enqueue a pending delivery while Leads is still private.
+    const accepted = await handler(
+      publicHookRequest(token, {
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ secret: "private-lead" }),
+      }),
+    );
+    expect(accepted.status).toBe(202);
+    const { deliveryId } = (await accepted.json()) as { deliveryId: string };
+
+    // 1. Member verifies alice@dohc.test -> gains View reach via folder rule -> webhook pauses
+    // atomically and queued pending payload bytes are cleared immediately!
+    storage.refreshAccountEmail("member-alice", { verifiedEmail: "alice@dohc.test" }, 3_000);
+    const afterEmailRefresh = inspect(storagePath(storage), (db) => ({
+      hook: db
+        .prepare(
+          "SELECT paused, pause_reason FROM sync_relay_incoming_webhooks WHERE webhook_id = ?",
+        )
+        .get(webhook.webhookId) as { paused: number; pause_reason: string | null },
+      delivery: db
+        .prepare(
+          "SELECT state, payload_blob, storage_bytes, settled_at_ms FROM sync_relay_webhook_deliveries WHERE delivery_id = ?",
+        )
+        .get(deliveryId) as {
+        state: string;
+        payload_blob: unknown;
+        storage_bytes: number;
+        settled_at_ms: number | null;
+      },
+    }));
+    expect(afterEmailRefresh.hook.paused).toBe(1);
+    expect(afterEmailRefresh.delivery.state).toBe("paused");
+    expect(afterEmailRefresh.delivery.payload_blob).toBeNull();
+    expect(afterEmailRefresh.delivery.storage_bytes).toBe(0);
+    expect(afterEmailRefresh.delivery.settled_at_ms).not.toBeNull();
+
+    // 2. Revert member's email and resume webhook, enqueue another delivery, then promote to admin.
+    storage.refreshAccountEmail("member-alice", { verifiedEmail: "other@dohc.test" }, 3_500);
+    const resumed = await handler(
+      request("owner", `/sync/ws-1/webhooks/${webhook.webhookId}`, {
+        ...jsonBody({ paused: false }),
+        method: "PATCH",
+      }),
+    );
+    expect(resumed.status).toBe(200);
+    const accepted2 = await handler(
+      publicHookRequest(token, {
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ secret: "before-admin" }),
+      }),
+    );
+    expect(accepted2.status).toBe(202);
+    const { deliveryId: deliveryId2 } = (await accepted2.json()) as { deliveryId: string };
+
+    const promoted = storage.members.setRole({
+      workspaceId: "ws-1",
+      actorUserId: "owner",
+      memberId: "mem_alice",
+      role: "admin",
+    });
+    expect(promoted.ok).toBe(true);
+    const afterAdmin = inspect(storagePath(storage), (db) => ({
+      hook: db
+        .prepare("SELECT paused FROM sync_relay_incoming_webhooks WHERE webhook_id = ?")
+        .get(webhook.webhookId) as { paused: number },
+      delivery: db
+        .prepare(
+          "SELECT state, payload_blob, storage_bytes, settled_at_ms FROM sync_relay_webhook_deliveries WHERE delivery_id = ?",
+        )
+        .get(deliveryId2) as {
+        state: string;
+        payload_blob: unknown;
+        storage_bytes: number;
+        settled_at_ms: number | null;
+      },
+    }));
+    expect(afterAdmin.hook.paused).toBe(1);
+    expect(afterAdmin.delivery.state).toBe("paused");
+    expect(afterAdmin.delivery.payload_blob).toBeNull();
+    expect(afterAdmin.delivery.storage_bytes).toBe(0);
+    expect(afterAdmin.delivery.settled_at_ms).not.toBeNull();
+
+    // 3. Fallback share pause inside enqueueIncomingWebhookDelivery also clears queued payloads.
+    const rwDb = inspectDatabase(storagePath(storage), { readOnly: false });
+    try {
+      rwDb
+        .prepare(
+          "UPDATE sync_relay_incoming_webhooks SET paused = 0, pause_reason = NULL WHERE webhook_id = ?",
+        )
+        .run(webhook.webhookId);
+      rwDb
+        .prepare(
+          `UPDATE sync_relay_webhook_deliveries
+              SET state = 'pending', payload_blob = X'7B7D', payload_bytes = 2,
+                  storage_bytes = 2, settled_at_ms = NULL
+            WHERE delivery_id = ?`,
+        )
+        .run(deliveryId2);
+    } finally {
+      rwDb.close();
+    }
+    const fallbackResp = await handler(
+      publicHookRequest(token, {
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ secret: "fallback" }),
+      }),
+    );
+    expect(fallbackResp.status).toBe(404);
+    const afterFallback = inspect(
+      storagePath(storage),
+      (db) =>
+        db
+          .prepare(
+            "SELECT state, payload_blob, storage_bytes, settled_at_ms FROM sync_relay_webhook_deliveries WHERE delivery_id = ?",
+          )
+          .get(deliveryId2) as {
+          state: string;
+          payload_blob: unknown;
+          storage_bytes: number;
+          settled_at_ms: number | null;
+        },
+    );
+    expect(afterFallback.state).toBe("paused");
+    expect(afterFallback.payload_blob).toBeNull();
+    expect(afterFallback.storage_bytes).toBe(0);
+    expect(afterFallback.settled_at_ms).not.toBeNull();
   });
 });

@@ -269,4 +269,74 @@ describe("WorkspaceWebhooksSettings", () => {
     await waitFor(() => expect(screen.queryByTestId("incoming-webhooks-host-handover")).toBeNull());
     expect(screen.queryByTestId("incoming-webhooks-host-prompt")).toBeNull();
   });
+
+  it("defers reads while cloud session is changing and retires stale server controls if the new session fails", async () => {
+    let sessionListener:
+      | ((event: { sessionKey: string | null; phase: "changing" | "ready" }) => void)
+      | undefined;
+    bridgeMock.onCloudSessionChanged.mockImplementation((listener) => {
+      sessionListener = listener;
+      return () => {
+        sessionListener = undefined;
+      };
+    });
+
+    const computers = [
+      {
+        installId: AUTOMATION_SERVER_INSTALL_ID,
+        kind: "server" as const,
+        label: "dohc server",
+        lastSeenMs: 1_700_000_000_000,
+        thisComputer: false,
+      },
+      {
+        installId: "laptop-1",
+        kind: "computer" as const,
+        label: "Ice Laptop",
+        lastSeenMs: 1_700_000_000_000,
+        thisComputer: true,
+      },
+    ];
+    bridgeMock.listIncomingWebhooks.mockResolvedValueOnce({
+      kind: "ready",
+      serverOrigin: "https://sync-a.example.com",
+      webhooks: [],
+      limit: 20,
+    });
+    bridgeMock.readScheduleHost.mockResolvedValueOnce({
+      kind: "relay",
+      generation: 4,
+      hostInstallId: "laptop-1",
+      handoverFrom: null,
+      computers,
+    });
+
+    render(<WorkspaceWebhooksSettings workspaceId="ws-1" />);
+    expect(await screen.findByTestId("incoming-webhooks-host-prompt")).toBeTruthy();
+    expect(bridgeMock.listIncomingWebhooks).toHaveBeenCalledTimes(1);
+    expect(bridgeMock.readScheduleHost).toHaveBeenCalledTimes(1);
+
+    // Entering phase "changing" retires old controls and issues zero reads until "ready".
+    sessionListener?.({ sessionKey: null, phase: "changing" });
+    await waitFor(() => expect(screen.queryByTestId("incoming-webhooks-host-prompt")).toBeNull());
+    expect(screen.queryByTestId("incoming-webhooks-panel")).toBeNull();
+    expect(bridgeMock.listIncomingWebhooks).toHaveBeenCalledTimes(1);
+    expect(bridgeMock.readScheduleHost).toHaveBeenCalledTimes(1);
+
+    // When the new session becomes ready and its host read fails, stale switch controls never return.
+    bridgeMock.listIncomingWebhooks.mockResolvedValueOnce({
+      kind: "ready",
+      serverOrigin: "https://sync-b.example.com",
+      webhooks: [],
+      limit: 20,
+    });
+    bridgeMock.readScheduleHost.mockRejectedValueOnce(new Error("new session offline"));
+    sessionListener?.({ sessionKey: "session-b", phase: "ready" });
+
+    expect(await screen.findByTestId("incoming-webhooks-origin")).toBeTruthy();
+    expect(screen.getByTestId("incoming-webhooks-origin").textContent).toBe("sync-b.example.com");
+    expect(screen.queryByTestId("incoming-webhooks-host-prompt")).toBeNull();
+    expect(bridgeMock.listIncomingWebhooks).toHaveBeenCalledTimes(2);
+    expect(bridgeMock.readScheduleHost).toHaveBeenCalledTimes(2);
+  });
 });

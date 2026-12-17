@@ -1234,13 +1234,14 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   in v1. A Collection action webhook doesn't pause when its Collection is shared, since the
   Collection's rules, not its sharing, decide what the action may do. Creating, retuning, claiming,
   or undoing the removal of any active share grant (View, Comment, or Edit, including whole-version
-  `paths: []` shares) — or any workspace membership, role, level, or folder-rule change — that
-  exposes a document webhook's Collection or an ancestor folder to a non-owner atomically pauses
-  the webhook and clears queued payload bytes; resuming is refused with `409` while that reach
-  remains active. Unclaimed email or member invites and workspace members whose folder access rules
-  hide the Collection (`folderLevel === null`) do not pause it until an active non-owner gains reach. Both the drain and `appendLogBatchInTransaction` (under
-  SQLite `BEGIN IMMEDIATE`) enforce Collection privacy: any in-flight replica write from a webhook
-  whose Collection was shared before replication commits is atomically marked
+  `paths: []` shares) — or any workspace membership, role, level, folder-rule, or verified-email
+  change — that exposes a document webhook's Collection or an ancestor folder to a non-owner
+  atomically pauses the webhook and clears queued payload bytes; resuming is refused with `409`
+  while that reach remains active. Unclaimed email or member invites and workspace members whose
+  folder access rules hide the Collection (`folderLevel === null`) do not pause it until an active
+  non-owner gains reach. Both the drain and `appendLogBatchInTransaction` (under SQLite
+  `BEGIN IMMEDIATE`) enforce Collection privacy: any in-flight replica write from a webhook whose
+  Collection was shared before replication commits is atomically marked
   `relay_admission = 'departed'` so zero rows enter `sync_relay_current_files` or
   `sync_relay_object_moments` and zero log ops or blob bytes ever reach a share recipient, while
   keeping the coordinate's `op_kind` intact so the pushing replica's pull advances without

@@ -2486,7 +2486,23 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
         : normalized !== null && stored.verifiedEmail === normalized.verifiedEmail
     )
       return;
-    this.tx(() => refreshAccountEmail(this.db, userId, email, nowMs));
+    this.tx(() => {
+      refreshAccountEmail(this.db, userId, email, nowMs);
+      const workspaces = this.db
+        .prepare(
+          `SELECT DISTINCT workspace_id
+             FROM sync_relay_workspace_members
+             WHERE user_id = ? AND state = 'active'`,
+        )
+        .all(userId) as Array<{ workspace_id: string }>;
+      for (const row of workspaces) {
+        incomingWebhookStorage.pauseIncomingWebhooksForWorkspaceSharesInTx(
+          this,
+          row.workspace_id,
+          nowMs,
+        );
+      }
+    });
   }
 
   currentObjectFile(input: {

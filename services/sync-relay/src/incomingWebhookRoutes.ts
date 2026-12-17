@@ -756,7 +756,6 @@ export function createIncomingWebhookRoutes(options: {
               return webhookJson(
                 {
                   ok: false,
-                  code: "host-not-server",
                   error:
                     "Incoming webhooks require this workspace's automation host to be set to your sync server. Switch the automation host in Settings first.",
                 },
@@ -907,7 +906,6 @@ export function createIncomingWebhookRoutes(options: {
             return webhookJson(
               {
                 ok: false,
-                code: "host-not-server",
                 error:
                   "Cannot resume while this workspace's automation host is not your sync server. Switch the automation host in Settings first.",
               },

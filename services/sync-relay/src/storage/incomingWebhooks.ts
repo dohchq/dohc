@@ -494,32 +494,6 @@ export function pauseIncomingWebhooksForWorkspaceSharesInTx(
   return pausedCount;
 }
 
-/**
- * Called inside share-creation/retuning/undo SQLite transactions: pauses any active
- * incoming webhook whose target Collection (or an ancestor) is covered by an
- * active non-owner grant and releases any buffered pending payload bytes.
- */
-export function pauseIncomingWebhooksForShareInTx(
-  storage: StorageContext,
-  input: {
-    readonly workspaceId: string;
-    readonly granterUserId: string;
-    readonly principalKind: string;
-    readonly principalUserId: string | null;
-    readonly selectorJson: string;
-    readonly access: string;
-    readonly nowMs: number;
-  },
-): number {
-  if (input.principalKind === "user" && input.principalUserId === input.granterUserId) {
-    return 0;
-  }
-  if (input.principalKind === "email" && input.principalUserId === null) {
-    return 0;
-  }
-  return pauseIncomingWebhooksForWorkspaceSharesInTx(storage, input.workspaceId, input.nowMs);
-}
-
 /** Pauses a webhook and drops every delivery still waiting, so none of their bytes stay counted. */
 function pauseIncomingWebhookInTx(
   storage: StorageContext,
@@ -743,15 +717,7 @@ export function admitIncomingWebhookOpsInTransaction(
 
     if (!allowed) {
       if (webhook !== undefined && Number(webhook.paused) === 0 && isShared) {
-        storage.db
-          .prepare(
-            `UPDATE sync_relay_incoming_webhooks
-                SET paused = 1,
-                    pause_reason = ?,
-                    updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
-              WHERE workspace_id = ? AND webhook_id = ?`,
-          )
-          .run(SHARE_PAUSE_REASON, now, now, workspaceId, webhookId);
+        pauseIncomingWebhookInTx(storage, webhookId, SHARE_PAUSE_REASON, now);
       }
       op.relayAdmission = "departed";
     }
@@ -1488,14 +1454,7 @@ function enqueueIncomingWebhookDelivery(
       return { ok: false, reason: "not-found" };
     }
     if (targetShared(storage, workspaceId, ownerUserId, row)) {
-      storage.db
-        .prepare(
-          `UPDATE sync_relay_incoming_webhooks
-              SET paused = 1, pause_reason = ?,
-                  updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
-            WHERE webhook_id = ?`,
-        )
-        .run(SHARE_PAUSE_REASON, now, now, input.webhookId);
+      pauseIncomingWebhookInTx(storage, input.webhookId, SHARE_PAUSE_REASON, now);
       return { ok: false, reason: "not-found" };
     }
     if (!input.automationServerEnabled || !workspaceHasServerAutomationHost(storage, workspaceId)) {

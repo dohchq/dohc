@@ -21,10 +21,7 @@ import {
   type SyncRelayIndependentGrantInventoryPage,
 } from "./types";
 import { accountIsFenced } from "./accountDeletion";
-import {
-  pauseIncomingWebhooksForShareInTx,
-  pauseIncomingWebhooksForWorkspaceSharesInTx,
-} from "./incomingWebhooks";
+import { pauseIncomingWebhooksForWorkspaceSharesInTx } from "./incomingWebhooks";
 import { advanceNoticeHead } from "./notices";
 import { type StorageContext } from "./context";
 import { nextShareDiscussionRevision } from "./discussion";
@@ -95,15 +92,18 @@ export function createShare(
     if (recipient !== null && accountIsFenced(storage, recipient)) return false;
     insertShare(storage, input.share);
     insertShareGrant(storage, input.grant);
-    pauseIncomingWebhooksForShareInTx(storage, {
-      workspaceId: input.share.workspaceId,
-      granterUserId: input.share.granterUserId,
-      principalKind: input.grant.principalKind,
-      principalUserId: input.grant.principalUserId,
-      selectorJson: input.share.selectorJson,
-      access: input.grant.access,
-      nowMs: input.grant.createdAtMs,
-    });
+    const pausesWebhooks =
+      !(
+        input.grant.principalKind === "user" &&
+        input.grant.principalUserId === input.share.granterUserId
+      ) && !(input.grant.principalKind === "email" && input.grant.principalUserId === null);
+    if (pausesWebhooks) {
+      pauseIncomingWebhooksForWorkspaceSharesInTx(
+        storage,
+        input.share.workspaceId,
+        input.grant.createdAtMs,
+      );
+    }
     // A named grant tells its person the share arrived. The waiting row
     // commits with the grant, so a crash cannot lose the notice, and an
     // email grant waits until an account claims it.
@@ -153,15 +153,7 @@ export function createFileLinkShare(
     insertShare(storage, share);
     insertShareGrant(storage, grant);
     insertLinkCredential(storage, credential);
-    pauseIncomingWebhooksForShareInTx(storage, {
-      workspaceId: share.workspaceId,
-      granterUserId: share.granterUserId,
-      principalKind: grant.principalKind,
-      principalUserId: grant.principalUserId,
-      selectorJson: share.selectorJson,
-      access: grant.access,
-      nowMs: grant.createdAtMs,
-    });
+    pauseIncomingWebhooksForWorkspaceSharesInTx(storage, share.workspaceId, grant.createdAtMs);
     if (input.operation)
       storage.db
         .prepare(
@@ -215,15 +207,11 @@ export function createLinkGrant(
     if (!existingShare || !activeShare) return false;
     insertShareGrant(storage, grant);
     insertLinkCredential(storage, credential);
-    pauseIncomingWebhooksForShareInTx(storage, {
-      workspaceId: existingShare.workspaceId,
-      granterUserId: existingShare.granterUserId,
-      principalKind: grant.principalKind,
-      principalUserId: grant.principalUserId,
-      selectorJson: existingShare.selectorJson,
-      access: grant.access,
-      nowMs: grant.createdAtMs,
-    });
+    pauseIncomingWebhooksForWorkspaceSharesInTx(
+      storage,
+      existingShare.workspaceId,
+      grant.createdAtMs,
+    );
     return true;
   });
 }
@@ -405,14 +393,7 @@ export function moveSharePath(
       .run(shareId);
     nextShareDiscussionRevision(storage, shareId);
     retireUncoveredServiceActivations(storage, covered, Math.trunc(nowMs));
-    pauseIncomingWebhooksForShareInTx(storage, {
-      ...share,
-      principalKind: "link",
-      principalUserId: null,
-      selectorJson,
-      access: "view",
-      nowMs,
-    });
+    pauseIncomingWebhooksForWorkspaceSharesInTx(storage, share.workspaceId, nowMs);
     withdrawMovedLinkPublications(storage, share, from, to, nowMs);
   });
 }
