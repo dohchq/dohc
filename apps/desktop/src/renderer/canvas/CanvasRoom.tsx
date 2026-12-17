@@ -354,7 +354,6 @@ function Room({
           workspaceId={workspaceId}
           channel={channel}
           revision={ctx.revision}
-          locked={false}
           draft={{ text, poll, onPollChange }}
           agents={agents}
           selectedAgent={selected}

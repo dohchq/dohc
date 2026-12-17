@@ -5,7 +5,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { useAgentOffer } from "./AgentOffer";
-import { ChatLane } from "./ChatLane";
+import { RoomLane } from "./ChatLane.testHarness";
 import { bridgeMock, channel, message, thread } from "./ChatsView.testHarness";
 import { PendingSendsProvider } from "./pendingSends";
 import { ReactionStoreProvider } from "./reactionStore";
@@ -20,7 +20,7 @@ function benchRecord(values: Record<string, number>): void {
   if (out) appendFileSync(out, `${JSON.stringify({ test: "lane-typing", ...values })}\n`);
 }
 
-describe("Group chat lane typing", () => {
+describe("Room conversation typing", () => {
   it("renders the composer, not the lane, per keystroke", async () => {
     const user = userEvent.setup();
     bridgeMock.onWorkspaceActivity.mockImplementation(() => vi.fn());
@@ -33,13 +33,11 @@ describe("Group chat lane typing", () => {
       <WorkspaceSessionProvider workspaceId="workspace-a">
         <ReactionStoreProvider workspaceId="workspace-a">
           <PendingSendsProvider workspaceId="workspace-a">
-            <ChatLane
+            <RoomLane
               workspaceId="workspace-a"
               channel={channel({ id: "channel-1", type: "chat", kind: "channel" })}
-              locked={false}
               mentionCandidates={[]}
               onError={vi.fn()}
-              onThreadRead={vi.fn()}
               revision={0}
               dispatchPaused={false}
             />
