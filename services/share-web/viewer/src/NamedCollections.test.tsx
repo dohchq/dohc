@@ -505,7 +505,7 @@ it("recovers relation picker when search is unsupported, blocks Enter submission
 
 it("locks uncertain create drafts so retries reuse the exact attempt and warns on rulesChanged", async () => {
   const creates: Array<Record<string, unknown>> = [];
-  let mode: "fail" | "rulesChanged" | "succeed" = "fail";
+  let mode: "fail" | "refuse" | "rulesChanged" | "succeed" = "fail";
   vi.stubGlobal(
     "fetch",
     vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -543,6 +543,12 @@ it("locks uncertain create drafts so retries reuse the exact attempt and warns o
       if (operation === "collectionCreate") {
         creates.push(args);
         if (mode === "fail") throw new Error("network down");
+        if (mode === "refuse") {
+          return jsonResponse({
+            ok: true,
+            result: { refused: { code: "forbidden", message: "Temporarily paused." } },
+          });
+        }
         if (mode === "rulesChanged")
           return jsonResponse({ ok: true, result: { rulesChanged: true } });
         return jsonResponse({ ok: true, result: { saved: { id: "r2", version: 1 } } });
@@ -571,10 +577,18 @@ it("locks uncertain create drafts so retries reuse the exact attempt and warns o
     true,
   );
   expect(button("Try again")).toBeDefined();
+  // A refusal during an uncertain retry preserves the frozen attempt & locked input so regaining access reuses the same key.
+  mode = "refuse";
+  act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
+  await settle(() => host.textContent!.includes("Temporarily paused."));
+  expect(host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")!.disabled).toBe(
+    true,
+  );
   mode = "rulesChanged";
   act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
   await settle(() => host.textContent!.includes("while retrying an unconfirmed save"));
-  expect(creates).toHaveLength(2);
+  expect(creates).toHaveLength(3);
   expect(creates[0]!.idempotencyKey).toBe(creates[1]!.idempotencyKey);
-  expect(creates[0]!.revisionSha256).toBe(creates[1]!.revisionSha256);
+  expect(creates[1]!.idempotencyKey).toBe(creates[2]!.idempotencyKey);
+  expect(creates[0]!.revisionSha256).toBe(creates[2]!.revisionSha256);
 });

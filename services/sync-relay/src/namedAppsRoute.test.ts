@@ -209,8 +209,33 @@ describe("namedAppsRoute", () => {
       expect(app.url).toMatch(/^\/s\/apps\/[A-Za-z0-9_-]{1,128}\/[a-f0-9]{64}$/);
     }
 
-    // Workspaces with non-URL-safe IDs that /s/apps/:workspaceId/:publicationId cannot open return no broken links.
+    // Workspaces with non-URL-safe IDs that /s/apps/:workspaceId/:publicationId cannot open return no broken links,
+    // even when a reachable publication exists in that workspace.
     storage.workspaces.claim({ workspaceId: "ws:unsafe", ownerUserId: "ana", createdAtMs: 1 });
+    storage.putBlob({
+      workspaceId: "ws:unsafe",
+      sha256: "6".repeat(64),
+      content: Buffer.from("{}"),
+      createdAtMs: 10,
+    });
+    const unsafePubId = "f".repeat(64);
+    storage.tx(() => {
+      storage.db
+        .prepare(
+          `INSERT INTO sync_relay_shares (share_id, workspace_id, granter_user_id, selector_json, created_at_ms)
+           VALUES (?, ?, ?, ?, 1)`,
+        )
+        .run("share-unsafe", "ws:unsafe", "ana", '{"kind":"workspace"}');
+      storage.db
+        .prepare(
+          `INSERT INTO sync_relay_app_publications (
+             publication_id, workspace_id, share_id, grant_id, grant_generation,
+             owner_user_id, manifest_sha256, created_at_ms, active, authority_revision, audience
+           ) VALUES (?, ?, ?, NULL, NULL, ?, ?, 10, 1, 1, 'workspace')`,
+        )
+        .run(unsafePubId, "ws:unsafe", "share-unsafe", "ana", "6".repeat(64));
+    });
+    servedByPub[unsafePubId] = { appRoot: "apps/unsafe", capabilities: [{ kind: "dataset" }] };
     const unsafeRes = await call({ workspaceId: "ws:unsafe" });
     expect(unsafeRes).toEqual({
       status: 200,

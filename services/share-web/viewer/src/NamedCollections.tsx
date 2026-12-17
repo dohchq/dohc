@@ -748,6 +748,15 @@ export function CollectionTable(props: {
       }
       return void load();
     }
+    if (wasUncertain) {
+      setCreating({
+        ...sending,
+        saving: false,
+        uncertain: true,
+        notice: `${answer.refused?.message ?? "dohc could not save this record."} Try again to resend the same attempt, or cancel and refresh the table.`,
+      });
+      return;
+    }
     setCreating({
       ...sending,
       saving: false,
