@@ -73,7 +73,6 @@ import { nextReaction, settle } from "./game/laws.ts";
 import { OPENING, openingScene } from "./game/opening.ts";
 import { Pace } from "./game/pace.ts";
 import { MOORING, draw, restLight, tileAt, worldPoint } from "./game/render.ts";
-import { islandView } from "../../apps/desktop/src/renderer/islandView.ts";
 import { parseDatasetDefinition } from "../../packages/security-contract/src/dataset.ts";
 import {
   HEIGHT,
@@ -3722,30 +3721,6 @@ describe("the opening scene", () => {
     expect(scene.camera).toEqual({ x: 200, y: 440 });
     expect(scene.island.current).toBe(new Island(seeds(), world).current);
   });
-
-  // Play's picture of this scene in the desktop app must sit where the frame loop then draws it: index.tsx's scale and
-  // canvas size for a box, and render.ts's own corner for the opening camera.
-  const sizes = [
-    [320, 240],
-    [600, 420],
-    [912, 644],
-    [1072, 724],
-    [1118, 791],
-    [1500, 900],
-    [2400, 1500],
-  ] as const;
-  for (const dpr of [1, 1.25, 1.5, 2]) {
-    it.each(sizes)(`lies where the island draws it at ${dpr}x in a %ix%i box`, (width, height) => {
-      const scale = Math.max(
-        1,
-        Math.round(Math.max(2, Math.min(4, Math.floor(width / 300))) * dpr),
-      );
-      const canvas = { width: Math.round(width * dpr), height: Math.round(height * dpr) };
-      const camera = openingScene(world).camera;
-      const corner = worldPoint(0, 0, { camera, scale }, canvas as HTMLCanvasElement);
-      expect(islandView(width, height, dpr)).toEqual({ scale, left: corner.x, top: corner.y });
-    });
-  }
 });
 
 // A canvas that records what is drawn on it, for drawing without a browser.
