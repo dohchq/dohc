@@ -404,6 +404,9 @@
     "webhookList": [
       "workspace.webhooks.list"
     ],
+    "secretList": [
+      "workspace.secrets.list"
+    ],
     "webhookUpdate": [
       "workspace.webhooks.update"
     ],
@@ -611,6 +614,7 @@
     "automation use-server": "automation.host.choose",
     "webhook create": "workspace.webhooks.create",
     "webhook list": "workspace.webhooks.list",
+    "secret list": "workspace.secrets.list",
     "automation host": "automation.host.read",
     "webhook update": "workspace.webhooks.update",
     "webhook rotate": "workspace.webhooks.rotate",

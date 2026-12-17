@@ -514,6 +514,7 @@ import type { CollectionHttpApprovalGate } from "@dohc/automation-executor/colle
 import type { AutomationHttpWebhookExecutor } from "@dohc/automation-executor/collection-automation-run";
 import {
   MAX_WORKSPACE_SECRETS,
+  projectWorkspaceSecretMetadata,
   WorkspaceSecretSummary,
   type CopyLocalWorkspaceSecretsInput,
   type CopyLocalWorkspaceSecretsResult,
@@ -8552,6 +8553,8 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
         action: "choose",
         body: { installId: AUTOMATION_SERVER_INSTALL_ID, generation },
       }),
+    listSecrets: async (workspaceId) =>
+      projectWorkspaceSecretMetadata(await workspaceSecretsState(workspaceId)),
     listWebhooks: listIncomingWebhooksState,
     createWebhook: createIncomingWebhookState,
     updateWebhook: updateIncomingWebhookState,

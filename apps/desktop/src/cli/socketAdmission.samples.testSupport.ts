@@ -113,6 +113,7 @@ export const SOCKET_SAMPLES: {
   shareDisconnect: [{ shareId: "share-1", grantId: "grant-1", connectionId: "conn-1" }],
   automationHost: [{}],
   webhookList: [{}],
+  secretList: [{}],
   members: [
     { request: { action: "list" } },
     { request: { action: "level", level: "view" } },

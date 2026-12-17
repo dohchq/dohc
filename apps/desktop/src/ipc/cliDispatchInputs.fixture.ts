@@ -107,6 +107,7 @@ export const CLI_DISPATCH_ARGUMENTS: Readonly<Record<string, readonly string[]>>
   "share copy": ["share", "grant"],
   "share agents": ["share", "grant"],
   "webhook list": [],
+  "secret list": [],
   "share disconnect": ["share", "grant", "connection"],
   "members list": [],
   "members invite": ["ana@example.com"],

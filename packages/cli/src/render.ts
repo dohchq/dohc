@@ -645,6 +645,7 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
     case "automationSwitch":
     case "automationHost":
     case "webhookList":
+    case "secretList":
       return JSON.stringify(result, null, 2);
     case "automationUseServer": {
       const moved = result as Extract<CliResultByVerb["automationUseServer"], { ok: true }>;

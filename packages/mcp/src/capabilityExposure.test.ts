@@ -29,6 +29,7 @@ it("offers workspace setup only to the owner's own agents", async () => {
     "dohc_read_automation_host",
     "dohc_use_server_for_automations",
     "dohc_list_incoming_webhooks",
+    "dohc_list_workspace_secrets",
     "dohc_create_incoming_webhook",
     "dohc_update_incoming_webhook",
     "dohc_rotate_incoming_webhook",

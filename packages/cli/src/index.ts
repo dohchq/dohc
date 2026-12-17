@@ -273,6 +273,7 @@ function buildCliRequest(
       };
     case "automationHost":
     case "webhookList":
+    case "secretList":
       return {
         protocolVersion: common.protocolVersion,
         verb: command.verb,

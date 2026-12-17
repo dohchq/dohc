@@ -2616,6 +2616,28 @@ a person: {"ok":true,"result":{"ok":false,"reason":"reached:context.keptEdits.sa
 a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:context.keptEdits.saveRecoveryCopy"}} | counted error | reached openWorkspace → context.keptEdits.saveRecoveryCopy("notes/a.md", undefined)
 agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:context.keptEdits.saveRecoveryCopy"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.keptEdits.saveRecoveryCopy("notes/a.md", undefined)
 agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:context.keptEdits.saveRecoveryCopy"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.keptEdits.saveRecoveryCopy("notes/a.md", undefined)
+## secretList #1 {}
+owner, from a subfolder: {"ok":false,"error":"dohc: reached:options.agentSetup.listSecrets"} | counted refused | reached openWorkspace → options.agentSetup.listSecrets("ws-1")
+received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+received share, workspace named by id: {"ok":false,"error":"dohc: reached:options.agentSetup.listSecrets"} | counted refused | reached openWorkspace → options.agentSetup.listSecrets("ws-1")
+outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
+read-only view: {"ok":false,"error":"dohc: Only the owner's own agents can list workspace secrets. Run it from your own workspace's folder."} | counted refused | reached openWorkspace
+joined workspace: {"ok":false,"error":"dohc: Only the owner's own agents can list workspace secrets. Run it from your own workspace's folder."} | counted refused | reached openWorkspace
+read-only view, no optional ports: {"ok":false,"error":"dohc: Only the owner's own agents can list workspace secrets. Run it from your own workspace's folder."} | counted refused | reached openWorkspace
+read-only view, proven agent run: {"ok":false,"error":"dohc: Only the owner's own agents can list workspace secrets. Run it from your own workspace's folder."} | counted refused | reached openWorkspace
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: Only the owner's own agents can list workspace secrets. Run it from your own workspace's folder."} | counted refused | reached openWorkspace
+no optional ports: {"ok":false,"error":"dohc: Workspace secrets are unavailable here."} | counted refused | reached openWorkspace
+unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
+path outside the workspace: {"ok":false,"error":"dohc: reached:options.agentSetup.listSecrets"} | counted refused | reached openWorkspace → options.agentSetup.listSecrets("ws-1")
+path with a colon: {"ok":false,"error":"dohc: reached:options.agentSetup.listSecrets"} | counted refused | reached openWorkspace → options.agentSetup.listSecrets("ws-1")
+agent run in another workspace: {"ok":false,"error":"dohc: reached:options.agentSetup.listSecrets"} | counted refused | reached openWorkspace → options.agentSetup.listSecrets("ws-1")
+agent run here, caller not proven: {"ok":false,"error":"dohc: reached:options.agentSetup.listSecrets"} | counted refused | reached openWorkspace → options.agentSetup.listSecrets("ws-1")
+proven agent run: {"ok":false,"error":"dohc: Automation-chained agent runs can't list workspace secrets."} | counted refused | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: Automation-chained agent runs can't list workspace secrets."} | counted refused | reached openWorkspace
+a person: {"ok":false,"error":"dohc: reached:options.agentSetup.listSecrets"} | counted refused | reached openWorkspace → options.agentSetup.listSecrets("ws-1")
+a person, agent run here: {"ok":false,"error":"dohc: reached:options.agentSetup.listSecrets"} | counted refused | reached openWorkspace → options.agentSetup.listSecrets("ws-1")
+agent you run: {"ok":false,"error":"dohc: reached:options.agentSetup.listSecrets"} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.listSecrets("ws-1")
+agent you run, agent run here: {"ok":false,"error":"dohc: reached:options.agentSetup.listSecrets"} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace → options.agentSetup.listSecrets("ws-1")
 ## shareAgents #1 {"shareId":"share-1","grantId":"grant-1"}
 owner, from a subfolder: {"ok":false,"error":"dohc: reached:context.shareLinkAgents.list"} | counted error | reached openWorkspace → context.shareLinkAgents.list({"shareId":"share-1","grantId":"grant-1"})
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing

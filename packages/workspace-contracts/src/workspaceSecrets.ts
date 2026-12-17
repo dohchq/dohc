@@ -263,3 +263,59 @@ export const CopyLocalWorkspaceSecretsResult = z
   })
   .strict();
 export type CopyLocalWorkspaceSecretsResult = z.output<typeof CopyLocalWorkspaceSecretsResult>;
+
+export const WorkspaceSecretMetadataResult = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("none") }).strict(),
+  z
+    .object({
+      kind: z.literal("unavailable"),
+      storage: WorkspaceSecretsStorageKind,
+      message: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("ready"),
+      storage: WorkspaceSecretsStorageKind,
+      secrets: z.array(WorkspaceSecretSummary),
+      limit: z.number().int().min(1),
+      uses: z.record(z.string(), z.array(WorkspaceSecretUse)).optional(),
+    })
+    .strict(),
+]);
+export type WorkspaceSecretMetadataResult = z.output<typeof WorkspaceSecretMetadataResult>;
+
+export function projectWorkspaceSecretMetadata(
+  state: WorkspaceSecretsState,
+): WorkspaceSecretMetadataResult {
+  if (state.kind === "none") return { kind: "none" };
+  if (state.kind === "unavailable") {
+    return { kind: "unavailable", storage: state.storage, message: state.message };
+  }
+  return {
+    kind: "ready",
+    storage: state.storage,
+    secrets: state.secrets.map((secret) => ({
+      name: secret.name,
+      usage: secret.usage,
+      allowedHosts: [...secret.allowedHosts],
+      generation: secret.generation,
+      createdAtMs: secret.createdAtMs,
+      updatedAtMs: secret.updatedAtMs,
+    })),
+    limit: state.limit,
+    ...(state.uses
+      ? {
+          uses: Object.fromEntries(
+            Object.entries(state.uses).map(([name, uses]) => [
+              name,
+              uses.map((use) => ({
+                collectionPath: use.collectionPath,
+                automationName: use.automationName,
+              })),
+            ]),
+          ),
+        }
+      : {}),
+  };
+}

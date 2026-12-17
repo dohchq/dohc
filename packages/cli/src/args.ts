@@ -246,7 +246,7 @@ type CliCommandBody =
       server?: true;
     }
   | { verb: "automationList"; collectionPath: string }
-  | { verb: "automationHost" | "webhookList" }
+  | { verb: "automationHost" | "webhookList" | "secretList" }
   | {
       verb: "automationSwitch";
       collectionPath: string;
@@ -2947,6 +2947,25 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         const targetFolder = rawFolder === "." ? "" : rawFolder;
         return InboxMoveInput.parse({ item, targetFolder });
       }),
+    },
+  },
+  secret: {
+    summary: "Inspect metadata of this workspace's sealed secrets.",
+    notes: [
+      "Returns secret names, usages, allowed hosts, and automation uses. Never returns secret values.",
+      "Only available in workspaces you own.",
+    ],
+    verbs: {
+      list: {
+        verb: "secretList",
+        capabilityId: "workspace.secrets.list",
+        summary: "List this workspace's secret names, usages, allowed hosts, and automation uses.",
+        operands: "",
+        parse: ({ operands }) => {
+          noExtraArgs(operands, "secret list");
+          return { verb: "secretList" };
+        },
+      },
     },
   },
   webhook: {

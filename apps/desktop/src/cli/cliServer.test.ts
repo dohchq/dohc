@@ -2351,6 +2351,24 @@ describe("CLI socket server", () => {
       agentSetup = {
         readHost: vi.fn(async () => host),
         useServer: vi.fn(async () => chosen),
+        listSecrets: vi.fn(async () => ({
+          kind: "ready" as const,
+          storage: "local" as const,
+          secrets: [
+            {
+              name: "RESEND_API_KEY",
+              usage: "http-header" as const,
+              allowedHosts: ["api.resend.com"],
+              generation: 2,
+              createdAtMs: 1_000,
+              updatedAtMs: 2_000,
+            },
+          ],
+          limit: 50,
+          uses: {
+            RESEND_API_KEY: [{ collectionPath: "ops/orders", automationName: "Notify buyer" }],
+          },
+        })),
         listWebhooks: vi.fn(async () => ({
           kind: "ready" as const,
           serverOrigin: "https://relay.test",
@@ -2435,6 +2453,27 @@ describe("CLI socket server", () => {
         ok: true,
         result: { kind: "relay", generation: 3 },
       });
+      const opsSubdir = join(workspaceRoot, "ops");
+      await mkdir(opsSubdir, { recursive: true });
+      expect(await send("secretList", { cwd: opsSubdir })).toMatchObject({
+        ok: true,
+        result: {
+          kind: "ready",
+          storage: "local",
+          secrets: [
+            {
+              name: "RESEND_API_KEY",
+              usage: "http-header",
+              allowedHosts: ["api.resend.com"],
+              generation: 2,
+            },
+          ],
+          limit: 50,
+          uses: {
+            RESEND_API_KEY: [{ collectionPath: "orders", automationName: "Notify buyer" }],
+          },
+        },
+      });
     });
 
     it("allows depth-0 owner runs and concurrent runs elsewhere, while refusing chained runs, shared views, and received shares", async () => {
@@ -2452,7 +2491,8 @@ describe("CLI socket server", () => {
       callerRunSecret = RUN_SECRET;
       for (const write of writes)
         expect(await write()).toMatchObject({ ok: true, result: { ok: true } });
-      for (const reply of await Promise.all(reads())) expect(reply).toMatchObject({ ok: true });
+      for (const reply of await Promise.all([...reads(), send("secretList")]))
+        expect(reply).toMatchObject({ ok: true });
       callerRunSecret = undefined;
       agentRunSlot = null;
 
@@ -2460,7 +2500,8 @@ describe("CLI socket server", () => {
       anyAgentRun = true;
       for (const write of writes)
         expect(await write()).toMatchObject({ ok: true, result: { ok: true } });
-      for (const reply of await Promise.all(reads())) expect(reply).toMatchObject({ ok: true });
+      for (const reply of await Promise.all([...reads(), send("secretList")]))
+        expect(reply).toMatchObject({ ok: true });
       expect(
         await send("webhookCreate", {
           agentId: "terminal",
@@ -2481,6 +2522,11 @@ describe("CLI socket server", () => {
           ok: false,
           error: `dohc: ${RUN_REFUSAL}`,
         });
+      expect(await send("secretList")).toEqual({
+        protocolVersion: CLI_PROTOCOL_VERSION,
+        ok: false,
+        error: "dohc: Automation-chained agent runs can't list workspace secrets.",
+      });
       callerRunSecret = undefined;
       agentRunSlot = null;
       unreached();
@@ -2491,6 +2537,11 @@ describe("CLI socket server", () => {
       for (const write of writes) expect(await write()).toMatchObject(refused(ownerOnly));
       for (const reply of await Promise.all(reads()))
         expect(reply).toMatchObject({ ok: false, error: `dohc: ${ownerOnly}` });
+      expect(await send("secretList")).toMatchObject({
+        ok: false,
+        error:
+          "dohc: Only the owner's own agents can list workspace secrets. Run it from your own workspace's folder.",
+      });
 
       context.readOnly = false;
       const inShare = join(workspaceRoot, "shared-with-me", "received");
@@ -2498,6 +2549,7 @@ describe("CLI socket server", () => {
       for (const [verb, args] of [
         ["automationHost", {}],
         ["webhookList", {}],
+        ["secretList", {}],
         ["automationUseServer", { generation: 3 }],
         ["webhookCreate", { name: "Waitlist", collection: "waitlist" }],
         ["webhookUpdate", { webhookId: webhook.webhookId, paused: true }],

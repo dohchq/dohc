@@ -411,6 +411,7 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_inspect_buttons: { cli: "automationButtons" },
     dohc_read_automation_host: { cli: "automationHost" },
     dohc_list_incoming_webhooks: { cli: "webhookList" },
+    dohc_list_workspace_secrets: { cli: "secretList" },
   } as const,
 );
 
@@ -644,6 +645,8 @@ const NOT_SHARED_READS: Record<string, string> = {
     "Only the owner's own agents set up the workspace. Shared profiles do not offer this read.",
   dohc_list_incoming_webhooks:
     "Only the owner's own agents set up the workspace. Shared profiles do not offer this read.",
+  dohc_list_workspace_secrets:
+    "Only the owner's own agents can inspect workspace secret metadata. Shared profiles do not offer this read.",
 };
 
 // Each group's tools that no declaration names. The declared tools follow them.
@@ -717,6 +720,7 @@ const HAND_TOOL_GROUPS = {
       "dohc_retry_automation_run",
       "dohc_read_automation_host",
       "dohc_list_incoming_webhooks",
+      "dohc_list_workspace_secrets",
     ],
   },
   "versions-and-history": {

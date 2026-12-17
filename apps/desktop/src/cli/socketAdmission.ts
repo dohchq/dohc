@@ -261,6 +261,7 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   shareDisconnect: { share: "owner" },
   automationHost: { share: "owner" },
   webhookList: { share: "owner" },
+  secretList: { share: "owner" },
   members: { share: "owner" },
   keptCopies: { share: "owner" },
   saveKeptCopy: { share: "owner" },
@@ -802,6 +803,7 @@ const PATH_RULES: {
   // Keep takes its path from the caller's folder, so list from there too.
   outsideChanges: answerOnly,
   linksWork: answerOnly,
+  secretList: answerOnly,
   drawingRead: (request, paths) => {
     const read = at("path", "read")(request, paths);
     if (isSecretPath(read.args.path)) throw new CliCommandError(SECRET_READ_DENIED_REASON);

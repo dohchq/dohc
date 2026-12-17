@@ -493,6 +493,16 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     async () => text(await readOwnerSetup(ctx, "webhookList")),
   );
   register(
+    "dohc_list_workspace_secrets",
+    {
+      description:
+        "List read-only metadata for this workspace's sealed secrets: each secret's name, usage (http-header or http-url), allowed hosts, generation, and automation uses. Never returns secret values. Available only in workspaces you own.",
+      inputSchema: {},
+      annotations: READ_SERVER,
+    },
+    async () => text(await readOwnerSetup(ctx, "secretList")),
+  );
+  register(
     "dohc_switch_automation",
     {
       description:
