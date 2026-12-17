@@ -1,0 +1,142 @@
+{
+  "vectors": [
+    {
+      "base": "base",
+      "local": "same",
+      "remote": "same",
+      "merged": "same"
+    },
+    {
+      "base": "base",
+      "local": "base",
+      "remote": "remote",
+      "merged": "remote"
+    },
+    {
+      "base": "a\nb\nc",
+      "local": "A\nb\nc",
+      "remote": "a\nb\nC",
+      "merged": "A\nb\nC"
+    },
+    {
+      "base": "a\nb",
+      "local": "local\nb",
+      "remote": "remote\nb",
+      "merged": null
+    },
+    {
+      "base": "a\nb",
+      "local": "replacement\nb",
+      "remote": "inserted\na\nb",
+      "merged": null
+    },
+    {
+      "base": "a\nb",
+      "local": "a\nb\nlocal",
+      "remote": "a\nb\nremote",
+      "merged": null
+    },
+    {
+      "base": "x\nx\na\nb",
+      "local": "x\na\nb",
+      "remote": "x\na\nB",
+      "merged": "x\na\nB"
+    },
+    {
+      "base": "\n\n\n---\n---",
+      "local": "\n\n---",
+      "remote": "\n\n\n\n---",
+      "merged": "\n\n\n---"
+    },
+    {
+      "base": "One.\n\nTwo.\n\nThree.",
+      "local": "One.\n\nLocal.\n\nTwo.\n\nThree.",
+      "remote": "One.\n\nTwo.\n\nRemote.\n\nThree.",
+      "merged": "One.\n\nLocal.\n\nTwo.\n\nRemote.\n\nThree."
+    },
+    {
+      "base": "\nB\nX\n---\n---",
+      "local": "\nB\n---\nX\n---",
+      "remote": "B\nX\n\n---\nC",
+      "merged": null
+    },
+    {
+      "base": "\nA",
+      "local": "\n",
+      "remote": "B\n",
+      "merged": null
+    },
+    {
+      "base": "",
+      "local": "A\n",
+      "remote": "\nB",
+      "merged": null
+    },
+    {
+      "base": "A\n---\n---\n---\nB",
+      "local": "B\n---\nA\n---\n---",
+      "remote": "A\n---\n---\nB",
+      "merged": null
+    },
+    {
+      "base": "One.\n\nTwo.",
+      "local": "New.\n\nOne.",
+      "remote": "One.\nAdded.\nMore.\n\nTwo.",
+      "merged": null
+    },
+    {
+      "base": "A\n---\nC\n---\nD\nE",
+      "local": "D\nA\n---\nC\n---\nE",
+      "remote": "A\n---\n---\nD\nE\nC",
+      "merged": "D\nA\n---\n---\nE\nC"
+    },
+    {
+      "base": "\n\nb\n---",
+      "local": "\n\n---",
+      "remote": "\nLOCAL\nb\nc\n\n---",
+      "merged": null
+    },
+    {
+      "base": "---\n---\nb",
+      "local": "---\nb",
+      "remote": "---\n\nb",
+      "merged": null
+    },
+    {
+      "base": "One.\n\nTwo.\n\nThree.",
+      "local": "Three.\n\nOne.\n\nTwo.",
+      "remote": "One.\n\nTwo.",
+      "merged": null
+    },
+    {
+      "base": "# Notes\n\nAlpha\nBeta\nGamma\nDelta",
+      "local": "# Notes\nAlpha\nBeta\nGamma\nDelta revised",
+      "remote": "# Notes\nAlpha\nBeta\n\nGamma\nDelta",
+      "merged": "# Notes\nAlpha\nBeta\n\nGamma\nDelta revised"
+    },
+    {
+      "base": "A\n\nB",
+      "local": "\nB",
+      "remote": "A\n",
+      "merged": ""
+    },
+    {
+      "base": "A\nB",
+      "local": "A",
+      "remote": "B",
+      "merged": ""
+    },
+    {
+      "base": "A\n\ufeff\nB\nC",
+      "local": "A\nB\nC",
+      "remote": "A\nB\n\ufeff\nC",
+      "merged": null
+    },
+    {
+      "base": "A\n\u0085\nB\nC",
+      "local": "A\nB\nC",
+      "remote": "A\nB\n\u0085\nC",
+      "merged": null
+    }
+  ]
+}

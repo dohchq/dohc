@@ -2508,7 +2508,9 @@ export class ChatsLoopbackEngine implements EngineTransport {
     const kind = requiredString(authorInput, "kind", "invalid-sender");
     if (kind !== "human" && kind !== "agent") throw new Error("invalid-sender");
     const agentId = optionalString(authorInput, "agentId");
-    if (agentId !== undefined && kind !== "agent") throw new Error("invalid-parameters");
+    // Only an agent's reaction names its agent, by a valid id.
+    if (agentId !== undefined && (kind !== "agent" || !AGENT_ID_PATTERN.test(agentId)))
+      throw new Error("invalid-input");
     const stateValue = requiredString(params, "state", "invalid-parameters");
     if (stateValue !== "added" && stateValue !== "removed") throw new Error("invalid-parameters");
     const key = reactionCellKey(messageId, emoji, authorId, kind, agentId ?? "");

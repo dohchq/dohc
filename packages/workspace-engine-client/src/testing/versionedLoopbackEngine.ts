@@ -336,7 +336,7 @@ const VERSIONED_PARAM_SHAPES = {
   },
   [VERSIONED_METHOD.historyPage]: {
     requiredStrings: ["workspaceId"],
-    optionalStrings: ["versionId", "objectId", "operationId"],
+    optionalStrings: ["versionId", "objectId", "operationId", "pathPrefix"],
     optionalI64: ["limit"],
     optionalJson: ["cursor"],
   },
@@ -825,6 +825,22 @@ function validateRustPathFloor(path: string): void {
   ) {
     throw new Error("invalid-path");
   }
+}
+
+// The engine's `validate_path_prefix` (dohc-engine-domain store/history.rs):
+// a relative folder with no empty, `.` or `..` segment and no ignored one.
+function isHistoryPathPrefix(prefix: string): boolean {
+  return !(
+    prefix.length === 0 ||
+    utf8Length(prefix) > 4096 ||
+    prefix.includes("\0") ||
+    prefix.includes("\\") ||
+    prefix.startsWith("/") ||
+    prefix.endsWith("/") ||
+    Buffer.from(prefix, "utf8")[1] === 0x3a ||
+    prefix.split("/").some((segment) => segment === "" || segment === "." || segment === "..") ||
+    hasIgnoredSegment(prefix)
+  );
 }
 
 function normalizedEnginePath(path: string, kind: "addressable" | "storable"): string {
@@ -2978,8 +2994,8 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const pathPrefix = optionalString(params, "pathPrefix") ?? null;
     if (
       objectId === "" ||
-      pathPrefix === "" ||
-      (pathPrefix !== null && (objectId !== null || operationId !== null))
+      (pathPrefix !== null &&
+        (objectId !== null || operationId !== null || !isHistoryPathPrefix(pathPrefix)))
     )
       throw new Error("invalid-input");
     const matchesPrefix = (path: string | null | undefined) =>
