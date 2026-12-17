@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
 import type { KeptTyping, ReportKinds } from "../../ipc/bridgeContract";
 import type { NoticeTarget } from "../../notices/noticeTarget";
 import { bridge } from "../bridge";
@@ -8,7 +8,7 @@ import {
   type RowOpen,
   type WorkspaceErrorNotice,
 } from "../workbench/NoticeCenter";
-import { errorDetails } from "./copyDetails";
+import { noticeRows } from "./noticeRows";
 import {
   ShellErrorReporter,
   ShellNoticeClear,
@@ -86,35 +86,7 @@ export function useConnectionNotices() {
   );
 
   const notices = useMemo<WorkspaceErrorNotice[]>(
-    () =>
-      shellErrors.map((error) => ({
-        ...(error.tone ? { tone: error.tone } : {}),
-        ...(error.stays ? { stays: true } : {}),
-        id: error.id,
-        message: error.message,
-        ...(error.title ? { title: error.title } : {}),
-        ...(error.command ? { command: error.command } : {}),
-        copy: {
-          report: errorDetails([
-            ["Error", error.message],
-            ...(error.title ? [["Title", error.title] as const] : []),
-            ...(error.details ?? []),
-            ["Platform", bridge().platform],
-            ["Time", new Date(error.atMs).toISOString()],
-          ]),
-        },
-        atMs: error.atMs,
-        canRetry: error.retry !== null,
-        ...(error.retryBusy ? { retryBusy: true } : {}),
-        ...(error.retryStays ? { retryStays: true } : {}),
-        ...(error.lead ? { lead: error.lead } : {}),
-        ...(error.action ? { actionLabel: error.action.label } : {}),
-        ...(error.action?.additional
-          ? { additionalActionLabels: error.action.additional.map((action) => action.label) }
-          : {}),
-        seen: error.seen,
-        ...(error.target ? { target: error.target } : {}),
-      })),
+    () => noticeRows(shellErrors, { kind: "none" }, bridge().platform),
     [shellErrors],
   );
   const reportsRow = shellErrors.find((error) => error.kind === "reports");
@@ -144,6 +116,16 @@ export function useConnectionNotices() {
 
 const NOOP = () => undefined;
 
+type ConnectionNoticeOwner = ReturnType<typeof useConnectionNotices>;
+const ConnectionNoticeOwnerContext = createContext<ConnectionNoticeOwner | null>(null);
+
+/** The owner of the NoticeSurface above, for a part that files rows of its own. Throws outside one. */
+export function useConnectionNoticeOwner(): ConnectionNoticeOwner {
+  const owner = useContext(ConnectionNoticeOwnerContext);
+  if (!owner) throw new Error("useConnectionNoticeOwner needs a NoticeSurface above it.");
+  return owner;
+}
+
 /**
  * A notice owner for a screen with none above it, such as the one dohc shows
  * when it cannot read its workspace list. A copy that fails there still
@@ -153,25 +135,24 @@ export function StandaloneNotices(props: { children: ReactNode }) {
   return <NoticeSurface owner={useConnectionNotices()}>{props.children}</NoticeSurface>;
 }
 
-export function NoticeSurface(props: {
-  owner: ReturnType<typeof useConnectionNotices>;
-  children: ReactNode;
-}) {
+export function NoticeSurface(props: { owner: ConnectionNoticeOwner; children: ReactNode }) {
   const own = props.owner;
   return (
-    <ShellErrorReporter.Provider value={own.reportFailure}>
-      <ShellNoticeClear.Provider value={own.clearIdentity}>
-        {props.children}
-        <ConnectionNotices
-          notices={own.notices}
-          reportFailure={own.reportFailure}
-          onRetry={own.retryNotice}
-          onAction={own.runNoticeAction}
-          onHide={own.hideNotice}
-          onDismiss={own.dismissNotice}
-        />
-      </ShellNoticeClear.Provider>
-    </ShellErrorReporter.Provider>
+    <ConnectionNoticeOwnerContext.Provider value={own}>
+      <ShellErrorReporter.Provider value={own.reportFailure}>
+        <ShellNoticeClear.Provider value={own.clearIdentity}>
+          {props.children}
+          <ConnectionNotices
+            notices={own.notices}
+            reportFailure={own.reportFailure}
+            onRetry={own.retryNotice}
+            onAction={own.runNoticeAction}
+            onHide={own.hideNotice}
+            onDismiss={own.dismissNotice}
+          />
+        </ShellNoticeClear.Provider>
+      </ShellErrorReporter.Provider>
+    </ConnectionNoticeOwnerContext.Provider>
   );
 }
 

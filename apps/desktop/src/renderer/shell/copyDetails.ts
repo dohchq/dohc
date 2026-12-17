@@ -35,6 +35,7 @@ export function shellNoticeFields(notice: {
   tone?: string;
   message: string;
   title?: string;
+  command?: string;
   paths?: readonly string[];
   rows?: readonly string[];
   details?: ReadonlyArray<ErrorDetailField>;
@@ -46,6 +47,7 @@ export function shellNoticeFields(notice: {
           [notice.tone ? "Notice" : "Error", notice.message] as const,
           ...(notice.title ? [["Title", notice.title] as const] : []),
         ]),
+    ...(notice.command ? [["Command", notice.command, notice.command.length] as const] : []),
     ...(notice.paths ?? []).map((path) => ["Path", path, path.length] as const),
     ...(notice.rows ?? []).map((row) => ["Change", row] as const),
     ...(notice.rows ? [] : (notice.details ?? [])),

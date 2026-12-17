@@ -32,10 +32,11 @@ import {
   REGISTRY_READ_RETRY_NEXT,
 } from "../workspaces/registryReadFailure";
 import { errorDetails } from "./shell/copyDetails";
-import { StandaloneNotices } from "./shell/connectionNotices";
+import { StandaloneNotices, useConnectionNoticeOwner } from "./shell/connectionNotices";
+import { useUpdateNotices } from "./shell/useWindowNotices";
 import { ShellErrorReporter, ShellNoticeClear } from "./shell/useShellError";
 import { useMenuCommandsWithoutWorkspace } from "./appMenuCommands";
-import { TitlebarUpdateButton, useDesktopUpdate, useUpdateFailureNotices } from "./UpdateButton";
+import { TitlebarUpdateButton } from "./UpdateButton";
 import { CopyButton } from "./ui/CopyButton";
 import { PathLine } from "./ui/PathLine";
 import { revealInFileManagerLabel } from "../workspaces/explorerMenu";
@@ -58,30 +59,16 @@ const SharedWorkspaceView = lazy(() =>
   import("./SharedWorkspaceView").then((module) => ({ default: module.SharedWorkspaceView })),
 );
 
-const NOOP = () => undefined;
-
 // A window with no workspace shell, for the registry error and a copy that
 // is updating access. It answers menu commands
 // itself, reports into its own notices, and offers updates in its title bar.
 function RegistryErrorTitlebar() {
-  const reportFailure = useContext(ShellErrorReporter);
-  const update = useDesktopUpdate(reportFailure);
-  useUpdateFailureNotices(
-    update,
-    "",
-    useCallback(
-      (failure: { title?: string; message: string; retry: () => void }) =>
-        reportFailure?.({
-          message: failure.title ? `${failure.title}. ${failure.message}` : failure.message,
-          retry: failure.retry,
-        }),
-      [reportFailure],
-    ),
-    NOOP,
-  );
+  const owner = useConnectionNoticeOwner();
+  const update = useUpdateNotices(null, owner);
+  const { reportFailure } = owner;
   useMenuCommandsWithoutWorkspace(
     useCallback(
-      (message: string, cause: unknown) => reportFailure?.({ message, cause }),
+      (message: string, cause: unknown) => reportFailure({ message, cause }),
       [reportFailure],
     ),
     update.run,

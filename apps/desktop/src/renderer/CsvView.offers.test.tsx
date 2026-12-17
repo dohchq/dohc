@@ -13,7 +13,15 @@ import {
 } from "./sharedLocalDocument";
 import { errorDetails } from "./shell/copyDetails";
 import { useShellError } from "./shell/useShellError";
+import type { ReportButtonError } from "./collections/useAutomationButtons";
 import { NoticeCenter } from "./workbench/NoticeCenter";
+
+// What a view's onError gets from its notice owner: no kind, and an identity
+// when the view names what failed.
+const buttonError =
+  (shell: ReturnType<typeof useShellError>): ReportButtonError =>
+  (fallback, error, retry, identity) =>
+    shell.reportShellError(fallback, error, retry, undefined, identity);
 
 type ImportResult = Awaited<ReturnType<DohcDesktopBridge["importToDatabase"]>>;
 type UndoResult = Awaited<ReturnType<DohcDesktopBridge["undoDatabaseImport"]>>;
@@ -107,7 +115,7 @@ function renderCsv(overrides: Partial<ComponentProps<typeof CsvView>> = {}, body
           {...csvFile("data.csv", body)}
           onOpenPath={onOpenPath}
           onClosePath={onClosePath}
-          onError={shell.reportButtonError}
+          onError={buttonError(shell)}
           onNotice={shell.showSuccessNotice}
           {...overrides}
         />
@@ -197,7 +205,7 @@ describe("the CSV offer on the preview's bound", () => {
               {...file}
               onOpenPath={vi.fn()}
               onClosePath={vi.fn()}
-              onError={hooks.reportButtonError}
+              onError={buttonError(hooks)}
               onNotice={hooks.showSuccessNotice}
             />
           ) : null

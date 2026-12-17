@@ -15,12 +15,9 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { ReportsPrivacyDialog } from "../settings/ReportsPrivacyDialog";
 import { ConnectionNotices, useConnectionNotices } from "../shell/connectionNotices";
 import { reportInstallationFailure } from "../shell/installationNotices";
-import { useCrashReport } from "../shell/useCrashReport";
-import { useKeptTyping } from "../shell/useKeptTyping";
 import { useStandaloneReportsNotice } from "../shell/useReportsNotice";
 import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
-import { useWorkspacePathOpenFailures } from "../shell/workspacePathOpenFailures";
-import { useDesktopUpdate, useUpdateFailureNotices } from "../UpdateButton";
+import { useWindowNotices } from "../shell/useWindowNotices";
 
 function reportCutOffPrivacySave(
   change: {
@@ -53,14 +50,11 @@ export function CanvasFirstRun(props: {
   const [pendingPrivacy, setPendingPrivacy] = useState<Partial<PrivacySettings>>({});
 
   const connectionNotices = useConnectionNotices();
-  const keptTyping = useKeptTyping(connectionNotices);
-  const crashReportNotice = useCrashReport(connectionNotices);
-  useWorkspacePathOpenFailures(null, connectionNotices.reportFailure);
-
-  const update = useDesktopUpdate(connectionNotices.reportFailure);
-  const { clearKind } = connectionNotices;
-  const clearUpdateFailure = useCallback(() => clearKind("update"), [clearKind]);
-  useUpdateFailureNotices(update, "", connectionNotices.reportFailure, clearUpdateFailure);
+  const {
+    update,
+    crash: crashReportNotice,
+    keptTyping,
+  } = useWindowNotices(null, connectionNotices);
 
   const openExisting = useCallback(async () => {
     const workspace = await openExistingFolder((cause, folder) =>

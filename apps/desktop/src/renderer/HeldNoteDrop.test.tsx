@@ -6,7 +6,15 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { HeldNoteChangeResult } from "../ipc/bridgeContract";
 import { HeldNoteDrop } from "./HeldNoteDrop";
 import { useShellError } from "./shell/useShellError";
+import type { ReportButtonError } from "./collections/useAutomationButtons";
 import { NoticeCenter, WorkspaceErrorToast } from "./workbench/NoticeCenter";
+
+// What a view's onError gets from its notice owner: no kind, and an identity
+// when the view names what failed.
+const buttonError =
+  (shell: ReturnType<typeof useShellError>): ReportButtonError =>
+  (fallback, error, retry, identity) =>
+    shell.reportShellError(fallback, error, retry, undefined, identity);
 
 const heldNoteChange = vi.hoisted(() => vi.fn());
 vi.mock("./bridge", () => ({ bridge: () => ({ heldNoteChange }) }));
@@ -33,7 +41,7 @@ function Harness() {
         <HeldNoteDrop
           workspaceId="workspace"
           path="note.md"
-          onError={notices.reportButtonError}
+          onError={buttonError(notices)}
           onNotice={(message, undo) => {
             setHeld(false);
             notices.showSuccessNotice(message, undo);
@@ -121,7 +129,7 @@ it("keeps a refused Drop in Notices after its toast closes and retries with a ne
     const notices = useShellError("workspace");
     return (
       <>
-        <HeldNoteDrop workspaceId="workspace" path="note.md" onError={notices.reportButtonError} />
+        <HeldNoteDrop workspaceId="workspace" path="note.md" onError={buttonError(notices)} />
         <NoticeCenter
           workspaceId="workspace"
           activeAgentRun={null}
