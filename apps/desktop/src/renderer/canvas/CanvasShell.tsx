@@ -84,7 +84,13 @@ import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "../WorkspaceOpenFailure";
 import { ShellNoticeClear } from "../shell/useShellError";
-import { addNoticeIdentity, sourceName, useCanvasReport, widgetHeading } from "./canvasReport";
+import {
+  addNoticeIdentity,
+  sourceName,
+  useCanvasReport,
+  useSourcesOpening,
+  widgetHeading,
+} from "./canvasReport";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -697,6 +703,7 @@ function Desk({
     key: references.join(","),
     load: () => resolveCards(workspaceId, references, sources.current),
   });
+  const opening = useSourcesOpening(references.join(","), lookup);
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
     // answer replaces the entire cache, including unavailable references.
@@ -1893,7 +1900,7 @@ function Desk({
                   return (
                     <span className="cv-heading">
                       <LockKeyhole size={16} />
-                      <span>{lookup.pending ? "Opening…" : "Unavailable"}</span>
+                      <span>{opening ? "Opening…" : "Unavailable"}</span>
                     </span>
                   );
                 const Icon =
@@ -1930,7 +1937,7 @@ function Desk({
                 if (!source)
                   return (
                     <div className="cv-empty">
-                      {lookup.pending ? (
+                      {opening ? (
                         "Opening…"
                       ) : (
                         <>

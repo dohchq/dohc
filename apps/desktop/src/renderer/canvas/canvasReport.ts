@@ -1,4 +1,4 @@
-import { useCallback, useContext } from "react";
+import { useCallback, useContext, useState } from "react";
 import { withErrorWords } from "../../ipc/errorWords";
 import { basenameOf } from "../path";
 import { ShellErrorReporter } from "../shell/useShellError";
@@ -44,4 +44,22 @@ export function addNoticeIdentity(canvas: string, source: Source): string {
     return `canvas-add:${canvas}:${source.kind}`;
   const table = source.kind === "table" ? `#${source.tableId}` : "";
   return `canvas-add:${canvas}:${source.kind}:${source.path}${table}`;
+}
+
+/**
+ * Whether a widget without a source is still opening. The first answer after the
+ * widgets change can miss a source that is still loading, so a missing widget
+ * says Unavailable only once a later answer misses it too, or the lookup fails.
+ */
+export function useSourcesOpening(
+  key: string,
+  lookup: { value: unknown; pending: boolean; error: unknown },
+) {
+  const [first, setFirst] = useState<{ key: string; value: unknown }>({ key, value: undefined });
+  if (first.key !== key || (first.value === undefined && lookup.value !== undefined))
+    setFirst({ key, value: lookup.value });
+  return (
+    lookup.pending ||
+    (lookup.error === null && lookup.value !== undefined && lookup.value === first.value)
+  );
 }
