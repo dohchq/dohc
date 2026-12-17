@@ -24,7 +24,7 @@ import {
   type WriteRefusal,
 } from "../server/phoneCollections";
 import { cachedList, views, type ReadCache, type ReadProblem } from "../server/workspaceData";
-import { supportsSort } from "./collectionFields";
+import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 
 // The open workspace's transactional Collections, and the one Collection on screen. The list is kept in the read
 // cache with the workspace's views. Each Collection opened stays in memory, so opening it again shows it at once while
@@ -505,7 +505,7 @@ export function createWorkspaceCollections(
         activeSort =
           table &&
           now.sort &&
-          table.fields.some((f) => f.fieldId === now.sort!.fieldId && supportsSort(f))
+          table.fields.some((f) => f.fieldId === now.sort!.fieldId && supportsDatasetSort(f))
             ? now.sort
             : null;
         sameSort = activeSort === now.sort;

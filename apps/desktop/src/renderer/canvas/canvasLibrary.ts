@@ -1,3 +1,4 @@
+import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { datasetColumnFields } from "@dohc/security-contract/dataset";
 import { collectionsRefusalError } from "../../ipc/errorWords";
@@ -5,7 +6,6 @@ import { bridge } from "../bridge";
 import { dirnameOf } from "../path";
 import {
   isGeneratedRecordIdField,
-  supportsSort,
   tableRead,
   type TransactionalField,
 } from "../transactionalCollectionModel";
@@ -67,7 +67,7 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
             (field) =>
               read.fieldIds.includes(field.fieldId) &&
               !isGeneratedRecordIdField(field) &&
-              supportsSort(field),
+              supportsDatasetSort(field),
           ),
         });
       }

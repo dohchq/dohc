@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { COLLECTION_ICON_MAX_LENGTH } from "@dohc/workspace-contracts/collection";
 import { datasetColumnFields, type DatasetDescription } from "@dohc/security-contract/dataset";
-import { inputProblem, supportsSort } from "./transactionalCollectionModel";
+import { inputProblem } from "./transactionalCollectionModel";
+import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { bridge } from "./bridge";
 
 const id = z.string().uuid();
@@ -53,7 +54,8 @@ export function validateTableView(
   );
   if (view.kind === "board") {
     const field = fields.find((field) => field.fieldId === view.groupBy);
-    if (!field || !supportsSort(field)) throw Error("Choose a readable field to group this board.");
+    if (!field || !supportsDatasetSort(field))
+      throw Error("Choose a readable field to group this board.");
   }
   for (const filter of view.filters) {
     const field = fields.find((field) => field.fieldId === filter.fieldId);
@@ -77,7 +79,7 @@ export function validateTableView(
   }
   if (view.sort) {
     const field = fields.find((field) => field.fieldId === view.sort!.fieldId);
-    if (!field || !supportsSort(field))
+    if (!field || !supportsDatasetSort(field))
       throw Error("This view sorts a field you cannot use. Edit the view before opening it.");
   }
 }

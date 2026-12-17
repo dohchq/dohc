@@ -1,6 +1,6 @@
 import { collectionWords } from "@dohc/interface-words/collections";
-import { compareCodePoints } from "@dohc/workspace-contracts/chat-order";
 import type { FieldDefinition, ViewSort } from "@dohc/workspace-contracts/collection";
+import { compareDocumentRecords } from "@dohc/workspace-contracts/document-views";
 import type { RecordValue } from "../server/phoneCollections";
 import type {
   DocumentCollectionRecord,
@@ -94,35 +94,12 @@ export function splitRelation(
   return { linked, unlinked };
 }
 
-const valueKinds = ["undefined", "null", "boolean", "number", "string", "array", "object"];
-const valueKind = (value: RecordValue | undefined) =>
-  valueKinds.indexOf(value === null ? "null" : Array.isArray(value) ? "array" : typeof value);
-
-function compareSavedValues(a: RecordValue | undefined, b: RecordValue | undefined): number {
-  if (a === b) return 0;
-  const kind = valueKind(a) - valueKind(b);
-  if (kind) return kind;
-  if (typeof a === "number" || typeof a === "boolean") return Number(a) - Number(b);
-  if (typeof a === "string" && typeof b === "string") return compareCodePoints(a, b);
-  return compareCodePoints(JSON.stringify(a), JSON.stringify(b));
-}
-
-/** The desktop query breaks ties by path. The phone keeps one record per path. */
-export function sortViewRecords(
+/** The records in a saved view's order, as the desktop's query gives them. */
+export const sortViewRecords = (
   records: readonly DocumentCollectionRecord[],
   sort: readonly ViewSort[],
-): readonly DocumentCollectionRecord[] {
-  if (!sort.length) return records;
-  return [...records].sort((a, b) => {
-    for (const { field, direction } of sort) {
-      const x = Object.hasOwn(a.values, field) ? a.values[field] : undefined;
-      const y = Object.hasOwn(b.values, field) ? b.values[field] : undefined;
-      const order = compareSavedValues(x, y);
-      if (order) return direction === "asc" ? order : -order;
-    }
-    return compareCodePoints(a.path, b.path);
-  });
-}
+): readonly DocumentCollectionRecord[] =>
+  sort.length ? [...records].sort((a, b) => compareDocumentRecords(a, b, sort)) : records;
 
 function compareValues(a: RecordValue, b: RecordValue): number {
   if (typeof a === "number" && typeof b === "number") return a - b;
