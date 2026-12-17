@@ -19,6 +19,7 @@ import {
   removeLiveDraft,
   removeLiveDraftCopies,
   removeWorkspaceLiveDrafts,
+  workspaceDraftStore,
 } from "./liveDraftRecovery";
 import {
   readTypingCheckpoints,
@@ -444,6 +445,55 @@ it("keeps a draft written again while an older write's removal waits", async () 
   expect(
     (await listLiveDraftRecovery(directory, "workspace")).map((record) => record.text),
   ).toEqual(["kept"]);
+});
+
+// The checkpoint calls main gives each capture. Typing recovery hears each
+// write that lands or fails, and the engine recording the typing. The
+// synchronous write runs while the OS ends the session and stays silent. Only
+// the checkpoint exactly as written retires, so a newer write stays.
+it("tells typing recovery which checkpoint writes landed or failed, and retires only the one written", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "dohc-draft-store-typing-"));
+  directories.push(directory);
+  const heard: string[] = [];
+  const store = workspaceDraftStore(directory, "workspace", () => heard.push("drafts"), {
+    resolved: (path) => heard.push(`resolved ${path}`),
+    failed: (path, error) => heard.push(`failed ${path}: ${(error as Error).message}`),
+  });
+  const update = Buffer.from(new Uint8Array([0, 0])).toString("base64");
+  const checkpoint = (text: string): OutageTypingCheckpoint => ({
+    version: 2,
+    checkpointId: "session",
+    workspaceId: "workspace",
+    versionId: "main",
+    objectId: "object",
+    path: "a.txt",
+    expectedClaimId: null,
+    expectedStateVectorSha256: "a".repeat(64),
+    expectedDiskSha256: null,
+    text,
+    updateBase64: update,
+    admittedBaseBase64: update,
+    updates: [],
+  });
+
+  await store.writeTypingCheckpoint(checkpoint("first"));
+  store.onTypingCheckpointRecovered("a.txt");
+  expect(heard).toEqual(["resolved a.txt", "resolved a.txt"]);
+
+  vi.mocked(writeFile).mockRejectedValueOnce(new Error("disk full"));
+  await expect(store.writeTypingCheckpoint(checkpoint("refused"))).rejects.toThrow("disk full");
+  expect(heard.at(-1)).toBe("failed a.txt: disk full");
+
+  store.writeTypingCheckpointSync(checkpoint("at session end"));
+  expect(heard).toHaveLength(3);
+  const texts = async () =>
+    (await readTypingCheckpoints(directory, "workspace")).map((row) => row.checkpoint.text);
+  expect(await texts()).toEqual(["at session end"]);
+
+  await store.retireTypingCheckpoint(checkpoint("first"));
+  expect(await texts()).toEqual(["at session end"]);
+  await store.retireTypingCheckpoint(checkpoint("at session end"));
+  expect(await texts()).toEqual([]);
 });
 
 function deferredVoid() {
