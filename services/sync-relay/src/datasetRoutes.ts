@@ -588,7 +588,19 @@ export function createDatasetRoutes(
           return host.deletePreview(auth, { ...scope, ...page });
         }
         if (route.action === "lifecycle") return host.lifecycle(auth, { ...scope, ...page });
-        if (route.action === "artifacts") return host.approvedArtifacts(auth, scope);
+        if (route.action === "artifacts") {
+          try {
+            return host.approvedArtifacts(auth, scope);
+          } catch (error) {
+            // A Collection this server never held is new to it, as the desktop's staging reads a 404.
+            if (
+              error instanceof JournalError &&
+              error.message === "This Collection is not set up yet."
+            )
+              throw notFound();
+            throw error;
+          }
+        }
         if (route.action === "approval") return host.approval(auth, scope);
         if (route.action === "confirm-approval") {
           const body = record(raw, ["revisionSha256"]);
