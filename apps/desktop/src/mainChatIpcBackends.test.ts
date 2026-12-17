@@ -1,27 +1,12 @@
 import { type Request, type Response } from "@dohc/workspace-engine-client";
-import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
+import { ChatsLoopbackEngine, ScriptedTransport } from "@dohc/workspace-engine-client/testing";
 import { describe, expect, it, vi } from "vitest";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { createDesktopLinkedChatStore } from "./workspaces/liveLinkedChatStore";
 import { createTestScratch } from "./workspaces/testTemp";
 
 function loopbackClient(engine: ChatsLoopbackEngine) {
-  const requests: Request[] = [];
-  return {
-    requests,
-    close() {},
-    async sendRequest(request: Request): Promise<Response> {
-      requests.push(request);
-      if (request.method === "workspace.open") {
-        const workspaceId = (request.params as { workspaceId: string }).workspaceId;
-        return { id: request.id, result: { workspace: workspaceId } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      return await engine.sendRequest(request);
-    },
-  };
+  return new ScriptedTransport(engine, { openWorkspaces: true });
 }
 
 describe("desktop linked chat factory", () => {
@@ -114,7 +99,7 @@ describe("desktop linked chat factory", () => {
     const engine = new ChatsLoopbackEngine();
     const firstBaseClient = loopbackClient(engine);
     const replacementClient = loopbackClient(engine);
-    let currentClient: ReturnType<typeof loopbackClient>;
+    let currentClient: Pick<ScriptedTransport, "close" | "sendRequest">;
     let failRead = false;
     let failedReadAttempts = 0;
     const firstClient = {
@@ -166,7 +151,7 @@ describe("desktop linked chat factory", () => {
     const writeEngine = new ChatsLoopbackEngine();
     const writeFirstBaseClient = loopbackClient(writeEngine);
     const writeReplacementClient = loopbackClient(writeEngine);
-    let currentWriteClient: ReturnType<typeof loopbackClient>;
+    let currentWriteClient: Pick<ScriptedTransport, "close" | "sendRequest">;
     const writeFirstClient = {
       requests: writeFirstBaseClient.requests,
       close: () => writeFirstBaseClient.close(),

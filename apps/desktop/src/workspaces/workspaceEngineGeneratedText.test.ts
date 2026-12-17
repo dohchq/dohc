@@ -1,6 +1,7 @@
 import { CHATS_METHOD, VERSIONED_METHOD, type Request } from "@dohc/workspace-engine-client";
 import {
   ChatsLoopbackEngine,
+  ScriptedTransport,
   VersionedLoopbackEngine,
 } from "@dohc/workspace-engine-client/testing";
 import { MAX_DESKTOP_CAPTURE_TEXT_BYTES } from "@dohc/workspace-engine-client/limits";
@@ -90,19 +91,7 @@ function makeChats(
   seed: (request: Omit<Request, "id" | "workspace">) => Promise<void>;
 } {
   const loopback = new ChatsLoopbackEngine();
-  const client = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request) {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: workspaceId } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      return await loopback.sendRequest(request);
-    },
-  };
+  const client = new ScriptedTransport(loopback, { openWorkspaces: true });
   const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
   const store = createLiveLinkedChatStore({ workspaceId, rootPath }, sessions);
   let nextRequestId = 1;

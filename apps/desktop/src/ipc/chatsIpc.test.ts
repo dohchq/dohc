@@ -10,7 +10,7 @@ import {
   type CliWorkspaceContext,
 } from "../cli/cliServer";
 import { CHATS_STOPPED, chatOperations } from "./chatOperations";
-import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
+import { ChatsLoopbackEngine, ScriptedTransport } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { createDesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 import { createTestScratch, createTestScratchSync } from "../workspaces/testTemp";
@@ -1022,18 +1022,7 @@ describe("marking a question answered with a reply that saved", () => {
       rootPath: await createTestScratch("dohc-ipc-answer-"),
     };
     const engine = new ChatsLoopbackEngine();
-    const client = {
-      close() {},
-      async sendRequest(
-        request: import("@dohc/workspace-engine-client").Request,
-      ): Promise<import("@dohc/workspace-engine-client").Response> {
-        if (request.method === "workspace.open")
-          return { id: request.id, result: { workspace: workspace.workspaceId } };
-        if (request.method === "workspace.close")
-          return { id: request.id, result: { closed: true } };
-        return engine.sendRequest(request);
-      },
-    };
+    const client = new ScriptedTransport(engine, { openWorkspaces: true });
     const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
     const store = createDesktopLinkedChatStore(workspace, { sessions });
     try {

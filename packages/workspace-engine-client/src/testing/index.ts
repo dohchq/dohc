@@ -8,3 +8,4 @@ export {
 } from "./versionedLoopbackEngine";
 export { ChatsLoopbackEngine } from "./chatsLoopbackEngine";
 export { YdocLoopbackEngine } from "./ydocLoopbackEngine";
+export { ScriptedTransport } from "./scriptedTransport";

@@ -530,6 +530,72 @@
           }
         }
       ]
+    },
+    {
+      "name": "only the relay writes a link author",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "thread-2",
+            "messageId": "thread-2-message",
+            "authorKind": "link",
+            "authorDisplayName": "Guest",
+            "body": "Hi"
+          },
+          "expect": {
+            "error": "only the relay writes a link message"
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-2",
+            "authorKind": "link",
+            "authorDisplayName": "Guest",
+            "body": "Hi"
+          },
+          "expect": {
+            "error": "only the relay writes a link message"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a message author is a person, an agent or an automation",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "thread-2",
+            "messageId": "thread-2-message",
+            "authorKind": "robot",
+            "authorDisplayName": "Guest",
+            "body": "Hi"
+          },
+          "expect": {
+            "error": "unknown chat actor kind"
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "thread-1",
+            "messageId": "message-2",
+            "authorKind": "robot",
+            "authorDisplayName": "Guest",
+            "body": "Hi"
+          },
+          "expect": {
+            "error": "unknown chat actor kind"
+          }
+        }
+      ]
     }
   ]
 }

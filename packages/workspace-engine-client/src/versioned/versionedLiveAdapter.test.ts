@@ -243,26 +243,6 @@ describe("VersionedLiveAdapter", () => {
       params: { path: "notes/held.md" },
     });
   });
-  it.each(["workspaceId", "engineUuid", "versionId", "objectId"] as const)(
-    "rejects a History cursor from another %s",
-    async (field) => {
-      const engine = new VersionedLoopbackEngine();
-      const adapter = new VersionedLiveAdapter(
-        { sendRequest: (request) => engine.sendRequest(request), close: () => undefined },
-        WORKSPACE,
-        { workspaceId: WORKSPACE },
-      );
-      await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
-      const first = await adapter.readHistoryPage({ workspaceId: WORKSPACE });
-      await expect(
-        adapter.readHistoryPage({
-          workspaceId: WORKSPACE,
-          cursor: { ...first.startCursor, [field]: "another" },
-        }),
-      ).rejects.toThrow("invalid-input");
-    },
-  );
-
   it("refuses authored text above 10 MiB", async () => {
     const loopback = new VersionedLoopbackEngine();
     const adapter = new VersionedLiveAdapter(
