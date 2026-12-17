@@ -519,12 +519,12 @@ function renderMembers(result: CliResultByVerb["members"]): string {
             const display = lineSafe(path) || "/";
             const detail =
               reason === "duplicate-marker"
-                ? `duplicate .dohc-access files (run dohc members remove-folder-marker ${display})`
+                ? "duplicate .dohc-access files — remove with `dohc members remove-folder-marker <folder>` (removing may restore member visibility)"
                 : reason === "unreadable-marker"
-                  ? `unreadable .dohc-access file (run dohc members remove-folder-marker ${display})`
+                  ? "unreadable .dohc-access file — remove with `dohc members remove-folder-marker <folder>` (removing may restore member visibility)"
                   : reason === "unknown-rule"
-                    ? `unknown rule in .dohc-access (run dohc members remove-folder-marker ${display})`
-                    : "two active rules conflict on this folder (clear one rule)";
+                    ? "unknown rule in .dohc-access — remove with `dohc members remove-folder-marker <folder>` (removing may restore member visibility)"
+                    : "two active rules conflict on this folder — clear one rule";
             return `  ${display} · ${detail}`;
           }),
         ]

@@ -1,4 +1,4 @@
-import { accessRuleFolder, isFolderMarkerPath } from "@dohc/security-contract/access-rules";
+import { levelAtPath } from "@dohc/security-contract/listed-reach";
 import { shareSenderLabel } from "@dohc/security-contract/share-labels";
 import { RefreshCw } from "lucide-react";
 import {
@@ -378,13 +378,15 @@ function View(props: SharedWorkspaceViewProps) {
   refreshRef.current = refreshShareView;
 
   const onVerified = (result: CheckSharedViewAccessResult) => {
-    if (result.status === "current" && result.access === "edit") setEditVerified((n) => n + 1);
+    const keepsFolderEdit =
+      membership && view.canSendChanges === true && result.access === view.access;
+    if (result.status === "current" && (result.access === "edit" || keepsFolderEdit)) {
+      setEditVerified((n) => n + 1);
+    }
     const lost =
       result.status === "ended" ||
       result.status === "needs-reopen" ||
-      (result.access !== undefined &&
-        result.access !== "edit" &&
-        !(membership && view.canSendChanges === true && result.access === view.access));
+      (result.access !== undefined && result.access !== "edit" && !keepsFolderEdit);
     if (lost)
       setCollectionFieldWriteAccess(
         workspaceId,
@@ -434,17 +436,22 @@ function View(props: SharedWorkspaceViewProps) {
 
   const granter = shareSenderLabel(view.sharerName, view.granterEmail);
   const [shareChangesSubmitting, setShareChangesSubmitting] = useState(false);
+  const submittingShareChangesRef = useRef(false);
   const [shareChangesSkipped, setShareChangesSkipped] = useState<{
     outsideShare: number;
     morePending: boolean;
   } | null>(null);
+  useEffect(() => {
+    if (ended || !canSendChanges) setShareChangesSkipped(null);
+  }, [ended, canSendChanges]);
   const sendShareChangesRef = useRef<() => Promise<void>>(async () => undefined);
   const sendShareChanges = useCallback(async () => {
-    if (admission.superseded) return;
+    if (admission.superseded || submittingShareChangesRef.current) return;
     if (!canSendChanges) {
       reportShellError(refusal, new Error(refusal));
       return;
     }
+    submittingShareChangesRef.current = true;
     setShareChangesSubmitting(true);
     try {
       const result = await bridge().submitShareChanges({ workspaceId });
@@ -502,6 +509,7 @@ function View(props: SharedWorkspaceViewProps) {
       void checkShareAccess();
       reportShellError("dohc could not send your changes.", error);
     } finally {
+      submittingShareChangesRef.current = false;
       if (!admission.superseded) setShareChangesSubmitting(false);
     }
   }, [
@@ -740,21 +748,25 @@ function View(props: SharedWorkspaceViewProps) {
     }),
     [version, reopenKey, epoch, editVerified],
   );
+  // Before any Collection control can queue a write. Keep this tied to
+  // workspace-wide write reach (`canSendChanges`), never the currently selected
+  // file, so clicking a read-only file never cancels queued edits in another
+  // editable Collection.
+  useLayoutEffect(() => {
+    setCollectionFieldWriteAccess(workspaceId, canSendChanges ? null : refusal);
+  }, [workspaceId, canSendChanges, refusal]);
+  const rootWritable =
+    !damaged &&
+    !ended &&
+    !editingNotReady &&
+    !otherAccount &&
+    !accountUnverified &&
+    (view.fileLevels && !learnedChangedAccess ? view.fileLevels.rootLevel === "edit" : writable);
   const pathWritable = useCallback(
     (path: string): boolean => {
       if (damaged || ended || editingNotReady || otherAccount || accountUnverified) return false;
       if (view.fileLevels && !learnedChangedAccess) {
-        if (isFolderMarkerPath(path)) return false;
-        const listed = new Map(view.fileLevels.folders.map((entry) => [entry.path, entry.level]));
-        for (
-          let folder = accessRuleFolder(path);
-          folder !== "";
-          folder = accessRuleFolder(folder)
-        ) {
-          const level = listed.get(folder);
-          if (level !== undefined) return level === "edit";
-        }
-        return view.fileLevels.rootLevel === "edit";
+        return levelAtPath(view.fileLevels, path) === "edit";
       }
       return writable;
     },
@@ -769,12 +781,9 @@ function View(props: SharedWorkspaceViewProps) {
       writable,
     ],
   );
-  const selectedWritable = selected ? pathWritable(selected) : writable;
-  // Before any Collection control can queue a write. A view that unmounts keeps
-  // its refusal: a later view of this workspace sets it again on open.
-  useLayoutEffect(() => {
-    setCollectionFieldWriteAccess(workspaceId, selectedWritable ? null : refusal);
-  }, [workspaceId, selectedWritable, refusal]);
+  const selectedWritable = selected ? pathWritable(selected) : rootWritable;
+  const selectedRefusal =
+    canSendChanges && !selectedWritable ? "This folder is view-only." : refusal;
   const allows = selected
     ? pathAllows({ shareView: true, shareViewWritable: selectedWritable }, selected)
     : null;
@@ -803,8 +812,8 @@ function View(props: SharedWorkspaceViewProps) {
     onRefreshFiles: reloadFiles,
     report,
     isShareView: true,
-    shareViewWritable: selected ? selectedWritable : canSendChanges,
-    shareWriteRefusal: refusal,
+    shareViewWritable: selectedWritable,
+    shareWriteRefusal: selectedRefusal,
     checkShareAccess,
   });
 

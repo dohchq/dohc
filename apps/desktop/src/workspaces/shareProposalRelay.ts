@@ -46,14 +46,19 @@ async function relayFetch(
   return (await response.json()) as unknown;
 }
 
-async function liveFileRefusal(response: Response): Promise<Error> {
+async function proposalSettleRefusal(response: Response): Promise<Error> {
   const body = (await response.json().catch(() => null)) as {
     code?: unknown;
     error?: unknown;
   } | null;
-  return body?.code === "proposal-file-live" && typeof body.error === "string"
-    ? new Error(body.error)
-    : new Error(`Proposal request failed (${response.status})`);
+  if (
+    typeof body?.error === "string" &&
+    body.error.length > 0 &&
+    (body.code === "proposal-file-live" || body.code === "bad_request" || response.status === 400)
+  ) {
+    return new Error(body.error);
+  }
+  return new Error(`Proposal request failed (${response.status})`);
 }
 
 function record(value: unknown, at: string): Record<string, unknown> {
@@ -343,7 +348,7 @@ export async function settleShareProposal(input: {
         input.proposalId,
       )}/${routeSuffix}`,
       init,
-      { 409: liveFileRefusal },
+      { 400: proposalSettleRefusal, 409: proposalSettleRefusal },
     );
     return parseSettlement(body, `${routeSuffix} response`, input.proposalId);
   } catch (error) {

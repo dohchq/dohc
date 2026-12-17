@@ -1,3 +1,4 @@
+import { collectionCreateGroups } from "@dohc/security-contract/share-proposal-bound";
 import { useRequestSequence } from "../useRequestSequence";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
@@ -25,19 +26,7 @@ function operationLabel(operation: ShareProposalOperation): string {
   return operation === "delete" ? "Removed" : "Changed";
 }
 
-function parentFolderOf(path: string): string {
-  const slash = path.lastIndexOf("/");
-  return slash <= 0 ? "" : path.slice(0, slash);
-}
-
-function fileNameOf(path: string): string {
-  const slash = path.lastIndexOf("/");
-  return slash < 0 ? path : path.slice(slash + 1);
-}
-
-// Mirror the relay's atomic Collection-create rule so toggling any file of a
-// newly created Collection toggles the whole Collection together.
-function collectionCreateGroups(
+function buildCollectionCreateLookup(
   files: ReadonlyArray<ReadShareProposalChangesResult["files"][number]>,
 ): {
   groupForOp: Map<number, readonly number[]>;
@@ -45,26 +34,17 @@ function collectionCreateGroups(
 } {
   const groupForOp = new Map<number, readonly number[]>();
   const folderForOp = new Map<number, string>();
-  const createdFolders = new Set<string>();
-  for (const file of files) {
-    if (file.isNew !== true || file.operation !== "write") continue;
-    const base = fileNameOf(file.path);
-    if (base !== "dataset.json" && base !== "collection.yaml") continue;
-    const folder = parentFolderOf(file.path);
-    if (folder !== "") createdFolders.add(folder);
-  }
-  for (const folder of createdFolders) {
-    const prefix = `${folder}/`;
-    const indices = files
-      .filter(
-        (file) => file.isNew === true && file.operation === "write" && file.path.startsWith(prefix),
-      )
-      .map((file) => file.opIndex);
-    if (indices.length > 1) {
-      for (const index of indices) {
-        groupForOp.set(index, indices);
-        folderForOp.set(index, folder);
-      }
+  const groups = collectionCreateGroups(
+    files.map((file) => ({
+      opIndex: file.opIndex,
+      path: file.path,
+      isCreate: file.isNew === true && file.operation === "write",
+    })),
+  );
+  for (const group of groups) {
+    for (const index of group.opIndices) {
+      groupForOp.set(index, group.opIndices);
+      folderForOp.set(index, group.folder);
     }
   }
   return { groupForOp, folderForOp };
@@ -181,7 +161,7 @@ function ProposalFileSection(props: {
           className="dohc-focus-row flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-hover"
         >
           <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{file.path}</span>
-          {groupedCollectionFolder ? (
+          {groupedCollectionFolder !== null ? (
             <span
               data-testid="proposal-review-collection-group"
               className="shrink-0 rounded bg-panel px-1.5 py-0.5 text-[11px] text-subtle"
@@ -261,7 +241,7 @@ export function ProposalReviewDialog(props: {
     deselected: ReadonlySet<number>;
   }>({ forValue: undefined, deselected: EMPTY_OP_SET });
   const deselected = selection.forValue === read.value ? selection.deselected : EMPTY_OP_SET;
-  const { groupForOp, folderForOp } = useMemo(() => collectionCreateGroups(files), [files]);
+  const { groupForOp, folderForOp } = useMemo(() => buildCollectionCreateLookup(files), [files]);
   const toggleOp = useCallback(
     (opIndex: number) => {
       const members = groupForOp.get(opIndex) ?? [opIndex];
@@ -307,8 +287,11 @@ export function ProposalReviewDialog(props: {
         if (!liveToken.isCurrent(token)) return;
         props.onSettled();
         if (result.state === "open") {
+          // Wait for the refreshed open-file list before re-enabling controls
+          // so the dialog cannot submit stale already-accepted opIndices.
+          await read.retry();
+          if (!liveToken.isCurrent(token)) return;
           setSettling(null);
-          void read.retry();
           return;
         }
         props.onClose();
@@ -316,6 +299,9 @@ export function ProposalReviewDialog(props: {
         if (!liveToken.isCurrent(token)) return;
         setSettleError(ipcErrorMessage(error, "dohc could not record your decision."));
         setSettling(null);
+        if (decision === "accept" && !allSelected) {
+          void read.retry();
+        }
       }
     },
     [
@@ -329,8 +315,10 @@ export function ProposalReviewDialog(props: {
     ],
   );
 
+  const busy = settling !== null || read.pending;
+
   return (
-    <Overlay onClose={() => (settling ? undefined : props.onClose())}>
+    <Overlay onClose={() => (busy ? undefined : props.onClose())}>
       <div
         data-testid="proposal-review-dialog"
         role="dialog"
@@ -360,7 +348,7 @@ export function ProposalReviewDialog(props: {
                       type="checkbox"
                       data-testid="proposal-review-select-all"
                       checked={allSelected}
-                      disabled={settling !== null}
+                      disabled={busy}
                       onChange={toggleAll}
                       className="h-3.5 w-3.5 cursor-pointer accent-accent"
                     />
@@ -379,7 +367,7 @@ export function ProposalReviewDialog(props: {
                   file={file}
                   selectable={files.length > 1}
                   selected={!deselected.has(file.opIndex)}
-                  disabled={settling !== null}
+                  disabled={busy}
                   groupedCollectionFolder={folderForOp.get(file.opIndex) ?? null}
                   onToggleSelected={() => toggleOp(file.opIndex)}
                 />
@@ -414,7 +402,7 @@ export function ProposalReviewDialog(props: {
               the same act. */}
           <SecondaryButton
             data-testid="proposal-review-later"
-            disabled={settling !== null}
+            disabled={busy}
             onClick={props.onClose}
             className="mr-auto"
           >
@@ -422,14 +410,18 @@ export function ProposalReviewDialog(props: {
           </SecondaryButton>
           <SecondaryButton
             data-testid="proposal-review-decline"
-            disabled={settling !== null}
+            disabled={busy}
             onClick={() => void settle("decline")}
           >
-            {settling === "decline" ? "Declining…" : "Decline"}
+            {settling === "decline"
+              ? "Declining…"
+              : files.length > 1
+                ? "Decline all remaining"
+                : "Decline"}
           </SecondaryButton>
           <PrimaryButton
             data-testid="proposal-review-accept"
-            disabled={load.status !== "ready" || settling !== null || selectedIndices.length === 0}
+            disabled={load.status !== "ready" || busy || selectedIndices.length === 0}
             onClick={() => void settle("accept")}
           >
             {settling === "accept"

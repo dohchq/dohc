@@ -1,3 +1,4 @@
+import { collectionCreateGroups } from "@dohc/security-contract/share-proposal-bound";
 import { type StorageContext } from "./context";
 import {
   type ShareProposalOpRow,
@@ -224,16 +225,6 @@ function liveFilesMessage(path: string, count: number): string {
     : `dohc could not accept these changes because ${path} and ${count - 1} more ${count === 2 ? "file are" : "files are"} being edited live. Stop live editing for them in Live documents, then accept them.`;
 }
 
-function parentFolderOf(path: string): string {
-  const slash = path.lastIndexOf("/");
-  return slash <= 0 ? "" : path.slice(0, slash);
-}
-
-function fileNameOf(path: string): string {
-  const slash = path.lastIndexOf("/");
-  return slash < 0 ? path : path.slice(slash + 1);
-}
-
 // A new Collection (`dataset.json` or `collection.yaml` created in a proposal)
 // must be accepted together with all other new files in its folder so a
 // partial accept never lands a half-created Collection.
@@ -241,27 +232,19 @@ function assertAtomicCollectionCreateSelection(
   openOps: readonly ShareProposalOpRow[],
   selectedIndices: ReadonlySet<number>,
 ): void {
-  const createdFolders = new Set<string>();
-  for (const op of openOps) {
-    if (op.basedOnPath !== null || op.operation !== "write" || op.afterPath === null) continue;
-    const base = fileNameOf(op.afterPath);
-    if (base !== "dataset.json" && base !== "collection.yaml") continue;
-    const folder = parentFolderOf(op.afterPath);
-    if (folder !== "") createdFolders.add(folder);
-  }
-  for (const folder of createdFolders) {
-    const prefix = `${folder}/`;
-    const group = openOps.filter(
-      (op) =>
-        op.basedOnPath === null &&
-        op.operation === "write" &&
-        op.afterPath !== null &&
-        op.afterPath.startsWith(prefix),
-    );
-    const chosen = group.filter((op) => selectedIndices.has(op.opIndex));
-    if (chosen.length > 0 && chosen.length < group.length) {
+  const groups = collectionCreateGroups(
+    openOps.map((op) => ({
+      opIndex: op.opIndex,
+      path: op.afterPath,
+      isCreate: op.basedOnPath === null && op.operation === "write",
+    })),
+  );
+  for (const group of groups) {
+    const chosen = group.opIndices.filter((index) => selectedIndices.has(index));
+    if (chosen.length > 0 && chosen.length < group.opIndices.length) {
+      const location = group.folder === "" ? "the workspace root" : group.folder;
       throw badRequest(
-        `Accept all files of the new Collection in ${folder} together so it stays complete.`,
+        `Accept all files of the new Collection in ${location} together so it stays complete.`,
       );
     }
   }

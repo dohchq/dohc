@@ -15,6 +15,8 @@ import {
   isInviteLinkAction,
   type GroupRuleLevel,
   MAX_MEMBER_EMAIL_CHARS,
+  MEMBERS_INCLUDE_BROKEN_MARKERS,
+  MEMBERS_INCLUDE_HEADER,
   MESSAGE_DELETE_ID_MAX_CHARS,
   type WorkspaceJoinPreview,
   type WorkspaceJoinResult,
@@ -236,7 +238,30 @@ export function createWorkspaceMemberRoutes(options: {
     }
   };
 
-  const view = async (snapshot: WorkspaceMembersSnapshot): Promise<WorkspaceMembersView> => {
+  const wantsBrokenMarkers = (request: Request): boolean => {
+    const header = request.headers.get(MEMBERS_INCLUDE_HEADER);
+    if (
+      header !== null &&
+      header
+        .split(",")
+        .map((part) => part.trim())
+        .includes(MEMBERS_INCLUDE_BROKEN_MARKERS)
+    ) {
+      return true;
+    }
+    try {
+      return new URL(request.url).searchParams
+        .getAll("include")
+        .includes(MEMBERS_INCLUDE_BROKEN_MARKERS);
+    } catch {
+      return false;
+    }
+  };
+
+  const view = async (
+    snapshot: WorkspaceMembersSnapshot,
+    includeBrokenMarkers: boolean,
+  ): Promise<WorkspaceMembersView> => {
     const manages = snapshot.viewer.role !== "member";
     const shown = manages
       ? snapshot.members
@@ -273,7 +298,8 @@ export function createWorkspaceMemberRoutes(options: {
       })),
     );
     const url = manages ? inviteUrl(snapshot.inviteLink) : null;
-    const brokenMarkers = manages ? storage.readBrokenFolderMarkers(snapshot.workspaceId) : [];
+    const brokenMarkers =
+      manages && includeBrokenMarkers ? storage.readBrokenFolderMarkers(snapshot.workspaceId) : [];
     return {
       workspaceId: snapshot.workspaceId,
       workspaceName: snapshot.membership?.workspaceName ?? "",
@@ -299,14 +325,16 @@ export function createWorkspaceMemberRoutes(options: {
   };
 
   const respondWithView = async (
+    request: Request,
     workspaceId: string,
     userId: string,
     answer?: ShareInvitationEmailAnswer,
   ) => {
+    const includeBrokenMarkers = wantsBrokenMarkers(request);
     let snapshot = storage.members.read(workspaceId, userId);
     for (;;) {
       if (!snapshot) throw notFound();
-      const body = { ...(await view(snapshot)), ...answer };
+      const body = { ...(await view(snapshot, includeBrokenMarkers)), ...answer };
       // The account lookups wait, and the viewer's role can change meanwhile.
       // Without this check a removed or demoted admin receives emails and the invite link.
       const current = storage.members.read(workspaceId, userId);
@@ -478,7 +506,7 @@ export function createWorkspaceMemberRoutes(options: {
     if (route.route === "members") {
       if (request.method !== "GET") throw relayError("method_not_allowed");
       await options.claimPendingShares(userId, request.signal);
-      return respondWithView(route.workspaceId, userId);
+      return respondWithView(request, route.workspaceId, userId);
     }
     if (route.route === "members-group-rule") {
       if (request.method !== "PUT") throw relayError("method_not_allowed");
@@ -499,7 +527,7 @@ export function createWorkspaceMemberRoutes(options: {
       // that became hidden leaves them now.
       options.discussionActivity.wakeLog(route.workspaceId);
       options.reachChanged?.(route.workspaceId);
-      return respondWithView(route.workspaceId, userId);
+      return respondWithView(request, route.workspaceId, userId);
     }
     if (route.route === "members-workspaces") {
       if (request.method !== "GET") throw relayError("method_not_allowed");
@@ -683,7 +711,7 @@ export function createWorkspaceMemberRoutes(options: {
           browserInvitationUrl,
           beforeResend: stillInvited,
         });
-        return respondWithView(workspaceId, userId, answer);
+        return respondWithView(request, workspaceId, userId, answer);
       }
       case "members-level": {
         if (!isShareAccessValue(input.level))
@@ -700,7 +728,7 @@ export function createWorkspaceMemberRoutes(options: {
           }),
           workspaceId,
         );
-        return respondWithView(workspaceId, userId);
+        return respondWithView(request, workspaceId, userId);
       }
       case "members-role": {
         if (input.role !== "admin" && input.role !== "member")
@@ -714,7 +742,7 @@ export function createWorkspaceMemberRoutes(options: {
           }),
           workspaceId,
         );
-        return respondWithView(workspaceId, userId);
+        return respondWithView(request, workspaceId, userId);
       }
       case "members-remove":
         settle(
@@ -726,7 +754,7 @@ export function createWorkspaceMemberRoutes(options: {
           }),
           workspaceId,
         );
-        return respondWithView(workspaceId, userId);
+        return respondWithView(request, workspaceId, userId);
       case "members-let-back-in":
         settle(
           storage.members.letBackIn({
@@ -738,7 +766,7 @@ export function createWorkspaceMemberRoutes(options: {
           }),
           workspaceId,
         );
-        return respondWithView(workspaceId, userId);
+        return respondWithView(request, workspaceId, userId);
       case "members-invite-link": {
         if (!isInviteLinkAction(input.action))
           throw badRequest('action must be "turn-on", "turn-off", or "reset"');
@@ -767,14 +795,14 @@ export function createWorkspaceMemberRoutes(options: {
           workspaceId,
           false,
         );
-        return respondWithView(workspaceId, userId);
+        return respondWithView(request, workspaceId, userId);
       }
       case "members-leave":
         settle(storage.members.leave({ workspaceId, userId, nowMs }), workspaceId);
         return jsonResponse({ ok: true }, 200, { "cache-control": "no-store" });
       case "members-end":
         settle(storage.members.end({ workspaceId, actorUserId: userId, nowMs }), workspaceId);
-        return respondWithView(workspaceId, userId);
+        return respondWithView(request, workspaceId, userId);
       case "members-folder-rules": {
         const change = parseFolderRuleChange(input);
         settleFolderRule(
@@ -782,7 +810,7 @@ export function createWorkspaceMemberRoutes(options: {
           workspaceId,
           change.kind === "create" ? FOLDER_RULE_TAKEN : FOLDER_RULE_CHANGED,
         );
-        return respondWithView(workspaceId, userId);
+        return respondWithView(request, workspaceId, userId);
       }
       case "members-folder-markers":
         settleFolderRule(
@@ -794,7 +822,7 @@ export function createWorkspaceMemberRoutes(options: {
           }),
           workspaceId,
         );
-        return respondWithView(workspaceId, userId);
+        return respondWithView(request, workspaceId, userId);
     }
   };
 }

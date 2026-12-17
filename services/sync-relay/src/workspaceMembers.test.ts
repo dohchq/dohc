@@ -1334,31 +1334,43 @@ describe("folder rules", () => {
     expect((await post(h, OWNER, FOLDER_RULES, { ...change, revision: 3 })).status).toBe(404);
   });
 
-  it("surfaces brokenMarkers for owners and admins only, and omits them when healthy", async () => {
+  it("surfaces brokenMarkers for opted-in owners and admins only, keeping older clients compatible", async () => {
     const { h } = await seed();
     await invited(h, "ana");
+    const optIn = { headers: { "x-dohc-members-include": "brokenMarkers" } };
     const healthy = (await (
-      await h(request(OWNER, `/sync/${WORKSPACE}/members`))
+      await h(request(OWNER, `/sync/${WORKSPACE}/members`, optIn))
     ).json()) as WorkspaceMembersView;
     expect(healthy.brokenMarkers).toBeUndefined();
 
-    // Corrupt marker + unknown-rule marker hide both folders and surface brokenMarkers to managers.
+    // Corrupt marker + unknown-rule marker hide both folders.
     await ownerWrite(h, "bad/.dohc-access", "not-a-valid-marker");
     await ownerWrite(h, "ghost/.dohc-access", folderMarkerText(`fr_${"9".repeat(32)}`, 1));
     await ownerWrite(h, "bad/a.md", "hidden");
     await ownerWrite(h, "ghost/b.md", "hidden");
 
-    const ownerView = (await (
+    // Older clients that do not opt in never receive brokenMarkers (strict schema stays compatible).
+    const legacyOwnerView = (await (
       await h(request(OWNER, `/sync/${WORKSPACE}/members`))
+    ).json()) as WorkspaceMembersView;
+    expect(legacyOwnerView.brokenMarkers).toBeUndefined();
+
+    // Opted-in managers receive brokenMarkers via header or query param.
+    const ownerView = (await (
+      await h(request(OWNER, `/sync/${WORKSPACE}/members`, optIn))
     ).json()) as WorkspaceMembersView;
     expect(ownerView.brokenMarkers).toEqual([
       { path: "bad", reason: "unreadable-marker" },
       { path: "ghost", reason: "unknown-rule" },
     ]);
+    const ownerQueryView = (await (
+      await h(request(OWNER, `/sync/${WORKSPACE}/members?include=brokenMarkers`))
+    ).json()) as WorkspaceMembersView;
+    expect(ownerQueryView.brokenMarkers).toEqual(ownerView.brokenMarkers);
 
-    // Non-manager member never sees brokenMarkers (which name hidden folders).
+    // Non-manager member never sees brokenMarkers even when opting in.
     const memberView = (await (
-      await h(request("ana", `/sync/${WORKSPACE}/members`))
+      await h(request("ana", `/sync/${WORKSPACE}/members`, optIn))
     ).json()) as WorkspaceMembersView;
     expect(memberView.brokenMarkers).toBeUndefined();
   });

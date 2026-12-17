@@ -53,6 +53,7 @@ export function parseListedReach(value: unknown): ListedReach | null {
     if (
       typeof path !== "string" ||
       path === "" ||
+      path.length > 4096 ||
       path.split("/").some((segment) => segment === "")
     )
       return null;
@@ -95,7 +96,10 @@ export function listedGroupLevel(reach: ListedReach, channelWireId: string): Sha
  * included. Folders match exactly, as a rule applies only in exactly its own
  * folder (`folderLevel` in `accessRules.ts`).
  */
-export function listedFolderLevel(reach: ListedReach, folder: string): ShareAccess | null {
+export function listedFolderLevel(
+  reach: Pick<ListedReach, "rootLevel" | "folders">,
+  folder: string,
+): ShareAccess | null {
   const listed = new Map(reach.folders.map(({ path, level }) => [path, level]));
   for (let current = folder; current !== ""; current = accessRuleFolder(current)) {
     const level = listed.get(current);
@@ -111,7 +115,10 @@ export function listedFolderLevel(reach: ListedReach, folder: string): ShareAcce
  * so a person and an agent get the same answer. The relay still decides each
  * write.
  */
-export function levelAtPath(reach: ListedReach, path: string): ShareAccess | null {
+export function levelAtPath(
+  reach: Pick<ListedReach, "rootLevel" | "folders">,
+  path: string,
+): ShareAccess | null {
   if (isFolderMarkerPath(path)) return null;
   return listedFolderLevel(reach, accessRuleFolder(path));
 }

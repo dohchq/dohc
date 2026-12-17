@@ -103,6 +103,10 @@ export const BROKEN_FOLDER_MARKER_REASONS = [
 ] as const;
 export type BrokenFolderMarkerReason = (typeof BROKEN_FOLDER_MARKER_REASONS)[number];
 
+/** Opt-in request header/query value for receiving optional `brokenMarkers` on Members views. */
+export const MEMBERS_INCLUDE_HEADER = "x-dohc-members-include";
+export const MEMBERS_INCLUDE_BROKEN_MARKERS = "brokenMarkers";
+
 export interface WorkspaceBrokenFolderMarker {
   path: string;
   reason: BrokenFolderMarkerReason;

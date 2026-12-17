@@ -157,24 +157,13 @@ it("lets the app's move under the same rule folders go without asking", async ()
   );
 });
 
-it("skips warning across folders sharing the same rule chain, but warns on reversed order, case variants, and corrupt markers", async () => {
+it("warns conservatively across distinct marked folders, case-variant markers, and corrupt markers", async () => {
   const { rootPath } = await workspace();
-  // Same rule id in Team and TeamMirror -> no access change warning.
+  // Distinct marked folders (Team vs TeamMirror) warn conservatively even with
+  // matching marker contents because a local scan cannot prove relay bindings match.
   await expect(
     moveAccessWarning(rootPath, "Team/Plan2.md", "TeamMirror/Plan2.md"),
-  ).resolves.toBeNull();
-
-  // Reversed ordered ancestor chains: [R1, R2] vs [R2, R1] must warn.
-  await mkdir(join(rootPath, "ChainA/Inner"), { recursive: true });
-  await mkdir(join(rootPath, "ChainB/Inner"), { recursive: true });
-  await writeFile(join(rootPath, "ChainA/.dohc-access"), MARKER);
-  await writeFile(join(rootPath, "ChainA/Inner/.dohc-access"), MARKER_2);
-  await writeFile(join(rootPath, "ChainA/Inner/Note.md"), "note");
-  await writeFile(join(rootPath, "ChainB/.dohc-access"), MARKER_2);
-  await writeFile(join(rootPath, "ChainB/Inner/.dohc-access"), MARKER);
-  await expect(
-    moveAccessWarning(rootPath, "ChainA/Inner/Note.md", "ChainB/Inner/Note.md"),
-  ).resolves.toContain("Moving Note.md into Inner may change who can see it.");
+  ).resolves.toContain("Moving Plan2.md into TeamMirror may change who can see it.");
 
   // Case-variant marker (.DOHC-ACCESS) is detected.
   await mkdir(join(rootPath, "Caps"), { recursive: true });

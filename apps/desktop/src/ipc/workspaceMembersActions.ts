@@ -1,6 +1,8 @@
 import {
   FOLDER_RULE_CHANGED,
   type GroupRuleLevel,
+  MEMBERS_INCLUDE_BROKEN_MARKERS,
+  MEMBERS_INCLUDE_HEADER,
   MESSAGE_DELETE_OFFLINE,
   MESSAGE_DELETE_REFUSED,
   WORKSPACE_MEMBER_ROUTES,
@@ -177,12 +179,17 @@ export function createWorkspaceMembersActions<Workspace extends MembersWorkspace
           method: "POST" | "PUT" = "POST",
           unreachable = MEMBERS_UNREACHABLE,
         ): Promise<{ status: number; data: unknown }> => {
+          const includeHeaders = { [MEMBERS_INCLUDE_HEADER]: MEMBERS_INCLUDE_BROKEN_MARKERS };
           const init: RequestInit =
             body === undefined
-              ? { method: "GET", headers: { accept: "application/json" } }
+              ? { method: "GET", headers: { accept: "application/json", ...includeHeaders } }
               : {
                   method,
-                  headers: { accept: "application/json", "content-type": "application/json" },
+                  headers: {
+                    accept: "application/json",
+                    "content-type": "application/json",
+                    ...includeHeaders,
+                  },
                   body: JSON.stringify(body),
                 };
           let response: Response;

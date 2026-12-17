@@ -459,10 +459,10 @@ describe("dohc members", () => {
     );
     expect(result.stdout).toContain("Hidden folders (access marker problem)");
     expect(result.stdout).toContain(
-      "bad · unreadable .dohc-access file (run dohc members remove-folder-marker bad)",
+      "bad · unreadable .dohc-access file — remove with `dohc members remove-folder-marker <folder>` (removing may restore member visibility)",
     );
     expect(result.stdout).toContain(
-      "dup · duplicate .dohc-access files (run dohc members remove-folder-marker dup)",
+      "dup · duplicate .dohc-access files — remove with `dohc members remove-folder-marker <folder>` (removing may restore member visibility)",
     );
   });
 

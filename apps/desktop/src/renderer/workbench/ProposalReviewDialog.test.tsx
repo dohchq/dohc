@@ -204,6 +204,64 @@ describe("ProposalReviewDialog", () => {
     expect(onSettled).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getAllByTestId("proposal-review-file")).toHaveLength(2));
+    expect(screen.getByTestId("proposal-review-decline").textContent).toBe("Decline all remaining");
+  });
+
+  it("keeps controls disabled while refreshing remaining files after a partial accept and collapses nested Collections", async () => {
+    const user = userEvent.setup();
+    let releaseRefresh!: () => void;
+    bridgeMock.readShareProposalChanges
+      .mockResolvedValueOnce(
+        changes({
+          files: [
+            fileRow({ opIndex: 0, path: "docs/outer/collection.yaml", isNew: true }),
+            fileRow({ opIndex: 1, path: "docs/outer/inner/dataset.json", isNew: true }),
+            fileRow({ opIndex: 2, path: "docs/loose.md" }),
+          ],
+        }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseRefresh = () =>
+              resolve(
+                changes({
+                  files: [
+                    fileRow({ opIndex: 0, path: "docs/outer/collection.yaml", isNew: true }),
+                    fileRow({ opIndex: 1, path: "docs/outer/inner/dataset.json", isNew: true }),
+                  ],
+                }),
+              );
+          }),
+      );
+    bridgeMock.settleShareProposal.mockResolvedValueOnce({ state: "open", remainingOps: 2 });
+
+    renderDialog();
+    const checkboxes = await screen.findAllByTestId("proposal-review-file-select");
+    // Unchecking the nested inner Collection unchecks the outer Collection too (one disjoint group).
+    await user.click(checkboxes[1]!);
+    expect((checkboxes[0] as HTMLInputElement).checked).toBe(false);
+    expect((checkboxes[1] as HTMLInputElement).checked).toBe(false);
+    expect((checkboxes[2] as HTMLInputElement).checked).toBe(true);
+
+    await user.click(screen.getByTestId("proposal-review-accept"));
+    await waitFor(() => expect(releaseRefresh).toBeTypeOf("function"));
+    // Controls remain disabled until the refreshed list lands.
+    expect((screen.getByTestId("proposal-review-accept") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("proposal-review-decline") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect((screen.getByTestId("proposal-review-later") as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      releaseRefresh();
+    });
+    await waitFor(() => expect(screen.getAllByTestId("proposal-review-file")).toHaveLength(2));
+    await waitFor(() =>
+      expect((screen.getByTestId("proposal-review-accept") as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
   });
 
   it("states a refused decision instead of closing over it", async () => {

@@ -447,8 +447,11 @@ it("shows Send changes for Edit workspace members and folder-rule Edit members, 
   await waitFor(() => expect(screen.getByTestId("shared-view-send-changes")).toBeTruthy());
   fireEvent.click(screen.getByRole("button", { name: "Notes.md" }));
   await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
+  // Selecting a read-only file must NOT cancel workspace-wide Collection field writes.
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
   fireEvent.click(screen.getByRole("button", { name: "Plan/Board.excalidraw" }));
   await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
 });
 
 it("reports an explicit notice when a chat message activation targets a shared view", async () => {

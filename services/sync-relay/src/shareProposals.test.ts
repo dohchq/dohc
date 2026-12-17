@@ -721,4 +721,116 @@ describe("partial file acceptance (accept-selected)", () => {
       { proposalId, state: "declined", ops: 3, openOps: 0, acceptedOps: 1 },
     ]);
   });
+
+  it("groups root and nested new Collections atomically and preserves acceptedOps on withdraw", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await claimWorkspace(h);
+    const rootShare = await createShare(h, "edit", { paths: ["dataset.json", "schema.sql"] });
+    await uploadShareBlob(h, rootShare, '{"formatVersion":2}');
+    await uploadShareBlob(h, rootShare, "CREATE TABLE r (id TEXT PRIMARY KEY);");
+    const rootSent = await submit(h, rootShare, [
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "dataset.json",
+        afterBlobSha256: sha256('{"formatVersion":2}'),
+        afterByteLength: 19,
+      }),
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "schema.sql",
+        afterBlobSha256: sha256("CREATE TABLE r (id TEXT PRIMARY KEY);"),
+        afterByteLength: 38,
+      }),
+    ]);
+    const rootProposal = (await json(rootSent)).proposalId as string;
+    expect(
+      (
+        await h(
+          request(GRANTER, `/sync/${WORKSPACE}/proposals/${rootProposal}/accept-selected`, {
+            method: "POST",
+            ...jsonBody({ opIndices: [0] }),
+          }),
+        )
+      ).status,
+    ).toBe(400);
+
+    // Nested Collection creates under docs/outer + docs/outer/inner collapse to one group,
+    // while an unrelated file can be accepted and the rest withdrawn cleanly.
+    const nestedShare = await createShare(h, "edit", { paths: ["docs"] });
+    await uploadShareBlob(h, nestedShare, "name: outer\n");
+    await uploadShareBlob(h, nestedShare, '{"formatVersion":2}');
+    await uploadShareBlob(h, nestedShare, "CREATE TABLE n (id TEXT PRIMARY KEY);");
+    await uploadShareBlob(h, nestedShare, "other");
+    const nestedSent = await submit(h, nestedShare, [
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "docs/outer/collection.yaml",
+        afterBlobSha256: sha256("name: outer\n"),
+        afterByteLength: 12,
+      }),
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "docs/outer/inner/dataset.json",
+        afterBlobSha256: sha256('{"formatVersion":2}'),
+        afterByteLength: 19,
+      }),
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "docs/outer/inner/schema.sql",
+        afterBlobSha256: sha256("CREATE TABLE n (id TEXT PRIMARY KEY);"),
+        afterByteLength: 38,
+      }),
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "docs/loose.md",
+        afterBlobSha256: sha256("other"),
+        afterByteLength: 5,
+      }),
+    ]);
+    const nestedProposal = (await json(nestedSent)).proposalId as string;
+    // Selecting only the inner Collection without outer fails with 400.
+    expect(
+      (
+        await h(
+          request(GRANTER, `/sync/${WORKSPACE}/proposals/${nestedProposal}/accept-selected`, {
+            method: "POST",
+            ...jsonBody({ opIndices: [1, 2] }),
+          }),
+        )
+      ).status,
+    ).toBe(400);
+    // Accepting loose.md succeeds, then sender withdraws the rest while keeping acceptedOps === 1.
+    expect(
+      (
+        await h(
+          request(GRANTER, `/sync/${WORKSPACE}/proposals/${nestedProposal}/accept-selected`, {
+            method: "POST",
+            ...jsonBody({ opIndices: [3] }),
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await h(
+          request(RECIPIENT, `/sync/shares/${nestedShare}/proposals/${nestedProposal}/withdraw`, {
+            method: "POST",
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    const withdrawnList = await json(
+      await h(request(RECIPIENT, `/sync/shares/${nestedShare}/proposals`)),
+    );
+    expect(withdrawnList.proposals).toMatchObject([
+      { proposalId: nestedProposal, state: "withdrawn", ops: 4, openOps: 0, acceptedOps: 1 },
+    ]);
+  });
 });
