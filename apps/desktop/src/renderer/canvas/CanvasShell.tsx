@@ -124,6 +124,7 @@ import {
   restoreCard,
 } from "./canvasPlacement";
 import { beside, viewport, world } from "./stageGeometry";
+import { takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
 type CanvasActivation = {
@@ -531,9 +532,14 @@ function Desk({
   const inFlight = useRef(false);
   const navigateOnCreate = useRef(false);
   const [focusFile, setFocusFile] = useState<string>();
+  const focusHold = useRef<TypeAheadHold>(undefined);
   const focusCreatedFile = useCallback((page: PageEditor | null) => {
     setFocusFile(undefined);
+    // A note doesn't start with a space, which Markdown would have to escape.
+    const typed = takeTypeAhead(focusHold.current).replace(/^ +/, "");
     if (!page) return;
+    if (typed && page.editor.insertTypedText(typed, typed.length, "end"))
+      return page.editor.focus();
     const target = document.activeElement;
     if (!target || target === document.body) page.editor.focus("start");
   }, []);
@@ -1071,7 +1077,25 @@ function Desk({
   function context(record: CanvasRecord): CanvasContext {
     const { layout, channel } = record;
     const canvas = layout.id;
-    const open = async (input: Source | Source[], at?: Point, intent?: "reference" | "edit") => {
+    const open = async (
+      input: Source | Source[],
+      at?: Point,
+      intent?: "reference" | "edit",
+      hold?: TypeAheadHold,
+    ) => {
+      // A new note that ends up with no editor to wait for lets go of typing.
+      try {
+        await place(input, at, intent, hold);
+      } finally {
+        if (focusHold.current !== hold) takeTypeAhead(hold);
+      }
+    };
+    const place = async (
+      input: Source | Source[],
+      at: Point | undefined,
+      intent: "reference" | "edit" | undefined,
+      hold: TypeAheadHold | undefined,
+    ) => {
       const pending = Array.isArray(input) ? input : [input];
       const camera = cameraFor(canvas);
       const area = viewport({ width: window.innerWidth, height: window.innerHeight });
@@ -1110,12 +1134,14 @@ function Desk({
           placedHere.current.add(added.id);
         const focus = placed.focus;
         if (focus && selected.current === canvas) {
-          setActive(focus.id);
-          if (intent === "edit" && placed.layout !== now) {
+          // A newer note took over, and its editor takes focus.
+          if (!hold?.replaced) setActive(focus.id);
+          if (intent === "edit" && placed.layout !== now && !hold?.replaced) {
             // Library returns focus to Add. Space must not reopen it while the editor loads.
             const target = document.activeElement;
             if (target instanceof HTMLElement && target.matches(".cv-add-button")) target.blur();
             setFocusFile(focus.id);
+            focusHold.current = hold;
           }
           if (focus.reference === "room") setFocusRoom(canvas);
           setExpanded(null);

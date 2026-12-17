@@ -19,6 +19,7 @@ import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
 import { importCanvasFiles } from "./canvasImport";
+import { holdTypeAhead, takeTypeAhead } from "./typeAhead";
 import type { CanvasContext } from "./types";
 
 export const palette = ["Paper", "Mint", "Dusk", "Lakeside"] as const;
@@ -50,7 +51,10 @@ export function CanvasStyle({
   );
 }
 
+// The note opens ready to type. What is typed while it is created and loads
+// lands in it (focusCreatedFile in CanvasShell).
 export async function createMarkdown(ctx: CanvasContext) {
+  const hold = holdTypeAhead();
   const used = new Set(
     [...ctx.files.map((f) => f.path), ...ctx.folders].map((path) => path.toLowerCase()),
   );
@@ -64,13 +68,14 @@ export async function createMarkdown(ctx: CanvasContext) {
         exclusive: true,
       });
       ctx.refresh();
-      ctx.open({ kind: "file", path: file.path }, undefined, "edit");
+      ctx.open({ kind: "file", path: file.path }, undefined, "edit", hold);
       return;
     } catch (cause) {
       if (isPathTaken(cause)) {
         used.add(path.toLowerCase());
         continue;
       }
+      takeTypeAhead(hold);
       ctx.refresh();
       ctx.report("Couldn’t create a Markdown file.", cause, () => void createMarkdown(ctx));
       return;

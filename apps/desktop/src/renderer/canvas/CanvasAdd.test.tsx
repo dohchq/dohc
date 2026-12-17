@@ -396,6 +396,7 @@ it("creates a Markdown file without replacing an existing file or folder", async
       },
       undefined,
       "edit",
+      expect.anything(),
     ),
   );
   expect(api.createWorkspaceFile).toHaveBeenNthCalledWith(
