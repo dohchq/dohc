@@ -78,9 +78,13 @@ async function reviewField(page: Page, name: string) {
   await button(fields, "Review change").click();
   return page.getByRole("dialog", { name: "Review list change" });
 }
-async function approveField(page: Page, name: string) {
+// A change that touches existing records asks you to confirm you reviewed it.
+// One that only adds a field to an empty list keeps access and asks nothing.
+async function approveField(page: Page, name: string, touchesRecords = true) {
   const review = await reviewField(page, name);
-  await review.getByLabel("I reviewed this change and its effect on existing data").check();
+  const reviewed = review.getByLabel("I reviewed this change and its effect on existing data");
+  if (touchesRecords) await reviewed.check();
+  else await expect(reviewed).toHaveCount(0);
   await button(review, "Approve change").click();
   await expect(review).toBeHidden();
 }
@@ -184,7 +188,7 @@ test("canvas lists add Status to a calendar and reuse a CLI list in an attached 
     await settings(calendar, "Fields and names");
     await button(page, "+ Status").click();
     await expect(page.getByLabel("Options", { exact: true })).toHaveValue("To do, Doing, Done");
-    await approveField(page, "Status");
+    await approveField(page, "Status", false);
     await settings(calendar, "Board", "menuitemradio");
     await addCard(calendar, "New record in To do", "Pack envelopes");
     await settings(calendar, "Table", "menuitemradio");
