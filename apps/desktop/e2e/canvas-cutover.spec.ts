@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomBytes } from "node:crypto";
-import { readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Layout } from "../src/canvasLayout";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
@@ -77,6 +77,65 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await expect(restored).toHaveCSS("width", first.bounds.width + "px");
     await expect(restored.getByTestId("markdown-editor")).not.toBeFocused();
     await expect(desktop.page.getByText("Bring envelopes")).toBeVisible();
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-cutover an app added as soon as its folder appears lands, and clears its earlier failure", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { app, page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Open an existing folder").click();
+    await button("New canvas").click();
+    const appear = async (name: string) => {
+      const folder = join(workspace.rootPath, name);
+      await mkdir(folder);
+      await writeFile(join(folder, "main.ts"), 'document.body.textContent = "0";\n');
+      const manifest = { entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} };
+      await writeFile(join(folder, "app.publish.json"), JSON.stringify(manifest));
+    };
+    const add = async (name: string) => {
+      await button("Add").click();
+      await page.getByLabel("Search library").fill(name);
+      await page.getByRole("button", { name: new RegExp(`^Add .+, app, ${name}$`) }).click();
+    };
+    const apps = page.locator('[data-cv-kind="app"]');
+    // Added from the Library as soon as its folder appears, before the engine
+    // has captured it.
+    await appear("tally");
+    await add("tally");
+    await expect(apps).toHaveCount(1);
+    await expect(page.getByRole("alert").filter({ hasText: "Couldn’t add" })).toHaveCount(0);
+    // Main refuses the next app's first add once. Adding it again replaces
+    // that failure, and the app landing clears it.
+    await app.evaluate(({ ipcMain }) => {
+      type InvokeHandler = (...args: unknown[]) => unknown;
+      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, InvokeHandler> })
+        ._invokeHandlers;
+      const channel = "desktop:make-work-reference";
+      const original = handlers.get(channel);
+      if (!original) throw new Error(`main has no handler for ${channel}`);
+      let refused = false;
+      handlers.set(channel, async (...args: unknown[]) => {
+        const target = (args[1] as { target?: { kind?: string; path?: string } }).target;
+        if (!refused && target?.kind === "app" && target.path === "score") {
+          refused = true;
+          throw new Error("This item could not be found.");
+        }
+        return await original(...args);
+      });
+    });
+    await appear("score");
+    await add("score");
+    const failure = page.getByRole("alert").filter({ hasText: "Couldn’t add score" });
+    await expect(failure).toBeVisible();
+    await add("score");
+    await expect(apps).toHaveCount(2);
+    await expect(failure).toBeHidden();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

@@ -78,7 +78,7 @@ import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "../WorkspaceOpenFailure";
 import { ShellNoticeClear } from "../shell/useShellError";
-import { useCanvasReport } from "./canvasReport";
+import { addNoticeIdentity, useCanvasReport } from "./canvasReport";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -1186,14 +1186,17 @@ function Desk({
         if (!live.current) return;
         for (const [j, result] of results.entries()) {
           const source = batch[j]!;
+          const identity = addNoticeIdentity(canvas, source);
           if (result.status === "rejected") {
             report(
               "Couldn’t add " + shortName(source) + " to " + layout.title + ".",
               result.reason,
               () => void open(source, at, intent),
+              identity,
             );
             continue;
           }
+          clearReport(identity);
           sources.current.set(result.value, source);
           items.push({ source, reference: result.value });
         }

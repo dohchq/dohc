@@ -1,7 +1,7 @@
 import { useCallback, useContext } from "react";
 import { withErrorWords } from "../../ipc/errorWords";
 import { ShellErrorReporter } from "../shell/useShellError";
-import type { Report } from "./types";
+import type { Report, Source } from "./types";
 
 /**
  * How a canvas part reports a failure: a toast, and a row in Notices. The
@@ -19,4 +19,11 @@ export function useCanvasReport(): Report {
       }),
     [errors],
   );
+}
+
+/** Adding the same thing again, from Try again or the Library, replaces its failure. */
+export function addNoticeIdentity(canvas: string, source: Source): string {
+  if (source.kind === "room") return `canvas-add:${canvas}:room`;
+  const table = source.kind === "table" ? `#${source.tableId}` : "";
+  return `canvas-add:${canvas}:${source.kind}:${source.path}${table}`;
 }

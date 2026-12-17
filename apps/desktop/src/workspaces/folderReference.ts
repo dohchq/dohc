@@ -18,6 +18,20 @@ export async function missingAsNull<T>(make: () => Promise<T>): Promise<T | null
   }
 }
 
+// Import, and a Library that lists apps from disk, can run before the watcher sees
+// new files. Try a file or app once more after the engine captures them, and
+// mint references only for what it captured.
+export async function makeAfterCapture<T>(
+  target: CurrentWorkTarget,
+  make: () => Promise<T | null>,
+  capture: () => Promise<unknown>,
+): Promise<T | null> {
+  const made = await make();
+  if (made || target.kind === "data") return made;
+  await capture();
+  return await make();
+}
+
 // The CLI can infer an app or a single Collection from its folder. An explicit
 // table or record must never fall back to something else at that path.
 export async function makeFolderReference(
