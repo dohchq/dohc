@@ -82,7 +82,7 @@ import { LiveJournalAdmittedCapacityError } from "./errors";
 import { LIVE_JOURNAL_TABLE, LIVE_JOURNAL_PROVENANCE } from "./schema";
 import { snapshotHostCoordinate } from "../liveTicketInputs";
 import { readLiveHostControl } from "./hostControl";
-import { assertWorkspaceQuota } from "./workspaces";
+import { assertContentQuota } from "./accountPlans";
 import { registerLiveDeliveryEvent } from "./liveDeliveryReservations";
 import { recordAgentConnectionActionInTransaction } from "./agentConnections";
 import {
@@ -1590,7 +1590,7 @@ export function appendValidatedLiveJournal(
   );
   const charge =
     updateBytes.byteLength + (checkpointBytes?.byteLength ?? 0) + metadataBytes + provenanceBytes;
-  assertWorkspaceQuota(storage, document.workspaceId, charge);
+  assertContentQuota(storage, document.workspaceId, charge);
   onFirstWrite?.();
   const insert = storage.db
     .prepare(`INSERT INTO ${LIVE_JOURNAL_TABLE}(journal_cursor,delivery_id,update_digest,workspace_id,main_version_id,object_id,lineage_claim_id,
@@ -2092,7 +2092,7 @@ export function commitLiveUpdateJournal(
           firstWriteAttempted = true;
         },
       });
-      assertWorkspaceQuota(storage, document.workspaceId, 144);
+      assertContentQuota(storage, document.workspaceId, 144);
       storage.db
         .prepare(
           `INSERT INTO ${SETTLEMENT_CUTS}(journal_cursor,state_sha256,markdown_sha256,state_byte_length,markdown_byte_length) VALUES(?,?,?,?,?)`,
@@ -2108,7 +2108,7 @@ export function commitLiveUpdateJournal(
         const storageBytes = Buffer.byteLength(
           JSON.stringify([...documentParams(document), binding.clientId, binding.snapshot]),
         );
-        assertWorkspaceQuota(storage, document.workspaceId, storageBytes);
+        assertContentQuota(storage, document.workspaceId, storageBytes);
         storage.db
           .prepare(
             `INSERT INTO ${LIVE_AUTHOR_CLIENTS}(workspace_id,main_version_id,object_id,lineage_claim_id,client_id,author_snapshot_json,storage_bytes) VALUES (?,?,?,?,?,?,?)`,

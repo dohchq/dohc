@@ -273,7 +273,7 @@ Keep both keys out of evidence, logs, and public text.
 
 ### Choose who can sign up
 
-Drive keeps sign-up private. `drive.mjs` refuses an empty `DOHC_SIGN_UP_EMAILS` list or an invalid email address.
+Drive keeps sign-up private by default. `drive.mjs` refuses an empty `DOHC_SIGN_UP_EMAILS` list or an invalid email address unless `DOHC_DRIVE_OPEN_SIGN_UP=1` is set with `DOHC_SIGN_UP_EMAILS` empty and all three account limits (`DOHC_RELAY_ACCOUNT_QUOTA_BYTES`, `DOHC_RELAY_ACCOUNT_MAX_WORKSPACES`, `DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS`) configured.
 The server also accepts an address that has a pending share invite, as [Choose who can create an account](../how-to/self-host.md#choose-who-can-create-an-account) describes.
 
 **Approval:** Each change to `DOHC_SIGN_UP_EMAILS` needs approval.

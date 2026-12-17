@@ -56,6 +56,7 @@ const baseSettings = () => ({
   DOHC_DISK_HEARTBEAT_URL: "https://heartbeat.provider.invalid/ping/private-disk-check",
   DOHC_RELAY_SECRET_KEYS: "drive-2026:relay-secret-key-with-at-least-32-bytes",
   DOHC_RELAY_PUBLICATION_FEED_KEY: "drive-publication-feed-key-with-32-or-more-characters",
+  DOHC_RELAY_ACCOUNT_PLAN_KEY: "billing-plan-key-with-at-least-32-characters",
 });
 
 const stat = (kind, { mode = kind === "dir" ? 0o700 : 0o600, uid = 0, gid = 0, dev = 2 } = {}) => ({
@@ -638,4 +639,49 @@ test("disk-watch reports a failure when the volume reaches the limit, or is not 
     other.pings.map((ping) => ping.url),
     [`${diskUrl}/fail`],
   );
+});
+
+test("DOHC_DRIVE_OPEN_SIGN_UP=1 opens registration only when sign-up allowlist is empty and all account limits are set", async () => {
+  const closed = driveHost({ settings: { ...baseSettings(), DOHC_SIGN_UP_EMAILS: "" } });
+  await assert.rejects(runDrive(options("check"), closed.host), /DOHC_SIGN_UP_EMAILS/);
+
+  const ambiguous = driveHost({
+    settings: {
+      ...baseSettings(),
+      DOHC_DRIVE_OPEN_SIGN_UP: "1",
+      DOHC_RELAY_ACCOUNT_QUOTA_BYTES: "2147483648",
+      DOHC_RELAY_ACCOUNT_MAX_WORKSPACES: "3",
+      DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS: "3",
+    },
+  });
+  await assert.rejects(
+    runDrive(options("check"), ambiguous.host),
+    /cannot be combined with DOHC_SIGN_UP_EMAILS/,
+  );
+
+  const missingLimits = driveHost({
+    settings: {
+      ...baseSettings(),
+      DOHC_SIGN_UP_EMAILS: "",
+      DOHC_DRIVE_OPEN_SIGN_UP: "1",
+      DOHC_RELAY_ACCOUNT_QUOTA_BYTES: "   ",
+    },
+  });
+  await assert.rejects(
+    runDrive(options("check"), missingLimits.host),
+    /DOHC_RELAY_ACCOUNT_QUOTA_BYTES, DOHC_RELAY_ACCOUNT_MAX_WORKSPACES, DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS/,
+  );
+
+  const open = driveHost({
+    settings: {
+      ...baseSettings(),
+      DOHC_SIGN_UP_EMAILS: "",
+      DOHC_DRIVE_OPEN_SIGN_UP: "1",
+      DOHC_RELAY_ACCOUNT_QUOTA_BYTES: "2147483648",
+      DOHC_RELAY_ACCOUNT_MAX_WORKSPACES: "3",
+      DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS: "3",
+    },
+  });
+  await runDrive(options("check"), open.host);
+  assert.ok(releaseCall(open.calls));
 });

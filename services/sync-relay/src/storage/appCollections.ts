@@ -33,7 +33,7 @@ import {
   type ReadAppPublicationInput,
 } from "./publications";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
-import { assertWorkspaceQuota } from "./workspaces";
+import { assertContentQuota } from "./accountPlans";
 import {
   commitLinkEnrollment,
   linkPrincipalLimitReached,
@@ -208,7 +208,7 @@ export function approveAppCollection(storage: StorageContext, input: ApproveAppC
         "SELECT storage_bytes FROM sync_relay_app_collection_approvals WHERE publication_id=?",
       )
       .get(input.publicationId);
-    assertWorkspaceQuota(
+    assertContentQuota(
       storage,
       input.workspaceId,
       storageBytes - Number(previous?.storage_bytes ?? 0),
@@ -358,7 +358,7 @@ export function acceptAppCollection(
     const principalBytes = enrollment.principal
       ? 0
       : linkPrincipalStorageBytes(privateId, authority.result.grantId, input.profileTokenHash);
-    assertWorkspaceQuota(
+    assertContentQuota(
       storage,
       workspaceId,
       receiptBytes + mappingBytes + principalBytes + document.byteLength,

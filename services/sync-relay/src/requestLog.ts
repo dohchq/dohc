@@ -5,6 +5,7 @@ import { LIVE_ROUTES, parseLiveRoute, RELAY_ROUTES, type LiveRouteName } from ".
 // Routes answered before or around the route parser, besides the live routes: in main.ts and at the top of dispatch.
 export const RELAY_ENTRY_PATTERNS = [
   "/internal/account-deletion",
+  "/internal/account-plans",
   "/internal/sign-up-invite",
   "/internal/app-publications/changes",
   "/internal/app-publications/:publicationId/files/:sha256",
@@ -30,6 +31,7 @@ type RelayEntryPattern =
 // relay.ts answers these before relayHandler and marks them in their own branches.
 const MARKED_IN_MAIN: ReadonlySet<string> = new Set([
   "/internal/account-deletion",
+  "/internal/account-plans",
   "/internal/sign-up-invite",
   "/internal/app-publications/changes",
   "/ready",

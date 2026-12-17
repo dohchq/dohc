@@ -1,4 +1,4 @@
-import { RelayError } from "../errors";
+import { RelayError, type QuotaLimit } from "../errors";
 
 export class SyncRelayConflictError extends RelayError {
   constructor(message: string) {
@@ -7,8 +7,9 @@ export class SyncRelayConflictError extends RelayError {
 }
 
 export class SyncRelayQuotaExceededError extends RelayError {
-  constructor(message: string) {
+  constructor(message: string, limit?: QuotaLimit) {
     super("quota_exceeded", message);
+    if (limit) this.limit = limit;
   }
 }
 

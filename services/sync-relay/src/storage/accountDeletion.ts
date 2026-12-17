@@ -21,6 +21,7 @@ import {
 import type { StorageContext } from "./context";
 import { retireMemberAppsOf } from "./memberApps";
 import { deletePublicationEvents } from "./publicationFeed";
+import { ACCOUNT_STORAGE_BYTES_SQL, forgetAccountPlan } from "./accountPlans";
 import type { SyncRelayStorage } from "./types";
 
 const keys = new WeakMap<SyncRelayStorage, string>();
@@ -83,10 +84,7 @@ export function deletionScope(
         userId,
         normalizeEmail(email),
       ),
-      storedBytes: count(
-        "SELECT coalesce(sum(u.usage_bytes),0) AS n FROM sync_relay_workspace_usage u JOIN sync_relay_workspaces w USING(workspace_id) WHERE w.owner_user_id=?",
-        userId,
-      ),
+      storedBytes: count(ACCOUNT_STORAGE_BYTES_SQL, userId),
     };
   });
 }
@@ -275,6 +273,8 @@ export function fenceAccount(
     storage.db
       .prepare("INSERT INTO sync_relay_account_deletions VALUES(?,'fenced',?)")
       .run(accountHash, JSON.stringify(manifest));
+    // A deleted account keeps no plan. Billing hears account_deleted from then on.
+    forgetAccountPlan(storage, userId);
     return { phase: "fenced", manifest };
   });
 }

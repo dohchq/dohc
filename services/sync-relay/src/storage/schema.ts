@@ -1,3 +1,4 @@
+import { initializeAccountPlanSchema } from "./accountPlans";
 import { initializeWorkReferenceSchema } from "./workReferenceSchema";
 import { initializeHostedSettlementSchema, SETTLEMENT_CUTS } from "./hostedSettlementSchema";
 import {
@@ -1755,6 +1756,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeWorkspaceSecretSchema(db);
   initializeOutboundWebhookSchema(db);
   initializeIncomingWebhookSchema(db);
+  initializeAccountPlanSchema(db);
   db.exec(`
       CREATE INDEX IF NOT EXISTS idx_sync_relay_link_handoff_codes_result_grant
         ON sync_relay_link_handoff_codes(result_grant_id)

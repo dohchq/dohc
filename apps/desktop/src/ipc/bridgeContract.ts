@@ -4381,6 +4381,35 @@ export const CloudStatusResult = z.object({
 });
 export type CloudStatusResult = z.infer<typeof CloudStatusResult>;
 
+// The signed-in account's storage, homes and published apps against its plan.
+// A null limit is unlimited. billingUrl is where the server operator manages plans.
+const USAGE_COUNT = z.number().int().nonnegative();
+export const CloudAccountUsage = z.object({
+  planName: z.string().nullable(),
+  storageBytes: USAGE_COUNT,
+  storageLimitBytes: USAGE_COUNT.nullable(),
+  workspaces: USAGE_COUNT,
+  workspaceLimit: USAGE_COUNT.nullable(),
+  publications: USAGE_COUNT,
+  publicationLimit: USAGE_COUNT.nullable(),
+  billingUrl: z
+    .string()
+    .url()
+    .refine((value) => {
+      const protocol = new URL(value).protocol;
+      return protocol === "https:" || protocol === "http:";
+    }, "billingUrl must use http or https")
+    .nullable(),
+});
+export type CloudAccountUsage = z.infer<typeof CloudAccountUsage>;
+
+export const CloudAccountUsageResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("signed-out") }),
+  z.object({ status: z.literal("unavailable") }),
+  z.object({ status: z.literal("available"), usage: CloudAccountUsage }),
+]);
+export type CloudAccountUsageResult = z.infer<typeof CloudAccountUsageResult>;
+
 export const ShareHandoffStatus = z.discriminatedUnion("status", [
   z.object({ status: z.literal("idle") }).strict(),
   z
@@ -9004,6 +9033,15 @@ export const serverAccountOperations = {
     channel: "desktop:delete-server-account",
     payload: ServerAccountDeleteRequest,
     result: ServerAccountDeleteResult,
+    guard: "trusted-sender",
+  },
+  // What the account stores on its server against its plan.
+  readServerAccountUsage: {
+    capabilityId: "account.usage.read",
+    scope: "device",
+    channel: "desktop:cloud-account-usage",
+    payload: z.object({}).strict(),
+    result: CloudAccountUsageResult,
     guard: "trusted-sender",
   },
   // Runs a disconnect that failed after a deletion again.

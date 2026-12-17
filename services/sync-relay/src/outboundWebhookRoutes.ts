@@ -1111,7 +1111,7 @@ export function createOutboundWebhookRoutes(deps: OutboundWebhookExecutionDepend
         });
       } catch (error) {
         if (error instanceof SyncRelayQuotaExceededError) {
-          throw relayError("quota_exceeded", error.message);
+          throw Object.assign(relayError("quota_exceeded", error.message), { limit: error.limit });
         }
         throw error;
       }

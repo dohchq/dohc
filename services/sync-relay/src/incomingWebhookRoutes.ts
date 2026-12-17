@@ -726,7 +726,7 @@ export function createIncomingWebhookRoutes(options: {
           });
         } catch (error) {
           if (error instanceof SyncRelayQuotaExceededError) {
-            throw relayError("quota_exceeded");
+            throw Object.assign(relayError("quota_exceeded"), { limit: error.limit });
           }
           throw error;
         }

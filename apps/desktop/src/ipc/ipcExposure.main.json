@@ -50,6 +50,7 @@
     "desktop:clear-local-workspace-secrets",
     "desktop:clear-usage-record",
     "desktop:close-this-window",
+    "desktop:cloud-account-usage",
     "desktop:cloud-enable-sync",
     "desktop:cloud-join-workspace",
     "desktop:cloud-login-poll",

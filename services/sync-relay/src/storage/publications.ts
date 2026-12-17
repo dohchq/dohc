@@ -25,7 +25,7 @@ import {
 import { getWorkspaceMembership } from "./workspaceMembers";
 import { clearUnsentApp } from "./ownerAppSendFailures";
 import { notFound, badRequest, relayError, RelayError } from "../errors";
-import { assertWorkspaceQuota } from "./workspaces";
+import { assertContentQuota, assertPublicationRoom } from "./accountPlans";
 import type { StorageContext } from "./context";
 import type { PublicEditRelease } from "@dohc/security-contract";
 import { authorizeLinkSession } from "../linkSecurity";
@@ -259,7 +259,7 @@ export function putPublicationBlob(
       throw badRequest("Stored publication blob is corrupt.");
     return;
   }
-  assertWorkspaceQuota(storage, workspace, bytes.byteLength);
+  assertContentQuota(storage, workspace, bytes.byteLength);
   storage.db
     .prepare(
       "INSERT INTO sync_relay_blobs(workspace_id,sha256,byte_length,content,created_at_ms) VALUES(?,?,?,?,?)",
@@ -473,6 +473,7 @@ export function publishAppPublication(
       ); // A retry never reactivates a withdrawn publication.
     }
     assertPublishingNotHeld(storage, owner.ownerUserId);
+    if (!own) assertPublicationRoom(storage, owner.ownerUserId, head === null);
     // A shared update is strictly newer, so every reader picks the same current version.
     const createdAtMs = Math.max(now, own ? newestCreatedAtMs : newestCreatedAtMs + 1);
     putPublicationBlob(storage, owner.workspaceId, manifestHash, bytes, now);
@@ -1270,6 +1271,7 @@ export function reactivateAppPublication(
       throw relayError("conflict", "Publication authority is exhausted.");
     // A restored version is the newest, so it replaces the live one once its Collections are bound.
     const newest = liveSharedVersions(storage, current.owner, candidate.appRoot)[0];
+    assertPublicationRoom(storage, current.owner.ownerUserId, !newest);
     const createdAtMs = Math.max(integer(input.nowMs), (newest?.createdAtMs ?? -1) + 1);
     storage.db
       .prepare(

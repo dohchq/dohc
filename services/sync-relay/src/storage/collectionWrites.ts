@@ -67,7 +67,7 @@ import {
   type PersonalConnectionRow,
 } from "./personalAgents";
 import type { SqliteDb } from "./types";
-import { assertWorkspaceQuota } from "./workspaces";
+import { assertContentQuota } from "./accountPlans";
 import { workspaceRoleOf } from "./workspaceMembers";
 import { assertMemberChanges } from "../memberActions";
 
@@ -353,7 +353,7 @@ export function commitCollectionWrite(
         );
       }
       addedBytes += newBlobBytes(storage, workspaceId, current.content);
-      assertWorkspaceQuota(storage, workspaceId, addedBytes);
+      assertContentQuota(storage, workspaceId, addedBytes);
       const principal = commitLinkEnrollment(storage, {
         capabilityHash: current.capabilityHash,
         profileTokenHash: current.profileTokenHash,
@@ -378,7 +378,7 @@ export function commitCollectionWrite(
       // The connection's principal, enrolled when the agent signed in.
       principalId = current.connection.principalId;
       addedBytes += newBlobBytes(storage, workspaceId, current.content);
-      assertWorkspaceQuota(storage, workspaceId, addedBytes);
+      assertContentQuota(storage, workspaceId, addedBytes);
       insertNewBlobs(storage, workspaceId, current.content, input.nowMs);
       linkAuthor = {
         kind: "link",
@@ -565,7 +565,7 @@ export function commitPersonalCollectionWrite(
     }
     checkBases(storage, workspaceId, write);
     if (write.kind === "new-record") checkRecordCreation(storage, workspaceId, write, bytesOf);
-    assertWorkspaceQuota(storage, workspaceId, newBlobBytes(storage, workspaceId, input.content));
+    assertContentQuota(storage, workspaceId, newBlobBytes(storage, workspaceId, input.content));
     insertNewBlobs(storage, workspaceId, input.content, nowMs);
 
     const author: DirectWriteMomentAuthor = {
@@ -685,7 +685,7 @@ function collectionLinkPublicPrincipal(
   const publicId = `public_${randomUUID()}`;
   const storageBytes =
     Buffer.byteLength(JSON.stringify([workspaceId, grantId, principalId, publicId])) + 128;
-  assertWorkspaceQuota(storage, workspaceId, storageBytes);
+  assertContentQuota(storage, workspaceId, storageBytes);
   statements.insert.run(workspaceId, grantId, principalId, publicId, storageBytes);
   return publicId;
 }

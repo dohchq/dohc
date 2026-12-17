@@ -678,6 +678,43 @@ The amd64 and arm64 images include the Markdown reader. The relay refuses to sta
 To override `DOHC_ENGINE_READER_CONFIG`, point its `node`, `bundle` and `manifest` fields at the absolute paths of root-owned regular files.
 Keep those files and their parent directories unwritable by the service user and other accounts.
 
+## Account limits
+
+Each account is unlimited by default. To cap what one account keeps on the server, set any of these in `.env`:
+
+| Setting | Limit |
+| --- | --- |
+| `DOHC_RELAY_ACCOUNT_QUOTA_BYTES` | Bytes stored across all the account's workspaces |
+| `DOHC_RELAY_ACCOUNT_MAX_WORKSPACES` | Workspaces the account owns on the server |
+| `DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS` | Live link and Workspace Publications the account owns. `0` turns publishing off |
+
+Leave a setting empty for no limit. The relay refuses to start when a value is not a whole number, and names the setting.
+
+An account at its storage limit keeps reading, syncing existing history, deleting files or messages, settling live pages, and exporting what it already has.
+The server refuses new uploads and new content writes with `quota_exceeded` and tells the owner the limit, the unit and the current usage.
+People the owner shares with only see that the workspace has reached its storage limit.
+Desktop Settings shows the account's usage against its limits.
+
+To link Settings to the page where people change plan, set `DOHC_SERVER_BILLING_URL` to an `https://` address (`http://` is accepted for local testing).
+
+### Set one account's plan
+
+A billing system can give one account its own limits in place of the defaults.
+Set `DOHC_RELAY_ACCOUNT_PLAN_KEY` to a random value of at least 32 characters, such as the output of `openssl rand -hex 32`.
+Without it, the plan routes answer 404.
+The public proxy does not forward them, so call the relay from the Compose network, such as from a billing service you add to the deployment:
+
+```sh
+curl -X PUT "http://sync-relay:1788/internal/account-plans/$USER_ID" \
+  -H "x-dohc-account-plan-key: $DOHC_RELAY_ACCOUNT_PLAN_KEY" \
+  -H "content-type: application/json" \
+  -d '{"planName":"Studio","storageQuotaBytes":5368709120,"maxWorkspaces":3,"maxPublications":3,"updatedAtMs":1765960000000}'
+```
+
+A `null` limit is unlimited. `GET` reads the account's plan, and `DELETE` (passing `updatedAtMs` as a query parameter or JSON body) returns the account to the defaults.
+Each change carries `updatedAtMs`, and the server refuses one older than the plan it holds—or a different change at the same `updatedAtMs`—with `409 conflict`, so a late retry cannot undo a newer change.
+Deleting the account removes its plan. The request log records these routes without the account ID.
+
 ## Live editing limits
 
 The live editing profile allows 384 connections in the relay and 192 per workspace.

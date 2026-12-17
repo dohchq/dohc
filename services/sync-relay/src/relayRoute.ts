@@ -44,6 +44,7 @@ import { parseWorkspaceMemberRoute, type WorkspaceMemberRoute } from "./workspac
 export type SyncRelayRoute =
   | AccountOperationRoute
   | AccountSessionRoute
+  | { route: "account-usage" }
   | AccountWorkspaceRoute
   | ChatWakeRoute
   | AgentConnectionRoute
@@ -268,8 +269,10 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     throw notFound();
   }
   if (parts[1] === "personal-agents") return parsePersonalAgentRoute(parts);
-  if (parts[1] === "account")
+  if (parts[1] === "account") {
+    if (parts[2] === "usage" && parts.length === 3) return { route: "account-usage" };
     return parts[2] === "sessions" ? parseAccountSessionRoute(parts) : parseAccountRoute(parts);
+  }
   // Direct messages were removed. "direct" stays reserved as a workspace id (parseWorkspaceId), so their old paths answer like an unknown route.
   if (parts[1] === "direct") throw notFound();
   // "/sync/members/join*" is read before any workspace id. No workspace route ends in "join".

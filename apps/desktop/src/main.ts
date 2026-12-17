@@ -460,6 +460,7 @@ import {
   writtenOnlyBy,
 } from "./workspaces/backgroundLiveStart";
 import { createShowOnPhone } from "./workspaces/showOnPhone";
+import { readCloudAccountUsage } from "./workspaces/cloudAccountUsage";
 import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
@@ -10568,7 +10569,9 @@ function registerIpcHandlers(): AgentDoors {
   registerSystemPrivacySettingsIpc(operationBoundary, process.platform, (url) =>
     shell.openExternal(url),
   );
-  registerServerAccountIpc(operationBoundary, serverAccountDeletion);
+  registerServerAccountIpc(operationBoundary, serverAccountDeletion, () =>
+    readCloudAccountUsage(relayAccountSession),
+  );
   shareDirectWriteDelivery.register(operationBoundary);
   const shareCopyHandler = createShareCopyHandler<
     WebContents,

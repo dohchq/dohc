@@ -118,6 +118,7 @@ import type { ServerCopies } from "./serverCopies";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
 import type { PhonePages } from "./phonePages";
 import { createAccountSessionRoutes } from "./accountSessionRoutes";
+import { createAccountUsageRoute } from "./accountLimitRoutes";
 import type { OwnerLiveSockets } from "./namedLiveRoutes";
 import { bearerAccountSession, createAccountWorkspaceRoutes } from "./accountWorkspaceRoutes";
 import { createWorkspaceReplicationRoutes } from "./workspaceReplicationRoutes";
@@ -226,6 +227,8 @@ export interface CreateSyncRelayHandlerOptions {
   credentialFence?: CredentialFence;
   // This server's VAPID public key. Absent means alerts are unavailable here.
   pushVapidPublicKey?: string;
+  /** Where an account changes its plan, shown beside its usage. */
+  billingUrl?: string | null;
   pushHosts?: ReadonlySet<string>;
   // The phone's APNs topic and environments. Absent means phone alerts are unavailable here.
   apnsConfig?: ApnsConfig;
@@ -342,6 +345,7 @@ export function createSyncRelayHandler({
   ownerLiveSockets = () => undefined,
   credentialFence,
   pushVapidPublicKey,
+  billingUrl = null,
   pushHosts,
   apnsConfig,
   nowMs = () => Date.now(),
@@ -936,6 +940,7 @@ export function createSyncRelayHandler({
     chatWakeWaits.wakeAccount(userId);
     noticeWaits.wakeAccount(userId);
   };
+  const accountUsageSessions = resolvePhoneCapableAccountSession ?? resolveAccountSession;
   const respondToAccountSessions =
     resolvePhoneCapableAccountSession && accountSessions
       ? createAccountSessionRoutes({
@@ -2010,6 +2015,13 @@ export function createSyncRelayHandler({
     "account-workspace-last-seen": respondToAccountWorkspaces,
     "account-sessions": respondToAccountSessions,
     "account-session-revoke": respondToAccountSessions,
+    "account-usage": accountUsageSessions
+      ? createAccountUsageRoute({
+          storage,
+          resolveAccountSession: accountUsageSessions,
+          billingUrl,
+        })
+      : undefined,
     "account-operation": respondToAccountOperation,
     members: async (request, route) => {
       // Phones released with Direct messages read this list for New message; answer like the removed routes

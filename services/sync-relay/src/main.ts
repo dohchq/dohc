@@ -98,6 +98,7 @@ import { tombstoneSettledOperations } from "./operationPublication";
 import { sweepInBatches } from "./chatWakes";
 import { startServerCopies, type ServerCopies } from "./serverCopies";
 import { untilRelayAnswers } from "./relayAnswers";
+import { readAccountLimitConfig } from "./accountLimitConfig";
 import {
   startRelay,
   type AccountLookups,
@@ -269,6 +270,14 @@ if (
     `FATAL: SYNC_RELAY_PORT must be an integer in 0-65535, got "${process.env.SYNC_RELAY_PORT}".`,
   );
 }
+
+const accountLimitConfig = (() => {
+  try {
+    return readAccountLimitConfig(process.env);
+  } catch (error) {
+    return fatal(`FATAL: ${(error as Error).message}`);
+  }
+})();
 
 if (
   process.env.SYNC_RELAY_WORKSPACE_QUOTA_BYTES !== undefined &&
@@ -542,6 +551,7 @@ const documentProjection = projectionExecutable
 startTimeline.done("engine check");
 const storageOptions = {
   workspaceQuotaBytes,
+  accountLimits: accountLimitConfig.limits,
   pushConfigured: Boolean(pool && pushConfig),
   apnsConfigured: Boolean(pool && apnsConfig),
   ...(namedLiveConfig ? { liveTickets: { ...namedLiveConfig.tickets, now: Date.now } } : {}),
@@ -1041,6 +1051,7 @@ const relay = await startRelay({
       lookupUserDisplayNames,
     },
     internalKey: secret,
+    ...(accountLimitConfig.planKey ? { accountPlanKey: accountLimitConfig.planKey } : {}),
     inviteLinkSignUp,
     async pendingDeletions(deletions) {
       startTimeline.done("collections");
@@ -1077,6 +1088,7 @@ const relay = await startRelay({
   application: {
     ...(analytics ? { onWorkspaceCreated: () => analytics.track("sync_workspace_activated") } : {}),
     ...(pushVapidPublicKey ? { pushVapidPublicKey } : {}),
+    billingUrl: accountLimitConfig.billingUrl,
     ...(pushConfig ? { pushHosts: pushConfig.hosts } : {}),
     ...(apnsConfig ? { apnsConfig } : {}),
     ...(sendEmail ? { sendShareInvitationEmail: sendEmail } : {}),

@@ -2,13 +2,14 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   parseAppPublicationCandidate,
   type AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
 import { openSyncRelayStorage, type SyncRelayStorage } from "../storage";
 import type { StorageContext } from "./context";
+import { readAccountUsage } from "./accountPlans";
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
 import { approvePhoneApp, issuePhoneAppGrant, redeemPhoneAppGrant } from "./phoneApps";
 import { rebuildTables } from "./rebuildTables";
@@ -115,13 +116,18 @@ function seed(storage: SyncRelayStorage, paths = ["app", "shared"]) {
     },
   });
 }
-function fixture(options: { paths?: string[]; quota?: number } = {}) {
+function fixture(options: { paths?: string[]; quota?: number; maxPublications?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "publication-test-")),
     path = join(dir, "relay.sqlite");
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   let storage = openSyncRelayStorage(path, {
     blobGraceMs: 0,
     ...(options.quota ? { workspaceQuotaBytes: options.quota } : {}),
+    accountLimits: {
+      storageQuotaBytes: null,
+      maxWorkspaces: null,
+      maxPublications: options.maxPublications ?? null,
+    },
   });
   cleanups.push(() => storage.close());
   seed(storage, options.paths);
@@ -1323,4 +1329,150 @@ it("stops an old app link when its newest version is unpublished or taken down",
   f.storage.disableAppPublication({ publicationId: v4, reason: "Malware", nowMs: 30 });
   expect(await opened(f, v3)).toBe(404);
   expect(await opened(f, v4)).toBe(404);
+});
+
+describe("the account's publication limit", () => {
+  const refused = (run: () => unknown) =>
+    expect(run).toThrow(expect.objectContaining({ code: "quota_exceeded" }));
+  const usage = (f: ReturnType<typeof fixture>) =>
+    readAccountUsage(f.storage as StorageContext, "owner").publications;
+  const app = (root: string, at = { ...owner }) => {
+    const input = request(root);
+    return { ...input, ...at, candidate: { ...input.candidate } };
+  };
+
+  it("counts each app on a grant, lets a live app update, and skips phone, member and taken-down apps", () => {
+    const f = fixture({ maxPublications: 2 });
+    f.storage.publishAppPublication(app("app"));
+    const shared = f.storage.publishAppPublication(app("shared"));
+    expect(usage(f)).toBe(2);
+    const update = f.storage.publishAppPublication({ ...app("app"), candidate: edited() });
+    expect(usage(f)).toBe(2);
+    const other = addShare(f.storage, "w", "other");
+    refused(() =>
+      f.storage.publishAppPublication(app("app", { ...owner, ...other, generation: 1 })),
+    );
+    f.storage.publishAppPublication(ownRequest());
+    expect(usage(f)).toBe(2);
+    f.raw
+      .prepare("INSERT INTO sync_relay_member_apps VALUES(?,?,?,?,?,?)")
+      .run(update.publicationId, "w", "owner", "owner", "first", 1);
+    expect(usage(f)).toBe(1);
+    f.storage.disableAppPublication({
+      publicationId: shared.publicationId,
+      reason: "Malware",
+      nowMs: 30,
+    });
+    expect(usage(f)).toBe(0);
+  });
+
+  it("turns external publishing off at 0 and refuses reactivating past the limit", () => {
+    const off = fixture({ maxPublications: 0 });
+    refused(() => off.storage.publishAppPublication(app("app")));
+    off.storage.publishAppPublication(ownRequest());
+    const f = fixture({ maxPublications: 1 });
+    const first = f.storage.publishAppPublication(app("app"));
+    const read = { ...owner, publicationId: first.publicationId, limits };
+    f.storage.withdrawAppPublication({ ...read, expectedAuthorityRevision: 1 });
+    f.storage.publishAppPublication(app("shared"));
+    refused(() =>
+      f.storage.reactivateAppPublication({ ...read, expectedAuthorityRevision: 2, nowMs: 40 }),
+    );
+  });
+
+  it("frees publication quota when a link is rotated or revoked, or when workspace membership ends", () => {
+    const f = fixture({ maxPublications: 1 });
+    f.storage.createLinkGrant({
+      grant: {
+        grantId: "link-g",
+        shareId: owner.shareId,
+        principalKind: "link",
+        principalUserId: null,
+        principalEmail: null,
+        access: "view",
+        generation: 1,
+        status: "active",
+        createdAtMs: 2,
+        revokedAtMs: null,
+        parentGrantId: null,
+      },
+      credential: {
+        credentialId: "cred-1",
+        grantId: "link-g",
+        secretHash: "1".repeat(64),
+        secretSealed: null,
+        generation: 1,
+        mintedAtMs: 2,
+        retiredAtMs: null,
+      },
+    });
+    const linkOwner = { ...owner, grantId: "link-g", generation: 1 };
+    f.storage.publishAppPublication(app("app", linkOwner));
+    expect(usage(f)).toBe(1);
+    // Rotating the link supersedes generation 1 so republishing on generation 2 fits the limit.
+    const rotated = f.storage.rotateLinkGrant({
+      shareId: owner.shareId,
+      grantId: "link-g",
+      rotatedAtMs: 20,
+      expectedDependentGrantIds: [],
+      guard: () => {},
+      mintCredential: () => ({
+        credentialId: "cred-2",
+        secretHash: "2".repeat(64),
+        secretSealed: null,
+      }),
+    });
+    expect(rotated.ok).toBe(true);
+    if (!rotated.ok) throw new Error("expected rotateLinkGrant to succeed");
+    expect(rotated.grant.generation).toBe(2);
+    expect(usage(f)).toBe(0);
+    f.storage.publishAppPublication(
+      app("app", { ...linkOwner, generation: rotated.grant.generation }),
+    );
+    expect(usage(f)).toBe(1);
+    // Revoking the grant frees the slot for a replacement share.
+    f.storage.revokeShareGrant({
+      shareId: owner.shareId,
+      grantId: "link-g",
+      revokedAtMs: 30,
+    });
+    expect(usage(f)).toBe(0);
+    const second = addShare(f.storage, "w", "second");
+    f.storage.publishAppPublication(app("app", { ...owner, ...second, generation: 1 }));
+    expect(usage(f)).toBe(1);
+    // Revoking the whole share frees the slot too.
+    f.storage.revokeShare(second.shareId, 40);
+    expect(usage(f)).toBe(0);
+    // A Workspace Publication counts while membership is active and stops counting once membership ends.
+    const invited = f.storage.members.invite({
+      workspaceId: "w",
+      actorUserId: "owner",
+      workspaceName: "Team",
+      email: "member@dohc.test",
+      recipientUserId: "reader",
+      newMemberId: () => "mem-1",
+      newGrantId: () => "mem-grant-1",
+      newShareId: () => "ws-share-1",
+      nowMs: 50,
+    });
+    expect(invited.ok).toBe(true);
+    const base = request("app");
+    f.storage.publishAppPublication({
+      workspaceId: "w",
+      shareId: "ws-share-1",
+      ownerUserId: "owner",
+      candidate: base.candidate,
+      blobs: base.blobs,
+      limits,
+      nowMs: 51,
+    });
+    expect(usage(f)).toBe(1);
+    const ended = f.storage.members.end({
+      workspaceId: "w",
+      actorUserId: "owner",
+      nowMs: 60,
+    });
+    expect(ended.ok).toBe(true);
+    expect(usage(f)).toBe(0);
+  });
 });
