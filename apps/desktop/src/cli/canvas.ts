@@ -319,7 +319,7 @@ export async function listCanvases(
       const drawing = inkPath(folder);
       const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
       const widgetCount = layout.cards.filter(
-        (card) => isKnownCard(card) && card.reference !== "room",
+        (card) => isWorkCard(card) && card.reference !== "room",
       ).length;
       check();
       return {
