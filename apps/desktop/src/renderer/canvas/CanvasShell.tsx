@@ -741,6 +741,10 @@ function Desk({
         : next;
     });
   }, [lookup.value, records, id, limit]);
+  // A widget's file rereads once the lookup says where the file is now, so a
+  // widget whose file moved shows Unavailable without a read error first. The
+  // held paths outlive the effect, which restarts when the widgets change.
+  const held = useRef<string[]>([]);
   useEffect(() => {
     const listing = createActivityCoalescer(() => void refresh());
     const reread = (paths: readonly string[]) => {
@@ -751,14 +755,12 @@ function Desk({
           return after;
         });
     };
-    // A widget's file rereads once the lookup says where the file is now, so
-    // a widget whose file moved shows Unavailable without a read error first.
-    let held: string[] = [];
     const refs = createActivityCoalescer(() => {
-      const due = held;
-      held = [];
+      const due = held.current;
+      held.current = [];
       void lookup.retry().finally(() => reread(due));
     });
+    if (held.current.length) refs.schedule();
     const stop = bridge().onWorkspaceActivity((e) => {
       if (e.workspaceId && e.workspaceId !== workspaceId) return;
       if (e.chatChanged || !e.paths) setRevision((r) => r + 1);
@@ -769,7 +771,7 @@ function Desk({
         const shown = new Set<string>();
         for (const s of sources.current.values()) if (s.kind === "file") shown.add(s.path);
         reread(paths.filter((p) => !shown.has(p)));
-        held.push(...paths.filter((p) => shown.has(p)));
+        held.current.push(...paths.filter((p) => shown.has(p)));
       }
       if (!paths || e.pathSetChanged || paths.length) listing.schedule();
       if (
