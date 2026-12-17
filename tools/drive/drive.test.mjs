@@ -57,6 +57,8 @@ const baseSettings = () => ({
   DOHC_RELAY_SECRET_KEYS: "drive-2026:relay-secret-key-with-at-least-32-bytes",
   DOHC_RELAY_PUBLICATION_FEED_KEY: "drive-publication-feed-key-with-32-or-more-characters",
   DOHC_RELAY_ACCOUNT_PLAN_KEY: "billing-plan-key-with-at-least-32-characters",
+  DOHC_AUTH_GOOGLE_CLIENT_SECRET: "google-oauth-client-secret-placeholder",
+  DOHC_AUTH_GITHUB_CLIENT_SECRET: "github-oauth-client-secret-placeholder",
 });
 
 const stat = (kind, { mode = kind === "dir" ? 0o700 : 0o600, uid = 0, gid = 0, dev = 2 } = {}) => ({
