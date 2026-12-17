@@ -175,11 +175,26 @@ export function CanvasFooter({
     { label: "Table", icon: Table2, run: () => add("Table") },
     { label: "From device", icon: FileUp, run: () => void importCanvasFiles(ctx) },
   ];
-  function revealCurrent(focus: Node | null, ignoreMenu = false) {
-    if (!focusMode || (!ignoreMenu && menu)) return;
-    if (focus && focus !== current.current && strip.current?.contains(focus)) return;
+  function revealCurrent(focus: Node | null) {
+    if (!focusMode || !strip.current) return;
+    if (menu || strip.current.querySelector('[aria-expanded="true"]')) return;
+    if (
+      focus instanceof Element &&
+      focus !== current.current &&
+      strip.current.contains(focus) &&
+      focus.matches(":focus-visible")
+    )
+      return;
     current.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
+  const expandedControl = useRef(false);
+  useLayoutEffect(() => {
+    const isExpanded = !!menu || !!strip.current?.querySelector('[aria-expanded="true"]');
+    const wasExpanded = expandedControl.current;
+    expandedControl.current = isExpanded;
+    if (wasExpanded && !isExpanded && !strip.current?.matches(":hover"))
+      revealCurrent(document.activeElement);
+  });
   function renderStrip() {
     if (tabs.length < 2) return null;
     return (
@@ -188,7 +203,8 @@ export function CanvasFooter({
         className="cv-strip"
         onPointerLeave={() => revealCurrent(document.activeElement)}
         onBlur={(e) => {
-          if (!e.currentTarget.matches(":hover")) revealCurrent(e.relatedTarget);
+          if (!e.currentTarget.contains(e.relatedTarget) && !e.currentTarget.matches(":hover"))
+            revealCurrent(e.relatedTarget);
         }}
       >
         {picker}
@@ -276,10 +292,7 @@ export function CanvasFooter({
             width={245}
             at={menu.at}
             fromKeyboard={menu.keyboard}
-            onOpenChange={() => {
-              setMenu(undefined);
-              if (!strip.current?.matches(":hover")) revealCurrent(document.activeElement, true);
-            }}
+            onOpenChange={() => setMenu(undefined)}
             items={target.actions()}
           />
         )}

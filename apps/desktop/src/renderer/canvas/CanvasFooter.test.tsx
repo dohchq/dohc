@@ -188,17 +188,76 @@ it("keeps the drop marker while dragging over a tab's own label", () => {
 });
 
 it("scrolls the current tab back into view when the focus-mode strip collapses", () => {
-  const { nav, scrollIntoView } = setup(true);
-  const strip = nav.closest(".cv-strip")!;
+  const actions = [{ id: "rename", label: "Rename", onSelect: vi.fn() }];
+  const menuTabs = tabs.map((tab) => ({ ...tab, actions: () => actions }));
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  const view = (pickerOpen: boolean) => (
+    <CanvasFooter
+      ctx={{ title: "Shop" } as CanvasContext}
+      id="Shop"
+      tabs={menuTabs}
+      picker={
+        <>
+          <button type="button" aria-label="All canvases" aria-expanded={pickerOpen}>
+            All
+          </button>
+          {pickerOpen && <input aria-label="Filter canvases" />}
+        </>
+      }
+      createLabel="New canvas"
+      moveCanvas={vi.fn()}
+      select={vi.fn()}
+      create={vi.fn()}
+      creating={false}
+      add={vi.fn()}
+      expanded={false}
+      focusMode
+      toggleFocus={vi.fn()}
+    >
+      {null}
+    </CanvasFooter>
+  );
+  const { rerender } = render(view(false));
+  const strip = screen.getByRole("navigation", { name: "Open canvases" }).closest(".cv-strip")!;
+  // Mouse focus on another strip button does not match :focus-visible, so leaving collapses and reveals.
+  const pickerButton = screen.getByRole("button", { name: "All canvases" });
+  const origPickerMatches = pickerButton.matches.bind(pickerButton);
+  vi.spyOn(pickerButton, "matches").mockImplementation(
+    (selector: string) => selector !== ":focus-visible" && origPickerMatches(selector),
+  );
+  pickerButton.focus();
   scrollIntoView.mockClear();
   fireEvent.pointerLeave(strip);
   expect(scrollIntoView).toHaveBeenCalledOnce();
-  // Leaving while another tab holds focus keeps that tab in view until focus leaves the strip.
+  // Keyboard (:focus-visible) focus on another tab keeps it in view until focus leaves the strip.
   scrollIntoView.mockClear();
   const fair = screen.getByRole("button", { name: "Print fair" });
+  const origMatches = fair.matches.bind(fair);
+  vi.spyOn(fair, "matches").mockImplementation(
+    (selector: string) => selector === ":focus-visible" || origMatches(selector),
+  );
   fair.focus();
   fireEvent.pointerLeave(strip);
   expect(scrollIntoView).not.toHaveBeenCalled();
+  fireEvent.blur(fair, { relatedTarget: pickerButton });
+  expect(scrollIntoView).not.toHaveBeenCalled();
   fireEvent.blur(fair, { relatedTarget: document.body });
+  expect(scrollIntoView).toHaveBeenCalledOnce();
+  // Dismissing a tab's context menu while not hovering also brings the current tab back.
+  fireEvent.contextMenu(fair, { clientX: 20, clientY: 20 });
+  const item = screen.getByRole("menuitem", { name: "Rename", hidden: true });
+  item.focus();
+  scrollIntoView.mockClear();
+  fireEvent.keyDown(item, { key: "Escape" });
+  expect(screen.queryByRole("menu", { hidden: true })).toBeNull();
+  expect(scrollIntoView).toHaveBeenCalledOnce();
+  // Closing an open All canvases popover whose input unmounts without blur reveals the current tab too.
+  rerender(view(true));
+  screen.getByRole("textbox", { name: "Filter canvases" }).focus();
+  scrollIntoView.mockClear();
+  fireEvent.pointerLeave(strip);
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  rerender(view(false));
   expect(scrollIntoView).toHaveBeenCalledOnce();
 });

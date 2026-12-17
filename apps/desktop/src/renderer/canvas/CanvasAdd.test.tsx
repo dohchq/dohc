@@ -584,7 +584,7 @@ it("opens nothing on Enter in an empty search and hides what a deleted canvas he
         root: "canvas-shop/expenses",
         authority: { kind: "workspace" },
         title: "Deleted expenses",
-        sourceFiles: ["canvas-shop/expenses/index.html"],
+        sourceFiles: ["canvas-shop/expenses/app.publish.json"],
       },
     ],
   });
@@ -607,6 +607,7 @@ it("opens nothing on Enter in an empty search and hides what a deleted canvas he
       />
     </WorkspaceSessionProvider>,
   );
+  await screen.findByText("Place order");
   await screen.findByText("Items");
   expect(screen.getByText("intro.md")).toBeTruthy();
   expect(screen.queryByText("Shop")).toBeNull();
