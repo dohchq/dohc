@@ -64,6 +64,8 @@ export interface DatasetInvocation extends DatasetAccess {
   profile?: "bulk";
   /** Recover the full host-approved schema, but grant the operation only tables. */
   restrictTables?: true;
+  /** Narrower generated operation source when a pinned revision's field ceiling is smaller than current rules. */
+  source?: string;
   operation: string;
   caller: JsonValue;
   callerKey: string;
@@ -1121,7 +1123,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       }
       const prepared = await worker.runtime.prepare({
         expected: worker.cursor,
-        source: captured.source,
+        source: input.source ?? captured.source,
         operation: input.operation,
         profile: input.profile,
         caller: input.caller,
@@ -2032,13 +2034,19 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           operationLimits(DEFAULT_LIMITS, raw.profile).inputBytes,
           "Operation input",
         );
+        const source =
+          raw.source === undefined
+            ? undefined
+            : boundedText(raw.source, DEFAULT_LIMITS.sourceBytes, "Operation source");
         const bytes =
           Buffer.byteLength(filesJson) +
           Buffer.byteLength(callerJson) +
-          Buffer.byteLength(inputJson);
+          Buffer.byteLength(inputJson) +
+          (source === undefined ? 0 : Buffer.byteLength(source));
         // Copy bounded request data before retaining anything in a queue.
         const input: DatasetInvocation = {
           ...raw,
+          ...(source === undefined ? {} : { source }),
           scope: copyScope(raw.scope),
           tables: approvedTables(raw.tables),
           caller: JSON.parse(callerJson),

@@ -244,7 +244,7 @@ export function createIncomingWebhookRoutes(options: {
   readonly automationServer: AutomationServer | null;
   readonly secretKeyring: WorkspaceSecretKeyring | null;
   /** Without it, webhooks can't run a Collection action. */
-  readonly datasetWebhooks?: Pick<RelayDatasetHost["webhooks"], "target" | "problem">;
+  readonly datasetWebhooks?: Pick<RelayDatasetHost["webhooks"], "target" | "problem" | "resume">;
 }) {
   const automationServerEnabled = options.automationServer !== null;
 
@@ -871,7 +871,12 @@ export function createIncomingWebhookRoutes(options: {
           : {}),
         ...(parsed.data.eventTypes !== undefined ? { eventTypes: parsed.data.eventTypes } : {}),
         automationServerEnabled,
-        ...(options.datasetWebhooks ? { datasetProblem: options.datasetWebhooks.problem } : {}),
+        ...(options.datasetWebhooks
+          ? {
+              datasetProblem: options.datasetWebhooks.problem,
+              datasetResume: options.datasetWebhooks.resume,
+            }
+          : {}),
         nowMs: options.nowMs(),
       });
       if (!updated.ok) {

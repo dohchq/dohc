@@ -82,6 +82,13 @@ export interface ServerCollectionsTransport {
   ): Promise<unknown>;
   /** The Collection as the owner sees it, from the rules the server approved last. */
   describe(datasetId: string, signal?: AbortSignal): Promise<DatasetDescription>;
+  /** Whether the server still accepts this app's pinned binding under the Collection's current rules. */
+  isBindingCompatible?(
+    datasetId: string,
+    publicationId: string,
+    binding: { revision: number; revisionSha256: string },
+    signal?: AbortSignal,
+  ): Promise<boolean>;
 }
 
 /** The owner's server's Collection routes this computer uses, over one way to send it a request. */
@@ -150,6 +157,35 @@ export function createServerCollectionsTransport(
       if (result.datasetId !== datasetId)
         throw new Error("The server returned a different Collection.");
       return result;
+    },
+    async isBindingCompatible(datasetId, publicationId, expected, signal) {
+      let after: string | undefined;
+      for (;;) {
+        const query =
+          after === undefined ? "?limit=100" : `?limit=100&after=${encodeURIComponent(after)}`;
+        const page = (await get(`${dataset(datasetId)}/permissions${query}`, signal)) as {
+          permissions?: Array<{
+            kind?: unknown;
+            principal?: unknown;
+            current?: unknown;
+            metadata?: { revision?: unknown; revisionSha256?: unknown };
+          }>;
+          nextCursor?: unknown;
+        } | null;
+        const entries = Array.isArray(page?.permissions) ? page.permissions : [];
+        for (const entry of entries) {
+          if (entry.kind === "app" && entry.principal === publicationId) {
+            return (
+              entry.current === true &&
+              entry.metadata?.revision === expected.revision &&
+              entry.metadata?.revisionSha256 === expected.revisionSha256
+            );
+          }
+          if (entry.kind !== "app") return false;
+        }
+        if (typeof page?.nextCursor !== "string" || !page.nextCursor) return false;
+        after = page.nextCursor;
+      }
     },
   };
 }
@@ -612,7 +648,7 @@ export function createServerDatasetApps(options: {
     async checkBrowserPublication(publicationId: string, authorityRevision: number) {
       current(publicationId, authorityRevision);
     },
-    /** The app's Collection, when one of its operations uses the table in the rules the server approved, and the app was approved over those rules. */
+    /** The app's Collection, when one of its operations uses the table under the server's current rules and the server still accepts the app's binding. */
     async collectionForTable(
       publicationId: string,
       authorityRevision: number,
@@ -628,7 +664,22 @@ export function createServerDatasetApps(options: {
         options.server.describe(cap.datasetId, signal),
       );
       current(publicationId, authorityRevision);
-      return approved.revision >= cap.revision &&
+      const sameRevision =
+        approved.revision === cap.revision && approved.revisionSha256 === cap.revisionSha256;
+      const compatible =
+        sameRevision ||
+        (approved.revision > cap.revision &&
+          options.server.isBindingCompatible !== undefined &&
+          (await callServer(cap.datasetId, signal, () =>
+            options.server.isBindingCompatible!(
+              cap.datasetId,
+              publicationId,
+              { revision: cap.revision, revisionSha256: cap.revisionSha256 },
+              signal,
+            ),
+          )));
+      current(publicationId, authorityRevision);
+      return compatible &&
         approved.operations.some(
           ({ tableId, operationId }) =>
             tableId === input.table && cap.operations.some((op) => op.operationId === operationId),

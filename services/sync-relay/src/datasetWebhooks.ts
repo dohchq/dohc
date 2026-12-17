@@ -123,12 +123,50 @@ export function createDatasetWebhooks(input: {
       return {
         ok: false,
         reason:
-          "An Admin changed this Collection's rules. Confirm the Collection's rules as the owner, then resume this webhook.",
+          "An Admin changed this Collection's rules. Review the Collection and resume this webhook to run the action under the new rules.",
       };
     return {
       ok: false,
       reason:
-        "Its Collection's rules changed. Create the webhook again to run the action under the new rules.",
+        "Its Collection's rules changed. Review the Collection and resume this webhook to run the action under the new rules.",
+    };
+  }
+  /** Validates owner-authorized resume and returns the current pinned target when the webhook action still exists. */
+  function resume({
+    workspaceId,
+    ownerUserId,
+    dataset: target,
+  }: DatasetWebhook):
+    | { ok: true; target: IncomingWebhookDatasetTarget }
+    | { ok: false; problem: string } {
+    const owner = { kind: "named" as const, workspaceId, userId: ownerUserId };
+    const approved = approvedOf(owner, workspaceId, target.datasetId);
+    if (!approved || input.fileMissing(workspaceId, target.datasetId))
+      return { ok: false, problem: "Its Collection was deleted." };
+    if (archived(workspaceId, target.datasetId))
+      return {
+        ok: false,
+        problem: "Its Collection is archived. Restore the Collection, then resume this webhook.",
+      };
+    const operation = webhookAction(approved, target.action);
+    if (!operation)
+      return {
+        ok: false,
+        problem: `Its Collection no longer offers "${target.action}" to webhooks.`,
+      };
+    if (operation.operationId !== target.operationId)
+      return {
+        ok: false,
+        problem:
+          "Its Collection's rules changed. Create the webhook again to run the action under the new rules.",
+      };
+    return {
+      ok: true,
+      target: {
+        ...target,
+        revision: approved.revision,
+        revisionSha256: approved.revisionSha256,
+      },
     };
   }
   /** Why the webhook can't run its action now, or null. */
@@ -138,6 +176,7 @@ export function createDatasetWebhooks(input: {
   }
   return {
     problem,
+    resume,
     /** The owner's Dataset in `collectionPath` and its webhook action, bound to the current rules. */
     target(
       auth: AppBackendAuth,
@@ -280,6 +319,14 @@ export function createDatasetWebhooks(input: {
         // The Collection or the webhook may have changed while the action ran.
         const late = unable();
         if (late) return late;
+        if (error instanceof DatasetHostError) {
+          const currentTarget = resolveTarget({ ...delivery, dataset: target });
+          if (
+            currentTarget.ok &&
+            currentTarget.approved.revisionSha256 !== held.approvedRevisionSha256
+          )
+            throw error;
+        }
         // The action refused this body, or the body broke a limit: sending it again changes nothing.
         if (
           isAppBackendRuntimeError(error) ||

@@ -1692,7 +1692,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
                   found &&
                   head?.active === 1 &&
                   head.revision === revision &&
-                  head.approved_revision_hash === readRequest.revisionSha256
+                  head.approved_revision_hash === authorization.revision.revisionSha256
                 );
               } catch {
                 return false;

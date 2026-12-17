@@ -43,8 +43,21 @@ function tableConstraints(sql: string): string[] {
   return clauses.sort();
 }
 
+const GENERATED_SCHEMA_CACHE_LIMIT = 256;
+const generatedSchemaCache = new Map<string, boolean>();
+
 /** Compare physical constraints, including earlier ALTER ADD output, before accepting a generated schema. */
 export function hasGeneratedDatasetSchema(actual: string, definition: DatasetDefinition): boolean {
+  const expected = generateDatasetSchema(definition);
+  // Exact source proves predicates, while structural inspection accepts only dohc's known ALTER ADD layout.
+  if (actual === expected) return true;
+  const cacheKey = createHash("sha256").update(expected).update("\0").update(actual).digest("hex");
+  const cached = generatedSchemaCache.get(cacheKey);
+  if (cached !== undefined) {
+    generatedSchemaCache.delete(cacheKey);
+    generatedSchemaCache.set(cacheKey, cached);
+    return cached;
+  }
   const inspect = (sql: string) => {
     const db = new DatabaseSync(":memory:", { allowExtension: false });
     try {
@@ -124,13 +137,18 @@ export function hasGeneratedDatasetSchema(actual: string, definition: DatasetDef
       db.close();
     }
   };
-  // Exact source proves predicates, while structural inspection accepts only dohc's known ALTER ADD layout.
-  if (actual === generateDatasetSchema(definition)) return true;
+  let match = false;
   try {
-    return inspect(actual) === inspect(generateDatasetSchema(definition));
+    match = inspect(actual) === inspect(expected);
   } catch {
-    return false;
+    match = false;
   }
+  generatedSchemaCache.set(cacheKey, match);
+  if (generatedSchemaCache.size > GENERATED_SCHEMA_CACHE_LIMIT) {
+    const oldest = generatedSchemaCache.keys().next().value;
+    if (oldest !== undefined) generatedSchemaCache.delete(oldest);
+  }
+  return match;
 }
 
 /**

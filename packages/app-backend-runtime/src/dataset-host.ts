@@ -28,6 +28,7 @@ import {
   parseDatasetBinding,
   hasGeneratedDatasetRevision,
 } from "@dohc/security-contract/dataset-authorization";
+import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 export type { DatasetDescription } from "@dohc/security-contract/dataset";
 import {
   datasetRevisionsCompatibleWithSources,
@@ -196,6 +197,7 @@ export function resolveCompatibleDatasetRevision(
     target: { revision: DatasetRevision; schemaSql?: string; operationSource?: string },
     targetSource: unknown,
   ) => {
+    if (typeof targetSource !== "string" || !targetSource.length) return false;
     const sameSources =
       previous.revision.schemaSha256 === target.revision.schemaSha256 &&
       previous.revision.operationsSha256 === target.revision.operationsSha256;
@@ -226,101 +228,6 @@ export function resolveCompatibleDatasetRevision(
       "The Collection's rules changed. Its owner must approve this access again.",
     );
   return previous.revision;
-}
-
-function enforcePinnedOperationInput(operation: DatasetOperation, input: JsonValue): void {
-  const allowed = new Set(operation.fieldIds);
-  const record =
-    input !== null && typeof input === "object" && !Array.isArray(input)
-      ? (input as Record<string, JsonValue>)
-      : null;
-  if (!record) return;
-  if (operation.kind === "create" || operation.kind === "edit") {
-    const values = record.values;
-    if (
-      values !== null &&
-      typeof values === "object" &&
-      !Array.isArray(values) &&
-      Object.keys(values).some((fieldId) => !allowed.has(fieldId))
-    )
-      throw new DatasetHostError("not_authorized", "This app cannot write those fields.");
-    return;
-  }
-  if (operation.kind !== "read") return;
-  const checkField = (value: unknown) => {
-    if (typeof value === "string" && !allowed.has(value))
-      throw new DatasetHostError("not_authorized", "This app cannot read those fields.");
-  };
-  if (record.sort && typeof record.sort === "object" && !Array.isArray(record.sort))
-    checkField((record.sort as Record<string, unknown>).fieldId);
-  if (Array.isArray(record.filters))
-    for (const filter of record.filters)
-      if (filter && typeof filter === "object" && !Array.isArray(filter))
-        checkField((filter as Record<string, unknown>).fieldId);
-  if (record.group && typeof record.group === "object" && !Array.isArray(record.group))
-    checkField((record.group as Record<string, unknown>).fieldId);
-  if (record.range && typeof record.range === "object" && !Array.isArray(record.range))
-    checkField((record.range as Record<string, unknown>).fieldId);
-  if (typeof record.groupBy === "string") checkField(record.groupBy);
-}
-
-function projectPinnedReadResult(
-  operation: DatasetOperation,
-  table: DatasetRevision["definition"]["tables"][number],
-  input: JsonValue,
-  result: JsonValue,
-): JsonValue {
-  if (result === null || typeof result !== "object" || Array.isArray(result)) return result;
-  const record = result as Record<string, JsonValue>;
-  if (!Array.isArray(record.rows)) return result;
-  const allowed = new Set(operation.fieldIds);
-  const search =
-    input !== null &&
-    typeof input === "object" &&
-    !Array.isArray(input) &&
-    typeof (input as Record<string, unknown>).search === "string"
-      ? ((input as Record<string, unknown>).search as string)
-      : undefined;
-  const searchable =
-    search !== undefined && search.length > 0
-      ? table.fields
-          .filter(
-            (field) =>
-              allowed.has(field.fieldId) &&
-              (field.type === "text" || field.type === "url" || field.type === "select"),
-          )
-          .map((field) => field.fieldId)
-      : null;
-  const needle = search?.toLowerCase();
-  const projectedRows: JsonValue[] = [];
-  for (const row of record.rows) {
-    if (row === null || typeof row !== "object" || Array.isArray(row)) {
-      projectedRows.push(row);
-      continue;
-    }
-    const rowObj = row as Record<string, JsonValue>;
-    const rawValues =
-      rowObj.values !== null && typeof rowObj.values === "object" && !Array.isArray(rowObj.values)
-        ? (rowObj.values as Record<string, JsonValue>)
-        : null;
-    if (!rawValues) {
-      projectedRows.push(row);
-      continue;
-    }
-    const values: Record<string, JsonValue> = {};
-    for (const [fieldId, val] of Object.entries(rawValues)) {
-      if (allowed.has(fieldId)) values[fieldId] = val;
-    }
-    if (searchable !== null && needle !== undefined) {
-      const matched = searchable.some((fieldId) => {
-        const val = values[fieldId];
-        return typeof val === "string" && val.toLowerCase().includes(needle);
-      });
-      if (!matched) continue;
-    }
-    projectedRows.push({ ...rowObj, values });
-  }
-  return { ...record, rows: projectedRows };
 }
 export interface DatasetAuthority {
   /** Trusted automation ceiling, checked at admission and inside each commit transaction. */
@@ -2575,7 +2482,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         operationId = text(raw.operationId),
         idempotencyKey = text(raw.idempotencyKey, 128);
       const permitted = permissions(context, key, through);
-      resolveCompatibleDatasetRevision(db, key, raw, permitted.revision);
+      const resolvedRevision = resolveCompatibleDatasetRevision(db, key, raw, permitted.revision);
       const operation = permitted.operations.find(
         (operation) => operation.operationId === operationId,
       );
@@ -2622,11 +2529,31 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const approvedOperation = permitted.revision.definition.operations.find(
         (candidate) => candidate.operationId === operationId,
       );
+      const resolvedOperation = resolvedRevision.definition.operations.find(
+        (candidate) => candidate.operationId === operationId,
+      );
+      const effectiveFieldIds = resolvedOperation
+        ? operation.fieldIds.filter((fieldId) => resolvedOperation.fieldIds.includes(fieldId))
+        : operation.fieldIds;
       const pinnedFieldCeiling =
-        through.kind === "app" &&
         approvedOperation !== undefined &&
-        approvedOperation.fieldIds.some((fieldId) => !operation.fieldIds.includes(fieldId));
-      if (pinnedFieldCeiling) enforcePinnedOperationInput(operation, input);
+        approvedOperation.fieldIds.some((fieldId) => !effectiveFieldIds.includes(fieldId));
+      let pinnedSource: string | undefined;
+      if (pinnedFieldCeiling) {
+        if (
+          !hasGeneratedDatasetRevision(permitted.revision, generatedRevision) ||
+          hash(artifacts(key).operationSource) !== permitted.revision.operationsSha256
+        )
+          denied();
+        pinnedSource = generateDatasetOperations({
+          ...permitted.revision.definition,
+          operations: permitted.revision.definition.operations.map((candidate) =>
+            candidate.operationId === operationId
+              ? { ...candidate, fieldIds: effectiveFieldIds }
+              : candidate,
+          ),
+        });
+      }
       const callerKey = hash(JSON.stringify([permitted.authority.principalKey, through]));
       const authorize = () => {
         const current = permissions(context, key, through);
@@ -2679,6 +2606,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             ? [table.sqlName]
             : permitted.revision.definition.tables.map((table) => table.sqlName),
           restrictTables: approvedLinkRead || undefined,
+          ...(pinnedSource === undefined ? {} : { source: pinnedSource }),
           operation: operation.name,
           profile,
           caller: approvedLinkRead
@@ -2715,11 +2643,6 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               permitted.revision.definition,
               operation,
             ),
-          };
-        else if (pinnedFieldCeiling && operation.kind === "read")
-          response = {
-            ...response,
-            result: projectPinnedReadResult(operation, table, input, response.result),
           };
       } catch (error) {
         recordTrace(traceFailure(operation.name, permitted.authority.caller.kind, started, error));

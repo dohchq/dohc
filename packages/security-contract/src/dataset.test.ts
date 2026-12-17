@@ -1090,6 +1090,21 @@ describe("dataset buttons", () => {
       datasetRevisionsPreserveAccess(base, requiredNoDefault, { generatedSources: true }),
     ).toBe(false);
 
+    // Rejects adding a unique column with a non-null default (second pinned create would hit UNIQUE).
+    const uniqueWithDefault = structuredClone(added);
+    uniqueWithDefault.definition.tables[0]!.fields.push({
+      fieldId: id(36),
+      name: "Sku",
+      sqlColumn: "sku",
+      type: "text",
+      required: false,
+      unique: true,
+      default: "SKU-0",
+    });
+    expect(
+      datasetRevisionsPreserveAccess(base, uniqueWithDefault, { generatedSources: true }),
+    ).toBe(false);
+
     // Rejects removing a select option.
     const removedOption = structuredClone(added);
     datasetColumnFields(removedOption.definition.tables[0]!).find(

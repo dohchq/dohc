@@ -1045,6 +1045,12 @@ function updateIncomingWebhook(
       ownerUserId: string;
       dataset: IncomingWebhookDatasetTarget;
     }) => string | null;
+    /** Validates owner-authorized resume and returns the updated target to persist atomically. */
+    readonly datasetResume?: (webhook: {
+      workspaceId: string;
+      ownerUserId: string;
+      dataset: IncomingWebhookDatasetTarget;
+    }) => { ok: true; target: IncomingWebhookDatasetTarget } | { ok: false; problem: string };
     readonly nowMs: number;
   },
 ): UpdateIncomingWebhookResult {
@@ -1086,9 +1092,17 @@ function updateIncomingWebhook(
       return { ok: false, reason: "collection-shared" };
     }
     const dataset = storedDataset(existing.dataset_target_json);
-    const problem =
-      wasPaused && !nextPaused && dataset && input.datasetProblem?.({ ...input, dataset });
-    if (problem) return { ok: false, reason: "dataset-problem", problem };
+    let nextDatasetTargetJson = existing.dataset_target_json as string | null;
+    if (wasPaused && !nextPaused && dataset) {
+      if (input.datasetResume) {
+        const resumed = input.datasetResume({ ...input, dataset });
+        if (!resumed.ok) return { ok: false, reason: "dataset-problem", problem: resumed.problem };
+        nextDatasetTargetJson = JSON.stringify(resumed.target);
+      } else {
+        const problem = input.datasetProblem?.({ ...input, dataset });
+        if (problem) return { ok: false, reason: "dataset-problem", problem };
+      }
+    }
     const nextPauseReason = nextPaused
       ? input.paused === true
         ? "Paused by workspace owner."
@@ -1105,7 +1119,7 @@ function updateIncomingWebhook(
       existing.form_json,
       signingJson,
       eventTypesJson,
-      existing.dataset_target_json,
+      nextDatasetTargetJson,
     ]);
     const prevStorageBytes = Number(existing.storage_bytes);
     if (nextStorageBytes > prevStorageBytes) {
@@ -1117,7 +1131,7 @@ function updateIncomingWebhook(
         `UPDATE sync_relay_incoming_webhooks
             SET name = ?, paused = ?, pause_reason = ?,
                 updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END,
-                storage_bytes = ?, signing_json = ?, event_types_json = ?
+                storage_bytes = ?, signing_json = ?, event_types_json = ?, dataset_target_json = ?
           WHERE workspace_id = ? AND webhook_id = ?`,
       )
       .run(
@@ -1129,6 +1143,7 @@ function updateIncomingWebhook(
         nextStorageBytes,
         signingJson as string | null,
         eventTypesJson as string | null,
+        nextDatasetTargetJson,
         input.workspaceId,
         input.webhookId,
       );

@@ -886,12 +886,58 @@ it("keeps a Collection action webhook alive when the owner evolves the schema, a
     paused: 1,
     pause_reason: expect.stringContaining("An Admin changed this Collection's rules"),
   });
-  // Resuming before owner confirmation is refused.
-  expect((await f.patch(webhook.webhookId, { paused: false })).status).toBe(409);
-  // Once the owner confirms the Collection's rules, resuming keeps the exact same webhook URL!
-  f.host.confirmApproval(owner, { ...scope, revisionSha256: rev3.revisionSha256 });
+  // Owner resuming re-pins dataset_target_json to rev 3 atomically and preserves the exact same webhook URL.
   expect((await f.patch(webhook.webhookId, { paused: false })).status).toBe(200);
-  expect((await f.post(token, JSON.stringify({ name: "After confirm" }))).status).toBe(202);
+  const pinnedAfterResume = JSON.parse(
+    String(
+      f.storage.db
+        .prepare("SELECT dataset_target_json FROM sync_relay_incoming_webhooks WHERE webhook_id=?")
+        .get(webhook.webhookId)!.dataset_target_json,
+    ),
+  ) as { revision: number; revisionSha256: string };
+  expect(pinnedAfterResume).toMatchObject({
+    revision: 3,
+    revisionSha256: rev3.revisionSha256,
+  });
+  expect((await f.post(token, JSON.stringify({ name: "After resume" }))).status).toBe(202);
   expect(await f.drain()).toEqual({ settled: 1, progressed: true });
-  expect(await f.names()).toEqual(["After column", "After confirm"]);
+  expect(await f.names()).toEqual(["After column", "After resume"]);
+
+  // A subsequent harmless Admin display rename (rev 3 -> rev 4, same schema & operations) stays active because target was re-pinned to rev 3.
+  const rev4Def = definitionFor("webhook", "Orders/revision-4", "Renamed by admin");
+  rev4Def.tables[0]!.fields.push({
+    fieldId: id(9),
+    name: "Note",
+    sqlColumn: "note",
+    type: "text",
+    required: false,
+    unique: false,
+  });
+  const rev4 = describeDatasetRevision({
+    definition: rev4Def,
+    revision: 4,
+    schemaSql: evolvedSchema,
+    operationSource: rev3Source,
+  });
+  const preview4 = await f.host.prepareMigration(owner, {
+    workspaceId: "w",
+    revision: rev4,
+    schemaSql: evolvedSchema,
+    operationSource: rev3Source,
+    expected: f.host.approvedArtifacts(owner, scope).cursor,
+    migrationSql: "SELECT 1;",
+  });
+  await f.host.approveMigration(owner, {
+    ...scope,
+    candidateId: preview4.candidateId,
+    checkpointSha256: preview4.checkpointSha256,
+  });
+  recordDatasetApprover(f.storage.db, scope, rev4.revisionSha256, {
+    userId: "admin-1",
+    role: "admin",
+    approvedAtMs: Date.now(),
+  });
+  expect((await f.post(token, JSON.stringify({ name: "After admin rename" }))).status).toBe(202);
+  expect(await f.drain()).toEqual({ settled: 1, progressed: true });
+  expect(await f.names()).toEqual(["After admin rename", "After column", "After resume"]);
 });

@@ -1554,13 +1554,9 @@ export function createDatasetHandler<
               operationSource: generated.operationSource,
             });
             // Avoid writing draft revision files for a change that would stop pending deliveries.
+            // Local forms stay strict (datasetRevisionsPreserveAccess without generatedSources requires unchanged schema & operations).
             // The local host checks again at approval in case a link opens during review.
-            if (
-              !shared &&
-              (approved.revision.schemaSha256 !== expected.schemaSha256 ||
-                approved.revision.operationsSha256 !== expected.operationsSha256 ||
-                !datasetRevisionsPreserveAccess(approved.revision, expected))
-            ) {
+            if (!shared && !datasetRevisionsPreserveAccess(approved.revision, expected)) {
               const place = await dependencies.collectionPlace?.(
                 operation.workspace,
                 input.datasetId,

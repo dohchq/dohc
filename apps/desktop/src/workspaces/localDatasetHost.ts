@@ -707,9 +707,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         if (record) {
           const current = resolveCompatibleDatasetRevision(db, input.expected, record.local);
           const next = parseDatasetRevision(JSON.parse(input.definitionJson));
+          // Local forms stay strict: datasetRevisionsPreserveAccess without generatedSources requires unchanged schema & operations.
           if (
-            current.schemaSha256 !== next.schemaSha256 ||
-            current.operationsSha256 !== next.operationsSha256 ||
             !datasetRevisionsPreserveAccess(current, next) ||
             rawJournal.head(input.expected, input.authorize).source !== input.source
           )
@@ -2293,6 +2292,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           owner: (datasetId, route, body, signal) =>
             serverApps().owner(datasetId, route, body, signal),
           describe: (datasetId, signal) => serverApps().describe(datasetId, signal),
+          isBindingCompatible: (datasetId, publicationId, binding, signal) =>
+            serverApps().isBindingCompatible?.(datasetId, publicationId, binding, signal) ??
+            Promise.resolve(false),
         },
       });
       const serverApps = () => {

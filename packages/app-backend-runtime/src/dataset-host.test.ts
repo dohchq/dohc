@@ -1980,6 +1980,14 @@ it("preserves compatible apps and grants across generated additive evolutions wh
     input: { values: { [id(4)]: "Public title", [id(9)]: "top-secret-token" } },
     idempotencyKey: "owner-write-1",
   });
+  await f.host.invoke("owner", {
+    ...scope,
+    revision: 2,
+    revisionSha256: rev2.revisionSha256,
+    operationId: id(6),
+    input: { values: { [id(4)]: "Second public", [id(9)]: "top-secret-token" } },
+    idempotencyKey: "owner-write-2",
+  });
   const directRows = (
     await f.host.invoke("owner", {
       ...scope,
@@ -2007,19 +2015,67 @@ it("preserves compatible apps and grants across generated additive evolutions wh
   expect(appRead.rows[0]!.values).toEqual({ [id(3)]: expect.any(String), [id(4)]: "Public title" });
   expect(Object.hasOwn(appRead.rows[0]!.values, id(9))).toBe(false);
 
-  // Search for a value that exists ONLY in the unapproved Secret column returns zero rows to the pinned app.
+  // Non-Main preview reads (owner data route pinned to rev 1) also respect the rev-1 field ceiling.
+  const previewRead = (
+    await f.host.invoke("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: rev1.revisionSha256,
+      operationId: id(7),
+      input: {},
+      idempotencyKey: "preview-read-1",
+    })
+  ).result as { rows: Array<{ values: Record<string, unknown> }> };
+  expect(previewRead.rows[0]!.values).toEqual({
+    [id(3)]: expect.any(String),
+    [id(4)]: "Public title",
+  });
+  expect(Object.hasOwn(previewRead.rows[0]!.values, id(9))).toBe(false);
+
+  // Search for a value that exists ONLY in the unapproved Secret column returns zero rows and null cursor (no cursor leak).
   const appSearchOracle = (
     await f.host.invoke("owner", {
       ...scope,
       revision: 1,
       revisionSha256: rev1.revisionSha256,
       operationId: id(7),
-      input: { search: "top-secret-token" },
+      input: { search: "top-secret-token", limit: 1 },
       idempotencyKey: "app-search-oracle",
       access: { kind: "app", appId: "form" },
     })
-  ).result as { rows: Array<{ values: Record<string, unknown> }> };
+  ).result as { rows: Array<{ values: Record<string, unknown> }>; nextCursor: unknown };
   expect(appSearchOracle.rows).toEqual([]);
+  expect(appSearchOracle.nextCursor).toBeNull();
+
+  // groupBy + search for a value only in Secret returns empty groups (no groupBy oracle).
+  const appGroupByOracle = (
+    await f.host.invoke("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: rev1.revisionSha256,
+      operationId: id(7),
+      input: { groupBy: id(4), search: "top-secret-token", limit: 8 },
+      idempotencyKey: "app-groupby-oracle",
+      access: { kind: "app", appId: "form" },
+    })
+  ).result as { groupBy: string; groups: unknown[]; nextGroupCursor: unknown };
+  expect(appGroupByOracle.groups).toEqual([]);
+  expect(appGroupByOracle.nextGroupCursor).toBeNull();
+
+  // Pagination over pinned searchable fields returns full pages and clean cursors.
+  const page1 = (
+    await f.host.invoke("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: rev1.revisionSha256,
+      operationId: id(7),
+      input: { search: "public", limit: 1 },
+      idempotencyKey: "app-search-page-1",
+      access: { kind: "app", appId: "form" },
+    })
+  ).result as { rows: Array<{ values: Record<string, unknown> }>; nextCursor: unknown };
+  expect(page1.rows).toHaveLength(1);
+  expect(page1.nextCursor).not.toBeNull();
 
   await expect(
     f.host.invoke("owner", {
@@ -2031,7 +2087,7 @@ it("preserves compatible apps and grants across generated additive evolutions wh
       idempotencyKey: "app-sort-secret",
       access: { kind: "app", appId: "form" },
     }),
-  ).rejects.toThrow("This app cannot read those fields.");
+  ).rejects.toThrow("Check the fields and try again.");
 
   await expect(
     f.host.invoke("owner", {
@@ -2043,7 +2099,7 @@ it("preserves compatible apps and grants across generated additive evolutions wh
       idempotencyKey: "app-write-secret",
       access: { kind: "app", appId: "form" },
     }),
-  ).rejects.toThrow("This app cannot write those fields.");
+  ).rejects.toThrow("Check the fields and try again.");
 
   // Collaborator grant pinned at rev 1 stays active and sees only its approved fields.
   const helperRead = (

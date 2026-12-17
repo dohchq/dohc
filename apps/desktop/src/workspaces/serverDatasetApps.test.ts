@@ -307,7 +307,17 @@ it("opens a table the app's operations use in the server's approved rules, and n
     revisionSha256: "0".repeat(64),
   });
   expect(await open(id(2))).toBe(false);
-  expect(show).toHaveBeenCalledTimes(1);
+  // A newer revision requires server-verified binding compatibility.
+  f.server.describe = async (...args) => ({
+    ...(await describe(...args)),
+    revision: 2,
+    revisionSha256: "1".repeat(64),
+  });
+  f.server.isBindingCompatible = async () => false;
+  expect(await open(id(2))).toBe(false);
+  f.server.isBindingCompatible = async () => true;
+  expect(await open(id(2))).toBe(true);
+  expect(show).toHaveBeenCalledTimes(2);
 }, 60_000);
 
 it("previews a non-Main version's app through the owner's reads, never approving it on the server", async () => {

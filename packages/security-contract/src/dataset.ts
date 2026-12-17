@@ -1854,6 +1854,8 @@ export function datasetRevisionsPreserveAccess(
         (!Object.hasOwn(nextField, "default") || nextField.default === null)
       )
         return false;
+      if (nextField.unique && Object.hasOwn(nextField, "default") && nextField.default !== null)
+        return false;
       added.add(nextField.fieldId);
     }
     addedColumnIdsByTable.set(prevTable.tableId, added);
