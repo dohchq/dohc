@@ -1,4 +1,4 @@
-import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
+import { expect, test, type ElectronApplication, type Locator } from "@playwright/test";
 import { sendCliRequest } from "@dohc/cli/client";
 import { CLI_PROTOCOL_VERSION } from "@dohc/cli/protocol";
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
@@ -9,10 +9,10 @@ import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
+  createCanvas,
   createTempWorkspace,
-  explorerAppRow,
-  openExplorerView,
   openWorkspaceFromFirstRun,
+  placeCanvasApp,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
@@ -164,9 +164,15 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
       { stateDir: workspace.homeDir },
     )) as { kind: string };
     expect(staged.kind).toBe("staged");
-    await openExplorerView(page);
-    await explorerAppRow(page, appRoot).click();
-    await page.getByTestId("app-view-review").click();
+    // On a canvas, the staged app waits for App access and offers no way to open it directly.
+    await createCanvas(page);
+    const widget = await placeCanvasApp(page, appRoot);
+    await expect(widget.getByTestId("app-view-unapproved")).toContainText(
+      "Choose what this app can use before it opens.",
+    );
+    for (const name of ["Allow and open", "Open app"])
+      await expect(widget.getByRole("button", { name, exact: true })).toHaveCount(0);
+    await widget.getByTestId("app-view-review").click();
     const dialog = page.getByTestId("app-publication-dialog");
     const signInRow = dialog.getByTestId("app-access-sign-in");
     await expect(signInRow).toContainText(
@@ -179,24 +185,32 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
     await dialog.getByTestId("staged-app-approve").click();
     await expect(dialog).toBeHidden({ timeout: 30_000 });
 
-    const app = appFrame(page, electronApp);
+    const app = appFrame(widget, electronApp);
     // The owner runs the app as themself: no sign-in, and every order.
     await expect.poll(() => app.text("#who"), { timeout: 30_000 }).toBe("No sign-in");
     await expect.poll(() => app.text("#items")).toBe("none");
 
-    const viewAs = page.getByTestId("app-view-as").filter({ visible: true });
-    const choose = async (visitor: "owner" | "signedOut" | "a" | "b", label: string) => {
-      await viewAs.click();
-      await page.getByTestId(`app-view-as-${visitor}`).click();
-      await expect(viewAs).toContainText(label);
+    // View as lives in the widget's … menu, and a bar names the visitor while one is chosen.
+    const modeBar = widget.getByTestId("canvas-app-mode-bar");
+    const viewAs = async () => {
+      await widget.getByRole("button", { name: "Widget settings", exact: true }).click();
+      return (label: string) => page.getByRole("menuitemradio", { name: label, exact: true });
     };
-    await viewAs.click();
-    await expect(page.getByTestId("app-view-as-a")).toContainText("visitor-a@example.com");
+    const choose = async (label: "You" | "Signed-out visitor" | "Visitor A" | "Visitor B") => {
+      await (await viewAs())(label).click();
+      if (label === "You") await expect(modeBar).toBeHidden();
+      else await expect(modeBar).toContainText(`Viewing as ${label}`);
+    };
+    const entry = await viewAs();
+    await expect(entry("You")).toHaveAttribute("aria-checked", "true");
+    for (const label of ["Signed-out visitor", "Visitor A", "Visitor B"])
+      await expect(entry(label)).toHaveAttribute("aria-checked", "false");
     if (shotDir) await page.screenshot({ path: join(shotDir, "view-as-menu.png") });
     await page.keyboard.press("Escape");
+    await expect(modeBar).toBeHidden();
 
     // Visitor A orders tea and sees only their own order.
-    await choose("a", "Visitor A");
+    await choose("Visitor A");
     await expect
       .poll(() => app.text("#who"), { timeout: 30_000 })
       .toBe("Signed in as visitor-a@example.com");
@@ -206,7 +220,7 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
     await expect.poll(() => app.text("#items")).toBe("Tea");
 
     // Visitor B doesn't see Visitor A's order, and orders cake.
-    await choose("b", "Visitor B");
+    await choose("Visitor B");
     await expect
       .poll(() => app.text("#who"), { timeout: 30_000 })
       .toBe("Signed in as visitor-b@example.com");
@@ -218,7 +232,7 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
 
     // The app's own Sign out opens the tab again signed out, where ordering needs a sign-in.
     await app.click("#sign-out");
-    await expect(viewAs).toContainText("Signed-out visitor", { timeout: 30_000 });
+    await expect(modeBar).toContainText("Viewing as Signed-out visitor", { timeout: 30_000 });
     await expect.poll(() => app.text("#who"), { timeout: 30_000 }).toBe("Signed out");
     await expect.poll(() => app.text("#items")).toBe("sign_in_required");
     await app.click("#order");
@@ -226,14 +240,14 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
 
     // Its Sign in switches to Visitor A, with no code.
     await app.click("#sign-in");
-    await expect(viewAs).toContainText("Visitor A", { timeout: 30_000 });
+    await expect(modeBar).toContainText("Viewing as Visitor A", { timeout: 30_000 });
     await expect
       .poll(() => app.text("#who"), { timeout: 30_000 })
       .toBe("Signed in as visitor-a@example.com");
     await expect.poll(() => app.text("#items")).toBe("Tea");
 
     // Back as the owner, the Collection holds both visitors' orders.
-    await choose("owner", "You");
+    await choose("You");
     await expect.poll(() => app.text("#who"), { timeout: 30_000 }).toBe("No sign-in");
     await expect.poll(() => app.text("#items")).toBe("Cake,Tea");
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
@@ -242,10 +256,10 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
   }
 });
 
-/** Reads and drives the app inside the visible tab's sandboxed frame, which Playwright can't reach. */
-function appFrame(page: Page, electronApp: ElectronApplication) {
+/** Reads and drives the app inside the widget's sandboxed frame, which Playwright can't reach. */
+function appFrame(widget: Locator, electronApp: ElectronApplication) {
   const run = async (script: string) => {
-    const view = page.getByTestId("app-view-webview").filter({ visible: true });
+    const view = widget.getByTestId("app-view-webview");
     const guestId = await view.evaluate((element) =>
       (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
     );
