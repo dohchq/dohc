@@ -32,16 +32,14 @@ function sizeOver(bytes: number, limit: number): string {
 const limitWords = `${MAX_CANVAS_FILE_BYTES / BYTES_PER_MB} MB`;
 
 export function canvasFileTooLargeWords(name: string, bytes: number): string {
-  return `${name} is ${sizeOver(bytes, MAX_CANVAS_FILE_BYTES)}, and a canvas holds files up to ${limitWords}. Make it smaller, then add it.`;
+  return `${name} is ${sizeOver(bytes, MAX_CANVAS_FILE_BYTES)}, and dohc can place or link files up to ${limitWords}. Make it smaller, then add it.`;
 }
 
 // A file too large to place on a canvas or link to. Trying again repeats the
 // refusal.
 export class WorkFileTooLargeError extends Error {
   constructor(name: string, bytes: number) {
-    super(
-      `${name} is ${sizeOver(bytes, MAX_CANVAS_FILE_BYTES)}, and dohc can place or link files up to ${limitWords}. Make it smaller, then add it.`,
-    );
+    super(canvasFileTooLargeWords(name, bytes));
     this.name = "WorkFileTooLargeError";
   }
 }
