@@ -804,6 +804,48 @@ describe("ChatLane", () => {
     await waitFor(() => expect(screen.getByTestId("chats-run-exit-code").textContent).toBe("0"));
   });
 
+  it("shows a run's exit code when the chat read it after the run ended but before its end was saved", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [
+        message({ id: "ask", body: "Plan the trip" }),
+        message({
+          id: "reply",
+          body: "Here is a plan",
+          authorKind: "agent",
+          authorDisplayName: "Nova",
+        }),
+      ],
+    });
+    const run = {
+      runId: "run-1",
+      threadId: "thread-1",
+      triggerMessageId: "ask",
+      command: "nova reply",
+      startedAtMs: 1_000,
+    };
+    bridgeMock.chatRunRecordsForThread.mockResolvedValue({ runs: { reply: run } });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue(idle);
+    render(lane("room-chat", "workspace-a"));
+    await screen.findByText("Here is a plan");
+    fireEvent.click(screen.getByTestId("chats-lane-more"));
+    fireEvent.click(await screen.findByTestId("chats-lane-more-run-details"));
+    expect((await screen.findByTestId("chats-run-exit-code")).textContent).toBe("-");
+    bridgeMock.chatRunRecordsForThread.mockResolvedValue({
+      runs: { reply: { ...run, endedAtMs: 2_000, exitCode: 0 } },
+    });
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    await waitFor(() => expect(screen.getByTestId("chats-run-exit-code").textContent).toBe("0"));
+    // Once the end is there, nothing new means no new read.
+    const reads = bridgeMock.listChatMessages.mock.calls.length;
+    const passes = bridgeMock.chatDispatchStateForThread.mock.calls.length;
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    await waitFor(() =>
+      expect(bridgeMock.chatDispatchStateForThread.mock.calls.length).toBeGreaterThan(passes),
+    );
+    await act(async () => undefined);
+    expect(bridgeMock.listChatMessages).toHaveBeenCalledTimes(reads);
+  });
+
   it("attaches the change a review applied to its reply, and the asking message shows that change applied", async () => {
     const place = world();
     ask(place);
