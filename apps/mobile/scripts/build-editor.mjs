@@ -86,6 +86,8 @@ body { font: 1rem/1.6 "Inter Variable", -apple-system, system-ui, sans-serif; }
 .source { white-space: pre-wrap; word-wrap: break-word; margin: 0; }
 .markdown .dohc-raw-block { white-space: pre-wrap; word-wrap: break-word; }
 .markdown a { color: inherit; }
+/* A wikilink reads as a link, as it opens like one. */
+.markdown .dohc-wikilink-pill { text-decoration: underline; }
 /* An image shows its alt text, quietly, until it loads, and for good if it can't; then it fits the page, as on the desktop. */
 .markdown .dohc-image { color: var(--subtle); }
 .markdown .dohc-image > img { display: block; max-width: 100%; height: auto; border-radius: 6px; }

@@ -1,6 +1,6 @@
 // The Android sample check: installs the sample app, opens the canvas and focused screens through dohc:// links in light,
 // then dark, and fails when the app dies, logs a crash or a JavaScript error, or a screen never shows its label.
-// It checks system Back from a canvas page and Jump to latest in the chat.
+// It checks system Back from a canvas page and Jump to latest in the chat, and taps a wikilink in a page.
 // Usage, from the repository root, with one emulator on adb: node scripts/verification/android-ui.mjs <apk> <out dir>
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -49,7 +49,8 @@ async function waitFor(label, ms = 30_000) {
   while (Date.now() < until) {
     if (!alive()) return "the app is not running";
     try {
-      if (screenText().includes(label)) return "";
+      const text = screenText();
+      if (typeof label === "string" ? text.includes(label) : text.match(label)) return "";
     } catch {
       // uiautomator fails while the screen changes; read it again.
     }
@@ -148,6 +149,42 @@ for (const mode of ["light", "dark"]) {
     if (!running) shell(`am start -W -n ${app}/.MainActivity > /dev/null`);
   }
 }
+// A [[wikilink]] in the budget, a page the desktop wrote, opens the packing list it names.
+async function wikilink() {
+  shell(
+    `am start -W -a android.intent.action.VIEW -d 'dohc:///page?path=trip%2Fbudget.md' ${app} > /dev/null`,
+  );
+  // A web view's node carries its words as text or as a description, alone or with the rest of its line, and the
+  // nodes that hold it hold the link's too: the smallest is the link's.
+  const link =
+    /(?:text|content-desc)="[^"]*The packing list[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/gu;
+  const shot = (name) =>
+    writeFileSync(
+      `${out}/${name}.png`,
+      execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
+    );
+  const missing = await waitFor(link);
+  shot("wikilink");
+  const ui = screenText();
+  writeFileSync(`${out}/wikilink-ui.xml`, ui);
+  if (missing) return missing;
+  const [, left, top, right, bottom] = [...ui.matchAll(link)]
+    .map((found) => found.map(Number))
+    .sort((a, b) => (a[3] - a[1]) * (a[4] - a[2]) - (b[3] - b[1]) * (b[4] - b[2]))[0];
+  // Near the text's start, as a paragraph's node can be wider than its words.
+  const x = Math.min(left + 24, (left + right) / 2);
+  const y = (top + bottom) / 2;
+  console.log(`  tapping ${x},${y} in [${left},${top}][${right},${bottom}]`);
+  shell(`input tap ${x} ${y}`);
+  const opened = await waitFor('text="First-aid kit"');
+  shot("wikilink-opened");
+  return opened && `after a tap on the wikilink, ${opened}`;
+}
+shell("cmd uimode night no");
+const linked = await wikilink().catch((error) => String(error));
+console.log(`${linked ? "FAIL" : "PASS"} wikilink${linked ? `\n  ${linked}` : ""}`);
+if (linked) failed += 1;
+
 // An error logged after the last screen's read.
 const late = problems(since, uid);
 if (late.length)
@@ -155,7 +192,7 @@ if (late.length)
 writeFileSync(`${out}/logcat.txt`, adb("logcat", "-d"));
 if (failed || late.length) {
   console.error(
-    `${failed} of ${screens.length * 2} screens failed${late.length ? ", and the app logged an error after the last" : ""}.`,
+    `${failed} of ${screens.length * 2 + 1} checks failed${late.length ? ", and the app logged an error after the last" : ""}.`,
   );
   process.exit(1);
 }

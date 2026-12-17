@@ -2,6 +2,7 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { sameFields } from "../sameFields";
 import type { QueuedCapture } from "../server/captureQueue";
 import type { PhoneApp } from "../server/phoneApps";
+import { views, type WorkspaceData } from "../server/workspaceData";
 import type { WorkspaceFile } from "../server/workspaceReads";
 
 export type HomeRow =
@@ -521,3 +522,21 @@ const sameItem = (before: HomeItem, item: HomeItem) =>
     ? sameFields({ ...before, row: null }, { ...item, row: null }) &&
       sameFields(before.row, item.row)
     : sameFields(before, item);
+
+// Renaming, archiving or restoring a Collection changes no file, so no change feed reports it: Home reads the list
+// again when it shows, at most this often.
+export const COLLECTIONS_RECHECK_MS = 30_000;
+/**
+ * Home's check of the Collections list as it shows: it reads the list again unless the server gave it in the last
+ * `COLLECTIONS_RECHECK_MS`. It never reads over a read on its way, which would drop that read's answer, nor after a
+ * failed read, which the list's failure notice offers to try again.
+ */
+export function checkCollections(
+  data: Pick<WorkspaceData, "state" | "refresh">,
+  now = Date.now(),
+): void {
+  const state = data.state(views.collections);
+  if (state.loading || state.problem !== null) return;
+  if (state.readAt !== undefined && now - state.readAt < COLLECTIONS_RECHECK_MS) return;
+  void data.refresh(views.collections);
+}

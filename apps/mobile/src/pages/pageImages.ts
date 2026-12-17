@@ -25,9 +25,20 @@ const typeOf = (path: string) => {
     : undefined;
 };
 
+const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+const decodedName = (src: string) => {
+  const target = src.trim().replace(/[?#].*/s, "");
+  try {
+    return nameOf(decodeURIComponent(target));
+  } catch {
+    return nameOf(target);
+  }
+};
+
 /**
  * The workspace file an image in the page at `pagePath` shows, as a link resolves (`resolvePageLink`): a PNG, JPEG,
- * GIF, or WebP file the workspace lists. A web address, any other scheme, or another kind of file shows nothing.
+ * GIF, or WebP file the workspace lists, named as written up to case. A link may leave out a Page's extension; an
+ * image may not, as on the desktop. A web address, any other scheme, or another kind of file shows nothing.
  */
 export function resolvePageImage(
   src: string,
@@ -35,7 +46,9 @@ export function resolvePageImage(
   files: readonly WorkspaceFile[] | null,
 ): string | null {
   const link = resolvePageLink(src, pagePath, files, true);
-  return link?.kind === "file" && typeOf(link.path) ? link.path : null;
+  return link?.kind === "file" && typeOf(link.path) && nameOf(link.path) === decodedName(src)
+    ? link.path
+    : null;
 }
 
 /** An image's type and bytes for the page, or null for one it can't show. */

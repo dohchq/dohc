@@ -276,16 +276,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const collections = useMemo(
     () =>
       signIn && data
-        ? createWorkspaceCollections(
-            signIn,
-            data.workspaceId,
-            stores,
-            cache,
-            data.role,
-            data.isOpen,
-          )
+        ? createWorkspaceCollections(signIn, data.workspaceId, stores, data.isOpen)
         : null,
-    [signIn, data, stores, cache],
+    [signIn, data, stores],
   );
   useEffect(() => () => collections?.stop(), [collections]);
   useEffect(() => clearNoticeListsOnSignInChange(account, kept), [account, kept]);

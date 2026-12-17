@@ -42,7 +42,6 @@ import { SettingsButton } from "../account/SettingsButton";
 import { HeaderButton } from "../AndroidHeader";
 import { kindIcon } from "../KindGlyph";
 import type { AppsState } from "../apps/appStore";
-import type { CollectionsState } from "../collections/collectionStore";
 import { NewDocumentCollectionSheet } from "../collections/DocumentCollectionScreens";
 import { SectionHeader } from "../chats/SectionHeader";
 import { useWorkspaces } from "../chats/Workspaces";
@@ -70,6 +69,7 @@ import { useStartUpload } from "./UploadProvider";
 import {
   appGroups,
   buildHomeTree,
+  checkCollections,
   flattenHomeTree,
   homeItems,
   keepHomeItems,
@@ -85,7 +85,6 @@ import { Rotating } from "../Rotating";
 import { useLatest } from "../useLatest";
 
 const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
-const NO_COLLECTIONS: CollectionsState = { collections: null, problem: null, failures: 0 };
 const nothing = () => () => undefined;
 
 // All work in a signed-in build, in the desktop Home's order: the open workspace's apps, one row per root folder or Member
@@ -98,7 +97,7 @@ export function ServerHome() {
   const theme = useTheme();
   const router = useRouter();
   const { current } = useWorkspaces();
-  const { data, signIn, apps, collections } = useAccountStores();
+  const { data, signIn, apps } = useAccountStores();
   const [pulling, setPulling] = useState<number | null>(null);
   const refresh = useCallback(() => {
     if (!data) return;
@@ -107,10 +106,10 @@ export function ServerHome() {
     void Promise.allSettled([
       data.refresh(views.files),
       data.refresh(views.documentCollections),
+      data.refresh(views.collections),
       apps?.refresh(),
-      collections?.refresh(),
     ]).then(() => setPulling((shown) => (shown === instance ? null : shown)));
-  }, [data, apps, collections]);
+  }, [data, apps]);
   const canEditFiles = canWriteFiles(data, current);
   const lifecycle = useFileLifecycle(current?.name ?? "");
   const [creatingCollection, setCreatingCollection] = useState(false);
@@ -447,17 +446,15 @@ function Files({
     data.prefetchPages(revealedPages(rows.pages, passed.current.paths));
   }, [data, rows, pagesShown]);
 
-  // The workspace's apps and Collections read each time All work shows, and its apps after an approval or a revoke.
-  // Collections show only when there is one; a failed read is a toast and a Notices row.
+  // The workspace's apps and Collections read each time All work shows, its apps after an approval or a revoke, and its
+  // Collections when a file changes. Collections show only when there is one; a failed read is a toast and a Notices
+  // row.
   const theme = useTheme();
   const appsState = useSyncExternalStore(
     apps?.subscribe ?? nothing,
     useCallback(() => apps?.state() ?? NO_APPS, [apps]),
   );
-  const collectionsState = useSyncExternalStore(
-    collections?.subscribe ?? nothing,
-    useCallback(() => collections?.state() ?? NO_COLLECTIONS, [collections]),
-  );
+  const { state: collectionsState, retry: retryCollections } = useView(views.collections);
   const groupedApps = useMemo(
     () => (appsState.apps ? appGroups(appsState.apps) : null),
     [appsState.apps],
@@ -470,20 +467,21 @@ function Files({
   useEffect(() => {
     if (focused) void apps?.check(30_000);
   }, [focused, apps]);
+  // Each time All work shows, and again once a read on its way ends.
+  const collectionsLoading = collectionsState.loading;
   useEffect(() => {
-    if (focused) void collections?.check(30_000);
-  }, [focused, collections]);
+    if (focused && data) checkCollections(data);
+  }, [focused, data, collectionsLoading]);
   const retryApps = useCallback(() => void apps?.refresh(), [apps]);
   const appsFailed = appWords.appsFailed(workspace);
   useFailureNotice(`read:${workspaceId}:apps`, appsFailed, appsState, retryApps, "store");
-  const retryCollections = useCallback(() => void collections?.refresh(), [collections]);
   const collectionsFailed = collectionWords.collectionsFailed(workspace);
   useFailureNotice(
     `read:${workspaceId}:collections`,
     collectionsFailed,
     collectionsState,
     retryCollections,
-    "store",
+    true,
   );
   useFailureNotice(
     `read:${workspaceId}:doc-collections`,
@@ -495,7 +493,7 @@ function Files({
 
   const filesFailed = state.problem !== null && state.problem !== covered;
   const appsFailedShown = appsState.problem !== null && appsState.problem !== covered;
-  const collectionsList = collectionsState.collections ?? NO_LIST;
+  const collectionsList = collectionsState.value ?? NO_LIST;
   const documentCollections = docCollectionsState.value ?? NO_LIST;
   // Each row keeps its object while it reads the same, so the list draws only the rows that changed.
   const keptItems = useRef(NO_HOME_ITEMS);

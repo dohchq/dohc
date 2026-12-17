@@ -54,7 +54,7 @@ function setup(
     phone?: boolean;
     resolveImage?: (src: string) => string | null;
     loadImage?: (src: string, holder: HTMLElement) => Promise<string | null>;
-    onLinkTap?: (href: string) => void;
+    onLinkTap?: (href: string, kind: "markdown" | "wikilink") => void;
     doc?: Y.Doc;
   } = {},
 ) {
@@ -898,6 +898,37 @@ describe("a tap on a link", () => {
       expect(taps).toEqual(["./plan.md", "./plan.md"]);
     } finally {
       ctx.cleanup();
+    }
+  });
+
+  it("opens a wikilink by its target, from a read-only body and while reading", () => {
+    const taps: [string, string][] = [];
+    const onLinkTap = (href: string, kind: string) => void taps.push([href, kind]);
+    const markdown = "See [[docs/Plan#Next steps|the plan]] and [the list](./list.md).";
+    const mount = document.createElement("div");
+    document.body.append(mount);
+    const { doc, body } = readNote(markdown);
+    const ctx = setup(markdown, { onLinkTap });
+    try {
+      renderReadOnlyBody(mount, body, { label: "Note", onLinkTap });
+      for (const root of [mount, ctx.textbox]) {
+        const pill = root.querySelector(".dohc-wikilink-pill")!;
+        expect(pill.textContent).toBe("the plan");
+        expect(tap(pill, "mousedown").defaultPrevented).toBe(root === ctx.textbox);
+        expect(tap(pill, "click").defaultPrevented).toBe(true);
+        tap(root.querySelector("a")!, "click");
+      }
+      expect(document.activeElement).not.toBe(ctx.textbox);
+      expect(taps).toEqual([
+        ["docs/Plan#Next steps", "wikilink"],
+        ["./list.md", "markdown"],
+        ["docs/Plan#Next steps", "wikilink"],
+        ["./list.md", "markdown"],
+      ]);
+    } finally {
+      ctx.cleanup();
+      doc.destroy();
+      mount.remove();
     }
   });
 

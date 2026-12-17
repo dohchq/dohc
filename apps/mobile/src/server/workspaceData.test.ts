@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAccount, type StoredSignIn } from "./account";
 import { createCacheRows, type SavedView } from "./cacheRows";
 import { createServerClient } from "./client";
@@ -14,6 +14,7 @@ import {
   views,
   type ReadCache,
 } from "./workspaceData";
+import { checkCollections, COLLECTIONS_RECHECK_MS } from "../home/homeModel";
 import { PREFETCH_AT_ONCE } from "./readLane";
 import { FEED_HOLD_MS } from "./workspaceReads";
 
@@ -442,6 +443,64 @@ describe("the change feed", () => {
   });
 });
 
+describe("the Collections list", () => {
+  const D = "00000000-0000-4000-8000-000000000001";
+  const listed = (...collections: [string, string][]) => ({
+    collections: collections.map(([datasetId, name]) => ({ datasetId, name })),
+  });
+
+  it("pages through the list, reads it again on a file change, and its readers all show the new names", async () => {
+    const server = testServer();
+    server.on("POST", "/sync/ws-a/ops/listFiles", () =>
+      ops(files(["shop/dataset.json", "object-a"]), "0.5.2"),
+    );
+    server.on("POST", "/sync/ws-a/ops/groupsFull", () => ops(groups(), "0.5.2"));
+    let renamed = false;
+    server.on("POST", "/sync/ws-a/ops/collections", ({ body }) => {
+      const after = (body as { cursor?: string }).cursor;
+      if (renamed) return ops({ ...listed([D, "Sign-ups"]), nextCursor: null }, "0.6.2");
+      return after === D
+        ? ops({ ...listed(["d-2", "Stock"]), nextCursor: null }, "0.5.2")
+        : ops({ ...listed([D, "Registrations"]), nextCursor: D }, "0.5.2");
+    });
+    const first = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.5.2"), () => first.promise);
+    const { data } = open(server);
+    const shown: (string | undefined)[] = [];
+    data.subscribe(views.files, () => {});
+    data.subscribe(views.chats, () => {});
+    // Home, and a chip in a chat that links to the Collection.
+    for (let reader = 0; reader < 2; reader += 1)
+      data.subscribe(views.collections, () =>
+        shown.push(data.state(views.collections).value?.[0]?.name),
+      );
+    await vi.waitFor(() =>
+      expect(data.state(views.collections).value).toEqual([
+        { datasetId: D, name: "Registrations" },
+        { datasetId: "d-2", name: "Stock" },
+      ]),
+    );
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.5.2"))).toBe(1));
+    const lists = () => count(server, "/sync/ws-a/ops/collections");
+    expect(lists()).toBe(2);
+
+    const second = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.6.2"), () => second.promise);
+    first.resolve(feed({ cursor: "0.6.2", changed: { chats: ["thread-1"] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.6.2"))).toBe(1));
+    expect(lists()).toBe(2);
+
+    renamed = true;
+    server.on("GET", feedPath("ws-a", "0.7.3"), held);
+    second.resolve(feed({ cursor: "0.7.3", changed: { files: ["object-a"] } }));
+    await vi.waitFor(() =>
+      expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Sign-ups" }]),
+    );
+    expect(lists()).toBe(3);
+    expect(shown.filter((name) => name === "Sign-ups").length).toBeGreaterThanOrEqual(2);
+  });
+});
+
 describe("a failing feed", () => {
   const busy: Answer = { status: 503 };
 
@@ -588,6 +647,90 @@ describe("what a relaunch restores from cache.db", () => {
     expect(data.state(views.chats).value).toBeNull();
     expect(count(server, "/sync/ws-a/ops/markRead")).toBe(1);
     expect(count(server, CHATS)).toBe(1);
+  });
+
+  describe("Home's check of the Collections list", () => {
+    const D = "00000000-0000-4000-8000-000000000001";
+    const LIST = "/sync/ws-a/ops/collections";
+    const saved = (stale: boolean): SavedView => ({
+      id: "collections",
+      value: [{ datasetId: D, name: "Registrations" }],
+      cursor: "0.5.2",
+      stale,
+    });
+
+    // Home and a chip in a chat that links to the Collection. Home checks as it shows and again as each read ends.
+    async function launch(cached: SavedView[], answers = [ok("Sign-ups")]) {
+      const server = testServer();
+      server.on("POST", LIST, ...answers);
+      server.on("GET", feedPath("ws-a", "0.5.2"), held);
+      const cache = await savedEarlier(server, cached);
+      const { data } = open(server, "ws-a", cache);
+      data.subscribe(views.collections, () => checkCollections(data));
+      data.subscribe(views.collections, () => {});
+      checkCollections(data);
+      await cache.restore(cacheScope(signInTo(server), "ws-a"));
+      await vi.waitFor(() => expect(data.state(views.collections).loading).toBe(false));
+      await vi.waitFor(() => expect(data.state(views.collections).fromCache).toBeFalsy());
+      return { data, reads: () => count(server, LIST) };
+    }
+    const ok = (name: string) => () =>
+      ops({ collections: [{ datasetId: D, name }], nextCursor: null }, "0.5.2");
+
+    it.each([
+      ["none", []],
+      ["a stale list", [saved(true)]],
+      ["a fresh list", [saved(false)]],
+    ] as const)("reads once at launch when the cache keeps %s", async (_kept, cached) => {
+      const { data, reads } = await launch([...cached]);
+      expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Sign-ups" }]);
+      expect(reads()).toBe(1);
+    });
+
+    // Only the clock moves; timers stay real.
+    const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+    afterEach(() => vi.useRealTimers());
+
+    it("reads again only once the server's answer is older than its spacing", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const { data, reads } = await launch([saved(false)], [ok("Sign-ups"), ok("Members")]);
+      later(1_000);
+      checkCollections(data);
+      expect(reads()).toBe(1);
+      later(COLLECTIONS_RECHECK_MS);
+      checkCollections(data);
+      await vi.waitFor(() =>
+        expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Members" }]),
+      );
+      expect(reads()).toBe(2);
+    });
+
+    it("reads a list fetched ahead a minute before Home first shows", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const server = testServer();
+      server.on("POST", LIST, ok("Registrations"), ok("Sign-ups"));
+      server.on("GET", feedPath("ws-a", "0.5.2"), held);
+      const { data } = open(server);
+      data.prefetchAhead([views.collections]);
+      await vi.waitFor(() => expect(data.state(views.collections).value).not.toBeNull());
+      later(60_000);
+      data.subscribe(views.collections, () => checkCollections(data));
+      checkCollections(data);
+      await vi.waitFor(() =>
+        expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Sign-ups" }]),
+      );
+      expect(count(server, LIST)).toBe(2);
+    });
+
+    it("reads once for a pull to refresh, however long since Home last checked", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const { data, reads } = await launch([saved(false)], [ok("Sign-ups"), ok("Members")]);
+      later(COLLECTIONS_RECHECK_MS + 10_000);
+      await data.refresh(views.collections);
+      checkCollections(data);
+      expect(reads()).toBe(2);
+      expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Members" }]);
+    });
   });
 
   it("reads a thread saved before messages kept their reactions afresh, so its next read lands", async () => {

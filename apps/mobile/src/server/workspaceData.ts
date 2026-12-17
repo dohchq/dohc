@@ -81,6 +81,8 @@ export interface ViewState<T> {
   /** How many reads have failed, so each failure is reported once. */
   readonly failures: number;
   readonly fromCache?: boolean;
+  /** When the server gave the value, in ms since the epoch: none for a value from the cache. */
+  readonly readAt?: number;
   /** The value may predate a newer change; a fresh read will replace it when observed. */
   readonly stale?: boolean;
 }
@@ -246,7 +248,9 @@ export const views = {
       collectionOperations(client, workspaceId, signal)
         .list()
         .then((value) => ({ value, cursor: null })),
-    affectedBy: () => false,
+    // The list shows a Collection whose dataset.json is on main, so a file change can add one or take one away. A
+    // rename, an archive or a restore changes no file: Home reads the list again when it shows.
+    affectedBy: (changes) => changes.files !== undefined,
   } satisfies View<readonly PhoneCollection[]>,
   documentCollections: {
     id: "documentCollections",
@@ -1238,6 +1242,7 @@ export function createWorkspaceData(options: {
           loading: false,
           problem: null,
           failures: target.state.failures,
+          readAt: Date.now(),
         });
         if (target.view.messages) options.onMessages?.(target.view.messages(value));
         if (target.view.threads) options.onThreads?.(target.view.threads(value));

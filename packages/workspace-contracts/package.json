@@ -15,6 +15,7 @@
     "./held-changes": "./src/heldChanges.ts",
     "./canvas": "./src/canvas.ts",
     "./links": "./src/links.ts",
+    "./link-resolution": "./src/linkResolution.ts",
     "./retrieval": "./src/retrieval.ts",
     "./outside-changes": "./src/outsideChanges.ts",
     "./agent-run-undo": "./src/agentRunUndo.ts",

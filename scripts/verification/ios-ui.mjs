@@ -23,6 +23,7 @@ export const IOS_UI_CLASSES = [
   "NoticesAccessibilityTests",
   "NoticesScrollTests",
   "PageEditingTests",
+  "PageLinkTests",
 ];
 
 // Tests that need the Mac, skipped by name so they report no result.

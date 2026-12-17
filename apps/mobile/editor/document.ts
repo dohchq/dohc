@@ -11,7 +11,11 @@ import {
   readNote as readNoteParts,
   yDocToMarkdown,
 } from "@dohc/ydoc-projection";
-import { mountLiveBodyEditor, renderReadOnlyBody } from "@dohc/ydoc-projection/browser-editor";
+import {
+  mountLiveBodyEditor,
+  renderReadOnlyBody,
+  type LinkTap,
+} from "@dohc/ydoc-projection/browser-editor";
 import {
   frontmatterEditsRefused,
   frontmatterValueFlowYaml,
@@ -126,7 +130,8 @@ export function isEditablePropertyValue(
   return typeof value === "string" || typeof value === "boolean" || typeof value === "number";
 }
 
-const onLinkTap = (href: string) => post("link", { href });
+const onLinkTap: LinkTap = (href, kind) =>
+  post("link", { href, ...(kind === "wikilink" ? { wikilink: true } : {}) });
 
 /** Scrolls the note's matching heading (anchor or text, already URL-decoded) to the top; false when it has none. */
 function scrollToHeading(container: HTMLElement, rawHeading: string): boolean {

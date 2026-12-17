@@ -3,7 +3,6 @@ import { appTeardown } from "../apps/appStore";
 import { createScopedEnds } from "../pages/pageLive";
 import { createAccount } from "../server/account";
 import { signedIn } from "../server/testApps";
-import { cacheScope, createReadCache } from "../server/workspaceData";
 import {
   deferred,
   memoryStore,
@@ -73,14 +72,9 @@ async function sent(server: ReturnType<typeof testServer>, count: number) {
   while (server.calls.length < count) await new Promise((done) => setTimeout(done, 0));
 }
 
-function setup(isCurrent = () => true, cache = createReadCache(), stores = createScopedEnds()) {
+function setup(isCurrent = () => true, stores = createScopedEnds()) {
   const server = testServer();
-  const collections = createWorkspaceCollections(
-    signedIn(server, isCurrent),
-    "ws-1",
-    stores,
-    cache,
-  );
+  const collections = createWorkspaceCollections(signedIn(server, isCurrent), "ws-1", stores);
   server.on("POST", `${OPS}/collection`, description);
   return { server, stores, collections };
 }
@@ -104,7 +98,7 @@ async function signedInStore(
   await account.restore();
   const state = account.state();
   if (state.status !== "signed-in") throw Error("not signed in");
-  collections = createWorkspaceCollections(state.signIn, "ws-1", stores, createReadCache());
+  collections = createWorkspaceCollections(state.signIn, "ws-1", stores);
   server.on("POST", `${OPS}/collection`, description);
   pages(server);
   await collections.open(D);
@@ -119,43 +113,6 @@ function pages(server: ReturnType<typeof testServer>) {
     return body.after?.id === "a1" ? records(["a2"], null) : records(["a0", "a1"], "a1");
   });
 }
-
-describe("the Collections list", () => {
-  it("pages through the list, and a refresh replaces it", async () => {
-    const { server, collections } = setup();
-    server.on(
-      "POST",
-      `${OPS}/collections`,
-      ok({ collections: [{ datasetId: D, name: "Registrations" }], nextCursor: D }),
-      ok({ collections: [{ datasetId: "d-2", name: "Signups" }], nextCursor: null }),
-      ok({ collections: [], nextCursor: null }),
-    );
-    await collections.refresh();
-    expect(collections.state().collections).toEqual([
-      { datasetId: D, name: "Registrations" },
-      { datasetId: "d-2", name: "Signups" },
-    ]);
-    expect(server.calls.map((call) => call.body)).toEqual([{}, { cursor: D }]);
-    await collections.refresh();
-    expect(collections.state().collections).toEqual([]);
-  });
-
-  it("empties at a 404 for the workspace, and a read on its way neither shows nor saves", async () => {
-    const cache = createReadCache();
-    const stores = createScopedEnds();
-    const { server, collections } = setup(() => true, cache, stores);
-    const late = deferred<Answer>();
-    server.on("POST", `${OPS}/collections`, () => late.promise);
-    const reading = collections.refresh();
-    const scope = cacheScope(signedIn(server), "ws-1");
-    cache.drop(scope);
-    appTeardown(stores).hide("ws-1");
-    late.resolve(ok({ collections: [{ datasetId: D, name: "Registrations" }], nextCursor: null }));
-    await reading;
-    expect(collections.state().collections).toBeNull();
-    expect(cache.get(scope, "collections")).toBeUndefined();
-  });
-});
 
 describe("a Collection's records", () => {
   it.each(["ready", "missing", "no-read"])(
@@ -341,7 +298,6 @@ describe("teardown", () => {
     held.resolve(records(["late"], null));
     await open;
     expect(collections.view()).toBeNull();
-    expect(collections.state().collections).toBeNull();
     expect(painted).toBe(1);
   });
 

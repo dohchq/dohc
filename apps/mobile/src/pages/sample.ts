@@ -62,6 +62,8 @@ const budget = `Shared costs for the Lisbon trip, split four ways.
 
 See the [exchange rates][rates] before paying.
 
+[[packing-list|The packing list]]
+
 [rates]: https://example.com/rates
 `;
 
