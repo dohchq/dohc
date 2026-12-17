@@ -18,9 +18,14 @@ import {
   readersTrustLocalState,
 } from "../testing/preparedLocalState";
 import {
-  RestoreHeadChangedError,
+  LiveDocumentMutationError,
+  LivePageOwnedError,
+  RestorePolicyRefusalError,
+  type RestoreOutcome,
   type WorkspaceEngineMomentDetail,
 } from "../workspaces/workspaceEngineCapture";
+import { SyncedDeletionRevivalError } from "../workspaces/syncedDeletionRefusal";
+import { RESTORE_REFUSAL_WORDS, sharedLiveRestoreDetail } from "./errorWords";
 import type { LocalPersonAuthor } from "../workspaces/desktopRecordEdits";
 
 // The run store reads `.dohc/local` as the engine's open leaves it.
@@ -90,9 +95,7 @@ function fixture(
     afterRevoke?: () => Promise<void>;
     moment?: VersionedTextMoment | null;
     protectedMoment?: boolean;
-    changed?: boolean;
     otherWindow?: boolean;
-    restoreError?: Error;
     stopLiveEditing?: (
       path: string,
       objectId: string,
@@ -221,14 +224,12 @@ function fixture(
         .map((restore) => restore.id)
         .reverse(),
     ),
-    restoreFileToBeforeMoment: vi.fn(
+    tryRestoreFileToBeforeMoment: vi.fn(
       async (
         momentId: string,
         _person: LocalPersonAuthor,
-        _options?: { expectedHeadMomentId?: string },
-      ) => {
-        if (options.changed) throw new RestoreHeadChangedError(SCHEMA);
-        if (options.restoreError) throw options.restoreError;
+        _options: { expectedHeadMomentId: string; requestId: string; aloneInFolder?: true },
+      ): Promise<RestoreOutcome> => {
         const theirs = options.moment ?? schemaMoment;
         const before = theirs.payload.before;
         restores.set(`back-${momentId}`, {
@@ -239,7 +240,12 @@ function fixture(
             ? { payload: { before: theirs.payload.after, after: before } }
             : { operation: "delete" }),
         });
-        return { restored: "text" as const, restoredMomentId: `back-${momentId}`, path: SCHEMA };
+        return {
+          kind: "restored",
+          restored: "text",
+          restoredMomentId: `back-${momentId}`,
+          path: SCHEMA,
+        };
       },
     ),
   };
@@ -497,8 +503,9 @@ describe("stop and restore in main", () => {
           ],
         },
       });
-      retry.capture.restoreFileToBeforeMoment
+      retry.capture.tryRestoreFileToBeforeMoment
         .mockImplementationOnce(async () => ({
+          kind: "restored",
           restored: "text",
           path: SCHEMA,
           restoredMomentId: "undo-old",
@@ -506,6 +513,7 @@ describe("stop and restore in main", () => {
         .mockImplementationOnce(async (momentId) => {
           expect(momentId).toBe(newMoment.id);
           return {
+            kind: "restored",
             restored: "text",
             path: newMoment.path,
             restoredMomentId: `back-${newMoment.id}`,
@@ -540,7 +548,7 @@ describe("stop and restore in main", () => {
       const all = [...originals];
       const writes = new Map<
         string,
-        { path: string; restoredMomentId: string; restored: "text" }
+        { kind: "restored"; path: string; restoredMomentId: string; restored: "text" }
       >();
       const capture = {
         readMoment: async (id: string) => ({ moment: all.find((m) => m.id === id)! }),
@@ -550,7 +558,7 @@ describe("stop and restore in main", () => {
             .slice(1)
             .map((m) => m.id)
             .reverse(),
-        restoreFileToBeforeMoment: async (
+        tryRestoreFileToBeforeMoment: async (
           id: string,
           _person: unknown,
           options: { requestId: string },
@@ -559,6 +567,7 @@ describe("stop and restore in main", () => {
           if (prior) return prior;
           const original = all.find((m) => m.id === id)!;
           const receipt = {
+            kind: "restored" as const,
             path: original.path,
             restoredMomentId: `back-${id}`,
             restored: "text" as const,
@@ -727,7 +736,7 @@ describe("stop and restore in main", () => {
       fieldsMissing: 0,
       unfinished: null,
     });
-    expect(f.capture.restoreFileToBeforeMoment).toHaveBeenCalledWith("m-schema", OWNER, {
+    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledWith("m-schema", OWNER, {
       expectedHeadMomentId: "m-schema",
       requestId: expect.any(String),
     });
@@ -771,7 +780,7 @@ describe("stop and restore in main", () => {
         message: "dohc could not read the relay's list of their changes.",
       },
     });
-    expect(f.capture.restoreFileToBeforeMoment).not.toHaveBeenCalled();
+    expect(f.capture.tryRestoreFileToBeforeMoment).not.toHaveBeenCalled();
     await expect(
       fixture().call(CHANNELS.stopAndRestore, {
         target: { kind: "person", userId: "user_nobody" },
@@ -791,7 +800,7 @@ describe("stop and restore in main", () => {
     ] as const) {
       await expect(f.call(channel, payload)).rejects.toThrow();
     }
-    expect(f.capture.restoreFileToBeforeMoment).not.toHaveBeenCalled();
+    expect(f.capture.tryRestoreFileToBeforeMoment).not.toHaveBeenCalled();
 
     // Another account settles while the restore waits on the relay: the restore stays the first person's.
     const restored = f.call(CHANNELS.stopAndRestore, {
@@ -799,10 +808,99 @@ describe("stop and restore in main", () => {
     });
     f.account.person = { kind: "human", humanId: "user_other" };
     await restored;
-    expect(f.capture.restoreFileToBeforeMoment).toHaveBeenCalledWith("m-schema", OWNER, {
+    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledWith("m-schema", OWNER, {
       expectedHeadMomentId: "m-schema",
       requestId: expect.any(String),
     });
+  });
+
+  const target = { kind: "person", userId: "user_ana" };
+  const synced = new SyncedDeletionRevivalError(SCHEMA, undefined, true);
+  const livePage = new LivePageOwnedError("Stop live editing for this page, then try again.");
+  it.each<[string, RestoreOutcome, Record<string, unknown>, Record<string, unknown>]>([
+    [
+      "a later change",
+      { kind: "changed" },
+      { reason: "changed-since" },
+      { detail: RESTORE_REFUSAL_WORDS.changed },
+    ],
+    [
+      "a folder other files share",
+      { kind: "folder-in-use" },
+      { reason: "folder-in-use" },
+      { detail: RESTORE_REFUSAL_WORDS["folder-in-use"] },
+    ],
+    ...(["path-collision", "local-changes", "file-locked", "not-written"] as const).map(
+      (kind): [string, RestoreOutcome, Record<string, unknown>, Record<string, unknown>] => [
+        kind,
+        { kind },
+        { reason: "restore-refused", detail: RESTORE_REFUSAL_WORDS[kind] },
+        { detail: RESTORE_REFUSAL_WORDS[kind] },
+      ],
+    ),
+    [
+      "unreadable rules",
+      {
+        kind: "refused",
+        error: new RestorePolicyRefusalError({
+          reason: "policy-unreadable",
+          unreadable: [".dohc/files.toml"],
+          detail: "line 1",
+        }),
+      },
+      { reason: "rules-unreadable", unreadable: [".dohc/files.toml"] },
+      { kind: "rules-unreadable", unreadable: [".dohc/files.toml"] },
+    ],
+    [
+      "a synced deletion",
+      { kind: "refused", error: synced },
+      { reason: "restore-refused", detail: synced.message, refusal: "synced-deletion" },
+      { detail: synced.message, refusal: "synced-deletion" },
+    ],
+    [
+      "a shared live file",
+      { kind: "refused", error: new LiveDocumentMutationError("shared live") },
+      { reason: "restore-refused", detail: sharedLiveRestoreDetail(SCHEMA) },
+      { detail: sharedLiveRestoreDetail(SCHEMA) },
+    ],
+    [
+      "a live page",
+      { kind: "refused", error: livePage },
+      { reason: "restore-refused", detail: livePage.message },
+      { detail: livePage.message },
+    ],
+  ])(
+    "puts a file refused for %s in review, and Undo says why",
+    async (_, refusal, review, undone) => {
+      const f = fixture();
+      f.capture.tryRestoreFileToBeforeMoment.mockResolvedValueOnce(refusal);
+      await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
+        restored: [],
+        review: [{ path: SCHEMA, ...review }],
+        unfinished: null,
+      });
+      f.capture.tryRestoreFileToBeforeMoment.mockResolvedValueOnce(refusal);
+      await expect(
+        f.call(CHANNELS.undoStopAndRestore, { restoredMomentIds: ["back-m-schema"] }),
+      ).resolves.toEqual({
+        files: [{ momentId: "back-m-schema", kind: "refused", ...undone }],
+        errorMessage: null,
+      });
+    },
+  );
+
+  it("leaves the files step unfinished when a restore fails outright", async () => {
+    const f = fixture();
+    const failed = new Error("The engine stopped.");
+    f.capture.tryRestoreFileToBeforeMoment.mockRejectedValueOnce(failed);
+    await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
+      restored: [],
+      unfinished: { step: "files", message: failed.message },
+    });
+    f.capture.tryRestoreFileToBeforeMoment.mockRejectedValueOnce(failed);
+    await expect(
+      f.call(CHANNELS.undoStopAndRestore, { restoredMomentIds: ["back-m-schema"] }),
+    ).resolves.toEqual({ files: [], errorMessage: failed.message });
   });
 });
 

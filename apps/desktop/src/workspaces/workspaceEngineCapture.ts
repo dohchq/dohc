@@ -23,7 +23,9 @@ import {
   HistoryStillPausedError,
   livePageBody,
   livePageTitle,
+  RESTORE_REFUSAL_WORDS,
   type LivePageAction,
+  type RestoreRefusalKind,
 } from "../ipc/errorWords";
 import { findRestoreReceipt, restoreRequestId } from "./restoreWriteIdentity";
 import {
@@ -195,7 +197,7 @@ function liveDocumentMutationRefusal(
   error: unknown,
   path: string,
   action: "move" | "delete" | "restore" | "duplicate",
-): Error | null {
+): LiveDocumentMutationError | null {
   if (!(error instanceof DaemonRefusalError)) return null;
   if (action !== "duplicate" && error.message === "live-page-owned")
     return livePageRefusal(error, path, action);
@@ -236,7 +238,7 @@ function liveFolderRefusal(
   error: DaemonRefusalError,
   folder: string,
   action: LiveFolderAction,
-): Error {
+): LiveFolderError {
   return new LiveFolderError(`${liveFolderTitle(folder, action)}\n${liveFolderBody(action)}`, {
     cause: error,
   });
@@ -248,7 +250,11 @@ export class LivePageOwnedError extends LiveDocumentMutationError {
   override name = "LivePageOwnedError";
 }
 
-function livePageRefusal(error: DaemonRefusalError, path: string, action: LivePageAction): Error {
+function livePageRefusal(
+  error: DaemonRefusalError,
+  path: string,
+  action: LivePageAction,
+): LivePageOwnedError {
   return new LivePageOwnedError(`${livePageTitle(path, action)}\n${livePageBody(action)}`, {
     cause: error,
   });
@@ -413,6 +419,16 @@ export interface WorkspaceEngineRestoreResult {
   restoredMomentId: string;
   path: string;
 }
+
+// Why a guarded restore did not put the file back. Its words are
+// RESTORE_REFUSAL_WORDS; a refusal with its own error carries it.
+export type RestoreRefusal =
+  | { [Kind in RestoreRefusalKind]: { kind: Kind } }[RestoreRefusalKind]
+  | {
+      kind: "refused";
+      error: RestorePolicyRefusalError | LiveDocumentMutationError | SyncedDeletionRevivalError;
+    };
+export type RestoreOutcome = ({ kind: "restored" } & WorkspaceEngineRestoreResult) | RestoreRefusal;
 
 export interface WorkspaceGeneratedTextWriteResult {
   path: string;
@@ -860,23 +876,26 @@ export interface WorkspaceEngineCapture {
   // moment (history is never rewritten) and materializes the result to disk
   // with expected-event registration so the watcher's observation of our own
   // write is not re-captured. Undo = call again with the returned
-  // restoredMomentId.
-  // `expectedHeadMomentId` restores only while the file's newest moment,
-  // after its disk state is captured, is still that one; otherwise it throws
-  // RestoreHeadChangedError and changes nothing. `aloneInFolder` removes a
-  // file the moment created only while nothing else is in its folder;
-  // otherwise it throws RestoreFolderInUseError. `person` is who restores, as
-  // desktop main read them when the request arrived; the restore moment names
-  // them. A protected file's restore names nobody, as its other moments do.
-  // A keyed restore names its expected head, so its delete publishes through
-  // the engine's checked preimage and a retry can confirm it reached disk.
+  // restoredMomentId. History first saves the file's current disk state.
+  // When dohc does not restore the file, this throws the refusal's error or
+  // an Error with its words. `person` is who restores, as desktop main read
+  // them when the request arrived; the restore moment names them. A
+  // protected file's restore names nobody, as its other moments do.
   restoreFileToBeforeMoment(
     momentId: string,
     person: Extract<MomentWriteAuthor, { kind: "human" }>,
-    options?:
-      | { expectedHeadMomentId?: string; aloneInFolder?: true; requestId?: undefined }
-      | { expectedHeadMomentId: string; aloneInFolder?: true; requestId: string },
   ): Promise<WorkspaceEngineRestoreResult>;
+  // A keyed restore: only while the file's newest moment is still
+  // `expectedHeadMomentId` and its disk matches that moment, and for
+  // `aloneInFolder`, only while nothing else is in the folder of a file the
+  // moment created. A refusal is an answer; any other failure throws. Its
+  // delete publishes through the engine's checked preimage, so a retry with
+  // the same `requestId` can confirm it reached disk.
+  tryRestoreFileToBeforeMoment(
+    momentId: string,
+    person: Extract<MomentWriteAuthor, { kind: "human" }>,
+    options: { expectedHeadMomentId: string; requestId: string; aloneInFolder?: true },
+  ): Promise<RestoreOutcome>;
   planUndoAgentRun(
     agentRunId: string,
     options?: {
@@ -1437,22 +1456,6 @@ function pathBasename(path: string): string {
   return index >= 0 ? path.slice(index + 1) : path;
 }
 
-// A materialize/write refused solely because the filename is not writable on
-// this host (a Windows-illegal name — colon/ADS, device name, 8.3 alias —
-// arriving from a sync peer, or generated for one). Distinct from a generic
-// "unsafe path" so the desktop can surface it as an actionable, user-facing
-// diagnostic ("unsupported filename for this platform") instead of a silent
-// console line. The file stays safe in engine state; only this host's disk
-// cannot represent the name.
-// A guarded restore that would remove a file found something else in its
-// folder, so it removed nothing.
-export class RestoreFolderInUseError extends Error {
-  constructor(readonly path: string) {
-    super(`${path} shares its folder with other files.`);
-    this.name = "RestoreFolderInUseError";
-  }
-}
-
 // A merge failed after some of the version's files were already in Main.
 // Its message is the failure's own, for Copy details.
 export class MergeStoppedPartwayError extends Error {
@@ -1505,39 +1508,16 @@ export class AuthoredTextChangedError extends Error {
   }
 }
 
-export class RestoreHeadChangedError extends Error {
-  constructor(readonly path: string) {
-    super(`${path} changed since dohc checked it.`);
-    this.name = "RestoreHeadChangedError";
-  }
-}
+// A restore's send found another window open on this workspace.
+class RestoreOtherWindowAbort extends Error {}
 
-export class RestoreLocalChangesError extends Error {
-  constructor(
-    readonly path: string,
-    detail = "Changed on this device since the last saved version.",
-  ) {
-    super(detail);
-    this.name = "RestoreLocalChangesError";
-  }
-}
-
-class RestorePathCollisionError extends Error {
-  constructor(readonly path: string) {
-    super(
-      "Another file used this path while undoing this agent run. Review it in History instead.",
-    );
-    this.name = "RestorePathCollisionError";
-  }
-}
-
-class RestoreOtherWindowError extends Error {
-  constructor(readonly path: string) {
-    super("Open in another window. Close that window and try again.");
-    this.name = "RestoreOtherWindowError";
-  }
-}
-
+// A materialize/write refused solely because the filename is not writable on
+// this host (a Windows-illegal name — colon/ADS, device name, 8.3 alias —
+// arriving from a sync peer, or generated for one). Distinct from a generic
+// "unsafe path" so the desktop can surface it as an actionable, user-facing
+// diagnostic ("unsupported filename for this platform") instead of a silent
+// console line. The file stays safe in engine state; only this host's disk
+// cannot represent the name.
 export class UnsupportedWorkspacePathError extends Error {
   readonly code = "unsupported-name" as const;
   constructor(readonly workspacePath: string) {
@@ -7312,6 +7292,9 @@ export function createWorkspaceEngineCapture(
       aloneInFolder?: true;
       requestId?: string;
       correlationId?: string;
+      // The restore moment `requestId` already recorded, whose publication
+      // has not reached disk. The retry sends the same request again.
+      committedMomentId?: string;
       hasOtherWindow?: () => boolean;
       pathCollisionGuard?: {
         afterMomentOrder: number;
@@ -7324,7 +7307,7 @@ export function createWorkspaceEngineCapture(
         expectedHeadMomentId?: string;
       };
     } = {},
-  ): Promise<WorkspaceEngineRestoreResult> {
+  ): Promise<RestoreOutcome> {
     refuseCallerOperationId(restoreOptions.requestId);
     refuseCallerOperationId(restoreOptions.correlationId);
     const moment = await engine.getMoment({ workspaceId, momentId });
@@ -7334,8 +7317,7 @@ export function createWorkspaceEngineCapture(
       if (!secretMoment) {
         throw new Error("This history moment is no longer available.");
       }
-      if (restoreOptions.expectedHeadMomentId !== undefined)
-        throw new RestoreHeadChangedError(secretMoment.path);
+      if (restoreOptions.expectedHeadMomentId !== undefined) return { kind: "changed" };
       if (secretMoment.versionId !== activeVersionId) {
         throw new Error(
           "This moment belongs to a different version. Switch to that version to restore it.",
@@ -7408,13 +7390,17 @@ export function createWorkspaceEngineCapture(
         );
       }
       return {
+        kind: "restored",
         restored: result.restored,
         restoredMomentId: result.restoredMomentId,
         path: secretPath,
       };
     }
     if (!historyMomentPathsAdmitted(historyPathAdmission(policy), moment)) {
-      throw new RestorePolicyRefusalError({ reason: "path-not-admitted" });
+      return {
+        kind: "refused",
+        error: new RestorePolicyRefusalError({ reason: "path-not-admitted" }),
+      };
     }
     if (moment.versionId !== activeVersionId) {
       throw new Error(
@@ -7426,9 +7412,32 @@ export function createWorkspaceEngineCapture(
     }
     if (restoreOptions.requestId && !restoreOptions.correlationId) {
       const receipt = await findRestoreReceipt(engine, moment, restoreOptions.requestId);
-      if (receipt) return receipt;
+      if (receipt) return { kind: "restored", ...receipt };
     }
     const path = moment.path;
+    let committed: VersionedTextMoment | null = null;
+    if (restoreOptions.committedMomentId !== undefined && restoreOptions.requestId !== undefined) {
+      committed = await engine.getMoment({
+        workspaceId,
+        momentId: restoreOptions.committedMomentId,
+      });
+      if (committed?.versionId !== activeVersionId) {
+        throw new Error("This history moment is no longer available.");
+      }
+      const published = await engine.publicationApplied({
+        workspaceId,
+        requestId: restoreOptions.requestId,
+        momentId: committed.id,
+      });
+      if (published) {
+        return {
+          kind: "restored",
+          restored: moment.payload.before === null ? "deleted" : "text",
+          restoredMomentId: committed.id,
+          path,
+        };
+      }
+    }
     try {
       let expectedSha256: string | undefined;
       let pathClearSince = restoreOptions.pathClearSince;
@@ -7438,20 +7447,32 @@ export function createWorkspaceEngineCapture(
           workspaceId,
           momentId: restoreOptions.expectedHeadMomentId,
         });
-        if (!expected || expected.objectId !== moment.objectId) {
-          throw new RestoreHeadChangedError(path);
-        }
+        if (!expected || expected.objectId !== moment.objectId) return { kind: "changed" };
+        // A retry finds its own restore on top, of this file or of the binary it recreated.
         const head = await engine.listMoments({
           workspaceId,
           versionId: activeVersionId,
-          objectId: moment.objectId,
+          objectId: committed?.objectId ?? moment.objectId,
           limit: 1,
         });
-        if (head.moments[0]?.id !== restoreOptions.expectedHeadMomentId)
-          throw new RestoreHeadChangedError(path);
+        const top = head.moments[0];
+        if (top?.id !== (committed?.id ?? restoreOptions.expectedHeadMomentId)) {
+          return { kind: "changed" };
+        }
+        // The engine checks the head again as it writes.
+        if (!committed) {
+          pathClearSince ??= {
+            afterMomentOrder: top.momentOrder,
+            allowedObjectId: moment.objectId,
+            expectedHeadMomentId: top.id,
+          };
+        }
         let changed = expected;
         search: for (
-          let beforeMomentOrder: number | null | undefined;
+          // A retry's own restore is not the change it puts back.
+          let beforeMomentOrder: number | null | undefined = committed
+            ? top.momentOrder
+            : undefined;
           expected.syncRecordOnly && beforeMomentOrder !== null;
         ) {
           const page = await engine.listMoments({
@@ -7479,37 +7500,26 @@ export function createWorkspaceEngineCapture(
           expectedSha256 =
             changed.payload.after.sha256 ??
             createHash("sha256").update(changed.payload.after.text).digest("hex");
-        const live = liveYDocSessions.get(path);
-        if (live) {
-          throw new RestoreLocalChangesError(
-            path,
-            "Open for live editing. Close this file and try again.",
-          );
-        }
+        if (liveYDocSessions.has(path)) return { kind: "live-editing" };
         let retainedDraft: boolean | undefined;
         try {
           retainedDraft = await options.hasRetainedLiveDraft?.(path, moment.objectId);
         } catch {
-          throw new RestoreLocalChangesError(
-            path,
-            "Could not check saved drafts on this device. Try again.",
-          );
+          return { kind: "drafts-unreadable" };
         }
-        if (detachedLockedDebts.has(path) || retainedDraft) {
-          throw new RestoreLocalChangesError(path);
-        }
-        const disk = await readDiskTextState(rootPath, path);
+        if (detachedLockedDebts.has(path) || retainedDraft) return { kind: "local-changes" };
+        // A retry's disk holds the file from before or after its restore; Undo agent run's plan checked which.
+        const disk = committed ? null : await readDiskTextState(rootPath, path);
         if (
-          expectedAbsent
+          disk &&
+          (expectedAbsent
             ? disk.kind !== "absent"
-            : (disk.kind !== "text" && disk.kind !== "binary") || disk.sha256 !== expectedSha256
+            : (disk.kind !== "text" && disk.kind !== "binary") || disk.sha256 !== expectedSha256)
         ) {
-          throw new RestoreLocalChangesError(path);
+          return { kind: "local-changes" };
         }
       }
-      if (restoreOptions.hasOtherWindow?.()) {
-        throw new RestoreOtherWindowError(path);
-      }
+      if (restoreOptions.hasOtherWindow?.()) return { kind: "other-window" };
       const correlationId =
         restoreOptions.correlationId ?? restoreOptions.requestId ?? `restore-${createId()}`;
       if (restoreOptions.expectedHeadMomentId === undefined) {
@@ -7551,24 +7561,25 @@ export function createWorkspaceEngineCapture(
         path,
       });
       if (restoreOptions.expectedHeadMomentId !== undefined) {
-        const history = await engine.listMoments({
-          workspaceId,
-          versionId: activeVersionId,
-          objectId: moment.objectId,
-          limit: 1,
-        });
-        if (
-          (expectedAbsent ? current !== null : current?.objectId !== moment.objectId) ||
-          history.moments[0]?.id !== restoreOptions.expectedHeadMomentId
-        ) {
-          throw new RestoreHeadChangedError(path);
+        // A retry's engine replays the request it recorded without checking again.
+        if (!committed) {
+          const history = await engine.listMoments({
+            workspaceId,
+            versionId: activeVersionId,
+            objectId: moment.objectId,
+            limit: 1,
+          });
+          if (
+            (expectedAbsent ? current !== null : current?.objectId !== moment.objectId) ||
+            history.moments[0]?.id !== restoreOptions.expectedHeadMomentId
+          ) {
+            return { kind: "changed" };
+          }
         }
       } else if (!current) {
         expectedAbsent = true;
       } else {
-        const differentFile = () =>
-          new RestoreLocalChangesError(path, "A different file now uses this path.");
-        if (current.objectId !== moment.objectId) throw differentFile();
+        if (current.objectId !== moment.objectId) return { kind: "path-collision" };
         // Capture can reuse a deleted object's ID. A later creation starts a new file,
         // unless History itself brought the original back.
         for await (const row of objectMoments(engine, activeVersionId, moment.objectId)) {
@@ -7585,7 +7596,7 @@ export function createWorkspaceEngineCapture(
             !isCaptureRecoveryOrigin(row.metadata.origin) &&
             row.metadata.origin !== "restore"
           )
-            throw differentFile();
+            return { kind: "path-collision" };
         }
         expectedSha256 = current.sha256 ?? createHash("sha256").update(current.text).digest("hex");
       }
@@ -7601,163 +7612,134 @@ export function createWorkspaceEngineCapture(
           restoreOptions.correlationId,
         ))
       ) {
-        throw new RestorePathCollisionError(path);
+        return { kind: "path-collision" };
       }
-      const pathClearFields = pathClearSince
-        ? {
-            expectedPathClearSinceOrder: pathClearSince.afterMomentOrder,
-            expectedPathClearObjectId: pathClearSince.allowedObjectId,
-            ...(pathClearSince.expectedHeadMomentId !== undefined
-              ? {
-                  expectedPathClearHeadMomentId: pathClearSince.expectedHeadMomentId,
-                }
-              : {}),
-          }
-        : {};
-      const beforeSend = restoreOptions.hasOtherWindow
-        ? () => {
-            if (restoreOptions.hasOtherWindow?.()) {
-              throw new RestoreOtherWindowError(path);
+      // A retry resends its first request exactly, so the engine recognizes it.
+      const request = {
+        ...(restoreOptions.requestId ? { requestId: restoreOptions.requestId } : {}),
+        workspaceId,
+        versionId: activeVersionId,
+        path,
+        ...(pathClearSince
+          ? {
+              expectedPathClearSinceOrder: pathClearSince.afterMomentOrder,
+              expectedPathClearObjectId: pathClearSince.allowedObjectId,
+              ...(pathClearSince.expectedHeadMomentId !== undefined
+                ? { expectedPathClearHeadMomentId: pathClearSince.expectedHeadMomentId }
+                : {}),
             }
-          }
-        : undefined;
+          : {}),
+        metadata,
+        author: committed ? committedReplayAuthor(committed.authors, author) : author,
+        ...(restoreOptions.hasOtherWindow
+          ? {
+              beforeSend: () => {
+                if (restoreOptions.hasOtherWindow?.()) throw new RestoreOtherWindowAbort();
+              },
+            }
+          : {}),
+      };
       if (target) {
         if (
+          !committed &&
           current &&
           (target.contentKind === "binary" || current.contentKind === "binary"
             ? current.sha256 !== undefined && current.sha256 === target.sha256
             : current.text === target.text)
         ) {
-          return { restored: "text" as const, restoredMomentId: momentId, path };
+          return { kind: "restored", restored: "text", restoredMomentId: momentId, path };
         }
-        const result =
-          target.contentKind === "binary"
-            ? await (async () => {
-                const bytes = await engine.readBinaryBlob({
-                  workspaceId,
-                  sha256: target.sha256 ?? "",
-                });
-                if (!bytes) {
-                  throw new Error(`Binary content for ${path} is no longer available.`);
-                }
-                if (restoreOptions.hasOtherWindow?.()) {
-                  throw new RestoreOtherWindowError(path);
-                }
-                return engine.writeBinaryFile({
-                  ...(restoreOptions.requestId ? { requestId: restoreOptions.requestId } : {}),
-                  workspaceId,
-                  versionId: activeVersionId,
-                  path,
-                  bytes,
-                  ...(expectedSha256 ? { expectedSha256 } : {}),
-                  ...(expectedAbsent ? { createOnly: true } : {}),
-                  ...pathClearFields,
-                  metadata,
-                  author,
-                  ...(beforeSend ? { beforeSend } : {}),
-                });
-              })()
-            : await (async () => {
-                if (restoreOptions.hasOtherWindow?.()) {
-                  throw new RestoreOtherWindowError(path);
-                }
-                return engine.writeTextFile({
-                  ...(restoreOptions.requestId ? { requestId: restoreOptions.requestId } : {}),
-                  workspaceId,
-                  versionId: activeVersionId,
-                  path,
-                  text: target.text,
-                  publish: true,
-                  restoreBeforeMomentId: momentId,
-                  ...(expectedSha256 ? { expectedSha256 } : {}),
-                  ...(expectedAbsent ? { createOnly: true } : {}),
-                  ...pathClearFields,
-                  metadata,
-                  author,
-                  ...(beforeSend ? { beforeSend } : {}),
-                });
-              })();
-        requirePublishedWrite(path, result);
-        return {
-          restored: "text" as const,
-          restoredMomentId: result.moment.id,
-          path,
+        const written = {
+          ...request,
+          ...(expectedSha256 ? { expectedSha256 } : {}),
+          ...(expectedAbsent ? { createOnly: true } : {}),
         };
+        let result;
+        if (target.contentKind === "binary") {
+          const bytes = await engine.readBinaryBlob({ workspaceId, sha256: target.sha256 ?? "" });
+          if (!bytes) throw new Error(`Binary content for ${path} is no longer available.`);
+          result = await engine.writeBinaryFile({ ...written, bytes });
+        } else {
+          result = await engine.writeTextFile({
+            ...written,
+            text: target.text,
+            publish: true,
+            restoreBeforeMomentId: momentId,
+          });
+        }
+        requirePublishedWrite(path, result);
+        return { kind: "restored", restored: "text", restoredMomentId: result.moment.id, path };
       }
-      if (!current) {
-        return { restored: "deleted" as const, restoredMomentId: momentId, path };
+      if (!current && !committed) {
+        return { kind: "restored", restored: "deleted", restoredMomentId: momentId, path };
       }
       if (restoreOptions.aloneInFolder) {
         const siblings = await folderEntriesOrNone(join(rootPath, dirname(path)));
-        if (siblings.some((name) => name !== basename(path)))
-          throw new RestoreFolderInUseError(path);
-      }
-      if (restoreOptions.hasOtherWindow?.()) {
-        throw new RestoreOtherWindowError(path);
+        if (siblings.some((name) => name !== basename(path))) return { kind: "folder-in-use" };
       }
       const result = await engine.deleteTextFile({
-        ...(restoreOptions.requestId ? { requestId: restoreOptions.requestId } : {}),
-        workspaceId,
-        versionId: activeVersionId,
-        path,
+        ...request,
         expectedObjectId: moment.objectId,
         expectedSha256,
-        ...pathClearFields,
-        metadata,
-        author,
-        ...(beforeSend ? { beforeSend } : {}),
       });
-      return {
-        restored: "deleted" as const,
-        restoredMomentId: result.moment.id,
-        path,
-      };
+      return { kind: "restored", restored: "deleted", restoredMomentId: result.moment.id, path };
     } catch (error) {
-      if (error instanceof DaemonRefusalError && error.message === "restore-path-collision") {
-        throw new RestorePathCollisionError(path);
-      }
-      if (error instanceof DaemonRefusalError && error.message === "restore-head-changed") {
-        throw new RestoreHeadChangedError(path);
-      }
+      if (error instanceof RestoreOtherWindowAbort) return { kind: "other-window" };
+      const code = error instanceof DaemonRefusalError ? error.message : undefined;
+      if (code === "restore-path-collision") return { kind: "path-collision" };
+      if (code === "restore-head-changed") return { kind: "changed" };
       if (
         error instanceof AuthoredTextChangedError ||
         (error instanceof VersionedTextStoreError &&
           ["write-precondition-failed", "target-path-exists"].includes(error.code))
       )
-        throw new RestoreLocalChangesError(path);
-      if (restoreOptions.expectedHeadMomentId !== undefined) {
-        const code =
-          error instanceof DaemonRefusalError
-            ? error.message
-            : error instanceof VersionedTextStoreError
-              ? error.code
-              : undefined;
-        if (code === "symlink-target")
-          throw new RestoreLocalChangesError(
-            path,
-            "dohc could not remove this file because its path contains a link. Check the file's path.",
-          );
-        if (code === "recovery-unavailable")
-          throw new RestoreLocalChangesError(
-            path,
-            "dohc could not remove this file. Check folder access, then try again.",
-          );
-        if (code === "file-locked")
-          throw new RestoreLocalChangesError(
-            path,
-            "dohc could not remove this file. It may be open in another app.",
-          );
-        if (code?.startsWith("materialize-"))
-          throw new RestoreLocalChangesError(path, "dohc could not remove this file.");
+        return { kind: "local-changes" };
+      if (code === "file-locked" || code === "symlink-target" || code === "recovery-unavailable")
+        return { kind: code };
+      if (code?.startsWith("materialize-")) return { kind: "not-written" };
+      if (code === "synced-deletion-revival-refused") {
+        return {
+          kind: "refused",
+          error: new SyncedDeletionRevivalError(path, { cause: error }, true),
+        };
       }
-      if (
-        error instanceof DaemonRefusalError &&
-        error.message === "synced-deletion-revival-refused"
-      ) {
-        throw new SyncedDeletionRevivalError(path, { cause: error }, true);
-      }
-      throw liveDocumentMutationRefusal(error, path, "restore") ?? error;
+      const live = liveDocumentMutationRefusal(error, path, "restore");
+      if (live) return { kind: "refused", error: live };
+      throw error;
     }
+  }
+
+  function enqueueRestore(
+    momentId: string,
+    person: MomentWriteAuthor,
+    restoreOptions: { expectedHeadMomentId?: string; requestId?: string; aloneInFolder?: true },
+  ): Promise<RestoreOutcome> {
+    const author = structuredClone(person);
+    return enqueueResult("restore file", async () => {
+      refuseCallerOperationId(restoreOptions.requestId);
+      const policy = await readPolicyForTask();
+      if (policy.errors.length) {
+        return {
+          kind: "refused",
+          error: new RestorePolicyRefusalError({
+            reason: "policy-unreadable",
+            unreadable: policy.unreadable,
+            detail: policy.errors.join("; "),
+          }),
+        };
+      }
+      const engine = await engineStore();
+      const activeVersionId = await activeVersionIdOf(engine);
+      await engine.flushCapture?.();
+      return restoreFileToBeforeMomentInQueue(
+        engine,
+        activeVersionId,
+        policy,
+        momentId,
+        author,
+        restoreOptions,
+      );
+    });
   }
 
   type InternalAgentRunPlanItem = AgentRunUndoPlanItem & {
@@ -7861,231 +7843,6 @@ export function createWorkspaceEngineCapture(
       return first;
     }
     return fallback;
-  }
-
-  async function replayPendingRestoreInQueue(
-    engine: CaptureVersionedTextStore,
-    activeVersionId: string,
-    policy: WorkspaceEnginePolicySnapshot,
-    earliestMomentId: string,
-    latestMomentId: string,
-    author: MomentWriteAuthor,
-    replayOptions: {
-      committedMomentId: string;
-      requestId: string;
-      correlationId: string;
-      hasOtherWindow?: () => boolean;
-      pathCollisionGuard: {
-        afterMomentOrder: number;
-        paths: readonly string[];
-        ignoreMomentIds: ReadonlySet<string>;
-      };
-      pathClearSince: {
-        afterMomentOrder: number;
-        allowedObjectId: string;
-        expectedHeadMomentId?: string;
-      };
-    },
-  ): Promise<WorkspaceEngineRestoreResult> {
-    const [earliest, latest, committed] = await Promise.all([
-      engine.getMoment({ workspaceId, momentId: earliestMomentId }),
-      engine.getMoment({ workspaceId, momentId: latestMomentId }),
-      engine.getMoment({ workspaceId, momentId: replayOptions.committedMomentId }),
-    ]);
-    if (
-      !earliest ||
-      !latest ||
-      !committed ||
-      earliest.versionId !== activeVersionId ||
-      latest.versionId !== activeVersionId ||
-      committed.versionId !== activeVersionId
-    ) {
-      throw new Error("This history moment is no longer available.");
-    }
-    const path = earliest.path;
-    const admitted = historyPathAdmission(policy);
-    if (
-      !historyMomentPathsAdmitted(admitted, earliest) ||
-      !historyMomentPathsAdmitted(admitted, latest)
-    ) {
-      throw new RestorePolicyRefusalError({ reason: "path-not-admitted" });
-    }
-    const alreadyPublished = await engine.publicationApplied({
-      workspaceId,
-      requestId: replayOptions.requestId,
-      momentId: replayOptions.committedMomentId,
-    });
-    if (alreadyPublished) {
-      return {
-        restored: earliest.payload.before === null ? "deleted" : "text",
-        restoredMomentId: replayOptions.committedMomentId,
-        path,
-      };
-    }
-    if (replayOptions.hasOtherWindow?.()) {
-      throw new RestoreOtherWindowError(path);
-    }
-    const head = await engine.listMoments({
-      workspaceId,
-      versionId: activeVersionId,
-      objectId: committed.objectId,
-      limit: 1,
-    });
-    if (head.moments[0]?.id !== replayOptions.committedMomentId) {
-      throw new RestoreHeadChangedError(path);
-    }
-    if (liveYDocSessions.has(path)) {
-      throw new RestoreLocalChangesError(
-        path,
-        "Open for live editing. Close this file and try again.",
-      );
-    }
-    let retainedDraft: boolean | undefined;
-    try {
-      retainedDraft = await options.hasRetainedLiveDraft?.(path, earliest.objectId);
-    } catch {
-      throw new RestoreLocalChangesError(
-        path,
-        "Could not check saved drafts on this device. Try again.",
-      );
-    }
-    if (detachedLockedDebts.has(path) || retainedDraft) {
-      throw new RestoreLocalChangesError(path);
-    }
-    if (
-      await hasPathCollisionAfter(
-        engine,
-        activeVersionId,
-        earliest.objectId,
-        replayOptions.pathCollisionGuard.paths,
-        replayOptions.pathCollisionGuard.afterMomentOrder,
-        replayOptions.pathCollisionGuard.ignoreMomentIds,
-        replayOptions.correlationId,
-      )
-    ) {
-      throw new RestorePathCollisionError(path);
-    }
-    if (replayOptions.hasOtherWindow?.()) {
-      throw new RestoreOtherWindowError(path);
-    }
-    const expectedAbsent = latest.operation === "delete";
-    const expectedSha256 = expectedAbsent
-      ? undefined
-      : (latest.payload.after.sha256 ??
-        createHash("sha256").update(latest.payload.after.text).digest("hex"));
-    const metadata: ActorNeutralWriteMetadata = {
-      origin: "restore",
-      summary: batchRestoreSummary(replayOptions.correlationId, path),
-      correlationId: replayOptions.correlationId,
-    };
-    const pathClearFields = {
-      expectedPathClearSinceOrder: replayOptions.pathClearSince.afterMomentOrder,
-      expectedPathClearObjectId: replayOptions.pathClearSince.allowedObjectId,
-      ...(replayOptions.pathClearSince.expectedHeadMomentId !== undefined
-        ? { expectedPathClearHeadMomentId: replayOptions.pathClearSince.expectedHeadMomentId }
-        : {}),
-    };
-    const beforeSend = replayOptions.hasOtherWindow
-      ? () => {
-          if (replayOptions.hasOtherWindow?.()) {
-            throw new RestoreOtherWindowError(path);
-          }
-        }
-      : undefined;
-    const target = earliest.payload.before;
-    const replayAuthor = committedReplayAuthor(committed.authors, author);
-    try {
-      if (target) {
-        const result =
-          target.contentKind === "binary"
-            ? await (async () => {
-                const bytes = await engine.readBinaryBlob({
-                  workspaceId,
-                  sha256: target.sha256 ?? "",
-                });
-                if (!bytes) {
-                  throw new Error(`Binary content for ${path} is no longer available.`);
-                }
-                if (replayOptions.hasOtherWindow?.()) {
-                  throw new RestoreOtherWindowError(path);
-                }
-                return engine.writeBinaryFile({
-                  requestId: replayOptions.requestId,
-                  workspaceId,
-                  versionId: activeVersionId,
-                  path,
-                  bytes,
-                  ...(expectedSha256 ? { expectedSha256 } : {}),
-                  ...(expectedAbsent ? { createOnly: true } : {}),
-                  ...pathClearFields,
-                  metadata,
-                  author: replayAuthor,
-                  ...(beforeSend ? { beforeSend } : {}),
-                });
-              })()
-            : await (async () => {
-                if (replayOptions.hasOtherWindow?.()) {
-                  throw new RestoreOtherWindowError(path);
-                }
-                return engine.writeTextFile({
-                  requestId: replayOptions.requestId,
-                  workspaceId,
-                  versionId: activeVersionId,
-                  path,
-                  text: target.text,
-                  publish: true,
-                  restoreBeforeMomentId: earliestMomentId,
-                  ...(expectedSha256 ? { expectedSha256 } : {}),
-                  ...(expectedAbsent ? { createOnly: true } : {}),
-                  ...pathClearFields,
-                  metadata,
-                  author: replayAuthor,
-                  ...(beforeSend ? { beforeSend } : {}),
-                });
-              })();
-        requirePublishedWrite(path, result);
-        return {
-          restored: "text" as const,
-          restoredMomentId: result.moment.id,
-          path,
-        };
-      }
-      if (replayOptions.hasOtherWindow?.()) {
-        throw new RestoreOtherWindowError(path);
-      }
-      const result = await engine.deleteTextFile({
-        requestId: replayOptions.requestId,
-        workspaceId,
-        versionId: activeVersionId,
-        path,
-        ...(expectedSha256
-          ? { expectedSha256, expectedObjectId: earliest.objectId, ...pathClearFields }
-          : {}),
-        metadata,
-        author: replayAuthor,
-        ...(beforeSend ? { beforeSend } : {}),
-      });
-      return {
-        restored: "deleted" as const,
-        restoredMomentId: result.moment.id,
-        path,
-      };
-    } catch (error) {
-      if (error instanceof DaemonRefusalError && error.message === "restore-path-collision") {
-        throw new RestorePathCollisionError(path);
-      }
-      if (error instanceof DaemonRefusalError && error.message === "restore-head-changed") {
-        throw new RestoreHeadChangedError(path);
-      }
-      if (
-        error instanceof AuthoredTextChangedError ||
-        (error instanceof VersionedTextStoreError &&
-          ["write-precondition-failed", "target-path-exists"].includes(error.code))
-      ) {
-        throw new RestoreLocalChangesError(path);
-      }
-      throw liveDocumentMutationRefusal(error, path, "restore") ?? error;
-    }
   }
 
   function matchingAgentRunAuthor(
@@ -9920,30 +9677,16 @@ export function createWorkspaceEngineCapture(
       return after;
     },
 
-    restoreFileToBeforeMoment(momentId, person, restoreOptions = {}) {
-      const author = structuredClone(person);
-      return enqueueResult("restore file", async () => {
-        refuseCallerOperationId(restoreOptions.requestId);
-        const policy = await readPolicyForTask();
-        if (policy.errors.length) {
-          throw new RestorePolicyRefusalError({
-            reason: "policy-unreadable",
-            unreadable: policy.unreadable,
-            detail: policy.errors.join("; "),
-          });
-        }
-        const engine = await engineStore();
-        const activeVersionId = await activeVersionIdOf(engine);
-        await engine.flushCapture?.();
-        return restoreFileToBeforeMomentInQueue(
-          engine,
-          activeVersionId,
-          policy,
-          momentId,
-          author,
-          restoreOptions,
-        );
-      });
+    async restoreFileToBeforeMoment(momentId, person) {
+      const outcome = await enqueueRestore(momentId, person, {});
+      if (outcome.kind === "refused") throw outcome.error;
+      if (outcome.kind !== "restored") throw new Error(RESTORE_REFUSAL_WORDS[outcome.kind]);
+      const { kind: _restored, ...result } = outcome;
+      return result;
+    },
+
+    tryRestoreFileToBeforeMoment(momentId, person, restoreOptions) {
+      return enqueueRestore(momentId, person, restoreOptions);
     },
 
     planUndoAgentRun(agentRunId, planOptions = {}) {
@@ -10115,76 +9858,69 @@ export function createWorkspaceEngineCapture(
             allowedObjectId: item.objectId,
             expectedHeadMomentId: item.preRestoreHeadMomentId,
           };
+          let outcome: RestoreOutcome;
           try {
-            const outcome = item.pendingRestore
-              ? await replayPendingRestoreInQueue(
-                  engine,
-                  activeVersionId,
-                  policy,
-                  item.earliestMomentId,
-                  item.latestMomentId,
-                  author,
-                  {
-                    committedMomentId: item.pendingRestore.momentId,
-                    requestId: item.pendingRestore.requestId,
-                    correlationId,
-                    hasOtherWindow: undoOptions.hasOtherWindow,
-                    pathCollisionGuard,
-                    pathClearSince,
-                  },
-                )
-              : await restoreFileToBeforeMomentInQueue(
-                  engine,
-                  activeVersionId,
-                  policy,
-                  item.earliestMomentId,
-                  author,
-                  {
-                    expectedHeadMomentId: item.headMomentId,
-                    requestId: restoreRequestId(correlationId, item.earliestMomentId),
-                    correlationId,
-                    hasOtherWindow: undoOptions.hasOtherWindow,
-                    pathCollisionGuard,
-                    pathClearSince,
-                  },
-                );
+            outcome = await restoreFileToBeforeMomentInQueue(
+              engine,
+              activeVersionId,
+              policy,
+              item.earliestMomentId,
+              author,
+              {
+                // A retry checks the head from before the restore it already recorded.
+                expectedHeadMomentId: item.pendingRestore
+                  ? item.preRestoreHeadMomentId
+                  : item.headMomentId,
+                requestId:
+                  item.pendingRestore?.requestId ??
+                  restoreRequestId(correlationId, item.earliestMomentId),
+                ...(item.pendingRestore ? { committedMomentId: item.pendingRestore.momentId } : {}),
+                correlationId,
+                hasOtherWindow: undoOptions.hasOtherWindow,
+                pathCollisionGuard,
+                pathClearSince,
+              },
+            );
+          } catch (error) {
+            failed.push({
+              path: item.path,
+              detail: error instanceof Error ? error.message : String(error),
+            });
+            continue;
+          }
+          if (outcome.kind === "restored") {
             ownRestoredMomentIds.add(outcome.restoredMomentId);
             restored.push({
               path: outcome.path,
               restored: outcome.restored,
               restoredMomentId: outcome.restoredMomentId,
             });
-          } catch (error) {
-            if (error instanceof RestoreOtherWindowError) {
-              skipped.push({
-                path: item.path,
-                reason: "other-window",
-                detail: error.message,
-              });
-              dynamicSkipAdded = true;
-            } else if (error instanceof RestorePathCollisionError) {
-              skipped.push({
-                path: item.path,
-                reason: "path-collision",
-                detail: error.message,
-              });
-              dynamicSkipAdded = true;
-            } else if (error instanceof RestoreHeadChangedError) {
-              skipped.push({
-                path: item.path,
-                reason: "later-edits",
-                detail:
-                  (undoOptions.kind ?? "agent-run") === "restore-batch"
-                    ? "Changed again after this undo."
-                    : "Changed again after this agent run.",
-              });
-              dynamicSkipAdded = true;
-            } else {
-              failed.push({
-                path: item.path,
-                detail: error instanceof Error ? error.message : String(error),
-              });
-            }
+          } else if (
+            outcome.kind === "other-window" ||
+            outcome.kind === "path-collision" ||
+            outcome.kind === "changed"
+          ) {
+            skipped.push({
+              path: item.path,
+              reason: outcome.kind === "changed" ? "later-edits" : outcome.kind,
+              detail:
+                outcome.kind === "other-window"
+                  ? RESTORE_REFUSAL_WORDS["other-window"]
+                  : outcome.kind === "path-collision"
+                    ? "Another file used this path while undoing this agent run. Review it in History instead."
+                    : (undoOptions.kind ?? "agent-run") === "restore-batch"
+                      ? "Changed again after this undo."
+                      : "Changed again after this agent run.",
+            });
+            dynamicSkipAdded = true;
+          } else {
+            failed.push({
+              path: item.path,
+              detail:
+                outcome.kind === "refused"
+                  ? outcome.error.message
+                  : RESTORE_REFUSAL_WORDS[outcome.kind],
+            });
           }
         }
         if (dynamicSkipAdded) {

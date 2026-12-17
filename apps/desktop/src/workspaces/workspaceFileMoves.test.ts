@@ -764,7 +764,7 @@ describe("History operation admission", () => {
           .writeAuthoredFile(join(f.rootPath, "kept.md"), "After", named, { requestId: id }),
       ).rejects.toThrow("Reserved operation id.");
       await expect(
-        f.engine().restoreFileToBeforeMoment("before", person, {
+        f.engine().tryRestoreFileToBeforeMoment("before", person, {
           expectedHeadMomentId: "head",
           requestId: id,
         }),

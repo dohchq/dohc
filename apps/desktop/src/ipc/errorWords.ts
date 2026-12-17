@@ -67,6 +67,27 @@ export const DOCUMENT_TOO_DENSE_WORDS =
 export const VOLUME_SHARES_NEW_FILES_WORDS =
   "The disk this workspace is on adds sharing permissions to new files, so dohc cannot keep this file private. Move the workspace to a disk on this Mac.";
 
+const FILE_LOCKED_WORDS = "Another program has this file open. Close it there, then try again.";
+
+/** Why dohc did not put a file back to an earlier moment, as the person reads it. */
+export const RESTORE_REFUSAL_WORDS = {
+  changed: "This file changed since dohc checked it.",
+  "path-collision":
+    "Another file has used this path since this change, so dohc left it as it is. Copy what you need from this change instead.",
+  "folder-in-use": "This file shares its folder with other files.",
+  "other-window": "Open in another window. Close that window and try again.",
+  "local-changes": "Changed on this device since the last saved version.",
+  "live-editing": "Open for live editing. Close this file and try again.",
+  "drafts-unreadable": "Could not check saved drafts on this device. Try again.",
+  "file-locked": FILE_LOCKED_WORDS,
+  "symlink-target":
+    "dohc could not change this file because its path contains a link. Check the file's path.",
+  "recovery-unavailable": "dohc could not change this file. Check folder access, then try again.",
+  "not-written":
+    "dohc could not write this file to disk. Check the disk and folder access, then try again.",
+} as const;
+export type RestoreRefusalKind = keyof typeof RESTORE_REFUSAL_WORDS;
+
 /**
  * The engine's refusal to open a workspace whose `.dohc`, engine folder, a
  * store file in it, or this computer's `.dohc/local` is a link, the wrong
@@ -205,7 +226,7 @@ export const ERROR_WORDS: Readonly<Record<string, Readonly<Record<string, Words>
     "Workspace is still updating. Try again.": UPDATING,
     "History is still updating. Try again.": UPDATING,
     "dohc has not read this file yet. Open it again once dohc has read it.": NOT_READ,
-    "file-locked": "Another program has this file open. Close it there, then try again.",
+    "file-locked": FILE_LOCKED_WORDS,
     "disk-full": "The disk is full. Free up space, then try again.",
     "state-corrupt": engineStoreRefusalCopy("state-corrupt"),
     "ydoc-session-busy": "This file is open for editing. Close its tabs, then try again.",
