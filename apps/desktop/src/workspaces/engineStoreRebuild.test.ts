@@ -272,6 +272,19 @@ describe("moveEngineStoreAside", () => {
     await expectCompleteStore();
   });
 
+  it("says a workspace folder it can't read is unreadable, not that a rebuild failed", async () => {
+    const denied = Object.assign(new Error("EACCES: permission denied, lstat"), { code: "EACCES" });
+    const begin = vi.fn();
+    const failure = await completePendingEngineStoreMove(root, {
+      lstat: async () => {
+        throw denied;
+      },
+      rebuildGate: { begin, end: vi.fn() },
+    }).catch((error: unknown) => error);
+    expect(failure).toBe(denied);
+    expect(begin).not.toHaveBeenCalled();
+  });
+
   it("preserves a good source duplicate when the backup copy drifted", async () => {
     await seedStore({ "engine.db": "refused-store" });
     const capturedTime = new Date("2025-01-02T03:04:05.000Z");
