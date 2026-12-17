@@ -176,9 +176,10 @@ type Writer = "engine" | "text";
 
 // One writer's failed save: why, when a check could tell, and the newest
 // way to try that writer again. `recreateFile` is true only for Save it again.
+// An `automatic` retry opens no file, so the row stays until a save lands.
 interface WriterFailure {
   reason: SaveFailureReason;
-  retry: (failure: WriterFailure, recreateFile: boolean) => void;
+  retry: (failure: WriterFailure, recreateFile: boolean, automatic?: boolean) => void;
 }
 
 // A file whose save failed, with a failure for each writer that still has
@@ -312,25 +313,27 @@ export function useDocumentSaveNotices(input: {
     // Main settles whichever session is open for the document when Try
     // again is clicked, and puts a deleted file back first for Save it
     // again. A settle that could not start files the row again.
-    const retryDocument = (path: string) => (failure: WriterFailure, recreateFile: boolean) => {
-      void bridge()
-        .retryEngineYDocSave({
-          workspaceId: owner,
-          path,
-          ...(recreateFile ? { recreateFile } : {}),
-        })
-        .then(
-          (outcome) => {
-            if (outcome === "closed") reopen(path, "engine", failure);
-          },
-          (error: unknown) => {
-            const failed = files.get(path);
-            if (current() && failed?.writers.get("engine") === failure && !failed.reported) {
-              fileNotice(path, failed, error);
-            }
-          },
-        );
-    };
+    const retryDocument =
+      (path: string): WriterFailure["retry"] =>
+      (failure, recreateFile, automatic) => {
+        void bridge()
+          .retryEngineYDocSave({
+            workspaceId: owner,
+            path,
+            ...(recreateFile ? { recreateFile } : {}),
+          })
+          .then(
+            (outcome) => {
+              if (outcome === "closed" && !automatic) reopen(path, "engine", failure);
+            },
+            (error: unknown) => {
+              const failed = files.get(path);
+              if (current() && failed?.writers.get("engine") === failure && !failed.reported) {
+                fileNotice(path, failed, error);
+              }
+            },
+          );
+      };
     // Each removal keeps its own row until dismissed. The quote is one line,
     // because a notice reads its message as one; Copy text copies it as typed.
     let removals = 0;
@@ -434,8 +437,8 @@ export function useDocumentSaveNotices(input: {
         save.path,
         "text",
         reason,
-        (failure) => {
-          if (!failed.retry()) reopen(save.path, "text", failure);
+        (failure, _recreateFile, automatic) => {
+          if (!failed.retry() && !automatic) reopen(save.path, "text", failure);
         },
         failed.cause,
       );
@@ -497,7 +500,7 @@ export function useDocumentSaveNotices(input: {
       for (const failed of files.values()) {
         if (failed.shown === "deleted" || failed.shown === "document-too-dense") continue;
         failed.reported = false;
-        for (const failure of [...failed.writers.values()]) failure.retry(failure, false);
+        for (const failure of [...failed.writers.values()]) failure.retry(failure, false, true);
       }
     };
     textSaveListeners.add(textSave);

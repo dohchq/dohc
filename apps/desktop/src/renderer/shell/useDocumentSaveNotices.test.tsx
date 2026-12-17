@@ -237,6 +237,19 @@ describe("document save notices", () => {
     expect(retryEngineYDocSave).toHaveBeenCalledWith({ workspaceId: "ws-1", path: "notes/a.md" });
   });
 
+  it("keeps the warning, and opens nothing, when the note's tab closed before the folder opened", async () => {
+    const user = userEvent.setup();
+    retryEngineYDocSave.mockResolvedValue("closed");
+    const view = render(<Shell folderLocked />);
+    emit({ ...failed(), closing: true });
+
+    view.rerender(<Shell folderLocked={false} />);
+    await act(async () => {});
+    expect(retryEngineYDocSave).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+    expect(await rows(user)).toHaveLength(1);
+  });
+
   it("files one toast and one row with Try again and the cause in Copy, keeps one row, and clears it on a save", async () => {
     const user = userEvent.setup();
     const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
