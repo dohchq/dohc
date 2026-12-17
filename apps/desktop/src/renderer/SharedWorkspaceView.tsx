@@ -46,20 +46,18 @@ import { NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
 import { shareUnjournalableNotice } from "./shareUnjournalableNotice";
 import { useAccessSavedNotice } from "./shell/accessSavedNotice";
-import { errorDetails, shellNoticeFields } from "./shell/copyDetails";
+import { noticeRows } from "./shell/noticeRows";
 import { LazyCollectionPage, LazyTransactionalCollection } from "./shell/lazyViews";
-import { useCrashReport } from "./shell/useCrashReport";
 import { useDocumentSaveNotices } from "./shell/useDocumentSaveNotices";
-import { useKeptTyping } from "./shell/useKeptTyping";
 import { type ShareViewRefresh, useShareDirectWrites } from "./shell/useShareDirectWrites";
 import { useSharedViewAccess } from "./shell/useSharedViewAccess";
 import { ShellErrorReporter, ShellNoticeClear, useShellError } from "./shell/useShellError";
 import { useVersionRounds } from "./shell/useVersionRounds";
 import { useWorkLinkOpener } from "./shell/useWorkLinkOpener";
-import { useWorkspacePathOpenFailures } from "./shell/workspacePathOpenFailures";
+import { useWindowNotices } from "./shell/useWindowNotices";
 import { JoinedWorkspaceMark, Titlebar, workspaceName } from "./Titlebar";
 import { SecondaryButton } from "./ui/controls";
-import { TitlebarUpdateButton, useDesktopUpdate, useUpdateFailureNotices } from "./UpdateButton";
+import { TitlebarUpdateButton } from "./UpdateButton";
 import { useMenuCommandsWithoutWorkspace } from "./appMenuCommands";
 import { NoticeCenter, type WorkspaceErrorNotice } from "./workbench/NoticeCenter";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "./WorkspaceOpenFailure";
@@ -592,11 +590,16 @@ function View(props: SharedWorkspaceViewProps) {
   }, []);
 
   // Notices: this window's own, and what this computer keeps for it.
-  useWorkspacePathOpenFailures(workspaceId, reportShellFailure);
+  // Only the sources every window has: a received share never files an
+  // owned home's sent notices, share mounts or automation holds.
+  const { update, crash, keptTyping } = useWindowNotices(workspaceId, {
+    reportFailure: reportShellFailure,
+    reportError: reportShellError,
+    showSuccess: showSuccessNotice,
+    clearKind,
+    clearIdentity,
+  });
   useAccessSavedNotice(workspaceId, view.accessSaved, reportShellFailure);
-  const update = useDesktopUpdate(reportShellFailure);
-  const clearUpdate = useCallback(() => clearKind("update"), [clearKind]);
-  useUpdateFailureNotices(update, workspaceId, reportShellFailure, clearUpdate, showSuccessNotice);
   const openManager = useCallback(() => {
     void bridge()
       .openWorkspaceManager()
@@ -605,8 +608,6 @@ function View(props: SharedWorkspaceViewProps) {
       );
   }, [reportShellError]);
   useMenuCommandsWithoutWorkspace(reportShellError, update.run, openManager);
-  const crash = useCrashReport({ reportError: reportShellError, showSuccess: showSuccessNotice });
-  const keptTyping = useKeptTyping({ reportFailure: reportShellFailure, clearIdentity });
   useEffect(() => {
     let current = true;
     const recover = () =>
@@ -625,40 +626,14 @@ function View(props: SharedWorkspaceViewProps) {
     };
   }, [ready, workspaceId, admission, reportShellError]);
   const recoveries = useAllOrphanedDrafts().some((row) => row.workspaceId === workspaceId);
+  // No onOpenTarget reaches Notices here, so a row's target opens nothing.
   const workspaceErrors = useMemo<WorkspaceErrorNotice[]>(
     () =>
-      notices.shellErrors.map((error) => ({
-        id: error.id,
-        ...(error.tone ? { tone: error.tone } : {}),
-        ...(error.stays ? { stays: true } : {}),
-        message: error.message,
-        ...(error.title ? { title: error.title } : {}),
-        ...(error.lastLine ? { lastLine: error.lastLine } : {}),
-        ...(error.paths ? { paths: error.paths } : {}),
-        ...(error.rows ? { rows: error.rows } : {}),
-        ...(error.lead ? { lead: error.lead } : {}),
-        ...(error.change
-          ? {}
-          : {
-              copy: {
-                report: errorDetails([
-                  ...shellNoticeFields(error),
-                  ["Share id", view.shareId],
-                  ["Platform", bridge().platform],
-                  ["Time", new Date(error.atMs).toISOString()],
-                ]),
-              },
-            }),
-        atMs: error.atMs,
-        canRetry: error.retry !== null,
-        ...(error.retryBusy ? { retryBusy: true } : {}),
-        ...(error.retryStays ? { retryStays: true } : {}),
-        ...(error.action ? { actionLabel: error.action.label } : {}),
-        ...(error.action?.afterRetry ? { actionAfterRetry: true } : {}),
-        seen: error.seen,
-        ...(error.read ? { read: true } : {}),
-        ...(error.noDismiss ? { noDismiss: true } : {}),
-      })),
+      noticeRows(
+        notices.shellErrors,
+        { kind: "shared", shareId: view.shareId ?? null },
+        bridge().platform,
+      ),
     [notices.shellErrors, view.shareId],
   );
 

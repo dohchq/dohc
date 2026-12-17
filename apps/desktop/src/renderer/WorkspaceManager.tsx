@@ -27,14 +27,12 @@ import { ShareHandoffSurface } from "./ShareHandoffSurface";
 import { ReportsPrivacyDialog } from "./settings/ReportsPrivacyDialog";
 import { ConnectionNotices, useConnectionNotices } from "./shell/connectionNotices";
 import { reportInstallationFailure } from "./shell/installationNotices";
-import { useKeptTyping } from "./shell/useKeptTyping";
-import { useCrashReport } from "./shell/useCrashReport";
 import { useStandaloneReportsNotice } from "./shell/useReportsNotice";
 import { ShellErrorReporter } from "./shell/useShellError";
-import { useWorkspacePathOpenFailures } from "./shell/workspacePathOpenFailures";
+import { useWindowNotices } from "./shell/useWindowNotices";
 import { useMenuCommandsWithoutWorkspace } from "./appMenuCommands";
 import { JoinedWorkspaceMark, Titlebar, workspaceName } from "./Titlebar";
-import { TitlebarUpdateButton, useDesktopUpdate, useUpdateFailureNotices } from "./UpdateButton";
+import { TitlebarUpdateButton } from "./UpdateButton";
 import { ipcErrorMessage } from "./ipcError";
 import { REMOVE_FAILED, RemoveFromListDialog } from "./RemoveFromListDialog";
 import { GhostButton, IconButton, ROW_PRESS } from "./ui/controls";
@@ -283,8 +281,13 @@ export function WorkspaceManager(props: {
   // them: a route change unmounts the panel, and the failure has to survive
   // it along with the way to try again.
   const connectionNotices = useConnectionNotices();
-  const keptTyping = useKeptTyping(connectionNotices);
-  const crashReportNotice = useCrashReport(connectionNotices);
+  // A folder the command line or the OS asked for that did not open is one
+  // of these sources.
+  const {
+    update,
+    crash: crashReportNotice,
+    keptTyping,
+  } = useWindowNotices(null, connectionNotices);
   const committedSettingsRef = useRef(props.userSettings ?? null);
   const broadcastSettingsRef = useRef<DesktopUserSettingsResult | null>(null);
   const inFlightPrivacyRef = useRef<Partial<PrivacySettings>>({});
@@ -427,12 +430,6 @@ export function WorkspaceManager(props: {
     if (target.to === "privacy-settings") setPrivacyOpen(true);
     return Promise.resolve(null);
   }, []);
-  // A folder the command line or the OS asked for that did not open.
-  useWorkspacePathOpenFailures(null, connectionNotices.reportFailure);
-  const update = useDesktopUpdate(connectionNotices.reportFailure);
-  const { clearKind } = connectionNotices;
-  const clearUpdateFailure = useCallback(() => clearKind("update"), [clearKind]);
-  useUpdateFailureNotices(update, "", connectionNotices.reportFailure, clearUpdateFailure);
   // Without the workspace shell, the manager answers the menu commands that
   // need no workspace. Open workspace asks for a folder, as Open folder does.
   useMenuCommandsWithoutWorkspace(

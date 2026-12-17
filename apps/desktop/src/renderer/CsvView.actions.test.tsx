@@ -15,6 +15,14 @@ import {
 import { ConnectionNotices } from "./shell/connectionNotices";
 import { errorDetails } from "./shell/copyDetails";
 import { useShellError } from "./shell/useShellError";
+import type { ReportButtonError } from "./collections/useAutomationButtons";
+
+// What a view's onError gets from its notice owner: no kind, and an identity
+// when the view names what failed.
+const buttonError =
+  (shell: ReturnType<typeof useShellError>): ReportButtonError =>
+  (fallback, error, retry, identity) =>
+    shell.reportShellError(fallback, error, retry, undefined, identity);
 
 type ImportResult = Awaited<ReturnType<DohcDesktopBridge["importToDatabase"]>>;
 const importToDatabase = vi.fn<DohcDesktopBridge["importToDatabase"]>();
@@ -48,7 +56,7 @@ function csvFile(workspaceId: string, path: string, body: string) {
 
 function Shell(props: {
   children: (
-    onError: ReturnType<typeof useShellError>["reportButtonError"],
+    onError: ReportButtonError,
     onNotice: ReturnType<typeof useShellError>["showSuccessNotice"],
   ) => ReactNode;
 }) {
@@ -72,7 +80,7 @@ function Shell(props: {
         onHide={shell.hideShellError}
         onDismiss={shell.dismissShellError}
       />
-      {props.children(shell.reportButtonError, shell.showSuccessNotice)}
+      {props.children(buttonError(shell), shell.showSuccessNotice)}
     </>
   );
 }

@@ -23,7 +23,6 @@ import {
 import { NoticeOwner, type NoticeSink } from "../../notices/noticeOwner";
 import type { NoticeTarget } from "../../notices/noticeTarget";
 import { bridge } from "../bridge";
-import { isJoinedByAnotherAccount } from "../../ipc/joinedAccountWords";
 import {
   SETTLEMENT_ATTRIBUTION_REFUSED,
   SETTLEMENT_BINDING_CHANGED,
@@ -90,7 +89,6 @@ export type ShellErrorKind =
   | "chat-wake-runners-refused"
   | "chat-wake-runners-unreadable"
   | "chat-forward-stuck"
-  | "workspace-search"
   | "cloud-sync"
   | "collections-waiting"
   | "collection-copies-left"
@@ -278,22 +276,7 @@ export function useNoticeOwner(workspaceId: string, sink: NoticeSink): NoticeOwn
   }, [workspaceId]);
 }
 
-// The words of a joined workspace's one notice that an account other than the
-// one that joined is signed in, while that is so.
-export interface OtherAccountNotice {
-  title: string;
-  message: string;
-  switchAccount: () => void;
-}
-export const OTHER_ACCOUNT_NOTICE = "joined-other-account";
-
-// `otherAccount` names that notice while it applies. A failure with that
-// cause then files the notice and adds no toast of its own.
-export function useShellError(
-  workspaceId: string,
-  retrySharedView?: () => void,
-  otherAccount?: () => OtherAccountNotice | null,
-) {
+export function useShellError(workspaceId: string, retrySharedView?: () => void) {
   const currentWorkspace = useRef(workspaceId);
   currentWorkspace.current = workspaceId;
   const [shellErrors, setShellErrors] = useState<readonly ShellError[]>([]);
@@ -428,22 +411,6 @@ export function useShellError(
     },
     [push],
   );
-  // Files the other-account notice when it applies, and answers whether it did.
-  const reportOtherAccount = useCallback((): boolean => {
-    const notice = otherAccount?.();
-    if (!notice) return false;
-    push(
-      {
-        title: notice.title,
-        message: notice.message,
-        retry: null,
-        action: { label: "Switch account", run: notice.switchAccount },
-        identity: OTHER_ACCOUNT_NOTICE,
-      },
-      "repeat",
-    );
-    return true;
-  }, [otherAccount, push]);
   const clearIdentity = useCallback((identity: string) => {
     setShellErrors((current) =>
       current.some((error) => error.identity === identity)
@@ -587,7 +554,6 @@ export function useShellError(
       // The window's stop message already says why. Main marks the failed
       // read before the window learns of the stop.
       if (isStoppedWorkspaceRead(error) || reportSharedViewRefusal(error)) return;
-      if (isJoinedByAnotherAccount(error) && reportOtherAccount()) return;
       const { cause, title, words, canRetry, details: explanation } = readError(error);
       const sharedFileRefusal = refusalCode(error) === "share-collision-record";
       const partial = error instanceof CreationPartialError ? error.partial : undefined;
@@ -650,14 +616,7 @@ export function useShellError(
         quiet || waitedForCollectionMove(error) ? "quiet" : false,
       );
     },
-    [push, privacySettingsAction, keepCollectionsHere, reportSharedViewRefusal, reportOtherAccount],
-  );
-  // The error hook the shell hands its parts (ReportButtonError): no kind, and
-  // an identity when the part names what failed.
-  const reportButtonError = useCallback(
-    (fallback: string, error: unknown, retry: (() => void) | null, identity?: string) =>
-      reportShellError(fallback, error, retry, undefined, identity),
-    [reportShellError],
+    [push, privacySettingsAction, keepCollectionsHere, reportSharedViewRefusal],
   );
   // A failure already worded for the person. Report facts, such as a raw
   // cause, go into Copy details only; so does `cause`, the error that caused
@@ -692,11 +651,6 @@ export function useShellError(
     }) => {
       if (isStoppedWorkspaceRead(failure.cause) || isStoppedWorkspaceRead(failure.message)) return;
       if (reportSharedViewRefusal(failure.cause) || reportSharedViewRefusal(failure.message))
-        return;
-      if (
-        (isJoinedByAnotherAccount(failure.cause) || isJoinedByAnotherAccount(failure.message)) &&
-        reportOtherAccount()
-      )
         return;
       const refusal = [failure.cause, failure.message].find(
         (error) => refusalCode(error) === "share-collision-record",
@@ -745,7 +699,7 @@ export function useShellError(
         failure.quiet ? "quiet" : failure.repeat ? "repeat" : false,
       );
     },
-    [push, privacySettingsAction, reportSharedViewRefusal, reportOtherAccount],
+    [push, privacySettingsAction, reportSharedViewRefusal],
   );
   // A folder Open folder could not open. The reason leads, with no title
   // before it, and the folder goes in the report. Choose another folder
@@ -771,15 +725,6 @@ export function useShellError(
     },
     [push, privacySettingsAction],
   );
-  // Content search lives in the shell so its results survive panel switches.
-  // Invocation failures use the shell's persistent error and retry contract;
-  // they must not look like a successful search with no matches.
-  const reportSearchError = useCallback(
-    (error: unknown, retry: () => void) =>
-      reportShellError("dohc could not search this workspace.", error, retry, "workspace-search"),
-    [reportShellError],
-  );
-  const clearSearchError = useCallback(() => clearKind("workspace-search"), [clearKind]);
   // One sync failure at a time: a new report replaces the last one. A toast
   // interrupts; otherwise the row keeps whatever toast its predecessor had.
   const reportSyncFailure = useCallback(
@@ -1626,12 +1571,9 @@ export function useShellError(
     clearIdentity,
     noticeOwner,
     reportShellError,
-    reportButtonError,
     reportShellFailure,
     reportOpenFolderFailure,
     reportShareCapture,
-    reportSearchError,
-    clearSearchError,
     reportSyncFailure,
     showSyncRefusals,
     clearSyncFailure,

@@ -1,7 +1,5 @@
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useReducer,
@@ -25,7 +23,7 @@ import { bridge } from "../bridge";
 import { loadLiveDraftRecovery, noteWorkspaceLabel, useAllOrphanedDrafts } from "../orphanedDrafts";
 import { ReportsPrivacyDialog, type ReportsPrivacyProps } from "../settings/ReportsPrivacyDialog";
 import { workspaceName } from "../Titlebar";
-import { useDesktopUpdate, useUpdateFailureNotices, type DesktopUpdate } from "../UpdateButton";
+import type { DesktopUpdate } from "../UpdateButton";
 import { isHistoryPaused } from "../workbench/EngineHistory";
 import type { PendingTreeChange } from "../workbench/file-tree-optimistic";
 import {
@@ -37,7 +35,7 @@ import {
 import type { ChatsNav } from "../workbench/ChatsView";
 import type { ConnectionErrorReport } from "./connectionNotices";
 import { fileObservationFailureCopy } from "./capabilityOffCopy";
-import { errorDetails, shellNoticeFields } from "./copyDetails";
+import { noticeRows } from "./noticeRows";
 import { LiveRecoveryPackageNotices, type LiveRecoveryPackage } from "./LiveRecoveryPackageNotices";
 import { useInstallationNotices } from "./installationNotices";
 import { useOpenShareToEdit } from "./shareCopyEdit";
@@ -48,10 +46,8 @@ import { useCaptureRecoveryNotices } from "./useCaptureRecoveryNotices";
 import { useChatDispatchNotices } from "./useChatDispatchNotices";
 import { useCollectionCopiesLeftNotice } from "./useCollectionCopiesLeftNotice";
 import { useCollectionsWaitingNotice } from "./useCollectionsWaitingNotice";
-import { useCrashReport } from "./useCrashReport";
 import { useDocumentSaveNotices } from "./useDocumentSaveNotices";
 import { useKeptCopyNotices } from "./useKeptCopyNotices";
-import { useKeptTyping } from "./useKeptTyping";
 import { useMergeRemovalNotices } from "./useMergeRemovalNotices";
 import { useOutsideChangeNotices } from "./useOutsideChangeNotices";
 import { usePhoneAppNotices } from "./usePhoneAppNotices";
@@ -77,7 +73,7 @@ import {
 import { useStatusNotices } from "./useStatusNotices";
 import { useSyncFailureNotice } from "./useSyncFailureNotice";
 import { useTypingRecoveryNotices } from "./useTypingRecoveryNotices";
-import { useWorkspacePathOpenFailures } from "./workspacePathOpenFailures";
+import { useWindowNotices } from "./useWindowNotices";
 
 type Shell = ReturnType<typeof useShellError>;
 
@@ -117,15 +113,6 @@ export interface WorkspaceNoticesHandle {
   onRestoreRefused: (path: string, error: unknown) => boolean;
   shareMounts: ReturnType<typeof useShareMounts>;
   openShareToEdit: ReturnType<typeof useOpenShareToEdit>;
-}
-
-const WorkspaceNoticesContext = createContext<WorkspaceNoticesHandle | null>(null);
-
-/** The handle of the WorkspaceNotices above. Throws outside one. */
-export function useWorkspaceNoticesContext(): WorkspaceNoticesHandle {
-  const handle = useContext(WorkspaceNoticesContext);
-  if (!handle) throw new Error("useWorkspaceNoticesContext needs a WorkspaceNotices above it.");
-  return handle;
 }
 
 export interface WorkspaceNoticesProps {
@@ -286,16 +273,17 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     show: showScheduleHostNotice,
     report: reportShellFailure,
   });
-  useWorkspacePathOpenFailures(workspaceId, reportShellFailure);
-  const desktopUpdate = useDesktopUpdate(reportShellFailure);
-  const clearUpdateFailure = useCallback(() => clearKind("update"), [clearKind]);
-  useUpdateFailureNotices(
-    desktopUpdate,
-    workspaceId,
-    reportShellFailure,
-    clearUpdateFailure,
-    showSuccessNotice,
-  );
+  const {
+    update: desktopUpdate,
+    crash: crashReportNotice,
+    keptTyping,
+  } = useWindowNotices(workspaceId, {
+    reportFailure: reportShellFailure,
+    reportError: reportShellError,
+    showSuccess: showSuccessNotice,
+    clearKind,
+    clearIdentity,
+  });
 
   const [sharesRevision, sharesChanged] = useReducer((revision: number) => revision + 1, 0);
   const [disconnectedAgents, linkAgentDisconnected] = useDisconnectedLinkAgents();
@@ -456,10 +444,6 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     reportShellError,
     serverHoldNoticesKey(props.sentNotices?.notices, workspaceId),
   );
-  const crashReportNotice = useCrashReport({
-    reportError: reportShellError,
-    showSuccess: showSuccessNotice,
-  });
   const privacy = props.userSettings?.settings.privacy ?? null;
   const reportsNoticeRow = shellErrors.find((error) => error.kind === "reports");
   const reportsNoticeShown = useReportsNotice({
@@ -470,7 +454,6 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       : null,
     show: (reports) => showReportsNotice(reports, openPrivacy),
   });
-  const keptTyping = useKeptTyping({ reportFailure: reportShellFailure, clearIdentity });
   const reportUsageRecordStop = useCallback(
     (message: string, cause?: unknown, retry?: () => Promise<void>) =>
       reportShellFailure({
@@ -976,47 +959,16 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     : null;
   const workspaceErrors = useMemo<WorkspaceErrorNotice[]>(
     () =>
-      shellErrors.map((error) => ({
-        id: error.id,
-        ...(error.tone ? { tone: error.tone } : {}),
-        ...(error.stays ? { stays: true } : {}),
-        message: error.message,
-        ...(error.title ? { title: error.title } : {}),
-        ...(error.lastLine ? { lastLine: error.lastLine } : {}),
-        ...(error.paths ? { paths: error.paths } : {}),
-        ...(error.rows ? { rows: error.rows } : {}),
-        ...(error.lead ? { lead: error.lead } : {}),
-        ...(error.command ? { command: error.command } : {}),
-        ...(error.change
-          ? {}
-          : {
-              copy: {
-                report: errorDetails([
-                  ...shellNoticeFields(error),
-                  ["Workspace", workspaceName(workspace)],
-                  ["Folder", workspace.rootPath],
-                  ["dohc", appVersion],
-                  ["Platform", bridge().platform],
-                  ["Time", new Date(error.atMs).toISOString()],
-                ]),
-              },
-            }),
-        atMs: error.atMs,
-        canRetry: error.retry !== null,
-        ...(error.retryBusy ? { retryBusy: true } : {}),
-        ...(error.action ? { actionLabel: error.action.label } : {}),
-        ...(error.action?.afterRetry ? { actionAfterRetry: true } : {}),
-        ...(error.action?.additional
-          ? { additionalActionLabels: error.action.additional.map((action) => action.label) }
-          : {}),
-        ...(error.action?.busy !== undefined ? { actionBusy: error.action.busy } : {}),
-        ...(error.action?.stays ? { actionStays: true } : {}),
-        ...(error.retryStays ? { retryStays: true } : {}),
-        seen: error.seen,
-        ...(error.read ? { read: true } : {}),
-        ...(error.noDismiss ? { noDismiss: true } : {}),
-        ...(error.target ? { target: error.target } : {}),
-      })),
+      noticeRows(
+        shellErrors,
+        {
+          kind: "home",
+          workspace: workspaceName(workspace),
+          folder: workspace.rootPath,
+          dohc: appVersion,
+        },
+        bridge().platform,
+      ),
     [shellErrors, workspace, appVersion],
   );
 
@@ -1180,32 +1132,27 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     </div>
   ) : null;
   return (
-    <WorkspaceNoticesContext.Provider value={handle}>
-      <ShellErrorReporter.Provider value={reportShellFailure}>
-        <ShellNoticeClear.Provider value={clearIdentity}>
-          {ready ? (
-            <LiveRecoveryPackageNotices
-              workspaceId={workspaceId}
-              show={showRecoveryPackage}
-              fail={failRecoveryPackages}
-            />
-          ) : null}
-          {typeof props.children === "function" ? props.children(handle) : props.children}
-          {props.workspaceStopped ? null : typingRecoveryConfirmation}
-          {props.workspaceStopped ? null : protectedCopyConfirmation}
-          {props.workspaceStopped ? null : retainedCopiesDialog}
-          {props.workspaceStopped ? null : sentNoticeRetryDialog}
-          {privacyOpen ? (
-            <ReportsPrivacyDialog
-              {...handle.privacySettings}
-              onClose={() => setPrivacyOpen(false)}
-            />
-          ) : null}
-          {noticesNode && props.bellContainer
-            ? createPortal(noticesNode, props.bellContainer)
-            : noticesNode}
-        </ShellNoticeClear.Provider>
-      </ShellErrorReporter.Provider>
-    </WorkspaceNoticesContext.Provider>
+    <ShellErrorReporter.Provider value={reportShellFailure}>
+      <ShellNoticeClear.Provider value={clearIdentity}>
+        {ready ? (
+          <LiveRecoveryPackageNotices
+            workspaceId={workspaceId}
+            show={showRecoveryPackage}
+            fail={failRecoveryPackages}
+          />
+        ) : null}
+        {typeof props.children === "function" ? props.children(handle) : props.children}
+        {props.workspaceStopped ? null : typingRecoveryConfirmation}
+        {props.workspaceStopped ? null : protectedCopyConfirmation}
+        {props.workspaceStopped ? null : retainedCopiesDialog}
+        {props.workspaceStopped ? null : sentNoticeRetryDialog}
+        {privacyOpen ? (
+          <ReportsPrivacyDialog {...handle.privacySettings} onClose={() => setPrivacyOpen(false)} />
+        ) : null}
+        {noticesNode && props.bellContainer
+          ? createPortal(noticesNode, props.bellContainer)
+          : noticesNode}
+      </ShellNoticeClear.Provider>
+    </ShellErrorReporter.Provider>
   );
 }
