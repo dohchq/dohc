@@ -1,5 +1,6 @@
 import { useCallback, useContext } from "react";
 import { withErrorWords } from "../../ipc/errorWords";
+import { basenameOf } from "../path";
 import { ShellErrorReporter } from "../shell/useShellError";
 import type { Report, Source } from "./types";
 
@@ -21,6 +22,14 @@ export function useCanvasReport(): Report {
     [errors],
   );
 }
+
+/** What a widget is called until it reads its own title, and in a failure to add it. */
+export const sourceName = (source: Source) =>
+  source.kind === "room"
+    ? "Room"
+    : source.kind === "browser"
+      ? (source.title ?? new URL(source.url).host)
+      : (source.kind === "table" && source.name) || basenameOf(source.path);
 
 /** Adding the same thing again, from Try again or the Library, replaces its failure. */
 export function addNoticeIdentity(canvas: string, source: Source): string {

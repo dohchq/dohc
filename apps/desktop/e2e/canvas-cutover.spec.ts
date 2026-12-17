@@ -116,7 +116,7 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
   }
 });
 
-test("@canvas-cutover an app added as soon as its folder appears lands, and clears its earlier failure", async () => {
+test("@canvas-cutover an app added as soon as its folder appears lands, and clears its earlier failure, which names what failed", async () => {
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {
@@ -144,8 +144,8 @@ test("@canvas-cutover an app added as soon as its folder appears lands, and clea
     await add("tally");
     await expect(apps).toHaveCount(1);
     await expect(page.getByRole("alert").filter({ hasText: "Couldn’t add" })).toHaveCount(0);
-    // Main refuses the next app's first add once. Adding it again replaces
-    // that failure, and the app landing clears it.
+    // Main refuses the first add of the next app and of a new list once. Adding
+    // it again replaces that failure, and the widget landing clears it.
     await app.evaluate(({ ipcMain }) => {
       type InvokeHandler = (...args: unknown[]) => unknown;
       const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, InvokeHandler> })
@@ -153,11 +153,12 @@ test("@canvas-cutover an app added as soon as its folder appears lands, and clea
       const channel = "desktop:make-work-reference";
       const original = handlers.get(channel);
       if (!original) throw new Error(`main has no handler for ${channel}`);
-      let refused = false;
+      const refused = new Set<string>();
       handlers.set(channel, async (...args: unknown[]) => {
         const target = (args[1] as { target?: { kind?: string; path?: string } }).target;
-        if (!refused && target?.kind === "app" && target.path === "score") {
-          refused = true;
+        const key = target?.kind === "app" ? target.path : target?.kind;
+        if ((key === "score" || key === "data") && !refused.has(key)) {
+          refused.add(key);
           throw new Error("This item could not be found.");
         }
         return await original(...args);
@@ -170,6 +171,21 @@ test("@canvas-cutover an app added as soon as its folder appears lands, and clea
     await add("score");
     await expect(apps).toHaveCount(2);
     await expect(failure).toBeHidden();
+    // A list is named by its name, not its dataset.json.
+    await button("Add").click();
+    await button("Table").click();
+    await button("New table").click();
+    const name = page.getByRole("textbox", { name: "Name", exact: true });
+    await name.fill("Items");
+    await name.press("Enter");
+    const listFailure = page.getByRole("alert").filter({ hasText: "Couldn’t add Items to" });
+    await expect(listFailure).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "dataset.json" })).toHaveCount(0);
+    await button("Add").click();
+    await page.getByLabel("Search library").fill("Items");
+    await page.getByRole("button", { name: /^Add Items, table/ }).click();
+    await expect(page.locator('[data-cv-kind="table"]')).toHaveCount(1);
+    await expect(listFailure).toBeHidden();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

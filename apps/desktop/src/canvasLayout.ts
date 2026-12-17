@@ -22,7 +22,14 @@ export type CanvasView = Pick<CollectionTableView, "kind"> &
   Partial<Pick<CollectionTableView, "search" | "filters" | "sort">> & { field?: string };
 export type Source =
   | { kind: "app"; path: string }
-  | { kind: "table"; path: string; datasetId: string; tableId: string; view?: CanvasView }
+  | {
+      kind: "table";
+      path: string;
+      datasetId: string;
+      tableId: string;
+      view?: CanvasView;
+      name?: string;
+    }
   | { kind: "file"; path: string }
   | { kind: "room" }
   | { kind: "browser"; url: string; title?: string; profile: "default" | "incognito" };

@@ -62,7 +62,7 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
         items.push({
           title: table.name,
           detail: dataset.name,
-          source: { kind: "table", path, datasetId, tableId: table.tableId },
+          source: { kind: "table", path, datasetId, tableId: table.tableId, name: table.name },
           fields: datasetColumnFields(table).filter(
             (field) =>
               read.fieldIds.includes(field.fieldId) &&

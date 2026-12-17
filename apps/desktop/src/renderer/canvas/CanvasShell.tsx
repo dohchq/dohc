@@ -81,7 +81,7 @@ import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "../WorkspaceOpenFailure";
 import { ShellNoticeClear } from "../shell/useShellError";
-import { addNoticeIdentity, useCanvasReport } from "./canvasReport";
+import { addNoticeIdentity, sourceName, useCanvasReport } from "./canvasReport";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -229,12 +229,6 @@ function starterLayout(records: CanvasRecord[], source?: Layout) {
     area,
   ).layout;
 }
-const shortName = (source: Source) =>
-  source.kind === "room"
-    ? "Room"
-    : source.kind === "browser"
-      ? (source.title ?? new URL(source.url).host)
-      : basenameOf(source.path);
 function Panel({
   title,
   close,
@@ -725,7 +719,7 @@ function Desk({
         const source = lookup.value?.get(c.reference);
         const canvas = layout.id;
         return source?.kind === "app"
-          ? [{ canvas, key: appKey(canvas, c.id), title: shortName(source) }]
+          ? [{ canvas, key: appKey(canvas, c.id), title: sourceName(source) }]
           : [];
       }),
     );
@@ -1232,7 +1226,7 @@ function Desk({
             report(
               tooLarge
                 ? (readError(result.reason).words ?? "")
-                : "Couldn’t add " + shortName(source) + " to " + layout.title + ".",
+                : "Couldn’t add " + sourceName(source) + " to " + layout.title + ".",
               result.reason,
               tooLarge ? null : () => void open(source, at, intent),
               identity,
@@ -1351,7 +1345,7 @@ function Desk({
     try {
       reference = await referenceFor(workspaceId, chosen);
     } catch (cause) {
-      report("Couldn’t point the widget at " + shortName(chosen) + ".", cause, () =>
+      report("Couldn’t point the widget at " + sourceName(chosen) + ".", cause, () =>
         pointWidgetAt(target, chosen),
       );
       return;
@@ -1389,7 +1383,7 @@ function Desk({
     // Undo would close an app the person may have started using, without
     // the warning Remove gives, so an app keeps its place.
     notice(
-      "Changed the widget to " + shortName(chosen) + ".",
+      "Changed the widget to " + sourceName(chosen) + ".",
       chosen.kind === "app" ? undefined : undo,
     );
   }
@@ -1791,7 +1785,7 @@ function Desk({
                 const name =
                   source.kind === "file"
                     ? fileDisplayName(source.path)
-                    : (names[keyOf(p)] ?? shortName(source));
+                    : (names[keyOf(p)] ?? sourceName(source));
                 return (
                   <span className="cv-heading">
                     {source.kind === "file" ? (
@@ -1843,7 +1837,7 @@ function Desk({
                       <button
                         className="cv-btn"
                         onClick={() => {
-                          const target = { key, canvas, title: shortName(source) };
+                          const target = { key, canvas, title: sourceName(source) };
                           setRunning((before) => {
                             if (limit <= 0) return before;
                             if (before.some((v) => v.key === target.key)) return before;
