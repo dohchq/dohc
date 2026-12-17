@@ -762,11 +762,6 @@ function Desk({
     else runtime.openHomeFiles();
   }
   function closeTop() {
-    if (list || menu) {
-      setList(false);
-      setMenu(false);
-      return true;
-    }
     if (!expanded) return false;
     setExpanded(null);
     return true;

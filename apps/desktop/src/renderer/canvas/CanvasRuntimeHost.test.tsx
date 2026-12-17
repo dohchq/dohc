@@ -11,6 +11,7 @@ import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { onEditorMenuCommand } from "../editor/editorMenuCommands";
 import { confirmExternalOpen } from "../ExternalLinkConfirm";
 import { Overlay } from "../Overlay";
+import { Menu } from "../ui/Menu";
 import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -501,6 +502,71 @@ describe("CanvasRuntimeHost", () => {
 
     act(() => emitMenuCommand("close-tab"));
     expect(closeThisWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes an open canvas menu on macOS Close before the panel under it", async () => {
+    const closeThisWindow = vi.fn(async () => undefined);
+    const { emitMenuCommand } = setupBridge({ platform: "darwin", closeThisWindow });
+    function TabMenu() {
+      const [open, setOpen] = useState(true);
+      return (
+        <Overlay onClose={() => undefined}>
+          <p>Library</p>
+          {open && (
+            <Menu
+              label="Shop"
+              open
+              at={{ x: 10, y: 10 }}
+              onOpenChange={setOpen}
+              items={[{ id: "rename", label: "Rename", onSelect: () => undefined }]}
+            />
+          )}
+        </Overlay>
+      );
+    }
+    renderHost(vi.fn(), { desk: <TabMenu /> });
+    await screen.findByRole("menu");
+
+    act(() => emitMenuCommand("close-tab"));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByText("Library")).toBeTruthy();
+    expect(closeThisWindow).not.toHaveBeenCalled();
+  });
+
+  it("closes a confirmation over a dialog before the dialog on macOS Close", async () => {
+    const closeThisWindow = vi.fn(async () => undefined);
+    const { emitMenuCommand } = setupBridge({
+      platform: "darwin",
+      closeThisWindow,
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        state: "conflict",
+        conflictCount: 1,
+      })),
+      getWorkspaceSettings: vi.fn(async () => ({
+        settings: { privacy: { confirmExternalLinks: true } },
+        source: "default",
+      })),
+    });
+    renderHost();
+    const syncStatus = await screen.findByTestId("sync-status");
+    await waitFor(() => expect(syncStatus.dataset.state).toBe("conflict"));
+    fireEvent.click(syncStatus.querySelector("button")!);
+    await screen.findByTestId("conflict-review-dialog");
+    let allowed: boolean | undefined;
+    const pending = confirmExternalOpen("https://example.org").then((value) => {
+      allowed = value;
+    });
+    await screen.findByTestId("external-link-confirm");
+
+    act(() => emitMenuCommand("close-tab"));
+    expect(screen.getByTestId("conflict-review-dialog")).toBeTruthy();
+    expect(screen.queryByTestId("external-link-confirm")).toBeNull();
+    await pending;
+    expect(allowed).toBe(false);
+    act(() => emitMenuCommand("close-tab"));
+    expect(screen.queryByTestId("conflict-review-dialog")).toBeNull();
+    expect(closeThisWindow).not.toHaveBeenCalled();
   });
 
   it("hands Edit > Find to the focused editor, and opens canvas Search when none has focus", async () => {

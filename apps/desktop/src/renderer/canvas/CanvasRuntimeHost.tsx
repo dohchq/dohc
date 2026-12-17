@@ -35,6 +35,7 @@ import { openExistingFolder } from "../NewWorkspaceCard";
 import { OpenSharedView, shareLevel } from "../OpenSharedView";
 import { dialogPanel, Overlay } from "../Overlay";
 import { closeTopOverlay } from "../overlayStack";
+import { closeTopMenu } from "../ui/useDismiss";
 import { settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { RelayShareDialog, type RelayShareTarget } from "../RelayShareDialog";
 import { addedShareNotice, editCopyAt } from "../shell/shareCopyEdit";
@@ -957,6 +958,10 @@ function RuntimeInner(props: {
           if (props.engineRebuild.phase !== "moving") props.setEngineRebuild(null);
           return;
         }
+        // ⌘W closes an open menu, then the topmost panel, such as a
+        // confirmation over a dialog, then an expanded widget, and only then
+        // the window.
+        if (closeTopMenu() || closeTopOverlay()) return;
         if (stopAndRestore.session) {
           stopAndRestore.close();
           return;
@@ -997,9 +1002,7 @@ function RuntimeInner(props: {
           props.setHomeFilesModal(null);
           return;
         }
-        // ⌘W closes the topmost panel, then an expanded widget, and only then
-        // the window.
-        if (closeTopOverlay() || props.deskRef.current?.closeTop()) return;
+        if (props.deskRef.current?.closeTop()) return;
         if (bridge().platform === "darwin") {
           void bridge()
             .closeThisWindow()
