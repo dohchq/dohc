@@ -6,6 +6,8 @@ import { LIVE_ROUTES, parseLiveRoute, RELAY_ROUTES, type LiveRouteName } from ".
 export const RELAY_ENTRY_PATTERNS = [
   "/internal/account-deletion",
   "/internal/sign-up-invite",
+  "/internal/app-publications/changes",
+  "/internal/app-publications/:publicationId/files/:sha256",
   "/ready",
   "/health",
   "/sync/live/named-documents",
@@ -25,10 +27,11 @@ export const SYNC_RELAY_REQUEST_LOG = createRequestLog("sync-relay", [
 type RelayEntryPattern =
   | (typeof RELAY_ENTRY_PATTERNS)[number]
   | (typeof LIVE_ROUTES)[LiveRouteName]["pattern"];
-// main.ts answers these four before relayHandler and marks them in their own branches.
+// relay.ts answers these before relayHandler and marks them in their own branches.
 const MARKED_IN_MAIN: ReadonlySet<string> = new Set([
   "/internal/account-deletion",
   "/internal/sign-up-invite",
+  "/internal/app-publications/changes",
   "/ready",
   "/health",
 ]);

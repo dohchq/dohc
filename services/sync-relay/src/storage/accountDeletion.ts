@@ -20,6 +20,7 @@ import {
 } from "./serviceHostEnrollment";
 import type { StorageContext } from "./context";
 import { retireMemberAppsOf } from "./memberApps";
+import { deletePublicationEvents } from "./publicationFeed";
 import type { SyncRelayStorage } from "./types";
 
 const keys = new WeakMap<SyncRelayStorage, string>();
@@ -387,6 +388,8 @@ export function purgeAccountRows(
       }
     }
     storage.db.prepare("DELETE FROM sync_relay_ended_shares WHERE recipient_user_id=?").run(userId);
+    // The feed names publications by ID only, so the sweep below finds none of its rows.
+    deletePublicationEvents(storage, manifest.publicationIds);
     for (const shareId of manifest.shareIds)
       storage.db.prepare("DELETE FROM sync_relay_share_departures WHERE share_id=?").run(shareId);
     const tables = storage.db

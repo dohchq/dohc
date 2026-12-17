@@ -81,6 +81,7 @@ import { initializeWorkspaceSecretSchema } from "./workspaceSecrets";
 import { initializeOutboundWebhookSchema } from "./outboundWebhooks";
 import { initializeIncomingWebhookSchema } from "./incomingWebhooks";
 import { initializeMemberAppSchema } from "./memberApps";
+import { initializePublicationFeed } from "./publicationFeed";
 import type { SqliteDb } from "./types";
 
 const NORMALIZED_SHARE_SCHEMA_SQL = `
@@ -1746,6 +1747,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeOwnerAppPublications(db);
   initializeOwnerAppRollback(db);
   initializeLinkPublicationMoves(db);
+  initializePublicationFeed(db);
   // Direct messages were removed. A relay that ran them keeps their tables, rows and markers
   // (direct-messages-v1, direct-messages-v2, push-direct-deliveries-v1); a fresh one never creates them.
   initializeGroupRuleSchema(db);

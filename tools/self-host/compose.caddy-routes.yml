@@ -1,0 +1,10 @@
+# Serves the operator's own gateway routes. The setup and recovery commands add it when DOHC_CADDY_ROUTES_DIR is set.
+# The public site imports each .caddy file in that folder after it refuses /internal/* and before share links.
+services:
+  gateway:
+    volumes:
+      - type: bind
+        source: ${DOHC_CADDY_ROUTES_DIR:?Set DOHC_CADDY_ROUTES_DIR}
+        target: /etc/caddy/routes.d
+        read_only: true
+        bind: {create_host_path: false}

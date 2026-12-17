@@ -76,6 +76,7 @@ try {
     "tools/self-host/cloudflare-proxies.caddy",
     "tools/self-host/Caddyfile.cloudflare-apps",
     "tools/self-host/compose.cloudflare-apps.yml",
+    "tools/self-host/compose.caddy-routes.yml",
     "scripts/self-host/refresh-cloudflare-ranges.mjs",
     ...[
       "scripts/self-host/recovery.mjs",

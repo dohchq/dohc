@@ -492,6 +492,46 @@ Each service refuses to start when a trusted proxy entry is not an IP address.
 If the forwarded address list is missing, invalid, or names only trusted proxies, the service uses the connecting proxy's address.
 The [proxy section of the share-web operations reference](../../services/share-web/README.md#public-origin-and-proxy) describes the `share-web` rules.
 
+## Add your own services
+
+You can run your own services next to dohc, such as a billing page or an app review tool, without editing the bundled files.
+Leave these settings empty to run the bundle unchanged.
+
+- `DOHC_EXTRA_COMPOSE_FILE` is the absolute path of your own Compose file on the server.
+  The setup and recovery commands add it after the bundled files, so it can add services or change bundled ones.
+  Use absolute paths inside it. Attach your services to the `dohc` network to reach the relay at `http://sync-relay:1788`.
+- `DOHC_CADDY_ROUTES_DIR` is the absolute path of a folder of `.caddy` files on the server.
+  The gateway mounts it read-only and imports every `.caddy` file into the server's own site, after it refuses `/internal/` paths and before it serves share links.
+  An empty folder adds nothing. Each file holds Caddy route blocks, for example:
+
+  ```caddy
+  handle /billing/* {
+    reverse_proxy billing:8080
+  }
+  ```
+
+  Use paths that dohc does not serve. Never match `/` alone, `/internal`, `/sync`, `/account`, `/api/auth`, `/device` or `/.well-known`: Caddy tries longer paths first, so a route there can take over dohc's own.
+  The setup and recovery commands recreate the gateway when a route file changes.
+
+Both commands refuse a relative path, a missing path, or a file where they expect a folder and the reverse.
+
+### Review published apps
+
+`DOHC_RELAY_PUBLICATION_FEED_KEY` turns on a feed of apps published with a public link, for a review or moderation service you run.
+Set it to a random value of at least 32 characters, for example from `openssl rand -hex 32`. The relay refuses to start with a shorter key.
+Leave it empty to turn the feed off. Its routes then answer 404.
+
+The feed is reachable only on the `dohc` network. The gateway answers 404 for `/internal/` paths.
+Send the key in the `x-dohc-publication-feed-key` header. A missing or wrong key gets 404.
+
+- `GET http://sync-relay:1788/internal/app-publications/changes?after=0&limit=50` lists events in order: `published`, `withdrawn`, `reactivated` and `taken_down`.
+  `limit` is at most 100. Pass the response's `nextAfter` as `after` to read the next page. Each event has a sequence number that only grows, so a reader that stores `nextAfter` misses nothing.
+  Each event names the app's publication, version, entry file, whether it is still live, and the SHA-256 and size of each file.
+- `GET http://sync-relay:1788/internal/app-publications/<publication>/files/<sha256>` returns one listed file's bytes.
+
+The feed never includes apps published only for the owner or for workspace members, owner accounts or emails, share links, or workspace files.
+To act on what a reviewer finds, [disable the published app](#disable-a-published-app).
+
 ## Run automations on the server
 
 The self-host bundle enables server automations with `DOHC_RELAY_AUTOMATIONS=1`.

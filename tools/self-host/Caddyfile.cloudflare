@@ -11,6 +11,8 @@
   handle @internal {
     respond 404
   }
+  # The operator's own routes, such as a billing service, from DOHC_CADDY_ROUTES_DIR. None by default.
+  import /etc/caddy/routes.d/*.caddy
   @home path /
   redir @home /account 302
   @account path /account /account/* /device /api/auth/* /.well-known/dohc-server

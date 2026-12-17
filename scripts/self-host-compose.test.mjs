@@ -12,6 +12,8 @@ import {
 } from "../tools/self-host/bootstrap.mjs";
 import {
   deploymentChecks,
+  gatewayConfigFiles,
+  gatewayConfigHash,
   rollingUpdateSteps,
   validateSettings,
   composeArgs,
@@ -507,6 +509,131 @@ test("every gateway refuses internal paths before proxy handles", () => {
     compose.services["share-web"].environment.DOHC_SHARE_WEB_INTERNAL_HOSTS,
     "share-web:1790",
   );
+});
+
+test("every gateway imports the operator's routes after it refuses internal paths and before share links", () => {
+  for (const file of ["Caddyfile", "Caddyfile.private", "Caddyfile.cloudflare"]) {
+    const config = readFileSync(`tools/self-host/${file}`, "utf8");
+    const routes = config.indexOf("import /etc/caddy/routes.d/*.caddy\n");
+    assert.ok(routes > config.indexOf("handle @internal"), file);
+    assert.ok(routes < config.indexOf("handle @account"), file);
+    assert.ok(routes < config.indexOf("\n  handle {"), file);
+    // Caddy imports nothing, without an error, when a glob matches no file. It allows one wildcard.
+    assert.equal(config.match(/routes\.d\/[^\n]*/)[0].split("*").length, 2, file);
+  }
+});
+
+test("operator routes and Compose file are opt-in, validated, mounted read-only and restart the gateway when they change", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dohc-operator-hooks-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const routes = join(root, "routes"),
+    extra = join(root, "billing.yml");
+  mkdirSync(routes);
+  writeFileSync(extra, "services: {}\n");
+  const baseline = settings();
+  assert.equal(baseline.DOHC_CADDY_ROUTES_DIR, "");
+  assert.equal(baseline.DOHC_EXTRA_COMPOSE_FILE, "");
+  assert.deepEqual(validateSettings(baseline), []);
+  const unset = composeArgs(".env.self-host", baseline, "up");
+  assert.ok(!unset.some((arg) => /caddy-routes|billing/.test(arg)));
+  const bundled = gatewayConfigFiles(baseline, "/release");
+  assert.equal(bundled.length, 1);
+  assert.match(bundled[0], /Caddyfile$/);
+
+  const hooked = {
+    ...baseline,
+    DOHC_BEHIND_CLOUDFLARE: "1",
+    DOHC_CADDY_ROUTES_DIR: routes,
+    DOHC_EXTRA_COMPOSE_FILE: extra,
+  };
+  // Windows test paths are not POSIX server paths, so only the shape check below runs there.
+  if (process.platform !== "win32") assert.deepEqual(validateSettings(hooked), []);
+  const args = composeArgs(".env.self-host", hooked, "up");
+  // Cloudflare's overlay replaces the gateway's volumes, so the routes mount must come after it.
+  const files = args.flatMap((arg, index) => (args[index - 1] === "-f" ? [arg] : []));
+  assert.deepEqual(files.slice(-3), [
+    "tools/self-host/compose.cloudflare.yml",
+    "tools/self-host/compose.caddy-routes.yml",
+    extra,
+  ]);
+
+  // An empty folder adds no file. Each .caddy file joins the gateway's configuration, in name order.
+  const empty = gatewayConfigFiles(hooked, "/release");
+  assert.deepEqual(empty, gatewayConfigFiles({ ...hooked, DOHC_CADDY_ROUTES_DIR: "" }, "/release"));
+  const before = gatewayConfigHash(hooked, "/release");
+  writeFileSync(
+    join(routes, "b-billing.caddy"),
+    "handle /billing/* {\n  reverse_proxy billing:8080\n}\n",
+  );
+  writeFileSync(join(routes, "a-status.caddy"), "handle /status {\n  respond 200\n}\n");
+  writeFileSync(join(routes, "notes.txt"), "not a route");
+  assert.deepEqual(
+    gatewayConfigFiles(hooked, "/release")
+      .slice(empty.length)
+      .map((file) => file.slice(routes.length + 1)),
+    ["a-status.caddy", "b-billing.caddy"],
+  );
+  const added = gatewayConfigHash(hooked, "/release");
+  assert.notEqual(added, before);
+  writeFileSync(
+    join(routes, "b-billing.caddy"),
+    "handle /billing/* {\n  reverse_proxy billing:9090\n}\n",
+  );
+  assert.notEqual(gatewayConfigHash(hooked, "/release"), added);
+
+  const overlay = load(readFileSync("tools/self-host/compose.caddy-routes.yml", "utf8"), {
+    schema: YAML11_SCHEMA,
+  });
+  assert.deepEqual(overlay.services.gateway.volumes, [
+    {
+      type: "bind",
+      source: "${DOHC_CADDY_ROUTES_DIR:?Set DOHC_CADDY_ROUTES_DIR}",
+      target: "/etc/caddy/routes.d",
+      read_only: true,
+      bind: { create_host_path: false },
+    },
+  ]);
+  for (const [name, value] of [
+    ["DOHC_CADDY_ROUTES_DIR", "relative/routes"],
+    ["DOHC_CADDY_ROUTES_DIR", "/missing/dohc-routes"],
+    ["DOHC_CADDY_ROUTES_DIR", "/etc/../routes"],
+    ["DOHC_EXTRA_COMPOSE_FILE", "billing.yml"],
+    ["DOHC_EXTRA_COMPOSE_FILE", "/missing/billing.yml"],
+  ])
+    assert.ok(
+      validateSettings({ ...baseline, [name]: value }).some((error) => error.includes(name)),
+      `${name}=${value}`,
+    );
+  if (process.platform !== "win32") {
+    assert.ok(
+      validateSettings({ ...baseline, DOHC_CADDY_ROUTES_DIR: extra }).some((error) =>
+        error.includes("DOHC_CADDY_ROUTES_DIR"),
+      ),
+    );
+    assert.ok(
+      validateSettings({ ...baseline, DOHC_EXTRA_COMPOSE_FILE: routes }).some((error) =>
+        error.includes("DOHC_EXTRA_COMPOSE_FILE"),
+      ),
+    );
+  }
+});
+
+test("the relay's publication feed key is optional and, when set, at least 32 characters", () => {
+  assert.equal(
+    compose.services["sync-relay"].environment.DOHC_RELAY_PUBLICATION_FEED_KEY,
+    "${DOHC_RELAY_PUBLICATION_FEED_KEY:-}",
+  );
+  assert.deepEqual(
+    validateSettings({ ...settings(), DOHC_RELAY_PUBLICATION_FEED_KEY: "k".repeat(32) }),
+    [],
+  );
+  const errors = validateSettings({
+    ...settings(),
+    DOHC_RELAY_PUBLICATION_FEED_KEY: "k".repeat(31),
+  });
+  assert.deepEqual(errors, [
+    "DOHC_RELAY_PUBLICATION_FEED_KEY must contain at least 32 characters, got 31. Leave it empty to turn the feed off.",
+  ]);
 });
 
 test("every gateway bounds relay bodies at the relay's largest JSON cap, except streamed Collection bodies", () => {

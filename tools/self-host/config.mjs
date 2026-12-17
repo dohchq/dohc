@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isDeepStrictEqual, parseEnv } from "node:util";
 import { posix, resolve } from "node:path";
 
@@ -265,6 +265,26 @@ export function validateSettings(settings) {
       "Set DOHC_DATA_DIRECTORY to an absolute folder on the data disk, or leave it empty.",
     );
   }
+  const feedKey = settings.DOHC_RELAY_PUBLICATION_FEED_KEY;
+  if (feedKey && feedKey.length < 32)
+    errors.push(
+      `DOHC_RELAY_PUBLICATION_FEED_KEY must contain at least 32 characters, got ${feedKey.length}. Leave it empty to turn the feed off.`,
+    );
+  // Operator extensions: Compose services and gateway routes the release doesn't bundle.
+  if (
+    settings.DOHC_EXTRA_COMPOSE_FILE &&
+    !absoluteEntry(settings.DOHC_EXTRA_COMPOSE_FILE, "isFile")
+  )
+    errors.push(
+      "Set DOHC_EXTRA_COMPOSE_FILE to the absolute path of your own Compose file on this server, or leave it empty.",
+    );
+  if (
+    settings.DOHC_CADDY_ROUTES_DIR &&
+    !absoluteEntry(settings.DOHC_CADDY_ROUTES_DIR, "isDirectory")
+  )
+    errors.push(
+      "Set DOHC_CADDY_ROUTES_DIR to the absolute path of a folder of .caddy route files on this server, or leave it empty.",
+    );
   const invalidSignUpEmail = parseSignUpEmails(settings.DOHC_SIGN_UP_EMAILS).find(
     (email) => !/^[^\s@]+@[^\s@]+$/.test(email),
   );
@@ -291,6 +311,31 @@ const isFile = (path) => {
     return false;
   }
 };
+const absoluteEntry = (path, kind) => {
+  try {
+    return /^(\/(?!\.\.?(\/|$))[a-zA-Z0-9._-]+)+$/.test(path) && statSync(path)[kind]();
+  } catch {
+    return false;
+  }
+};
+
+/** The gateway imports each of these into the public site. */
+export function caddyRouteFiles(settings) {
+  const directory = settings.DOHC_CADDY_ROUTES_DIR;
+  if (!directory) return [];
+  let names;
+  try {
+    names = readdirSync(directory);
+  } catch {
+    throw new Error(
+      `Could not read DOHC_CADDY_ROUTES_DIR ${directory}. Run with permissions that can read it, such as sudo.`,
+    );
+  }
+  return names
+    .filter((name) => name.endsWith(".caddy"))
+    .sort()
+    .map((name) => posix.join(directory, name));
+}
 
 const apnsSettings = [
   "DOHC_RELAY_APNS_TOPIC",
@@ -316,6 +361,10 @@ export const cloudflareApps = (settings) =>
   settings.DOHC_BEHIND_CLOUDFLARE === "1" && Boolean(settings.DOHC_SHARE_WEB_APP_DOMAIN);
 
 export function gatewayConfigFiles(settings, cwd = process.cwd()) {
+  return [...bundledGatewayConfigFiles(settings, cwd), ...caddyRouteFiles(settings)];
+}
+
+function bundledGatewayConfigFiles(settings, cwd) {
   const local = (path) => resolve(cwd, path);
   if (settings.DOHC_SERVER_NETWORK_ACCESS === "private")
     return [local("tools/self-host/Caddyfile.private")];
@@ -410,6 +459,9 @@ export function composeArgs(envFile, settings, ...args) {
       ? ["-f", "tools/self-host/compose.cloudflare.yml"]
       : []),
     ...(cloudflareApps(settings) ? ["-f", "tools/self-host/compose.cloudflare-apps.yml"] : []),
+    // After every overlay that replaces the gateway's mounts, and the operator's own file last.
+    ...(settings.DOHC_CADDY_ROUTES_DIR ? ["-f", "tools/self-host/compose.caddy-routes.yml"] : []),
+    ...(settings.DOHC_EXTRA_COMPOSE_FILE ? ["-f", settings.DOHC_EXTRA_COMPOSE_FILE] : []),
     // Hourly snapshots run only when off-site storage is configured.
     ...(settings.DOHC_SNAPSHOT_S3_BUCKET ? ["--profile", "snapshots"] : []),
     ...args,

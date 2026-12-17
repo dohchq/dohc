@@ -34,6 +34,7 @@ import { readCurrentShareGrant } from "./currentShareGrant";
 import { readWorkspaceSecretForExecution } from "./workspaceSecrets";
 import { workspaceSecretApprovalBinding } from "@dohc/workspace-contracts/http-step-approvals";
 import { deletePhoneAppLaunches, PHONE_APP_APPROVALS } from "./phoneApps";
+import { recordPublicationEvent } from "./publicationFeed";
 
 export interface LinkPublicationOwner {
   workspaceId: string;
@@ -504,6 +505,8 @@ export function publishAppPublication(
       input.agent,
     );
     if (own) placeOwnerPublication(storage, owner, candidate.appRoot, publicationId, state, now);
+    // Anyone with the link opens it from now, even before its Collections are bound.
+    recordPublicationEvent(storage, publicationId, "published", now);
     linkMovedPredecessors(storage, owner, candidate.appRoot, publicationId);
     // An app with Collections replaces the older versions once they are bound.
     if (!own && !candidate.capabilities.length) activateSharedPublication(storage, publicationId);
@@ -611,7 +614,10 @@ export function activateSharedPublication(storage: StorageContext, publicationId
   const retire = storage.db.prepare(
     "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1,successor_publication_id=? WHERE publication_id=?",
   );
-  for (const older of live.slice(1)) retire.run(publicationId, older);
+  for (const older of live.slice(1)) {
+    retire.run(publicationId, older);
+    recordPublicationEvent(storage, older, "withdrawn", Date.now());
+  }
   forwardPredecessors(storage, workspaceId, publicationId);
 }
 
@@ -973,6 +979,7 @@ export function withdrawAppPublication(
       );
     if (row.audience === "owner" && row.app_root)
       clearUnsentApp(storage, input.workspaceId, String(row.app_root));
+    recordPublicationEvent(storage, input.publicationId, "withdrawn", Date.now());
     // Unpublishing ends the links copied from earlier versions, even if this version is shared again.
     if (row.audience !== "owner")
       storage.db
@@ -1062,6 +1069,7 @@ export function disableAppPublication(
         "INSERT INTO sync_relay_app_publication_takedowns(publication_id,actor,disabled_at_ms,reason) VALUES(?,'operator',?,?)",
       )
       .run(input.publicationId, now, operatorTakedown.reason);
+    recordPublicationEvent(storage, input.publicationId, "taken_down", now);
     storage.db
       .prepare(
         "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1 WHERE publication_id=?",
@@ -1243,6 +1251,7 @@ export function reactivateAppPublication(
         "UPDATE sync_relay_app_publications SET active=1,authority_revision=authority_revision+1,moved_to_root=NULL,successor_publication_id=NULL,created_at_ms=? WHERE publication_id=?",
       )
       .run(createdAtMs, input.publicationId);
+    recordPublicationEvent(storage, input.publicationId, "reactivated", integer(input.nowMs));
     linkMovedPredecessors(storage, current.owner, candidate.appRoot, input.publicationId);
     if (!candidate.capabilities.length) activateSharedPublication(storage, input.publicationId);
     const approvalProvenance = recordApproval(
