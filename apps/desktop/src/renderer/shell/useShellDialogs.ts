@@ -1,50 +1,18 @@
 import { useCallback, useState } from "react";
 import type { RelayShareTarget } from "../RelayShareDialog";
-import type { AgentsOpen } from "../settings/AgentList";
-import type { CustomizePart } from "../settings/customize";
-import type { SettingsSectionId } from "../settings/settingsRegistry";
-import type { WorkbenchTab } from "../workbench/workbenchState";
 import type { NoticeShare } from "./useSentNoticeProps";
 
 // The shell's own dialogs and what each one opens with. A kind is open while
 // it has a payload; closing it drops the payload, so nothing it opened with
 // outlives it.
 export type ShellDialogPayloads = {
-  palette: true;
-  quickOpen: true;
-  newFile: true;
-  newApp: "choose" | "form";
-  personalApps: true;
-  workspaceApps: true;
-  quickCapture: true;
-  collectionRecovery: true;
-  collectionConnections: true;
   conflictReview: true;
-  newGroup: true;
-  // The folder to create the Collection in; "" is the workspace root.
-  newCollection: string;
-  agentRunUndo: {
-    agentRunId: string;
-    kind: "agent-run" | "restore-batch";
-    agentName: string | null;
-  };
   proposalReview: string;
-  // The tabs a close asked for, and the paths among them whose last save failed.
-  unsavedClose: {
-    targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>;
-    paths: string[];
-  };
   share: RelayShareTarget;
   openShare: NoticeShare | "blank";
-  // The document a notice opened the list for, so the list shows that row.
-  liveDocuments: { reveal: string | null };
   settings: {
-    section: SettingsSectionId;
+    section: "cloud";
     fromCanvasSettings?: boolean;
-    // The part a Customize… command opened Settings for, if one did.
-    focus: CustomizePart | null;
-    // The personal agent whose page Settings › Agents opens, or its Add agent sheet.
-    agent: AgentsOpen | null;
   };
   // The address the sign-in opens with, and whether it signs in again to the
   // session's server.
@@ -58,10 +26,9 @@ type Update<K extends ShellDialog> = (
 ) => ShellDialogPayloads[K] | null;
 type Next<K extends ShellDialog> = ShellDialogPayloads[K] | null | Update<K>;
 
-// Cloud and Live documents open above Settings. Settings asked for from
-// anywhere else takes their place, so the dialog on top holds the keyboard,
-// and while one is open Settings leaves the dimming to it.
-const ABOVE_SETTINGS: readonly ShellDialog[] = ["cloud", "liveDocuments"];
+// Cloud opens above Settings. Settings asked for from anywhere else takes its
+// place, so the dialog on top holds the keyboard.
+const ABOVE_SETTINGS: readonly ShellDialog[] = ["cloud"];
 // Settings and Cloud sign-in belong to the account, not the workspace, and a
 // stopped window's Open a share only opens the share as its own workspace. So
 // they stay open when the workspace stops. Every other kind closes.
@@ -103,6 +70,5 @@ export function useShellDialogs(stopped: { readonly current: boolean }) {
       ),
     );
   }, []);
-  const settingsScrim = ABOVE_SETTINGS.every((kind) => shown[kind] === undefined);
-  return { shown, set, stop, settingsScrim };
+  return { shown, set, stop };
 }

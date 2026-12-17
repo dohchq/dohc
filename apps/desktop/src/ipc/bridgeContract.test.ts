@@ -28,7 +28,6 @@ import {
   SwitchWorkspaceVersionPayload,
   ListSitesResult,
   SetUserSettingsPayload,
-  SetWorkspaceSettingsPayload,
   EngineYDocRemoteUpdateEvent,
   ExplorerMenuCommand,
   MenuCommand,
@@ -671,30 +670,6 @@ describe("settings IPC contract", () => {
             fontSize: 25,
           },
         },
-      }).success,
-    ).toBe(false);
-    expect(
-      SetWorkspaceSettingsPayload.safeParse({
-        workspaceId: "WS-settings",
-        patch: {},
-      }).success,
-    ).toBe(false);
-    expect(
-      SetWorkspaceSettingsPayload.safeParse({
-        workspaceId: "",
-        patch: {},
-      }).success,
-    ).toBe(false);
-    expect(
-      SetWorkspaceSettingsPayload.safeParse({
-        workspaceId: "ws-settings",
-        patch: { privacy: { confirmExternalLinks: "yes" } },
-      }).success,
-    ).toBe(false);
-    expect(
-      SetWorkspaceSettingsPayload.safeParse({
-        workspaceId: "ws-settings",
-        patch: { agents: { mcpAutoStart: false } },
       }).success,
     ).toBe(false);
   });

@@ -2,11 +2,7 @@ import { engineStoreRefusalRecovery } from "./bridgeConstants";
 import { agentColorsForPresentation } from "../settings/userSettingsStore";
 import { createWorkspaceHandler } from "./rendererWorkspaceHandler";
 import { shareRecordStatuses } from "../workspaces/shareRecordStatus";
-import {
-  WorkspaceDaemonRequester,
-  type HistoryCursor,
-  type VersionedLiveAdapter,
-} from "@dohc/workspace-engine-client";
+import { WorkspaceDaemonRequester, type VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type {
   EngineWorkspace,
   EngineWorkspaceSessions,
@@ -36,8 +32,6 @@ import {
   GetCollectionRecordHistoryPayload,
   GetCollectionRecordHistoryResult,
   RECORD_HISTORY_PAGE,
-  LocateRecordHistoryRunPayload,
-  LocateRecordHistoryRunResult,
   engineYDocAdmissionOperations,
   engineYDocSaveOperations,
 } from "./bridgeContract";
@@ -46,15 +40,10 @@ import { CHANNELS } from "./channels";
 import {
   engineMomentDetailForIpc,
   listEngineMomentsForIpc,
-  momentPersonName,
   type EngineMomentAuthorNames,
 } from "./engineHistoryIpc";
 import { shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
-import {
-  createRunLocator,
-  recordHistoryForIpc,
-  type RecordHistoryAuthors,
-} from "./recordHistoryIpc";
+import { recordHistoryForIpc, type RecordHistoryAuthors } from "./recordHistoryIpc";
 import {
   rebuildEngineStoreRequest,
   type moveEngineStoreAside,
@@ -62,7 +51,6 @@ import {
 import { runInWorkspaceAuthorityLane } from "../workspaces/workspaceAuthorityLane";
 import type { WorkspaceAuthorityLease } from "../workspaces/workspaceAuthorityOwner";
 import type { RegistryEntry } from "../workspaces/registryStore";
-import type { ServerRuns } from "../automations/serverRuns";
 import type {
   WorkspaceEngineCapture,
   probeEngineStoreRefusal,
@@ -97,10 +85,6 @@ import { engineGrantedSelector, recordedShareSelector } from "../workspaces/shar
 import { createHistoryPresentationRequest } from "../workspaces/actorPresentation";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 import type { readSyncHistory } from "../workspaces/syncHistory";
-
-// How far the Versions page reads back for each version's newest change.
-const LAST_CHANGE_PAGE_ROWS = 50;
-const LAST_CHANGE_PAGES_MAX = 4;
 
 type EngineStoreAuthorityState = {
   operationLanes: Map<string, Promise<void>>;
@@ -199,9 +183,6 @@ export function createWorkspaceEngineIpc<
     automationId: string,
     claimId: string,
   ): Promise<boolean>;
-  /** The owner's server's runs; the relay answers only the workspace's owner. */
-  serverRuns: Pick<ServerRuns, "shownTo">;
-  signedInAccount(): string | null;
   isOnline?(): boolean;
   notifyRenderer(target: { workspaceId: string }): void;
   recordHeldFiles(
@@ -271,8 +252,6 @@ export function createWorkspaceEngineIpc<
     readWorkspaceEnginePolicy,
     readSyncHistory,
     automationRunOnThisComputer,
-    serverRuns,
-    signedInAccount,
     notifyRenderer,
     assertWritableWorkspace,
     syncStatusWithOwnedProjection,
@@ -289,12 +268,6 @@ export function createWorkspaceEngineIpc<
   const timeline = createHistoryTimeline();
   const localAgentName = (agentId: string) =>
     agentId === "dohc-mcp" ? "Agent" : (agentName(agentId) ?? agentId);
-  const runLocator = createRunLocator({
-    onThisComputer: automationRunOnThisComputer,
-    onServer: (workspaceId, automationId, claimId) =>
-      serverRuns.shownTo(workspaceId, automationId, claimId),
-    signedInAccount,
-  });
 
   const workspaceHandler = createWorkspaceHandler({
     assertTrustedSender,
@@ -493,30 +466,10 @@ export function createWorkspaceEngineIpc<
             automationName: (automationId) =>
               automationAuthor(workspaceId, automationId)?.name ?? null,
             runAvailable: (automationId, claimId) =>
-              runLocator.available(workspaceId, automationId, claimId),
+              automationRunOnThisComputer(workspaceId, automationId, claimId),
           };
           return GetCollectionRecordHistoryResult.parse(await recordHistoryForIpc(result, authors));
         },
-      );
-    });
-
-    // A run History could not place from this computer, one at a time, so
-    // the page shows at once and each run fills in as its answer comes.
-    registerHandler(CHANNELS.locateRecordHistoryRun, async (event, payload) => {
-      assertTrustedSender(event);
-      const input = LocateRecordHistoryRunPayload.parse(payload);
-      return withRendererWorkspaceOperation(
-        event.sender,
-        input.workspaceId,
-        "Record history stopped loading because this window changed workspaces.",
-        async (operation) =>
-          LocateRecordHistoryRunResult.parse({
-            location: await runLocator.locate(
-              operation.workspace.workspaceId,
-              input.automationId,
-              input.claimId,
-            ),
-          }),
       );
     });
   }
@@ -738,70 +691,6 @@ export function createWorkspaceEngineIpc<
               names: authorNames(workspace.workspaceId, event.sender, presentations),
               ...(policy ? { admitted: historyPathAdmission(policy) } : {}),
             });
-          }),
-        // Each version's newest change of its own, for the Versions page. A version's history
-        // also holds what it was made from, so its own changes are the moments it recorded.
-        // A received share keeps no versions.
-        listVersionLastChanges: (input, { event, operation }) =>
-          readForCurrentServer(async () => {
-            const { entry: workspace, shared, assertCurrent } = historyIdentity(operation);
-            if (shared) return { versions: [] };
-            const policy = await readWorkspaceEnginePolicy(workspace.rootPath);
-            assertCurrent();
-            if (policy.errors.length) throw new Error("History can't read this folder's settings.");
-            const admitted = historyPathAdmission(policy);
-            const { capture } = await requireEngineCapture(input.workspaceId, "History");
-            assertCurrent();
-            const { versions } = await capture.listVersions({ includeArchived: true });
-            assertCurrent();
-            // A page also holds version markers and hidden paths, so reading goes on
-            // until an own shown moment, the end, or a page older than the version:
-            // a version records nothing before it was made. Past the last page read,
-            // the version shows no change of its own.
-            const latest = await Promise.all(
-              versions.map(async (version) => {
-                let cursor: HistoryCursor | undefined;
-                for (let read = 0; read < LAST_CHANGE_PAGES_MAX; read += 1) {
-                  const page = await capture.listMoments({
-                    versionId: version.id,
-                    limit: LAST_CHANGE_PAGE_ROWS,
-                    ...(cursor ? { cursor } : {}),
-                  });
-                  assertCurrent();
-                  const own = page.moments.find(
-                    (moment) =>
-                      moment.versionId === version.id &&
-                      (moment.protected || admitted(moment.path)),
-                  );
-                  if (own !== undefined) return own;
-                  const oldest = Math.min(
-                    ...page.moments.map((moment) => moment.recordedAtMs),
-                    ...page.versionMarkers.map((marker) => marker.createdAtMs),
-                  );
-                  if (page.nextCursor === null || oldest < version.createdAtMs) return undefined;
-                  cursor = page.nextCursor;
-                }
-                return undefined;
-              }),
-            );
-            assertCurrent();
-            // Only person names are read here, so no presentations are drawn.
-            const names = authorNames(input.workspaceId, event.sender, () => []);
-            names.prepare?.(latest.flatMap((moment) => moment?.authors ?? []));
-            return {
-              versions: versions.map((version, index) => {
-                const moment = latest[index];
-                if (moment === undefined) return { versionId: version.id, lastChange: null };
-                const personName = momentPersonName(moment, names);
-                return {
-                  versionId: version.id,
-                  lastChange: {
-                    atMs: moment.recordedAtMs,
-                    ...(personName !== undefined ? { personName } : {}),
-                  },
-                };
-              }),
-            };
           }),
       },
     );

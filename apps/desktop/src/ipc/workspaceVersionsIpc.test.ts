@@ -5,10 +5,16 @@ import { workspaceVersionOperations as ops } from "./bridgeContract";
 import { registerOperations } from "./operationTable";
 import { createWorkspaceVersionActions, type VersionOperation } from "./workspaceVersionActions";
 import { workspaceVersionHandlers } from "./workspaceVersionsIpc";
+import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 
 type Event = { openWorkspaceId: string };
 type Dependencies = Parameters<typeof workspaceVersionHandlers>[0];
 type Operations = Awaited<ReturnType<Dependencies["requireEngineCapture"]>>["capture"];
+type ActionOperations = Operations &
+  Pick<
+    WorkspaceEngineCapture,
+    "mergeVersionIntoMain" | "updateVersionFromMain" | "setVersionArchived"
+  >;
 
 const workspaceId = "workspace";
 const versionId = "draft";
@@ -65,11 +71,7 @@ const requests = [
   [ops.listWorkspaceVersions.channel, { workspaceId }],
   [ops.createWorkspaceVersion.channel, { workspaceId, name: "Draft" }],
   [ops.switchWorkspaceVersion.channel, { workspaceId, versionId }],
-  [ops.compareWorkspaceVersions.channel, { workspaceId, versionId }],
-  [ops.countWorkspaceVersionChanges.channel, { workspaceId, versionId }],
-  [ops.mergeWorkspaceVersion.channel, { workspaceId, versionId }],
   [ops.listWorkspaceVersionConflicts.channel, { workspaceId }],
-  [ops.countWorkspaceVersionConflicts.channel, { workspaceId }],
   [
     ops.resolveWorkspaceVersionConflict.channel,
     { workspaceId, conflictId: "conflict", resolution: { kind: "keep-current" } },
@@ -81,7 +83,6 @@ const requests = [
     ops.deleteRetainedCopies.channel,
     { workspaceId, copies: [{ id: 3, revision: 10 }], acceptLateWriteRisk: true },
   ],
-  [ops.listNotVersionedFiles.channel, { workspaceId }],
 ] as const;
 function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
   const handlers = new Map<string, (event: Event, payload: unknown) => Promise<unknown>>();
@@ -97,13 +98,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
       steps.push("switch");
       return { activeVersionId: versionId, changedFileCount: 2 };
     }),
-    compareVersions: vi
-      .fn<Operations["compareVersions"]>()
-      .mockResolvedValue({ files: [], nextAfterPath: null }),
-    compareVersionsChangedCount: vi
-      .fn<Operations["compareVersionsChangedCount"]>()
-      .mockResolvedValue(3),
-    mergeVersionIntoMain: vi.fn<Operations["mergeVersionIntoMain"]>(async () => {
+    mergeVersionIntoMain: vi.fn<ActionOperations["mergeVersionIntoMain"]>(async () => {
       steps.push("merge");
       return {
         mergedFileCount: 2,
@@ -113,7 +108,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
         skippedProtectedPaths: [],
       };
     }),
-    updateVersionFromMain: vi.fn<Operations["updateVersionFromMain"]>(async () => {
+    updateVersionFromMain: vi.fn<ActionOperations["updateVersionFromMain"]>(async () => {
       steps.push("update");
       return {
         mergedFileCount: 1,
@@ -123,14 +118,13 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
         skippedProtectedPaths: [".env"],
       };
     }),
-    setVersionArchived: vi.fn<Operations["setVersionArchived"]>().mockResolvedValue(undefined),
+    setVersionArchived: vi
+      .fn<ActionOperations["setVersionArchived"]>()
+      .mockResolvedValue(undefined),
     listOpenConflictsPage: vi.fn<Operations["listOpenConflictsPage"]>(async () => {
       steps.push("conflicts");
       return conflictPage;
     }),
-    countOpenMergeConflicts: vi
-      .fn<Operations["countOpenMergeConflicts"]>()
-      .mockResolvedValue({ versions: [{ versionId, count: 2 }], more: true }),
     resolveConflict: vi.fn<Operations["resolveConflict"]>(async () => {
       steps.push("resolve");
       return { conflict, remaining: conflictPage };
@@ -159,14 +153,11 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
       steps.push("discard protected");
       return { path: ".env", status: "discarded" };
     }),
-    notVersioned: vi.fn<Operations["notVersioned"]>(async (listFiles) => {
-      steps.push("not versioned");
-      return (await listFiles()).filter((path) => path.endsWith(".mp4"));
-    }),
   };
-  const listDiskFiles = vi.fn<Dependencies["listDiskFiles"]>(async () => ["notes.md", "clip.mp4"]);
   const neverShared = vi.fn<Dependencies["neverShared"]>(async () => true);
-  const requireEngineCapture = vi.fn<Dependencies["requireEngineCapture"]>(async () => {
+  const requireEngineCapture = vi.fn<
+    (workspaceId: string, feature: "Versions") => Promise<{ capture: ActionOperations }>
+  >(async () => {
     steps.push("capture");
     return { capture: operations };
   });
@@ -201,7 +192,6 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
     workspaceVersionHandlers({
       requireEngineCapture,
       notifyRenderer,
-      listDiskFiles,
       localPerson: async () => ({ kind: "human", humanId: "local-person" }),
       neverShared,
       authorNames: () => ({
@@ -227,7 +217,6 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
     requireEngineCapture,
     notifyRenderer,
     queueCloudSync,
-    listDiskFiles,
     neverShared,
     invoke,
   };
@@ -355,7 +344,7 @@ describe("registered workspace version handlers", () => {
 
   it("waits for the capture gate and version creation before notifying", async () => {
     const h = harness();
-    const gate = deferred<Awaited<ReturnType<Dependencies["requireEngineCapture"]>>>();
+    const gate = deferred<{ capture: ActionOperations }>();
     const created = deferred<Awaited<ReturnType<Operations["createVersion"]>>>();
     const started = deferred();
     h.requireEngineCapture.mockReturnValue(gate.promise);
@@ -405,16 +394,14 @@ describe("registered workspace version handlers", () => {
     ]);
   });
 
-  it("reads one conflict page after a conflicted merge and preserves mixed sides", async () => {
+  it("lists one conflict page and preserves mixed sides", async () => {
     const h = harness();
     await expect(
-      h.invoke(ops.mergeWorkspaceVersion.channel, { workspaceId, versionId }),
+      h.invoke(ops.listWorkspaceVersionConflicts.channel, {
+        workspaceId,
+        pair: { sourceVersionId: versionId, targetVersionId: "main" },
+      }),
     ).resolves.toMatchObject({
-      mergedFileCount: 2,
-      unchangedFileCount: 1,
-      conflictCount: 1,
-      replacedProtectedPaths: [".env"],
-      skippedProtectedPaths: [],
       nextAfterConflictId: "next-conflict",
       conflicts: [
         {
@@ -428,12 +415,11 @@ describe("registered workspace version handlers", () => {
         },
       ],
     });
-    expect(h.operations.mergeVersionIntoMain).toHaveBeenCalledExactlyOnceWith(versionId);
     expect(h.operations.listOpenConflictsPage).toHaveBeenCalledExactlyOnceWith(undefined, {
       sourceVersionId: versionId,
       targetVersionId: "main",
     });
-    expect(h.steps).toEqual(["capture", "merge", "notify", "refresh", "capture", "conflicts"]);
+    expect(h.steps).toEqual(["capture", "conflicts"]);
   });
 
   it.each([

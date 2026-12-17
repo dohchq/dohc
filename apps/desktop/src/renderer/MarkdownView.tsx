@@ -66,7 +66,7 @@ import {
   EMPTY_BLOCK_CHANGE_MARKS,
   MarkdownChangeMarksReader,
 } from "./editor/useMarkdownChangeMarks";
-import type { AboutNotices } from "./workbench/About";
+import type { AboutNotices } from "./workbench/AccessStatus";
 import { useShownWorkspaceId } from "./workspace/workspaceSession";
 import {
   applyFrontmatter,

@@ -1,6 +1,4 @@
 import {
-  InboxCaptureFilesInput,
-  InboxCaptureFilesResult,
   InboxUndoArchiveInput,
   InboxUndoArchiveResult,
   InboxUndoMoveInput,
@@ -17,19 +15,6 @@ export const inboxWriteOperations = declaredWriteRows(
 ) satisfies OperationTable;
 
 export const inboxDesktopOperations = {
-  inboxCaptureFiles: {
-    capabilityId: "inbox.capture.files",
-    scope: "workspace",
-    handlerCheck: {
-      check: "inboxHandlers.currentWorkspaceOperation",
-      reason:
-        "File picker dialogs open before taking the workspace lease, then verify the same workspace.",
-    },
-    channel: "desktop:inbox-capture-files",
-    payload: InboxCaptureFilesInput.extend({ workspaceId: WORKSPACE_ID }).strict(),
-    result: InboxCaptureFilesResult,
-    guard: "trusted-sender",
-  },
   inboxUndoArchive: {
     capabilityId: "inbox.archive.undo",
     scope: "workspace",

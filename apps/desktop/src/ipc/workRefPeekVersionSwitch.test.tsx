@@ -241,7 +241,6 @@ async function createRealHostHarness() {
     workspaceVersionHandlers({
       requireEngineCapture: requireVersionCapture,
       notifyRenderer: () => undefined,
-      listDiskFiles: async () => ["plans/trip.md", "Workouts/index.html"],
       localPerson: async () => ({ kind: "human", humanId: "local-person" }),
       neverShared: async () => false,
       authorNames: () => ({

@@ -4,7 +4,6 @@ import { CHANNELS } from "./channels";
 import { decideNavigation } from "../security/electronSecurity";
 import { createExitRounds, createQuitGuard } from "../quitGuard";
 import { RendererWorkspaceSessionOwner } from "../window/rendererWorkspaceSessionOwner";
-import { DEFAULT_USER_SETTINGS, type ZoomStep } from "../settings/userSettings";
 import { createMarkRecorder } from "../performance/desktopMarks";
 import { deferred } from "../testing/deferred";
 
@@ -62,15 +61,6 @@ async function harness(isPackaged = false) {
     },
     confirmProceed,
   });
-  // The settings file owner computes, saves, and applies the step; its tests
-  // cover that. This handler only admits the request and hands it over.
-  const stepWindowZoom = vi.fn(async (step: ZoomStep) => ({
-    settings: {
-      ...DEFAULT_USER_SETTINGS,
-      appearance: { ...DEFAULT_USER_SETTINGS.appearance, zoomLevel: step === "in" ? 1 : 0 },
-    },
-    source: "stored" as const,
-  }));
   const shell = { openExternal: vi.fn(async (_url: string) => undefined) };
   const overlay = vi.fn();
   const background = vi.fn((_color: string) => undefined);
@@ -114,7 +104,6 @@ async function harness(isPackaged = false) {
     BrowserWindow,
     rememberChromeTheme,
     titleBarOverlayOptions,
-    stepWindowZoom,
     exitRounds,
     quitGuard,
     isTrustedFrame,
@@ -144,7 +133,6 @@ async function harness(isPackaged = false) {
     exitRounds,
     requestIds,
     confirmProceed,
-    stepWindowZoom,
     shell,
     overlay,
     background,
@@ -194,19 +182,17 @@ describe("registered window IPC", () => {
     expect(h.prepareForRendererReload).not.toHaveBeenCalled();
     expect(h.shell.openExternal).not.toHaveBeenCalled();
     expect(h.rememberChromeTheme).not.toHaveBeenCalled();
-    expect(h.stepWindowZoom).not.toHaveBeenCalled();
     expect(h.first.undo).not.toHaveBeenCalled();
     expect(h.quit).not.toHaveBeenCalled();
     expect(h.launchMarks.snapshot).not.toHaveBeenCalled();
   });
 
-  it("validates payloads before admitting reload, theme, zoom or URL work", async () => {
+  it("validates payloads before admitting reload, theme or URL work", async () => {
     const h = await harness();
     h.registerAll();
     for (const [channel, payload] of [
       [CHANNELS.reloadRenderer, { rendererDocumentId: "invalid" }],
       [CHANNELS.setTitlebarTheme, { theme: "other" }],
-      [CHANNELS.stepWindowZoom, { step: "twice" }],
       [CHANNELS.openExternalUrl, { url: 1 }],
       [CHANNELS.nativeEditHistory, "sideways"],
     ] as const)
@@ -215,7 +201,6 @@ describe("registered window IPC", () => {
     expect(h.first.redo).not.toHaveBeenCalled();
     expect(h.prepareForRendererReload).not.toHaveBeenCalled();
     expect(h.rememberChromeTheme).not.toHaveBeenCalled();
-    expect(h.stepWindowZoom).not.toHaveBeenCalled();
     expect(h.shell.openExternal).not.toHaveBeenCalled();
   });
 

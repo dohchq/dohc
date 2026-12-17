@@ -6,13 +6,11 @@ import {
   SHARED_AUTOMATION_HISTORY_REASON,
 } from "@dohc/workspace-contracts/automation-controls";
 import type { createAutomationControls } from "../workspaces/automationControls";
-import { parseCollectionAutomationId } from "@dohc/automation-executor/automation-plan";
 import { isNormalizedRelativePath } from "@dohc/workspace-contracts/collection-values";
 import {
   AutomationShareImpactPayload,
   DismissAutomationStopsPayload,
   FindDatasetCollectionPayload,
-  FindAutomationCollectionPayload,
   CheckCollectionAutomationPayload,
   ConfirmCollectionAutomationStepPayload,
   ListAutomationGroupsPayload,
@@ -31,13 +29,10 @@ import {
   UndoCollectionAutomationRunPayload,
   WriteCollectionAutomationsPayload,
   SwitchCollectionAutomationPayload,
-  ResolveAutomationControlsPayload,
-  type ResolveAutomationControlsResult,
   type AutomationShareImpactResult,
   type IncomingWebhookSharePause,
   type CheckCollectionAutomationResult,
   type FindDatasetCollectionResult,
-  type FindAutomationCollectionResult,
   type ConfirmCollectionAutomationStepResult,
   type ListAutomationGroupsResult,
   type ListAutomationPeopleResult,
@@ -169,32 +164,6 @@ export function registerCollectionAutomationsIpc<
       dependencies.controls
         ? dependencies.controls(operation).switch(collectionPath, input)
         : { status: "unavailable", reason: "Automation switches are unavailable." },
-    );
-  });
-
-  registerHandler(CHANNELS.resolveAutomationControls, async (event, payload) => {
-    assertTrustedSender(event);
-    const input = ResolveAutomationControlsPayload.parse(payload);
-    return withRendererWorkspaceOperation(
-      event.sender,
-      input.workspaceId,
-      stale,
-      async (operation): Promise<ResolveAutomationControlsResult> => {
-        const parsed = parseCollectionAutomationId(input.automationId);
-        if (!parsed || !input.path.endsWith("/automations.yaml") || !dependencies.controls)
-          return { status: "missing" };
-        const collectionPath = input.path.slice(0, -"/automations.yaml".length);
-        assertCollectionPath(collectionPath, true);
-        const listed = await dependencies.controls(operation).list(collectionPath);
-        if (
-          listed.file.status !== "read" ||
-          !listed.file.entries.some((entry) =>
-            entry.status === "valid" ? entry.automation.id === parsed.id : entry.id === parsed.id,
-          )
-        )
-          return { status: "missing" };
-        return { status: "found", collectionPath, automation: parsed.id };
-      },
     );
   });
 
@@ -589,21 +558,6 @@ export function registerCollectionAutomationsIpc<
         dependencies.sharedViewOf(input.workspaceId)
           ? { status: "unavailable" }
           : await operation.state.collectionAutomations.datasetCollection(input.datasetId),
-    );
-  });
-
-  registerHandler(CHANNELS.findAutomationCollection, async (event, payload) => {
-    assertTrustedSender(event);
-    const input = FindAutomationCollectionPayload.parse(payload);
-    return withRendererWorkspaceOperation(
-      event.sender,
-      input.workspaceId,
-      stale,
-      async (operation): Promise<FindAutomationCollectionResult> => {
-        if (dependencies.sharedViewOf(input.workspaceId)) return { status: "unavailable" };
-        const found = await operation.state.collectionAutomations.whereIs(input.automationId);
-        return found === null ? { status: "missing" } : { status: "found", ...found };
-      },
     );
   });
 

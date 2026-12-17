@@ -48,7 +48,7 @@ import { StopAndRestoreDialog, useStopAndRestore } from "../StopAndRestoreDialog
 import { toggleTheme } from "../theme";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { TitlebarUpdateButton, type DesktopUpdate } from "../UpdateButton";
-import type { AboutNotices } from "../workbench/About";
+import type { AboutNotices } from "../workbench/AccessStatus";
 import type { AccessContext } from "../workbench/accessReason";
 import { ConflictReviewDialog } from "../workbench/ConflictReviewDialog";
 import { isHistoryPaused } from "../workbench/EngineHistory";
@@ -344,7 +344,7 @@ export function CanvasRuntimeHost(props: {
   const openSyncSheet = useCallback(
     (tab: CanvasSyncTab = "sync") => {
       setSyncSheetTab(tab);
-      setDialog("settings", (current) => current ?? { section: "cloud", focus: null, agent: null });
+      setDialog("settings", (current) => current ?? { section: "cloud" });
     },
     [setDialog],
   );
@@ -1201,8 +1201,6 @@ function RuntimeInner(props: {
         props.setSyncSheetTab("sync");
         setDialog("settings", {
           section: "cloud",
-          focus: null,
-          agent: null,
           fromCanvasSettings: true,
         });
       },

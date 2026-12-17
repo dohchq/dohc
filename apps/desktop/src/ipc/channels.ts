@@ -207,7 +207,6 @@ export const CHANNELS = {
   queryCollectionRecords: "desktop:query-collection-records",
   historyNamesChanged: "desktop:history-names-changed",
   getCollectionRecordHistory: "desktop:get-collection-record-history",
-  locateRecordHistoryRun: "desktop:locate-record-history-run",
   readWorkspaceDatabase: "desktop:read-workspace-database",
   readWorkspaceDatabasePage: "desktop:read-workspace-database-page",
   applyDatabaseEdit: "desktop:apply-database-edit",
@@ -229,7 +228,6 @@ export const CHANNELS = {
   // Collection automations: main parses and writes automations.yaml.
   listCollectionAutomations: "desktop:list-collection-automations",
   switchCollectionAutomation: "desktop:switch-collection-automation",
-  resolveAutomationControls: "desktop:resolve-automation-controls",
   listCollectionAutomationRuns: "desktop:list-collection-automation-runs",
   getCollectionAutomationRun: "desktop:get-collection-automation-run",
   listServerAutomationRuns: "desktop:list-server-automation-runs",
@@ -251,7 +249,6 @@ export const CHANNELS = {
   automationShareImpact: "desktop:automation-share-impact",
   listCollectionFieldMarks: "desktop:list-collection-field-marks",
   findDatasetCollection: "desktop:find-dataset-collection",
-  findAutomationCollection: "desktop:find-automation-collection",
   // Button fields: main decides who may press and what runs, and tells the
   // pressing window how its run went.
   listAutomationButtons: "desktop:list-automation-buttons",
@@ -289,7 +286,6 @@ export const CHANNELS = {
   setTitlebarTheme: "desktop:set-titlebar-theme",
   windowFullScreen: "desktop:window-full-screen",
   windowFocused: "desktop:window-focused",
-  stepWindowZoom: "desktop:step-window-zoom",
   agentColorChanged: "desktop:agent-color-changed",
   userSettingsChanged: "desktop:user-settings-changed",
   searchResults: "desktop:search-results",

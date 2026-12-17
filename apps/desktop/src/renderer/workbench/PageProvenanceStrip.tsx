@@ -6,7 +6,7 @@ import { cornerTime, relativeTime } from "../relativeTime";
 import { ROW_PRESS } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import type { AboutNotices } from "./About";
+import type { AboutNotices } from "./AccessStatus";
 import type { EngineMomentRecord } from "../../ipc/bridgeContract";
 import { summarizePageAccess } from "./accessSummary";
 import {

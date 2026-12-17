@@ -70,7 +70,7 @@ import {
 import { documentVersionKey } from "./documentVersionKey";
 import { contentRevision, NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
 import { PageProvenanceStrip } from "./workbench/PageProvenanceStrip";
-import type { AboutNotices } from "./workbench/About";
+import type { AboutNotices } from "./workbench/AccessStatus";
 import { pathAllows, type PathAllows } from "./shell/pathAllows";
 
 // Builds the privileged URL the dohc-file protocol serves bytes from. The

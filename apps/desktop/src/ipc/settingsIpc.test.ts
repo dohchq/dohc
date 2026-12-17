@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHistoryPresentationRequest } from "../workspaces/actorPresentation";
@@ -14,7 +14,6 @@ import {
 } from "../settings/userSettings";
 import * as userSettingsStore from "../settings/userSettingsStore";
 import * as workspaceSettingsFile from "../workspaces/workspaceSettingsFile";
-import { fakeLocalStateOpens } from "../testing/preparedLocalState";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import {
   createRendererWorkspaceOperationRunner,
@@ -36,9 +35,6 @@ import { deferred } from "../testing/deferred";
 const DOCUMENT = "123e4567-e89b-42d3-a456-426614174001";
 const settingsPayload = { settings: DEFAULT_USER_SETTINGS, base: DEFAULT_USER_SETTINGS };
 const workspacePayload = { workspaceId: "workspace-a" };
-const policyPayload = { ...workspacePayload, file: ".dohc/visibility.toml" };
-const patchPayload = { ...workspacePayload, patch: { privacy: { confirmExternalLinks: false } } };
-const localState = fakeLocalStateOpens();
 const settingsRequests = [
   [settingsOperations.getUserSettings.channel, undefined],
   [settingsOperations.reloadUserSettings.channel, undefined],
@@ -56,19 +52,12 @@ const settingsRequests = [
     settingsOperations.setAgentColor.channel,
     { workspaceId: "workspace-a", group: "unknown", hue: null },
   ],
-  [settingsOperations.resetUserSettings.channel, undefined],
-  [settingsOperations.getUserSettingsFilePath.channel, undefined],
   [settingsOperations.openUserSettingsFile.channel, undefined],
   [settingsOperations.openWorkspaceSettingsFile.channel, workspacePayload],
-  [settingsOperations.openWorkspacePolicyFile.channel, policyPayload],
   [settingsOperations.getWorkspaceSettings.channel, workspacePayload],
-  [settingsOperations.setWorkspaceSettings.channel, patchPayload],
-  [settingsOperations.resetWorkspaceSettings.channel, workspacePayload],
 ] as const;
 const workspaceRequests = [
   [settingsOperations.getWorkspaceSettings.channel, workspacePayload],
-  [settingsOperations.setWorkspaceSettings.channel, patchPayload],
-  [settingsOperations.resetWorkspaceSettings.channel, workspacePayload],
 ] as const;
 const requests = settingsRequests;
 const dispose: Array<() => Promise<void>> = [];
@@ -234,12 +223,6 @@ async function harness() {
     },
     root: entries.get("workspace-a")!.rootPath,
     otherRoot: entries.get("workspace-b")!.rootPath,
-    prepareLocalState: async (ready = true, workspaceId = "workspace-a") => {
-      const workspace = entries.get(workspaceId)!;
-      await localState.open(workspace, ready);
-      return workspace;
-    },
-    closeLocalState: () => localState.close(entries.get("workspace-a")!),
     invoke: async (channel: string, payload?: unknown, value = first, trusted = true) => {
       const handler = handlers.get(channel);
       if (!handler) throw new Error(`Missing handler: ${channel}`);
@@ -296,7 +279,7 @@ describe("registered settings IPC", () => {
     expect(h.effects).toEqual([]);
   });
 
-  it("serializes settings saves, menu zoom, and reset on the shared user queue", async () => {
+  it("serializes settings saves and menu zoom on the shared user queue", async () => {
     const h = await harness();
     const reached = deferred(),
       release = deferred();
@@ -334,8 +317,7 @@ describe("registered settings IPC", () => {
         base: DEFAULT_USER_SETTINGS,
       });
       const zoom = h.zoom("in");
-      const reset = h.invoke(settingsOperations.resetUserSettings.channel);
-      pending.push(next, zoom, reset);
+      pending.push(next, zoom);
       expect(writes).toHaveBeenCalledTimes(1);
       expect(h.effects).toEqual([]);
       expect(h.preferredName()).toBe("Before");
@@ -344,9 +326,7 @@ describe("registered settings IPC", () => {
       await expect(first).resolves.toEqual({ settings: firstSettings, source: "stored" });
       await expect(next).resolves.toEqual({ settings: nextSettings, source: "stored" });
       await expect(zoom).resolves.toMatchObject({ settings: { appearance: { zoomLevel: -1 } } });
-      await expect(reset).resolves.toEqual({ settings: DEFAULT_USER_SETTINGS, source: "stored" });
-      // The zoom step reads the file the save before it wrote; reset replaces
-      // the file rather than saving into it.
+      // The zoom step reads the file the save before it wrote.
       expect(writes.mock.calls.map(([, settings]) => settings.appearance.zoomLevel)).toEqual([
         1, -2,
       ]);
@@ -354,12 +334,11 @@ describe("registered settings IPC", () => {
         ["First", []],
         ["Next", []],
         ["Next", []],
-        [undefined, []],
       ]);
-      expect(h.applyZoomLevelToWindows.mock.calls).toEqual([[1], [-2], [-1], [0]]);
-      expect(h.applyThemeMode.mock.calls).toEqual([["dark"], ["light"], ["light"], ["system"]]);
+      expect(h.applyZoomLevelToWindows.mock.calls).toEqual([[1], [-2], [-1]]);
+      expect(h.applyThemeMode.mock.calls).toEqual([["dark"], ["light"], ["light"]]);
       await expect(userSettingsStore.readUserSettingsFile(h.stateDirectory())).resolves.toEqual({
-        settings: DEFAULT_USER_SETTINGS,
+        settings: { ...nextSettings, appearance: { ...nextSettings.appearance, zoomLevel: -1 } },
         source: "stored",
       });
     } finally {
@@ -387,122 +366,32 @@ describe("registered settings IPC", () => {
     expect(h.scanWorkspace).not.toHaveBeenCalled();
     expect(await readFile(blocked, "utf8")).toBe("keep");
     h.setStateDirectory(directory);
-    await expect(h.invoke(settingsOperations.resetUserSettings.channel)).resolves.toEqual({
-      settings: DEFAULT_USER_SETTINGS,
+    await expect(
+      h.invoke(settingsOperations.setUserSettings.channel, {
+        settings: named,
+        base: DEFAULT_USER_SETTINGS,
+      }),
+    ).resolves.toEqual({
+      settings: named,
       source: "stored",
     });
-    expect(h.preferredName()).toBeUndefined();
-  });
-
-  it("refuses a rules file or a .dohc folder that links outside the workspace", async () => {
-    const h = await harness();
-    const outside = await createTestScratch("settings-ipc-outside-");
-    await writeFile(join(outside, "visibility.toml"), "");
-    await mkdir(join(h.root, ".dohc"), { recursive: true });
-    await symlink(join(outside, "visibility.toml"), join(h.root, ".dohc", "visibility.toml"));
-    await expect(
-      h.invoke(settingsOperations.openWorkspacePolicyFile.channel, policyPayload),
-    ).rejects.toThrow("It isn't a regular file.");
-    await rm(join(h.root, ".dohc"), { recursive: true });
-    await symlink(outside, join(h.root, ".dohc"), "junction");
-    await expect(
-      h.invoke(settingsOperations.openWorkspacePolicyFile.channel, policyPayload),
-    ).rejects.toThrow();
-    expect(h.openPath).not.toHaveBeenCalled();
+    expect(h.preferredName()).toBe("Sam");
   });
 });
 
 describe("registered workspace settings", () => {
-  it.each([
-    [
-      "getWorkspaceSettings",
-      workspacePayload,
-      "Workspace settings read stopped because this window changed workspaces.",
-    ],
-    [
-      "setWorkspaceSettings",
-      patchPayload,
-      "Workspace settings save stopped because this window changed workspaces.",
-    ],
-    [
-      "resetWorkspaceSettings",
-      workspacePayload,
-      "Workspace settings reset stopped because this window changed workspaces.",
-    ],
-  ] as const)(
-    "the %s row keeps its exact foreign-workspace refusal",
-    async (name, payload, message) => {
-      const row = Object.assign({}, ...OPERATION_TABLES)[name];
-      expect(row).toMatchObject({
-        scope: "workspace",
-        guard: "active-workspace",
-        inactiveMessage: message,
-      });
-      const h = await harness();
-      await expect(h.invoke(row.channel, payload, h.second)).rejects.toThrow(new Error(message));
-    },
-  );
-
-  it("refuses a workspace settings save or reset until .dohc/local is ready, with words, and makes nothing", async () => {
-    const h = await harness();
-    await expect(
-      h.invoke(settingsOperations.getWorkspaceSettings.channel, workspacePayload),
-    ).resolves.toEqual({ settings: DEFAULT_WORKSPACE_SETTINGS, source: "default" });
-    await expect(
-      h.invoke(settingsOperations.setWorkspaceSettings.channel, patchPayload),
-    ).rejects.toThrow(
-      "dohc did not save this workspace's settings because the workspace has not finished opening. Try again when it opens.",
-    );
-    await expect(
-      h.invoke(settingsOperations.resetWorkspaceSettings.channel, workspacePayload),
-    ).rejects.toThrow(
-      "dohc did not reset this workspace's settings because the workspace has not finished opening. Try again when it opens.",
-    );
-    expect(await lstat(join(h.root, ".dohc")).catch(() => null)).toBeNull();
-
-    await h.prepareLocalState(false);
-    await expect(
-      h.invoke(settingsOperations.setWorkspaceSettings.channel, patchPayload),
-    ).rejects.toThrow(
-      "dohc did not save this workspace's settings because it can't keep this computer's settings out of iCloud Drive. Restart dohc to try again.",
-    );
-    expect(await readdir(join(h.root, ".dohc", "local"))).toEqual([]);
-
-    await h.prepareLocalState();
-    await expect(
-      h.invoke(settingsOperations.setWorkspaceSettings.channel, patchPayload),
-    ).resolves.toMatchObject({
-      settings: { privacy: { confirmExternalLinks: false } },
-      source: "stored",
+  it("the getWorkspaceSettings row keeps its exact foreign-workspace refusal", async () => {
+    const message = "Workspace settings read stopped because this window changed workspaces.";
+    const row = Object.assign({}, ...OPERATION_TABLES).getWorkspaceSettings;
+    expect(row).toMatchObject({
+      scope: "workspace",
+      guard: "active-workspace",
+      inactiveMessage: message,
     });
-  });
-
-  it("suppresses a retired save response without pretending the admitted disk write was undone", async () => {
     const h = await harness();
-    await h.prepareLocalState();
-    const reached = deferred(),
-      release = deferred();
-    const realSave = workspaceSettingsFile.saveWorkspaceSettingsFile;
-    vi.spyOn(workspaceSettingsFile, "saveWorkspaceSettingsFile").mockImplementationOnce(
-      async (workspace, patch) => {
-        const result = await realSave(workspace, patch);
-        reached.resolve();
-        await release.promise;
-        return result;
-      },
+    await expect(h.invoke(row.channel, workspacePayload, h.second)).rejects.toThrow(
+      new Error(message),
     );
-    const result = h.invoke(settingsOperations.setWorkspaceSettings.channel, patchPayload);
-    const rejection = expect(result).rejects.toThrow("this window changed workspaces");
-    try {
-      await reached.promise;
-      await h.open(h.first, "workspace-b");
-    } finally {
-      release.resolve();
-      await rejection;
-    }
-    await expect(
-      workspaceSettingsFile.readWorkspaceSettingsFile(h.entries.get("workspace-a")!),
-    ).resolves.toMatchObject({ settings: { privacy: { confirmExternalLinks: false } } });
   });
 
   it("denies a workspace settings read from a renderer until its open admits it", async () => {
@@ -561,7 +450,7 @@ describe("personal agent colour IPC", () => {
       "default",
     );
   });
-  it("persists locally, omits keys from every settings result, preserves renderer saves, and clears with null or reset", async () => {
+  it("persists locally, omits keys from every settings result, preserves renderer saves, and clears with null", async () => {
     const h = await harness();
     const [agent] = agentTokens("workspace-a");
     const [other] = agentTokens("workspace-b");
@@ -605,18 +494,6 @@ describe("personal agent colour IPC", () => {
         .agentColors,
     ).toEqual({});
     expect(h.broadcastAgentColor).toHaveBeenCalledWith({ ...change, hue: null });
-    await h.invoke(settingsOperations.setAgentColor.channel, change);
-    await h.invoke(settingsOperations.resetUserSettings.channel);
-    expect(
-      (await userSettingsStore.readUserSettingsFile(h.stateDirectory())).settings.appearance
-        .agentColors,
-    ).toBeUndefined();
-    expect(h.broadcastAgentColor).toHaveBeenLastCalledWith({
-      ...change,
-      workspaceId: "workspace-b",
-      group: other!.group,
-      hue: null,
-    });
   });
   it("never discloses rejected stored keys through ignored-setting paths", async () => {
     const h = await harness();
