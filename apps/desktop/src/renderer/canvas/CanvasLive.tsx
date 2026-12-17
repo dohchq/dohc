@@ -1,8 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AppViewBody, useAppView } from "../AppView";
 import type { AppViewVisitor } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
+import { AppAccessSummary } from "../AppPermissionsCard";
+import { PrimaryButton, SecondaryButton } from "../ui/controls";
+import { useRequestSequence } from "../useRequestSequence";
 import { OwnerAppReviewDialog, useReviewStatus } from "../OwnerAppPublication";
 import { basenameOf } from "../path";
 import { PreloadableFallback } from "../preloadableLazy";
@@ -26,6 +29,141 @@ type LiveProps = {
   visible: boolean;
   onTitle?: (title: string) => void;
 };
+
+function OpenApp({
+  ctx,
+  appRoot,
+  details,
+  opened,
+}: {
+  ctx: CanvasContext;
+  appRoot: string;
+  details: () => void;
+  opened: () => void;
+}) {
+  const { workspaceId } = ctx;
+  const requests = useRequestSequence([workspaceId, appRoot]);
+  const [busy, setBusy] = useState(false);
+  const { value, pending } = useWorkspaceQuery(useWorkspaceSession(), {
+    key: appRoot,
+    load: async (signal) => {
+      const status = await bridge().publishOwnerApp({
+        action: "checkLocal",
+        workspaceId,
+        appRoot,
+        sourceIfApproved: true,
+        versionId: "main",
+      });
+      if (
+        signal.aborted ||
+        status.kind !== "localChecked" ||
+        status.staged ||
+        status.approval ||
+        status.ended.length
+      )
+        return null;
+      const result = await bridge().publishOwnerApp({
+        action: "prepareLocal",
+        workspaceId,
+        appRoot,
+        versionId: "main",
+        opening: "inspect",
+      });
+      return result.kind === "openingAccess" ? result : null;
+    },
+  });
+  const open = async () => {
+    if (!value || busy) return;
+    const mine = requests.next();
+    setBusy(true);
+    try {
+      const app = await bridge().publishOwnerApp({
+        action: "prepareLocal",
+        workspaceId,
+        appRoot,
+        versionId: "main",
+        opening: value.candidateDigest,
+      });
+      if (app.kind !== "prepared" || !app.local) throw new Error("Open App access to try again.");
+      if (!requests.isCurrent(mine)) {
+        await bridge().publishOwnerApp({
+          action: "cancel",
+          workspaceId,
+          approvalId: app.approvalId,
+        });
+        return;
+      }
+      const result = await bridge().publishOwnerApp({
+        action: "approve",
+        workspaceId,
+        approvalId: app.approvalId,
+        candidateDigest: value.candidateDigest,
+      });
+      if (result.kind !== "published" || !result.local) throw new Error("Could not open this app.");
+      if (requests.isCurrent(mine)) opened();
+    } catch (error) {
+      if (requests.isCurrent(mine)) {
+        ctx.report("Could not open this version. Check App access.", error, null);
+        details();
+      }
+    } finally {
+      if (requests.isCurrent(mine)) setBusy(false);
+    }
+  };
+  const single = value?.capabilities.length === 1 ? value.capabilities[0] : null;
+  const operation =
+    single?.kind === "dataset" && single.operations.length === 1
+      ? single.operations[0]?.display
+      : undefined;
+  const add = operation?.kind === "create";
+  return (
+    <div className="min-h-0 flex-1 overflow-auto p-5" data-testid="app-view-unapproved">
+      {pending ? (
+        <p role="status">Checking access…</p>
+      ) : (
+        <>
+          {single?.kind === "dataset" && operation && (add || operation.kind === "read") ? (
+            <div data-testid="app-access" className="flex flex-col gap-2">
+              <h3 className="m-0 text-base font-medium text-ink">
+                Allow this app to {add ? "add records to" : "read records from"} {single.name}
+                {operation.table ? " · " + operation.table : ""}?
+              </h3>
+              {operation.fields.length > 0 && (
+                <p className="m-0 text-sm text-muted">{operation.fields.join(", ")}</p>
+              )}
+              <p className="m-0 text-sm text-muted">
+                It can send what it receives to other websites.
+              </p>
+            </div>
+          ) : value?.capabilities.length ? (
+            <AppAccessSummary
+              capabilities={value.capabilities}
+              approved={null}
+              failed={false}
+              onRetry={details}
+            />
+          ) : (
+            <p className="text-sm">
+              {value
+                ? "This app can use the internet. It has no access to your workspace data."
+                : "Choose what this app can use before it opens."}
+            </p>
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {value && (
+              <PrimaryButton onClick={() => void open()} disabled={busy}>
+                {busy ? "Opening…" : value.capabilities.length ? "Allow and open" : "Open app"}
+              </PrimaryButton>
+            )}
+            <SecondaryButton disabled={busy} data-testid="app-view-review" onClick={details}>
+              App access
+            </SecondaryButton>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 function CanvasApp({
   ctx,
@@ -77,10 +215,19 @@ function CanvasApp({
       clear() {},
     },
   });
+  const automatic = view.state.status === "open" && view.state.autoUpdate;
+  const launch = view.state.status === "open" ? view.state.launch : undefined;
+  const started = useRef<number | undefined>(undefined);
+  const { framed, liveReload, toggleLiveReload } = view;
+  useEffect(() => {
+    if (!automatic || !framed || started.current === launch) return;
+    started.current = launch;
+    if (!liveReload) void toggleLiveReload();
+  }, [automatic, framed, launch, liveReload, toggleLiveReload]);
   const source = useReviewStatus(
     workspaceId,
     appRoot,
-    visible && !review && view.state.status === "open",
+    visible && !review && !liveReload && view.state.status === "open",
   );
   const canLiveReload = view.state.status === "open" && view.state.liveReload;
   const canVisitors = view.state.status === "open" && view.state.visitors;
@@ -132,7 +279,7 @@ function CanvasApp({
   return (
     <div className="cv-live">
       <WidgetMenuItems entries={menuEntries} />
-      {(view.liveReload || visitorLabel) && (
+      {((view.liveReload && !automatic) || visitorLabel) && (
         <div
           role="status"
           data-testid="canvas-app-mode-bar"
@@ -163,7 +310,7 @@ function CanvasApp({
       )}
       {view.state.status === "open" && !view.liveReload && source?.status === "changed" && (
         <button type="button" className="cv-row justify-center" onClick={() => setReview(true)}>
-          Review changes
+          Update app
         </button>
       )}
       {view.ended && (
@@ -172,7 +319,14 @@ function CanvasApp({
           <button onClick={view.relaunch}>Reload app</button>
         </div>
       )}
-      {view.state.status === "failed" && view.state.canKeep ? (
+      {view.state.status === "unapproved" && !view.state.ended && visible && !review ? (
+        <OpenApp
+          ctx={ctx}
+          appRoot={appRoot}
+          details={() => setReview(true)}
+          opened={() => changed((count) => count + 1)}
+        />
+      ) : view.state.status === "failed" && view.state.canKeep ? (
         <div className="cv-app-ended flex-1 flex-col p-4 text-center" role="status">
           {view.state.message}
           <KeepTablesHere ctx={ctx} onKept={view.relaunch} />

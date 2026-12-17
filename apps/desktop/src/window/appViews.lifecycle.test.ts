@@ -107,6 +107,7 @@ function fixture(
       ({ publicationId: "approved", versionId: "main" }) as {
         publicationId: string;
         versionId: string;
+        autoUpdate?: boolean;
         agent?: boolean;
         signIn?: boolean;
       } | null,
@@ -1032,10 +1033,20 @@ it("live reload moves the owner's Main tab to a new session for each clean build
     launch: (await f.launch(undefined, "approved", {})) as never,
     ...(sourceRevision ? { sourceRevision } : {}),
   });
-  const attach = async (viewId: string, inEditorTab: boolean) => {
-    const opened = (await f.open(viewId, inEditorTab)) as { url: string; liveReload: boolean };
+  const attach = async (viewId: string, inEditorTab: boolean, canvas = false) => {
+    const opened = (await (canvas
+      ? f.invoke({
+          action: "open",
+          workspaceId: "w",
+          appRoot: "app",
+          viewId,
+          canvasPlacementId: viewId,
+          inEditorTab,
+          colorScheme: "dark",
+        })
+      : f.open(viewId, inEditorTab))) as { url: string; liveReload: boolean };
     // The tab shows the switch only where main allows live reload.
-    expect(opened.liveReload).toBe(inEditorTab && allowed);
+    expect(opened.liveReload).toBe((canvas || inEditorTab) && allowed);
     f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
     const guest = Object.assign(new EventEmitter(), {
       id: nextId++,
@@ -1146,6 +1157,26 @@ it("live reload moves the owner's Main tab to a new session for each clean build
   // The session the tab runs now still ends the tab when its approval ends.
   f.launches.at(-1)!.end("needs-approval");
   expect(sent()).toContainEqual({ kind: "approval-ended", viewId: "tab" });
+
+  // Only a save between the first build and attachment requires a second build.
+  for (const changed of [false, true]) {
+    const id = changed ? "edited" : "fresh";
+    f.activePublication.mockResolvedValueOnce({
+      publicationId: "approved",
+      versionId: "main",
+      autoUpdate: true,
+    });
+    liveLaunch.mockClear();
+    builds.push(async () => ({ kind: "unchanged" }));
+    await attach(id, false, true);
+    expect(liveLaunch).toHaveBeenCalledTimes(1);
+    if (changed) {
+      builds.push(async () => ({ kind: "unchanged" }));
+      f.manager.filesChanged("w", ["shared/extra.ts"]);
+    }
+    await live(id, true);
+    expect(liveLaunch).toHaveBeenCalledTimes(changed ? 2 : 1);
+  }
 });
 
 it("rebuilds the first local edit after an unchanged initial build, then latches needs-review once remote changes move", async () => {
@@ -1178,7 +1209,21 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
       };
     },
   });
-  const opened = (await f.open("latched", true)) as { url: string };
+  f.activePublication.mockResolvedValueOnce({
+    publicationId: "approved",
+    versionId: "main",
+    autoUpdate: true,
+  });
+  const opened = (await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    viewId: "latched",
+    appRoot: "app",
+    canvasPlacementId: "slot",
+    colorScheme: "dark",
+    inEditorTab: false,
+  })) as { url: string };
+  expect(opened).toMatchObject({ autoUpdate: true });
   f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
   const guest = Object.assign(new EventEmitter(), {
     id: nextId++,
@@ -1215,12 +1260,34 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
     viewId: "latched",
   });
 
+  // Keep the draft until the owner asks to apply the update, with the original sync baseline.
+  guest.emit("before-input-event", {}, { type: "keyDown", key: "x" });
+  sourceRevision = "local-edit-2";
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(guest.loadURL).toHaveBeenCalledOnce();
+  expect(f.launches.at(-1)!.stop).toHaveBeenCalledOnce();
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    kind: "live-update-ready",
+    viewId: "latched",
+  });
+  await f.invoke({
+    action: "liveReload",
+    workspaceId: "w",
+    viewId: "latched",
+    on: true,
+    applyUpdate: true,
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(seenCalls.at(-1)).toEqual({ after: "local-edit-1", baseline: 4 });
+  expect(guest.loadURL).toHaveBeenCalledTimes(2);
+
   // 3. A remote sync change arrives (remoteChanges -> 5) -> latches needs-review.
   remoteChanges = 5;
   sourceRevision = "remote-edit-2";
   f.manager.filesChanged("w", ["app/main.tsx"]);
   await vi.advanceTimersByTimeAsync(300);
-  expect(seenCalls).toHaveLength(3);
+  expect(seenCalls).toHaveLength(5);
   expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
     kind: "live-needs-review",
     viewId: "latched",
@@ -1230,7 +1297,7 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
   sourceRevision = "local-edit-3";
   f.manager.filesChanged("w", ["app/main.tsx"]);
   await vi.advanceTimersByTimeAsync(300);
-  expect(seenCalls).toHaveLength(3);
+  expect(seenCalls).toHaveLength(5);
   expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
     kind: "live-needs-review",
     viewId: "latched",

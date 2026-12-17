@@ -4027,7 +4027,12 @@ export const AppViewRequest = z.discriminatedUnion("action", [
     .strict(),
   z.object({ ...AppViewTarget, action: z.literal("close") }).strict(),
   // Only the window turns it on: no CLI or MCP route reaches this channel.
-  z.strictObject({ ...AppViewTarget, action: z.literal("liveReload"), on: z.boolean() }),
+  z.strictObject({
+    ...AppViewTarget,
+    action: z.literal("liveReload"),
+    on: z.boolean(),
+    applyUpdate: z.literal(true).optional(),
+  }),
   z.strictObject({
     ...AppViewTarget,
     action: z.literal("agent"),
@@ -4051,6 +4056,7 @@ export const AppViewResult = z.discriminatedUnion("kind", [
       url: z.string(),
       partition: z.string(),
       liveReload: z.boolean(),
+      autoUpdate: z.literal(true).optional(),
       visitors: z.boolean(),
     })
     .strict(),
@@ -4155,6 +4161,7 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
     visitor: AppViewVisitor.exclude(["b"]),
   }),
   z.strictObject({ viewId: AppViewId, kind: z.literal("live-reloaded") }),
+  z.strictObject({ viewId: AppViewId, kind: z.literal("live-update-ready") }),
   z.strictObject({ viewId: AppViewId, kind: z.literal("live-needs-review") }),
   // A build's errors span lines.
   z.strictObject({

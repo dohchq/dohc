@@ -396,6 +396,13 @@ export type AppFrontendBrokerCall = z.infer<typeof AppFrontendBrokerCall>;
 export type AppFrontendDiagnostic = z.infer<typeof AppFrontendDiagnostic>;
 export type AppFrontendStepResult = z.infer<typeof AppFrontendStepResult>;
 
+export const PrepareLocalAppRequest = appPublicationAction({
+  action: z.literal("prepareLocal"),
+  workspaceId: id,
+  appRoot: z.string().min(1).max(1024),
+  versionId: id.optional(),
+});
+
 const APP_PUBLICATION_REQUEST_OPTIONS = [
   appPublicationAction({
     action: z.literal("verifyFrontend"),
@@ -461,12 +468,7 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     versionId: id.optional(),
     sourceIfApproved: z.boolean().optional(),
   }),
-  appPublicationAction({
-    action: z.literal("prepareLocal"),
-    workspaceId: id,
-    appRoot: z.string().min(1).max(1024),
-    versionId: id.optional(),
-  }),
+  PrepareLocalAppRequest,
   appPublicationAction({
     action: z.literal("stage"),
     workspaceId: id,
@@ -760,6 +762,13 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("listUnavailable") }).strict(),
   AppReadiness,
+  z
+    .object({
+      kind: z.literal("openingAccess"),
+      candidateDigest: hash,
+      capabilities: z.array(OwnerAppCapability).max(APP_DATASET_MAX_BINDINGS),
+    })
+    .strict(),
   z
     .object({
       kind: z.literal("prepared"),

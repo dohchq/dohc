@@ -708,7 +708,7 @@ describe("owner app publication", () => {
         screen.getByRole("heading", { level: 2, name: "Trip planner" }),
       );
       expect(await stateText()).toBe(
-        "Approve this app to run it on this device.Later source edits wait for your approval.",
+        "Approve this app to run it on this device.In a private home, saved edits can appear here automatically with the same access.",
       );
       await ready();
       expect(approveButton().textContent).toBe("Approve and open");

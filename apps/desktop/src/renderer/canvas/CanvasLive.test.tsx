@@ -84,7 +84,7 @@ it("offers the location choice in Apps and on a placed app before approval", asy
   const keep = await screen.findByRole("button", { name: "Use this computer" });
   expect(kept).toBe(false);
   fireEvent.click(keep);
-  await screen.findByRole("button", { name: "Review and open app" });
+  await screen.findByRole("button", { name: "App access" });
   expect(kept).toBe(true);
   expect(screen.queryByTestId("app-view-webview")).toBeNull();
 });
@@ -189,7 +189,7 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
     </WorkspaceSessionProvider>
   );
   const { rerender, container } = render(show(false));
-  fireEvent.click(await screen.findByRole("button", { name: "Review and open app" }));
+  fireEvent.click(await screen.findByRole("button", { name: "App access" }));
   const dialog = await screen.findByRole("dialog", { name: "Order form" });
   expect(container.contains(dialog)).toBe(false);
   expect(screen.queryByTestId("app-view-webview")).toBeNull();
@@ -212,7 +212,7 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
   expect(screen.getByTestId("app-view-webview")).toBe(guest);
   edited = true;
   act(() => activity?.());
-  const update = await screen.findByRole("button", { name: "Review changes" }, { timeout: 4000 });
+  const update = await screen.findByRole("button", { name: "Update app" }, { timeout: 4000 });
   expect(screen.getByTestId("app-view-webview")).toBe(guest);
   fireEvent.click(update);
   expect(await screen.findByRole("dialog", { name: "Order form" })).toBeTruthy();

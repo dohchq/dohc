@@ -300,6 +300,7 @@ interface DesktopCliServerDependencies<State> {
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
     request: OwnerAppPublicationRequest,
     agent: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null,
+    room?: import("./canvas").RoomBuild,
   ): Promise<OwnerAppPublicationResult>;
   /** The executor calls the Automations panel makes, for one workspace. */
   automations(workspace: RegistryEntry): CliAutomationsPort;
@@ -840,11 +841,12 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               agent:
                 | import("@dohc/security-contract/approval-provenance").ApprovalAgent
                 | null = null,
+              room?: import("./canvas").RoomBuild,
             ) =>
               withAttachment((operation) => {
                 if (request.workspaceId !== workspace.workspaceId)
                   throw new Error("This workspace changed while this ran. Try again.");
-                return dependencies.ownerAppPublication!(operation, request, agent);
+                return dependencies.ownerAppPublication!(operation, request, agent, room);
               }),
           }
         : {}),

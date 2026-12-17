@@ -49,7 +49,13 @@ import {
 } from "../usage/cliUsage";
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { makeFolderReference, missingAsNull } from "../workspaces/folderReference";
-import { keepCanvasLayout, nameRoomCanvas, roomCanvas } from "./canvas";
+import {
+  keepCanvasLayout,
+  nameRoomCanvas,
+  roomCanvas,
+  withRoomLayout,
+  type RoomBuild,
+} from "./canvas";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkTargetInput } from "@dohc/workspace-engine-client/daemon";
@@ -645,6 +651,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   appPublication?(
     request: OwnerAppPublicationRequest,
     agent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null,
+    room?: RoomBuild,
   ): Promise<OwnerAppPublicationResult>;
   store: LinkedChatStore;
   // Main's answer to whose account a person's read of this thread journals
@@ -2849,7 +2856,14 @@ async function dispatchWorkspace(
         throw new CliCommandError(
           "workspaceId does not match this workspace. Read workspaceId from .dohc/manifest.json or dohc_list_workspaces.",
         );
+      const appRequest = request.args.request;
+      const roomBuild =
+        context.inRoomRun &&
+        context.run &&
+        context.writer.actor === "agent" &&
+        ["prepareLocal", "approve", "cancel"].includes(appRequest.action);
       if (
+        !roomBuild &&
         ["approve", "approveStaged", "createLink", "updateIsland"].includes(
           request.args.request.action,
         ) &&
@@ -2871,7 +2885,14 @@ async function dispatchWorkspace(
               labelSource: "agent-declared" as const,
             }
           : null;
-      return context.appPublication(request.args.request, agent);
+      const publish = context.appPublication;
+      if (roomBuild)
+        return withRoomLayout(context, options, async (_layout, _folder, check, build) => {
+          const result = await publish(appRequest, agent, build);
+          check();
+          return { result };
+        });
+      return publish(appRequest, agent);
     }
     case "dataset": {
       if (request.args.request.action === "export" && !request.args.request.savePath)
@@ -2920,7 +2941,17 @@ async function dispatchWorkspace(
             : null,
         );
       }
-      return context.dataset(request.args.request, datasetAgent(context.writer));
+      const dataset = context.dataset;
+      const input = request.args.request;
+      if (context.inRoomRun && context.run && input.action === "create")
+        return withRoomLayout(context, options, async (_layout, _folder, check, build) => {
+          const result = await dataset(input, datasetAgent(context.writer));
+          check();
+          if (result.kind === "approved")
+            build.created.set(result.revision.datasetId, result.revision.revisionSha256);
+          return { result };
+        });
+      return dataset(input, datasetAgent(context.writer));
     }
     case "ownerAppResponses": {
       if (context.readOnly || !context.ownerAppResponses)

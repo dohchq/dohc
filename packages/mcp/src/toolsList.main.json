@@ -4908,7 +4908,7 @@
     },
     {
       "name": "dohc_place_widget",
-      "description": "Place an existing app or list on the canvas that started this private Room run. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Grants no access. Leave approval to the owner and put the returned link in your reply.",
+      "description": "Place an existing app or list on the canvas that started this private Room run. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.",
       "inputSchema": {
         "type": "object",
         "properties": {

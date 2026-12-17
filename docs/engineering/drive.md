@@ -421,7 +421,7 @@ This check uses the form that the desktop creates for a Collection.
    Choose **New collection** in the command palette (Ctrl+K, or Cmd+K on a Mac). Name it `Drive entry check` and the UTC date and time, such as `Drive entry check 20260115-0130`, so each run gets new folders. Turn on **Require Name**.
    A synced workspace creates the Collection on Drive, so any of your computers can run this check.
 2. **Operator:** In the Collection's toolbar, choose **Manage Collection**, then **Create form**. Keep the Name field and choose **Create form**.
-3. **Operator:** Choose **Review and open app**. Review its files and the access it requests, then choose **Approve and open**.
+3. **Operator:** Open **App access** in the widget menu. Check its files and the access it requests, then choose **Approve and open**.
 4. **Operator:** Open the app's review. Under **Publish**, choose **Create link** beside **Anyone with the link**.
    Check that the review says dohc made a view link to the app's folder, and that the table lists only the form's Adds records action, with a check under Link, Helpers, and You.
    Then choose **Publish**.

@@ -27,13 +27,24 @@ export function keepCanvasLayout(path: string) {
     );
 }
 
-async function withRoomLayout<T>(
+// Receipts live only as long as the authenticated run. A second run in
+// this Room must never inherit the first one's new lists.
+const createdLists = new WeakMap<object, Pick<RoomBuild, "runId" | "created">>();
+
+export type RoomBuild = {
+  runId: string;
+  created: Map<string, string>;
+  check: () => void;
+};
+
+export async function withRoomLayout<T>(
   context: CliWorkspaceContext,
   options: CliServerOptions,
   visit: (
     layout: Layout,
     folder: string,
     check: () => void,
+    build: RoomBuild,
   ) => Promise<{ result: T; layout?: Layout }>,
 ): Promise<T> {
   const { workspaceId, rootPath, run, store } = context;
@@ -84,7 +95,12 @@ async function withRoomLayout<T>(
       throw new CliCommandError("This canvas was deleted. Restore it in Canvases before using it.");
     check();
     const { layout, path, hash } = record;
-    const next = await visit(layout, room.folder, check);
+    let receipts = createdLists.get(room);
+    if (receipts?.runId !== active.agentRunId) {
+      receipts = { runId: active.agentRunId, created: new Map() };
+      createdLists.set(room, receipts);
+    }
+    const next = await visit(layout, room.folder, check, { ...receipts, check });
     if (!next.layout) return next.result;
     if (!context.writeFiles)
       throw new CliCommandError("Open the owning home and try placing the widget again.");

@@ -247,6 +247,9 @@ interface Entry {
   editorTab: boolean;
   // The owner's Main view, either in the editor tab or on a Canvas widget.
   ownerMain: boolean;
+  autoUpdate?: boolean;
+  interacted?: boolean;
+  initial?: Live;
   visitorSessionId?: string;
   launch?: LocalAppLaunchSession;
   actions?: AppLaunchActions;
@@ -375,6 +378,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   ): Promise<{
     publicationId: string;
     versionId: string;
+    autoUpdate?: boolean;
     agent?: boolean;
     /** Visitors of a share link can sign in to the app, and it uses a Collection's actions. */
     signIn?: boolean;
@@ -407,6 +411,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     publicationId: string;
     actions: AppLaunchActions;
     build: boolean;
+    automatic: boolean;
     after: string | undefined;
     baselineRemoteChanges: number | undefined;
     onSelected(paths: readonly string[]): void;
@@ -644,6 +649,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     // The before- events cover the app's child frames. input-event sees only the guest's main frame, so it adds only taps.
     const press = (input: { type: string; key?: string }) => {
       if (!ACTIVATING_INPUT.has(input.type)) return;
+      entry.interacted = true;
       entry.lastPress = Date.now();
       entry.lastAskPress =
         input.type !== "keyDown" || input.key === "Enter" || input.key === " "
@@ -806,6 +812,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       publicationId: entry.publicationId,
       actions: entry.actions!,
       build,
+      automatic: !!entry.autoUpdate,
       after: live.revision,
       baselineRemoteChanges: live.remoteChangesBaseline,
       // Watched from the moment the build picks them, so a save while it compiles rebuilds again.
@@ -840,7 +847,13 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     if (build && live.remoteChangesBaseline === undefined && result.remoteChanges !== undefined) {
       live.remoteChangesBaseline = result.remoteChanges;
     }
+    if (build && entry.autoUpdate && entry.interacted) {
+      emit(entry, { kind: "live-update-ready", viewId: entry.viewId });
+      await next.stop();
+      return;
+    }
     const previous = entry.launch;
+    entry.interacted = false;
     entry.launch = next;
     live.revision = result.sourceRevision;
     watchEnd(entry, next);
@@ -905,7 +918,11 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       if (!entry || entry.closed || entry.workspaceId !== input.workspaceId || !entry.launch)
         throw Error("Open this app before turning on live reload.");
       const live = entry.live;
-      if (input.on && !live) {
+      if (input.on && input.applyUpdate && live && entry.autoUpdate) {
+        // Keep the synced baseline. A new press while rebuilding protects the next draft too.
+        entry.interacted = false;
+        void rebuild(entry, live);
+      } else if (input.on && !live) {
         const existing = entry.enablingLive;
         if (existing) {
           await existing.promise;
@@ -922,7 +939,12 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           if (enabling.cancelled || entry.closed || !entry.guest || entry.guest.isDestroyed())
             throw Error("Open this app before turning on live reload.");
           if (entry.live) return;
-          if (dependencies.liveBaseline) {
+          if (entry.initial) {
+            const initial = entry.initial;
+            entry.live = initial;
+            entry.initial = undefined;
+            if (initial.again || initial.remoteDirty) void rebuild(entry, initial);
+          } else if (dependencies.liveBaseline) {
             const pendingChanges = { all: false, paths: new Set<string>() };
             entry.baselinePending = pendingChanges;
             let baseline: LiveBaseline;
@@ -1107,6 +1129,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         operation.assertCurrent();
         if (entry.closed) throw Error("This app tab closed. Open the app again.");
         // Only where live reload runs: the owner's own personal workspace without other editors.
+        entry.autoUpdate = liveReload && !!entry.canvasPlacementId && active.autoUpdate === true;
         const visitors = liveReload && active.signIn === true;
         if (input.visitor !== undefined && !visitors) {
           throw Error(LIVE_RELOAD_UNAVAILABLE);
@@ -1214,7 +1237,37 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
             }),
         };
         entry.actions = actions;
-        const launch = await dependencies.launch(operation, publicationId, actions);
+        // Reopening should start the current build once, without first running
+        // yesterday's code. A failed build still leaves the approved app usable.
+        if (entry.autoUpdate) entry.initial = { inputs: new Set(), running: false, again: false };
+        const initial =
+          entry.autoUpdate && dependencies.liveLaunch
+            ? await dependencies
+                .liveLaunch({
+                  workspaceId: input.workspaceId,
+                  appRoot: input.appRoot,
+                  publicationId,
+                  actions,
+                  build: true,
+                  automatic: true,
+                  after: undefined,
+                  baselineRemoteChanges: undefined,
+                  onSelected: (paths) => paths.forEach((path) => entry.initial?.inputs.add(path)),
+                })
+                .catch(() => null)
+            : null;
+        if (entry.initial && initial?.kind === "launched")
+          entry.initial.revision = initial.sourceRevision;
+        if (!initial || (initial.kind === "needs-review" && !initial.latch))
+          entry.initial = undefined;
+        else if (entry.initial) {
+          if (initial.kind === "needs-review") entry.initial.remoteDirty = true;
+          else entry.initial.remoteChangesBaseline = initial.remoteChanges;
+        }
+        const launch =
+          initial?.kind === "launched"
+            ? initial.launch
+            : await dependencies.launch(operation, publicationId, actions);
         entry.launch = launch;
         if (entry.closed) {
           await launch.stop();
@@ -1236,6 +1289,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           url,
           partition: entry.partition,
           liveReload,
+          ...(entry.autoUpdate && { autoUpdate: true }),
           visitors,
         };
       } catch (error) {
@@ -1284,13 +1338,14 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       for (const entries of issuedByOwner.values())
         for (const entry of entries.values()) {
           if (entry.workspaceId !== workspaceId) continue;
-          const live = entry.live;
+          const live = entry.live ?? entry.initial;
           if (
             live &&
             (!paths ||
               paths.some((path) => live.inputs.has(path) || path.startsWith(`${entry.appRoot}/`)))
           ) {
-            schedule(entry);
+            if (live === entry.initial) live.again = true;
+            else schedule(entry);
             continue;
           }
           const pending = entry.baselinePending;

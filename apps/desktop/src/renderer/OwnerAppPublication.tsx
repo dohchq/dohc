@@ -2360,7 +2360,7 @@ function PublicationDialog(
                       tone="text-warning"
                       text="The app's source changed since you approved it."
                     >
-                      <More>The app runs the approved version until you approve the changes.</More>
+                      <More>Changes that need new access wait for your permission.</More>
                     </StateLine>
                   ) : (
                     <StateLine
@@ -2368,7 +2368,10 @@ function PublicationDialog(
                       tone="text-muted"
                       text="Approve this app to run it on this device."
                     >
-                      <More>Later source edits wait for your approval.</More>
+                      <More>
+                        In a private home, saved edits can appear here automatically with the same
+                        access.
+                      </More>
                     </StateLine>
                   )}
                   {review?.ended.map((row) =>

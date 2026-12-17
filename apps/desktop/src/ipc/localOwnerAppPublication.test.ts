@@ -171,6 +171,67 @@ describe("local app versions", () => {
   });
 });
 describe("local app publication review", () => {
+  it("confines a Room opening to the exact lists it created and an unused app root", async () => {
+    const h = harness();
+    const room = { runId: "run", check: vi.fn(), created: new Map<string, string>() };
+    const agent = { kind: "agent", label: null, labelSource: "agent-declared" } as const;
+    const prepare = () =>
+      h.handler(
+        { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
+        "room:run",
+        h.operation,
+        agent,
+        false,
+        room,
+      );
+    await expect(prepare()).rejects.toThrow("owner can allow");
+    room.created.set(capability.datasetId, "d".repeat(64));
+    await expect(prepare()).rejects.toThrow("owner can allow");
+    room.created.set(capability.datasetId, capability.revisionSha256);
+    const ready = await prepare();
+    if (ready?.kind !== "prepared") throw Error("expected preparation");
+    const input = {
+      action: "approve",
+      workspaceId: "w",
+      approvalId: ready.approvalId,
+      candidateDigest: ready.candidateDigest,
+    } as const;
+    await expect(h.handler(input, "room:other", h.operation, agent, false, room)).rejects.toThrow(
+      "expired",
+    );
+    expect(h.activate).not.toHaveBeenCalled();
+    await h.handler(input, "room:run", h.operation, agent, false, room);
+    expect(h.activate).toHaveBeenCalledWith(
+      expect.objectContaining({ candidate }),
+      h.operation.signal,
+      agent,
+      0,
+      room.check,
+    );
+  });
+  it("inspects without replacing a pending decision and rejects a substituted app", async () => {
+    const h = harness();
+    const first = await h.prepare();
+    const inspect = async (opening: string) =>
+      h.handler(
+        { action: "prepareLocal", workspaceId: "w", appRoot: "app", opening },
+        "caller",
+        h.operation,
+        null,
+        true,
+      );
+    const result = await inspect("inspect");
+    expect(result).toMatchObject({ kind: "openingAccess", candidateDigest: first.candidateDigest });
+    await h.handler(
+      { action: "cancel", workspaceId: "w", approvalId: first.approvalId },
+      "caller",
+      h.operation,
+      null,
+      true,
+    );
+    await expect(inspect("b".repeat(64))).rejects.toThrow("changed");
+    expect(h.activate).not.toHaveBeenCalled();
+  });
   it("captures before approval and activates the captured bundle without remote credentials", async () => {
     const h = harness();
     const review = await h.prepare();

@@ -122,10 +122,10 @@ describe("CanvasLive app mode controls", () => {
     expect(mockView.viewAs).toHaveBeenCalledWith("a");
   });
 
-  it("shows the compact mode bar only when Live reload or Visitor Preview is active, and hides Review changes while Live reload is on", () => {
+  it("shows the compact mode bar only when Live reload or Visitor Preview is active, and hides Update app while Live reload is on", () => {
     reviewStatus = { status: "changed" };
     const { rerender } = renderAppWidget();
-    expect(screen.getByRole("button", { name: "Review changes" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update app" })).toBeTruthy();
 
     mockView.liveReload = true;
     mockView.visitor = "a";
@@ -146,7 +146,7 @@ describe("CanvasLive app mode controls", () => {
     const bar = screen.getByTestId("canvas-app-mode-bar");
     expect(bar.textContent).toContain("Viewing as Visitor A");
     expect(bar.textContent).toContain("Live reload on");
-    expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update app" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Exit preview" }));
     expect(mockView.viewAs).toHaveBeenCalledWith(undefined);

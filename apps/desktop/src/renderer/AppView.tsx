@@ -1,4 +1,4 @@
-import { AppWindow, TriangleAlert } from "lucide-react";
+import { AppWindow, RefreshCw, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { APP_VIEW_LIMIT, type AppViewVisitor } from "../ipc/bridgeContract";
 import { KEEPABLE_COLLECTIONS_REFUSALS, readCollectionsRefusal } from "../ipc/errorWords";
@@ -41,10 +41,12 @@ export const APP_DOWNLOAD_BLOCKED =
   "Apps in dohc cannot save files. Download it from your browser.";
 const BROWSER_OPEN_FAILED = "dohc could not open this app in your browser.";
 const LIVE_RELOAD_FAILED = "dohc could not turn on live reload.";
-export const LIVE_BUILD_FAILED =
-  "dohc could not build your change. The tab shows the last version that built.";
+export const LIVE_BUILD_FAILED = "This update could not start. You can keep using this version.";
 export const LIVE_CRASHED = "Your change stopped the app as it started. Save a fix to reload it.";
-type LiveIssue = { kind: "error" | "crashed"; message: string } | { kind: "review" };
+type LiveIssue =
+  | { kind: "error" | "crashed"; message: string }
+  | { kind: "review" }
+  | { kind: "update" };
 // A load the app replaced before it finished, such as a second click.
 const LOAD_ABORTED = -3;
 
@@ -69,6 +71,7 @@ type ViewState =
       partition: string;
       launch: number;
       liveReload: boolean;
+      autoUpdate: boolean;
       visitors: boolean;
     }
   | { status: "failed"; message: string; canKeep?: boolean };
@@ -143,10 +146,12 @@ export function useAppView(options: {
     const { holdFocus, focused, visible } = latest.current;
     if (!wantsFocus.current || holdFocus || !focused || !visible || !webview.current) return;
     wantsFocus.current = false;
-    // A dialog that opened while the app was opening keeps focus. Shift+Tab into the app passes through its page's
-    // end stop, and the browser goes on from there into the app's last control.
-    if (!hasBlockingModal() && !document.activeElement?.matches("[data-app-stop]"))
-      webview.current.focus();
+    // A widget can finish loading after someone moved to a canvas control.
+    // Focusing the guest then can dismiss the menu they're opening.
+    if (latest.current.canvasPlacementId && !focusWentNowhere()) return;
+    if (hasBlockingModal()) return;
+    // Shift+Tab passes through the page's end stop into the app's last control.
+    if (!document.activeElement?.matches("[data-app-stop]")) webview.current.focus();
   }, []);
 
   // Approving the app opens it here, and focus follows it in. An approval made while the app is open, such as of a
@@ -228,6 +233,7 @@ export function useAppView(options: {
         partition: result.partition,
         launch: ++launches.current,
         liveReload: result.liveReload,
+        autoUpdate: result.autoUpdate === true,
         visitors: result.visitors,
       });
       if (latest.current.agentId !== openAgentId) {
@@ -426,6 +432,8 @@ export function useAppView(options: {
         setLiveIssue(null);
       } else if (event.kind === "live-error") {
         setLiveIssue({ kind: "error", message: event.message });
+      } else if (event.kind === "live-update-ready") {
+        setLiveIssue({ kind: "update" });
       } else if (event.kind === "live-needs-review") {
         setLiveIssue({ kind: "review" });
       } else if (event.kind === "app-open-collection") {
@@ -613,6 +621,16 @@ export function useAppView(options: {
     reload,
     stop: () => webview.current?.stop(),
     relaunch: () => void launch(),
+    applyUpdate: () => {
+      const mine = request.current;
+      const { workspaceId, reportError } = latest.current;
+      void bridge()
+        .appView({ action: "liveReload", workspaceId, viewId, on: true, applyUpdate: true })
+        .catch((cause) => {
+          if (alive.current && mine === request.current)
+            reportError?.(LIVE_RELOAD_FAILED, cause, null);
+        });
+    },
     openInBrowser,
     navigate,
     liveReload,
@@ -658,12 +676,12 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
         icon={AppWindow}
         title={
           state.ended
-            ? "This app's approval ended. Review it to open again."
-            : "Review this app to open it here."
+            ? "Access ended. Choose what this app can use to open it again."
+            : "Choose what this app can use before it opens."
         }
       >
         <PrimaryButton data-testid="app-view-review" onClick={props.onReview}>
-          Review and open app
+          App access
         </PrimaryButton>
       </EmptyState>
     );
@@ -676,15 +694,25 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
           data-testid="app-view-live-issue"
           className="flex items-start gap-2 border-b border-line bg-bg px-3 py-1.5 text-xs"
         >
-          <TriangleAlert size={13} aria-hidden className="mt-0.5 shrink-0 text-danger" />
-          {view.liveIssue.kind === "review" ? (
+          {view.liveIssue.kind === "update" || view.liveIssue.kind === "review" ? (
+            <RefreshCw size={13} aria-hidden className="mt-0.5 shrink-0 text-muted" />
+          ) : (
+            <TriangleAlert size={13} aria-hidden className="mt-0.5 shrink-0 text-danger" />
+          )}
+          {view.liveIssue.kind === "update" ? (
+            <>
+              <span className="flex-1">Update ready. Save your work before reloading.</span>
+              <SecondaryButton size="compact" onClick={view.applyUpdate}>
+                Reload app
+              </SecondaryButton>
+            </>
+          ) : view.liveIssue.kind === "review" ? (
             <>
               <span className="flex-1">
-                This change needs different access, so it needs review. The tab shows the last
-                version that fit.
+                An update needs your permission. You can keep using this version.
               </span>
               <SecondaryButton size="compact" onClick={props.onReview}>
-                Review
+                App access
               </SecondaryButton>
             </>
           ) : (

@@ -136,6 +136,17 @@ async function form(canvas) {
   }
   const result = await tool("dohc_publish_app", { request: { action: "verifyFrontend", appRoot } });
   assert.equal(result.ok, true, JSON.stringify(result));
+  if (process.argv[2] === "build") {
+    const prepared = await tool("dohc_publish_app", {
+      request: { action: "prepareLocal", appRoot },
+    });
+    const { approvalId, candidateDigest } = prepared;
+    assert.equal(prepared.local, true);
+    const opened = await tool("dohc_publish_app", {
+      request: { action: "approve", approvalId, candidateDigest },
+    });
+    assert.equal(opened.local, true);
+  }
   const receipts = [];
   for (const path of [appRoot, list]) {
     const { reference } = await tool("dohc_link", { path });
@@ -144,7 +155,7 @@ async function form(canvas) {
     assert.equal((await tool("dohc_place_widget", { reference })).status, "already-present");
     receipts.push(placed.link);
   }
-  const report = "Verified the form. Review it here. " + receipts.join(" ");
+  const report = "Verified the form. " + receipts.join(" ");
   if (process.argv[2] === "build") await reply(report, "Garden Requests");
   else cli("chat", "reply", threadId, "--as-agent", "--canvas-title", "Form Revision", report);
 }

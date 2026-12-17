@@ -176,15 +176,6 @@ window.addEventListener("message",event=>{
   document.body.append(check);
 });`,
         );
-        const prepared = await cli<{ approvalId: string; candidateDigest: string }>(
-          "app",
-          "prepareLocal",
-          { appRoot: APP },
-        );
-        await cli("app", "approve", {
-          approvalId: prepared.approvalId,
-          candidateDigest: prepared.candidateDigest,
-        });
         return { pinned, readOperationId: op("records.list").operationId };
       });
 
@@ -307,6 +298,28 @@ window.addEventListener("message",event=>{
         const shop = await createCanvas(page);
         await addFromLibrary(LIST, /^Add Requests .+, table/);
         await addFromLibrary(APP, new RegExp(`^Add .+, app, ${APP}$`));
+        const app = widget("app");
+        await expect(app.getByTestId("app-access")).toContainText("add records to Requests");
+        await expect(app.getByTestId("app-view-webview")).toHaveCount(0);
+        await page.getByRole("button", { name: "Fit to canvas" }).click();
+        await page.screenshot({ path: info.outputPath("first-open.png") });
+        await app.getByRole("button", { name: "Allow and open" }).click();
+        await expect(app.getByTestId("app-view-webview")).toHaveCount(1);
+        await expect(page.getByTestId("app-publication-dialog")).toHaveCount(0);
+        await app.getByRole("button", { name: "Widget settings" }).click();
+        await page.getByRole("menuitem", { name: "App access" }).click();
+        await expect(page.getByTestId("app-publication-dialog")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId("app-publication-dialog")).toBeHidden();
+        await app.getByRole("button", { name: "Widget settings" }).click();
+        await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
+        await expect(app).toHaveCount(0);
+        await page
+          .getByTestId("workspace-shell-notice")
+          .getByRole("button", { name: "Undo" })
+          .click();
+        await expect(app.getByTestId("app-view-webview")).toHaveCount(1);
+        await expect(page.getByTestId("app-publication-dialog")).toHaveCount(0);
         await addFromLibrary("plans.md", /^Add plans\.md, file/);
         if (!(await page.locator('article[data-cv-kind="room"]:visible').count()))
           await addFromLibrary("Room", /^Room/);
