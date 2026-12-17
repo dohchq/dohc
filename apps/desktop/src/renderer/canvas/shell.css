@@ -104,7 +104,7 @@
   display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);column-gap:14px;align-items:center;
 }
 .cv-strip,.cv-actions,.cv-zoom,.cv-tabs {display:flex;align-items:center;min-width:0}
-.cv-strip,.cv-actions {pointer-events:auto}
+.cv-strip,.cv-actions>* {pointer-events:auto}
 .cv-strip {
   position:relative;grid-column:2;justify-self:center;gap:7px;padding:6px;
   max-width:calc(100vw - 610px);border-radius:19px;
@@ -143,11 +143,6 @@
 [data-cv-focus] {
   & .cv-top:not(:hover,:has(:focus-visible,.cv-pop,[aria-expanded=true])) > :is(.cv-bar,.cv-tools) {opacity:0}
   & .cv-more-tabs {display:block}
-  /* The tools grow on hover here, and the tabs show only on their own hover,
-     so the columns stay fixed and the current tab never moves. */
-  @media not (max-width:1100px) {
-    & .cv-footer {grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}
-  }
   /* Only the current tab shows, as its own pill. The others keep their places,
      so revealing them on hover never moves the tab under the pointer. */
   & .cv-strip:not(:hover,:has(:focus-visible,[aria-expanded=true])) {
@@ -160,8 +155,15 @@
     & :is(.cv-btn:not([aria-current]),.cv-new,.cv-all) {opacity:0;pointer-events:none}
   }
   & .cv-strip:is(:hover,:has(:focus-visible,[aria-expanded=true])) .cv-more-tabs {opacity:0}
-  & .cv-dock:not(:hover,:has(:focus-visible)) .cv-zoom:not(:has(.cv-btn)) {
-    position:absolute;top:0;left:0;opacity:0;pointer-events:none;
+  /* Only the Focus toggle shows, as its own pill. The zoom keeps its space,
+     so showing it on hover never squeezes the tabs. */
+  & .cv-dock:not(:hover,:has(:focus-visible,.cv-zoom>.cv-btn)) {
+    background:transparent;box-shadow:none;backdrop-filter:none;pointer-events:none;
+    & .cv-zoom {opacity:0}
+    & .cv-focus-toggle {
+      pointer-events:auto;width:44px;min-height:44px;margin:-5px;border-radius:18px;background:var(--cv-glass);backdrop-filter:blur(16px) saturate(125%);
+      box-shadow:0 1px 2px #5039110b,0 7px 18px -8px light-dark(#50391125,#0007),0 0 0 1px var(--cv-line);
+    }
   }
   & .cv-focus-toggle {background:transparent;color:var(--cv-ink)}
 }
