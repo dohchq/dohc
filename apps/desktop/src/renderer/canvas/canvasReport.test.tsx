@@ -3,7 +3,12 @@ import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
-import { addNoticeIdentity, useCanvasReport, widgetHeading } from "./canvasReport";
+import {
+  addNoticeIdentity,
+  useCanvasReport,
+  useSourcesOpening,
+  widgetHeading,
+} from "./canvasReport";
 
 function reported(cause: unknown, sentence = "dohc could not prepare this field change.") {
   const failure = vi.fn<ReportShellFailure>();
@@ -83,5 +88,39 @@ describe("a widget's heading", () => {
     expect(widgetHeading(list, undefined)).toBe("");
     expect(widgetHeading({ ...list, name: "Tasks" }, undefined)).toBe("Tasks");
     expect(widgetHeading(list, "Tasks")).toBe("Tasks");
+  });
+});
+
+describe("a widget without a source", () => {
+  type Lookup = { value: unknown; pending: boolean; error: unknown };
+  const answer = (value: unknown): Lookup => ({ value, pending: false, error: null });
+  const opening = (key: string, lookup: Lookup) => {
+    const view = renderHook((props) => useSourcesOpening(props.key, props.lookup), {
+      initialProps: { key, lookup },
+    });
+    return (next: string, lookup: Lookup) => {
+      view.rerender({ key: next, lookup });
+      return view.result.current;
+    };
+  };
+
+  it("stays opening until a recheck also misses it, not on the first answer", () => {
+    const step = opening("a", { value: undefined, pending: true, error: null });
+    const first = new Map();
+    expect(step("a", answer(first))).toBe(true);
+    expect(step("a", { value: first, pending: true, error: null })).toBe(true);
+    expect(step("a", answer(new Map()))).toBe(false);
+  });
+
+  it("is unavailable at once when the lookup fails", () => {
+    const step = opening("a", { value: undefined, pending: true, error: null });
+    expect(step("a", { value: undefined, pending: false, error: new Error("no") })).toBe(false);
+  });
+
+  it("opens again when the widgets change", () => {
+    const step = opening("a", answer(new Map()));
+    expect(step("a", answer(new Map()))).toBe(false);
+    expect(step("a,b", { value: undefined, pending: true, error: null })).toBe(true);
+    expect(step("a,b", answer(new Map()))).toBe(true);
   });
 });
