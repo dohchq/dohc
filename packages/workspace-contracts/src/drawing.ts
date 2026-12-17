@@ -86,6 +86,18 @@ export const DrawingWriteResult = z.discriminatedUnion("ok", [
 export const DrawingReadInput = z
   .object({ path: DrawingPath, points: z.boolean().optional() })
   .strict();
+const WidgetAnchor = z.object({
+  id: z.string().min(1),
+  u: z.number().min(0).max(1),
+  v: z.number().min(0).max(1),
+});
+export const CanvasMark = z.object({
+  version: z.literal(1),
+  folder: z.string().min(1),
+  start: WidgetAnchor.optional(),
+  end: WidgetAnchor.optional(),
+  suggestion: z.string().min(1).optional(),
+});
 const Binding = z.object({ elementId: z.string() }).nullable().optional();
 const Reference = z.string().nullable().optional();
 export const DrawingElementSummary = z
@@ -105,6 +117,7 @@ export const DrawingElementSummary = z
     groupIds: z.array(z.string()).optional(),
     frameId: Reference,
     containerId: Reference,
+    canvas: CanvasMark.optional(),
     startBinding: Binding,
     endBinding: Binding,
     boundElements: z.array(z.object({ id: z.string(), type: z.string() })).optional(),

@@ -57,10 +57,11 @@ it("can erase, undo twice and redo twice after an independent agent reply", () =
     doc,
     { add: [{ type: "text", x: 80, y: 60, text: "By ferry?" }] },
     Date.now(),
+    { folder, suggestion: "reply" },
   );
   if (!("update" in result) || !result.update) throw Error("No reply");
   Y.applyUpdate(doc, result.update);
-  expect(marks()[1]).toMatchObject({ proposal: true, text: "By ferry?" });
+  expect(marks()[1]).toMatchObject({ proposal: "reply", text: "By ferry?" });
   ink.erase([marks()[0]!]);
   expect(marks()).toHaveLength(1);
   ink.reverse(ink.undo, ink.redo);
@@ -70,10 +71,10 @@ it("can erase, undo twice and redo twice after an independent agent reply", () =
   ink.reverse(ink.redo, ink.undo);
   ink.reverse(ink.redo, ink.undo);
   expect(marks().map((m) => m.text)).toEqual(["By ferry?"]);
-  ink.keep(marks(), cards);
+  ink.review(marks(), cards, true);
   expect(marks()[0]?.proposal).toBe(false);
   ink.reverse(ink.undo, ink.redo);
-  expect(marks()[0]?.proposal).toBe(true);
+  expect(marks()[0]?.proposal).toBe("reply");
 });
 it("leaves a concurrent edit alone when undo becomes stale", () => {
   const { doc, ink, marks } = open();
@@ -87,4 +88,64 @@ it("leaves a concurrent edit alone when undo becomes stale", () => {
   insertElementRevision(doc, change);
   expect(() => ink.reverse(ink.undo, ink.redo)).toThrow("changed elsewhere");
   expect(marks()[0]?.strokeColor).toBe("#326eac");
+});
+
+it("does not treat marks from the full Sketch editor as suggestions", () => {
+  const { doc, marks } = open();
+  const edit = planDrawingEdit(
+    doc,
+    { add: [{ type: "text", x: 40, y: 20, text: "A person's note" }] },
+    Date.now(),
+  );
+  if (!("update" in edit) || !edit.update) throw Error("Missing edit");
+  Y.applyUpdate(doc, edit.update);
+  expect(marks()[0]?.proposal).toBeFalsy();
+});
+it("shows the same wrapped label as the portable Sketch", () => {
+  const { ink, marks } = open();
+  ink.add(
+    createMark(
+      "Rectangle",
+      [
+        { x: 0, y: 0 },
+        { x: 130, y: 100 },
+      ],
+      "#203b39",
+      [],
+      folder,
+      0,
+    ),
+  );
+  ink.add(
+    createMark(
+      "Text",
+      [{ x: 10, y: 10 }],
+      "#203b39",
+      [],
+      folder,
+      0,
+      "What should we build together?",
+      undefined,
+      marks()[0]!.id,
+    ),
+  );
+  expect(marks()[1]?.text).toContain("\n");
+  expect(marks()[1]?.text).toEqual(ink.current()[1]?.text);
+});
+
+it("keeps an intervening change when undo restores a locally erased mark", () => {
+  const { doc, ink, marks } = open();
+  ink.add(arrow);
+  const original = marks()[0]!;
+  const [changed] = drawingRevisions(
+    ink.current(),
+    { update: [{ id: original.id, expectedVersion: original.version, strokeColor: "#bf4c34" }] },
+    Date.now(),
+  );
+  insertElementRevision(doc, changed!);
+  ink.erase(marks());
+  ink.reverse(ink.undo, ink.redo);
+  expect(marks()[0]?.strokeColor).toBe("#bf4c34");
+  expect(() => ink.reverse(ink.undo, ink.redo)).toThrow("changed elsewhere");
+  expect(marks()[0]?.strokeColor).toBe("#bf4c34");
 });

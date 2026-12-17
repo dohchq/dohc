@@ -1,3 +1,4 @@
+import { inkPath, isCanvasFolder } from "../canvasFolder";
 import { randomUUID } from "node:crypto";
 import {
   EXCALIDRAW_EXPORTABLE_APP_STATE,
@@ -43,7 +44,15 @@ export async function editDrawing(
       const accepted = await provider.applyDecidedLocalUpdate(
         (doc) => {
           session.assertSame();
-          const plan = planDrawingEdit(doc, input.edit, Date.now());
+          const folder = path.split("/")[0]!;
+          const canvas =
+            isCanvasFolder(folder) && inkPath(folder).toLowerCase() === path.toLowerCase();
+          const plan = planDrawingEdit(
+            doc,
+            input.edit,
+            Date.now(),
+            canvas ? { folder, suggestion: randomUUID() } : undefined,
+          );
           decided.plan = plan;
           return "reason" in plan ? null : plan.update;
         },

@@ -71,7 +71,7 @@ export const DRAWING_WRITE_DECLARATIONS = {
       hints: "change",
       group: "core-building",
       reason: REASON,
-      description: `Change an .excalidraw drawing: add elements, update fields of existing ones, or delete them. An open canvas shows the change at once and keeps what the person draws meanwhile. update and delete need each element's id and the version from dohc_read_drawing as expectedVersion; the whole edit is refused if someone changed one of those elements since, so read again and retry. Deleting a shape deletes its text too. ${ELEMENT_NOTE} Send requestId to retry safely: the same id answers again without applying twice. ${UNDO} Owner workspace only.`,
+      description: `Change an .excalidraw drawing: add elements, update fields of existing ones, or delete them. On a canvas's own Sketch, each edit can only add suggestions. Use new shapes, lines, arrows and labels together in one edit and bind only within that edit. Other Sketch files support all edits. update and delete need each element's id and the version from dohc_read_drawing as expectedVersion; the whole edit is refused if someone changed one of those elements since, so read again and retry. Deleting a shape deletes its text too. ${ELEMENT_NOTE} Send requestId to retry safely: the same id answers again without applying twice. ${UNDO} Owner workspace only.`,
     },
   },
 } as const satisfies WriteFamily;

@@ -23,3 +23,10 @@
 .cv-stage [data-ink="#326eac"]{color:light-dark(#326eac,#94bffc)}
 .cv-stage [data-ink="#bf4c34"]{color:light-dark(#bf4c34,#ff9c85)}
 .cv-stage:has(.cv-ink-surface[data-tool]) :is(webview,iframe){pointer-events:none}
+
+.cv-stage:has([data-cv-expanded]) :is(.cv-ink-surface,.cv-ink-tools), [data-current-canvas]:has(.cv-ink-surface [data-mark]) > .cv-welcome { display:none }
+[data-paper=Dusk] .cv-ink-surface {color-scheme:dark}
+.cv-ink-surface [data-suggestion] text {text-decoration:underline dashed;text-underline-offset:4px}
+
+.cv-ink-selection {pointer-events:none}
+.cv-stage [data-ink="#1e1e1e"]{color:var(--cv-ink)}

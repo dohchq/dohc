@@ -1,5 +1,6 @@
 import { generateKeyBetween } from "fractional-indexing";
 import * as Y from "yjs";
+import { CanvasMark } from "@dohc/workspace-contracts/drawing";
 import type {
   DrawingEdit,
   DrawingElementChange,
@@ -72,6 +73,10 @@ export function summarizeDrawing(
       width: numberOr(element.width),
       height: numberOr(element.height),
     };
+    if (isObject(element.customData) && element.customData.dohc) {
+      const mark = CanvasMark.safeParse(element.customData.dohc);
+      if (mark.success) summary.canvas = mark.data;
+    }
     if (numberOr(element.angle) !== 0) summary.angle = numberOr(element.angle);
     const text = typeof element.originalText === "string" ? element.originalText : element.text;
     if (typeof text === "string") summary.text = text;
@@ -107,9 +112,10 @@ export function planDrawingEdit(
   doc: Y.Doc,
   edit: DrawingEdit,
   now: number,
+  suggestion?: { folder: string; suggestion: string },
 ): PlannedDrawingEdit | { reason: string } {
   try {
-    return planned(doc, edit, now);
+    return planned(doc, edit, now, suggestion);
   } catch (error) {
     if (error instanceof DrawingEditRefusal) return { reason: error.message };
     throw error;
@@ -118,8 +124,31 @@ export function planDrawingEdit(
 
 class DrawingEditRefusal extends Error {}
 
-function planned(doc: Y.Doc, edit: DrawingEdit, now: number): PlannedDrawingEdit {
-  const written = drawingRevisions(foldScene(doc).elements, edit, now);
+function planned(
+  doc: Y.Doc,
+  edit: DrawingEdit,
+  now: number,
+  suggestion?: { folder: string; suggestion: string },
+): PlannedDrawingEdit {
+  const scene = foldScene(doc).elements;
+  if (
+    suggestion &&
+    (edit.update?.length || edit.delete?.length || edit.add?.some((e) => e.type === "frame"))
+  ) {
+    throw new DrawingEditRefusal(
+      "Suggest new marks on a canvas. Leave existing marks unchanged and omit frames.",
+    );
+  }
+  const written = drawingRevisions(scene, edit, now);
+  if (suggestion) {
+    // A new bound label or arrow can revise its target. Review each reply as a unit.
+    const existing = new Set(scene.map((e) => e.id));
+    for (const e of written) {
+      if (existing.has(e.id))
+        throw new DrawingEditRefusal("Bind canvas suggestions only to marks in the same reply.");
+      e.customData = { dohc: { version: 1, ...suggestion } };
+    }
+  }
   if (written.length === 0) return { update: null, written };
   const scratch = new Y.Doc();
   Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));

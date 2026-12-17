@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { readFile, readdir } from "node:fs/promises";
-import { join } from "node:path";
-import { launchDesktopApp } from "./helpers/desktopApp";
+import { readFile, readdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
+import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
+import { launchDesktopApp, desktopRoot } from "./helpers/desktopApp";
 import { cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
 
 test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
@@ -22,6 +24,12 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     const tools = page.getByRole("group", { name: "Drawing tools" });
     const tool = (name: string) => tools.getByRole("button", { name, exact: true });
     await expect(tool("Pen")).toBeVisible();
+    await tool("Done drawing").click();
+    const folder = await page.locator("[data-current-canvas]").getAttribute("data-current-canvas");
+    const dir = join(workspace.rootPath, "canvas-" + folder);
+    expect((await readdir(dir)).some((name) => name.endsWith(".excalidraw"))).toBe(false);
+    await button("Draw on canvas").click();
+    await expect(tool("Pen")).toBeVisible();
     const drag = async (x: number, y: number, toX: number, toY: number) => {
       await page.mouse.move(x, y);
       await page.mouse.down();
@@ -30,6 +38,10 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     };
     const marks = page.locator("[data-current-canvas] [data-mark]");
     await drag(64, 370, 240, 401);
+    await expect(marks).toHaveCount(1);
+    await tool("Undo drawing").click();
+    await expect(marks).toHaveCount(0);
+    await tool("Redo drawing").click();
     await expect(marks).toHaveCount(1);
     await tool("Rectangle").click();
     await tool("No fill").click();
@@ -43,6 +55,13 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     await expect(marks).toHaveCount(2);
     await tool("Redo drawing").click();
     await expect(marks).toHaveCount(3);
+    await page.locator(".cv-ink-label").click();
+    await expect(page.getByLabel("Drawing text")).toHaveValue("Sketch");
+    await page.getByLabel("Drawing text").fill("New label");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".cv-ink-label")).toHaveText("New label");
+    await tool("Undo drawing").click();
+    await expect(page.locator(".cv-ink-label")).toHaveText("Sketch");
     await tool("Arrow").click();
     await drag(245, 210, 363, 230);
     await expect(marks).toHaveCount(4);
@@ -57,8 +76,6 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     await tool("Ask in Room").click();
     await expect(composer).toHaveValue(/^Check the next step[\s\S]*Selection[\s\S]*Drawing-/i);
     await expect(tools).toBeHidden();
-    const folder = await page.locator("[data-current-canvas]").getAttribute("data-current-canvas");
-    const dir = join(workspace.rootPath, "canvas-" + folder);
     const drawing = (await readdir(dir)).find((p) => p.endsWith(".excalidraw"))!;
     await expect.poll(() => readFile(join(dir, drawing), "utf8")).toContain("Sketch");
     await button("Workspace menu").click();
@@ -72,6 +89,173 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     await expect(desktop.page.locator("[data-current-canvas] [data-mark]")).toHaveCount(4);
     await expect(desktop.page.locator(".cv-ink-label")).toHaveText("Sketch");
     await expect(desktop.page.getByText("Suggested marks", { exact: true })).toHaveCount(0);
+    expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-ink-room a private Room agent reads the selected image and suggests a connection", async () => {
+  test.setTimeout(180_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    const fixture = resolve(desktopRoot, "e2e/fixtures/roomBuilder.mjs");
+    await writeFile(
+      join(workspace.homeDir, USER_SETTINGS_FILE),
+      JSON.stringify({
+        ...DEFAULT_USER_SETTINGS,
+        agents: {
+          default: {
+            name: "Nova",
+            hue: "olive",
+            launch: { command: 'node "' + fixture + '" sketch' },
+            changesFiles: true,
+            enabled: true,
+            timeoutMinutes: 5,
+          },
+        },
+      }),
+    );
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Create folder").click();
+    await button("New canvas").click();
+    const composer = page.getByTestId("chats-lane-composer");
+    await expect(composer).toBeFocused();
+    await expect(button("Room agent, Nova")).toBeVisible();
+    await button("Draw on canvas").click();
+    const tools = page.getByRole("group", { name: "Drawing tools" });
+    const tool = (name: string) => tools.getByRole("button", { name, exact: true });
+    await expect(tool("Pen")).toBeVisible();
+    const drag = async (x: number, y: number, ex: number, ey: number) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(ex, ey, { steps: 10 });
+      await page.mouse.up();
+    };
+    await drag(60, 510, 260, 530);
+    await tool("Rectangle").click();
+    await tool("No fill").click();
+    await drag(64, 180, 247, 265);
+    await tool("Text").click();
+    await page.mouse.click(90, 212);
+    await page.getByLabel("Drawing text").fill("Sketch");
+    await page.keyboard.press("Enter");
+    await tool("Select").click();
+    await drag(40, 156, 290, 295);
+    await tool("Ask in Room").click();
+    await expect(composer).toHaveValue(/selection-.*\.png/i);
+    await expect(composer).not.toHaveValue(/"widgets"/);
+    await composer.press("Enter");
+    await expect(composer).toHaveValue("");
+    const transcript = page.locator("[data-current-canvas] [data-canvas-room]");
+    await expect(transcript).toContainText(/Fixture failed|I added a possible next step/, {
+      timeout: 90_000,
+    });
+    await expect(transcript).not.toContainText("Fixture failed", { timeout: 100 });
+    const marks = page.locator(".cv-ink-surface [data-mark]");
+    await expect(marks).toHaveCount(5);
+    await expect(page.getByText("Try this?", { exact: true })).toBeVisible();
+    await test
+      .info()
+      .attach("Room suggestion", { body: await page.screenshot(), contentType: "image/png" });
+    await tool("Dismiss").click();
+    await expect(marks).toHaveCount(3);
+    await button("Draw on canvas").click();
+    await tool("Undo drawing").click();
+    await expect(marks).toHaveCount(5);
+    await tool("Keep").click();
+    await expect(tool("Dismiss")).toHaveCount(0);
+    await tool("Undo drawing").click();
+    await expect(tool("Dismiss")).toBeVisible();
+    await tool("Redo drawing").click();
+    await expect(tool("Dismiss")).toHaveCount(0);
+    await tool("Done drawing").click();
+    await desktop.close();
+    desktop = null;
+    desktop = await launchDesktopApp({ workspace });
+    await expect(desktop.page.locator(".cv-ink-surface [data-mark]")).toHaveCount(5);
+    await expect(desktop.page.getByText("Try this?", { exact: true })).toBeVisible();
+    await expect(desktop.page.getByRole("button", { name: "Dismiss", exact: true })).toHaveCount(0);
+    expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+test("@canvas-ink arrows follow a file widget through pan, zoom, move and restore", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await writeFile(
+      join(workspace.rootPath, "Garden.md"),
+      "# Garden plan\n\nBring seedlings on Saturday.",
+    );
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Open an existing folder").click();
+    await button("New canvas").click();
+    await expect(page.getByTestId("chats-lane-composer")).toBeFocused();
+    await button("Add").click();
+    await page.getByLabel("Search library").fill("Garden.md");
+    await page.getByRole("button", { name: /^Add Garden\.md, file/ }).click();
+    const widget = page.locator('[data-cv-kind="file"]');
+    await expect(widget).toContainText("Bring seedlings");
+    await button("Zoom out").click();
+    await button("Zoom out").click();
+    await button("Draw on canvas").click();
+    const tools = page.getByRole("group", { name: "Drawing tools" });
+    await tools.getByRole("button", { name: "Arrow", exact: true }).click();
+    const r = (await widget.boundingBox())!;
+    const start = { x: r.x + r.width, y: r.y + r.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 115, start.y - 77, { steps: 10 });
+    await page.mouse.up();
+    const dot = page.locator(".cv-ink-surface [data-mark] circle");
+    const aligned = async () => {
+      const box = await widget.boundingBox(),
+        p = await dot.boundingBox();
+      if (!p || !box) return false;
+      return (
+        Math.abs(p.x + p.width / 2 - (box.x + box.width)) < 2 &&
+        Math.abs(p.y + p.height / 2 - (box.y + box.height / 2)) < 2
+      );
+    };
+    await expect.poll(aligned).toBe(true);
+    await tools.getByRole("button", { name: "Arrow", exact: true }).click();
+    await page.keyboard.down("Space");
+    await page.mouse.move(150, 380);
+    await page.mouse.down();
+    await page.mouse.move(120, 360, { steps: 6 });
+    await page.mouse.up();
+    await page.keyboard.up("Space");
+    await expect(page.locator(".cv-ink-surface [data-mark]")).toHaveCount(1);
+    await expect.poll(aligned).toBe(true);
+    await tools.getByRole("button", { name: "Done drawing" }).click();
+    const grip = widget.locator(".cv-grip");
+    const before = (await widget.boundingBox())!.x;
+    await grip.press("Shift+ArrowLeft");
+    await expect.poll(async () => (await widget.boundingBox())!.x).toBeLessThan(before);
+    await expect.poll(aligned).toBe(true);
+    await button("Zoom in").click();
+    await expect.poll(aligned).toBe(true);
+    await grip.press("Enter");
+    await expect(page.locator(".cv-ink-surface")).toBeHidden();
+    await button("Back to canvas").click();
+    await expect.poll(aligned).toBe(true);
+    await widget.getByRole("button", { name: "Widget settings" }).click();
+    await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
+    await expect(widget).toHaveCount(0);
+    await expect(page.locator(".cv-ink-surface [data-mark]")).toHaveAttribute(
+      "stroke-dasharray",
+      "6 6",
+    );
+    await page.getByTestId("workspace-shell-notice").getByRole("button", { name: "Undo" }).click();
+    await expect.poll(aligned).toBe(true);
     expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

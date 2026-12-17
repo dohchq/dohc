@@ -184,3 +184,26 @@ describe("readDrawing", () => {
     expect(await readDrawing(settled, target, async () => "")).toMatchObject({ elements: [] });
   });
 });
+it("keeps visual replies on a canvas additive, separate from ordinary Sketch edits", async () => {
+  const doc = new Y.Doc();
+  const { live, shown } = sessions(doc);
+  const id = "311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+  const folder = "canvas-" + id;
+  const canvas = { ...target, path: folder + "/Drawing-" + id + ".excalidraw" };
+  const before = await editDrawing(live, {
+    ...canvas,
+    edit: { add: [{ id: "arrow", type: "arrow", x: 15, y: 20 }] },
+  });
+  expect(before.ok).toBe(true);
+  expect(foldScene(doc).elements[0]?.customData).toMatchObject({
+    dohc: { folder, suggestion: expect.any(String) },
+  });
+  for (const edit of [
+    { delete: [{ id: "arrow", expectedVersion: 1 }] },
+    { update: [{ id: "arrow", expectedVersion: 1, x: 55 }] },
+    { add: [{ type: "text" as const, x: 20, y: 40, text: "Replace", containerId: "arrow" }] },
+  ]) {
+    expect(await editDrawing(live, { ...canvas, edit })).toMatchObject({ ok: false });
+  }
+  expect(shown).toHaveLength(1);
+});

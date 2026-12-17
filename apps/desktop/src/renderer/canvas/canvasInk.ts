@@ -5,31 +5,15 @@ import {
   type ElementSnapshot,
 } from "@dohc/excalidraw-scene";
 import { drawingRevisions, summarizeDrawing } from "@dohc/excalidraw-scene/agent";
-import type { DrawingElementInput } from "@dohc/workspace-contracts/drawing";
+import type { CanvasMark, DrawingElementInput } from "@dohc/workspace-contracts/drawing";
 import type * as Y from "yjs";
-import { z } from "zod";
+import type { z } from "zod";
 import { arrowBend } from "./inkGeometry";
 import type { Bounds, Placement, Point } from "./types";
 
-export const inkPath = (folder: string) =>
-  folder + "/Drawing-" + folder.slice("canvas-".length) + ".excalidraw";
-
 export type InkTool = "Pen" | "Arrow" | "Rectangle" | "Ellipse" | "Text" | "Erase" | "Select";
-const Anchor = z.object({
-  id: z.string(),
-  u: z.number().min(0).max(1),
-  v: z.number().min(0).max(1),
-});
-const Binding = z.object({
-  dohc: z.object({
-    folder: z.string(),
-    start: Anchor.optional(),
-    end: Anchor.optional(),
-    kept: z.boolean().optional(),
-  }),
-});
-type Anchor = z.infer<typeof Anchor>;
-type Binding = z.infer<typeof Binding>["dohc"];
+type Binding = z.infer<typeof CanvasMark>;
+type Anchor = NonNullable<Binding["start"]>;
 export function bounds(a: Point, b: Point): Bounds {
   return {
     x: Math.min(a.x, b.x),
@@ -84,7 +68,7 @@ export function createMark(
 ) {
   const first = points[0]!,
     last = points.at(-1)!;
-  const bind: Binding = { folder };
+  const bind: Binding = { folder, version: 1 };
   let input: DrawingElementInput;
   if (tool === "Arrow" || tool === "Pen") {
     if (tool === "Arrow") {
@@ -126,7 +110,7 @@ export function inkScene(
     if (!["line", "arrow", "freedraw", "text", "rectangle", "ellipse", "diamond"].includes(e.type))
       return [];
     const raw = byId.get(e.id)!;
-    const meta = Binding.safeParse(raw.customData).data?.dohc;
+    const meta = e.canvas;
     const bind = meta?.folder === folder ? meta : undefined;
     const points =
       e.points?.filter((p) => p.length >= 2).map(([x, y]) => ({ x: e.x + x!, y: e.y + y! })) ?? [];
@@ -161,7 +145,9 @@ export function inkScene(
         box,
         points,
         bind,
-        proposal: !bind,
+        text: typeof raw.text === "string" ? raw.text : e.text,
+        originalText: e.text,
+        proposal: bind?.suggestion ?? false,
         detached: !!((bind?.start && !start) || (bind?.end && !end)),
       },
     ];
@@ -182,9 +168,12 @@ export function inkScene(
 export type Mark = ReturnType<typeof inkScene>[number];
 
 type Step = { before: ElementSnapshot[]; after: ElementSnapshot[] };
-export function liveInk(doc: Y.Doc, folder: string) {
+export function liveInk(doc: Y.Doc, folder: string, first?: Step) {
   const fold = createIncrementalSceneFold(doc);
-  const undo: Step[] = [],
+  const undo: Step[] =
+      first && first.after.every((e) => fold.element(e.id)?.versionNonce === e.versionNonce)
+        ? [first]
+        : [],
     redo: Step[] = [];
   const current = () => fold.current().elements;
   function publish(written: ElementSnapshot[]) {
@@ -220,9 +209,15 @@ export function liveInk(doc: Y.Doc, folder: string) {
     publish(restored);
     from.pop();
     // Earlier steps for this mark now refer to the revision that undo just restored.
-    for (const e of restored) {
+    for (const [i, e] of restored.entries()) {
       const prior = from.findLast((s) => s.after.some((a) => a.id === e.id));
-      if (prior) prior.after = prior.after.map((a) => (a.id === e.id ? e : a));
+      const before = step.before[i]!;
+      if (prior)
+        prior.after = prior.after.map((a) =>
+          a.id === e.id && a.version === before.version && a.versionNonce === before.versionNonce
+            ? e
+            : a,
+        );
     }
     to.push({ before: step.after, after: restored });
   }
@@ -245,6 +240,15 @@ export function liveInk(doc: Y.Doc, folder: string) {
       const written = drawingRevisions(current(), { add: [{ ...mark.input, id }] }, Date.now());
       commit(written.map((e) => (e.id === id ? { ...e, customData: { dohc: mark.bind } } : e)));
     },
+    relabel(mark: Mark, text: string) {
+      commit(
+        drawingRevisions(
+          current(),
+          { update: [{ id: mark.id, expectedVersion: mark.version, text }] },
+          Date.now(),
+        ),
+      );
+    },
     erase(marks: Mark[]) {
       commit(
         drawingRevisions(
@@ -254,13 +258,32 @@ export function liveInk(doc: Y.Doc, folder: string) {
         ),
       );
     },
-    keep(marks: Mark[], cards: readonly Placement[]) {
+    review(marks: Mark[], cards: readonly Placement[], keep: boolean) {
+      const suggestion = marks[0]?.proposal;
+      if (!suggestion) return;
+      const members = inkScene(current(), cards, folder).filter((m) => m.proposal === suggestion);
+      if (
+        members.length !== marks.length ||
+        !members.every((m) => marks.some((item) => item.id === m.id && item.version === m.version))
+      )
+        throw Error("This suggestion changed. Review it again.");
+      if (!keep) {
+        const written = drawingRevisions(
+          current(),
+          { delete: marks.map(({ id, version }) => ({ id, expectedVersion: version })) },
+          Date.now(),
+        );
+        if (written.some((e) => !members.some((m) => m.id === e.id)))
+          throw Error("This suggestion is linked to other marks. Review it in the Sketch.");
+        commit(written);
+        return;
+      }
       commit(
         marks.map((m) => {
           const e = fold.element(m.id);
           if (!e || e.version !== m.version || e.isDeleted)
             throw Error("This suggestion changed. Review it again.");
-          const bind: Binding = { folder, kept: true };
+          const bind: Binding = { folder, version: 1 };
           if (m.type === "arrow" && m.points.length > 1) {
             const start = snap(m.points[0]!, cards, 12),
               end = snap(m.points.at(-1)!, cards, 12);

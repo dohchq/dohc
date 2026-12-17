@@ -119,9 +119,13 @@ function excalidrawFonts(): Plugin {
       server.middlewares.use(`/${excalidrawFontsOutput}`, (request, response, next) => {
         const fileName = `${excalidrawFontsOutput}${new URL(request.url ?? "/", "http://renderer").pathname}`;
         (assets ??= excalidrawFontAssets())
-          .then((list) => readFile(list.find((asset) => asset.fileName === fileName)?.source ?? ""))
+          .then((list) => {
+            const match = list.find((asset) => asset.fileName === fileName);
+            return match ? readFile(match.source) : null;
+          })
           .then(
             (bytes) => {
+              if (!bytes) return next();
               response.setHeader("Content-Type", "font/woff2");
               response.end(bytes);
             },

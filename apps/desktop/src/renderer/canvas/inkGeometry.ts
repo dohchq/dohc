@@ -66,6 +66,7 @@ export function inkPathData(type: string, b: Bounds, points: Point[]) {
 
 // Redraw only known geometry. No live document, iframe or Room pixels enter the attachment.
 export async function selectionImage(marks: Mark[], cards: { bounds: Bounds }[]) {
+  await document.fonts.load("20px CanvasHand");
   const area = inkBounds([...marks.map((m) => m.box), ...cards.map((c) => c.bounds)])!;
   const scale = Math.min(2, 1600 / (Math.max(area.width, area.height) + 64));
   const image = document.createElement("canvas");
@@ -87,6 +88,14 @@ export async function selectionImage(marks: Mark[], cards: { bounds: Bounds }[])
   g.lineJoin = "round";
   g.lineCap = "round";
   for (const m of marks) {
+    g.save();
+    if (m.angle) {
+      const x = m.box.x + m.box.width / 2,
+        y = m.box.y + m.box.height / 2;
+      g.translate(x, y);
+      g.rotate(m.angle);
+      g.translate(-x, -y);
+    }
     g.strokeStyle = g.fillStyle = drawingPalette.ink;
     if (m.strokeColor?.match(/^#[a-f0-9]{6}$/i)) g.strokeStyle = g.fillStyle = m.strokeColor;
     if (m.type === "text") {
@@ -102,7 +111,14 @@ export async function selectionImage(marks: Mark[], cards: { bounds: Bounds }[])
         g.globalAlpha = 1;
       }
       g.stroke(path);
+      if (m.type === "arrow" && m.bind?.start && m.points[0]) {
+        g.beginPath();
+        g.arc(m.points[0].x, m.points[0].y, 5, 0, Math.PI * 2);
+        g.fillStyle = g.strokeStyle;
+        g.fill();
+      }
     }
+    g.restore();
   }
   const blob = await new Promise<Blob>((resolve, reject) =>
     image.toBlob((b) => (b ? resolve(b) : reject(Error("Could not render the selected marks.")))),

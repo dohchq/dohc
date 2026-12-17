@@ -98,7 +98,7 @@ import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { CanvasAgents } from "./CanvasAgents";
 import { ReportsPrivacyContent } from "../settings/ReportsPrivacyDialog";
-import { inkPath } from "./canvasInk";
+import { inkPath } from "../../canvasFolder";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile } from "./CanvasFile";
@@ -518,14 +518,9 @@ function Desk({
     records.find((r) => !prefs.settled.includes(r.layout.id));
   const id = current?.layout.id;
   const [drawing, setDrawing] = useState<string>();
-  const [preparing, setPreparing] = useState(false);
   const drawHere =
-    workspace.kind === "personal" &&
-    workspace.mode === "local-first" &&
-    !workspace.shareView &&
-    !workspace.sync &&
-    !runtime.workspaceStopped &&
-    current?.channel.fileLinks?.kind !== "shared";
+    workspace.mode === "local-first" && !workspace.shareView && !runtime.workspaceStopped;
+  const canAsk = drawHere && !workspace.sync && current?.channel.fileLinks?.kind !== "shared";
   useLayoutEffect(() => {
     setDrawing(undefined);
   }, [id]);
@@ -1294,37 +1289,6 @@ function Desk({
   const ctx = current && context(current);
   const path = ctx && inkPath(ctx.folder);
   const hasInk = !!path && files.some((f) => f.kind === "file" && f.path === path);
-  async function toggleDrawing() {
-    if (!ctx || !id || !path || !drawHere || preparing) return;
-    if (drawing === id) {
-      setDrawing(undefined);
-      return;
-    }
-    if (!hasInk) {
-      setPreparing(true);
-      try {
-        await bridge().createWorkspaceFile({
-          workspaceId,
-          relativePath: path,
-          // The live editor initializes an empty file on its first edit.
-          // A prefilled scene cannot open until history has captured it.
-          initialText: "",
-          exclusive: true,
-        });
-        if (!live.current) return;
-        ctx.refresh();
-      } catch (cause) {
-        if (live.current) {
-          ctx.refresh();
-          report("Couldn’t create the canvas drawing.", cause);
-        }
-        return;
-      } finally {
-        if (live.current) setPreparing(false);
-      }
-    }
-    if (selected.current === id) setDrawing(id);
-  }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
   const showingAgents = section === "agents" || section === "add-agent";
   function settingsTitle() {
@@ -1657,10 +1621,15 @@ function Desk({
               ref={visible ? stage : null}
               placements={placements}
               ink={
-                visible && drawHere && hasInk && !expanded
+                visible && drawHere && (hasInk || drawing === canvas)
                   ? {
                       ctx: contextForCard,
-                      active: drawing === canvas,
+                      active: drawing === canvas && !expanded,
+                      exists: hasInk,
+                      canAsk,
+                      onReady: () => {
+                        if (!position.current && !expanded) stage.current?.fit();
+                      },
                       close: () => setDrawing(undefined),
                       cards,
                     }
@@ -1824,7 +1793,7 @@ function Desk({
                 );
               }}
             />
-            {!cards.length && !(visible && drawHere && (drawing === canvas || hasInk)) && (
+            {!cards.length && drawing !== canvas && (
               <div className="cv-welcome">
                 <h2>{record.layout.title}</h2>
                 <p>
@@ -2003,8 +1972,7 @@ function Desk({
               aria-label="Draw on canvas"
               title="Draw on canvas"
               aria-pressed={drawing === id}
-              disabled={preparing}
-              onClick={() => void toggleDrawing()}
+              onClick={() => setDrawing(drawing === id ? undefined : id)}
             >
               <PenLine size={16} />
             </button>

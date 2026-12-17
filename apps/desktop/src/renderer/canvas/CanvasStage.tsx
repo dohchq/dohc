@@ -664,6 +664,7 @@ export function CanvasStage(props: Props) {
       </div>
       {props.ink && (
         <CanvasInk
+          key={props.ink.ctx.versionEpoch}
           {...props.ink}
           boundsRef={drawingBounds}
           placements={
