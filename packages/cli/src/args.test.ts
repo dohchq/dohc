@@ -101,6 +101,7 @@ describe("parseCliArguments", () => {
         parseCliArguments(["automation", "use-server", "--generation", generation], {}),
       ).toThrow("--generation requires a whole number");
     expect(parseCliArguments(["webhook", "list"], {})).toMatchObject({ verb: "webhookList" });
+    expect(parseCliArguments(["secret", "list"], {})).toMatchObject({ verb: "secretList" });
     expect(
       parseCliArguments(["webhook", "create", "Waitlist", "--collection", "forms/waitlist"], {}),
     ).toMatchObject({ verb: "webhookCreate", name: "Waitlist", collection: "forms/waitlist" });

@@ -4,8 +4,10 @@ import {
   MAX_HTTP_HEADER_SECRET_BYTES,
   MAX_HTTP_URL_SECRET_BYTES,
   normalizeSecretAllowedHost,
+  projectWorkspaceSecretMetadata,
   validateSecretHeaderValue,
   validateSecretHttpUrl,
+  WorkspaceSecretMetadataResult,
   WorkspaceSecretWriteInput,
 } from "./workspaceSecrets";
 
@@ -193,6 +195,77 @@ describe("workspaceSecrets contracts", () => {
     ).toEqual({
       expectedServerUrl: "https://sync.example.com",
       names: ["API_KEY"],
+    });
+  });
+
+  it("projects read-only secret metadata without internal UI fields or values", () => {
+    const projected = projectWorkspaceSecretMetadata({
+      kind: "ready",
+      storage: "server",
+      secrets: [
+        {
+          name: "RESEND_API_KEY",
+          usage: "http-header",
+          allowedHosts: ["api.resend.com"],
+          generation: 2,
+          createdAtMs: 1_000,
+          updatedAtMs: 2_000,
+        },
+      ],
+      limit: 50,
+      uses: {
+        RESEND_API_KEY: [{ collectionPath: "ops/orders", automationName: "Notify buyer" }],
+      },
+      localCopies: true,
+    });
+    expect(WorkspaceSecretMetadataResult.parse(projected)).toEqual({
+      kind: "ready",
+      storage: "server",
+      secrets: [
+        {
+          name: "RESEND_API_KEY",
+          usage: "http-header",
+          allowedHosts: ["api.resend.com"],
+          generation: 2,
+          createdAtMs: 1_000,
+          updatedAtMs: 2_000,
+        },
+      ],
+      limit: 50,
+      uses: {
+        RESEND_API_KEY: [{ collectionPath: "ops/orders", automationName: "Notify buyer" }],
+      },
+    });
+    expect("localCopies" in projected).toBe(false);
+    expect(
+      WorkspaceSecretMetadataResult.safeParse({
+        kind: "ready",
+        storage: "local",
+        secrets: [
+          {
+            name: "RESEND_API_KEY",
+            usage: "http-header",
+            allowedHosts: ["api.resend.com"],
+            generation: 1,
+            createdAtMs: 1_000,
+            updatedAtMs: 1_000,
+            value: "secret-leak",
+          },
+        ],
+        limit: 50,
+      }).success,
+    ).toBe(false);
+    expect(
+      projectWorkspaceSecretMetadata({
+        kind: "unavailable",
+        storage: "local",
+        message: "Keychain unavailable.",
+        canDelete: true,
+      }),
+    ).toEqual({
+      kind: "unavailable",
+      storage: "local",
+      message: "Keychain unavailable.",
     });
   });
 });

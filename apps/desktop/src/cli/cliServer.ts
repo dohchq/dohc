@@ -39,6 +39,7 @@ import type {
   IncomingWebhookCreatedResult,
   IncomingWebhooksState,
 } from "@dohc/workspace-contracts/incoming-webhooks";
+import type { WorkspaceSecretMetadataResult } from "@dohc/workspace-contracts/workspace-secrets";
 import type { SentNoticeTarget } from "../notices/noticeTarget";
 import { atomicReplaceFileSync } from "../atomicReplaceFile";
 import {
@@ -795,6 +796,7 @@ export interface CliServerOptions {
   agentSetup?: {
     readHost(workspaceId: string): Promise<ScheduleHostResult>;
     useServer(workspaceId: string, generation: number): Promise<ScheduleHostResult>;
+    listSecrets(workspaceId: string): Promise<WorkspaceSecretMetadataResult>;
     listWebhooks(workspaceId: string): Promise<IncomingWebhooksState>;
     createWebhook(
       workspaceId: string,
@@ -2798,6 +2800,20 @@ async function dispatchWorkspace(
       return request.verb === "automationHost"
         ? options.agentSetup!.readHost(context.workspaceId)
         : options.agentSetup!.listWebhooks(context.workspaceId);
+    }
+    case "secretList": {
+      if (context.readOnly) {
+        throw new CliCommandError(
+          "Only the owner's own agents can list workspace secrets. Run it from your own workspace's folder.",
+        );
+      }
+      if (!options.agentSetup?.listSecrets) {
+        throw new CliCommandError("Workspace secrets are unavailable here.");
+      }
+      if (agentRunActive("ownerSetup", context, options)) {
+        throw new CliCommandError("Automation-chained agent runs can't list workspace secrets.");
+      }
+      return options.agentSetup.listSecrets(context.workspaceId);
     }
     case "shareDisconnect":
       if (context.readOnly || !context.shareLinkAgents)

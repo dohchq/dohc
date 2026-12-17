@@ -37,7 +37,7 @@ When an agent connects, the server sends short instructions and serves the skill
 | **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_inbox_list`](#dohc_inbox_list), [`dohc_inbox_add`](#dohc_inbox_add), [`dohc_inbox_archive`](#dohc_inbox_archive), [`dohc_inbox_move`](#dohc_inbox_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
 | **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_place_widget`](#dohc_place_widget), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work), [`dohc_read_canvas`](#dohc_read_canvas) |
 | **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
-| **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
+| **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_list_workspace_secrets`](#dohc_list_workspace_secrets), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
 | **Versions and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_create_version`](#dohc_create_version), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo) |
 | **Sharing and connected agents** | [`dohc_read_share_copy`](#dohc_read_share_copy), [`dohc_list_link_agents`](#dohc_list_link_agents), [`dohc_disconnect_link_agent`](#dohc_disconnect_link_agent), [`dohc_members`](#dohc_members), [`dohc_collection_access`](#dohc_collection_access), [`dohc_list_member_apps`](#dohc_list_member_apps), [`dohc_inspect_member_app`](#dohc_inspect_member_app), [`dohc_read_member_app_source`](#dohc_read_member_app_source), [`dohc_share_member_app`](#dohc_share_member_app), [`dohc_fork_member_app`](#dohc_fork_member_app), [`dohc_promote_member_app`](#dohc_promote_member_app), [`dohc_withdraw_member_app`](#dohc_withdraw_member_app), [`dohc_set_member_app_sharing`](#dohc_set_member_app_sharing) |
 | **Internal sync, live-document, and recovery** | [`dohc_stop_workspace_sync`](#dohc_stop_workspace_sync), [`dohc_list_live_documents`](#dohc_list_live_documents), [`dohc_stop_live_editing`](#dohc_stop_live_editing), [`dohc_read_held_change`](#dohc_read_held_change), [`dohc_held_note_change`](#dohc_held_note_change), [`dohc_save_recovery_copy`](#dohc_save_recovery_copy), [`dohc_retry_kept_edits`](#dohc_retry_kept_edits), [`dohc_stop_again`](#dohc_stop_again), [`dohc_keep_outside_change`](#dohc_keep_outside_change), [`dohc_list_kept_copies`](#dohc_list_kept_copies), [`dohc_save_kept_copy`](#dohc_save_kept_copy), [`dohc_discard_protected_copy`](#dohc_discard_protected_copy), [`dohc_list_retained_copies`](#dohc_list_retained_copies), [`dohc_delete_retained_copies`](#dohc_delete_retained_copies), [`dohc_list_outside_changes`](#dohc_list_outside_changes), [`dohc_restore_protected_copy`](#dohc_restore_protected_copy), [`dohc_resume_live_editing`](#dohc_resume_live_editing) |
@@ -737,6 +737,16 @@ Only the owner's own agents set up the workspace. Shared profiles do not offer t
 No arguments.
 
 Returns `{ kind: "none" } | { kind: "unavailable", message } | { kind: "ready", serverOrigin, webhooks: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, dataset?, pendingCount, recentDeliveries }[], limit }`.
+
+### `dohc_list_workspace_secrets`
+
+List read-only metadata for this workspace's sealed secrets: each secret's name, usage (http-header or http-url), allowed hosts, generation, and automation uses. Never returns secret values. Available only in workspaces you own.
+
+Only the owner's own agents can inspect workspace secret metadata. Shared profiles do not offer this read.
+
+No arguments.
+
+Returns `{ kind: "none" } | { kind: "unavailable", storage, message } | { kind: "ready", storage, secrets: { name, usage, allowedHosts, generation, createdAtMs, updatedAtMs }[], limit, uses? }`.
 
 ### `dohc_use_server_for_automations`
 
@@ -1571,6 +1581,22 @@ List items waiting in the workspace Inbox.
 - `--limit <<n>>`: Show at most this many items (default 50, max 100).
 
 With `--json`, prints `{ schemaVersion, exists, items: { kind, id, path, title, status, source, received, url?, attachment?, filedTo? }[], hasMore }`.
+
+### `dohc secret`
+
+Inspect metadata of this workspace's sealed secrets.
+
+Returns secret names, usages, allowed hosts, and automation uses. Never returns secret values. Only available in workspaces you own.
+
+#### `dohc secret list`
+
+```sh
+dohc secret list [options]
+```
+
+List this workspace's secret names, usages, allowed hosts, and automation uses.
+
+With `--json`, prints `{ schemaVersion, kind: "none" }` or `{ schemaVersion, kind: "unavailable", storage, message }` or `{ schemaVersion, kind: "ready", storage, secrets: { name, usage, allowedHosts, generation, createdAtMs, updatedAtMs }[], limit, uses? }`.
 
 ### `dohc webhook`
 

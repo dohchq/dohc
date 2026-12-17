@@ -4377,6 +4377,25 @@
       }
     },
     {
+      "name": "dohc_list_workspace_secrets",
+      "description": "List read-only metadata for this workspace's sealed secrets: each secret's name, usage (http-header or http-url), allowed hosts, generation, and automation uses. Never returns secret values. Available only in workspaces you own.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
       "name": "dohc_list_workspaces",
       "description": "List the local dohc workspaces in the desktop registry.",
       "inputSchema": {

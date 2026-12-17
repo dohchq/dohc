@@ -210,6 +210,7 @@ const STATIC_LEGACY_WRITES: Readonly<Record<StaticLegacyVerb, boolean>> = {
   automationList: false,
   automationHost: false,
   webhookList: false,
+  secretList: false,
   automationSwitch: true,
   automationRun: false,
   automationRetry: true,

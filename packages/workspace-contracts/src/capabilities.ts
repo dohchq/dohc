@@ -1073,6 +1073,7 @@ const LISTED_CAPABILITIES = {
   ),
   "workspace.secrets.list": capability(
     "List the names, usages, and allowed hosts of this workspace's sealed secrets.",
+    { mcp: { owner: ["dohc_list_workspace_secrets"] } },
   ),
   "workspace.secrets.set": capability("Save or replace a sealed secret for this workspace."),
   "workspace.secrets.delete": capability("Delete a sealed secret from this workspace."),
