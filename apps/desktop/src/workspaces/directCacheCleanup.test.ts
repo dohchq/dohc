@@ -116,6 +116,26 @@ describe("the copy older dohc versions kept of Direct messages", () => {
     expect(await listed(dir)).toEqual([fileOf(ANN)]);
   });
 
+  it("keeps the signed-in account's file through renewals, even when one could not clean up", async () => {
+    const root = await makeTempDir();
+    const dir = join(root, "direct-cache");
+    await oldCopy(dir, ANN);
+    await oldCopy(dir, BEA);
+    await removeDirectCache(dir, ANN);
+    expect(await listed(dir)).toEqual([fileOf(ANN)]);
+
+    // A renewal while the folder cannot be cleaned up.
+    await rm(dir, { recursive: true, force: true });
+    await symlink(await makeTempDir(), dir, process.platform === "win32" ? "junction" : "dir");
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await removeDirectCache(dir, ANN);
+    await rm(dir, { recursive: true, force: true });
+    await oldCopy(dir, ANN);
+
+    await removeDirectCache(dir, ANN);
+    expect(await listed(dir)).toEqual([fileOf(ANN)]);
+  });
+
   it("keeps the signed-in account's file at startup and removes everyone else's", async () => {
     const dir = await makeTempDir();
     await oldCopy(dir, ANN);
