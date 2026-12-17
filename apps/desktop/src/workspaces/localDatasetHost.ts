@@ -295,7 +295,7 @@ export interface LocalDatasetFileRequest {
 }
 
 const artifactBytes = 256 * 1024;
-/** Storage words: whole kilobytes (rounded up) under a megabyte, else storageSize to one decimal place, both binary. */
+/** Storage words: whole kilobytes (rounded up) under a megabyte, else megabytes to one decimal place, both binary. */
 const storageSize = (bytes: number) =>
   bytes < 1024 * 1024
     ? `${Math.ceil(bytes / 1024)} KB`
