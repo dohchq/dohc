@@ -121,6 +121,9 @@ export function floatingMenuBounds(node: Node): FloatingMenuBounds {
   };
 }
 
+/** The canvas moves the notes on it without a scroll when it pans or zooms. */
+export const CANVAS_MOVED = "dohc:canvas-moved";
+
 export function onScrollOutside(menu: Element, listener: () => void): () => void {
   const onScroll = (event: Event) => {
     if (event.target instanceof Node && menu.contains(event.target)) return;
@@ -131,8 +134,11 @@ export function onScrollOutside(menu: Element, listener: () => void): () => void
   // A scroll inside a shadow root doesn't reach the document.
   if (root instanceof ShadowRoot) roots.add(root);
   for (const target of roots) target.addEventListener("scroll", onScroll, true);
+  const win = menu.ownerDocument.defaultView;
+  win?.addEventListener(CANVAS_MOVED, listener);
   return () => {
     for (const target of roots) target.removeEventListener("scroll", onScroll, true);
+    win?.removeEventListener(CANVAS_MOVED, listener);
   };
 }
 

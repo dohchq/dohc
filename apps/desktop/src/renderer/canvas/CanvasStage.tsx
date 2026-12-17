@@ -27,6 +27,7 @@ import { widgetSize } from "./canvasPlacement";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry } from "../ui/Menu";
 import { CanvasInk, type InkProps } from "./CanvasInkLayer";
+import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import "./stage.css";
 
 export type CanvasPosition = { center: Point; zoom: number };
@@ -192,6 +193,7 @@ export function CanvasStage(props: Props) {
       const label = zoomLabel?.current;
       const percent = `${Math.round(c.zoom * 100)}%`;
       if (label && label.textContent !== percent) label.textContent = percent;
+      window.dispatchEvent(new Event(CANVAS_MOVED));
     },
     [expandedId, zoomLabel],
   );
