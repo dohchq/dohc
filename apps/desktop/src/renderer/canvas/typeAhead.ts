@@ -3,8 +3,10 @@
 // first words went to the canvas, where a letter can be a shortcut.
 //
 // One hold at a time. It ends when the editor takes the text, on a press
-// anywhere, or after HOLD_MS, whichever comes first.
+// anywhere, on a key in a field the person moved to, such as Search, or after
+// HOLD_MS, whichever comes first.
 const HOLD_MS = 5_000;
+const FIELD = "input, textarea, select, [contenteditable]:not([contenteditable=false])";
 
 let held: { text: string; end: () => void } | null = null;
 
@@ -13,6 +15,7 @@ export function holdTypeAhead(): void {
   const hold = { text: "", end };
   const timer = setTimeout(end, HOLD_MS);
   function onKey(event: KeyboardEvent) {
+    if (event.target instanceof Element && event.target.closest(FIELD)) return end();
     if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "Backspace") hold.text = hold.text.slice(0, -1);
     else if (event.key === "Enter") hold.text += "\n";

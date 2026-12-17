@@ -58,7 +58,7 @@ it("keeps what is typed while a new note is created, away from the canvas", asyn
   }
 });
 
-it("lets go of typing when creation fails, after a press elsewhere, or after five seconds", async () => {
+it("lets go of typing when creation fails, after a press elsewhere, in a field, or after five seconds", async () => {
   vi.useFakeTimers();
   const failing = context(async () => {
     throw new Error("disk full");
@@ -72,6 +72,13 @@ it("lets go of typing when creation fails, after a press elsewhere, or after fiv
   expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(false);
   fireEvent.pointerDown(document.body);
   expect(fireEvent.keyDown(document.body, { key: "b" })).toBe(true);
+
+  // Search opened meanwhile: its field gets what is typed there.
+  void createMarkdown(ctx);
+  const search = document.body.appendChild(document.createElement("input"));
+  expect(fireEvent.keyDown(search, { key: "d" })).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "e" })).toBe(true);
+  search.remove();
 
   void createMarkdown(ctx);
   vi.advanceTimersByTime(5_000);

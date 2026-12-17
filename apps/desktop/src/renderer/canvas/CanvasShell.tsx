@@ -1059,6 +1059,20 @@ function Desk({
     const { layout, channel } = record;
     const canvas = layout.id;
     const open = async (input: Source | Source[], at?: Point, intent?: "reference" | "edit") => {
+      // A new note that ends up with no editor to wait for lets go of typing.
+      let handedOn = false;
+      try {
+        await place(input, at, intent, () => (handedOn = true));
+      } finally {
+        if (intent === "edit" && !handedOn) takeTypeAhead();
+      }
+    };
+    const place = async (
+      input: Source | Source[],
+      at: Point | undefined,
+      intent: "reference" | "edit" | undefined,
+      handOn: () => void,
+    ) => {
       const pending = Array.isArray(input) ? input : [input];
       const camera = cameraFor(canvas);
       const area = viewport({ width: window.innerWidth, height: window.innerHeight });
@@ -1103,6 +1117,7 @@ function Desk({
             const target = document.activeElement;
             if (target instanceof HTMLElement && target.matches(".cv-add-button")) target.blur();
             setFocusFile(focus.id);
+            handOn();
           }
           if (focus.reference === "room") setFocusRoom(canvas);
           setExpanded(null);
