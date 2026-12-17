@@ -286,7 +286,7 @@ export function ScheduleHostRow(props: {
                 onClick={() => {
                   if (!chosen && !busy) choose(computer);
                 }}
-                className={`flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-75 aria-disabled:cursor-default ${
+                className={`flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors aria-disabled:cursor-default ${
                   chosen
                     ? "bg-selected text-ink font-medium"
                     : "text-muted hover:bg-hover hover:text-ink"
