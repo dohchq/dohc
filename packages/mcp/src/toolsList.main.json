@@ -5573,7 +5573,7 @@
     },
     {
       "name": "dohc_publish_app",
-      "description": "Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: createLink with a stable operationId, so a retry returns the same link, then prepare and approve; these need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
+      "description": "Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. createLink, prepare, and approve remain for step-by-step control. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -6328,6 +6328,148 @@
                   "action",
                   "approvalId",
                   "candidateDigest"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "deploy"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "approvalId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "appRoot": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  },
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "shareId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "grantId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "candidateDigest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "expectedCurrentPublicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "agentLabel": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "linkReads": {
+                    "maxItems": 128,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "operationId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "fieldIds": {
+                          "maxItems": 128,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          }
+                        }
+                      },
+                      "required": [
+                        "operationId",
+                        "fieldIds"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "action",
+                  "appRoot",
+                  "operationId"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "rollback"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "publicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "appRoot": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  },
+                  "shareId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "grantId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "approvalId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "candidateDigest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "expectedCurrentPublicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "agentLabel": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  }
+                },
+                "required": [
+                  "action",
+                  "appRoot"
                 ],
                 "additionalProperties": false
               },
@@ -10331,7 +10473,7 @@
     },
     {
       "name": "dohc_publish_app",
-      "description": "Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: createLink with a stable operationId, so a retry returns the same link, then prepare and approve; these need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
+      "description": "Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. createLink, prepare, and approve remain for step-by-step control. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -11086,6 +11228,148 @@
                   "action",
                   "approvalId",
                   "candidateDigest"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "deploy"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "approvalId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "appRoot": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  },
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "shareId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "grantId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "candidateDigest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "expectedCurrentPublicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "agentLabel": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "linkReads": {
+                    "maxItems": 128,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "operationId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "fieldIds": {
+                          "maxItems": 128,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          }
+                        }
+                      },
+                      "required": [
+                        "operationId",
+                        "fieldIds"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "action",
+                  "appRoot",
+                  "operationId"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "rollback"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "publicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "appRoot": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  },
+                  "shareId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "grantId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "approvalId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "candidateDigest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "expectedCurrentPublicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "agentLabel": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  }
+                },
+                "required": [
+                  "action",
+                  "appRoot"
                 ],
                 "additionalProperties": false
               },
@@ -13787,7 +14071,7 @@
     },
     {
       "name": "dohc_publish_app",
-      "description": "Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: createLink with a stable operationId, so a retry returns the same link, then prepare and approve; these need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
+      "description": "Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. createLink, prepare, and approve remain for step-by-step control. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -14542,6 +14826,148 @@
                   "action",
                   "approvalId",
                   "candidateDigest"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "deploy"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "approvalId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "appRoot": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  },
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "shareId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "grantId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "candidateDigest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "expectedCurrentPublicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "agentLabel": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "linkReads": {
+                    "maxItems": 128,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "operationId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "fieldIds": {
+                          "maxItems": 128,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          }
+                        }
+                      },
+                      "required": [
+                        "operationId",
+                        "fieldIds"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "action",
+                  "appRoot",
+                  "operationId"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "rollback"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "publicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "appRoot": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  },
+                  "shareId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "grantId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "approvalId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "candidateDigest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "expectedCurrentPublicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "agentLabel": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  }
+                },
+                "required": [
+                  "action",
+                  "appRoot"
                 ],
                 "additionalProperties": false
               },
@@ -17709,7 +18135,7 @@
     },
     {
       "name": "dohc_publish_app",
-      "description": "Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: createLink with a stable operationId, so a retry returns the same link, then prepare and approve; these need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
+      "description": "Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. createLink, prepare, and approve remain for step-by-step control. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -18464,6 +18890,148 @@
                   "action",
                   "approvalId",
                   "candidateDigest"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "deploy"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "approvalId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "appRoot": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  },
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "shareId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "grantId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "candidateDigest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "expectedCurrentPublicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "agentLabel": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "linkReads": {
+                    "maxItems": 128,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "operationId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "fieldIds": {
+                          "maxItems": 128,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          }
+                        }
+                      },
+                      "required": [
+                        "operationId",
+                        "fieldIds"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "action",
+                  "appRoot",
+                  "operationId"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "rollback"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "publicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "appRoot": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  },
+                  "shareId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "grantId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "approvalId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "candidateDigest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "expectedCurrentPublicationId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "agentLabel": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  }
+                },
+                "required": [
+                  "action",
+                  "appRoot"
                 ],
                 "additionalProperties": false
               },

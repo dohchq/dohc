@@ -54,6 +54,8 @@ import { assertContentQuota } from "./storage/accountPlans";
 import {
   activateOwnerPublication,
   activateSharedPublication,
+  assertActiveDatasetBindings,
+  pendingSharedPublication,
   publicationIdOf,
   requireLinkAppPublication,
   WHOLE_WORKSPACE,
@@ -854,6 +856,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     auth: Extract<AppBackendAuth, { kind: "named" }>,
     publicationId: string,
     reviewing = false,
+    activating = false,
   ): {
     candidate: AppPublicationCandidate;
     authorityRevision: number;
@@ -866,9 +869,18 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         "SELECT p.*,m.slug AS member_slug FROM sync_relay_app_publications p LEFT JOIN sync_relay_member_apps m USING(publication_id) WHERE p.workspace_id=? AND p.publication_id=?",
       )
       .get(auth.workspaceId, publicationId);
+    const pendingActivation =
+      activating &&
+      Boolean(row) &&
+      row!.active === 0 &&
+      row!.audience !== "owner" &&
+      row!.member_slug === null &&
+      auth.userId === String(row!.owner_user_id) &&
+      storage.workspaces.isOwnedBy(auth.workspaceId, String(row!.owner_user_id)) &&
+      pendingSharedPublication(storage, publicationId) !== null;
     if (
       !row ||
-      row.active !== 1 ||
+      (row.active !== 1 && !pendingActivation) ||
       (row.member_slug === null &&
         !storage.workspaces.isOwnedBy(auth.workspaceId, String(row.owner_user_id)))
     )
@@ -1080,7 +1092,12 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   }
   type VerifiedManifest = { candidate: AppPublicationCandidate; manifestHash: string };
   const verifiedManifests = new WeakMap<AppBackendAuth, Map<string, VerifiedManifest>>();
-  function loadAppPublication(auth: AppBackendAuth, publicationId: string, reviewing = false) {
+  function loadAppPublication(
+    auth: AppBackendAuth,
+    publicationId: string,
+    reviewing = false,
+    activating = false,
+  ) {
     if (auth.kind === "link") {
       let manifests = verifiedManifests.get(auth);
       if (!manifests) verifiedManifests.set(auth, (manifests = new Map()));
@@ -1130,7 +1147,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     const own = localApp(auth, publicationId);
     const published = own
       ? { ...own, resolveAuthority: (_datasetId?: string) => own.authority }
-      : namedPublication(auth, publicationId, reviewing);
+      : namedPublication(auth, publicationId, reviewing, activating);
     return {
       workspaceId: auth.workspaceId,
       candidate: published.candidate,
@@ -1202,9 +1219,14 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     const standing = workspaceStanding(storage, auth.workspaceId, auth.userId);
     return standing?.role === "admin" && auth.grantId === standing.grantId;
   }
-  function publication(auth: AppBackendAuth, publicationId: string, reviewing = false) {
+  function publication(
+    auth: AppBackendAuth,
+    publicationId: string,
+    reviewing = false,
+    activating = false,
+  ) {
     current();
-    const loaded = loadAppPublication(auth, publicationId, reviewing);
+    const loaded = loadAppPublication(auth, publicationId, reviewing, activating);
     const requested = loaded.candidate.capabilities.filter(
       (value): value is AppDatasetCapability => value.kind === "dataset",
     );
@@ -1247,10 +1269,15 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   }
   // The app whose files a named caller may load: a dataset app, or a publication that requests nothing in the
   // workspace and so has no dataset. Null for any other app.
-  function servedPublication(auth: AppBackendAuth, publicationId: string, reviewing = false) {
-    const dataset = publication(auth, publicationId, reviewing);
+  function servedPublication(
+    auth: AppBackendAuth,
+    publicationId: string,
+    reviewing = false,
+    activating = false,
+  ) {
+    const dataset = publication(auth, publicationId, reviewing, activating);
     if (dataset || auth.kind !== "named") return dataset;
-    const published = namedPublication(auth, publicationId, reviewing);
+    const published = namedPublication(auth, publicationId, reviewing, activating);
     if (published.candidate.capabilities.length) return null;
     return {
       workspaceId: auth.workspaceId,
@@ -2432,11 +2459,17 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       /** Binds every Collection a shared publication names, together, and returns their ids. */
       bindPublication(
         auth: AppBackendAuth,
-        input: { workspaceId: string; datasetId?: string; publicationId: string },
+        input: {
+          workspaceId: string;
+          datasetId?: string;
+          publicationId: string;
+          /** 64-hex prior publication id; every candidate dataset must still have an active binding from it. */
+          requireActiveBindingsFrom?: string;
+        },
       ): string[] {
         owner(auth, input.workspaceId);
         if (memberAppRow(storage, input.publicationId)) throw notFound();
-        const loaded = loadAppPublication(auth, input.publicationId);
+        const loaded = loadAppPublication(auth, input.publicationId, false, true);
         if (loaded.local || loaded.workspaceId !== input.workspaceId) throw notFound();
         const operations = loaded.candidate.capabilities.map((declared) => {
           if (declared.kind !== "dataset") throw notFound();
@@ -2480,6 +2513,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           }
         };
         if (
+          !input.requireActiveBindingsFrom &&
           auth.kind === "named" &&
           !auth.agent &&
           !auth.launch &&
@@ -2487,10 +2521,38 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         )
           return operations.map((entry) => entry.datasetId);
         host.setBindings(auth, { workspaceId: input.workspaceId, operations }, () => {
+          const pending = pendingSharedPublication(storage, input.publicationId);
+          if (
+            pending &&
+            input.requireActiveBindingsFrom !== undefined &&
+            input.requireActiveBindingsFrom !== pending.requireActiveBindingsFrom
+          )
+            throw relayError(
+              "conflict",
+              "Collection access changed while deploying. Review and approve the app again.",
+            );
+          const requiredFrom =
+            input.requireActiveBindingsFrom ?? pending?.requireActiveBindingsFrom;
+          if (requiredFrom === input.publicationId)
+            throw relayError(
+              "conflict",
+              "Collection access changed while deploying. Review and approve the app again.",
+            );
+          if (requiredFrom)
+            assertActiveDatasetBindings(
+              storage,
+              input.workspaceId,
+              operations.map((entry) => entry.datasetId),
+              requiredFrom,
+            );
           for (const { datasetId } of operations)
             requireDatasetActiveForApproval(input.workspaceId, datasetId);
-          activateOwnerPublication(storage, input.publicationId, nowMs());
-          activateSharedPublication(storage, input.publicationId);
+          const now = nowMs();
+          activateOwnerPublication(storage, input.publicationId, now);
+          activateSharedPublication(storage, input.publicationId, {
+            ...(requiredFrom === undefined ? {} : { expectedCurrentPublicationId: requiredFrom }),
+            nowMs: now,
+          });
         });
         return operations.map((entry) => entry.datasetId);
       },

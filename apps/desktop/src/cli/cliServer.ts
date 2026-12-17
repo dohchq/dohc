@@ -659,7 +659,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   appPublication?(
     request: OwnerAppPublicationRequest,
     agent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null,
-    room?: RoomBuild,
+    room?: RoomBuild | { room: true },
   ): Promise<OwnerAppPublicationResult>;
   store: LinkedChatStore;
   // Main's answer to whose account a person's read of this thread journals
@@ -2890,6 +2890,7 @@ async function dispatchWorkspace(
         context.run &&
         context.writer.actor === "agent" &&
         ["prepareLocal", "approve", "cancel"].includes(appRequest.action);
+      // The handler refuses Room confirmations of deploy and rollback itself, so it's not re-checked here.
       if (
         !roomBuild &&
         ["approve", "approveStaged", "createLink", "updateIsland"].includes(
@@ -2920,7 +2921,7 @@ async function dispatchWorkspace(
           check();
           return { result };
         });
-      return publish(appRequest, agent);
+      return context.inRoomRun ? publish(appRequest, agent, { room: true }) : publish(appRequest, agent);
     }
     case "dataset": {
       if (request.args.request.action === "export" && !request.args.request.savePath)

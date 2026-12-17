@@ -1362,6 +1362,8 @@ export const APP_PUBLICATION_CAPABILITIES = {
   list: "app.publication.list",
   prepare: "app.publication.prepare",
   approve: "app.publication.approve",
+  deploy: "app.publication.deploy",
+  rollback: "app.publication.rollback",
   cancel: "app.publication.cancel",
   withdraw: "app.publication.withdraw",
   revokeCollection: "app.collection.revoke",

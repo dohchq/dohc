@@ -1170,7 +1170,8 @@ export function createDatasetAppRoutes(
     if (successor)
       return serve(request, { ...route, publicationId: successor }, auth, publishedOnly, signedIn);
     const reviewing = route.action === "summary" || route.action === "blob";
-    const published = host.servedPublication(auth, route.publicationId, reviewing);
+    const activating = route.action === "activate";
+    const published = host.servedPublication(auth, route.publicationId, reviewing, activating);
     const get =
       route.action === "descriptor" || route.action === "summary" || route.action === "blob";
     if (
@@ -1365,11 +1366,16 @@ export function createDatasetAppRoutes(
         }
         if (route.action === "activate") {
           if (published.local || published.member) throw notFound();
-          const body = record(raw, ["authorityRevision"]);
+          const body = record(raw, ["authorityRevision"], ["requireActiveBindingsFrom"]);
           if (body.authorityRevision !== authorityRevision) throw notFound();
+          const requireActiveBindingsFrom =
+            body.requireActiveBindingsFrom === undefined
+              ? undefined
+              : digest(body.requireActiveBindingsFrom);
           const datasetIds = host.bindPublication(auth, {
             workspaceId,
             publicationId: route.publicationId,
+            ...(requireActiveBindingsFrom === undefined ? {} : { requireActiveBindingsFrom }),
           });
           return { publicationId: route.publicationId, authorityRevision, datasetIds };
         }

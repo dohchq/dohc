@@ -1231,6 +1231,30 @@ describe("CLI socket server", () => {
       }),
     ).rejects.toThrow(/owner to review/);
     callerRunSecret = RUN_SECRET;
+    // A Room's deploy or rollback reaches the handler, which refuses a Room confirmation itself.
+    const deploy = {
+      action: "deploy",
+      workspaceId,
+      appRoot: "app",
+      operationId: id,
+    } as const;
+    for (const request of [
+      { ...deploy, approvalId: id, candidateDigest: "a".repeat(64) },
+      {
+        action: "rollback" as const,
+        workspaceId,
+        appRoot: "app",
+        approvalId: id,
+        candidateDigest: "a".repeat(64),
+      },
+    ])
+      await expect(invokeAny("appPublication", { ...reader, request })).rejects.toThrow(
+        /Unexpected approval/,
+      );
+    const deployed = vi.fn(async () => ({ kind: "cancelled" as const }));
+    context.appPublication = deployed;
+    await invokeAny("appPublication", { ...reader, request: deploy });
+    expect(deployed).toHaveBeenCalledWith(deploy, expect.anything(), { room: true });
     await writeFile(target, JSON.stringify({ ...layout, roomId: "other" }));
     await expect(invokeAny("canvasRead", reader)).rejects.toThrow(/no longer match/);
 

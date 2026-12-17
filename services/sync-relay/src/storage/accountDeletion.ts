@@ -21,6 +21,7 @@ import {
 import type { StorageContext } from "./context";
 import { retireMemberAppsOf } from "./memberApps";
 import { deletePublicationEvents } from "./publicationFeed";
+import { deletePendingSharedPublications } from "./publications";
 import { ACCOUNT_STORAGE_BYTES_SQL, forgetAccountPlan } from "./accountPlans";
 import type { SyncRelayStorage } from "./types";
 
@@ -378,8 +379,9 @@ export function purgeAccountRows(
       }
     }
     storage.db.prepare("DELETE FROM sync_relay_ended_shares WHERE recipient_user_id=?").run(userId);
-    // The feed names publications by ID only, so the sweep below finds none of its rows.
+    // The feed and pending-activation rows name publications by ID only, so the sweep below misses them.
     deletePublicationEvents(storage, manifest.publicationIds);
+    deletePendingSharedPublications(storage, manifest.publicationIds);
     for (const shareId of manifest.shareIds)
       storage.db.prepare("DELETE FROM sync_relay_share_departures WHERE share_id=?").run(shareId);
     const tables = storage.db

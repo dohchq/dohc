@@ -257,3 +257,22 @@ export function initializeOwnerAppRollback(db: SqliteDb): void {
     `CREATE INDEX IF NOT EXISTS idx_sync_relay_owner_rollback ON ${PUBLICATIONS}(workspace_id, owner_user_id, app_root, last_approved_at_ms DESC) WHERE audience='owner' AND active=1 AND owner_state='replaced' AND last_approved_at_ms IS NOT NULL`,
   );
 }
+
+const PENDING_SHARED_MIGRATION = "app-publication-pending-shared-v1";
+const PENDING_SHARED_TABLE = "sync_relay_pending_shared_publications";
+const PENDING_SHARED_SQL = `CREATE TABLE sync_relay_pending_shared_publications (
+  publication_id TEXT PRIMARY KEY CHECK (length(publication_id) BETWEEN 1 AND 128),
+  event_type TEXT NOT NULL CHECK (event_type IN ('published', 'reactivated', 'cancelled')),
+  require_active_bindings_from TEXT CHECK (require_active_bindings_from IS NULL OR length(require_active_bindings_from) = 64)
+) STRICT`;
+
+/** Guarded shared dataset publications stay inactive until backend activation commits their bindings atomically. */
+export function initializePendingSharedPublications(db: SqliteDb): void {
+  initializeMarkedTable(
+    db,
+    PENDING_SHARED_MIGRATION,
+    PENDING_SHARED_TABLE,
+    PENDING_SHARED_SQL,
+    "Pending shared publication",
+  );
+}

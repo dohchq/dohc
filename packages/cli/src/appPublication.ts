@@ -145,6 +145,15 @@ const publication = {
     z.array(OwnerAppDatasetCapability).max(APP_DATASET_MAX_BINDINGS),
     z.literal("unavailable"),
   ]),
+  /** Effective dataset bindings on the server, resolved against datasetHost state at listing time. */
+  datasetBindings: z
+    .union([
+      z
+        .array(z.object({ datasetId: z.string().uuid(), active: z.boolean() }).strict())
+        .max(APP_DATASET_MAX_BINDINGS),
+      z.literal("unavailable"),
+    ])
+    .optional(),
 };
 const OwnerAppPublicationListRow = z.discriminatedUnion("manifestUnavailable", [
   z.object({
@@ -402,6 +411,37 @@ export const PrepareLocalAppRequest = appPublicationAction({
   appRoot: z.string().min(1).max(1024),
   versionId: id.optional(),
 });
+const LinkReads = z
+  .array(
+    z
+      .object({
+        operationId: z.string().uuid(),
+        fieldIds: z.array(z.string().uuid()).max(128),
+      })
+      .strict(),
+  )
+  .max(128);
+// deploy and rollback name the live link only when the app has more than one.
+const deployFields = {
+  shareId: id.optional(),
+  grantId: id.optional(),
+  approvalId: z.string().uuid().optional(),
+  candidateDigest: hash.optional(),
+  expectedCurrentPublicationId: hash.optional(),
+  agentLabel: z.string().min(1).max(160).optional(),
+};
+type DeployFields = Partial<
+  Record<"shareId" | "grantId" | "approvalId" | "candidateDigest", string>
+>;
+const oneLink = [
+  (value: DeployFields) => (value.shareId === undefined) === (value.grantId === undefined),
+  'Specify both "shareId" and "grantId", or neither.',
+] as const;
+const confirmed = [
+  (value: DeployFields) =>
+    (value.approvalId === undefined) === (value.candidateDigest === undefined),
+  'Confirm a review with both its "approvalId" and "candidateDigest".',
+] as const;
 
 const APP_PUBLICATION_REQUEST_OPTIONS = [
   appPublicationAction({
@@ -534,18 +574,27 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     approvalId: z.string().uuid(),
     candidateDigest: hash,
     agentLabel: z.string().min(1).max(160).optional(),
-    linkReads: z
-      .array(
-        z
-          .object({
-            operationId: z.string().uuid(),
-            fieldIds: z.array(z.string().uuid()).max(128),
-          })
-          .strict(),
-      )
-      .max(128)
-      .optional(),
+    linkReads: LinkReads.optional(),
   }),
+  appPublicationAction({
+    action: z.literal("deploy"),
+    workspaceId: id,
+    appRoot: z.string().min(1).max(1024),
+    operationId: z.string().uuid(),
+    ...deployFields,
+    linkReads: LinkReads.optional(),
+  })
+    .refine(...oneLink)
+    .refine(...confirmed),
+  appPublicationAction({
+    action: z.literal("rollback"),
+    workspaceId: id,
+    appRoot: z.string().min(1).max(1024),
+    publicationId: hash.optional(),
+    ...deployFields,
+  })
+    .refine(...oneLink)
+    .refine(...confirmed),
   appPublicationAction({
     action: z.literal("cancel"),
     workspaceId: id,
@@ -667,6 +716,38 @@ export const AppReadiness = z
   })
   .strict();
 export type AppReadiness = z.infer<typeof AppReadiness>;
+const PreparedApp = z
+  .object({
+    kind: z.literal("prepared"),
+    approvalId: z.string().uuid(),
+    candidateDigest: hash,
+    appRoot: z.string().min(1).max(1024),
+    versionId: id,
+    sourceRevision: hash,
+    audience: z
+      .union([
+        z
+          .object({
+            shareId: id,
+            grantId: id,
+            selector: z.object({ paths: z.array(z.string()), versionId: id.nullable() }).strict(),
+            access,
+          })
+          .strict(),
+        z.literal("workspace"),
+      ])
+      .optional(),
+    sourcePaths: z.array(z.string().min(1).max(1024)).min(1).max(512),
+    likelySecrets: LikelySecrets,
+    capabilities: z.array(OwnerAppCapability).max(APP_DATASET_MAX_BINDINGS),
+    external: externalOperations,
+    workSummary: z.literal(true).optional(),
+    agent: z.literal(true).optional(),
+    signIn: z.literal(true).optional(),
+    externalNetwork: z.literal(true),
+    local: z.literal(true).optional(),
+  })
+  .strict();
 export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
   z
     .object({
@@ -762,6 +843,7 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("listUnavailable") }).strict(),
   AppReadiness,
+  PreparedApp,
   z
     .object({
       kind: z.literal("openingAccess"),
@@ -771,36 +853,57 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
     .strict(),
   z
     .object({
-      kind: z.literal("prepared"),
-      approvalId: z.string().uuid(),
-      candidateDigest: hash,
-      appRoot: z.string().min(1).max(1024),
-      versionId: id,
-      sourceRevision: hash,
-      audience: z
-        .union([
-          z
-            .object({
-              shareId: id,
-              grantId: id,
-              selector: z.object({ paths: z.array(z.string()), versionId: id.nullable() }).strict(),
-              access,
-            })
-            .strict(),
-          z.literal("workspace"),
-        ])
-        .optional(),
-      sourcePaths: z.array(z.string().min(1).max(1024)).min(1).max(512),
-      likelySecrets: LikelySecrets,
-      capabilities: z.array(OwnerAppCapability).max(APP_DATASET_MAX_BINDINGS),
-      external: externalOperations,
-      workSummary: z.literal(true).optional(),
-      agent: z.literal(true).optional(),
-      signIn: z.literal(true).optional(),
-      externalNetwork: z.literal(true),
-      local: z.literal(true).optional(),
+      kind: z.literal("deployed"),
+      first: z.boolean(),
+      // The app matched its live version, so nothing was published.
+      unchanged: z.literal(true).optional(),
+      publicationId: hash,
+      authorityRevision: z.number().int().positive(),
+      previousPublicationId: hash.nullable(),
+      appQuery: z.string().max(256),
+      // Only when deploy created the link: a bearer credential, returned once.
+      appUrl: z.string().url().max(4096).optional(),
+      access,
+      bearerWarning: z.string().max(512).optional(),
+      verification: z
+        .object({ ok: z.literal(true), diagnostics: z.array(AppFrontendDiagnostic).max(64) })
+        .strict(),
     })
     .strict(),
+  z
+    .object({
+      kind: z.literal("deployReview"),
+      reason: z.enum([
+        "firstPublish",
+        "capabilitiesChanged",
+        "likelySecrets",
+        "collectionAuthorityChanged",
+      ]),
+      approvalId: z.string().uuid(),
+      candidateDigest: hash,
+      review: PreparedApp.omit({ kind: true, approvalId: true, candidateDigest: true }),
+      changes: z
+        .object({
+          addedDatasetIds: z.array(id).max(APP_DATASET_MAX_BINDINGS),
+          changedDatasetIds: z.array(id).max(APP_DATASET_MAX_BINDINGS),
+          addedOperationNames: z.record(id, z.array(z.string().max(256)).max(128)),
+        })
+        .strict()
+        .optional(),
+      likelySecrets: LikelySecrets.optional(),
+      expiresAtMs: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("rolledBack"),
+      publicationId: hash,
+      authorityRevision: z.number().int().positive(),
+      replacedPublicationId: hash,
+      appQuery: z.string().max(256),
+    })
+    .strict(),
+  z.object({ kind: z.literal("needsSync"), reason: z.string().min(1).max(512) }).strict(),
   z.object({ kind: z.literal("cancelled") }).strict(),
   z
     .object({
