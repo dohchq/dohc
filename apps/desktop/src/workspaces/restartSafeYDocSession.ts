@@ -192,7 +192,9 @@ export type YDocProviderOpener = (options: EngineYdocProviderSessionOptions) => 
 // `settleFence` each guard a durability rule, so neither is optional.
 export type RestartSafeYDocSessionDeps = RestartSafeYDocSessionHooks & {
   workspace: AttachedEngineWorkspace;
-  sessions: Pick<EngineWorkspaceSessions, "run" | "hasAvailableClient">;
+  // `onClientChanged` revives a session whose generation died with its
+  // daemon once a relaunched daemon is published.
+  sessions: Pick<EngineWorkspaceSessions, "run" | "hasAvailableClient" | "onClientChanged">;
   openProvider: YDocProviderOpener;
   // How long an edit waits before its settle. Omitted uses the provider's
   // default.
@@ -373,6 +375,9 @@ export async function openRestartSafeRustYDocSession(
     readonly edit: YdocPendingEdit;
     readonly options: NonNullable<Parameters<EngineYdocProviderSession["applyLocalUpdate"]>[1]>;
     readonly editorVisible: boolean;
+    // Tells the save state a settle carrying this edit is armed. Once-guarded,
+    // so whichever replay arms one first announces it.
+    armed?: () => void;
     acknowledged: boolean;
     journalFinished?: boolean;
     durableNotified?: boolean;
@@ -598,9 +603,11 @@ export async function openRestartSafeRustYDocSession(
     if (!closed && canonicalDoc !== null && !checkpointTypingIsDurable()) checkpointUnresolved();
   };
   deps.quitSignal.addEventListener("abort", checkpointAtShutdown, { once: true });
+  let stopRevivingOnRelaunch = (): void => undefined;
   const unregisterCheckpoint = (): void => {
     deps.quitSignal.removeEventListener("abort", checkpointAtShutdown);
     unregisterTypingCheckpoint();
+    stopRevivingOnRelaunch();
   };
   const retireCheckpointIfDurable = (): void => {
     if (!checkpointBase || !checkpointTypingIsDurable()) return;
@@ -1099,7 +1106,10 @@ export async function openRestartSafeRustYDocSession(
             armSettle: replayArmed,
             pendingEdit: record.edit,
           });
-          onReplayArmed?.();
+          // Each edit is announced as its own replay arms the settle that
+          // carries it, in typing order: the save count is the last edit
+          // announced, and never names one the replacement does not hold.
+          record.armed?.();
           await journaled;
         } catch (error) {
           if (!recordUpdateFailure(record, error)) throw error;
@@ -1538,6 +1548,7 @@ export async function openRestartSafeRustYDocSession(
         return false;
       }
       durableRecord = record;
+      record.armed = armed;
 
       // Counted before any generation arms a settle for it, so a settle
       // that starts afterwards covers it and one that started before
@@ -1867,6 +1878,7 @@ export async function openRestartSafeRustYDocSession(
           onError("Typing checkpoint", error);
         }
         closed = true;
+        stopRevivingOnRelaunch();
         if (checkpointFlushed) unregisterCheckpoint();
         await checkpointWriter.idle();
         recordedDoc.destroy();
@@ -1974,6 +1986,23 @@ export async function openRestartSafeRustYDocSession(
       );
     },
   };
+  // A rebind that runs out of retries before a killed daemon is relaunched
+  // leaves the session dead, holding typing its file does not have. An edit,
+  // a settle or a close revives it, but someone who stopped typing sends
+  // none, so the relaunched daemon's publication revives it, and the replay
+  // settles that typing. Only that typing: a session holding none waits for
+  // an edit, a settle or a close, as before. Like every settle, the revival
+  // asks the removal fence first.
+  stopRevivingOnRelaunch = sessions.onClientChanged(() => {
+    if (closed || !sessions.hasAvailableClient()) return;
+    void append(async () => {
+      if (current !== null || canonicalDoc === null) return;
+      if (deps.quitSignal.aborted || deps.stopped()) return;
+      if (!pendingRecords().some((record) => record.edit.outcome === undefined)) return;
+      deps.settleFence(input.path);
+      await reviveDeadSession(canonicalDoc);
+    }).catch((error: unknown) => onError(`Y.Doc revival of ${input.path}`, error));
+  });
   return {
     session: restartSafeSession,
     head: openedHead,

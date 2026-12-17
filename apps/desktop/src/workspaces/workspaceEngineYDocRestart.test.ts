@@ -1424,6 +1424,11 @@ async function daemonDeathCapture(
   backoff: { delays: number[] };
   loseDurableLineage: () => void;
   applyDaemonSideEdit: (text: string) => void;
+  // The supervisor retires the client, or publishes a relaunched one, and
+  // says so, as EngineDaemonLifecycle does.
+  killDaemon: () => void;
+  relaunchDaemon: () => void;
+  relaunchListeners: () => number;
 }> {
   const rootPath = await createTestScratch(prefix);
   const loopback = new VersionedLoopbackEngine();
@@ -1487,6 +1492,7 @@ async function daemonDeathCapture(
   // Backoff never sleeps, so no test pays wall time for it; the requested
   // delays are the record a test asserts against.
   const backoff = { delays: [] as number[] };
+  const clientChanged = new Set<() => void>();
   const sessions = new EngineWorkspaceSessions(
     {
       // The supervisor stops handing out a client once the daemon process is
@@ -1499,6 +1505,12 @@ async function daemonDeathCapture(
           throw new EngineDaemonUnavailableError("Rust engine daemon is not available.");
         }
         return daemonClient;
+      },
+      onClientChanged: (handler) => {
+        clientChanged.add(handler);
+        return () => {
+          clientChanged.delete(handler);
+        };
       },
     },
     {
@@ -1656,6 +1668,15 @@ async function daemonDeathCapture(
       state.lineage = "absent";
       state.durableUpdates = [];
     },
+    killDaemon: () => {
+      state.daemonAlive = false;
+      for (const handler of [...clientChanged]) handler();
+    },
+    relaunchDaemon: () => {
+      state.daemonAlive = true;
+      for (const handler of [...clientChanged]) handler();
+    },
+    relaunchListeners: () => clientChanged.size,
     // An agent/CLI edit landing on the daemon while the editor session is dead:
     // a different client id, so it is genuinely absent from the canonical doc.
     applyDaemonSideEdit: (text: string) => {
@@ -1777,6 +1798,174 @@ it("keeps every keystroke typed while the daemon is dead and replays them into t
 
   await session.close({ settle: false });
   await capture.stop();
+});
+
+// A Page whose typing reached the file, then an engine death whose relaunch
+// outlasts the rebind's retries, with two more edits typed into the dead
+// session. Each edit's text is recorded once a settle carrying it is armed:
+// the Page shows "Saving…" until a settle vouches for the newest. An edit
+// announced before the newest generation holds it could be vouched for by a
+// settle that lacks it, showing "Saved" over unsaved typing.
+async function typingIntoDeadSession(workspaceId: string) {
+  const fixture = await daemonDeathCapture(`dohc-${workspaceId}-`, workspaceId);
+  const { rootPath, sessions, openProvider, state, killDaemon } = fixture;
+  const errors: string[] = [];
+  const updateKey = (update: Uint8Array): string => Buffer.from(update).toString("base64");
+  let held = new Set<string>();
+  const capture = createWorkspaceEngineCapture({
+    workspaceId,
+    rootPath,
+    rustEngineSessions: sessions,
+    // An armed settle saves the document after its pause, as the real
+    // provider's does.
+    openRustYDocProviderSession: async (options) => {
+      const provider = await openProvider(options);
+      const received = new Set<string>();
+      held = received;
+      return {
+        ...provider,
+        async applyLocalUpdate(update, applyOptions) {
+          received.add(updateKey(update));
+          await provider.applyLocalUpdate(update, applyOptions);
+          if (applyOptions?.armSettle !== false) {
+            setTimeout(() => void provider.settleNow().catch(() => undefined), 0);
+          }
+        },
+      };
+    },
+    onError: (context) => errors.push(context),
+  });
+  const session = await capture.openYDocSession({
+    path: "note.md",
+    onRemoteUpdate: () => undefined,
+  });
+  const rendererDoc = new Y.Doc();
+  Y.applyUpdate(rendererDoc, session.initialUpdate);
+  const announced: string[] = [];
+  const announcedEarly: string[] = [];
+  const type = (text: string): void => {
+    const before = Y.encodeStateVector(rendererDoc);
+    const body = rendererDoc.getText("plainText");
+    body.insert(body.length, text);
+    const update = Y.encodeStateAsUpdate(rendererDoc, before);
+    session.applyLocalUpdate(update, () => {
+      if (!held.has(updateKey(update))) announcedEarly.push(text);
+      announced.push(text);
+    });
+  };
+  type("First.");
+  await expect.poll(() => state.diskMarkdown).toBe("First.");
+
+  killDaemon();
+  type(" During outage.");
+  type(" Still down.");
+  const lostEdits = () => errors.filter((context) => context.includes("local update")).length;
+  await expect.poll(lostEdits).toBe(2);
+  expect(state.generation).toBe(1);
+  // The live generation armed a settle for the first before its journal
+  // failed. The second's revive failed before anything was armed.
+  expect(announced).toEqual(["First.", " During outage."]);
+  return {
+    ...fixture,
+    type,
+    announced,
+    announcedEarly,
+    session,
+    async close() {
+      await session.close({ settle: false });
+      await capture.stop();
+      rendererDoc.destroy();
+    },
+  };
+}
+
+// Someone who stopped typing sends no edit to revive the dead session, so the
+// engine's return must save their typing: nothing else would until another
+// edit, a close or a quit.
+it("saves typing from an engine outage once the engine is back, without another edit", async () => {
+  const outage = await typingIntoDeadSession("ydoc-outage-revive");
+
+  outage.relaunchDaemon();
+  await expect.poll(() => outage.state.diskMarkdown).toBe("First. During outage. Still down.");
+  expect(outage.state.generation).toBe(2);
+  expect(outage.announced).toEqual(["First.", " During outage.", " Still down."]);
+  expect(outage.announcedEarly).toEqual([]);
+  await outage.close();
+});
+
+// The engine is back, and the person types before the session hears of it,
+// so the new edit revives the session. The save count is the last edit
+// announced, so edits are announced in typing order, each once the engine
+// holds it.
+it("ends the save count on the newest edit when typing revives a session the engine left dead", async () => {
+  const outage = await typingIntoDeadSession("ydoc-outage-typed-revive");
+
+  outage.state.daemonAlive = true;
+  outage.type(" Back.");
+  await expect
+    .poll(() => outage.state.diskMarkdown)
+    .toBe("First. During outage. Still down. Back.");
+  expect(outage.announced).toEqual(["First.", " During outage.", " Still down.", " Back."]);
+  expect(outage.announcedEarly).toEqual([]);
+  await outage.close();
+});
+
+// A closed Page's session stops hearing relaunches, so none can reopen it.
+it("stops listening for engine relaunches when the Page closes", async () => {
+  const outage = await typingIntoDeadSession("ydoc-outage-closed");
+  const listening = outage.relaunchListeners();
+  outage.relaunchDaemon();
+  await expect.poll(() => outage.state.diskMarkdown).toBe("First. During outage. Still down.");
+
+  await outage.session.close({ settle: false });
+  expect(outage.relaunchListeners()).toBe(listening - 1);
+  await outage.close();
+});
+
+// A relaunch revives a dead session only for typing its file lacks. One
+// holding none has nothing to save, and reopening it could settle what it
+// holds onto a path deleted while the engine was down.
+it("leaves a dead session with no unsaved typing alone when the engine is back", async () => {
+  const fixture = await daemonDeathCapture("dohc-ydoc-relaunch-idle-", "ydoc-relaunch-idle");
+  const { session } = await openSessionAlone(fixture);
+  await session.applyDecidedLocalUpdate(() => keyedUpdate(session.doc, "Saved."));
+  await session.settleNow();
+  fixture.killDaemon();
+  await expect(session.settleNow()).rejects.toThrow();
+
+  fixture.relaunchDaemon();
+  // The close queues behind any revival the relaunch started.
+  await session.close({ settle: false });
+  expect(fixture.state.generation).toBe(1);
+});
+
+// Like every settle, a revival on relaunch asks the removal fence first, so
+// it never writes a Page back while a move or delete holds its path.
+it("does not revive a dead session on relaunch while a removal holds its path", async () => {
+  const fixture = await daemonDeathCapture("dohc-ydoc-relaunch-fenced-", "ydoc-relaunch-fenced");
+  let removing = false;
+  const { session, errors } = await openSessionAlone(
+    fixture,
+    {},
+    {
+      settleFence: (path) => {
+        if (removing) throw new Error(`${path} is being removed`);
+      },
+    },
+  );
+  await session.applyDecidedLocalUpdate(() => keyedUpdate(session.doc, "Saved."));
+  await session.settleNow();
+  fixture.killDaemon();
+  session.applyLocalUpdate(keyedUpdate(session.doc, " Unsaved."));
+  await expect
+    .poll(() => errors.filter((context) => context.includes("local update")))
+    .toHaveLength(1);
+
+  removing = true;
+  fixture.relaunchDaemon();
+  await session.close({ settle: false });
+  expect(fixture.state.generation).toBe(1);
+  expect(fixture.state.diskMarkdown).toBe("Saved.");
 });
 
 function keyedUpdate(rendererDoc: Y.Doc, text: string): Uint8Array {

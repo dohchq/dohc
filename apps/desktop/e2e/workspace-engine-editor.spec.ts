@@ -4,6 +4,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
+import { engineDaemonPids, hardKillPid, waitForFreshEngineDaemon } from "./helpers/daemonKill";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import {
   momentTextsForPath,
@@ -598,6 +599,55 @@ test("@restart-durability-capture-before-reopen kept typing survives capture bef
       external,
       "history",
     );
+    await quitDesktop(desktop);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("@restart-durability-engine-outage typing during an engine outage saves once the engine is back, with no more typing", async () => {
+  test.setTimeout(120_000);
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const path = "notes/restart.md";
+  // A save replaces the file, so a read can land while it is briefly absent.
+  const onDisk = () => readFile(join(temp.rootPath, path), "utf8").catch(() => "");
+  try {
+    await writeWorkspaceFiles(temp, [{ path, contents: "# Restart\n\nBase paragraph.\n" }]);
+    // The relaunch waits until the Page has given up on the killed engine, as
+    // a slow engine start does.
+    desktop = await launchDesktopApp({
+      workspace: temp,
+      env: { DOHC_TEST_ENGINE_RESTART_BACKOFF_MS: "8000" },
+    });
+    const { page, logs } = desktop;
+    const workspace = await openWorkspaceFromFirstRun(page, temp);
+    await waitForWorkspaceFile(page, workspace.workspaceId, path);
+    await openEngineDoc(page, path);
+    const editor = page.getByTestId("markdown-editor");
+    await editor.click();
+    await page.keyboard.press(DOCUMENT_END);
+    await page.keyboard.insertText(" First.");
+    await expect.poll(onDisk).toContain("Base paragraph. First.");
+
+    const appPid = desktop.app.process().pid!;
+    const before = await engineDaemonPids(appPid);
+    expect(before.length).toBeGreaterThan(0);
+    for (const pid of before) await hardKillPid(pid);
+    const unsaved = () =>
+      logs.filter((entry) => entry.text.includes(`Y.Doc local update of ${path} failed`)).length;
+    await page.keyboard.insertText(" During outage.");
+    await expect.poll(unsaved).toBe(1);
+    await page.keyboard.insertText(" Still down.");
+    await expect.poll(unsaved).toBe(2);
+    await waitForFreshEngineDaemon(appPid, before, 60_000);
+
+    // Nothing more is typed: the engine's return alone saves what it missed.
+    await expect
+      .poll(onDisk, { timeout: 45_000 })
+      .toContain("Base paragraph. First. During outage. Still down.");
+    await expect(page.getByTestId("markdown-save-state")).toHaveAttribute("data-state", "saved");
+    await expect(editor).toContainText("First. During outage. Still down.");
     await quitDesktop(desktop);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
