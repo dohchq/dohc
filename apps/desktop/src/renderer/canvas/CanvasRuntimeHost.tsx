@@ -1375,6 +1375,7 @@ function RuntimeInner(props: {
         <WorkspaceFolderMissingCover
           workspace={workspace}
           unreadable={!props.folderMissing}
+          onCheckAgain={props.refreshSyncStatus}
           onManageWorkspaces={manageWorkspaces}
         />
       ) : null}

@@ -323,6 +323,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
   });
   const failedSaves = useDocumentSaveNotices({
     workspaceId,
+    folderLocked: syncStatus?.workspaceFolderUnreadable === true,
     report: reportShellFailure,
     clear: clearIdentity,
     open: openFile,

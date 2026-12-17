@@ -104,6 +104,9 @@ export function UnsupportedWorkspaceModeScreen(props: {
 export function WorkspaceFolderMissingCover(props: {
   workspace: Workspace;
   unreadable?: boolean;
+  // While unreadable, Try again checks again: a reload would reopen a folder
+  // dohc can't read.
+  onCheckAgain?: () => void;
   onManageWorkspaces?: () => void;
 }) {
   return (
@@ -139,7 +142,10 @@ export function WorkspaceFolderMissingCover(props: {
         </p>
       </div>
       <div className="flex items-center gap-2">
-        <PrimaryButton autoFocus onClick={requestGuardedReload}>
+        <PrimaryButton
+          autoFocus
+          onClick={props.unreadable ? props.onCheckAgain : requestGuardedReload}
+        >
           Try again
         </PrimaryButton>
         {props.onManageWorkspaces ? (

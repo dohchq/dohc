@@ -4,6 +4,7 @@ import { opendir, stat } from "node:fs/promises";
 import { deriveSyncStatus, type WatcherEvent } from "@dohc/workspace-core";
 import { engineStoreRefusalOf, type EngineStoreRefusal } from "@dohc/workspace-engine-client";
 import type { SyncStatusResult } from "../ipc/bridgeContract";
+import { HistoryStillPausedError } from "../ipc/errorWords";
 import type { CloudSyncEngine } from "./relaySyncEngine";
 import type { CreatedWorkspace } from "./createWorkspaceFolder";
 import type {
@@ -40,6 +41,8 @@ interface WatchedWorkspace {
   fileObservationFailure: NonNullable<SyncStatusResult["fileObservationFailure"]> | null;
   // What the last check found wrong with the workspace root.
   folderProblem: FolderProblem;
+  // Checks since an unreadable root opened again while History has not.
+  recoveryChecks: number;
   // True when this workspace is a shared view: no recorder by design.
   // Same rule as above — the cause travels with the decision so no consumer
   // has to guess it.
@@ -355,11 +358,11 @@ export function createWorkspaceActivity(
       liveSessionsGeneration,
     };
     // The window shows this one cause, so the reads it fails stay out of Notices.
-    if (w?.folderProblem === "unreadable") {
+    if (w?.folderProblem) {
       const { fileObservationFailure: _, ...rest } = baseStatus;
       return {
         ...rest,
-        workspaceFolderUnreadable: true,
+        ...(w.folderProblem === "unreadable" ? { workspaceFolderUnreadable: true as const } : {}),
         outsideWriteCopyReadError: null,
         protectedCopyReadError: null,
       };
@@ -450,6 +453,7 @@ export function createWorkspaceActivity(
         historyRecordingUnavailable: false,
         fileObservationFailure: null,
         folderProblem: null,
+        recoveryChecks: 0,
         historyShareView: false,
         historyCaptureFailure: null,
         historyCaptureDetail: null,
@@ -604,22 +608,37 @@ export function createWorkspaceActivity(
       // The folder itself can go (deleted, moved to the Trash, or renamed
       // outside dohc) without a watcher event, so a timer checks it. The next
       // check waits for this one, so a hung network folder piles none up.
-      // History restarts before the cover lifts, or a note made meanwhile
-      // waits out capture's backoff and can't be found. The kept-copy lists
-      // and file watching read again too, so no stale failure shows.
+      // The cover stays until History records again, or a note made meanwhile
+      // waits out capture's backoff and can't be found, and until the kept-copy
+      // lists and file watching read again, so no stale failure shows. After
+      // RECOVERY_CHECKS tries, the rows say what is still wrong.
       const checkFolderLater = (): void => {
         const timer = setTimeout(() => {
           if (state.entry !== entry) return;
           void folderProblemAt(workspace.rootPath).then(async (problem) => {
             if (state.entry !== entry) return;
             if (problem === null && entry.folderProblem === "unreadable") {
-              await entry.capture?.retryHistoryCapture().catch((error: unknown) => {
-                console.error("[desktop] History did not restart once the folder opened:", error);
-              });
+              const restart = await entry.capture?.retryHistoryCapture().then(
+                () => null,
+                (error: unknown) => error,
+              );
               await entry.capture?.listKeptCopies().catch(() => undefined);
               await entry.handle.retry().catch(() => undefined);
               if (state.entry !== entry) return;
+              const waiting =
+                (restart != null &&
+                  !(restart instanceof HistoryStillPausedError && restart.paths.length > 0)) ||
+                entry.fileObservationFailure !== null ||
+                !!entry.outsideWriteCopyReadError ||
+                !!entry.protectedCopyReadError;
+              if (waiting && ++entry.recoveryChecks < RECOVERY_CHECKS) {
+                checkFolderLater();
+                return;
+              }
+              if (waiting)
+                console.error("[desktop] History did not restart once the folder opened:", restart);
             }
+            entry.recoveryChecks = 0;
             if (entry.folderProblem !== problem) {
               entry.folderProblem = problem;
               notify({ workspaceId: workspace.workspaceId });
@@ -1341,6 +1360,7 @@ export function createWorkspaceActivity(
 }
 
 type FolderProblem = "missing" | "unreadable" | null;
+const RECOVERY_CHECKS = 15;
 
 // Opening the folder is the check: access() can pass where opening fails
 // (ACLs, macOS privacy settings). Other errors say nothing about the folder.

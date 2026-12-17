@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   SyncStatusResult,
@@ -348,7 +348,7 @@ describe("CanvasRuntimeHost", () => {
   it("covers a workspace whose folder dohc can't open, and lifts the cover once it opens", async () => {
     let unreadable = true;
     let activity: ((event: { workspaceId?: string }) => void) | null = null;
-    setupBridge({
+    const { api } = setupBridge({
       getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> =>
         unreadable ? { ...SYNCED, workspaceFolderUnreadable: true } : SYNCED,
       ),
@@ -362,7 +362,15 @@ describe("CanvasRuntimeHost", () => {
     const cover = await screen.findByTestId("workspace-folder-unreadable");
     expect(cover.textContent).toContain("dohc can't read this workspace's folder");
     expect(cover.textContent).toContain("Give dohc access to this folder");
-    expect(cover.textContent).toContain("Try again");
+    // Try again checks again; a reload would reopen a folder dohc can't read.
+    const asked = (api.getSyncStatus as ReturnType<typeof vi.fn>).mock.calls.length;
+    fireEvent.click(within(cover).getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect((api.getSyncStatus as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
+        asked,
+      ),
+    );
+    expect(screen.getByTestId("workspace-folder-unreadable")).toBeTruthy();
     expect(screen.getByTestId("canvas-body").parentElement?.hasAttribute("inert")).toBe(true);
 
     unreadable = false;

@@ -57,11 +57,12 @@ const SYNCED: SyncStatusResult = {
 // The shell's title bar status, error list and notice center, with no editor
 // mounted unless a test gives one: a closing settle reports after its tab
 // has gone.
-function Shell(props: { workspaceId?: string; children?: ReactNode }) {
+function Shell(props: { workspaceId?: string; folderLocked?: boolean; children?: ReactNode }) {
   const workspaceId = props.workspaceId ?? "ws-1";
   const shell = useShellError(workspaceId);
   const failedSaves = useDocumentSaveNotices({
     workspaceId,
+    folderLocked: props.folderLocked ?? false,
     report: shell.reportShellFailure,
     clear: shell.clearIdentity,
     open,
@@ -227,6 +228,15 @@ describe("document save notices", () => {
     return found;
   };
 
+  it("saves again by itself once the workspace folder opens again", async () => {
+    const view = render(<Shell folderLocked />);
+    emit(failed());
+    expect(retryEngineYDocSave).not.toHaveBeenCalled();
+
+    view.rerender(<Shell folderLocked={false} />);
+    expect(retryEngineYDocSave).toHaveBeenCalledWith({ workspaceId: "ws-1", path: "notes/a.md" });
+  });
+
   it("files one toast and one row with Try again and the cause in Copy, keeps one row, and clears it on a save", async () => {
     const user = userEvent.setup();
     const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
@@ -235,11 +245,13 @@ describe("document save notices", () => {
     emit(failed());
     const toast = screen.getByTestId("workspace-shell-error");
     expect(toast.textContent).toContain("Could not save notes/a.md");
-    expect(toast.textContent).toContain("The file is read-only. Make it writable.");
+    expect(toast.textContent).toContain(
+      "dohc can't write to this file or its folder. Check their permissions.",
+    );
     expect(within(toast).getByRole("button", { name: "Try again" })).toBeTruthy();
     await user.click(within(toast).getByRole("button", { name: "Details" }));
     await user.click(within(toast).getByRole("button", { name: "Copy details" }));
-    expect(copied.mock.calls[0]![0]).toContain("Cause: The file is read-only.");
+    expect(copied.mock.calls[0]![0]).toContain("Cause: Permission denied.");
     expect(copied.mock.calls[0]![0]).toContain("File: notes/a.md");
     expect(await rows(user)).toHaveLength(1);
 

@@ -68,8 +68,8 @@ function reasonWords(reason: SaveFailureReason): { message: string; cause: strin
       };
     case "read-only":
       return {
-        message: "The file is read-only. Make it writable.",
-        cause: "The file is read-only.",
+        message: "dohc can't write to this file or its folder. Check their permissions.",
+        cause: "Permission denied.",
       };
     case "document-too-dense":
       return { message: DOCUMENT_TOO_DENSE_WORDS, cause: "document-too-dense" };
@@ -208,6 +208,9 @@ const shownReason = (failed: FailedFile): SaveFailureReason =>
 // for the title bar.
 export function useDocumentSaveNotices(input: {
   workspaceId: string;
+  // True while dohc can't open the workspace folder. Once it can, every
+  // failed save that Try again could fix saves again by itself.
+  folderLocked?: boolean;
   report: (failure: DocumentSaveFailure) => void;
   clear: (identity: string) => void;
   // Try again on a file no editor can save now, such as one whose tab has
@@ -219,6 +222,12 @@ export function useDocumentSaveNotices(input: {
   latest.current = input;
   const { workspaceId } = input;
   const [failedSaves, setFailedSaves] = useState({ workspaceId, count: 0 });
+  const retryAll = useRef(() => {});
+  const wasLocked = useRef(input.folderLocked === true);
+  useEffect(() => {
+    if (wasLocked.current && input.folderLocked !== true) retryAll.current();
+    wasLocked.current = input.folderLocked === true;
+  }, [input.folderLocked]);
   useEffect(() => {
     const owner = workspaceId;
     const current = () => latest.current.workspaceId === owner;
@@ -483,6 +492,13 @@ export function useDocumentSaveNotices(input: {
           if (current() && !refusal.retry()) latest.current.open(path);
         },
       });
+    };
+    retryAll.current = () => {
+      for (const failed of files.values()) {
+        if (failed.shown === "deleted" || failed.shown === "document-too-dense") continue;
+        failed.reported = false;
+        for (const failure of [...failed.writers.values()]) failure.retry(failure, false);
+      }
     };
     textSaveListeners.add(textSave);
     replacementListeners.add(replacement);
