@@ -61,6 +61,15 @@ const descriptor = {
       fields: ["id", "item"],
       rowFilter: { field: "placed_by", equals: "caller.id" },
     },
+    {
+      name: "all",
+      label: "All",
+      table: "orders",
+      kind: "read",
+      access: "owner",
+      readOnly: true,
+      fields: ["id", "item", "placed_by"],
+    },
   ],
 };
 const definition = parseDatasetDefinition(descriptor, { descriptorPath: DATASET_PATH });
@@ -294,10 +303,38 @@ test("@canvas-synced-live-reload runs live reload and isolated visitor preview f
         .toBe("Signed in as visitor-b@example.com");
       await expect.poll(() => frame.text("#items"), { timeout: 30_000 }).toBe("none");
 
+      // Switching back to Visitor A preserves the in-session preview mutation before exiting.
+      await widget.getByRole("button", { name: "Widget settings" }).click();
+      await page.getByRole("menuitemradio", { name: "Visitor A", exact: true }).click();
+      await expect(bar).toContainText("Viewing as Visitor A");
+      await expect
+        .poll(() => frame.text("#who"), { timeout: 30_000 })
+        .toBe("Signed in as visitor-a@example.com");
+      await expect.poll(() => frame.text("#items"), { timeout: 30_000 }).toBe("Preview Tea");
+
       await bar.getByRole("button", { name: "Exit preview", exact: true }).click();
       await expect(bar).toHaveCount(0);
       await expect.poll(() => frame.text("#who"), { timeout: 30_000 }).toBe("No sign-in");
       await expect.poll(() => frame.text("#items"), { timeout: 30_000 }).toBe("none");
+
+      // Authoritative owner-level read on the synced Collection confirms zero preview rows reached the server.
+      const { dataset } = await cli<{
+        dataset: {
+          revision: number;
+          revisionSha256: string;
+          operations: Array<{ operationId: string; name: string }>;
+        };
+      }>("dataset", "describe", { datasetPath: DATASET_PATH });
+      const allOp = dataset.operations.find((entry) => entry.name === "all")!;
+      const authoritative = await cli<{ result: { rows: unknown[] } }>("dataset", "invoke", {
+        datasetPath: DATASET_PATH,
+        revision: dataset.revision,
+        revisionSha256: dataset.revisionSha256,
+        operationId: allOp.operationId,
+        input: {},
+        idempotencyKey: `verify-empty-${randomBytes(6).toString("hex")}`,
+      });
+      expect(authoritative.result.rows).toEqual([]);
     });
 
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);

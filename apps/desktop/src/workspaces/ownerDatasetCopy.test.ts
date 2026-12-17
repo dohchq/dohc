@@ -921,18 +921,20 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
 
     // Missing dataset.json stops warm local reads until restored.
     expect(copy.isReady(pinned)).toBe(true);
-    // previewSeed returns verified snapshot bytes + revision + sources matching the pinned revision.
+    // previewSeed returns verified snapshot bytes + revision + sources strictly locally with zero relay captures.
+    const capturesBeforeSeed = captureCount;
     const seed = await copy.previewSeed({
       revision: 1,
       revisionSha256: revision.revisionSha256,
       signal: new AbortController().signal,
     });
+    expect(captureCount).toBe(capturesBeforeSeed);
     expect(seed).not.toBeNull();
     expect(seed!.snapshotBytes.byteLength).toBeGreaterThan(0);
     expect(seed!.revision.revisionSha256).toBe(revision.revisionSha256);
     expect(seed!.schemaSql).toContain("CREATE TABLE");
     expect(seed!.operationSource).toContain("entries");
-    // A mismatched revision fails closed with null.
+    // A mismatched revision fails closed with null without contacting the relay.
     expect(
       await copy.previewSeed({
         revision: 2,
@@ -940,6 +942,7 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
         signal: new AbortController().signal,
       }),
     ).toBeNull();
+    expect(captureCount).toBe(capturesBeforeSeed);
 
     copy.setCollectionFileMissing(true);
     expect(await copy.readIfReady(pinned)).toBeNull();

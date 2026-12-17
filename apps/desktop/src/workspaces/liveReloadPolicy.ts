@@ -1,4 +1,5 @@
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
+import type { RosterObservation } from "../automations/shareRoster";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
 
@@ -19,8 +20,9 @@ export function grantCanEditFiles(grant: OwnerRosterGrant): boolean {
 
 /**
  * Live Reload and Visitor Preview are allowed only in the signed-in owner's own
- * personal workspace when nobody else can edit its files, so another person's
- * synced change never builds and runs unreviewed under the owner's authority.
+ * personal workspace when nobody else can edit or has edited its files, so
+ * another person's synced change never builds and runs unreviewed under the
+ * owner's authority.
  */
 export function isSoloPersonalLiveReloadAllowed(input: {
   entry: RegistryEntry | undefined;
@@ -28,22 +30,26 @@ export function isSoloPersonalLiveReloadAllowed(input: {
   credentials: { userId: string; serverUrl: string } | null;
   normalizeServerUrl: (url: string) => string;
   roster: ReachRoster;
+  rosterFreshness?: RosterObservation["freshness"];
 }): boolean {
-  const { entry, joinedThroughServer, credentials, normalizeServerUrl, roster } = input;
+  const { entry, joinedThroughServer, credentials, normalizeServerUrl, roster, rosterFreshness } =
+    input;
   if (!entry || entry.kind !== "personal") return false;
   if (shareViewIsPresent(entry.shareView) || entry.joinBootstrapPending) return false;
   if (joinedThroughServer) return false;
   const remote = entry.remote ?? entry.pausedRemote;
-  if (entry.remote) {
+  if (remote) {
     if (
       !credentials ||
-      credentials.userId !== entry.remote.ownerUserId ||
-      normalizeServerUrl(credentials.serverUrl) !== normalizeServerUrl(entry.remote.serverUrl)
+      credentials.userId !== remote.ownerUserId ||
+      normalizeServerUrl(credentials.serverUrl) !== normalizeServerUrl(remote.serverUrl)
     ) {
       return false;
     }
-  } else if (remote && credentials && credentials.userId !== remote.ownerUserId) {
-    return false;
   }
-  return roster.kind === "owner" && !roster.grants.some(grantCanEditFiles);
+  if (entry.remote && rosterFreshness !== "fresh") return false;
+  if (roster.kind !== "owner") return false;
+  if (roster.grants.some(grantCanEditFiles)) return false;
+  if ((roster.formerEditors ?? []).length > 0) return false;
+  return true;
 }

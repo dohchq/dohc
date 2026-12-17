@@ -448,6 +448,7 @@ export function createServerDatasetApps(options: {
   // or this computer approves the app again.
   const withdraw = (row: LocalAppRow) => {
     approvals.delete(row.publicationId);
+    visitorPreview.releasePublication(row.publicationId);
     const found = workOf(row.publicationId);
     if (found.withdrawing) {
       found.wake?.abort();
@@ -824,13 +825,15 @@ export function createServerDatasetApps(options: {
     ): Promise<unknown> {
       if (visitor) {
         if (options.preview) throw new Error(PREVIEW_READ_ONLY);
-        const authorityRevision =
+        const rawRevision =
           raw && typeof raw === "object" && "authorityRevision" in raw
-            ? Number((raw as { authorityRevision?: unknown }).authorityRevision)
+            ? (raw as { authorityRevision?: unknown }).authorityRevision
             : undefined;
         const { capabilities } = current(
           publicationId,
-          Number.isSafeInteger(authorityRevision) ? authorityRevision : undefined,
+          typeof rawRevision === "number" && Number.isSafeInteger(rawRevision)
+            ? rawRevision
+            : undefined,
         );
         return visitorPreview.request(publicationId, capabilities, action, raw, visitor, signal);
       }

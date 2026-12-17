@@ -42,13 +42,15 @@ type ColorScheme = "light" | "dark";
 export const LIVE_RELOAD_UNAVAILABLE =
   "Live reload works only for Main in your own personal workspace without other editors.";
 // One partition per app: every launch is on 127.0.0.1, so apps sharing one would share its cache and cookies.
-export function appViewPartition(workspaceId: string, appRoot: string, versionId: string): string {
+export function appViewPartition(
+  workspaceId: string,
+  appRoot: string,
+  versionId: string,
+  visitor = false,
+): string {
+  const parts = versionId === "main" ? [workspaceId, appRoot] : [workspaceId, appRoot, versionId];
   return `dohc-app:${createHash("sha256")
-    .update(
-      JSON.stringify(
-        versionId === "main" ? [workspaceId, appRoot] : [workspaceId, appRoot, versionId],
-      ),
-    )
+    .update(JSON.stringify(visitor ? [...parts, "visitor"] : parts))
     .digest("hex")
     .slice(0, 32)}`;
 }
@@ -392,6 +394,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   network?: { lookup?: AppNetworkLookup; connect?: AppNetworkConnect };
 }) {
   const partitions = new Map<string, Map<number, Entry>>();
+  const visitorPartitions = new Set<string>();
   // Each partition's network guard, ready once its session sends every connection through it.
   const guarded = new Map<string, Promise<void>>();
   const pendingByView = new Map<string, Promise<AppViewResult>>();
@@ -484,14 +487,40 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           callback({ cancel: true });
           return;
         }
-        if (details.resourceType !== "mainFrame") {
-          callback({});
-          return;
-        }
         const entry =
           details.webContentsId === undefined
             ? undefined
             : partitionViews.get(details.webContentsId);
+        if (details.resourceType !== "mainFrame") {
+          if (visitorPartitions.has(name) || entry?.visitorSessionId) {
+            // Visitor preview cannot make direct network requests outside its own launch server.
+            const localInline =
+              details.url.startsWith("data:") ||
+              details.url.startsWith("blob:") ||
+              details.url === "about:srcdoc" ||
+              details.url === "about:blank";
+            if (localInline) {
+              callback({});
+              return;
+            }
+            let ownOrigin = false;
+            try {
+              const targetOrigin = new URL(details.url).origin;
+              ownOrigin = [...partitionViews.values()].some(
+                (candidate) =>
+                  !candidate.closed &&
+                  !!candidate.launch?.isAlive() &&
+                  new URL(candidate.launch.url).origin === targetOrigin,
+              );
+            } catch {
+              ownOrigin = false;
+            }
+            callback({ cancel: !ownOrigin });
+            return;
+          }
+          callback({});
+          return;
+        }
         const allowed =
           !!entry &&
           !entry.closed &&
@@ -510,6 +539,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       const partitionViews = partitionEntries(name);
       ready = startAppNetworkGuard({
         ...dependencies.network,
+        allowInternet: !visitorPartitions.has(name),
         ownPort: (port) =>
           [...partitionViews.values()].some(
             (entry) =>
@@ -840,8 +870,10 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       if (input.on && !live) {
         if (!entry.guest || !(await liveReloadable(entry, operation.workspace)))
           throw Error(LIVE_RELOAD_UNAVAILABLE);
-        if (entry.closed || entry.live)
-          return { kind: "liveReload", viewId: input.viewId, on: input.on };
+        operation.assertCurrent();
+        if (entry.closed || !entry.guest || entry.guest.isDestroyed())
+          throw Error("Open this app before turning on live reload.");
+        if (entry.live) return { kind: "liveReload", viewId: input.viewId, on: input.on };
         entry.live = { inputs: new Set(), running: false, again: false };
         void rebuild(entry, entry.live);
       } else if (!input.on && live) {
@@ -891,7 +923,13 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           : [];
         if (otherCloses.length > 0) {
           await Promise.allSettled(otherCloses);
-          operation.assertCurrent();
+          try {
+            operation.assertCurrent();
+          } catch (error) {
+            if (keepVisitorSession)
+              dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
+            throw error;
+          }
           if (pendingByView.get(key) !== pending) {
             if (keepVisitorSession)
               dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
@@ -942,9 +980,6 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           return { kind: "unapproved", viewId: input.viewId };
         }
         const { publicationId } = active;
-        entry.partition = appViewPartition(input.workspaceId, input.appRoot, active.versionId);
-        // The app's session opens no connection until the guard holds it.
-        await guardPartition(entry.partition);
         const focusedPress = () =>
           !entry.closed && window.isFocused() && entry.guest?.isFocused() && recentlyPressed(entry);
         // A press comes after this open's operation ends, when its workspace can no longer be read. Main checks
@@ -958,7 +993,10 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         if (entry.closed) throw Error("This app tab closed. Open the app again.");
         // Only where live reload runs: the owner's own personal workspace without other editors.
         const visitors = liveReload && active.signIn === true;
-        const visitor = visitors ? input.visitor : undefined;
+        if (input.visitor !== undefined && !visitors) {
+          throw Error(LIVE_RELOAD_UNAVAILABLE);
+        }
+        const visitor = input.visitor;
         if (visitor) {
           entry.visitorSessionId ??= randomUUID();
         } else if (entry.visitorSessionId) {
@@ -966,6 +1004,17 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           entry.visitorSessionId = undefined;
           dependencies.releaseVisitorPreview?.(entry.workspaceId, staleSession);
         }
+        entry.partition = appViewPartition(
+          input.workspaceId,
+          input.appRoot,
+          active.versionId,
+          Boolean(visitor),
+        );
+        if (visitor) visitorPartitions.add(entry.partition);
+        // The app's session opens no connection until the guard holds it.
+        await guardPartition(entry.partition);
+        operation.assertCurrent();
+        if (entry.closed) throw Error("This app tab closed. Open the app again.");
         const actions: AppLaunchActions = {
           onNotice: (notice) =>
             emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
@@ -1081,7 +1130,11 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         if (error instanceof LocalAppNeedsApprovalError)
           return { kind: "unapproved", viewId: input.viewId };
         if (error instanceof CollectionsRefusalError) throw error;
-        if (error instanceof Error && error.message.includes(APP_VIEW_LIMIT)) throw error;
+        if (
+          error instanceof Error &&
+          (error.message.includes(APP_VIEW_LIMIT) || error.message === LIVE_RELOAD_UNAVAILABLE)
+        )
+          throw error;
         throw Error("dohc could not open this app. Review its approval and try again.", {
           cause: error,
         });

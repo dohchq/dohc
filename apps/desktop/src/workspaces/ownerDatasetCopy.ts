@@ -690,7 +690,10 @@ export async function createOwnerDatasetCopy(
       signal: AbortSignal,
       saveOptions?: { allowSubsetOnly?: boolean },
     ) => offlineWrites.save(tableId, entries, signal, saveOptions),
-    /** A verified local SQLite snapshot + approved revision sources for isolated in-memory visitor preview. */
+    /**
+     * Strictly local verified snapshot + approved revision sources for isolated visitor preview.
+     * Never initiates a network sync or touches the relay; returns null if the local copy isn't warm.
+     */
     async previewSeed(input: {
       revision: number;
       revisionSha256: string;
@@ -701,17 +704,34 @@ export async function createOwnerDatasetCopy(
       schemaSql: string;
       operationSource: string;
     } | null> {
-      if (input.signal.aborted) return null;
-      let dataset = ready(input, 0);
-      if (!dataset) {
-        await update();
-        if (input.signal.aborted) return null;
-        dataset = ready(input, 0);
+      if (
+        input.signal.aborted ||
+        closing ||
+        denied ||
+        slow ||
+        archived !== null ||
+        collectionFileMissing ||
+        catchUps > 0
+      )
+        return null;
+      const saved = replica.state();
+      if (
+        !saved ||
+        saved.cursor.revision < minRevision ||
+        saved.cursor.approvedRevisionHash !== input.revisionSha256 ||
+        saved.checkpoint.cursor.approvedRevisionHash !== input.revisionSha256
+      )
+        return null;
+      let snap: Awaited<ReturnType<typeof replica.snapshot>>;
+      try {
+        snap = await replica.snapshot(input.signal);
+      } catch (error) {
+        if (input.signal.aborted) throw error;
+        return null;
       }
-      if (!dataset) return null;
-      const snap = await replica.snapshot(input.signal);
       if (
         !snap ||
+        snap.cursor.revision < minRevision ||
         snap.cursor.approvedRevisionHash !== input.revisionSha256 ||
         snap.checkpoint.cursor.approvedRevisionHash !== input.revisionSha256
       )

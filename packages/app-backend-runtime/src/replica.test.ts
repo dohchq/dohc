@@ -501,7 +501,7 @@ it("returns verified snapshot bytes for preview seeding and fails closed if tamp
   expect(snap!.checkpoint.source).toBeTruthy();
   expect(snap!.bytes.byteLength).toBeGreaterThan(0);
 
-  // Tampering the on-disk snapshot invalidates the hash check and returns null.
+  // Tampering the on-disk snapshot invalidates the hash check and rejects.
   const replicaDir = join(f.directory, "copy");
   const snapshotName = (await readdir(replicaDir)).find((name) => name.endsWith(".sqlite"))!;
   await writeFile(join(replicaDir, snapshotName), Buffer.from("corrupted"));

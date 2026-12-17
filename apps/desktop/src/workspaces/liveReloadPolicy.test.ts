@@ -70,22 +70,72 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
         credentials: ownerCreds,
         normalizeServerUrl,
         roster: viewOnlyRoster,
+        rosterFreshness: "fresh",
       }),
     ).toBe(true);
   });
 
-  it("allows a paused-sync personal workspace when solo", () => {
+  it("allows a paused-sync personal workspace when signed in as its owner on the same server", () => {
     expect(
       isSoloPersonalLiveReloadAllowed({
         entry: baseEntry({
           pausedRemote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
         }),
         joinedThroughServer: false,
-        credentials: null,
+        credentials: ownerCreds,
         normalizeServerUrl,
         roster: soloRoster,
       }),
     ).toBe(true);
+  });
+
+  it("blocks synced workspaces when roster freshness is stale or unknown, or when former editors exist", () => {
+    const synced = baseEntry({
+      remote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
+    });
+    expect(
+      isSoloPersonalLiveReloadAllowed({
+        entry: synced,
+        joinedThroughServer: false,
+        credentials: ownerCreds,
+        normalizeServerUrl,
+        roster: soloRoster,
+        rosterFreshness: "stale",
+      }),
+    ).toBe(false);
+    expect(
+      isSoloPersonalLiveReloadAllowed({
+        entry: synced,
+        joinedThroughServer: false,
+        credentials: ownerCreds,
+        normalizeServerUrl,
+        roster: soloRoster,
+        rosterFreshness: "unknown",
+      }),
+    ).toBe(false);
+    expect(
+      isSoloPersonalLiveReloadAllowed({
+        entry: synced,
+        joinedThroughServer: false,
+        credentials: ownerCreds,
+        normalizeServerUrl,
+        roster: {
+          kind: "owner",
+          ownerUserId: "u-owner",
+          grants: [],
+          formerEditors: [
+            {
+              grantId: "g-old",
+              holder: "person",
+              label: "old@example.com",
+              files: { paths: [], versionId: null },
+              generation: 1,
+            },
+          ],
+        } as unknown as ReachRoster,
+        rosterFreshness: "fresh",
+      }),
+    ).toBe(false);
   });
 
   it("blocks joined workspaces even when registry kind is personal", () => {
@@ -170,14 +220,33 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
     ).toBe(false);
   });
 
-  it("blocks paused-sync workspaces when signed into a different account", () => {
+  it("blocks paused-sync workspaces when signed out, on a different account, or on a different server", () => {
+    const paused = baseEntry({
+      pausedRemote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
+    });
     expect(
       isSoloPersonalLiveReloadAllowed({
-        entry: baseEntry({
-          pausedRemote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
-        }),
+        entry: paused,
+        joinedThroughServer: false,
+        credentials: null,
+        normalizeServerUrl,
+        roster: soloRoster,
+      }),
+    ).toBe(false);
+    expect(
+      isSoloPersonalLiveReloadAllowed({
+        entry: paused,
         joinedThroughServer: false,
         credentials: { userId: "u-other", serverUrl: "https://sync.example" },
+        normalizeServerUrl,
+        roster: soloRoster,
+      }),
+    ).toBe(false);
+    expect(
+      isSoloPersonalLiveReloadAllowed({
+        entry: paused,
+        joinedThroughServer: false,
+        credentials: { userId: "u-owner", serverUrl: "https://other.example" },
         normalizeServerUrl,
         roster: soloRoster,
       }),

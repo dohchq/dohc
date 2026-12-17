@@ -18,6 +18,7 @@ import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
 import { type AppLaunchActions } from "../workspaces/localAppLaunch";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
+import { appNetworkDestination } from "../security/appNetworkGuard";
 import {
   appFileInside,
   appFilePath,
@@ -470,13 +471,11 @@ it("runs a sign-in app as a link's visitor only in the owner's tab where live re
     })) as { visitors: boolean };
     return { visitors: opened.visitors, actions: f.launches.at(-1)!.actions };
   };
-  // A workspace that syncs, or a tab beside the editor, runs the app as the owner.
-  const synced = await open("synced", "a");
+  // A workspace where live reload is disallowed, or a tab beside the editor, refuses visitor preview instead of silently launching as owner.
+  await expect(open("synced", "a")).rejects.toThrow(/without other editors/);
   allowed = true;
-  for (const opened of [synced, await open("side", "a", false)]) {
-    expect(opened.visitors).toBe(false);
-    expect(opened.actions.visitor).toBeUndefined();
-  }
+  await expect(open("side", "a", false)).rejects.toThrow(/without other editors/);
+  expect(f.launches).toHaveLength(0);
   const { visitors, actions } = await open("tab", "b");
   expect(visitors).toBe(true);
   expect(actions.visitor?.user).toEqual({ appUserId: "preview-b", email: "visitor-b@example.com" });
@@ -495,12 +494,20 @@ it("runs a sign-in app as a link's visitor only in the owner's tab where live re
     visitor: "signedOut",
   });
   expect((await open("out", "signedOut")).actions.visitor?.user).toBeNull();
-  // An app that doesn't let visitors sign in runs as the owner.
+  // An app that doesn't let visitors sign in refuses visitor preview, and runs as owner only without visitor.
   f.activePublication.mockResolvedValue({ publicationId: "approved", versionId: "main" });
-  const owner = await open("owner", "a");
-  expect(owner.visitors).toBe(false);
-  expect(owner.actions.visitor).toBeUndefined();
-  expect(owner.actions.workSummary).toBe(true);
+  await expect(open("owner", "a")).rejects.toThrow(/without other editors/);
+  const ownerOpened = (await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "owner",
+    colorScheme: "dark",
+    inEditorTab: true,
+  })) as { visitors: boolean };
+  expect(ownerOpened.visitors).toBe(false);
+  expect(f.launches.at(-1)!.actions.visitor).toBeUndefined();
+  expect(f.launches.at(-1)!.actions.workSummary).toBe(true);
 });
 
 it("asks the agent on one click, Enter or Space in a focused app, never on an arrow key", async () => {
@@ -1162,17 +1169,66 @@ it("keeps a Canvas widget's visitor preview session across visitor switches and 
     { workspaceId: "w", sessionId: secondSession! },
   ]);
 
-  // Once liveReloadAllowed turns false (e.g. an editor joined), opening with visitor falls back to owner without visitor access.
+  // Once liveReloadAllowed turns false (e.g. an editor joined), requesting visitor preview refuses instead of silently opening as owner.
   allowed = false;
-  const blocked = (await f.invoke({
+  const launchesBeforeRefusal = f.launches.length;
+  await expect(
+    f.invoke({
+      action: "open",
+      workspaceId: "w",
+      appRoot: "app",
+      viewId: "cv-1",
+      canvasPlacementId: "card-1",
+      colorScheme: "light",
+      visitor: "a",
+    }),
+  ).rejects.toThrow(/without other editors/);
+  expect(f.launches).toHaveLength(launchesBeforeRefusal);
+
+  // Visitor preview uses its own network-isolated partition and blocks external subresource requests & internet egress.
+  allowed = true;
+  const visitorOpened = (await f.invoke({
     action: "open",
     workspaceId: "w",
-    appRoot: "app",
-    viewId: "cv-1",
-    canvasPlacementId: "card-1",
+    appRoot: "app-net",
+    viewId: "cv-net",
+    canvasPlacementId: "card-net",
     colorScheme: "light",
     visitor: "a",
-  })) as { kind: "opened"; liveReload: boolean; visitors: boolean };
-  expect(blocked).toMatchObject({ kind: "opened", liveReload: false, visitors: false });
-  expect(f.launches.at(-1)!.actions.visitor).toBeUndefined();
+  })) as { kind: "opened"; url: string; partition: string };
+  expect(visitorOpened.partition).toBe(appViewPartition("w", "app-net", "main", true));
+  expect(visitorOpened.partition).not.toBe(appViewPartition("w", "app-net", "main", false));
+  const beforeRequest = f.isolated.webRequest.onBeforeRequest.mock.calls.at(-1)?.[0] as
+    | ((
+        details: { resourceType: string; url: string; webContentsId?: number },
+        cb: (res: { cancel?: boolean }) => void,
+      ) => void)
+    | undefined;
+  expect(beforeRequest).toBeDefined();
+  const visitorLaunch = f.launches.at(-1)!;
+  const visitorOrigin = new URL(visitorLaunch.url).origin;
+  const checkReq = (url: string) => {
+    let result: { cancel?: boolean } | undefined;
+    beforeRequest!({ resourceType: "xhr", url }, (res) => {
+      result = res;
+    });
+    return result;
+  };
+  expect(checkReq("https://example.com/leak")).toEqual({ cancel: true });
+  expect(checkReq("data:text/plain;base64,SGk=")).toEqual({});
+  // Network guard with allowInternet: false permits only the app's own loopback port.
+  const ownPort = Number(new URL(visitorOrigin).port);
+  expect(
+    await appNetworkDestination("example.com", 443, {
+      ownPort: (port) => port === ownPort,
+      allowInternet: false,
+      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    }),
+  ).toBeNull();
+  expect(
+    await appNetworkDestination("127.0.0.1", ownPort, {
+      ownPort: (port) => port === ownPort,
+      allowInternet: false,
+    }),
+  ).toEqual([{ address: "127.0.0.1", family: 4 }]);
 });

@@ -283,12 +283,14 @@ services, work summary, agent, or Collection revision doesn't run, and the view
 asks for review. Nothing is saved. Phones, share links, and other views keep the
 approved app, and turning live reload off returns the view to it.
 
-Visitor preview runs under the same solo-personal-workspace gate. On synced
-homes, visitor preview runs against an isolated local in-memory copy seeded from
-the owner's verified Collection replica (scoped to that view's preview session
-and disposed when exiting preview or closing the view), refuses outside calls,
-and isolates change events so preview writes and state never reach the relay or
-collaborators.
+Visitor preview runs under the same solo-personal-workspace gate, in its own
+network-isolated app partition whose session and proxy block all requests
+outside the local launch server. On synced homes, visitor preview seeds strictly
+locally from the owner's verified Collection replica without contacting the
+relay, evaluates requests in a disposable per-session copy through the sandboxed
+app runtime (never saved to the workspace, local Collection store, or relay),
+refuses declared outside calls, and isolates change events so preview writes and
+state never reach the relay or collaborators.
 
 Collection-create responses are ordinary shared files. Anyone with the share can
 read every response field, including fields outside `readFields`.
@@ -788,12 +790,17 @@ See the [relay sign-in tests](../../services/sync-relay/src/datasetRoutes.test.t
 and the [launch tests](../../services/share-web/src/appLaunch.test.ts).
 
 The owner can preview such an app that uses a Collection's actions as a link's
-visitor on their own computer, in a workspace that doesn't sync, so no other
-person's sign-in or records are there. Main runs the app as a link caller with
-a fixed test visitor's `appUserId`. The app gets the link's actions, no
-owner-only outside calls, and none of the owner's tab actions. Only the owner's
-View as choice or the app's own pressed Sign in or Sign out changes the visitor.
-See the [preview tests](../../apps/desktop/src/workspaces/localDatasetApps.test.ts).
+visitor on their own computer, in their own solo personal workspace (unsynced,
+paused-sync, or solo synced with no current or former editors verified against
+the relay roster), so no other person's sign-in or records are exposed. Main
+runs the app in a visitor-isolated network partition as a link caller with a
+fixed test visitor's `appUserId`. The app gets the link's actions, no outside
+calls or direct internet requests, and none of the owner's tab actions. On
+synced homes, preview runs against a disposable local copy seeded strictly from
+the owner's verified Collection replica without contacting the relay. Only the
+owner's View as choice or the app's own pressed Sign in or Sign out changes the
+visitor. See the [preview tests](../../apps/desktop/src/workspaces/localDatasetApps.test.ts)
+and [synced preview tests](../../apps/desktop/src/workspaces/serverDatasetApps.test.ts).
 
 ## Share history needs Edit
 

@@ -12297,20 +12297,28 @@ function registerIpcHandlers(): AgentDoors {
   });
   // Only in the owner's own personal workspace without other editors, so no one else's change runs unreviewed with the owner's access.
   const liveReloadAllowed = async (workspaceId: string): Promise<boolean> => {
-    const entry = findWorkspace(workspaceId);
-    if (!entry) return false;
-    const joined = await joinedThroughServer(entry.rootPath);
-    if (entry.remote || entry.pausedRemote) {
-      await warmCredentialCache().catch(() => undefined);
+    try {
+      const initial = findWorkspace(workspaceId);
+      if (!initial) return false;
+      const joined = await joinedThroughServer(initial.rootPath);
+      if (initial.remote || initial.pausedRemote) {
+        await warmCredentialCache().catch(() => undefined);
+      }
+      const roster = await shareRosters.forRun(workspaceId);
+      const latest = findWorkspace(workspaceId);
+      if (!latest || latest.rootPath !== initial.rootPath) return false;
+      const { freshness } = shareRosters.observation(workspaceId);
+      return isSoloPersonalLiveReloadAllowed({
+        entry: latest,
+        joinedThroughServer: joined,
+        credentials: cachedCredentials,
+        normalizeServerUrl,
+        roster,
+        rosterFreshness: freshness,
+      });
+    } catch {
+      return false;
     }
-    const roster = await shareRosters.forRun(workspaceId);
-    return isSoloPersonalLiveReloadAllowed({
-      entry,
-      joinedThroughServer: joined,
-      credentials: cachedCredentials,
-      normalizeServerUrl,
-      roster,
-    });
   };
   const appNetwork =
     process.env.DOHC_DESKTOP_TEST === "1" && !app.isPackaged

@@ -16,7 +16,11 @@ import { markDatasetServerNotFound } from "../ipc/errorWords";
 import { compileClosedApp } from "./closedAppCompiler";
 import { generateDatasetFormSources } from "./datasetFormGenerator";
 import { createLocalDatasetHost } from "./localDatasetHost";
-import { createLocalAppLaunchHost, LocalAppUnavailableError } from "./localAppLaunch";
+import {
+  createLocalAppLaunchHost,
+  LocalAppConflictError,
+  LocalAppUnavailableError,
+} from "./localAppLaunch";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
 import { sendCollectionsUp } from "./collectionMove";
 import { createServerCollectionsTransport, type ServerOwnerDatasetCopy } from "./serverDatasetApps";
@@ -1130,6 +1134,16 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
         readOnly: true,
         fieldIds: [id(24), id(25)],
       },
+      {
+        operationId: id(29),
+        name: "readReceipt",
+        label: "Read receipt",
+        kind: "read",
+        tableId: id(22),
+        access: "link",
+        readOnly: true,
+        fieldIds: [id(24)],
+      },
     ],
   };
   const previewSchemaSql =
@@ -1146,6 +1160,9 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
     },
     allOrders(ctx){
       return ctx.db.query('SELECT item,who FROM orders ORDER BY id');
+    },
+    readReceipt(ctx,input){
+      return input.wrap ? { wrapped: input.fileId } : { fileId: input.fileId };
     }
   };`;
   const previewRevision = describeDatasetRevision({
@@ -1182,7 +1199,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
           orders: {
             kind: "dataset",
             datasetPath: "orders/dataset.json",
-            operations: ["place", "mine", "allOrders"],
+            operations: ["place", "mine", "allOrders", "readReceipt"],
           },
         },
         external: {
@@ -1396,6 +1413,138 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
       visitorA,
     ),
   ).rejects.toMatchObject({ refusal: { code: "external_unavailable" } });
+
+  // Pending attempts work locally, and resume detects committed writes.
+  const savedAttempt = (await host.apps.request(
+    published.publicationId,
+    "attempt",
+    {
+      authorityRevision: published.authorityRevision,
+      operation: "place",
+      dataset: "orders",
+      action: "save",
+      idempotencyKey: "attempt-1",
+      input: { item: "Attempt Matcha" },
+    },
+    undefined,
+    false,
+    visitorA,
+  )) as { attempt: { token: string; idempotencyKey: string } };
+  expect(savedAttempt.attempt.idempotencyKey).toBe("attempt-1");
+  await host.apps.request(
+    published.publicationId,
+    "invoke",
+    {
+      authorityRevision: published.authorityRevision,
+      operation: "place",
+      idempotencyKey: "attempt-1",
+      input: { item: "Attempt Matcha" },
+      dataset: "orders",
+    },
+    undefined,
+    false,
+    visitorA,
+  );
+  expect(
+    await host.apps.request(
+      published.publicationId,
+      "attempt",
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "place",
+        dataset: "orders",
+        action: "resume",
+      },
+      undefined,
+      false,
+      visitorA,
+    ),
+  ).toEqual({ attempt: null, committedToken: savedAttempt.attempt.token });
+
+  // Upload idempotency, conflict check, strict single-key file read, and referenced-only attachments.
+  const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+  const uploaded = (await host.apps.request(
+    published.publicationId,
+    "upload",
+    {
+      authorityRevision: published.authorityRevision,
+      idempotencyKey: "up-1",
+      name: "receipt.png",
+      contentType: "image/png",
+      byteLength: pngBytes.byteLength,
+      dataset: "orders",
+      bytes: pngBytes,
+    },
+    undefined,
+    false,
+    visitorA,
+  )) as { file: { fileId: string } };
+  // Identical retry replays the same fileId; different payload rejects with conflict.
+  expect(
+    await host.apps.request(
+      published.publicationId,
+      "upload",
+      {
+        authorityRevision: published.authorityRevision,
+        idempotencyKey: "up-1",
+        name: "receipt.png",
+        contentType: "image/png",
+        byteLength: pngBytes.byteLength,
+        dataset: "orders",
+        bytes: pngBytes,
+      },
+      undefined,
+      false,
+      visitorA,
+    ),
+  ).toEqual(uploaded);
+  await expect(
+    host.apps.request(
+      published.publicationId,
+      "upload",
+      {
+        authorityRevision: published.authorityRevision,
+        idempotencyKey: "up-1",
+        name: "other.png",
+        contentType: "image/png",
+        byteLength: pngBytes.byteLength,
+        dataset: "orders",
+        bytes: pngBytes,
+      },
+      undefined,
+      false,
+      visitorA,
+    ),
+  ).rejects.toBeInstanceOf(LocalAppConflictError);
+  // Strict single-key { fileId } check matches the real share-link runtime.
+  await expect(
+    host.apps.readBrowserFile(
+      published.publicationId,
+      {
+        authorityRevision: published.authorityRevision,
+        fileId: uploaded.file.fileId,
+        operation: "readReceipt",
+        input: { fileId: uploaded.file.fileId, wrap: true },
+        dataset: "orders",
+      },
+      undefined,
+      visitorA,
+    ),
+  ).rejects.toThrow("does not grant access");
+  expect(
+    await host.apps.readBrowserFile(
+      published.publicationId,
+      {
+        authorityRevision: published.authorityRevision,
+        fileId: uploaded.file.fileId,
+        operation: "readReceipt",
+        input: { fileId: uploaded.file.fileId, wrap: false },
+        dataset: "orders",
+      },
+      undefined,
+      visitorA,
+    ),
+  ).toMatchObject({ file: uploaded.file });
 
   // Zero network trips reached the relay during the entire visitor preview session.
   expect(f.trips).toEqual([]);
