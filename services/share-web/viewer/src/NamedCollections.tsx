@@ -1,5 +1,6 @@
 import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typed-number";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { fetchShareWeb } from "./apiVersion";
 import { Icon } from "./icons";
 import { namedRequest } from "./namedRecipient";
 import "./namedCollections.css";
@@ -102,6 +103,7 @@ const EDITORS = new Set([
   "select",
   "multi-select",
   "relation",
+  "attachment",
 ]);
 const NOTICES: Record<string, string> = {
   uncertain: "dohc could not confirm the save. Try again to send the same change.",
@@ -128,6 +130,104 @@ async function call(
   if (value?.ok !== true || !value.result || typeof value.result !== "object")
     throw Error("Unavailable");
   return value.result as Record<string, unknown>;
+}
+
+async function uploadAttachment(
+  target: CollectionTarget,
+  meta: {
+    datasetId: string;
+    tableId: string;
+    fieldId: string;
+    revision: number;
+    revisionSha256: string;
+    idempotencyKey: string;
+  },
+  file: File,
+  signal: AbortSignal,
+): Promise<
+  { fileId: string } | { rulesChanged: true } | { refused: { code: string; message: string } }
+> {
+  const response = await fetchShareWeb("/api/named/collection-attachment/upload", {
+    method: "POST",
+    credentials: "same-origin",
+    signal,
+    headers: {
+      "x-dohc-collection-target": JSON.stringify(target),
+      "x-dohc-app-meta": encodeURIComponent(
+        JSON.stringify({
+          ...meta,
+          name: file.name || "attachment",
+          contentType: file.type || "application/octet-stream",
+          byteLength: file.size,
+        }),
+      ),
+      "content-type": "application/octet-stream",
+    },
+    body: file,
+  });
+  const body = (await response.json().catch(() => null)) as {
+    ok?: unknown;
+    result?: {
+      file?: { fileId?: unknown; name?: unknown };
+      rulesChanged?: unknown;
+      refused?: { code?: unknown; message?: unknown };
+    };
+    code?: unknown;
+    message?: unknown;
+  } | null;
+  if (response.ok && body?.ok === true && body.result) {
+    if (body.result.rulesChanged === true) return { rulesChanged: true };
+    if (typeof body.result.file?.fileId === "string") return { fileId: body.result.file.fileId };
+    if (
+      body.result.refused &&
+      typeof body.result.refused.code === "string" &&
+      typeof body.result.refused.message === "string"
+    ) {
+      return {
+        refused: { code: body.result.refused.code, message: body.result.refused.message },
+      };
+    }
+  }
+  if (body && typeof body.code === "string" && typeof body.message === "string") {
+    return { refused: { code: body.code, message: body.message } };
+  }
+  throw Error("Upload failed");
+}
+
+async function downloadAttachment(
+  target: CollectionTarget,
+  args: {
+    datasetId: string;
+    tableId: string;
+    recordId: string | number;
+    fieldId: string;
+    fileId: string;
+  },
+  filename: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const response = await fetchShareWeb("/api/named/collection-attachment/read", {
+    method: "POST",
+    credentials: "same-origin",
+    signal,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...target, ...args }),
+  });
+  if (!response.ok) throw Error("Download failed");
+  const blob = await response.blob();
+  signal.throwIfAborted();
+  const url = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  } finally {
+    // Delay revocation slightly so Safari/Firefox can start reading the blob URL.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 
 function shown(
@@ -463,9 +563,14 @@ export function CollectionTable(props: {
     [creating, setCreating] = useState<Creating | null>(null),
     [deleting, setDeleting] = useState<Deleting | null>(null),
     [tableNotice, setTableNotice] = useState<string | null>(null),
+    [uploadingField, setUploadingField] = useState<string | null>(null),
+    [uploadError, setUploadError] = useState<Record<string, string>>({}),
+    [downloadingCell, setDownloadingCell] = useState<string | null>(null),
     [saved, setSaved] = useState<Saved | null>(null);
   const reads = useRef<AbortController | null>(null),
     writes = useRef<AbortController | null>(null),
+    uploads = useRef<AbortController | null>(null),
+    downloads = useRef<AbortController | null>(null),
     cells = useRef(new Map<string, HTMLButtonElement>()),
     refocus = useRef<string | null>(null);
   const table = described?.tables.find((table) => table.tableId === tableId);
@@ -522,17 +627,33 @@ export function CollectionTable(props: {
     }
   };
 
+  const cancelUploads = () => {
+    uploads.current?.abort();
+    uploads.current = null;
+    setUploadingField(null);
+    setUploadError({});
+  };
+
   useEffect(() => {
     writes.current?.abort();
+    uploads.current?.abort();
+    uploads.current = null;
+    downloads.current?.abort();
+    downloads.current = null;
     setEditing(null);
     setCreating(null);
     setDeleting(null);
     setTableNotice(null);
+    setUploadingField(null);
+    setUploadError({});
+    setDownloadingCell(null);
     setSaved(null);
     void load();
     return () => {
       reads.current?.abort();
       writes.current?.abort();
+      uploads.current?.abort();
+      downloads.current?.abort();
     };
   }, [key, collection.datasetId]);
 
@@ -547,7 +668,7 @@ export function CollectionTable(props: {
       !draftsEqual(toDraft(editField, editRow.values[editField.fieldId]), editing.draft));
   const createDirty = creating !== null;
   const deleteDirty = deleting?.saving === true;
-  const dirty = editDirty || createDirty || deleteDirty;
+  const dirty = editDirty || createDirty || deleteDirty || uploadingField !== null;
 
   useEffect(() => {
     props.onDirty(dirty);
@@ -560,6 +681,7 @@ export function CollectionTable(props: {
   }, [editing]);
 
   const close = () => {
+    cancelUploads();
     if (editing) refocus.current = `${editing.rowId}:${editing.fieldId}`;
     setEditing(null);
   };
@@ -906,6 +1028,96 @@ export function CollectionTable(props: {
         </div>
       );
     }
+    if (field.type === "attachment" && table && described) {
+      const currentFileId = typeof draft === "string" && draft !== "" ? draft : null;
+      const busy = Boolean(options?.disabled) || uploadingField !== null;
+      const fieldError = uploadError[field.fieldId];
+      return (
+        <div className="named-attachment-input">
+          <input
+            type="file"
+            aria-label={label}
+            disabled={busy}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (!file || uploadingField !== null) return;
+              uploads.current?.abort();
+              const controller = (uploads.current = new AbortController());
+              setUploadingField(field.fieldId);
+              setUploadError((current) => {
+                const next = { ...current };
+                delete next[field.fieldId];
+                return next;
+              });
+              void uploadAttachment(
+                target,
+                {
+                  datasetId: collection.datasetId,
+                  tableId: table.tableId,
+                  fieldId: field.fieldId,
+                  revision: described.revision,
+                  revisionSha256: described.revisionSha256,
+                  idempotencyKey: crypto.randomUUID(),
+                },
+                file,
+                controller.signal,
+              )
+                .then((res) => {
+                  if (controller.signal.aborted || uploads.current !== controller) return;
+                  if ("fileId" in res) {
+                    setFiles((current) => ({
+                      ...current,
+                      [res.fileId]: file.name || "attachment",
+                    }));
+                    onChange(res.fileId);
+                  } else if ("rulesChanged" in res) {
+                    setUploadError((current) => ({
+                      ...current,
+                      [field.fieldId]: "The Collection's rules changed. Try uploading again.",
+                    }));
+                    void load();
+                  } else {
+                    setUploadError((current) => ({
+                      ...current,
+                      [field.fieldId]: res.refused.message,
+                    }));
+                  }
+                })
+                .catch(() => {
+                  if (!controller.signal.aborted && uploads.current === controller) {
+                    setUploadError((current) => ({
+                      ...current,
+                      [field.fieldId]: `dohc could not upload ${file.name || "that file"}. Try again.`,
+                    }));
+                  }
+                })
+                .finally(() => {
+                  if (uploads.current === controller) {
+                    uploads.current = null;
+                    setUploadingField(null);
+                  }
+                });
+            }}
+          />
+          {uploadingField === field.fieldId && <span role="status">Uploading…</span>}
+          {currentFileId && (
+            <span className="named-attachment-current">
+              <span>{files[currentFileId] ?? "Attached file"}</span>
+              <button
+                type="button"
+                className="named-link"
+                disabled={busy}
+                onClick={() => onChange("")}
+              >
+                Remove
+              </button>
+            </span>
+          )}
+          {fieldError && <p role="alert">{fieldError}</p>}
+        </div>
+      );
+    }
     if (field.type === "relation" && table) {
       return (
         <RelationPicker
@@ -953,7 +1165,11 @@ export function CollectionTable(props: {
 
   const editor = (field: Field, row: Row, edit: Editing) => {
     const set = (draft: DraftValue) =>
-      !edit.saving && setEditing({ ...edit, draft, notice: undefined });
+      setEditing((current) =>
+        current && !current.saving && current.rowId === row.id && current.fieldId === field.fieldId
+          ? { ...current, draft, notice: undefined }
+          : current,
+      );
     const keys = (event: KeyboardEvent<HTMLFormElement>) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -984,7 +1200,11 @@ export function CollectionTable(props: {
           autoFocus: true,
           disabled: edit.saving,
         })}
-        <button type="submit" className="handoff-button primary" disabled={edit.saving}>
+        <button
+          type="submit"
+          className="handoff-button primary"
+          disabled={edit.saving || uploadingField !== null}
+        >
           {edit.saving ? "Saving…" : edit.notice === "uncertain" ? "Try again" : "Save"}
         </button>
         <button
@@ -1019,6 +1239,7 @@ export function CollectionTable(props: {
             value={tableId ?? ""}
             disabled={dirty}
             onChange={(event) => {
+              cancelUploads();
               setSaved(null);
               setEditing(null);
               setCreating(null);
@@ -1039,6 +1260,7 @@ export function CollectionTable(props: {
             className="handoff-button primary"
             disabled={dirty || hasUnsupportedRequiredCreate}
             onClick={() => {
+              cancelUploads();
               setSaved(null);
               setTableNotice(null);
               setEditing(null);
@@ -1082,26 +1304,35 @@ export function CollectionTable(props: {
                 creating.drafts[field.fieldId] ?? "",
                 field.name,
                 (next) =>
-                  !creating.saving &&
-                  !creating.uncertain &&
-                  setCreating({
-                    ...creating,
-                    notice: undefined,
-                    drafts: { ...creating.drafts, [field.fieldId]: next },
-                  }),
+                  setCreating((current) =>
+                    current && !current.saving && !current.uncertain
+                      ? {
+                          ...current,
+                          notice: undefined,
+                          drafts: { ...current.drafts, [field.fieldId]: next },
+                        }
+                      : current,
+                  ),
                 { autoFocus: index === 0, disabled: creating.saving || creating.uncertain },
               )}
             </div>
           ))}
           <div className="named-create-actions">
-            <button type="submit" className="handoff-button primary" disabled={creating.saving}>
+            <button
+              type="submit"
+              className="handoff-button primary"
+              disabled={creating.saving || uploadingField !== null}
+            >
               {creating.saving ? "Saving…" : creating.uncertain ? "Try again" : "Save record"}
             </button>
             <button
               type="button"
               className="handoff-button secondary"
               disabled={creating.saving}
-              onClick={() => setCreating(null)}
+              onClick={() => {
+                cancelUploads();
+                setCreating(null);
+              }}
             >
               Cancel
             </button>
@@ -1152,32 +1383,94 @@ export function CollectionTable(props: {
                 <tr key={row.id}>
                   {table.fields.map((field) => {
                     const at = `${row.id}:${field.fieldId}`,
-                      text = shown(row.values[field.fieldId], field, files, relations);
+                      rawValue = row.values[field.fieldId],
+                      attachmentFileId =
+                        field.type === "attachment" && typeof rawValue === "string"
+                          ? rawValue
+                          : null,
+                      text = shown(rawValue, field, files, relations);
+                    const triggerDownload = () => {
+                      if (!attachmentFileId || downloadingCell !== null) return;
+                      downloads.current?.abort();
+                      const controller = (downloads.current = new AbortController());
+                      setTableNotice(null);
+                      setDownloadingCell(at);
+                      const filename = files[attachmentFileId] ?? "attachment";
+                      void downloadAttachment(
+                        target,
+                        {
+                          datasetId: collection.datasetId,
+                          tableId: table.tableId,
+                          recordId: row.id,
+                          fieldId: field.fieldId,
+                          fileId: attachmentFileId,
+                        },
+                        filename,
+                        controller.signal,
+                      )
+                        .catch(() => {
+                          if (!controller.signal.aborted && downloads.current === controller) {
+                            setTableNotice(`dohc could not download ${filename}. Try again.`);
+                          }
+                        })
+                        .finally(() => {
+                          if (downloads.current === controller) {
+                            downloads.current = null;
+                            setDownloadingCell(null);
+                          }
+                        });
+                    };
                     return (
                       <td key={field.fieldId}>
                         {editing?.rowId === row.id && editing.fieldId === field.fieldId ? (
                           editor(field, row, editing)
                         ) : field.editable && EDITORS.has(field.type) ? (
-                          <button
-                            ref={(cell) =>
-                              void (cell ? cells.current.set(at, cell) : cells.current.delete(at))
-                            }
-                            className="named-cell"
-                            aria-label={`Edit ${field.name}: ${text || "empty"}`}
-                            disabled={dirty}
-                            onClick={() => {
-                              setSaved(null);
-                              setDeleting(null);
-                              setEditing({
-                                rowId: row.id,
-                                fieldId: field.fieldId,
-                                version: row.version,
-                                draft: toDraft(field, row.values[field.fieldId]),
-                              });
-                            }}
-                          >
-                            {text}
-                          </button>
+                          <div className={attachmentFileId ? "named-attachment-cell" : undefined}>
+                            <button
+                              ref={(cell) =>
+                                void (cell ? cells.current.set(at, cell) : cells.current.delete(at))
+                              }
+                              className="named-cell"
+                              aria-label={`Edit ${field.name}: ${text || "empty"}`}
+                              disabled={dirty}
+                              onClick={() => {
+                                cancelUploads();
+                                setSaved(null);
+                                setTableNotice(null);
+                                setDeleting(null);
+                                setEditing({
+                                  rowId: row.id,
+                                  fieldId: field.fieldId,
+                                  version: row.version,
+                                  draft: toDraft(field, rawValue),
+                                });
+                              }}
+                            >
+                              {text}
+                            </button>
+                            {attachmentFileId && (
+                              <button
+                                type="button"
+                                className="named-link"
+                                disabled={dirty || downloadingCell !== null}
+                                onClick={triggerDownload}
+                              >
+                                {downloadingCell === at ? "Downloading…" : "Download"}
+                              </button>
+                            )}
+                          </div>
+                        ) : attachmentFileId ? (
+                          <div className="named-attachment-cell">
+                            <span>{text}</span>
+                            <button
+                              type="button"
+                              className="named-link"
+                              disabled={dirty || downloadingCell !== null}
+                              onClick={triggerDownload}
+                            >
+                              {downloadingCell === at ? "Downloading…" : "Download"}
+                            </button>
+                          </div>
                         ) : (
                           text
                         )}

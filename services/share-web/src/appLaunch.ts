@@ -27,6 +27,7 @@ import {
 } from "./appBackendProxy";
 import { LINK_REFUSALS, linkRefusalBody } from "@dohc/security-contract/link-refusal";
 import { opaqueLinkRefusal } from "./linkRefusal";
+import { namedAccountCookie } from "./namedAccountCookie";
 import { SHARE_WEB_SECURITY_HEADERS } from "./securityHeaders";
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
@@ -46,6 +47,7 @@ const scriptJson = (value: unknown) =>
 const SIGN_IN_KEYS = new Map([
   ["code", "discriminator,email,publicationId,step"],
   ["verify", "code,discriminator,email,publicationId,step"],
+  ["account", "discriminator,expectedUserId,publicationId,step"],
   ["sign-out", "discriminator,publicationId,step"],
 ]);
 /** The visitor's session for the link's apps, from this browser's own cookie. */
@@ -381,6 +383,7 @@ export function createAppLaunchHandler(options: {
     session: string | null,
     address: string,
     signal: AbortSignal,
+    accountCookie?: string | null,
   ) {
     return fetchForLaunch(
       launch,
@@ -397,6 +400,7 @@ export function createAppLaunchHandler(options: {
             "x-dohc-relay-exchange-key": options.exchangeKey!,
             "x-dohc-relay-client-ip": address,
             ...(session ? { [USER_SESSION_HEADER]: session } : {}),
+            ...(accountCookie ? { cookie: accountCookie } : {}),
           },
           body: JSON.stringify(body),
           signal,
@@ -750,7 +754,9 @@ export function createAppLaunchHandler(options: {
             exact(
               issueBody,
               signInRequest
-                ? (SIGN_IN_KEYS.get(String(issueBody.step)) ?? "")
+                ? typeof issueBody.step === "string"
+                  ? (SIGN_IN_KEYS.get(issueBody.step) ?? "")
+                  : ""
                 : "discriminator,publicationId",
             ) &&
             typeof issueBody.discriminator === "string" &&
@@ -808,15 +814,47 @@ export function createAppLaunchHandler(options: {
                 headers: { ...headers, "set-cookie": userCookie(discriminator, "", 0) },
               });
             }
-            const { email, code } = issueBody;
-            const response = await signInStep(
-              app,
-              step,
-              step === "code" ? { email } : { email, code },
-              null,
-              address,
-              signal,
-            );
+            let response: Response;
+            if (step === "account") {
+              if (
+                typeof issueBody.expectedUserId !== "string" ||
+                issueBody.expectedUserId.length === 0 ||
+                issueBody.expectedUserId.length > 256
+              )
+                return refusal();
+              const accountCookie = namedAccountCookie(
+                request.headers.get("cookie"),
+                config.viewerOrigin,
+              );
+              if (!accountCookie) {
+                return Response.json(
+                  {
+                    code: "APP_SIGN_IN_ACCOUNT_CHANGED",
+                    message: "Your dohc sign-in ended. Sign in again or use an email code.",
+                  },
+                  { status: 409, headers },
+                );
+              }
+              response = await signInStep(
+                app,
+                "account",
+                { expectedUserId: issueBody.expectedUserId },
+                null,
+                address,
+                signal,
+                accountCookie,
+              );
+            } else {
+              const { email, code } = issueBody;
+              response = await signInStep(
+                app,
+                step,
+                step === "code" ? { email } : { email, code },
+                null,
+                address,
+                signal,
+              );
+            }
             try {
               if (response.status >= 500) return unavailable();
               const data = await readBoundedJson(response, 2048, signal).catch(() => null);

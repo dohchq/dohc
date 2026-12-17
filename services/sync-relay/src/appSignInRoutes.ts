@@ -3,14 +3,16 @@ import type { AppPublicationLimits } from "@dohc/security-contract/app-publicati
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import type { TokenBucketLimiter } from "@dohc/service-http";
 import { AppSignInInputError, type AppAuth } from "@dohc/workspace-auth/appAuth";
+import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { badRequest, notFound, relayError } from "./errors";
 import { hashLinkProfileSecret, type ValidatedLinkCapability } from "./linkSecurity";
 import type { SyncRelayStorage } from "./storage";
+import { accountIsFenced } from "./storage/accountDeletion";
 
 export type LinkAppSignInRoute = {
   route: "link-app-sign-in";
   publicationId: string;
-  step: "code" | "verify" | "session" | "sign-out";
+  step: "code" | "verify" | "session" | "sign-out" | "account";
 };
 /** The owner's list of the people signed in to a share's apps, or one of them. */
 export type OwnerAppUsersRoute = {
@@ -38,8 +40,12 @@ export function createAppSignIn(options: {
   linkKey: string | Uint8Array;
   publicEditRelease?: PublicEditRelease;
   nowMs(): number;
-  /** Share-web, with its exchange key, carrying a visitor's link capability. */
+  /** Share-web, with its exchange key, carrying a visitor's link capability (no cookie). */
   fromShareWeb(request: Request): boolean;
+  /** Narrow cookie exception strictly for 1-click "Continue as <name>" on `/sign-in/account`. */
+  fromShareWebForAccount?(request: Request): boolean;
+  resolveAccountSession?: ResolveAccountSession;
+  lookupVerifiedUserEmail?: (userId: string) => Promise<string | null> | string | null;
   requireLinkRead(
     request: Request,
     capabilityLimiter: TokenBucketLimiter,
@@ -78,7 +84,11 @@ export function createAppSignIn(options: {
     },
 
     async respond(request: Request, route: LinkAppSignInRoute): Promise<Response> {
-      if (!options.limits || !options.fromShareWeb(request)) throw notFound();
+      const admittedOrigin =
+        route.step === "account"
+          ? Boolean(options.fromShareWebForAccount?.(request))
+          : options.fromShareWeb(request);
+      if (!options.limits || !admittedOrigin) throw notFound();
       if (request.method !== "POST") throw relayError("method_not_allowed");
       const { capability } = options.requireLinkRead(
         request,
@@ -87,21 +97,26 @@ export function createAppSignIn(options: {
       );
       const profileSecret = request.headers.get("x-dohc-link-profile-secret");
       if (profileSecret === null || !LINK_SECRET_PATTERN.test(profileSecret)) throw notFound();
+      const authorizePublication = () =>
+        storage.authorizeLinkAppPublication({
+          publicationId: route.publicationId,
+          capabilityHash: capability.session.capabilityHash,
+          profileTokenHash: hashLinkProfileSecret(profileSecret, options.linkKey),
+          limits: options.limits!,
+          publicEditRelease: options.publicEditRelease,
+          nowMs: options.nowMs(),
+        });
       // Only a live app on this link can sign anyone in. A replaced version answers for its successor.
-      const app = storage.authorizeLinkAppPublication({
-        publicationId: route.publicationId,
-        capabilityHash: capability.session.capabilityHash,
-        profileTokenHash: hashLinkProfileSecret(profileSecret, options.linkKey),
-        limits: options.limits,
-        publicEditRelease: options.publicEditRelease,
-        nowMs: options.nowMs(),
-      });
+      const app = authorizePublication();
       const { workspaceId, appScopeId, owner } = scopeOf(app.shareId);
       const scope = { workspaceId, appScopeId };
       // Only once the link may open the app, so a stranger learns nothing about this server.
       const unavailable = !app.descriptor.signIn
         ? "This app doesn't sign people in."
-        : !appAuth || (route.step === "code" && !options.emails)
+        : !appAuth ||
+            (route.step === "code" && !options.emails) ||
+            (route.step === "account" &&
+              (!options.resolveAccountSession || !options.lookupVerifiedUserEmail))
           ? "This dohc server can't sign people in to apps."
           : null;
       if (unavailable !== null || !appAuth)
@@ -117,6 +132,104 @@ export function createAppSignIn(options: {
           return new Response(null, { status: 204 });
         }
         return Response.json({ user: await appAuth.resolveSession({ ...scope, token }) });
+      }
+      if (route.step === "account") {
+        if (
+          request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
+          "application/json"
+        ) {
+          throw badRequest("An account sign-in needs a JSON body.");
+        }
+        const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+        const keys =
+          body && typeof body === "object" && !Array.isArray(body)
+            ? Object.keys(body).sort().join()
+            : "";
+        if (
+          keys !== "expectedUserId" ||
+          typeof body!.expectedUserId !== "string" ||
+          body!.expectedUserId.length === 0 ||
+          body!.expectedUserId.length > 256
+        ) {
+          throw relayError("bad_request", "An account sign-in must name the expected account.");
+        }
+        const cookie = request.headers.get("cookie");
+        if (!cookie) throw notFound();
+        const accountChanged = (message: string) =>
+          Response.json({ code: "APP_SIGN_IN_ACCOUNT_CHANGED", message }, { status: 409 });
+        const resolveBrowser = () =>
+          options.resolveAccountSession!(
+            new Request(request.url, { headers: { cookie }, signal: request.signal }),
+          );
+        let caller;
+        try {
+          caller = await resolveBrowser();
+        } catch (error) {
+          if (error instanceof UnauthorizedError) {
+            return accountChanged("Your dohc sign-in ended. Sign in again or use an email code.");
+          }
+          throw error;
+        }
+        if (caller.clientKind !== "browser" || accountIsFenced(storage, caller.userId)) {
+          throw notFound();
+        }
+        if (caller.userId !== body!.expectedUserId) {
+          return accountChanged("Your dohc sign-in changed. Reload this page to continue.");
+        }
+        const verifiedEmail = await options.lookupVerifiedUserEmail!(caller.userId);
+        if (!verifiedEmail) {
+          return Response.json(
+            {
+              code: "app_sign_in_unavailable",
+              message: "Your dohc account does not have a verified email address.",
+            },
+            { status: 409 },
+          );
+        }
+        // Re-check session, fence, and live link publication after async lookup.
+        let current;
+        try {
+          current = await resolveBrowser();
+        } catch (error) {
+          if (error instanceof UnauthorizedError) {
+            return accountChanged("Your dohc sign-in ended. Sign in again or use an email code.");
+          }
+          throw error;
+        }
+        if (
+          current.clientKind !== "browser" ||
+          current.sessionId !== caller.sessionId ||
+          current.userId !== caller.userId ||
+          accountIsFenced(storage, current.userId)
+        ) {
+          throw notFound();
+        }
+        const latestApp = authorizePublication();
+        if (!latestApp.descriptor.signIn || latestApp.shareId !== app.shareId) {
+          return Response.json(
+            { code: "app_sign_in_unavailable", message: "This app doesn't sign people in." },
+            { status: 409 },
+          );
+        }
+        const clientAddress = request.headers.get("x-dohc-relay-client-ip") ?? "";
+        try {
+          const signedIn = await appAuth.issueSessionForEmail({
+            ...scope,
+            email: verifiedEmail,
+            clientAddress,
+          });
+          if (signedIn.ok) {
+            const { ok: _ok, ...session } = signedIn;
+            return Response.json(session);
+          }
+          return Response.json(signedIn, { status: 429 });
+        } catch (error) {
+          if (!(error instanceof AppSignInInputError)) throw error;
+          return Response.json(
+            { ok: false, code: "APP_SIGN_IN_INPUT", message: error.message },
+            { status: 400 },
+          );
+        }
       }
       const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
       const keys = body && typeof body === "object" ? Object.keys(body).sort().join() : "";

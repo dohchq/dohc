@@ -145,6 +145,33 @@ export function createAppAuth(options: {
     });
   }
 
+  async function insertUserAndSession(
+    client: PoolClient,
+    scope: AppScope,
+    email: string,
+  ): Promise<AppSignedIn> {
+    const user = await client.query<{ id: string }>(
+      `insert into app_auth_users (id, workspace_id, app_scope_id, email) values ($1, $2, $3, $4)
+       on conflict (workspace_id, app_scope_id, email) do update set email = excluded.email
+       returning id`,
+      [randomUUID(), scope.workspaceId, scope.appScopeId, email],
+    );
+    const sessionToken = randomBytes(32).toString("base64url");
+    const session = await client.query<{ expires_at_ms: string }>(
+      `insert into app_auth_sessions (token_hash, user_id, expires_at)
+       values ($1, $2, now() + make_interval(days => $3))
+       returning floor(extract(epoch from expires_at) * 1000)::bigint as expires_at_ms`,
+      [tokenHash(sessionToken), user.rows[0]!.id, APP_SESSION_DAYS],
+    );
+    return {
+      ok: true,
+      appUserId: user.rows[0]!.id,
+      email,
+      sessionToken,
+      expiresAtMs: Number(session.rows[0]!.expires_at_ms),
+    };
+  }
+
   return {
     /** Emails a new code. The answer is the same whether or not the address signed in before. */
     async sendCode(
@@ -205,30 +232,25 @@ export function createAppAuth(options: {
         if (!stored || !sameText(stored, codeHash(scope, email, input.code)))
           return { keep: true, result: WRONG_CODE };
         await client.query("delete from app_auth_codes where code_key = $1", [key]);
-        const user = await client.query<{ id: string }>(
-          `insert into app_auth_users (id, workspace_id, app_scope_id, email) values ($1, $2, $3, $4)
-           on conflict (workspace_id, app_scope_id, email) do update set email = excluded.email
-           returning id`,
-          [randomUUID(), scope.workspaceId, scope.appScopeId, email],
-        );
-        const sessionToken = randomBytes(32).toString("base64url");
-        const session = await client.query<{ expires_at_ms: string }>(
-          `insert into app_auth_sessions (token_hash, user_id, expires_at)
-           values ($1, $2, now() + make_interval(days => $3))
-           returning floor(extract(epoch from expires_at) * 1000)::bigint as expires_at_ms`,
-          [tokenHash(sessionToken), user.rows[0]!.id, APP_SESSION_DAYS],
-        );
-        return {
-          keep: true,
-          result: {
-            ok: true,
-            appUserId: user.rows[0]!.id,
-            email,
-            sessionToken,
-            expiresAtMs: Number(session.rows[0]!.expires_at_ms),
-          },
-        };
+        return { keep: true, result: await insertUserAndSession(client, scope, email) };
       });
+    },
+
+    /**
+     * Signs in directly for an already verified dohc account email. Produces the
+     * exact same appUserId as verifying an emailed code for that email and share.
+     */
+    async issueSessionForEmail(
+      input: AppScope & { email: string; clientAddress: string },
+    ): Promise<AppSignedIn | AppSignInLimited> {
+      const scope = checkedScope(input);
+      const email = checkedEmail(input.email);
+      const refused = await limited({ verifyFromNetwork: networkOf(input.clientAddress) });
+      if (refused) return refused;
+      return inTransaction<AppSignedIn>(pool, async (client) => ({
+        keep: true,
+        result: await insertUserAndSession(client, scope, email),
+      }));
     },
 
     /** The app user a session token belongs to, only within the app it was issued for. */

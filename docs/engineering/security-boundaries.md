@@ -77,7 +77,21 @@ Collections, describing one, reading records, changing one field of one record,
 creating a record, deleting a record, and listing relation options. It reads
 and changes records only through the non-bulk operations the Collection's rules
 declare. Custom actions, webhooks, bulk operations, and raw SQL stay off this
-route.
+route. Streaming attachment upload and download use dedicated routes
+(`/api/named/collection-attachment/{upload,read}` ->
+`/sync/live/named-collection-attachment/{upload,read}`) under the same browser
+session, ownership/invitation, and fence checks; downloads stream with
+`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and
+`Content-Security-Policy: sandbox` so attachments cannot execute on the viewer
+origin.
+
+For link-app sign-in, `/sync/link/app-publications/:id/sign-in/account` is the
+single narrow link route that accepts the browser account cookie (forwarded by
+share-web with `Origin`, relay exchange key, and explicit `expectedUserId`).
+The relay verifies the browser session from a cookie-only synthetic request,
+requires `caller.userId === expectedUserId` (returning 409 on account switch),
+looks up the verified email server-side, re-checks the session and live
+publication, and issues the same scoped `appUserId` as emailed codes.
 
 ## Agents act with their link's access
 
@@ -766,21 +780,27 @@ and the [contract tests](../../packages/security-contract/src/dataset.test.ts).
 
 ## A link visitor signs in to its apps on dohc's own page
 
-A share-link visitor signs in to the link's apps with a code emailed to them.
-Only an app whose approved version says `"signIn": true` takes part, and the
-owner's Review card says so. A launch of any other app never reads the sign-in
-cookie, so opening it leaves the visitor signed in. The relay refuses sign-in
-steps for such an app and gives its backend calls no `appUserId`.
+A share-link visitor signs in to the link's apps with a code emailed to them,
+or in one click as their signed-in dohc account (which issues the same
+app-scoped session for their verified dohc email address without sending a
+code). Only an app whose approved version says `"signIn": true` takes part, and
+the owner's Review card says so. A launch of any other app never reads the
+sign-in cookie, so opening it leaves the visitor signed in. The relay refuses
+sign-in steps for such an app and gives its backend calls no `appUserId`.
 The sign-in belongs to the link's share, so it never reaches another share or
-workspace. Only the viewer page takes the address and code. An app's Sign in
-and Sign out send the whole tab there, so the app frame never sees either.
+workspace. Only the viewer page takes the address, code, or account confirmation.
+An app's Sign in and Sign out send the whole tab there, so the app frame never
+sees either.
 
 Share-web takes a sign-in step only from the viewer origin, from a browser
 holding the link's cookie, and with the visitor's network address. It sends the
 step to the relay with the link's capability, profile secret, and share-web's
 exchange key. The relay refuses a step without that key and origin, with a
-cookie, or for an app the link can't open. It limits codes by the visitor's
-network, the email address, and the app's owner.
+cookie (except on the explicit `step: "account"` route, which forwards only the
+browser's dohc account cookie with an exact `expectedUserId` match and verifies
+a non-fenced browser session), or for an app the link can't open. It limits
+codes by the visitor's network, the email address, and the app's owner, and
+limits code verification and account sign-in attempts by the visitor's network.
 
 The session lives in a `__Host-` cookie on the viewer origin, one for each
 link. It is HttpOnly and SameSite=Strict. A launch reads it once, asks the

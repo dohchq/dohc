@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { getCookies } from "better-auth/cookies";
 import { APP_SESSION_MS, createAppLaunchHandler } from "./appLaunch";
 // Runs before a compressed document is handed back, as slow compression of a large document would allow.
 const zlibHook = vi.hoisted(() => ({
@@ -482,6 +483,24 @@ function signInFixture(key: string | undefined = exchangeKey) {
             { ok: false, code: "APP_SIGN_IN_CODE_WRONG", message: "That code isn't right." },
             { status: 400 },
           );
+    if (step === "account") {
+      const acctCookieName = getCookies({ baseURL: config.viewerOrigin }).sessionToken.name;
+      if (r.headers.get("cookie") !== `${acctCookieName}=acct-session`)
+        return Response.json(
+          { ok: false, code: "APP_SIGN_IN_ACCOUNT_CHANGED", message: "Your dohc sign-in changed." },
+          { status: 409 },
+        );
+      return JSON.parse(body).expectedUserId === "user-ada"
+        ? Response.json({ ...ada, sessionToken: userToken, expiresAtMs: 1000000 + 3600_000 })
+        : Response.json(
+            {
+              ok: false,
+              code: "APP_SIGN_IN_ACCOUNT_CHANGED",
+              message: "Your dohc sign-in changed.",
+            },
+            { status: 409 },
+          );
+    }
     if (step === "sign-out") {
       user = null;
       return new Response(null, { status: 204 });
@@ -780,4 +799,44 @@ it("keeps the visitor's sign-in while the link is busy, and says it is busy", as
       "set-cookie",
     ),
   ).toBeNull();
+});
+
+it("signs a signed-in visitor into a link app in one click and refuses missing or mismatched account cookies", async () => {
+  const f = signInFixture();
+  const acctCookie = `${getCookies({ baseURL: config.viewerOrigin }).sessionToken.name}=acct-session`;
+  // Without a dohc account cookie, share-web refuses with 409 without hitting the relay.
+  const noCookie = await f.signIn({ step: "account", expectedUserId: "user-ada" });
+  expect(noCookie.status).toBe(409);
+  expect(await noCookie.json()).toMatchObject({ code: "APP_SIGN_IN_ACCOUNT_CHANGED" });
+  expect(f.calls).toHaveLength(0);
+
+  // With the dohc account cookie and matching expectedUserId, share-web forwards only the account cookie and sets the app session cookie.
+  const ok = await f.signIn(
+    { step: "account", expectedUserId: "user-ada" },
+    { cookie: `viewer=session; ${acctCookie}` },
+  );
+  expect(ok.status).toBe(200);
+  expect(ok.headers.get("set-cookie")).toBe(
+    `${userCookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=3600`,
+  );
+  expect(await ok.json()).toEqual({ email: ada.email });
+  expect(f.calls).toHaveLength(1);
+  expect(f.calls[0]!.step).toBe("account");
+  expect(f.calls[0]!.headers.get("cookie")).toBe(acctCookie);
+  expect(JSON.parse(f.calls[0]!.body)).toEqual({ expectedUserId: "user-ada" });
+
+  // Mismatched expectedUserId returns 409 without setting the cookie.
+  const changed = await f.signIn(
+    { step: "account", expectedUserId: "user-other" },
+    { cookie: `viewer=session; ${acctCookie}` },
+  );
+  expect(changed.status).toBe(409);
+  expect(changed.headers.get("set-cookie")).toBeNull();
+
+  // Non-string step arrays cannot bypass step validation via String() coercion.
+  const coerced = await f.signIn(
+    { step: ["account"], expectedUserId: "user-ada" },
+    { cookie: `viewer=session; ${acctCookie}` },
+  );
+  expect(coerced.status).toBe(404);
 });
