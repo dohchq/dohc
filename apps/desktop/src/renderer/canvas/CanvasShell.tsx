@@ -1286,7 +1286,8 @@ function Desk({
     }
     if (!alsoOn.size) return [];
     for (const tab of ordered) {
-      if (tab.id === layout.id || tab.archive === "Deleted" || unavailableIds.includes(tab.id)) continue;
+      if (tab.id === layout.id || tab.archive === "Deleted" || unavailableIds.includes(tab.id))
+        continue;
       for (const ref of new Set(workReferences(tab.record.layout.cards))) {
         alsoOn.get(ref)?.canvases.push(tab.title + (tab.archive ? " (settled)" : ""));
       }
@@ -2327,7 +2328,9 @@ function Desk({
             <Panel title={sheet === "records" ? "Connected tables" : "Connections"} close={close}>
               <CanvasData
                 ctx={ctx}
-                alsoOn={sheet === "connections" && !unreadable ? otherPlacements(current.layout) : []}
+                alsoOn={
+                  sheet === "connections" && !unreadable ? otherPlacements(current.layout) : []
+                }
                 connections={sheet === "connections"}
                 sources={current.layout.cards.flatMap((c) =>
                   sheet === "connections" || c.id === recordsFor ? (sourceFor(c) ?? []) : [],

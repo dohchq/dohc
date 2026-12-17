@@ -119,7 +119,9 @@ export function CanvasData({
               Try again
             </button>
           </div>
-        ) : <p role="status">Loading…</p>}
+        ) : (
+          <p role="status">Loading…</p>
+        )}
       </section>
     );
   const { graph, items } = query.value;
