@@ -1,20 +1,20 @@
 import { expect, test, type Page } from "@playwright/test";
 import { access, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { settingsNavPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
+import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { claimRelayWorkspace, relayJson } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
+  expectJoinedWorkspace,
+  openReceivedMembership,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   writeWorkspaceFiles,
-  openSettings,
-  openSharingView,
 } from "./helpers/workspace";
 
 // A rule that hides a folder from members rebuilds a member's joined copy:
@@ -129,19 +129,21 @@ test("@two-client a rule that hides a folder rebuilds a member's copy without it
     const { page } = owner;
     await openWorkspaceFromFirstRun(page, ownerTemp);
 
-    // The owner invites Sam, who has an account, so Sam joins at once.
-    await openSettings(page);
-    await page.getByTestId(settingsNavPin("general")).click();
-    await page.getByTestId(settingsNavPin("members")).click();
-    const members = page.getByTestId("settings-members-page");
-    await members.getByTestId("settings-members-invite-email").fill(MEMBER.email);
-    await members.getByTestId("settings-members-invite-send").click();
-    await expect(
-      members.getByTestId("settings-members-row").filter({ hasText: MEMBER.email }),
-    ).toHaveAttribute("data-state", "active");
-    await page.getByRole("button", { name: "Close settings", exact: true }).click();
-    const view = await relayJson(relay.baseUrl, OWNER.token, `/sync/${workspaceId}/members`);
-    const workspaceName = (JSON.parse(view.body) as { workspaceName: string }).workspaceName;
+    // The owner invites Sam, who has an account, so Sam joins at once. The
+    // owner's agent invites through dohc members, the operation Members used.
+    await waitForCliEndpoint(ownerTemp.homeDir);
+    await runDohcCli(ownerTemp, ["members", "invite", MEMBER.email]);
+    const membersView = async () =>
+      JSON.parse(
+        (await relayJson(relay!.baseUrl, OWNER.token, `/sync/${workspaceId}/members`)).body,
+      ) as {
+        workspaceName: string;
+        people: { email: string | null; state: string }[];
+      };
+    await expect
+      .poll(async () => (await membersView()).people.find((p) => p.email === MEMBER.email)?.state)
+      .toBe("active");
+    const workspaceName = (await membersView()).workspaceName;
 
     const shares = await relayJson(relay.baseUrl, MEMBER.token, "/sync/shares");
     const shareId = (
@@ -156,7 +158,8 @@ test("@two-client a rule that hides a folder rebuilds a member's copy without it
     const before = (await memberLog(relay, shareId)).visibility;
     expect(before).toEqual(expect.any(String));
 
-    // Sam opens the workspace from Sharing, and the copy holds both folders.
+    // Sam opens the workspace from Sharing on their own canvas home. It opens
+    // in the isolated shared view, and the copy holds both folders.
     await seedWorkspaceManifest(memberTemp, "rebuild-sam-own");
     await seedWorkspaceRegistry(memberTemp, [
       { workspaceId: "rebuild-sam-own", rootPath: memberTemp.rootPath },
@@ -171,17 +174,7 @@ test("@two-client a rule that hides a folder rebuilds a member's copy without it
     member = await launchDesktopApp({ workspace: memberTemp, env: syncEnv });
     const mine = member.page;
     await openWorkspaceFromFirstRun(mine, memberTemp);
-    await openSharingView(mine);
-    await mine.getByTestId("sharing-lane-received").click();
-    const received = mine.getByTestId("sharing-received-row").filter({ hasText: workspaceName });
-    await expect(received.getByTestId("sharing-row-who")).toContainText("·", { timeout: 60_000 });
-    await received.locator("[data-sharing-row-focus]").hover();
-    await received.getByRole("button", { name: "Share actions" }).click();
-    await mine.getByRole("menuitem", { name: "Open", exact: true }).click();
-    await mine.getByTestId("open-shared-view").getByTestId("open-share-start").click();
-    await expect(mine.getByTestId("status-workspace")).toHaveText(workspaceName, {
-      timeout: 120_000,
-    });
+    await openReceivedMembership(mine, workspaceName);
     await expect
       .poll(
         async () =>
@@ -195,6 +188,12 @@ test("@two-client a rule that hides a folder rebuilds a member's copy without it
       .poll(() => exists(join(joined!.rootPath, "team/budget.md")), { timeout: 60_000 })
       .toBe(true);
     expect(joined!.shareView?.reach?.visibilitySignature).toBe(before);
+    const sharedFile = (path: string) =>
+      mine
+        .getByRole("navigation", { name: "Shared files" })
+        .getByRole("button", { name: path, exact: true });
+    await expect(sharedFile("team/budget.md")).toBeVisible({ timeout: 60_000 });
+    await expect(sharedFile("notes/plan.md")).toBeVisible();
 
     // The owner hides team/ from members. The relay changes Sam's reach.
     const ruled = await relayJson(
@@ -254,7 +253,10 @@ test("@two-client a rule that hides a folder rebuilds a member's copy without it
       .toBe(true);
     expect(stops).toEqual([]);
     expect(await readFile(join(joined!.rootPath, "notes/plan.md"), "utf8")).toBe("# Plan\n");
-    await expect(mine.getByTestId("status-workspace")).toHaveText(workspaceName);
+    await expectJoinedWorkspace(mine, workspaceName);
+    // The reopened view lists the plan and nothing from the hidden folder.
+    await expect(sharedFile("notes/plan.md")).toBeVisible({ timeout: 60_000 });
+    await expect(sharedFile("team/budget.md")).toHaveCount(0);
     expect(await refresh(mine, joinedId)).not.toMatch(/^(failed|threw)/);
 
     // The owner renames the folder on disk. Its marker moves with it, so the
