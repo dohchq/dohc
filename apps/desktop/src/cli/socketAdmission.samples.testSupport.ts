@@ -121,8 +121,6 @@ export const SOCKET_SAMPLES: {
   accountDeletePreview: [{}],
   accountDelete: [{ server: "https://example.test", previewToken: "preview-1", password: "pw" }],
 
-  // Direct messages.
-
   // Access.
   accessRefresh: [{}],
   accessObject: [

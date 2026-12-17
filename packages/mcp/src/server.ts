@@ -144,28 +144,47 @@ export const MCP_USAGE = [
   "  --help, -h               Show this help and exit.",
 ].join("\n");
 
+// The tools that left with account direct messages. An old config that names
+// one still starts, with the other tools it names.
+const RETIRED_TOOLS: ReadonlySet<string> = new Set([
+  "dohc_list_direct_conversations",
+  "dohc_read_direct_messages",
+  "dohc_send_direct_message",
+  "dohc_download_direct_attachment",
+  "dohc_mark_direct_read",
+]);
+const retiredNote = (arg: string) =>
+  `dohc-mcp: ignoring ${arg}; account direct messages were removed from dohc.\n`;
+
 export function parseArgs(argv: string[]): ToolContext {
   let root = nonEmptyArg(process.cwd(), "workspace root");
   let home = nonEmptyArg(process.env.HOME ?? process.cwd(), "home path");
   let shareAccess: ShareAccess | undefined;
   let agentId: string | undefined;
   const tools = new Set<McpToolName>();
+  let toolsNamed = false;
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]!;
     if (flag === "--workspace") root = pathArg(argv[++i], "--workspace");
     else if (flag === "--home") home = pathArg(argv[++i], "--home");
     else if (flag === "--share-access") shareAccess = shareAccessArg(argv[++i]);
-    else if (flag === "--tool") tools.add(toolArg(argv[++i]));
-    else if (flag === "--agent-id") agentId = agentIdArg(argv[++i]);
-    // dohc no longer has Direct messages. An old config that still passes this
-    // flag keeps every other tool instead of failing to start.
-    else if (flag === "--account-dms")
-      process.stderr.write(
-        "dohc-mcp: ignoring --account-dms; dohc no longer has direct messages.\n",
-      );
+    else if (flag === "--tool") {
+      const name = argv[++i];
+      toolsNamed = true;
+      if (name !== undefined && RETIRED_TOOLS.has(name))
+        process.stderr.write(retiredNote(`--tool ${name}`));
+      else tools.add(toolArg(name));
+    } else if (flag === "--agent-id") agentId = agentIdArg(argv[++i]);
+    // An old config that still passes this keeps every other tool.
+    else if (flag === "--account-dms") process.stderr.write(retiredNote(flag));
     else
       throw new Error(`Unknown argument ${JSON.stringify(flag)}. Run dohc-mcp --help for usage.`);
   }
+  // Offering every tool instead would widen what the config allowed.
+  if (toolsNamed && tools.size === 0)
+    throw new Error(
+      "Every tool named with --tool was removed with account direct messages. Name a dohc tool, or drop --tool to offer them all.",
+    );
   const runId = process.env.DOHC_RUN_ID?.trim();
   return {
     root,

@@ -46,7 +46,7 @@ it("ignores the retired --account-dms flag and offers no direct message tools", 
   try {
     const ctx = parseArgs(["--workspace", "/capability-snapshot", "--account-dms"]);
     expect(stderr).toHaveBeenCalledWith(
-      "dohc-mcp: ignoring --account-dms; dohc no longer has direct messages.\n",
+      "dohc-mcp: ignoring --account-dms; account direct messages were removed from dohc.\n",
     );
     expect(Object.keys(ctx)).not.toContain("accountDms");
   } finally {
