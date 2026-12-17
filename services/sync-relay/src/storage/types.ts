@@ -426,6 +426,15 @@ export type LinkGrantTransitionResult =
       dependents: SyncRelayShareGrantRow[];
     };
 
+export type RetuneLinkGrantResult =
+  | { ok: true; grant: SyncRelayShareGrantRow; direction: "widened" | "narrowed" }
+  | { ok: false }
+  | {
+      ok: false;
+      reason: "dependents-changed";
+      dependents: SyncRelayShareGrantRow[];
+    };
+
 export interface SyncRelayShareWithGrantRow {
   share: SyncRelayShareRow;
   grant: SyncRelayShareGrantRow;
@@ -1858,7 +1867,7 @@ export interface SyncRelayStorage {
     guard: () => void;
     preserveUrl?: boolean;
     mintCredential?: () => SyncRelayLinkCredentialMint;
-  }): LinkGrantTransitionResult;
+  }): RetuneLinkGrantResult;
   retuneNamedShareGrant(input: {
     shareId: string;
     grantId: string;

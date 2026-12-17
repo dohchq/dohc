@@ -1746,10 +1746,12 @@ describe("explicit public Edit release", () => {
     ).toBe(200);
   });
 
-  it("widens a share link in place when preserveUrl is true, keeping URL, generation, and agent connections", async () => {
+  it("widens a share link in place when preserveUrl is true, keeping URL, generation, and live session", async () => {
     const storage = await newStorage();
     const h = handler(storage, releaseOptions);
     await seedFileShare(h, "view");
+    const inventoryBefore = await json(await h(request(OWNER, `/sync/${WORKSPACE}/shares/links`)));
+    expect(inventoryBefore.preservesUrlOnWiden).toBe(true);
     const createdResponse = await h(
       request(
         OWNER,
@@ -1764,6 +1766,9 @@ describe("explicit public Edit release", () => {
     const originalUrl = String(created.url);
     const originalSecret = linkSecret(originalUrl);
     expect(storage.getShareGrant(grantId)?.generation).toBe(1);
+    const initialExchange = await h(exchangeRequest(originalSecret));
+    expect(initialExchange.status).toBe(200);
+    const initialToken = String((await json(initialExchange)).capabilityToken);
 
     expect(
       seedDependentGrant(storage, {
@@ -1824,6 +1829,20 @@ describe("explicit public Edit release", () => {
     expect(editBody).not.toHaveProperty("url");
     expect(storage.getShareGrant(grantId)?.access).toBe("edit");
     expect(storage.getShareGrant(grantId)?.generation).toBe(1);
+    // Existing link session stays valid, sees widened Edit access, and can read History immediately.
+    const metaAfterWiden = await h(
+      request(null, "/sync/link/share", {
+        headers: { authorization: `LinkCapability ${initialToken}` },
+      }),
+    );
+    expect(metaAfterWiden.status).toBe(200);
+    expect((await json(metaAfterWiden)).access).toBe("edit");
+    const historyAfterWiden = await h(
+      request(null, "/sync/link/log?since=0&limit=100", {
+        headers: { authorization: `LinkCapability ${initialToken}` },
+      }),
+    );
+    expect(historyAfterWiden.status).toBe(200);
     expect((await h(exchangeRequest(originalSecret))).status).toBe(200);
 
     const narrowBack = await h(

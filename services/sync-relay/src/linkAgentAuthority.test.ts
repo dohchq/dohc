@@ -895,4 +895,33 @@ describe("an agent writing a Collection through an Edit link", () => {
     expect(ledger(f)).toEqual([]);
     expect(f.storage.getBlob(WORKSPACE, sha256(one))).toBeNull();
   });
+
+  it("keeps an active agent connection alive and reflects widened access after preserveUrl retune", async () => {
+    const f = await fixture();
+    const link = await createLink(f, ["trip"], "view");
+    const agent = await connect(f, link);
+
+    const beforeMeta = await f.h(agentRequest(agent, "/sync/link/share"));
+    expect(beforeMeta.status).toBe(200);
+    expect((await json(beforeMeta)).access).toBe("view");
+
+    const widened = await f.h(
+      request(
+        OWNER,
+        `/sync/shares/${link.shareId}/links/${link.grantId}/retune`,
+        jsonBody({
+          workspaceId: WORKSPACE,
+          access: "edit",
+          expectedDependentGrantIds: [],
+          preserveUrl: true,
+        }),
+      ),
+    );
+    expect(widened.status).toBe(200);
+
+    const afterMeta = await f.h(agentRequest(agent, "/sync/link/share"));
+    expect(afterMeta.status).toBe(200);
+    expect((await json(afterMeta)).access).toBe("edit");
+    expect(connection(f, agent).status).toBe("active");
+  });
 });

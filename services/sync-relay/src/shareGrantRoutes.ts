@@ -419,7 +419,7 @@ export function createShareGrantRoutes(
         {
           ok: true,
           ...linkGrantBody(result.grant),
-          direction: widening ? "widened" : "narrowed",
+          direction: result.direction,
           ...(secret === null ? {} : { url: composePublicLinkUrl(shareWebOrigin!, secret) }),
         },
         200,

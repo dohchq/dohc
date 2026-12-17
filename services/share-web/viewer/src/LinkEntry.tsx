@@ -16,13 +16,11 @@ export function LinkAbout({
   meta,
   fileCount,
   updated,
-  secret,
   children,
 }: {
   meta: ViewMeta;
   fileCount: number;
   updated: string;
-  secret?: string | null;
   children?: ReactNode;
 }) {
   const { paths, versionId } = meta.effectiveSelector;
@@ -62,11 +60,6 @@ export function LinkAbout({
           </div>
         </li>
       </ul>
-      {secret ? (
-        <div className="link-about-copy">
-          <CopyShareLink secret={secret} />
-        </div>
-      ) : null}
       {children}
     </section>
   );
@@ -117,7 +110,7 @@ const COPY_WORD: Record<CopyState, string> = {
 export function CopyShareLink({ secret, menu = false }: { secret: string; menu?: boolean }) {
   return (
     <CopyAddress
-      text={`${location.origin}/s/#${secret}`}
+      text={`${location.origin}/s/${location.search}#${secret}`}
       idleLabel="Copy share link"
       idleWord="Copy share link"
       className={menu ? "menu-item" : "handoff-button secondary"}

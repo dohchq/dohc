@@ -261,8 +261,8 @@ function Unavailable() {
   return (
     <StatePage icon="unlink" title="This link isn't available.">
       <p>
-        Ask the person who shared it to send the link again, or copy it with Copy share link. The
-        address in a browser's address bar works only in that browser.
+        Ask the person who shared it to send the link again. The address in a browser's address bar
+        works only in that browser.
       </p>
     </StatePage>
   );
@@ -1282,12 +1282,7 @@ export function App() {
               <LinkAgent secret={agentLink.current.secret} />
             </div>
             <div className="popover" id="link-about" tabIndex={-1} hidden={surface !== "about"}>
-              <LinkAbout
-                meta={ready.meta}
-                fileCount={files.length}
-                updated={updated}
-                secret={agentLink.current.secret}
-              />
+              <LinkAbout meta={ready.meta} fileCount={files.length} updated={updated} />
             </div>
             <div
               className={appsLead ? "popover apps-lead" : "popover"}

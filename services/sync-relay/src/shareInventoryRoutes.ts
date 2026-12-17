@@ -494,6 +494,7 @@ export function createShareInventoryRoutes(
         links,
         independentGrants,
         supportedLinkAccess: publicEditRelease ? ["view", "comment", "edit"] : ["view", "comment"],
+        preservesUrlOnWiden: true,
         ...(independentGrantPage.nextCursor
           ? {
               nextIndependentGrantCursor: independentGrantInventoryCursor.encode(

@@ -24,8 +24,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { shareAccessRank } from "@dohc/security-contract/share-selector";
 import type {
+  RelayShareLinkRow,
   RelayShareReceivedRow,
   ShareAccess,
   ShareProposalRow,
@@ -33,7 +33,6 @@ import type {
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { useAutomationShareCheck } from "../automationShareCheck";
-import { accessOptions } from "../EmailShareForm";
 import { nextInvitationCopy } from "../invitationCopy";
 import { ipcErrorMessage } from "../ipcError";
 import { opensForLiveEditing } from "../OpenSharedView";
@@ -46,7 +45,9 @@ import {
 } from "../shareAccess";
 import {
   accessNoticeIdentity,
+  isShareAccess,
   nextAccessChange,
+  personAccessOptions,
   resendInvitationEntry,
   useInvitationResend,
 } from "../sharePerson";
@@ -814,7 +815,11 @@ export type SharingActions = {
   startEnd: (confirmKey: string) => void;
   cancelEnd: () => void;
   end: (shares: readonly ShareGroup[]) => void;
-  endLink: (link: AccessShareRow, title: string) => void;
+  endLink: (
+    link: AccessShareRow,
+    title: string,
+    expectedDependentGrantIds: readonly string[],
+  ) => void;
   removePerson: (grant: AccessShareRow, title: string) => Promise<void>;
   retune: (grant: AccessShareRow, access: ShareAccess, title: string) => void;
   share: ((target: RelayShareTarget) => void) | null;
@@ -852,23 +857,13 @@ function PersonRow(props: {
   const name = recipientOf(grant);
   const access = levelNow(grant, props.change);
   const writing = writeUnderWay(props.change, props.busy);
-  const offered: ReadonlyArray<{ value: ShareAccess; description?: string }> = props.target
-    ? accessOptions(props.target).map(({ value, description }) => ({ value, description }))
-    : [{ value: "view" }, { value: "edit" }];
-  const withCurrent =
-    access === "comment"
-      ? [offered[0]!, { value: "comment" as const }, ...offered.slice(1)]
-      : offered;
-  const maxRank = props.maxAccess ? shareAccessRank(props.maxAccess) : null;
-  const options = withCurrent
-    .filter(
-      (option) =>
-        maxRank === null || shareAccessRank(option.value) <= maxRank || option.value === access,
-    )
-    .map((option) => ({
-      ...option,
-      testId: `sharing-person-access-${grant.grantId}-${option.value}`,
-    }));
+  const options = personAccessOptions(
+    props.target,
+    access,
+    grant.grantId,
+    props.maxAccess,
+    "sharing-person-access",
+  );
 
   const [removing, setRemoving] = useState(false);
   const removingShown = useShownAfter(removing, REVEAL_MS);
@@ -1091,6 +1086,7 @@ function ItemRow(props: {
   waitingByShare: ReadonlyMap<string, WaitingChanges>;
   notSentWhileOpen: readonly string[];
   accessChanges: AccessChanges;
+  linkInventory: ReadonlyMap<string, RelayShareLinkRow> | null;
   confirmKey: string | null;
   busyShareIds: ReadonlySet<string>;
   invitations: boolean;
@@ -1255,24 +1251,31 @@ function ItemRow(props: {
         >
           <ul aria-label={`Who has ${item.name}`} className="m-0 flex list-none flex-col p-0">
             {item.people.map((grant) => {
-              const linkAccess =
-                grant.via === "dependent"
-                  ? item.links
-                      .filter(
-                        (link) =>
-                          link.shareId === grant.shareId &&
-                          link.access !== null &&
-                          link.access in SHARE_ACCESS_WORDS,
-                      )
-                      .map((link) => link.access as ShareAccess)
-                      .reduce<ShareAccess | undefined>(
-                        (best, next) =>
-                          best === undefined || shareAccessRank(next) > shareAccessRank(best)
-                            ? next
-                            : best,
-                        undefined,
-                      )
+              let linkAccess: ShareAccess | undefined;
+              if (grant.via === "dependent") {
+                const parent = props.linkInventory
+                  ? [...props.linkInventory.values()].find(
+                      (row) =>
+                        row.shareId === grant.shareId &&
+                        row.dependents.some((dep) => dep.grantId === grant.grantId),
+                    )
                   : undefined;
+                if (parent && isShareAccess(parent.access)) {
+                  linkAccess = parent.access;
+                } else {
+                  const shareLinks = item.links.filter((link) => link.shareId === grant.shareId);
+                  const singleLink =
+                    item.unfinishedShareId !== grant.shareId && shareLinks.length === 1
+                      ? shareLinks[0]
+                      : undefined;
+                  linkAccess =
+                    singleLink && isShareAccess(singleLink.access)
+                      ? singleLink.access
+                      : isShareAccess(grant.access)
+                        ? grant.access
+                        : undefined;
+                }
+              }
               return (
                 <PersonRow
                   key={grant.grantId}
@@ -1293,6 +1296,26 @@ function ItemRow(props: {
             {item.links.map((link) => {
               const linkKey = linkEndConfirmKey(link.grantId);
               const linkBusy = props.busyShareIds.has(link.shareId);
+              const detailRow = props.linkInventory?.get(link.grantId);
+              const reviewedDependents = detailRow?.dependents ?? null;
+              const dependentIds = reviewedDependents
+                ? reviewedDependents.map((dep) => dep.grantId).sort()
+                : null;
+              const dependentNames = reviewedDependents
+                ? reviewedDependents.map(
+                    (dep) => dep.recipientEmail ?? dep.recipientUserId ?? "Someone",
+                  )
+                : [];
+              const multipleLinks = item.links.length > 1;
+              const linkDetail = [
+                levelWords(link.access),
+                reviewedDependents && reviewedDependents.length > 0
+                  ? `${reviewedDependents.length} ${reviewedDependents.length === 1 ? "person joined" : "people joined"}`
+                  : null,
+                multipleLinks ? `Link ${link.grantId.slice(-6)}` : null,
+              ]
+                .filter((part): part is string => part !== null)
+                .join(" · ");
               const linkMenu: MenuEntry[] = [
                 ...(target && share
                   ? [
@@ -1337,18 +1360,27 @@ function ItemRow(props: {
                           />
                         </span>
                       </span>
-                      <span className={`${SECOND_LINE} text-muted`}>{levelWords(link.access)}</span>
+                      <span className={`${SECOND_LINE} text-muted`}>{linkDetail}</span>
                     </span>
                   </div>
                   {props.confirmKey === linkKey ? (
                     <ConfirmCard
                       testId="sharing-end-link"
-                      words="End this link? It stops working right away, connected agents disconnect, and people who joined through it lose access. Undo restores the link."
+                      words={
+                        dependentNames.length > 0
+                          ? `End ${multipleLinks ? `link ${link.grantId.slice(-6)}` : "this link"}? It stops working right away, and these people lose access through it: ${dependentNames.join(", ")}. Connected agents disconnect, and Undo does not reconnect them.`
+                          : `End ${multipleLinks ? `link ${link.grantId.slice(-6)}` : "this link"}? It stops working right away. Connected agents disconnect, and Undo does not reconnect them.`
+                      }
+                      held={dependentIds === null ? "Checking who joined through this link…" : null}
                       verb="End link"
                       running="Ending…"
                       busy={linkBusy}
                       onCancel={actions.cancelEnd}
-                      onConfirm={() => actions.endLink(link, subject.title)}
+                      onConfirm={() => {
+                        if (dependentIds !== null) {
+                          actions.endLink(link, subject.title, dependentIds);
+                        }
+                      }}
                     />
                   ) : null}
                 </li>
@@ -1992,6 +2024,7 @@ export function SharingPanel(props: {
   removedEndedCopies: RemovedEndedCopies;
   invitations: boolean;
   accessChanges: AccessChanges;
+  linkInventory?: ReadonlyMap<string, RelayShareLinkRow> | null;
   confirmKey: string | null;
   busyShareIds: ReadonlySet<string>;
   actions: SharingActions;
@@ -2229,6 +2262,7 @@ export function SharingPanel(props: {
                   waitingByShare={props.waiting}
                   notSentWhileOpen={props.notSentWhileOpen}
                   accessChanges={props.accessChanges}
+                  linkInventory={props.linkInventory ?? null}
                   confirmKey={props.confirmKey}
                   busyShareIds={props.busyShareIds}
                   invitations={props.invitations}
@@ -2547,42 +2581,34 @@ export function SharingView(props: {
     name: string;
   } | null>(null);
   if (openTarget && openTarget.workspaceId !== workspaceId) setOpenTarget(null);
-  const linkDependentAsk = useRef<{
-    shareId: string;
-    grantId: string;
-    resolve: (dependents: string[] | undefined) => void;
-    reject: (cause: unknown) => void;
-  } | null>(null);
-  const linkDependentsQuery = useWorkspaceQuery(useWorkspaceSession(), {
-    key: "end-link-dependents",
-    manual: true,
+  const grantedKnown = !props.shareView ? knownAnswer(granted.view) : null;
+  const hasGrantedLinks =
+    grantedKnown?.rows.some(
+      (row) =>
+        row.kind === "share" &&
+        row.status === "active" &&
+        (row.via === "link" || row.via === "dependent"),
+    ) ?? false;
+  const linkInventoryQuery = useWorkspaceQuery(useWorkspaceSession(), {
+    key: `${workspaceId}\0links\0${grantedKnown?.checkedAtMs ?? 0}`,
+    manual: !hasGrantedLinks,
     load: async (signal) => {
-      const ask = linkDependentAsk.current;
-      if (!ask) return;
-      try {
-        let cursor: string | undefined;
-        for (let page = 0; page < 50; page += 1) {
-          const listed = await bridge().listRelayShareLinks({
-            workspaceId,
-            ...(cursor ? { cursor } : {}),
-          });
-          if (signal.aborted) return;
-          const match = listed.links.find(
-            (row) => row.shareId === ask.shareId && row.grantId === ask.grantId,
-          );
-          if (match) {
-            ask.resolve(match.dependents.map((d) => d.grantId).sort());
-            return;
-          }
-          if (!listed.nextCursor) break;
-          cursor = listed.nextCursor;
-        }
-        if (!signal.aborted) ask.resolve([]);
-      } catch (cause) {
-        if (!signal.aborted) ask.reject(cause);
+      const map = new Map<string, RelayShareLinkRow>();
+      let cursor: string | undefined;
+      for (let page = 0; page < 50; page += 1) {
+        const listed = await bridge().listRelayShareLinks({
+          workspaceId,
+          ...(cursor ? { cursor } : {}),
+        });
+        if (signal.aborted || !listed || !Array.isArray(listed.links)) return map;
+        for (const row of listed.links) map.set(row.grantId, row);
+        if (!listed.nextCursor) break;
+        cursor = listed.nextCursor;
       }
+      return map;
     },
   });
+  const linkInventory = hasGrantedLinks ? (linkInventoryQuery.value ?? null) : null;
 
   const opening = useWorkspaceQuery(useWorkspaceSession(), {
     key: `${workspaceId}\0${openTarget?.shareId ?? ""}`,
@@ -2783,36 +2809,29 @@ export function SharingView(props: {
     if (epoch.isCurrent(token) && ended.every(Boolean)) closeConfirm(asked);
   }
 
-  async function endLink(link: AccessShareRow, title: string) {
-    if (busyShareIds.has(link.shareId)) return;
+  async function endLink(
+    link: AccessShareRow,
+    title: string,
+    expectedDependentGrantIds: readonly string[],
+  ) {
+    if (busyNow.current.has(link.shareId)) return;
     const token = epoch.current();
     const level =
       link.access !== null && link.access in SHARE_ACCESS_WORDS ? `${link.access} ` : "";
     const subject = `the ${level}link to ${title}`;
     setBusy(link.shareId, true);
     try {
-      const expectedDependentGrantIds = await new Promise<string[] | undefined>(
-        (resolve, reject) => {
-          linkDependentAsk.current = {
-            shareId: link.shareId,
-            grantId: link.grantId,
-            resolve,
-            reject,
-          };
-          void linkDependentsQuery.retry().then(() => resolve(undefined));
-        },
-      );
-      if (expectedDependentGrantIds === undefined || !epoch.isCurrent(token)) return;
       const result = await bridge().revokeRelayShareLink({
         workspaceId,
         shareId: link.shareId,
         grantId: link.grantId,
-        expectedDependentGrantIds,
+        expectedDependentGrantIds: [...expectedDependentGrantIds],
       });
       if (result.outcome === "dependents-changed") {
         if (epoch.isCurrent(token)) {
           closeConfirm(linkEndConfirmKey(link.grantId));
           void loadGranted({ refreshed: refresh() });
+          void linkInventoryQuery.retry();
         }
         props.shareRemovals.failed({
           workspaceId,
@@ -2824,6 +2843,7 @@ export function SharingView(props: {
       if (epoch.isCurrent(token)) {
         closeConfirm(linkEndConfirmKey(link.grantId));
         void loadGranted({ refreshed: refresh() });
+        void linkInventoryQuery.retry();
       }
       props.shareRemovals.removed({
         workspaceId,
@@ -2837,7 +2857,7 @@ export function SharingView(props: {
         workspaceId,
         message: `dohc could not end ${subject}.`,
         cause,
-        retry: () => void endLink(link, title),
+        retry: () => void endLink(link, title, expectedDependentGrantIds),
       });
     } finally {
       if (epoch.isCurrent(token)) setBusy(link.shareId, false);
@@ -2859,7 +2879,7 @@ export function SharingView(props: {
         workspaceId,
         shareId: grant.shareId,
         undo: result.undo,
-        message: `Ended ${subject}.${grant.via === "dependent" ? " They can still view in a browser while the link works." : ""}`,
+        message: `Ended ${subject}.${grant.via === "dependent" ? " They can still open the link in a browser while it works." : ""}`,
         restoredMessage: `Restored ${subject}.`,
       });
     } catch (cause) {
@@ -3065,7 +3085,8 @@ export function SharingView(props: {
     startEnd: setConfirmKey,
     cancelEnd: () => setConfirmKey(null),
     end: (shares) => void end(shares),
-    endLink: (link, title) => void endLink(link, title),
+    endLink: (link, title, expectedDependentGrantIds) =>
+      void endLink(link, title, expectedDependentGrantIds),
     removePerson,
     retune: (grant, access, title) => void retune(grant, access, title),
     share: onShare ?? null,
@@ -3096,6 +3117,7 @@ export function SharingView(props: {
       removedEndedCopies={removedEndedCopies}
       invitations={invitations}
       accessChanges={accessChanges}
+      linkInventory={linkInventory}
       confirmKey={confirmKey}
       busyShareIds={openTarget ? new Set([...busyShareIds, openTarget.shareId]) : busyShareIds}
       actions={actions}

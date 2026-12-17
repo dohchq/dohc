@@ -413,6 +413,38 @@ export function resendInvitationEntry(
   };
 }
 
+export function personAccessOptions(
+  target: RelayShareTarget | null,
+  currentAccess: string | null,
+  grantId: string,
+  maxAccess?: ShareAccess,
+  testIdPrefix = "share-person-access",
+): Array<{ value: ShareAccess; description?: string; testId: string }> {
+  const offered: Array<{ value: ShareAccess; description?: string }> = target
+    ? accessOptions(target).map(({ value, description }) => ({ value, description }))
+    : [{ value: "view" }, { value: "edit" }];
+  const maxRank = maxAccess !== undefined ? shareAccessRank(maxAccess) : null;
+  const includeComment =
+    currentAccess === "comment" || (maxRank !== null && shareAccessRank("comment") <= maxRank);
+  const withComment = includeComment
+    ? [
+        offered[0]!,
+        { value: "comment" as const, description: "Can view and comment" },
+        ...offered.slice(1),
+      ]
+    : offered;
+  const filtered =
+    maxRank === null
+      ? withComment
+      : withComment.filter(
+          (option) => shareAccessRank(option.value) <= maxRank || option.value === currentAccess,
+        );
+  return filtered.map((option) => ({
+    ...option,
+    testId: `${testIdPrefix}-${grantId}-${option.value}`,
+  }));
+}
+
 export function PersonAccessRow(props: {
   testId: string;
   workspaceId: string;
@@ -434,22 +466,10 @@ export function PersonAccessRow(props: {
   const report = useContext(ShellErrorReporter);
   const clearNotice = useContext(ShellNoticeClear);
   const automations = useAutomationShareCheck(workspaceId, target);
-  const options = useMemo(() => {
-    const offered = accessOptions(target).map(({ value, description }) => ({
-      value,
-      description,
-      testId: `share-person-access-${person.grantId}-${value}`,
-    }));
-    const withCurrent =
-      person.access === "comment"
-        ? [offered[0]!, { value: "comment" as const }, ...offered.slice(1)]
-        : offered;
-    if (!props.maxAccess) return withCurrent;
-    const maxRank = shareAccessRank(props.maxAccess);
-    return withCurrent.filter(
-      (option) => shareAccessRank(option.value) <= maxRank || option.value === person.access,
-    );
-  }, [person.access, person.grantId, props.maxAccess, target.kind]);
+  const options = useMemo(
+    () => personAccessOptions(target, person.access, person.grantId, props.maxAccess),
+    [person.access, person.grantId, props.maxAccess, target.kind],
+  );
   const shareOf = (access: ShareAccess) => ({
     recipientEmail: person.email,
     recipientName: person.name,

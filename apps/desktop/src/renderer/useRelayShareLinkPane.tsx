@@ -605,6 +605,7 @@ export function useRelayShareLinkPane(props: {
     "view",
     "comment",
   ]);
+  const [preservesUrlOnWiden, setPreservesUrlOnWiden] = useState(false);
   const availableLinkAccess =
     props.target.kind === "version"
       ? supportedLinkAccess.filter((access) => access !== "edit")
@@ -808,8 +809,8 @@ export function useRelayShareLinkPane(props: {
       : confirmation?.kind === "end"
         ? "Ending…"
         : retuneLabels.pending;
-  // Ending or resetting a link retires its credential, and so does widening
-  // its access. Narrowing keeps the same link.
+  // Ending or resetting a link retires its credential; widening grants broader
+  // access to everyone holding the link (and rotates on older servers).
   const LinkConfirm =
     confirmation?.kind === "reset" || confirmation?.kind === "end" || confirmationWidens
       ? DangerButton
@@ -1552,6 +1553,7 @@ export function useRelayShareLinkPane(props: {
     try {
       const inventory: RelayShareLinkRow[] = [];
       let advertisedAccess: readonly LinkAccess[] | undefined;
+      let advertisedPreserveUrl = false;
       const independentInventory = new Map<string, RelayShareLinkIndependentGrant>();
       const seenLinkCursors = new Set<string>();
       let linkCursor: string | undefined;
@@ -1580,6 +1582,7 @@ export function useRelayShareLinkPane(props: {
           if (advertisedAccess && advertisedAccess.join() !== result.supportedLinkAccess.join())
             throw new Error("dohc could not load consistent link access.");
           advertisedAccess = result.supportedLinkAccess;
+          if (result.preservesUrlOnWiden === true) advertisedPreserveUrl = true;
           if (independentGrantCursor === undefined) {
             inventory.push(...result.links);
             nextLinkCursor = result.nextCursor;
@@ -1604,6 +1607,7 @@ export function useRelayShareLinkPane(props: {
         linkCursor = nextLinkCursor;
       }
       setSupportedLinkAccess(advertisedAccess!);
+      setPreservesUrlOnWiden(advertisedPreserveUrl);
       setLinkAccess((current) => (advertisedAccess!.includes(current) ? current : "view"));
       setAddAccessByShareId((current) =>
         Object.fromEntries(
@@ -1872,9 +1876,13 @@ export function useRelayShareLinkPane(props: {
       grantId: row.grantId,
       expectedDependentGrantIds: dependentGrantIds(row),
     };
+    const widening =
+      action.kind === "retune" && shareAccessRank(action.access) > shareAccessRank(row.access);
+    const keepUrlOnWiden = widening && preservesUrlOnWiden;
     // A change that replaces or ends the link's URL, whether or not the
     // dialog had one to show. Widening keeps the same link on current relays.
-    const changesCredential = action.kind === "reset" || action.kind === "end";
+    const changesCredential =
+      action.kind === "reset" || action.kind === "end" || (widening && !keepUrlOnWiden);
     setMutationBusy({ kind: action.kind, grantId: row.grantId });
     setLifecycleError(null);
     if (changesCredential && mintCopied.current?.grantId === row.grantId) mintCopied.current = null;
@@ -1888,6 +1896,7 @@ export function useRelayShareLinkPane(props: {
             : await bridge().retuneRelayShareLink({
                 ...payload,
                 access: action.access,
+                ...(keepUrlOnWiden ? { preserveUrl: true } : {}),
               });
       props.shareRemovals?.changed?.(props.workspaceId);
       // The link ended whether or not this dialog is still current, so the
@@ -2062,11 +2071,20 @@ export function useRelayShareLinkPane(props: {
                 {confirmation.access === "edit"
                   ? "Turn on editing for this link?"
                   : "Turn on comments for this link?"}{" "}
-                The same link and published apps keep working. Everyone with this link, including
-                connected agents, gains{" "}
-                {confirmation.access === "edit"
-                  ? "Edit access and the share's history."
-                  : "Comment access."}
+                {preservesUrlOnWiden ? (
+                  <>
+                    The same link and published apps keep working. Everyone with this link,
+                    including connected agents, gains{" "}
+                    {confirmation.access === "edit"
+                      ? "Edit access and the share's history."
+                      : "Comment access."}
+                  </>
+                ) : (
+                  <>
+                    The current link stops working right away, and you get a new link to send.
+                    Published apps stop working until you review and publish them again.
+                  </>
+                )}
                 {row.dependents.length > 0 ? (
                   <>
                     {" "}

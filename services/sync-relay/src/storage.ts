@@ -79,6 +79,7 @@ import type {
   SyncRelayLinkCredentialGrantRow,
   SyncRelayLinkCredentialMint,
   LinkGrantTransitionResult,
+  RetuneLinkGrantResult,
   ShareGrantTransitionResult,
   SyncRelayLinkSessionRow,
   AppendLinkDiscussionMessageResult,
@@ -241,6 +242,7 @@ export {
   type LinkHandoffRedeemResult,
   type ShareGrantTransitionResult,
   type LinkGrantTransitionResult,
+  type RetuneLinkGrantResult,
   type SyncRelayShareWithGrantRow,
   type SyncRelayGrantedShareRow,
   type SyncRelayGrantedInventoryCursor,
@@ -1752,7 +1754,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     guard: () => void;
     preserveUrl?: boolean;
     mintCredential?: () => SyncRelayLinkCredentialMint;
-  }): LinkGrantTransitionResult {
+  }): RetuneLinkGrantResult {
     return sharesStorage.retuneShareGrant(this, input);
   }
 

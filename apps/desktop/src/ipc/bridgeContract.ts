@@ -4825,6 +4825,7 @@ export const ListRelayShareLinksResult = z.object({
     z.tuple([z.literal("view"), z.literal("comment")]),
     z.tuple([z.literal("view"), z.literal("comment"), z.literal("edit")]),
   ]),
+  preservesUrlOnWiden: z.boolean().optional(),
   links: z.array(RelayShareLinkRow).max(1000),
   independentGrants: z.array(RelayShareLinkIndependentGrant).max(1000),
   nextCursor: RELAY_SHARE_LINK_CURSOR.optional(),
@@ -4849,6 +4850,7 @@ export type RevokeRelayShareLinkPayload = z.infer<typeof RevokeRelayShareLinkPay
 
 export const RetuneRelayShareLinkPayload = RelayShareLinkMutationPayload.extend({
   access: RELAY_SHARE_LINK_ACCESS,
+  preserveUrl: z.boolean().optional(),
 });
 export type RetuneRelayShareLinkPayload = z.infer<typeof RetuneRelayShareLinkPayload>;
 

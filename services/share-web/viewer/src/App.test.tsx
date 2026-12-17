@@ -54,7 +54,7 @@ let exposeHeldLogQuery = false;
 // Legacy replay fixtures use Edit; current-only access has explicit coverage.
 const LINK_UNAVAILABLE =
   "This link isn't available." +
-  "Ask the person who shared it to send the link again, or copy it with Copy share link. The address in a browser's address bar works only in that browser.";
+  "Ask the person who shared it to send the link again. The address in a browser's address bar works only in that browser.";
 
 const DEFAULT_META: ViewMeta = {
   access: "edit",

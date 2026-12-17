@@ -376,13 +376,7 @@ function OpenActions(props: { grantId: string | null; workspaceName: string }) {
           Open in browser
         </a>
       ) : null}
-      <button
-        className="handoff-button secondary join-primary"
-        type="button"
-        aria-expanded={where}
-        aria-controls="join-in-dohc"
-        onClick={openInDohc}
-      >
+      <button className="handoff-button secondary join-primary" type="button" onClick={openInDohc}>
         <DohcMark size={14} />
         Open in dohc
       </button>

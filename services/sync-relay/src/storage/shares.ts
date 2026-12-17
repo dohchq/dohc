@@ -5,6 +5,7 @@ import {
   type SyncRelayLinkCredentialGrantRow,
   type SyncRelayLinkCredentialMint,
   type LinkGrantTransitionResult,
+  type RetuneLinkGrantResult,
   type ShareGrantTransitionResult,
   type SyncRelayLinkSessionRow,
   type SyncRelayShareWithGrantRow,
@@ -426,7 +427,7 @@ export function retuneShareGrant(
     preserveUrl?: boolean;
     mintCredential?: () => SyncRelayLinkCredentialMint;
   },
-): LinkGrantTransitionResult {
+): RetuneLinkGrantResult {
   return storage.tx(() => {
     input.guard();
     const grant = storage.getShareGrant(input.grantId);
@@ -514,7 +515,11 @@ export function retuneShareGrant(
       incrementActiveDependentGenerations(storage, grant.grantId);
       retireUncoveredServiceActivations(storage, covered, Math.trunc(input.changedAtMs));
     }
-    return { ok: true, grant: storage.getShareGrant(grant.grantId)! };
+    return {
+      ok: true,
+      grant: storage.getShareGrant(grant.grantId)!,
+      direction: widening ? "widened" : "narrowed",
+    };
   });
 }
 

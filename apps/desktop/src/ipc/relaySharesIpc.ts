@@ -1505,7 +1505,7 @@ export function createRelaySharesIpcHandlers<
                   workspaceId: operation.workspace.workspaceId,
                   access: input.access,
                   expectedDependentGrantIds: input.expectedDependentGrantIds,
-                  preserveUrl: true,
+                  ...(input.preserveUrl === true ? { preserveUrl: true } : {}),
                 }),
               },
               { retainDependentSetConflict: true },
