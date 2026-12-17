@@ -81,8 +81,10 @@ export async function stopAndRetireLiveNote(
     reauthenticate,
     signal,
   } = input;
-  const fence = (prepared?: ServiceHostRetirementPreparation) =>
-    storage.setServiceHostEnrollmentEnabled({
+  const fence = async (prepared?: ServiceHostRetirementPreparation) => {
+    if (reauthenticate) await reauthenticate();
+    prepared?.assertCurrent();
+    return storage.setServiceHostEnrollmentEnabled({
       workspaceId,
       path,
       ownerUserId,
@@ -98,15 +100,18 @@ export async function stopAndRetireLiveNote(
       nowMs: (input.nowMs ?? Date.now)(),
       guard,
     });
+  };
   // Stop waits for the host to deliver the document's edits and block new ones.
   const objectId =
     !retire || !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)
       ? undefined
       : (input.objectId ?? storage.readServiceHostEnrollment(workspaceId, path)?.objectId);
-  const stop = async () => {
-    if (reauthenticate) await reauthenticate();
-    guard();
-    return objectId === undefined ? fence() : host.stop({ workspaceId, objectId }, fence, signal);
+  const stop = async (): Promise<ServiceHostEnrollment | "waiting" | null> => {
+    const stopped =
+      objectId === undefined
+        ? await fence()
+        : await host.stop({ workspaceId, objectId }, fence, signal);
+    return stopped === "waiting" ? "waiting" : await stopped;
   };
   // Stop ends the note's live room, so every edit it took is saved first.
   const activeRooms = objectId === undefined ? undefined : rooms;

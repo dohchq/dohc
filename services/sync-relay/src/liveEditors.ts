@@ -10,6 +10,7 @@ export class LiveEditors {
   readonly #connections = new Map<string, number>();
   readonly #lastDisconnectedAt = new Map<string, number>();
   readonly #drainingWorkspaces = new Map<string, number>();
+  readonly #drainGenerations = new Map<string, number>();
   readonly #rotatingWorkspaces = new Set<string>();
   readonly #listeners = new Set<(document: Document) => void>();
 
@@ -67,13 +68,20 @@ export class LiveEditors {
     };
   }
 
+  /** Monotonic counter incremented when a workspace drain starts or finishes. */
+  workspaceDrainGeneration(workspaceId: string): number {
+    return this.#drainGenerations.get(workspaceId) ?? 0;
+  }
+
   /** Blocks new live admissions and edits for `workspaceId` while a workspace-wide drain runs. */
   beginWorkspaceDrain(workspaceId: string): () => void {
+    this.#drainGenerations.set(workspaceId, (this.#drainGenerations.get(workspaceId) ?? 0) + 1);
     this.#drainingWorkspaces.set(workspaceId, (this.#drainingWorkspaces.get(workspaceId) ?? 0) + 1);
     let released = false;
     return () => {
       if (released) return;
       released = true;
+      this.#drainGenerations.set(workspaceId, (this.#drainGenerations.get(workspaceId) ?? 0) + 1);
       const remaining = (this.#drainingWorkspaces.get(workspaceId) ?? 1) - 1;
       if (remaining > 0) this.#drainingWorkspaces.set(workspaceId, remaining);
       else this.#drainingWorkspaces.delete(workspaceId);

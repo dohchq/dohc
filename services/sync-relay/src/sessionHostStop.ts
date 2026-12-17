@@ -1,13 +1,13 @@
 import { RelayError, type SessionHostStopRefusal } from "./errors";
 
 /** Adds the host's known state only when the fence needs a missing preparation. */
-export function stopWithoutSessionHost<T>(
+export async function stopWithoutSessionHost<T>(
   document: { workspaceId: string; objectId: string },
   refusal: SessionHostStopRefusal,
   fence: () => T,
-): T {
+): Promise<T> {
   try {
-    return fence();
+    return (await fence()) as T;
   } catch (error) {
     if (
       !(error instanceof RelayError) ||

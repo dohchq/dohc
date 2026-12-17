@@ -200,6 +200,7 @@ export function createWorkspaceReplicationRoutes(
     // authenticates as `actor`. A held log read awaits it after every wait.
     // Without it, the read does not wait.
     reauthenticate?: () => Promise<void>,
+    expectedDrainGeneration?: number,
   ): Promise<Response> {
     guard();
     if (route.route === "bootstrap" && request.method === "GET") {
@@ -230,6 +231,14 @@ export function createWorkspaceReplicationRoutes(
         );
       let releaseDrain: (() => void) | undefined;
       try {
+        if (
+          expectedDrainGeneration !== undefined &&
+          editors.workspaceDrainGeneration(route.workspaceId) !== expectedDrainGeneration
+        )
+          throw relayError(
+            "edits-pending",
+            "Live editing stopped while this request was being authenticated. Pull the latest changes and try again.",
+          );
         const inspection = storage.inspectWorkspaceIdentityRotation({
           workspaceId: route.workspaceId,
           ownerUserId: actor.userId,

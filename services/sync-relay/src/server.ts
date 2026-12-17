@@ -51,6 +51,7 @@ import {
 } from "./collectionWriteRoutes";
 import { createHeldDocumentRoutes, type HeldDocumentHost } from "./heldDocumentRoutes";
 import type { LiveRooms } from "./liveRoom";
+import { liveEditors } from "./liveEditors";
 import { createLiveRoomPauseRoutes } from "./liveRoomPauseRoutes";
 import { createLiveNoteRoutes } from "./liveNoteRoutes";
 import { randomUUID } from "node:crypto";
@@ -2163,6 +2164,7 @@ export function createSyncRelayHandler({
           const current = await resolveActor(request, route.workspaceId);
           if (current.userId !== actor.userId) throw notFound();
         },
+        epochArrivalDrainGen.get(request),
       ),
     gc: (request, route) => respondToWorkspaceBlobs(request, route),
     "share-link-create-atomic": respondToShareCreation,
@@ -2174,10 +2176,26 @@ export function createSyncRelayHandler({
     log: respondToWorkspaceLog,
     "log-coordinate": respondToWorkspaceLog,
   };
+  // Snapshots a workspace's drain generation when an epoch request arrives, before async auth runs,
+  // so an overlapping request delayed in auth cannot rotate past edits drained while it waited.
+  const epochArrivalDrainGen = new WeakMap<Request, number>();
   const dispatchRoute = createRelayDispatch(callers, handlers);
   const dispatch: SyncRelayHandler = async (request) => {
     try {
       const pathname = new URL(request.url).pathname;
+      if (request.method === "POST" && pathname.endsWith("/epoch")) {
+        const parts = pathname.split("/").filter(Boolean);
+        if (parts.length === 3 && parts[0] === "sync" && parts[2] === "epoch") {
+          try {
+            epochArrivalDrainGen.set(
+              request,
+              liveEditors(storage).workspaceDrainGeneration(decodeURIComponent(parts[1]!)),
+            );
+          } catch {
+            // Malformed percent-encoding falls through to normal route parsing.
+          }
+        }
+      }
       if (
         pathname === "/sync/live/named-sessions" ||
         pathname === "/sync/live/named-sessions/resolve"
