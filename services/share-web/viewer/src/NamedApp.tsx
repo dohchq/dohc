@@ -9,40 +9,18 @@ import "./namedRecipient.css";
 
 type Account = { id: string; name: string };
 type Pending = "account" | "sign-in" | "sign-out" | "open" | null;
-type Review = {
-  authorityRevision: number;
-  consent: "none" | "changed" | "current";
-  scopeDigest: string;
-  collections: Array<{
-    name: string;
-    access: string;
-    operations: Array<{ name: string; readOnly: boolean }>;
-  }>;
-  source: Array<{ path: string; sha256: string; byteLength: number }>;
-};
 const CHECK_FAILED = "dohc could not check your account. Try again.";
 const SIGN_OUT_FAILED = "dohc could not sign you out. Retry sign-out.";
 const LAUNCH_REFUSED =
   "dohc could not open this app with this account. Ask the owner to share it with you.";
 const LAUNCH_UNAVAILABLE = "dohc could not reach the app. Check your connection, then try again.";
 
-function consumeAutoOpen(): boolean {
-  const nav = performance.getEntriesByType?.("navigation")?.[0] as
-    | PerformanceNavigationTiming
-    | undefined;
-  if (nav?.type === "back_forward") return false;
-  const state = history.state as Record<string, unknown> | null;
-  if (state?.autoOpen !== true) return false;
-  history.replaceState({ ...state, autoOpen: false }, "");
-  return true;
-}
-
 export default function NamedApp({ target }: { target: NamedAppTarget | null }) {
   const [summary, setSummary] = useState<{
     subjectName: string | null;
     sharerName: string | null;
     access: string;
-    review?: Review;
+    member: boolean;
   } | null>(null);
   const [account, setAccount] = useState<Account | null>(null);
   const [pending, setPending] = useState<Pending>(target ? "account" : null),
@@ -79,15 +57,11 @@ export default function NamedApp({ target }: { target: NamedAppTarget | null }) 
         "subjectName" in data &&
         "sharerName" in data
       ) {
-        const review =
-          "review" in data && data.review && typeof data.review === "object"
-            ? (data.review as Review)
-            : undefined;
         setSummary({
           subjectName: normalizeShareLabel(data.subjectName),
           sharerName: normalizeShareLabel(data.sharerName, 320),
           access: data.access,
-          ...(review ? { review } : {}),
+          member: "review" in data && !!data.review && typeof data.review === "object",
         });
         return { user, loaded: true };
       }
@@ -114,11 +88,7 @@ export default function NamedApp({ target }: { target: NamedAppTarget | null }) 
   const check = () => {
     const controller = start("account");
     void load(controller).then(
-      (result) => {
-        if (controller.signal.aborted || request.current !== controller) return;
-        if (result?.loaded && consumeAutoOpen()) return open();
-        finish(controller, null);
-      },
+      () => finish(controller, null),
       () => finish(controller, CHECK_FAILED),
     );
   };
@@ -164,7 +134,7 @@ export default function NamedApp({ target }: { target: NamedAppTarget | null }) 
           <p className="eyebrow">dohc</p>
           <h1>{summary?.subjectName ?? "Shared app"}</h1>
           {summary &&
-            (summary.review ? (
+            (summary.member ? (
               <p>Made by {summary.sharerName ?? "a workspace member"}</p>
             ) : (
               <p>
@@ -204,7 +174,7 @@ export default function NamedApp({ target }: { target: NamedAppTarget | null }) 
           <p>This app can use external services. Its author decides where it sends data.</p>
           {summary && (
             <p>
-              {summary.review
+              {summary.member
                 ? "It can only do what both you and its author can do."
                 : "It opens with the access the owner gave your account."}
             </p>

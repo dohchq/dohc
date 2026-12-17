@@ -60,15 +60,7 @@ export const appWords = {
   toReview: "Review",
   memberNote:
     "A workspace member made this app. It can only do what both of you can do, and only in these Collections.",
-  reviewToOpen: "Review what it can do before you open it.",
-  changedToOpen: "This app changed. Review it again before you open it.",
-  allowedEverywhere: "Allowed for your account",
-  allowAndOpen: "Allow and open",
-  allowing: "Allowing…",
-  allowFailed: "dohc could not allow this app.",
   access: (level: string) => `${level} access`,
-  memberRevokeBody:
-    "It closes on your phones and can't reach this workspace from any device until you review it again.",
 
   reach: "What it can reach",
   /** An app that requests nothing in the workspace. It may still reach other websites. */

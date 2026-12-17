@@ -131,8 +131,6 @@ export function setMemberAppSetting(
   });
 }
 
-export type MemberAppConsent = "none" | "current" | "changed";
-
 export interface WriteMemberAppInput {
   workspaceId: string;
   publisherUserId: string;

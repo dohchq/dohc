@@ -188,33 +188,3 @@ it("opens a Member app directly without a viewer review screen", async () => {
     ["/api/apps/launch", target],
   ]);
 });
-
-it("auto-launches when navigated from inside share-web and consumes the flag so reloads do not loop", async () => {
-  history.replaceState({ autoOpen: true }, "");
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
-      const path = String(input);
-      if (path === "/api/account/session")
-        return jsonResponse({ user: { id: "ben", name: "Ben" } });
-      if (path === "/api/apps/summary")
-        return jsonResponse({
-          subjectName: "tracker",
-          sharerName: "Ana",
-          access: "member",
-          review: {
-            authorityRevision: 2,
-            consent: "current",
-            scopeDigest: "d".repeat(64),
-            collections: [],
-            source: [],
-          },
-        });
-      if (path === "/api/apps/launch") return jsonResponse(launch());
-      throw Error(path);
-    }),
-  );
-  await render();
-  await settle(() => submitted.length === 1);
-  expect((history.state as Record<string, unknown> | null)?.autoOpen).toBe(false);
-});

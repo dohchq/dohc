@@ -68,10 +68,6 @@ function fixture() {
               ...memberSummary,
               review: { ...memberSummary.review, source: [reviewed] },
             });
-          if (url.pathname.endsWith("/consent"))
-            return (await request.json()).scopeDigest === memberSummary.review.scopeDigest
-              ? Response.json({ consent: "current" })
-              : Response.json({ code: "member_app_review_changed" }, { status: 409 });
           if (url.pathname.endsWith("/summary"))
             return Response.json({
               subjectName: "Trip planner",

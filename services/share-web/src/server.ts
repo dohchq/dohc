@@ -92,7 +92,6 @@ const MAX_EXCHANGE_BODY_BYTES = 8 * 1024;
 const VIEWER_APP_ROUTES = [
   "/api/apps/launch",
   "/api/apps/summary",
-  "/api/apps/consent",
   "/api/apps/source",
   "/api/apps/phone-launch",
   "/api/apps/sign-in",
