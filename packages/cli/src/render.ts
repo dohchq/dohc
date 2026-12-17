@@ -501,10 +501,34 @@ function renderMembers(result: CliResultByVerb["members"]): string {
     ...(removed.length ? ["", "Removed (dohc members let-back-in <id>)", ...removed.map(row)] : []),
     ...(view.folderRules ?? []).flatMap(({ folders, members, people }) => [
       "",
-      ...folders.map(({ path, state }) => `${lineSafe(path) || "/"} · ${state.replace("-", " ")}`),
+      ...folders.map(({ path, state }) => {
+        const display = lineSafe(path) || "/";
+        if (state === "marker-missing") {
+          return `${display} · marker missing (save the rule again to restore its marker)`;
+        }
+        return `${display} · ${state.replace("-", " ")}`;
+      }),
       `  Members: ${members ?? "none"}`,
       ...people.map(({ email, level }) => `  ${lineSafe(email)}: ${level}`),
     ]),
+    ...(view.brokenMarkers?.length
+      ? [
+          "",
+          "Hidden folders (access marker problem)",
+          ...view.brokenMarkers.map(({ path, reason }) => {
+            const display = lineSafe(path) || "/";
+            const detail =
+              reason === "duplicate-marker"
+                ? `duplicate .dohc-access files (run dohc members remove-folder-marker ${display})`
+                : reason === "unreadable-marker"
+                  ? `unreadable .dohc-access file (run dohc members remove-folder-marker ${display})`
+                  : reason === "unknown-rule"
+                    ? `unknown rule in .dohc-access (run dohc members remove-folder-marker ${display})`
+                    : "two active rules conflict on this folder (clear one rule)";
+            return `  ${display} · ${detail}`;
+          }),
+        ]
+      : []),
     ...(invitation ? ["", invitationLine(invitation)] : []),
   ].join("\n");
 }

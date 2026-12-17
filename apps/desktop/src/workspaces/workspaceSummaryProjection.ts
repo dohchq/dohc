@@ -11,7 +11,7 @@ import {
   shareViewIsPresent,
 } from "./shareViewMarker";
 import { recordedShareSelector } from "./shareViewRecords";
-import { storedShareViewReach } from "./shareViewReach";
+import { shareViewLevels, storedShareViewReach } from "./shareViewReach";
 
 // The registry -> renderer projection. The registry file is data, not a
 // contract: a record can be hand-edited, half-written by a crash, or written
@@ -76,6 +76,10 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
         : pinned;
     const genericChatWritable = raw.genericChatWritable === true;
     const damaged = level === null || !shareViewIdentityIsIntact(raw);
+    const rebuilding =
+      isRecord(raw.rebuild) && boundedString(raw.rebuild.rebuildId, 1, 200) !== null;
+    const canSendChanges =
+      !damaged && raw.ended !== true && !rebuilding && shareViewLevels(raw).highest === "edit";
     // Ancillary metadata normalizes FAIL-SOFT and independently: each field
     // is kept when the wire schema will carry it and dropped when it will
     // not. Dropping one costs a line of display; rejecting the record costs
@@ -95,7 +99,9 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
       ...(normalizeShareLabel(raw.sharerName, 320)
         ? { sharerName: normalizeShareLabel(raw.sharerName, 320) }
         : {}),
-      ...(damaged ? { damaged: true as const } : { access: level, genericChatWritable }),
+      ...(damaged
+        ? { damaged: true as const }
+        : { access: level, canSendChanges, genericChatWritable }),
       ...(!damaged && recordedShareSelector(raw.grantedSelector)?.wholeWorkspace === true
         ? {
             membership: true as const,
@@ -103,6 +109,7 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
             ...(boundedString(raw.membersWorkspaceId, 1, 200) !== null
               ? { membersWorkspaceId: raw.membersWorkspaceId }
               : {}),
+            ...storedFileLevels(raw),
             ...storedGroupLevels(raw, pinned, level),
           }
         : {}),
@@ -110,7 +117,7 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
         ? { editingNotReady: true as const }
         : {}),
       ...(raw.ended === true ? { ended: true } : {}),
-      ...(isRecord(raw.rebuild) && boundedString(raw.rebuild.rebuildId, 1, 200) !== null
+      ...(rebuilding && isRecord(raw.rebuild)
         ? { updatingAccess: true as const, ...rebuildStop(raw.rebuild.stopped) }
         : {}),
       ...accessSaved(raw.accessSaved),
@@ -177,6 +184,27 @@ export function workspaceSummariesFrom(entries: readonly RegistryEntry[]): Works
 
 // The recovery folder a rebuild saved into, when the record names one inside
 // the copy's recovery root.
+// A membership's file levels from the reach stored with it, mirroring
+// `grantLevels` so the renderer knows per-path editability without re-reading
+// the registry. An unreadable stored reach gives no level anywhere.
+function storedFileLevels(raw: Record<string, unknown>) {
+  if (raw.reach === undefined) return {};
+  const reach = storedShareViewReach(raw);
+  if (reach === null) return { fileLevels: { rootLevel: null, folders: [] } };
+  const waits = raw.editingNotReady === true;
+  const cap = (value: ShareAccess | null): ShareAccess | null =>
+    waits && value === "edit" ? "view" : value;
+  return {
+    fileLevels: {
+      rootLevel: cap(reach.rootLevel),
+      folders: reach.folders.map(({ path, level }) => ({
+        path,
+        level: cap(level) ?? "view",
+      })),
+    },
+  };
+}
+
 // A membership's Group levels from the reach stored with it. Without a
 // stored reach, Chats gives every Group the member level, which is the
 // pinned one when the copy shows View while it waits to send. A stored reach

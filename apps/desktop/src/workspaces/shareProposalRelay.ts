@@ -207,6 +207,10 @@ function parseSentProposal(value: unknown, at: string): SentShareProposal {
     createdAtMs: count(proposal, "createdAtMs", at),
     settledAtMs: nullableCount(proposal, "settledAtMs", at),
     ops: count(proposal, "ops", at),
+    ...(proposal.openOps !== undefined ? { openOps: count(proposal, "openOps", at) } : {}),
+    ...(proposal.acceptedOps !== undefined
+      ? { acceptedOps: count(proposal, "acceptedOps", at) }
+      : {}),
   };
 }
 
@@ -218,7 +222,13 @@ function parseSettlement(value: unknown, at: string, proposalId: string): ShareP
   if (answered !== proposalId) {
     throw unreadable(`${at}.proposalId answered ${answered} for ${proposalId}`);
   }
-  return { proposalId: answered, state: proposalState(settled, at) };
+  return {
+    proposalId: answered,
+    state: proposalState(settled, at),
+    ...(settled.remainingOps !== undefined
+      ? { remainingOps: count(settled, "remainingOps", at) }
+      : {}),
+  };
 }
 
 /**
@@ -306,23 +316,56 @@ export async function readShareProposalOp(input: {
 
 /**
  * Accept or decline one proposal. Accept releases the recipient's changes
- * into the granter's own log; decline leaves them where they are.
+ * into the granter's own log; decline leaves them where they are. Passing
+ * `opIndices` with `decision: "accept"` accepts only those open files via
+ * `/accept-selected` and fails closed on older relays that lack the route.
  */
 export async function settleShareProposal(input: {
   relay: SyncRelayConnection;
   workspaceId: string;
   proposalId: string;
   decision: ShareProposalDecision;
+  opIndices?: readonly number[];
 }): Promise<ShareProposalSettlement> {
-  const body = await relayFetch(
-    input.relay,
-    `/sync/${encodeURIComponent(input.workspaceId)}/proposals/${encodeURIComponent(
-      input.proposalId,
-    )}/${input.decision}`,
-    { method: "POST" },
-    { 409: liveFileRefusal },
-  );
-  return parseSettlement(body, `${input.decision} response`, input.proposalId);
+  const selected = input.decision === "accept" && input.opIndices !== undefined;
+  const routeSuffix = selected ? "accept-selected" : input.decision;
+  const init: RequestInit = selected
+    ? {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ opIndices: [...input.opIndices!] }),
+      }
+    : { method: "POST" };
+  try {
+    const body = await relayFetch(
+      input.relay,
+      `/sync/${encodeURIComponent(input.workspaceId)}/proposals/${encodeURIComponent(
+        input.proposalId,
+      )}/${routeSuffix}`,
+      init,
+      { 409: liveFileRefusal },
+    );
+    return parseSettlement(body, `${routeSuffix} response`, input.proposalId);
+  } catch (error) {
+    if (selected && error instanceof ShareUnavailableError) {
+      // Distinguish an older relay without `/accept-selected` from a proposal
+      // that was actually settled or removed.
+      const stillOpen = await readShareProposal({
+        relay: input.relay,
+        workspaceId: input.workspaceId,
+        proposalId: input.proposalId,
+      }).then(
+        () => true,
+        () => false,
+      );
+      if (stillOpen) {
+        throw new Error(
+          "Update your server to accept individual files, or accept all files at once.",
+        );
+      }
+    }
+    throw error;
+  }
 }
 
 /**

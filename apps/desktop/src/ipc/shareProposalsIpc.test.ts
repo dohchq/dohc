@@ -384,6 +384,40 @@ describe("registered share proposal handlers", () => {
     });
   });
 
+  it("supports partial file acceptance, queues cloud sync, and rejects invalid opIndices", async () => {
+    const h = await harness();
+    h.settle.mockResolvedValue({ proposalId: "proposal", state: "open", remainingOps: 1 });
+    await expect(
+      h.invoke(shareProposalOperations.settleShareProposal.channel, {
+        workspaceId: "workspace",
+        proposalId: "proposal",
+        decision: "accept",
+        opIndices: [0],
+      }),
+    ).resolves.toEqual({ state: "open", remainingOps: 1 });
+    expect(h.settle).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: "accept", opIndices: [0] }),
+    );
+    expect(h.queue).toHaveBeenCalledTimes(1);
+
+    await expect(
+      h.invoke(shareProposalOperations.settleShareProposal.channel, {
+        workspaceId: "workspace",
+        proposalId: "proposal",
+        decision: "decline",
+        opIndices: [0],
+      }),
+    ).rejects.toThrow("Individual file selection is only available when accepting changes.");
+    await expect(
+      h.invoke(shareProposalOperations.settleShareProposal.channel, {
+        workspaceId: "workspace",
+        proposalId: "proposal",
+        decision: "accept",
+        opIndices: [0, 0],
+      }),
+    ).rejects.toThrow("Selected files must be distinct.");
+  });
+
   it("settles local changes before submitting the pinned grant and uses a new submit id each time", async () => {
     const h = await harness();
     h.recipient();

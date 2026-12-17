@@ -421,6 +421,49 @@ describe("dohc members", () => {
     expect(ready({ ...memberView, groupRules: [], people: [sam] })).toThrow();
     expect(ready({ ...view, folderRules: null })).toThrow();
     expect(ready({ ...memberView, people: [], folderRules: [] })).toThrow();
+    expect(
+      ready({
+        ...memberView,
+        people: [{ ...owner, email: null }, sam],
+        brokenMarkers: [{ path: "secret", reason: "unreadable-marker" }],
+      }),
+    ).toThrow();
+  });
+
+  it("renders brokenMarkers and marker-missing recovery hints in members list", async () => {
+    const viewWithMarkers = {
+      ...view,
+      folderRules: [
+        {
+          ruleId: `fr_${"1".repeat(32)}`,
+          revision: 1,
+          members: "view" as const,
+          people: [],
+          folders: [{ path: "notes", state: "marker-missing" as const }],
+        },
+      ],
+      brokenMarkers: [
+        { path: "bad", reason: "unreadable-marker" as const },
+        { path: "dup", reason: "duplicate-marker" as const },
+      ],
+    };
+    const result = await executeCli({
+      argv: ["members", "list"],
+      cwd: "/workspace",
+      env: {},
+      request: async () => ({ status: "ready", view: viewWithMarkers }),
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain(
+      "notes · marker missing (save the rule again to restore its marker)",
+    );
+    expect(result.stdout).toContain("Hidden folders (access marker problem)");
+    expect(result.stdout).toContain(
+      "bad · unreadable .dohc-access file (run dohc members remove-folder-marker bad)",
+    );
+    expect(result.stdout).toContain(
+      "dup · duplicate .dohc-access files (run dohc members remove-folder-marker dup)",
+    );
   });
 
   it("refuses an owner entry that is not the owner, an inactive owner, a link that disagrees with itself, an unreadable level, and a colour slot outside the hues", () => {

@@ -356,6 +356,10 @@ export const WorkspaceSummary = z.object({
       // grant could not be read. The banner states the level; it never
       // decides anything with it.
       access: SHARE_ACCESS.optional(),
+      // Whether any file or folder in this share view currently takes Edit
+      // (including folder-level rules on a joined workspace), and the view is
+      // healthy, active, and not rebuilding.
+      canSendChanges: z.boolean().optional(),
       editingNotReady: z.literal(true).optional(),
       genericChatWritable: z.boolean().optional(),
       // A workspace the account joined: the pin covers the whole workspace.
@@ -366,6 +370,18 @@ export const WorkspaceSummary = z.object({
       role: z.enum(["admin", "member"]).optional(),
       // The owner's workspace id on the relay, which a membership's agent link names.
       membersWorkspaceId: OPAQUE_ID.optional(),
+      // A membership's file levels from its stored reach: the root level plus
+      // each folder whose rule differs from its parent. Main enforces every
+      // write either way.
+      fileLevels: z
+        .object({
+          rootLevel: SHARE_ACCESS.nullable(),
+          folders: z
+            .array(z.object({ path: z.string().min(1).max(4096), level: SHARE_ACCESS }).strict())
+            .max(100_000),
+        })
+        .strict()
+        .optional(),
       // A membership's Group levels from its stored reach: each listed Group's,
       // else `groupDefault`. Chats locks a Group's composer at View. Main
       // refuses the post either way.
@@ -5423,6 +5439,9 @@ const ShareProposalFileRow = z.object({
   // file before opening it, and so the surface never has to fetch content to
   // describe it. null for a delete and for a size the relay did not state.
   afterByteLength: z.number().int().nonnegative().nullable(),
+  // True when the op creates a new file (basedOnPath === null). Used to keep
+  // a new Collection's files grouped when accepting individual files.
+  isNew: z.boolean().optional(),
 });
 type ShareProposalFileRow = z.infer<typeof ShareProposalFileRow>;
 
@@ -5493,11 +5512,25 @@ export const SettleShareProposalPayload = z.object({
   workspaceId: WORKSPACE_ID,
   proposalId: SHARE_PROPOSAL_ID,
   decision: z.enum(["accept", "decline"]),
+  // Optional subset of op indices to accept. Omitted means all remaining open
+  // files (accept) or declining the remaining open proposal (decline).
+  opIndices: z
+    .array(
+      z
+        .number()
+        .int()
+        .nonnegative()
+        .max(MAX_SHARE_PROPOSAL_OPS - 1),
+    )
+    .min(1)
+    .max(MAX_SHARE_PROPOSAL_OPS)
+    .optional(),
 });
 export type SettleShareProposalPayload = z.infer<typeof SettleShareProposalPayload>;
 
 export const SettleShareProposalResult = z.object({
-  state: z.enum(["accepted", "declined"]),
+  state: z.enum(["open", "accepted", "declined"]),
+  remainingOps: z.number().int().nonnegative().optional(),
 });
 export type SettleShareProposalResult = z.infer<typeof SettleShareProposalResult>;
 

@@ -97,6 +97,48 @@ describe("workspace summary projection", () => {
     });
   });
 
+  it("projects canSendChanges and per-folder fileLevels from stored membership reach", () => {
+    const whole = { paths: [], versionId: null, access: "view", wholeWorkspace: true };
+    const reach = {
+      signature: "s",
+      visibilitySignature: "v",
+      rootLevel: "view",
+      folders: [{ path: "shared", level: "edit" }],
+      groupDefault: "view",
+      groups: [],
+    };
+    const folderEdit = workspaceSummaryFor(
+      entry({ shareView: { ...shareView(whole), reach } }),
+    ).shareView;
+    expect(folderEdit).toMatchObject({
+      access: "view",
+      canSendChanges: true,
+      fileLevels: { rootLevel: "view", folders: [{ path: "shared", level: "edit" }] },
+    });
+    // Ended, rebuilding, or editing-not-ready views cannot send changes.
+    expect(
+      workspaceSummaryFor(entry({ shareView: { ...shareView(whole), reach, ended: true } }))
+        .shareView?.canSendChanges,
+    ).toBe(false);
+    expect(
+      workspaceSummaryFor(
+        entry({
+          shareView: { ...shareView(whole), reach, rebuild: { rebuildId: "r-1" } },
+        }),
+      ).shareView?.canSendChanges,
+    ).toBe(false);
+    expect(
+      workspaceSummaryFor(
+        entry({
+          shareView: { ...shareView(whole), reach, editingNotReady: true },
+        }),
+      ).shareView,
+    ).toMatchObject({
+      canSendChanges: false,
+      fileLevels: { rootLevel: "view", folders: [{ path: "shared", level: "view" }] },
+    });
+  });
+
   it("carries the level from the pinned grant", () => {
     const summary = workspaceSummaryFor(
       entry({

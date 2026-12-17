@@ -188,6 +188,7 @@ type MemberRouteStorage = Pick<
   | "deleteWorkspaceMessage"
   | "changeFolderRule"
   | "removeFolderMarkers"
+  | "readBrokenFolderMarkers"
   | "readFolderRules"
   | "listAccountWorkspaces"
 >;
@@ -272,6 +273,7 @@ export function createWorkspaceMemberRoutes(options: {
       })),
     );
     const url = manages ? inviteUrl(snapshot.inviteLink) : null;
+    const brokenMarkers = manages ? storage.readBrokenFolderMarkers(snapshot.workspaceId) : [];
     return {
       workspaceId: snapshot.workspaceId,
       workspaceName: snapshot.membership?.workspaceName ?? "",
@@ -291,6 +293,7 @@ export function createWorkspaceMemberRoutes(options: {
             people: [...rule.people].map(([email, level]) => ({ email, level })),
           }))
         : null,
+      ...(brokenMarkers.length > 0 ? { brokenMarkers } : {}),
       people: [owner, ...people],
     };
   };

@@ -10,6 +10,7 @@ import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 
 const person = { kind: "human" as const, humanId: "local:installation" };
 const MARKER = folderMarkerText(`fr_${"1".repeat(32)}`, 1);
+const MARKER_2 = folderMarkerText(`fr_${"2".repeat(32)}`, 1);
 
 const INTO_TEAM =
   "Moving Plan.md into Team may change who can see it. People who could read it may keep a copy.";
@@ -21,11 +22,19 @@ async function workspace() {
     "Team/.dohc-access",
     "Team/Notes/Old.md",
     "Team/Plan2.md",
+    "TeamMirror/.dohc-access",
+    "TeamMirror/Copy.md",
     "Projects/Team2/.dohc-access",
     "Projects/Team2/Brief.md",
   ]) {
     await mkdir(dirname(join(rootPath, file)), { recursive: true });
-    await writeFile(join(rootPath, file), file.endsWith(".dohc-access") ? MARKER : file);
+    const content =
+      file === "Projects/Team2/.dohc-access"
+        ? MARKER_2
+        : file.endsWith(".dohc-access")
+          ? MARKER
+          : file;
+    await writeFile(join(rootPath, file), content);
   }
   // The capture runs each change without History, as the move does with no capture.
   let captured = 0;
@@ -145,5 +154,39 @@ it("lets the app's move under the same rule folders go without asking", async ()
   expect(existsSync(join(f.rootPath, "Team/Notes/Old.md"))).toBe(false);
   await expect(readFile(join(f.rootPath, "Team/Old.md"), "utf8")).resolves.toBe(
     "Team/Notes/Old.md",
+  );
+});
+
+it("skips warning across folders sharing the same rule chain, but warns on reversed order, case variants, and corrupt markers", async () => {
+  const { rootPath } = await workspace();
+  // Same rule id in Team and TeamMirror -> no access change warning.
+  await expect(
+    moveAccessWarning(rootPath, "Team/Plan2.md", "TeamMirror/Plan2.md"),
+  ).resolves.toBeNull();
+
+  // Reversed ordered ancestor chains: [R1, R2] vs [R2, R1] must warn.
+  await mkdir(join(rootPath, "ChainA/Inner"), { recursive: true });
+  await mkdir(join(rootPath, "ChainB/Inner"), { recursive: true });
+  await writeFile(join(rootPath, "ChainA/.dohc-access"), MARKER);
+  await writeFile(join(rootPath, "ChainA/Inner/.dohc-access"), MARKER_2);
+  await writeFile(join(rootPath, "ChainA/Inner/Note.md"), "note");
+  await writeFile(join(rootPath, "ChainB/.dohc-access"), MARKER_2);
+  await writeFile(join(rootPath, "ChainB/Inner/.dohc-access"), MARKER);
+  await expect(
+    moveAccessWarning(rootPath, "ChainA/Inner/Note.md", "ChainB/Inner/Note.md"),
+  ).resolves.toContain("Moving Note.md into Inner may change who can see it.");
+
+  // Case-variant marker (.DOHC-ACCESS) is detected.
+  await mkdir(join(rootPath, "Caps"), { recursive: true });
+  await writeFile(join(rootPath, "Caps/.DOHC-ACCESS"), MARKER_2);
+  await expect(moveAccessWarning(rootPath, "Plan.md", "Caps/Plan.md")).resolves.toContain(
+    "Moving Plan.md into Caps may change who can see it.",
+  );
+
+  // Corrupt/unreadable marker always warns conservatively.
+  await mkdir(join(rootPath, "Broken"), { recursive: true });
+  await writeFile(join(rootPath, "Broken/.dohc-access"), "not-a-valid-marker");
+  await expect(moveAccessWarning(rootPath, "Plan.md", "Broken/Plan.md")).resolves.toContain(
+    "Moving Plan.md into Broken may change who can see it.",
   );
 });

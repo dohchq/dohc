@@ -1,6 +1,5 @@
 import { jsonResponse } from "@dohc/service-http";
 import { MAX_SHARE_PROPOSAL_OPS } from "@dohc/security-contract/share-proposal-bound";
-import { stableJsonStringify } from "./canonicalJson";
 import type { DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, relayError } from "./errors";
 import { parseString, readJsonObject } from "./requestInputs";
@@ -11,13 +10,11 @@ import {
   targetVersionId,
   type ShareSelector,
 } from "./shareFilter";
-import { destinationPath, proposalBase, proposalMomentPayload } from "./recipientMoments";
-import { PROPOSAL_ORIGIN_PREFIX } from "./shareProposals";
+import { destinationPath, proposalBase } from "./recipientMoments";
 import { assertMemberChanges } from "./memberActions";
 import {
   SyncRelayBlobMissingError,
   type ShareProposalOpRow,
-  type SyncRelayLogInput,
   type SyncRelayStorage,
 } from "./storage";
 import type { WorkspaceOwnerCheck } from "./storage/workspaces";
@@ -50,7 +47,7 @@ export type WorkspaceProposalRoute =
       route: "workspace-proposal-settle";
       workspaceId: string;
       proposalId: string;
-      decision: "accept" | "decline";
+      decision: "accept" | "accept-selected" | "decline";
     };
 
 // A submit's idempotency key is the client's own string, not a
@@ -58,10 +55,32 @@ export type WorkspaceProposalRoute =
 // and its own name so the bound says what it bounds.
 const MAX_SUBMIT_ID_CHARS = 128;
 
-function liveFilesMessage(path: string, count: number): string {
-  return count === 1
-    ? `dohc could not accept these changes because ${path} is being edited live. Stop live editing for it in Live documents, then accept them.`
-    : `dohc could not accept these changes because ${path} and ${count - 1} more ${count === 2 ? "file are" : "files are"} being edited live. Stop live editing for them in Live documents, then accept them.`;
+function parseSelectedOpIndices(input: Record<string, unknown>): number[] {
+  for (const key of Object.keys(input)) {
+    if (key !== "opIndices") throw badRequest(`unknown field: ${key}`);
+  }
+  if (!Array.isArray(input.opIndices) || input.opIndices.length === 0) {
+    throw badRequest("opIndices must be a non-empty array");
+  }
+  if (input.opIndices.length > MAX_SHARE_PROPOSAL_OPS) {
+    throw badRequest(`opIndices exceeds the limit of ${MAX_SHARE_PROPOSAL_OPS}`);
+  }
+  const seen = new Set<number>();
+  const indices: number[] = [];
+  for (const raw of input.opIndices) {
+    if (
+      typeof raw !== "number" ||
+      !Number.isSafeInteger(raw) ||
+      raw < 0 ||
+      raw >= MAX_SHARE_PROPOSAL_OPS
+    ) {
+      throw badRequest("opIndices must contain valid op indices");
+    }
+    if (seen.has(raw)) throw badRequest("opIndices must not contain duplicates");
+    seen.add(raw);
+    indices.push(raw);
+  }
+  return indices;
 }
 
 export function createProposalRoutes(
@@ -75,10 +94,7 @@ export function createProposalRoutes(
     | "getShareProposal"
     | "settleShareProposal"
     | "listShareProposalsForWorkspace"
-    | "maxOriginSeq"
-    | "appendLogBatch"
-    | "settleShareProposalInTransaction"
-    | "isHostedForLiveEditing"
+    | "acceptShareProposalOps"
     | "findChannelCreateKind"
   > &
     WorkspaceOwnerCheck,
@@ -287,6 +303,8 @@ export function createProposalRoutes(
             createdAtMs: proposal.createdAtMs,
             settledAtMs: proposal.settledAtMs,
             ops: proposal.opCount,
+            openOps: proposal.openOpCount,
+            acceptedOps: proposal.acceptedOpCount,
           })),
       });
     }
@@ -341,6 +359,7 @@ export function createProposalRoutes(
       const proposal = storage.getShareProposal(route.proposalId);
       if (!proposal || proposal.workspaceId !== route.workspaceId) throw notFound();
       if (proposal.state !== "open") throw notFound();
+      const openOps = proposal.ops.filter((op) => (op.state ?? "open") === "open");
       return jsonResponse({
         ok: true,
         proposal: {
@@ -350,7 +369,7 @@ export function createProposalRoutes(
             ? await lookupUserEmail(proposal.proposedByUserId)
             : null,
           createdAtMs: proposal.createdAtMs,
-          ops: proposal.ops.map((op) => reviewOpRow(route.workspaceId, proposal.versionId, op)),
+          ops: openOps.map((op) => reviewOpRow(route.workspaceId, proposal.versionId, op)),
         },
       });
     }
@@ -365,7 +384,10 @@ export function createProposalRoutes(
       // Settled proposals are history. The review answers one question, and
       // that question closes when the proposal leaves `open`.
       if (proposal.state !== "open") throw notFound();
-      const op = proposal.ops.find((candidate) => candidate.opIndex === route.opIndex);
+      const op = proposal.ops.find(
+        (candidate) =>
+          candidate.opIndex === route.opIndex && (candidate.state ?? "open") === "open",
+      );
       if (!op) throw notFound();
       return jsonResponse({
         ok: true,
@@ -392,6 +414,10 @@ export function createProposalRoutes(
         }
         return jsonResponse({ ok: true, proposalId: route.proposalId, state: "declined" });
       }
+      const opIndices =
+        route.decision === "accept-selected"
+          ? parseSelectedOpIndices(await readJsonObject(request))
+          : null;
       const proposerEmail = lookupUserEmail
         ? await lookupUserEmail(proposal.proposedByUserId)
         : null;
@@ -399,71 +425,14 @@ export function createProposalRoutes(
       // name a human author, so this line is what History shows and the
       // proposal record is the real provenance.
       const summary = proposerEmail ? `Accepted changes from ${proposerEmail}` : null;
-      const versionId = proposal.versionId;
-      const originId = `share:${proposal.shareId}:${PROPOSAL_ORIGIN_PREFIX}${route.proposalId}`;
-      // The relay assigns the coordinates, because a proposal's ops carry
-      // none: they were never a log. A concurrent accept that took the same
-      // numbers loses on appendLogBatch's own dense-sequence check.
-      let originSeq = storage.maxOriginSeq(route.workspaceId, originId);
-      const logOps: SyncRelayLogInput[] = [];
-      const touched: Array<{ objectId: string; path: string | null }> = [];
-      for (const op of proposal.ops) {
-        const resolved = proposalBase(storage, route.workspaceId, versionId, op);
-        if (versionId === "main" && op.basedOnObjectId !== null)
-          touched.push({
-            objectId: op.basedOnObjectId,
-            path: resolved.head?.path ?? op.basedOnPath,
-          });
-        const built = proposalMomentPayload(op, {
-          versionId,
-          // A file the granter does not have gets a new object id, minted
-          // here. The recipient's own id names nothing in this workspace.
-          objectId: op.basedOnObjectId ?? newId(),
-          objectCreatedAtMs: op.recordedAtMs,
-          base: resolved.base,
-          currentPath: resolved.head?.path ?? null,
-          momentId: newId(),
-          summary,
-          author: null,
-        });
-        if (!built.ok) throw badRequest(built.reason);
-        originSeq += 1;
-        logOps.push({
-          originSeq,
-          opKind: "moment.append",
-          payloadJson: stableJsonStringify(built.payload),
-          recordedAtMs: op.recordedAtMs,
-        });
-      }
-      const result = storage.appendLogBatch({
+      const result = storage.acceptShareProposalOps({
         workspaceId: route.workspaceId,
-        // The same share-namespaced origin the chat path already writes, so
-        // accepted changes reach the granter over the owner lane the relay
-        // already runs. Nothing new applies them.
-        originId,
-        ops: logOps,
-        // The settle rides inside the release's own transaction: the changes
-        // enter the log and the proposal leaves `open` together, or neither
-        // happens. A second accept finds the row already moved and its whole
-        // batch rolls back.
-        guard: () => {
-          if (!storage.workspaces.isOwnedBy(route.workspaceId, actorUserId)) throw notFound();
-          const live = touched.filter((file) =>
-            storage.isHostedForLiveEditing(route.workspaceId, file.objectId),
-          );
-          const named = live.find((file) => file.path !== null)?.path;
-          if (live.length > 0)
-            throw relayError(
-              "proposal-file-live",
-              named ? liveFilesMessage(named, live.length) : undefined,
-            );
-          if (!storage.settleShareProposalInTransaction(route.proposalId, "accepted", nowMs())) {
-            throw relayError(
-              "conflict",
-              "these changes were already accepted, declined, or withdrawn",
-            );
-          }
-        },
+        proposalId: route.proposalId,
+        actorUserId,
+        opIndices,
+        summary,
+        nowMs: nowMs(),
+        newId,
       });
       if (result.inserted > 0) {
         discussionActivity.wakeLog(route.workspaceId);
@@ -471,8 +440,9 @@ export function createProposalRoutes(
       return jsonResponse({
         ok: true,
         proposalId: route.proposalId,
-        state: "accepted",
+        state: result.state,
         inserted: result.inserted,
+        ...(route.decision === "accept-selected" ? { remainingOps: result.remainingOps } : {}),
       });
     }
     throw relayError("method_not_allowed");

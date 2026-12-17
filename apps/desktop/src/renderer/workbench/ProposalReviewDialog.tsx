@@ -19,8 +19,55 @@ export function proposerName(sent: { proposedByEmail: string | null } | null): s
   return sent?.proposedByEmail ?? "another person";
 }
 
+const EMPTY_OP_SET: ReadonlySet<number> = new Set();
+
 function operationLabel(operation: ShareProposalOperation): string {
   return operation === "delete" ? "Removed" : "Changed";
+}
+
+function parentFolderOf(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash <= 0 ? "" : path.slice(0, slash);
+}
+
+function fileNameOf(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash < 0 ? path : path.slice(slash + 1);
+}
+
+// Mirror the relay's atomic Collection-create rule so toggling any file of a
+// newly created Collection toggles the whole Collection together.
+function collectionCreateGroups(
+  files: ReadonlyArray<ReadShareProposalChangesResult["files"][number]>,
+): {
+  groupForOp: Map<number, readonly number[]>;
+  folderForOp: Map<number, string>;
+} {
+  const groupForOp = new Map<number, readonly number[]>();
+  const folderForOp = new Map<number, string>();
+  const createdFolders = new Set<string>();
+  for (const file of files) {
+    if (file.isNew !== true || file.operation !== "write") continue;
+    const base = fileNameOf(file.path);
+    if (base !== "dataset.json" && base !== "collection.yaml") continue;
+    const folder = parentFolderOf(file.path);
+    if (folder !== "") createdFolders.add(folder);
+  }
+  for (const folder of createdFolders) {
+    const prefix = `${folder}/`;
+    const indices = files
+      .filter(
+        (file) => file.isNew === true && file.operation === "write" && file.path.startsWith(prefix),
+      )
+      .map((file) => file.opIndex);
+    if (indices.length > 1) {
+      for (const index of indices) {
+        groupForOp.set(index, indices);
+        folderForOp.set(index, folder);
+      }
+    }
+  }
+  return { groupForOp, folderForOp };
 }
 
 // One submitted file's diff, built once per pair of bodies instead of on
@@ -52,8 +99,14 @@ function ProposalFileSection(props: {
   workspaceId: string;
   proposalId: string;
   file: ReadShareProposalChangesResult["files"][number];
+  selectable: boolean;
+  selected: boolean;
+  disabled: boolean;
+  groupedCollectionFolder: string | null;
+  onToggleSelected: () => void;
 }) {
-  const { workspaceId, proposalId, file } = props;
+  const { workspaceId, proposalId, file, selectable, selected, disabled, groupedCollectionFolder } =
+    props;
   const [open, setOpen] = useState(false);
   const [content, setContent] = useState<ContentState | null>(null);
   // The renderer async-state invariant, at row scope: an answer may only
@@ -105,17 +158,41 @@ function ProposalFileSection(props: {
       // ever been drawn.
       className="overflow-hidden rounded-lg border border-line bg-bg [contain-intrinsic-size:auto_44px] [content-visibility:auto]"
     >
-      <button
-        type="button"
-        data-testid="proposal-review-file-toggle"
-        aria-expanded={open}
-        onClick={toggle}
-        className="dohc-focus-row flex min-h-9 w-full cursor-pointer items-center gap-2 border-b border-line bg-panel-2 px-3 py-2 text-left hover:bg-hover"
-      >
-        <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{file.path}</span>
-        {size ? <span className="shrink-0 text-[12px] text-subtle">{size}</span> : null}
-        <span className="shrink-0 text-[12px] text-subtle">{operationLabel(file.operation)}</span>
-      </button>
+      <div className="flex min-h-9 w-full items-center border-b border-line bg-panel-2">
+        {selectable ? (
+          <label className="flex shrink-0 cursor-pointer items-center pl-3 pr-1 py-2">
+            <input
+              type="checkbox"
+              data-testid="proposal-review-file-select"
+              data-op-index={file.opIndex}
+              aria-label={`Select ${file.path}`}
+              checked={selected}
+              disabled={disabled}
+              onChange={props.onToggleSelected}
+              className="h-3.5 w-3.5 cursor-pointer accent-accent"
+            />
+          </label>
+        ) : null}
+        <button
+          type="button"
+          data-testid="proposal-review-file-toggle"
+          aria-expanded={open}
+          onClick={toggle}
+          className="dohc-focus-row flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-hover"
+        >
+          <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{file.path}</span>
+          {groupedCollectionFolder ? (
+            <span
+              data-testid="proposal-review-collection-group"
+              className="shrink-0 rounded bg-panel px-1.5 py-0.5 text-[11px] text-subtle"
+            >
+              New Collection
+            </span>
+          ) : null}
+          {size ? <span className="shrink-0 text-[12px] text-subtle">{size}</span> : null}
+          <span className="shrink-0 text-[12px] text-subtle">{operationLabel(file.operation)}</span>
+        </button>
+      </div>
       {file.drifted ? (
         <p
           data-testid="proposal-review-drift"
@@ -177,15 +254,63 @@ export function ProposalReviewDialog(props: {
         ? { status: "ready", changes: read.value }
         : { status: "loading" };
 
+  const sender = proposerName(load.status === "ready" ? load.changes : null);
+  const files = load.status === "ready" ? load.changes.files : [];
+  const [selection, setSelection] = useState<{
+    forValue: ReadShareProposalChangesResult | undefined;
+    deselected: ReadonlySet<number>;
+  }>({ forValue: undefined, deselected: EMPTY_OP_SET });
+  const deselected = selection.forValue === read.value ? selection.deselected : EMPTY_OP_SET;
+  const { groupForOp, folderForOp } = useMemo(() => collectionCreateGroups(files), [files]);
+  const toggleOp = useCallback(
+    (opIndex: number) => {
+      const members = groupForOp.get(opIndex) ?? [opIndex];
+      setSelection((current) => {
+        const base = current.forValue === read.value ? current.deselected : EMPTY_OP_SET;
+        const next = new Set(base);
+        const unselect = !base.has(opIndex);
+        for (const index of members) {
+          if (unselect) next.add(index);
+          else next.delete(index);
+        }
+        return { forValue: read.value, deselected: next };
+      });
+    },
+    [groupForOp, read.value],
+  );
+  const selectedIndices = useMemo(
+    () => files.filter((file) => !deselected.has(file.opIndex)).map((file) => file.opIndex),
+    [files, deselected],
+  );
+  const allSelected = files.length > 0 && selectedIndices.length === files.length;
+  const toggleAll = useCallback(() => {
+    setSelection({
+      forValue: read.value,
+      deselected: allSelected ? new Set(files.map((file) => file.opIndex)) : EMPTY_OP_SET,
+    });
+  }, [allSelected, files, read.value]);
+  const drifted = files.filter((file) => file.drifted).length;
+
   const settle = useCallback(
     async (decision: "accept" | "decline") => {
+      if (decision === "accept" && selectedIndices.length === 0) return;
       const token = liveToken.current();
       setSettling(decision);
       setSettleError(null);
       try {
-        await bridge().settleShareProposal({ workspaceId, proposalId, decision });
+        const result = await bridge().settleShareProposal({
+          workspaceId,
+          proposalId,
+          decision,
+          ...(decision === "accept" && !allSelected ? { opIndices: selectedIndices } : {}),
+        });
         if (!liveToken.isCurrent(token)) return;
         props.onSettled();
+        if (result.state === "open") {
+          setSettling(null);
+          void read.retry();
+          return;
+        }
         props.onClose();
       } catch (error) {
         if (!liveToken.isCurrent(token)) return;
@@ -193,12 +318,16 @@ export function ProposalReviewDialog(props: {
         setSettling(null);
       }
     },
-    [props.onClose, props.onSettled, workspaceId, proposalId],
+    [
+      props.onClose,
+      props.onSettled,
+      workspaceId,
+      proposalId,
+      allSelected,
+      selectedIndices,
+      read.retry,
+    ],
   );
-
-  const sender = proposerName(load.status === "ready" ? load.changes : null);
-  const files = load.status === "ready" ? load.changes.files : [];
-  const drifted = files.filter((file) => file.drifted).length;
 
   return (
     <Overlay onClose={() => (settling ? undefined : props.onClose())}>
@@ -224,12 +353,35 @@ export function ProposalReviewDialog(props: {
           ) : null}
           {load.status === "ready" ? (
             <div className="flex flex-col gap-4">
+              {files.length > 1 ? (
+                <div className="flex items-center justify-between text-[12px] text-muted">
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      data-testid="proposal-review-select-all"
+                      checked={allSelected}
+                      disabled={settling !== null}
+                      onChange={toggleAll}
+                      className="h-3.5 w-3.5 cursor-pointer accent-accent"
+                    />
+                    <span>{allSelected ? "Select none" : "Select all"}</span>
+                  </label>
+                  <span data-testid="proposal-review-selected-count">
+                    {selectedIndices.length} of {files.length} selected
+                  </span>
+                </div>
+              ) : null}
               {files.map((file) => (
                 <ProposalFileSection
                   key={file.opIndex}
                   workspaceId={workspaceId}
                   proposalId={proposalId}
                   file={file}
+                  selectable={files.length > 1}
+                  selected={!deselected.has(file.opIndex)}
+                  disabled={settling !== null}
+                  groupedCollectionFolder={folderForOp.get(file.opIndex) ?? null}
+                  onToggleSelected={() => toggleOp(file.opIndex)}
                 />
               ))}
             </div>
@@ -277,16 +429,20 @@ export function ProposalReviewDialog(props: {
           </SecondaryButton>
           <PrimaryButton
             data-testid="proposal-review-accept"
-            disabled={load.status !== "ready" || settling !== null}
+            disabled={load.status !== "ready" || settling !== null || selectedIndices.length === 0}
             onClick={() => void settle("accept")}
           >
             {settling === "accept"
               ? "Accepting…"
               : load.status !== "ready"
                 ? "Accept changes"
-                : files.length === 1
-                  ? "Accept 1 file"
-                  : `Accept ${files.length} files`}
+                : allSelected
+                  ? files.length === 1
+                    ? "Accept 1 file"
+                    : `Accept ${files.length} files`
+                  : selectedIndices.length === 1
+                    ? `Accept 1 of ${files.length} files`
+                    : `Accept ${selectedIndices.length} of ${files.length} files`}
           </PrimaryButton>
         </footer>
       </div>

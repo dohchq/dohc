@@ -426,6 +426,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
           operation: op.operation,
           drifted: op.drifted,
           afterByteLength: op.afterByteLength,
+          ...(op.basedOnPath === null ? { isNew: true } : {}),
         })),
       });
     });
@@ -466,19 +467,33 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
     { operation },
   ) => {
     return withShareProposalGranterOperation(operation, async (operation) => {
+      if (input.opIndices !== undefined) {
+        if (input.decision !== "accept") {
+          throw new Error("Individual file selection is only available when accepting changes.");
+        }
+        if (new Set(input.opIndices).size !== input.opIndices.length) {
+          throw new Error("Selected files must be distinct.");
+        }
+      }
       const scope = operation.resolve();
       const settled = await settleShareProposal({
         relay: scope.relay,
         workspaceId: scope.workspaceId,
         proposalId: input.proposalId,
         decision: input.decision,
+        ...(input.opIndices !== undefined ? { opIndices: input.opIndices } : {}),
       });
       operation.assert(scope);
-      if (settled.state !== "accepted" && settled.state !== "declined") {
+      const partialAccepted =
+        input.decision === "accept" && input.opIndices !== undefined && settled.state === "open";
+      if (!partialAccepted && settled.state !== "accepted" && settled.state !== "declined") {
         throw new Error("Those changes are no longer open. Refresh, then try again.");
       }
-      if (settled.state === "accepted") operation.queueCloudSync();
-      return SettleShareProposalResult.parse({ state: settled.state });
+      if (settled.state === "accepted" || partialAccepted) operation.queueCloudSync();
+      return SettleShareProposalResult.parse({
+        state: settled.state,
+        ...(settled.remainingOps !== undefined ? { remainingOps: settled.remainingOps } : {}),
+      });
     });
   };
 

@@ -6,6 +6,10 @@ import {
   parseFormattedAccessRule,
   type AccessRule,
 } from "@dohc/security-contract/access-rules";
+import type {
+  BrokenFolderMarkerReason,
+  WorkspaceBrokenFolderMarker,
+} from "@dohc/security-contract/workspace-members";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { stableJsonStringify } from "../canonicalJson";
 import { pathCollisionKey } from "../pathCollisionKey";
@@ -15,6 +19,7 @@ import {
   accessRuleStatements,
   folderHasFiles,
   folderMarkerRule,
+  markerRuleId,
   markersIn,
   refreshFolderAccess,
   type AccessRuleStatements,
@@ -297,5 +302,40 @@ export function readFolderRules(
         })
         .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
       return [{ ruleId, revision: Number(row.revision), rule, folders }];
+    });
+}
+
+/**
+ * Folders currently hidden from members (`rule_text IS NULL` in open
+ * `sync_relay_access_rules` spans) because a marker is duplicated, unreadable,
+ * names an unknown rule, or conflicts with another active rule.
+ */
+export function readBrokenFolderMarkers(
+  storage: StorageContext,
+  workspaceId: string,
+): WorkspaceBrokenFolderMarker[] {
+  const statements = accessRuleStatements(storage.db);
+  return storage.db
+    .prepare(
+      `SELECT folder FROM sync_relay_access_rules
+       WHERE workspace_id = ? AND to_seq IS NULL AND rule_text IS NULL
+       ORDER BY folder`,
+    )
+    .all(workspaceId)
+    .map((row) => {
+      const folder = String(row.folder);
+      const markers = markersIn(statements, workspaceId, folder);
+      let reason: BrokenFolderMarkerReason;
+      if (markers.length > 1) {
+        reason = "duplicate-marker";
+      } else if (markers.length === 1) {
+        const ruleId = markerRuleId(statements, workspaceId, markers[0]!);
+        if (ruleId === null) reason = "unreadable-marker";
+        else if (!statements.rule.get(workspaceId, ruleId)) reason = "unknown-rule";
+        else reason = "rule-conflict";
+      } else {
+        reason = "rule-conflict";
+      }
+      return { path: folder, reason };
     });
 }

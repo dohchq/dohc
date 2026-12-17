@@ -156,6 +156,56 @@ describe("ProposalReviewDialog", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("lets the owner accept individual files, refreshes remaining files, and groups new Collection files together", async () => {
+    const user = userEvent.setup();
+    const onSettled = vi.fn();
+    bridgeMock.readShareProposalChanges
+      .mockResolvedValueOnce(
+        changes({
+          files: [
+            fileRow({ opIndex: 0, path: "docs/tasks/dataset.json", isNew: true }),
+            fileRow({ opIndex: 1, path: "docs/tasks/schema.sql", isNew: true }),
+            fileRow({ opIndex: 2, path: "docs/readme.md" }),
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        changes({
+          files: [
+            fileRow({ opIndex: 0, path: "docs/tasks/dataset.json", isNew: true }),
+            fileRow({ opIndex: 1, path: "docs/tasks/schema.sql", isNew: true }),
+          ],
+        }),
+      );
+    bridgeMock.settleShareProposal.mockResolvedValueOnce({ state: "open", remainingOps: 2 });
+
+    const { onClose } = renderDialog({ onSettled });
+    const checkboxes = await screen.findAllByTestId("proposal-review-file-select");
+    expect(checkboxes).toHaveLength(3);
+    expect(screen.getAllByTestId("proposal-review-collection-group")).toHaveLength(2);
+    expect(screen.getByTestId("proposal-review-accept").textContent).toBe("Accept 3 files");
+
+    // Unchecking one file of the new Collection unchecks both Collection files together.
+    await user.click(checkboxes[0]!);
+    expect((checkboxes[0] as HTMLInputElement).checked).toBe(false);
+    expect((checkboxes[1] as HTMLInputElement).checked).toBe(false);
+    expect((checkboxes[2] as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByTestId("proposal-review-accept").textContent).toBe("Accept 1 of 3 files");
+
+    await user.click(screen.getByTestId("proposal-review-accept"));
+    await waitFor(() =>
+      expect(bridgeMock.settleShareProposal).toHaveBeenCalledWith({
+        workspaceId: "ws-1",
+        proposalId: "proposal-1",
+        decision: "accept",
+        opIndices: [2],
+      }),
+    );
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getAllByTestId("proposal-review-file")).toHaveLength(2));
+  });
+
   it("states a refused decision instead of closing over it", async () => {
     const user = userEvent.setup();
     bridgeMock.settleShareProposal.mockRejectedValue(

@@ -65,6 +65,7 @@ export function rowToProposalOpRow(row: Record<string, unknown>): ShareProposalO
           : null,
     afterByteLength: nullableInt(row.after_byte_length),
     recordedAtMs: Number(row.recorded_at_ms),
+    state: (row.state ? String(row.state) : "open") as ShareProposalState,
   };
 }
 

@@ -231,6 +231,64 @@ describe("settleShareProposal", () => {
     await expect(accept(live.relay)).rejects.toThrow(words);
     await expect(accept(settled.relay)).rejects.toThrow("Proposal request failed (409)");
   });
+
+  it("posts opIndices to /accept-selected and detects an older relay on 404", async () => {
+    const partial = relayAnswering({
+      ok: true,
+      proposalId: "proposal-1",
+      state: "open",
+      remainingOps: 2,
+    });
+    await expect(
+      settleShareProposal({
+        relay: partial.relay,
+        workspaceId: "workspace-a",
+        proposalId: "proposal-1",
+        decision: "accept",
+        opIndices: [0, 2],
+      }),
+    ).resolves.toEqual({ proposalId: "proposal-1", state: "open", remainingOps: 2 });
+    expect(partial.calls[0]?.url).toBe(
+      "https://relay.test/sync/workspace-a/proposals/proposal-1/accept-selected",
+    );
+
+    // Older relay returns 404 on /accept-selected while GET /proposals/:id still shows open.
+    const oldRelay = {
+      baseUrl: "https://relay.test",
+      token: "granter-token",
+      fetch: async (url: string | URL | Request) => {
+        const href = String(url);
+        if (href.endsWith("/accept-selected")) {
+          return new Response(JSON.stringify({ ok: false, code: "not_found" }), {
+            status: 404,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            proposal: {
+              proposalId: "proposal-1",
+              shareId: "share-1",
+              proposedByEmail: "sam@dohc.test",
+              createdAtMs: 10,
+              ops: [],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    };
+    await expect(
+      settleShareProposal({
+        relay: oldRelay,
+        workspaceId: "workspace-a",
+        proposalId: "proposal-1",
+        decision: "accept",
+        opIndices: [0],
+      }),
+    ).rejects.toThrow("Update your server to accept individual files");
+  });
 });
 
 describe("listMyShareProposals", () => {

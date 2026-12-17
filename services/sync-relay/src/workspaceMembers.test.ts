@@ -1333,6 +1333,35 @@ describe("folder rules", () => {
     expect(((await cleared.json()) as WorkspaceMembersView).folderRules).toEqual([]);
     expect((await post(h, OWNER, FOLDER_RULES, { ...change, revision: 3 })).status).toBe(404);
   });
+
+  it("surfaces brokenMarkers for owners and admins only, and omits them when healthy", async () => {
+    const { h } = await seed();
+    await invited(h, "ana");
+    const healthy = (await (
+      await h(request(OWNER, `/sync/${WORKSPACE}/members`))
+    ).json()) as WorkspaceMembersView;
+    expect(healthy.brokenMarkers).toBeUndefined();
+
+    // Corrupt marker + unknown-rule marker hide both folders and surface brokenMarkers to managers.
+    await ownerWrite(h, "bad/.dohc-access", "not-a-valid-marker");
+    await ownerWrite(h, "ghost/.dohc-access", folderMarkerText(`fr_${"9".repeat(32)}`, 1));
+    await ownerWrite(h, "bad/a.md", "hidden");
+    await ownerWrite(h, "ghost/b.md", "hidden");
+
+    const ownerView = (await (
+      await h(request(OWNER, `/sync/${WORKSPACE}/members`))
+    ).json()) as WorkspaceMembersView;
+    expect(ownerView.brokenMarkers).toEqual([
+      { path: "bad", reason: "unreadable-marker" },
+      { path: "ghost", reason: "unknown-rule" },
+    ]);
+
+    // Non-manager member never sees brokenMarkers (which name hidden folders).
+    const memberView = (await (
+      await h(request("ana", `/sync/${WORKSPACE}/members`))
+    ).json()) as WorkspaceMembersView;
+    expect(memberView.brokenMarkers).toBeUndefined();
+  });
 });
 
 describe("account deletion", () => {

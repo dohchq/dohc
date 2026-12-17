@@ -450,6 +450,8 @@ export interface SentShareProposal {
   createdAtMs: number;
   settledAtMs: number | null;
   ops: number;
+  openOps?: number;
+  acceptedOps?: number;
 }
 
 // What a settle or a withdraw left behind. The state is read back rather than
@@ -457,6 +459,7 @@ export interface SentShareProposal {
 export interface ShareProposalSettlement {
   proposalId: string;
   state: ShareProposalState;
+  remainingOps?: number;
 }
 // A Notice sent to a person lives in that person's notice list on the relay,
 // so it reaches every computer they sign in on. The relay derives who sent

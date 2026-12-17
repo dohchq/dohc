@@ -177,7 +177,7 @@ export function markersIn(statements: AccessRuleStatements, workspaceId: string,
 }
 
 /** The rule a marker file names, or null when it can't be read. */
-function markerRuleId(
+export function markerRuleId(
   statements: AccessRuleStatements,
   workspaceId: string,
   file: Record<string, unknown>,
