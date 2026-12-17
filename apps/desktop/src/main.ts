@@ -303,8 +303,6 @@ import {
 } from "./ipc/inboxOperations";
 import {
   IncomingWebhookCreatedResult,
-  IncomingWebhookSummary,
-  MAX_INCOMING_WEBHOOKS_PER_WORKSPACE,
   type IncomingWebhookCreateInput,
   type IncomingWebhookUpdateInput,
   type IncomingWebhooksState,
@@ -514,12 +512,16 @@ import {
 } from "./workspaces/localHttpApprovalStore";
 import { createLocalAppExternal, type LocalAppExternal } from "./workspaces/localAppExternal";
 import { createLocalOutboundWebhookExecutor } from "./workspaces/localOutboundWebhookExecutor";
-import { loopbackDeclaredHttpsTransport, readBoundedJson } from "@dohc/service-http";
-import { MAX_HTTP_RESPONSE_BYTES } from "@dohc/workspace-contracts/automations";
+import { sendWebhookThroughRelay } from "./workspaces/relayWebhookSend";
+import { createRelayShareResponses } from "./workspaces/relayShareResponses";
+import { movedCollectionRemote } from "./workspaces/movedCollectionRemote";
 import {
-  OutboundWebhookDispatchResponse,
-  type HttpStepApprovalWriteInput,
-} from "@dohc/workspace-contracts/http-step-approvals";
+  listIncomingWebhooks,
+  parseIncomingWebhooksList,
+  relayErrorMessage,
+} from "./workspaces/incomingWebhooksRelay";
+import { loopbackDeclaredHttpsTransport } from "@dohc/service-http";
+import type { HttpStepApprovalWriteInput } from "@dohc/workspace-contracts/http-step-approvals";
 import type { CollectionHttpApprovalGate } from "@dohc/automation-executor/collection-automations";
 import type { AutomationHttpWebhookExecutor } from "@dohc/automation-executor/collection-automation-run";
 import {
@@ -1756,6 +1758,9 @@ const directMessages = createDirectMessages<CloudSessionCredentials>({
   listedChanged: () => notifyNoticesChanged(),
 });
 let credentialCacheGeneration = 0;
+// The server ended the last session and nobody has signed in since, so a
+// later 401 is for the same ended session, not for an account change.
+let sessionEndedByServer = false;
 let receivedShareCredentialsChanged:
   | ((current: CloudSessionCredentials | null, settled: boolean) => void)
   | undefined;
@@ -1788,7 +1793,7 @@ const personalAgentRoster = createPersonalAgentRoster({
         await handleRelayUnauthorized({
           requestCredentials: credentials,
           currentCredentials: cachedCredentials,
-          clearCachedCredentials: () => clearCachedCredentials(),
+          clearCachedCredentials: endSessionForServer,
           ...cloudSessionChange(),
           invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
         });
@@ -2023,7 +2028,7 @@ function chatWakeSession(
       void handleRelayUnauthorized({
         requestCredentials: credentials,
         currentCredentials: cachedCredentials,
-        clearCachedCredentials: () => clearCachedCredentials(),
+        clearCachedCredentials: endSessionForServer,
         ...cloudSessionChange(),
         invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
       }).catch((error: unknown) => console.error("[desktop] chat wake sign-in:", error));
@@ -2039,6 +2044,7 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
       chatShareSessionKey(cachedCredentials) !== chatShareSessionKey(snapshot.credentials);
     cachedCredentials = snapshot.credentials;
     credentialCacheGeneration = snapshot.generation;
+    if (snapshot.credentials !== null) sessionEndedByServer = false;
     chatWakes.credentialsChanged(
       chatWakeSession(snapshot.credentials, snapshot.generation),
       settled,
@@ -2114,6 +2120,10 @@ async function invalidateSessionAndDirectCache(expected: {
     }
     throw error;
   }
+}
+function endSessionForServer(): void {
+  clearCachedCredentials();
+  sessionEndedByServer = true;
 }
 function clearCachedCredentials(): void {
   credentialSessionCache.clear();
@@ -2223,7 +2233,7 @@ const shareHandoffRedemption = createShareHandoffRedemptionCoordinator({
     handleRelayUnauthorized({
       requestCredentials,
       currentCredentials: cachedCredentials,
-      clearCachedCredentials: () => clearCachedCredentials(),
+      clearCachedCredentials: endSessionForServer,
       ...cloudSessionChange(),
       invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
     }),
@@ -2363,37 +2373,27 @@ type RelayShareJsonOptions =
 
 const relayShareFetch = relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS);
 
-async function relayShareResponseWithCredentials(
+const relayShareResponses = createRelayShareResponses({
+  fetch: relayShareFetch,
+  sessionEnded: () => sessionEndedByServer,
+  namedOffline: (send, signal, path) =>
+    namedDatasetFetch(send, signal, isCollectionFilePath(path) ? null : undefined),
+  unauthorized: (credentials) =>
+    handleRelayUnauthorized({
+      requestCredentials: credentials,
+      currentCredentials: cachedCredentials,
+      clearCachedCredentials: endSessionForServer,
+      ...cloudSessionChange(),
+      invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
+    }),
+});
+function relayShareResponseWithCredentials(
   credentials: CloudSessionCredentials,
   path: string,
   init: RequestInit,
   classifyNamedOffline = false,
 ): Promise<Response> {
-  if (!credentials.relayUrl) throw new Error("Reconnect your sharing server, then try again.");
-  const headers = new Headers(init.headers);
-  headers.set("authorization", `Bearer ${credentials.token}`);
-  const fetchResponse = (signal = init.signal) =>
-    relayShareFetch(`${normalizeServerUrl(credentials.relayUrl!)}${path}`, {
-      ...init,
-      signal,
-      headers,
-      redirect: "error",
-      cache: "no-store",
-      credentials: "omit",
-    });
-  const response = await (classifyNamedOffline
-    ? namedDatasetFetch(fetchResponse, init.signal, isCollectionFilePath(path) ? null : undefined)
-    : fetchResponse());
-  if (response.status === 401) {
-    await handleRelayUnauthorized({
-      requestCredentials: credentials,
-      currentCredentials: cachedCredentials,
-      clearCachedCredentials: () => clearCachedCredentials(),
-      ...cloudSessionChange(),
-      invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
-    });
-  }
-  return response;
+  return relayShareResponses.response(credentials, path, init, classifyNamedOffline);
 }
 
 async function relayShareJsonWithCredentials<T>(
@@ -2456,7 +2456,7 @@ async function relayShareJsonWithCredentials<T>(
     const sessionWasCurrent = await handleRelayUnauthorized({
       requestCredentials: credentials,
       currentCredentials: cachedCredentials,
-      clearCachedCredentials: () => clearCachedCredentials(),
+      clearCachedCredentials: endSessionForServer,
       ...cloudSessionChange(),
       invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
     });
@@ -2931,23 +2931,9 @@ const accessOwner = createAccessOwner<AccessWorkspaceOperation>({
     const data = createDatasetAuthorityRouter(local, {
       status: (id) => finishedTransferOf(workspace, local, id, signal),
       marker: (id) => local.transferStatus(id),
-      remote: async (targetOrigin) => {
-        const remote = await sessionForMoved(workspace);
-        operation.assertCurrent();
-        if (
-          !remote.credentials.relayUrl ||
-          new URL(remote.credentials.relayUrl).origin !== targetOrigin
-        )
-          throw new Error("Collection host unavailable.");
-        return createRemoteDatasetData({
-          workspaceId: workspace.workspaceId,
-          ...remote,
-          signal,
-          currentCredentialGeneration: () => credentialCacheGeneration,
-          assertCurrent: () => operation.assertCurrent(),
-          relayJson: relayShareJsonWithCredentials,
-        });
-      },
+      remote: async (targetOrigin) =>
+        (await movedCollectionOf(workspace, targetOrigin, signal, () => operation.assertCurrent()))
+          .data,
     });
     return data.permissions!(page);
   },
@@ -6360,7 +6346,11 @@ async function readWorkspaceSecrets(
       ...init,
       signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
     });
-    return { status: response.status, body: await response.json().catch(() => undefined) };
+    return {
+      response,
+      status: response.status,
+      body: await response.json().catch(() => undefined),
+    };
   };
   const parseRelaySecretsResponse = (body: unknown): WorkspaceSecretsState => {
     if (!body || typeof body !== "object") {
@@ -6402,6 +6392,7 @@ async function readWorkspaceSecrets(
         : await requestRelay(`${basePath}/${encodeURIComponent(mutation.name)}`, {
             method: "DELETE",
           });
+    relayShareResponses.throwIfEnded(answer.response);
     if (credentialCacheGeneration !== credentialGeneration) {
       throw new Error("Your account changed while dohc updated workspace secrets.");
     }
@@ -6425,6 +6416,7 @@ async function readWorkspaceSecrets(
       message: "dohc could not reach your server to load workspace secrets.",
     };
   }
+  relayShareResponses.throwIfEnded(listed.response);
   if (credentialCacheGeneration !== credentialGeneration) {
     throw new Error("Your account changed while dohc loaded workspace secrets.");
   }
@@ -6483,70 +6475,17 @@ async function resolveIncomingWebhooksRelay(workspaceId: string, requireWritable
   };
 }
 
-function parseIncomingWebhooksList(body: unknown, serverOrigin: string): IncomingWebhooksState {
-  if (!body || typeof body !== "object") {
-    throw new Error("dohc could not read this workspace's incoming webhooks.");
-  }
-  const rawWebhooks = (body as { webhooks?: unknown }).webhooks;
-  const rawLimit = (body as { limit?: unknown }).limit;
-  if (!Array.isArray(rawWebhooks)) {
-    throw new Error("dohc could not read this workspace's incoming webhooks.");
-  }
-  const webhooks = rawWebhooks.map((item) => IncomingWebhookSummary.parse(item));
-  const limit =
-    typeof rawLimit === "number" && Number.isInteger(rawLimit) && rawLimit >= 1
-      ? rawLimit
-      : MAX_INCOMING_WEBHOOKS_PER_WORKSPACE;
-  return { kind: "ready", serverOrigin, webhooks, limit };
-}
-
-function relayErrorMessage(body: unknown, fallback: string): string {
-  return body && typeof (body as { error?: unknown }).error === "string"
-    ? (body as { error: string }).error
-    : fallback;
-}
-
 async function listIncomingWebhooksState(workspaceId: string): Promise<IncomingWebhooksState> {
   const connection = await resolveIncomingWebhooksRelay(workspaceId, false);
   if (connection.kind !== "connected") return connection;
-  const { credentials, credentialGeneration, serverOrigin } = connection;
-  const basePath = `/sync/${encodeURIComponent(workspaceId)}/webhooks`;
-  const listed = await relayShareResponseWithCredentials(credentials, basePath, {
-    method: "GET",
-    signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
-  })
-    .then(async (response) => ({
-      status: response.status,
-      body: await response.json().catch(() => undefined),
-    }))
-    .catch((error: unknown) => {
-      if (relayUnreachable(error)) return null;
-      throw error;
-    });
-  if (listed === null) {
-    return {
-      kind: "unavailable",
-      message: "dohc could not reach your server to load incoming webhooks.",
-    };
-  }
-  if (credentialCacheGeneration !== credentialGeneration) {
-    throw new Error("Your account changed while dohc loaded incoming webhooks.");
-  }
-  if (listed.status === 503) {
-    return {
-      kind: "unavailable",
-      message: relayErrorMessage(
-        listed.body,
-        "This server is not configured for incoming webhooks.",
-      ),
-    };
-  }
-  if (listed.status !== 200) {
-    throw new Error(
-      relayErrorMessage(listed.body, "dohc could not load this workspace's incoming webhooks."),
-    );
-  }
-  return parseIncomingWebhooksList(listed.body, serverOrigin);
+  return listIncomingWebhooks(
+    { workspaceId, ...connection },
+    {
+      relay: relayShareResponses,
+      currentGeneration: () => credentialCacheGeneration,
+      timeoutMs: AUTOMATION_HOST_REQUEST_TIMEOUT_MS,
+    },
+  );
 }
 
 async function createIncomingWebhookState(
@@ -6569,6 +6508,7 @@ async function createIncomingWebhookState(
     },
   );
   const body: unknown = await response.json().catch(() => undefined);
+  relayShareResponses.throwIfEnded(response);
   if (credentialCacheGeneration !== credentialGeneration) {
     throw new Error("Your account changed while dohc created an incoming webhook.");
   }
@@ -6608,6 +6548,7 @@ async function updateIncomingWebhookState(
     },
   );
   const body: unknown = await response.json().catch(() => undefined);
+  relayShareResponses.throwIfEnded(response);
   if (credentialCacheGeneration !== credentialGeneration) {
     throw new Error("Your account changed while dohc updated this incoming webhook.");
   }
@@ -6636,6 +6577,7 @@ async function rotateIncomingWebhookState(
     },
   );
   const body: unknown = await response.json().catch(() => undefined);
+  relayShareResponses.throwIfEnded(response);
   if (credentialCacheGeneration !== credentialGeneration) {
     throw new Error("Your account changed while dohc rotated this incoming webhook.");
   }
@@ -6678,6 +6620,7 @@ async function deleteIncomingWebhookState(
     },
   );
   const body: unknown = await response.json().catch(() => undefined);
+  relayShareResponses.throwIfEnded(response);
   if (credentialCacheGeneration !== credentialGeneration) {
     throw new Error("Your account changed while dohc deleted this incoming webhook.");
   }
@@ -6813,6 +6756,7 @@ async function approveWorkspaceHttpStep(
       signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
     },
   );
+  relayShareResponses.throwIfEnded(response);
   if (credentialCacheGeneration !== credentialGeneration) {
     throw new Error("Your account changed while dohc saved this webhook confirmation.");
   }
@@ -6875,103 +6819,12 @@ function workspaceHttpWebhookExecutorFor(workspaceId: string): AutomationHttpWeb
       if (entry.remote === undefined) {
         return localExecutor.execute(input);
       }
-      let credentials: CloudSessionCredentials;
-      let credentialGeneration: number;
-      try {
-        ({ credentials, credentialGeneration } = await remoteForWorkspace(entry));
-      } catch {
-        return {
-          ok: false,
-          reason: "Sign in to your server to send webhooks.",
-          waitReason: "session",
-          beforeSend: true,
-        };
-      }
-      if (credentialCacheGeneration !== credentialGeneration) {
-        return {
-          ok: false,
-          reason: "Your account changed while sending this webhook.",
-          waitReason: "session",
-          beforeSend: true,
-        };
-      }
-      let response: Response;
-      try {
-        response = await relayShareResponseWithCredentials(
-          credentials,
-          `/sync/${encodeURIComponent(workspaceId)}/webhooks/outbound-dispatch`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              collectionId: input.collectionId,
-              collectionPath: input.collectionPath,
-              automationId: input.automation.id,
-              stepOrdinal: input.effect.stepOrdinal,
-              approvalDigest: input.approvalDigest,
-              deliveryId: input.effect.deliveryId,
-              chainDepth: input.depth,
-              evaluatedSafeHeaders: input.effect.headers.map((header) => ({
-                name: header.name,
-                value: header.value,
-              })),
-              evaluatedBody: input.effect.body,
-              defaultContentType: input.effect.defaultContentType,
-            }),
-            signal: input.signal,
-          },
-        );
-      } catch (error) {
-        if (relayUnreachable(error)) {
-          return {
-            ok: false,
-            reason: "dohc could not reach your server to send this webhook.",
-          };
-        }
-        return { ok: false, reason: "Webhook request failed or timed out." };
-      }
-      if (credentialCacheGeneration !== credentialGeneration) {
-        return {
-          ok: false,
-          reason: "Your account changed while sending this webhook.",
-          waitReason: "session",
-        };
-      }
-      if (response.status === 401) {
-        return {
-          ok: false,
-          reason: "Sign in to your server to send webhooks.",
-          waitReason: "session",
-          beforeSend: true,
-        };
-      }
-      const rawBody: unknown = await readBoundedJson(
-        response,
-        MAX_HTTP_RESPONSE_BYTES + 16 * 1024,
-        input.signal,
-      ).catch(() => undefined);
-      const parsed = OutboundWebhookDispatchResponse.safeParse(rawBody);
-      if (parsed.success) {
-        if (parsed.data.ok) {
-          const { status, response: fetched } = parsed.data;
-          return fetched === undefined
-            ? { ok: true, status }
-            : { ok: true, status, response: fetched };
-        }
-        return {
-          ok: false,
-          ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
-          reason: parsed.data.reason,
-          ...(parsed.data.beforeSend ? { beforeSend: true } : {}),
-          ...(parsed.data.error === "approval_required" || parsed.data.error === "reach_stopped"
-            ? { waitReason: "held" as const }
-            : {}),
-        };
-      }
-      return {
-        ok: false,
-        reason: `Your server refused this webhook request (HTTP ${response.status}).`,
-      };
+      return sendWebhookThroughRelay(input, {
+        workspaceId,
+        session: () => remoteForWorkspace(entry),
+        currentGeneration: () => credentialCacheGeneration,
+        relay: relayShareResponses,
+      });
     },
   };
 }
@@ -7046,7 +6899,11 @@ async function scheduleHostState(
       init.action ? `${path}/${init.action}` : path,
       { ...init, signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS) },
     );
-    return { status: response.status, body: await response.json().catch(() => undefined) };
+    return {
+      response,
+      status: response.status,
+      body: await response.json().catch(() => undefined),
+    };
   };
   let answer = change
     ? await request({
@@ -7068,6 +6925,7 @@ async function scheduleHostState(
   }
   // Another computer changed the host first: show it as it is now.
   if (change && answer.status === 409) answer = await request({ method: "GET" });
+  relayShareResponses.throwIfEnded(answer.response);
   // An answer for an account that signed out meanwhile belongs to no one here.
   if (credentialCacheGeneration !== credentialGeneration) {
     throw new Error("Your account changed while dohc asked. Open this setting again.");
@@ -7684,9 +7542,11 @@ async function serverCollectionOf(
   signal: AbortSignal,
 ): Promise<ServerCollection | { unfinished: string } | null> {
   const authority = await collectionsAuthorityFor(workspace, signal);
-  let credentials: CloudSessionCredentials, credentialGeneration: number;
-  if (authority.kind === "server") ({ credentials, credentialGeneration } = authority.server);
-  else {
+  let credentials: CloudSessionCredentials, credentialGeneration: number, data: RemoteDatasetData;
+  if (authority.kind === "server") {
+    ({ credentials, credentialGeneration } = authority.server);
+    data = authority.server.data(signal, () => signal.throwIfAborted());
+  } else {
     const transfer = await finishedTransferOf(
       workspace,
       authority.local,
@@ -7704,31 +7564,34 @@ async function serverCollectionOf(
           }
         : null;
     }
-    ({ credentials, credentialGeneration } = await sessionForMoved(workspace));
-    signal.throwIfAborted();
-    if (!credentials.relayUrl || new URL(credentials.relayUrl).origin !== transfer.targetOrigin)
-      throw new Error("Sign in to the server that hosts this Collection.");
+    const moved = await movedCollectionOf(workspace, transfer.targetOrigin, signal, () =>
+      signal.throwIfAborted(),
+    );
+    ({ credentials, credentialGeneration, data } = moved);
   }
-  const remote = {
-    workspaceId: workspace.workspaceId,
-    credentials,
-    credentialGeneration,
-    signal,
-    currentCredentialGeneration: () => credentialCacheGeneration,
-    assertCurrent: () => signal.throwIfAborted(),
-  };
   return {
-    data:
-      authority.kind === "server"
-        ? authority.server.data(signal, remote.assertCurrent)
-        : createRemoteDatasetData({
-            ...remote,
-            relayJson: (credentials, path, init) =>
-              relayShareJsonWithCredentials(credentials, path, { ...init, redirect: "error" }),
-          }),
+    data,
     automationHost: () =>
       readAutomationHost(workspace.workspaceId, credentials, credentialGeneration, signal),
   };
+}
+// The Collection `workspace` moved to the server at `targetOrigin`.
+function movedCollectionOf(
+  workspace: RegistryEntry,
+  targetOrigin: string,
+  signal: AbortSignal,
+  assertCurrent: () => void,
+  session = sessionForMoved(workspace),
+) {
+  return movedCollectionRemote({
+    workspaceId: workspace.workspaceId,
+    targetOrigin,
+    session,
+    signal,
+    assertCurrent,
+    currentCredentialGeneration: () => credentialCacheGeneration,
+    relayJson: relayShareJsonWithCredentials,
+  });
 }
 async function readAutomationHost(
   workspaceId: string,
@@ -7745,6 +7608,7 @@ async function readAutomationHost(
     },
   );
   signal.throwIfAborted();
+  relayShareResponses.throwIfEnded(response);
   if (credentialCacheGeneration !== credentialGeneration)
     throw new Error("Your server session changed. Try again.");
   return { status: response.status, body: await response.json().catch(() => undefined) };
@@ -9179,7 +9043,7 @@ async function relayAccountSession() {
       await handleRelayUnauthorized({
         requestCredentials: credentials,
         currentCredentials: cachedCredentials,
-        clearCachedCredentials: () => clearCachedCredentials(),
+        clearCachedCredentials: endSessionForServer,
         ...cloudSessionChange(),
         invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
       });
@@ -11174,23 +11038,16 @@ function registerIpcHandlers(): AgentDoors {
           createBackgroundDatasetRouter(
             local,
             transferSession(workspace, signal),
-            async (targetOrigin) => {
-              const remote = await (remoteReady ??= sessionForMoved(workspace));
-              current();
-              if (
-                !remote.credentials.relayUrl ||
-                new URL(remote.credentials.relayUrl).origin !== targetOrigin
-              )
-                throw new Error("Collection host unavailable.");
-              return createRemoteDatasetData({
-                workspaceId: workspace.workspaceId,
-                ...remote,
-                signal,
-                currentCredentialGeneration: () => credentialCacheGeneration,
-                assertCurrent: current,
-                relayJson: relayShareJsonWithCredentials,
-              });
-            },
+            async (targetOrigin) =>
+              (
+                await movedCollectionOf(
+                  workspace,
+                  targetOrigin,
+                  signal,
+                  current,
+                  (remoteReady ??= sessionForMoved(workspace)),
+                )
+              ).data,
             current,
           ),
         ),
@@ -11717,22 +11574,9 @@ function registerIpcHandlers(): AgentDoors {
         },
         marker: (datasetId) => local.transferStatus(datasetId),
         remote: async (targetOrigin, datasetId) => {
-          const remote = await sessionForMoved(workspace);
-          signal.throwIfAborted();
-          if (
-            !remote.credentials.relayUrl ||
-            new URL(remote.credentials.relayUrl).origin !== targetOrigin
-          ) {
-            throw new Error("Sign in to the server that hosts this Collection.");
-          }
-          const data = createRemoteDatasetData({
-            workspaceId: workspace.workspaceId,
-            ...remote,
-            signal,
-            currentCredentialGeneration: () => credentialCacheGeneration,
-            assertCurrent: () => signal.throwIfAborted(),
-            relayJson: relayShareJsonWithCredentials,
-          });
+          const { data, ...remote } = await movedCollectionOf(workspace, targetOrigin, signal, () =>
+            signal.throwIfAborted(),
+          );
           return ownerCopyData(workspace, remote, targetOrigin, datasetId, data, signal);
         },
       });

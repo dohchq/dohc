@@ -519,6 +519,59 @@ automations:
       expect(retriedSuccess).toEqual({ kind: "done" });
       expect(retryExecuteMock).toHaveBeenCalledTimes(2);
 
+      // A server session that ended waits for sign-in. Refused before sending, the
+      // step is sent when the run resumes; otherwise it may have landed, so it is not.
+      for (const beforeSend of [true, false]) {
+        let sessionAttempt = 0;
+        const sessionExecuteMock = vi.fn(async () => {
+          sessionAttempt += 1;
+          if (sessionAttempt > 1) return { ok: true as const, status: 204 };
+          return {
+            ok: false as const,
+            reason: "Sign in to your server to send webhooks.",
+            waitReason: "session" as const,
+            ...(beforeSend ? { beforeSend: true } : {}),
+          };
+        });
+        const sessionDeps: CollectionAutomationRunDependencies = {
+          ...deps,
+          httpWebhook: { execute: sessionExecuteMock },
+        };
+        const sessionClaim: AutomationClaim = {
+          ...claim,
+          claimId: `claim-http-session-${beforeSend}`,
+          attempts: 1,
+          run: 1,
+        };
+        const waiting = await runCollectionAutomation(sessionDeps, {
+          claim: sessionClaim,
+          automation,
+          collection: { path: "Tasks", name: "Tasks" },
+          roster,
+          signal: new AbortController().signal,
+          stopped: new AbortController().signal,
+        });
+        expect(waiting).toEqual({ kind: "wait", reason: "session" });
+        const resumed = await runCollectionAutomation(sessionDeps, {
+          claim: { ...sessionClaim, attempts: 2 },
+          automation,
+          collection: { path: "Tasks", name: "Tasks" },
+          roster,
+          signal: new AbortController().signal,
+          stopped: new AbortController().signal,
+        });
+        if (beforeSend) {
+          expect(resumed).toEqual({ kind: "done" });
+          expect(sessionExecuteMock).toHaveBeenCalledTimes(2);
+        } else {
+          expect(resumed).toMatchObject({
+            kind: "failed",
+            error: expect.stringContaining("may have reached its destination"),
+          });
+          expect(sessionExecuteMock).toHaveBeenCalledTimes(1);
+        }
+      }
+
       // Script bytes changing between run-file execution and http dispatch must fail closed without sending.
       const scriptYaml = `version: 1
 automations:
