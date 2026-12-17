@@ -204,7 +204,16 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await ask(page, "River", second);
     await waitForReply();
     await expect(active(page)).toHaveText("Form Revision");
-    await page.screenshot({ path: test.info().outputPath("room-titles.png") });
+    // Playwright scales embedded webviews incorrectly when the canvas is zoomed.
+    const captureCanvas = async (name: string) => {
+      const png = await desktop!.app.evaluate(async ({ BrowserWindow }) =>
+        (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage())
+          .toPNG()
+          .toString("base64"),
+      );
+      await writeFile(test.info().outputPath(name), Buffer.from(png, "base64"));
+    };
+    await captureCanvas("room-titles.png");
     await expect(list(page)).toContainText("Two pear trees");
     await expect(page.getByTestId("app-publication-dialog")).toHaveCount(0);
     await expect.poll(heading).toBe("Garden requests");
@@ -219,10 +228,44 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
       .poll(() => inForm("innerWidth"))
       .toBeLessThanOrEqual(await guestElement.evaluate((el) => el.clientWidth + 1));
     await hoverControl("input");
-    await page.screenshot({ path: test.info().outputPath("draft-update.png") });
+    await captureCanvas("draft-update.png");
     await ready.getByRole("button", { name: "Reload app" }).click();
     await expect.poll(heading).toBe("Garden requests");
     await expect(list(page)).toContainText("Two pear trees");
+    // Answer the native warning first with Cancel, then with Turn off and reload.
+    const warnings = await desktop.app.evaluateHandle(({ dialog }) => {
+      const original = dialog.showMessageBox;
+      const messages: string[] = [];
+      dialog.showMessageBox = async (
+        owner: Electron.BaseWindow | Electron.MessageBoxOptions,
+        options?: Electron.MessageBoxOptions,
+      ) => {
+        const box = options ?? owner;
+        if (!("message" in box)) throw Error("Missing warning");
+        messages.push(box.message);
+        if (messages.length === 2) dialog.showMessageBox = original;
+        return { response: messages.length - 1, checkboxChecked: false };
+      };
+      return messages;
+    });
+    await click("input");
+    await page.keyboard.type("Save me");
+    const toggle = async () => {
+      await page
+        .locator('article[data-cv-kind="app"]:visible')
+        .getByRole("button", { name: "Widget settings" })
+        .click();
+      await page.getByRole("menuitemradio", { name: "Live reload", exact: true }).click();
+    };
+    await toggle();
+    await expect
+      .poll(() => warnings.jsonValue())
+      .toEqual(["Turn off live reload and reopen the approved version?"]);
+    expect(await inForm("document.querySelector('input').value")).toBe("Save me");
+    await toggle();
+    await expect.poll(heading).toBe("Ask the garden team");
+    expect(await warnings.jsonValue()).toHaveLength(2);
+    await warnings.dispose();
     const files = (await readdir(root)).filter((f) => f.startsWith("canvas-"));
     expect(files).toHaveLength(2);
     const refs = await Promise.all(

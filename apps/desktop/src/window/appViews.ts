@@ -36,6 +36,7 @@ import {
 } from "../workspaces/localAppLaunch";
 import type { AppAskAgentAnswer } from "../workspaces/appAskAgent";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
+import { showMessageBox } from "./messageBox";
 import { registerWebviewKind, webviewCount, webviewLimit } from "./webviewGate";
 
 type ColorScheme = "light" | "dark";
@@ -1006,6 +1007,22 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           entry.baselinePending = undefined;
         }
         if (live) {
+          if (entry.autoUpdate && entry.interacted && live.revision !== undefined) {
+            const choice = await showMessageBox(
+              {
+                type: "warning",
+                message: "Turn off live reload and reopen the approved version?",
+                detail: "Any unsaved work in this app will be lost. Cancel to save it first.",
+                buttons: ["Cancel", "Turn off and reload"],
+                defaultId: 0,
+                cancelId: 0,
+              },
+              window,
+            );
+            operation.assertCurrent();
+            if (choice.response !== 1 || entry.closed || entry.live !== live)
+              return { kind: "liveReload", viewId: input.viewId, on: !!entry.live };
+          }
           entry.live = undefined;
           clearTimeout(live.timer);
           // The tab goes back to the approved app, or closes, so no unreviewed source runs once the switch is off.

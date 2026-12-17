@@ -632,6 +632,7 @@ import { syncPauseFor } from "./workspaces/syncPauseFor";
 import { createShareRosters, createHistoryLabels } from "./automations/shareRoster";
 import { listRosterGrants, lookupHistoryAccounts } from "@dohc/automation-executor/roster-listing";
 import {
+  canAutoUpdateApp,
   checkLiveReloadSourceProvenance,
   isSoloPersonalLiveReloadAllowed,
 } from "./workspaces/liveReloadPolicy";
@@ -12415,11 +12416,7 @@ function registerIpcHandlers(): AgentDoors {
       return { kind: "unchanged", remoteChanges: afterCaptureRemoteChanges! };
     if (
       input.automatic &&
-      (approved.external ||
-        approved.agent ||
-        approved.workSummary ||
-        approved.signIn ||
-        approved.capabilities.some((cap) => cap.kind !== "dataset") ||
+      (!canAutoUpdateApp(approved) ||
         prepared.likelySecrets.length ||
         prepared.candidate.inputs.some((input) => !input.path.startsWith(appRoot + "/")) ||
         apps
@@ -12464,11 +12461,7 @@ function registerIpcHandlers(): AgentDoors {
             publicationId: active.publicationId,
             versionId: active.versionId,
             autoUpdate:
-              active.versionId === "main" &&
-              !active.agent &&
-              !active.signIn &&
-              !active.workSummary &&
-              !active.external &&
+              canAutoUpdateApp(active) &&
               (await automaticSourceAllowed(operation.workspace.workspaceId).catch(() => false)),
             agent: active.agent === true,
             signIn:

@@ -316,8 +316,9 @@ export function useAppView(options: {
     const on = !liveReload;
     try {
       if (on) setLiveIssue(null);
-      await bridge().appView({ action: "liveReload", workspaceId, viewId, on });
+      const result = await bridge().appView({ action: "liveReload", workspaceId, viewId, on });
       if (!alive.current || mine !== request.current) return;
+      if (result.kind === "liveReload" && result.on !== on) return;
       setLiveReload(on);
       if (!on) setLiveIssue(null);
     } catch (cause) {

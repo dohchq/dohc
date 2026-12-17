@@ -9,10 +9,18 @@ vi.mock("electron", async () => {
     app: Object.assign(new EventEmitter(), { isPackaged: false }),
     screen: { getCursorScreenPoint: () => ({ x: 300, y: 180 }) },
     BrowserWindow: { fromWebContents: vi.fn() },
+    dialog: { showMessageBox: vi.fn() },
     session: { fromPartition: vi.fn() },
   };
 });
-import { app, BrowserWindow, session, type IpcMainInvokeEvent, type WebContents } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  session,
+  type IpcMainInvokeEvent,
+  type WebContents,
+} from "electron";
 import { appViewLimitError, appViewOperations } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
@@ -76,7 +84,11 @@ function fixture(
     isDestroyed: () => false,
     send: vi.fn(),
   });
-  const window = Object.assign(new EventEmitter(), { webContents: owner, isFocused: () => true });
+  const window = Object.assign(new EventEmitter(), {
+    webContents: owner,
+    isFocused: () => true,
+    isDestroyed: () => false,
+  });
   vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(
     window as unknown as Electron.BrowserWindow,
   );
@@ -1188,6 +1200,8 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
   const f = fixture({
     liveReloadAllowed: () => true,
     liveLaunch: async (input) => {
+      if (!input.build)
+        return { kind: "launched", launch: (await f.launch(undefined, "approved", {})) as never };
       seenCalls.push({ after: input.after, baseline: input.baselineRemoteChanges });
       input.onSelected(["app/main.tsx"]);
       const verdict = checkLiveReloadSourceProvenance({
@@ -1262,6 +1276,14 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
 
   // Keep the draft until the owner asks to apply the update, with the original sync baseline.
   guest.emit("before-input-event", {}, { type: "keyDown", key: "x" });
+  const turnOff = () =>
+    f.invoke({ action: "liveReload", workspaceId: "w", viewId: "latched", on: false });
+  const cancelRevert = async () => {
+    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0, checkboxChecked: false });
+    await expect(turnOff()).resolves.toMatchObject({ on: true });
+    expect(guest.loadURL).toHaveBeenCalledOnce();
+  };
+  await cancelRevert();
   sourceRevision = "local-edit-2";
   f.manager.filesChanged("w", ["app/main.tsx"]);
   await vi.advanceTimersByTimeAsync(300);
@@ -1271,6 +1293,7 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
     kind: "live-update-ready",
     viewId: "latched",
   });
+  await cancelRevert();
   await f.invoke({
     action: "liveReload",
     workspaceId: "w",
@@ -1302,6 +1325,11 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
     kind: "live-needs-review",
     viewId: "latched",
   });
+  guest.emit("before-input-event", {}, { type: "keyDown", key: "y" });
+  vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+  await expect(turnOff()).resolves.toMatchObject({ on: false });
+  expect(guest.loadURL).toHaveBeenCalledTimes(3);
+  expect(dialog.showMessageBox).toHaveBeenCalledTimes(3);
 });
 
 it("waits for an in-flight close at the app cap and avoids deadlocking rapid open+close", async () => {

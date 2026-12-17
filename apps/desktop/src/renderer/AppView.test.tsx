@@ -48,6 +48,7 @@ type AppViewResult =
       visitors: boolean;
     }
   | { kind: "unapproved"; viewId: string }
+  | { kind: "liveReload"; viewId: string; on: boolean }
   | { kind: "closed"; viewId: string }
   | { kind: "colorScheme" };
 type AppViewEvent =
@@ -640,6 +641,10 @@ describe("an owner app in its tab", () => {
     expect(
       within(screen.getByTestId("app-view-live-issue")).getByRole("button", { name: "App access" }),
     ).toBeTruthy();
+    appView.mockResolvedValueOnce({ kind: "liveReload", viewId, on: true });
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("app-view-live-issue")).toBeTruthy();
     await user.click(toggle);
     expect(appView).toHaveBeenLastCalledWith(expect.objectContaining({ on: false }));
     await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));

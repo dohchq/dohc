@@ -1,8 +1,27 @@
+import type { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
+import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
 import type { RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { RosterObservation } from "../automations/shareRoster";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
+
+type ListedApp = Extract<
+  OwnerAppPublicationResult,
+  { kind: "localListed" }
+>["publications"][number];
+
+export function canAutoUpdateApp(app: ListedApp | AppPublicationCandidate): boolean {
+  return (
+    app.versionId === "main" &&
+    !app.agent &&
+    !app.signIn &&
+    !app.workSummary &&
+    !app.external &&
+    !("collectionCapability" in app) &&
+    (!("capabilities" in app) || app.capabilities.every((cap) => cap.kind === "dataset"))
+  );
+}
 
 type OwnerRosterGrant = Extract<ReachRoster, { kind: "owner" }>["grants"][number];
 
