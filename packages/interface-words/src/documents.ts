@@ -78,6 +78,18 @@ export const documentWords = {
       label: "Read-only",
       explanation: "Open this page on a computer once to edit it here.",
     },
+    /** Phone: the note has Markdown constructs the live editor cannot preserve without rewriting. */
+    readOnlyLossy: {
+      label: "Read-only",
+      explanation:
+        "This note has Markdown formatting dohc can't edit on a phone yet without changing it.",
+    },
+    /** Phone: the server's active live-editing capacity is full right now. */
+    readOnlyServerFull: {
+      label: "Read-only",
+      explanation:
+        "Too many pages are open for live editing right now. Close another open page, then try again.",
+    },
     /** Phone: the server refused an edit, which stays on screen to copy. */
     readOnlySetAside: { label: "Read-only", explanation: setAsideReadOnly },
     /** The server refused an edit because the file is full. */

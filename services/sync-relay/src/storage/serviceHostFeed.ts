@@ -8,7 +8,11 @@ import {
   type ConflictResolveEnvelopeContext,
   type ParsedResolve,
 } from "../conflictResolve";
-import { currentServiceHostEnrollments, enrolledPathCoverage } from "./serviceHostEnrollment";
+import {
+  currentServiceHostEnrollments,
+  enrolledPathCoverage,
+  isServerSeedRequested,
+} from "./serviceHostEnrollment";
 import {
   listServiceActivationRetirements,
   type ServiceActivationRetirement,
@@ -60,6 +64,8 @@ export interface ServiceHostFeedScope {
    */
   readonly shared: ReadonlyMap<string, string>;
   readonly editShared: ReadonlySet<string>;
+  /** Hosted documents the self-hosted live host may seed initial Y.Doc lineage for (Edit-shared or phone/browser owner-open). */
+  readonly seedable: ReadonlySet<string>;
   /**
    * The documents whose activation has an open retirement obligation, by
    * object. They are neither hosted nor shared, even once Resume enabled
@@ -109,6 +115,7 @@ function readFeedScope(storage: StorageContext, workspaceId: string): ServiceHos
       departed: new Set<string>(),
       shared: new Map<string, string>(),
       editShared: new Set<string>(),
+      seedable: new Set<string>(),
       settling: settlingScope(storage, workspace.workspaceId),
       token,
     });
@@ -129,7 +136,8 @@ function readFeedScope(storage: StorageContext, workspaceId: string): ServiceHos
   const hosted = new Map<string, string>(),
     departed = new Set<string>(),
     shared = new Map<string, string>(),
-    editShared = new Set<string>();
+    editShared = new Set<string>(),
+    seedable = new Set<string>();
   for (const row of enrollments) {
     hosted.set(row.objectId, row.path);
     if (
@@ -143,6 +151,8 @@ function readFeedScope(storage: StorageContext, workspaceId: string): ServiceHos
     else if (row.ownerStop === null) {
       const edit = covered(row.path);
       if (edit) editShared.add(row.objectId);
+      if (edit || (row.ownerDemand && isServerSeedRequested(storage, row)))
+        seedable.add(row.objectId);
       if (edit || row.demandAtMs !== null) shared.set(row.objectId, row.path);
     }
   }
@@ -165,6 +175,7 @@ function readFeedScope(storage: StorageContext, workspaceId: string): ServiceHos
     departed,
     shared,
     editShared,
+    seedable,
     settling,
     token,
   });

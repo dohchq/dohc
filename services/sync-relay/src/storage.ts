@@ -520,8 +520,13 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   ) {
     return serviceHostEnrollmentStorage.failLapsedLiveNoteStarts(this, nowMs, cause);
   }
-  reclaimIdleLiveDocuments(nowMs: number) {
-    const result = serviceHostEnrollmentStorage.reclaimIdleLiveDocuments(this, nowMs);
+  reclaimIdleLiveDocuments(
+    nowMs: number,
+    options?: {
+      reclaimableStarting?: (row: serviceHostEnrollmentStorage.ServiceHostEnrollment) => boolean;
+    },
+  ) {
+    const result = serviceHostEnrollmentStorage.reclaimIdleLiveDocuments(this, nowMs, options);
     for (const enrollment of result)
       notifyDesktopReadiness(this, { workspaceId: enrollment.workspaceId, path: enrollment.path });
     return result;

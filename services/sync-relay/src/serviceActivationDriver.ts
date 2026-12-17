@@ -1237,7 +1237,7 @@ export class ServiceActivationDriver {
     const canSeed = (candidate?: string) =>
       candidate !== undefined &&
       !retired() &&
-      o.storage.readServiceHostFeedScope(target.workspaceId)?.editShared.has(candidate);
+      o.storage.readServiceHostFeedScope(target.workspaceId)?.seedable.has(candidate);
     const releaseStale = async () => {
       const lease = this.#staleLeases.get(key);
       if (!lease) return;

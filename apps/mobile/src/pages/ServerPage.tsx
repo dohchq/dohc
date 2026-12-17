@@ -421,7 +421,8 @@ function PageScreen(props: {
     canWriteProps &&
     objectId !== null &&
     liveState.phase === "refused" &&
-    liveState.reason === "live-document-without-lineage";
+    (liveState.reason === "live-document-without-lineage" ||
+      liveState.reason === "live-seed-fidelity-refused");
   const propertiesEditable = liveProps || fallbackProps;
   useEffect(() => {
     if (!painted) return;
@@ -969,7 +970,14 @@ function PageScreen(props: {
   const liveStrip =
     liveState.phase === "refused" &&
     (liveState.reason !== "read-only" || liveState.shown || liveState.unsent) ? (
-      <Strip theme={theme} icon="lock" text={explanationOf(markKey)} />
+      <Strip
+        theme={theme}
+        icon="lock"
+        text={explanationOf(markKey)}
+        {...(liveState.reason === "live_host_full"
+          ? { action: documentWords.tryAgain, onAction: () => live?.retry() }
+          : {})}
+      />
     ) : lostReason !== null ? (
       <Strip
         theme={theme}

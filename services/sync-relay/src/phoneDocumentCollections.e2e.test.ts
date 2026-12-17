@@ -732,10 +732,6 @@ describe.skipIf(engine.missing)(
         expect(
           stack.storage.mainLiveLineageExists({ workspaceId: WORKSPACE, objectId: alphaObjId! }),
         ).toBe(false);
-        expect(await stack.phoneOp("openPage", { path: "Projects/Alpha.md" })).toEqual({
-          status: "refused",
-          reason: "live-document-without-lineage",
-        });
 
         // Desktop opens Alpha.md locally and edits its body concurrently (before pushing).
         const desktopSession = await desktop.capture.openYDocSession({

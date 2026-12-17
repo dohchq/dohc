@@ -334,7 +334,11 @@ export function createPageLive(options: {
       if (gen === 0 && state.phase === "opening") void begin();
     },
     retry() {
-      if (state.phase === "lost") void begin();
+      if (
+        state.phase === "lost" ||
+        (state.phase === "refused" && state.reason === "live_host_full")
+      )
+        void begin();
     },
     receive,
     end() {
@@ -368,13 +372,19 @@ export function liveMark(state: PageLiveState): MarkKey {
         ? "readOnlySetAside"
         : state.reason === "live-document-without-lineage"
           ? "readOnlyNeedsComputer"
-          : state.reason === "read-only"
-            ? "readOnlyShared"
-            : state.reason === "live_paused_by_owner"
-              ? "readOnlyPausedByOwner"
-              : state.reason === "authority-refused"
-                ? "readOnlyEnded"
-                : "readOnlyRefused";
+          : state.reason === "live-seed-fidelity-refused"
+            ? "readOnlyLossy"
+            : state.reason === "live-document-too-large"
+              ? "tooLarge"
+              : state.reason === "live_host_full"
+                ? "readOnlyServerFull"
+                : state.reason === "read-only"
+                  ? "readOnlyShared"
+                  : state.reason === "live_paused_by_owner"
+                    ? "readOnlyPausedByOwner"
+                    : state.reason === "authority-refused"
+                      ? "readOnlyEnded"
+                      : "readOnlyRefused";
     case "ended":
       return "readOnlyPhone";
   }

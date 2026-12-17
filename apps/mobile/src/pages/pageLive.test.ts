@@ -134,7 +134,7 @@ describe("opening", () => {
     expect(liveMark(t.live.state())).toBe("opening");
   });
 
-  it("keeps the page read-only with the server's reason when it refuses", async () => {
+  it("keeps the page read-only with the server's reason when it refuses, and retries live_host_full", async () => {
     const t = setup(answer({ status: "refused", reason: "live-document-without-lineage" }));
     t.live.start();
     await vi.waitFor(() => expect(t.live.state().phase).toBe("refused"));
@@ -142,6 +142,23 @@ describe("opening", () => {
     t.live.retry();
     expect(t.server.paths()).toEqual([OPEN]);
     expect(t.sockets).toEqual([]);
+
+    for (const [reason, mark] of [
+      ["live-seed-fidelity-refused", "readOnlyLossy"],
+      ["live-document-too-large", "tooLarge"],
+    ] as const) {
+      const refused = setup(answer({ status: "refused", reason }));
+      refused.live.start();
+      await vi.waitFor(() => expect(refused.live.state().phase).toBe("refused"));
+      expect(liveMark(refused.live.state())).toBe(mark);
+    }
+
+    const full = setup(answer({ status: "refused", reason: "live_host_full" }), ready());
+    full.live.start();
+    await vi.waitFor(() => expect(full.live.state().phase).toBe("refused"));
+    expect(liveMark(full.live.state())).toBe("readOnlyServerFull");
+    full.live.retry();
+    await vi.waitFor(() => expect(full.sockets).toHaveLength(1));
   });
 
   it("never gives the web view the token or the ticket", async () => {
