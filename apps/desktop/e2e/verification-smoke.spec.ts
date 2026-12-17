@@ -258,3 +258,38 @@ test("@verification-smoke canvas tabs manage the chosen layout without switching
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
+
+test("@verification-smoke Paper follows the light and dark appearance settings", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Open an existing folder").click();
+    await button("New canvas").click();
+    const canvas = page.locator("[data-current-canvas]");
+    await expect(canvas).toHaveAttribute("data-paper", "Paper");
+    for (const [theme, paper, card] of [
+      ["light", "rgb(251, 251, 249)", "rgb(255, 254, 250)"],
+      ["dark", "rgb(23, 24, 27)", "rgb(39, 40, 44)"],
+    ] as const) {
+      await button("Workspace menu").click();
+      await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+      await button(theme).click();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(canvas.locator(".cv-stage")).toHaveCSS("background-color", paper);
+      await expect(canvas.locator(".cv-body")).toHaveCSS("background-color", card);
+    }
+    await button("Canvas style").click();
+    await button("Mint").click();
+    await expect(canvas.locator(".cv-body")).toHaveCSS("background-color", "rgb(41, 73, 65)");
+    await button("Canvas style").click();
+    await button("Paper").click();
+    await expect(canvas.locator(".cv-body")).toHaveCSS("background-color", "rgb(39, 40, 44)");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
