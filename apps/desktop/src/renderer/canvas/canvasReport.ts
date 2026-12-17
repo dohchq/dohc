@@ -51,6 +51,7 @@ export function addNoticeIdentity(canvas: string, source: Source): string {
  * Whether a widget without a source is still opening. The first answer after the
  * widgets change can miss a source that is still loading, so a missing widget
  * says Unavailable only once a later answer misses it too, or the lookup fails.
+ * Later rechecks keep an Unavailable widget steady.
  */
 export function useSourcesOpening(
   key: string,
@@ -60,7 +61,7 @@ export function useSourcesOpening(
   if (first.key !== key || (first.value === undefined && lookup.value !== undefined))
     setFirst({ key, value: lookup.value });
   return (
-    lookup.pending ||
+    (lookup.pending && first.value === undefined) ||
     (lookup.error === null && lookup.value !== undefined && lookup.value === first.value)
   );
 }
