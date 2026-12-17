@@ -72,17 +72,11 @@ async function settings(
   await expect(item).toBeEnabled();
   await item.click();
 }
-async function reviewField(page: Page, name: string) {
+async function addField(page: Page, name: string) {
   const fields = page.getByRole("dialog", { name: "Fields and names" });
   await expect(fields.getByLabel("Name", { exact: true })).toHaveValue(name);
-  await button(fields, "Review change").click();
-  return page.getByRole("dialog", { name: "Review list change" });
-}
-async function approveField(page: Page, name: string) {
-  const review = await reviewField(page, name);
-  await review.getByLabel("I reviewed this change and its effect on existing data").check();
-  await button(review, "Approve change").click();
-  await expect(review).toBeHidden();
+  await button(fields, "Add field").click();
+  await expect(fields).toBeHidden();
 }
 async function addCard(list: Locator, action: string, name: string) {
   await button(list, action).click();
@@ -119,9 +113,12 @@ test("canvas lists share edits across canvases and keep the source after removal
     await expect(orders.getByRole("list", { name: "Doing" })).toContainText("Blue print");
     await settings(orders, "Calendar", "menuitemradio");
     await button(orders, "Add a date field").click();
-    await button(await reviewField(page, "Date"), "Discard review").click();
+    const dateFields = page.getByRole("dialog", { name: "Fields and names" });
+    await expect(dateFields.getByLabel("Name", { exact: true })).toHaveValue("Date");
+    await button(dateFields, "Cancel").click();
+    await expect(dateFields).toBeHidden();
     await button(orders, "Add a date field").click();
-    await approveField(page, "Date");
+    await addField(page, "Date");
     await expect(orders.locator(".rbc-month-view")).toBeVisible();
     await place(page, "Calendar", "Orders");
     await expect(page.locator(".cv-saving")).toBeEmpty();
@@ -184,11 +181,36 @@ test("canvas lists add Status to a calendar and reuse a CLI list in an attached 
     await settings(calendar, "Fields and names");
     await button(page, "+ Status").click();
     await expect(page.getByLabel("Options", { exact: true })).toHaveValue("To do, Doing, Done");
-    await approveField(page, "Status");
+    await addField(page, "Status");
     await settings(calendar, "Board", "menuitemradio");
     await addCard(calendar, "New record in To do", "Pack envelopes");
     await settings(calendar, "Table", "menuitemradio");
     await expect(await fieldCells(calendar, "Status")).toHaveText(["To do"]);
+    // Direct-apply lossless select option editing (including a comma) without a second modal.
+    await settings(calendar, "Fields and names");
+    let fields = page.getByRole("dialog", { name: "Fields and names" });
+    await fields.getByLabel("Change", { exact: true }).selectOption("changeField");
+    await fields.getByLabel("Field", { exact: true }).selectOption({ label: "Status" });
+    await button(fields, "+ Add option").click();
+    await fields.getByLabel("Option 4", { exact: true }).fill("Wait, hold");
+    await button(fields, "Save changes").click();
+    await expect(fields).toBeHidden();
+    // Direct-apply adding a temporary column, then remove it through the destructive review dialog.
+    await settings(calendar, "Fields and names");
+    fields = page.getByRole("dialog", { name: "Fields and names" });
+    await fields.getByLabel("Name", { exact: true }).fill("Temp");
+    await addField(page, "Temp");
+    await expect(calendar.getByRole("columnheader").filter({ hasText: "Temp" })).toBeVisible();
+    await settings(calendar, "Fields and names");
+    fields = page.getByRole("dialog", { name: "Fields and names" });
+    await fields.getByLabel("Change", { exact: true }).selectOption("removeField");
+    await fields.getByLabel("Field", { exact: true }).selectOption({ label: "Temp" });
+    await button(fields, "Remove field").click();
+    const removeReview = page.getByRole("dialog", { name: "Review list change" });
+    await removeReview.getByLabel("I reviewed this change and its effect on existing data").check();
+    await button(removeReview, "Approve change").click();
+    await expect(removeReview).toBeHidden();
+    await expect(calendar.getByRole("columnheader").filter({ hasText: "Temp" })).toHaveCount(0);
     const { workspaceId } = await activeWorkspace(page, workspace.rootPath);
     await waitForCliEndpoint(workspace.homeDir);
     await runDohcCli(workspace, [

@@ -142,9 +142,11 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
     await page.evaluate(() => {
       document.documentElement.dataset.theme = "light";
     });
-    await review
-      .getByRole("checkbox", { name: "I reviewed this change and its effect on existing data" })
-      .check();
+    await expect(
+      review.getByRole("checkbox", {
+        name: "I reviewed this change and its effect on existing data",
+      }),
+    ).toHaveCount(0);
     await review.getByRole("button", { name: "Undo change", exact: true }).click();
     await expect(review).toBeHidden({ timeout: 30_000 });
     await restoreEarlierVersion(page);
