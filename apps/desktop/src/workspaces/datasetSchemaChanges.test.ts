@@ -12,6 +12,7 @@ import { invalidateDatasetAddresses, resolveDatasetAddress } from "./datasetAddr
 import { generateDatasetSources } from "./datasetGenerator";
 import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
 import { createDatasetHandler } from "../ipc/datasetIpc";
+import { ipcWireError, readError } from "../ipc/errorWords";
 
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { unguardedCollections } from "../testing/collectionsHolder";
@@ -95,6 +96,7 @@ async function fixture(
   initial: DatasetDefinition = definition,
   remote = false,
   numberMarks = { group: ",", decimal: "." },
+  maxStoredBytes?: number,
 ) {
   const root = await mkdtemp(join(tmpdir(), "dohc-schema-evolution-"));
   // Workers and exports live in .dohc/local, which an engine open prepares.
@@ -106,6 +108,7 @@ async function fixture(
     workspaceRoot: root,
     capacityBytes: 1024 * 1024,
     compile: compileFixture,
+    ...(maxStoredBytes ? { maxStoredBytes } : {}),
   });
   cleanup.push(async () => {
     await host.close();
@@ -730,4 +733,19 @@ it("changes a field after a field is added to a Collection with a vector", async
     change: { kind: "changeField", tableId: id(2), fieldId: id(4), type: "text", required: false },
   });
   expect(changed.summary).toContain("Name");
+});
+
+it("names the storage limit and what is in use when storage stops a field change", async () => {
+  const f = await fixture(definition, false, undefined, 1536 * 1024);
+  const error = await f
+    .prepare({
+      kind: "addField",
+      tableId: id(2),
+      field: { name: "Notes", type: "text", required: false, unique: false },
+    })
+    .catch((caught: unknown) => caught);
+  // What the window reads from the error main sends.
+  expect(readError(ipcWireError(error)).words).toMatch(
+    /^Collection storage is full: this change needs \d+\.\d MB, and \d+\.\d MB of the 1\.5 MB limit is in use\./,
+  );
 });

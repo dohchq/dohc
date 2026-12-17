@@ -106,11 +106,33 @@ const source = `globalThis.operations={
   list(ctx: any) {return ctx.db.query('SELECT id,name FROM items ORDER BY id');},
   add(ctx: any,input: any) {if(input.fileId)ctx.files.attach(input.fileId);ctx.db.execute('INSERT INTO items VALUES(?,?)',[ctx.requestId,input.name]);return {name:input.name};}
 };`;
-function sources() {
+/** Another list like Items, with its own identity and folder. */
+function listDefinition(n: number): DatasetDefinition {
+  const remap = (value: string) => id(n * 100 + Number(value.slice(-2)));
+  return {
+    ...definition,
+    datasetId: remap(definition.datasetId),
+    name: `List ${n}`,
+    schemaPath: `list-${n}/schema.sql`,
+    operationsPath: `list-${n}/operations.ts`,
+    tables: definition.tables.map((table) => ({
+      ...table,
+      tableId: remap(table.tableId),
+      fields: table.fields.map((field) => ({ ...field, fieldId: remap(field.fieldId) })),
+    })),
+    operations: definition.operations.map((operation) => ({
+      ...operation,
+      operationId: remap(operation.operationId),
+      tableId: remap(operation.tableId),
+      fieldIds: operation.fieldIds.map(remap),
+    })),
+  };
+}
+function sources(described = definition, descriptorPath = "items/dataset.json") {
   const files = new Map([
-    ["items/dataset.json", JSON.stringify(definition)],
-    [definition.schemaPath, schemaSql],
-    [definition.operationsPath, source],
+    [descriptorPath, JSON.stringify(described)],
+    [described.schemaPath, schemaSql],
+    [described.operationsPath, source],
   ]);
   const blobs = new Map<string, Uint8Array>();
   const adapter = new VersionedLiveAdapter(
@@ -180,11 +202,12 @@ async function open(extra: Partial<LocalDatasetHostOptions> = {}) {
   hosts.push(host);
   return { host, workspaceRoot };
 }
-async function activate(host: LocalDatasetHost, fixture = sources()) {
-  const prepared = await host.prepare({
-    descriptorPath: "items/dataset.json",
-    adapter: fixture.adapter,
-  });
+async function activate(
+  host: LocalDatasetHost,
+  fixture = sources(),
+  descriptorPath = "items/dataset.json",
+) {
+  const prepared = await host.prepare({ descriptorPath, adapter: fixture.adapter });
   const revision = await host.approve({
     preparationId: prepared.preparationId,
     revisionSha256: prepared.revision.revisionSha256,
@@ -291,6 +314,84 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const host of hosts.splice(0)) await host.close();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+describe("local Collection storage", () => {
+  const createList = async (host: LocalDatasetHost, n: number) => {
+    const path = `list-${n}/dataset.json`;
+    return activate(host, sources(listDefinition(n), path), path);
+  };
+  const ledger = (workspaceRoot: string) => {
+    const db = new DatabaseSync(join(workspaceRoot, ".dohc", "local", "datasets", "state.sqlite"));
+    try {
+      return {
+        budget: Number(db.prepare("SELECT bytes FROM local_dataset_budget").get()!.bytes),
+        usage: Number(
+          db.prepare("SELECT coalesce(sum(bytes),0) b FROM local_dataset_usage").get()!.b,
+        ),
+      };
+    } finally {
+      db.close();
+    }
+  };
+
+  it("keeps 50 lists with the default size ceiling and limit, counting only stored bytes", async () => {
+    const { host, workspaceRoot } = await open({ capacityBytes: undefined });
+    for (let n = 1; n <= 50; n++) await createList(host, n);
+    expect(host.list({ limit: 100 }).datasets).toHaveLength(50);
+    const last = await createList(host, 51);
+    await host.invoke({
+      ...call(last, id(5106), "added"),
+      datasetId: listDefinition(51).datasetId,
+      input: { name: "Kept" },
+    });
+    await host.close();
+    // Each list's records and rules, a few kilobytes, not its 128 MB ceiling.
+    expect(ledger(workspaceRoot).budget).toBeLessThan(51 * 256 * 1024);
+  }, 240_000);
+
+  it("refuses once the stored bytes reach the limit, naming the limit and what is in use", async () => {
+    const { host } = await open({ capacityBytes: undefined, maxStoredBytes: 512 * 1024 });
+    let created = 0,
+      refusal: unknown;
+    for (let n = 1; n <= 50 && refusal === undefined; n++)
+      await createList(host, n).then(
+        () => created++,
+        (error: unknown) => (refusal = error),
+      );
+    expect(created).toBeGreaterThan(0);
+    expect(String(refusal)).toMatch(
+      /Collection storage is full: this change needs [1-9]\d* KB, and [1-9]\d* KB of the 512 KB limit is in use\. Delete an unused Collection permanently/,
+    );
+    expect(host.list({ limit: 100 }).datasets).toHaveLength(created);
+  }, 120_000);
+
+  it("gives back the size ceilings that earlier builds counted as used", async () => {
+    const first = await open({ capacityBytes: undefined });
+    await createList(first.host, 1);
+    await createList(first.host, 2);
+    await first.host.close();
+    const before = ledger(first.workspaceRoot);
+    const db = new DatabaseSync(
+      join(first.workspaceRoot, ".dohc", "local", "datasets", "state.sqlite"),
+    );
+    try {
+      // What an earlier build left: 128 MB counted for each list.
+      const reserved = 128 * 1024 * 1024;
+      db.prepare("UPDATE local_dataset_usage SET bytes=bytes+?").run(reserved);
+      db.prepare("UPDATE local_dataset_budget SET bytes=bytes+?").run(2 * reserved);
+      db.exec("DROP TABLE local_dataset_ledger_version");
+    } finally {
+      db.close();
+    }
+    const reopened = await open({ workspaceRoot: first.workspaceRoot, capacityBytes: undefined });
+    for (let n = 3; n <= 10; n++) await createList(reopened.host, n);
+    await reopened.host.close();
+    const after = ledger(first.workspaceRoot);
+    expect(after.budget).toBe(after.usage);
+    expect(after.budget).toBeGreaterThan(before.budget);
+    expect(after.budget).toBeLessThan(10 * 256 * 1024);
+  }, 120_000);
 });
 
 describe("local dataset owner adapter", () => {
@@ -641,7 +742,8 @@ describe("local dataset owner adapter", () => {
     await expect(
       host.upload({ ...input, bytes: Buffer.alloc(100 * 1024 * 1024 + 1) }),
     ).rejects.toThrow("exceeded its limit of 104857600 bytes. It used 104857601 bytes.");
-    const huge = Buffer.alloc(1024 * 1024, 32);
+    // Larger than the whole limit, so storage refuses it whatever else is stored.
+    const huge = Buffer.alloc(2 * 1024 * 1024, 32);
     huge.write("%PDF-");
     await expect(host.upload({ ...input, bytes: huge })).rejects.toThrow(/storage is full/);
     await expect(host.upload({ ...input, datasetId: id(10) })).rejects.toThrow(/access/);

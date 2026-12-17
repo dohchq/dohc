@@ -603,6 +603,8 @@ export function isCollectionRulesReplaced(error: unknown): boolean {
 /** A caller's sentence, then the error's words when they add to it. */
 export function withErrorWords(sentence: string, error: unknown): string {
   const { words } = readError(error);
+  // A caller's sentence that already ends with the words says them once.
+  if (words && sentence.endsWith(` ${words}`)) return sentence;
   return words && words !== sentence && !words.startsWith(`${sentence} `)
     ? `${sentence} ${words}`
     : words || sentence;

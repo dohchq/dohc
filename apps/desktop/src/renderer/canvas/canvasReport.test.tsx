@@ -1,0 +1,49 @@
+// @vitest-environment jsdom
+import { renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
+import { useCanvasReport } from "./canvasReport";
+
+function reported(cause: unknown, sentence = "dohc could not prepare this field change.") {
+  const failure = vi.fn<ReportShellFailure>();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <ShellErrorReporter.Provider value={failure}>{children}</ShellErrorReporter.Provider>
+  );
+  const { result } = renderHook(() => useCanvasReport(), { wrapper });
+  result.current(sentence, cause);
+  return failure.mock.calls[0]![0];
+}
+
+describe("canvas failure reports", () => {
+  it("say why, when main refused with a sentence", () => {
+    const why =
+      "Collection storage is full: this change needs 1.0 MB, and 1.2 MB of the 1.5 MB limit is in use.";
+    const failure = reported(
+      new Error(`Error invoking remote method 'desktop:dataset': Error: ${why}`),
+    );
+    expect(failure.message).toBe(`dohc could not prepare this field change. ${why}`);
+  });
+
+  it("say why once, when the caller's sentence already says it", () => {
+    const why = "dohc is busy. Try again in a moment.";
+    const failure = reported(new Error(why), `dohc could not load this chat. ${why}`);
+    expect(failure.message).toBe(`dohc could not load this chat. ${why}`);
+  });
+
+  it("keep the sentence alone when the error says nothing a person reads", () => {
+    const failure = reported(new Error('{"stage":"prepare"}'));
+    expect(failure.message).toBe("dohc could not prepare this field change.");
+    expect(failure.cause).toBeInstanceOf(Error);
+  });
+
+  it("keep the identity that lets a fixed problem take its row back", () => {
+    const failure = vi.fn<ReportShellFailure>();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <ShellErrorReporter.Provider value={failure}>{children}</ShellErrorReporter.Provider>
+    );
+    const { result } = renderHook(() => useCanvasReport(), { wrapper });
+    result.current("Couldn’t read Shop.", undefined, null, "canvas-unreadable:shop");
+    expect(failure.mock.calls[0]![0].identity).toBe("canvas-unreadable:shop");
+  });
+});
