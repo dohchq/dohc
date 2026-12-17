@@ -6,7 +6,7 @@ import {
   readWorkspaceHistoryOperation,
   undoWorkspaceHistoryOperation,
 } from "../workspaces/workspaceHistoryOperations";
-import { assertPrivateRoom, isLocalRoomHome } from "../workspaces/chatFileLinkScope";
+import { CanvasBuildRefusal, type CanvasBuildCheck } from "../workspaces/room";
 import { CliCommandError } from "./socketAdmission";
 import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
 import {
@@ -182,6 +182,11 @@ export function agentWriteAuthor(origin: LiveDocumentEditOrigin): MomentWriteAut
 }
 
 // With no editor open, the file holds the document's settled text.
+// A canvas build refusal is the command's answer to the agent.
+function refusedToAgent(error: unknown): never {
+  throw error instanceof CanvasBuildRefusal ? new CliCommandError(error.message) : error;
+}
+
 async function settledMarkdown(rootPath: string, path: string): Promise<string> {
   const read = await readWorkspaceText(rootPath, path);
   if (read.truncated) throw new Error(`${path} is too large to open as a live document.`);
@@ -189,7 +194,8 @@ async function settledMarkdown(rootPath: string, path: string): Promise<string> 
 }
 
 interface DesktopCliServerDependencies<State> {
-  assertTrusted?(workspace: RegistryEntry): Promise<() => void>;
+  // May an agent build on a Room's canvas, for the canvas verbs (room.ts).
+  canvasBuildCheck?: CanvasBuildCheck;
   reads: DeclaredReadHandlers<WorkspaceAuthorityOperation<RegistryEntry, State>, never>;
   heldChanges: import("../workspaces/workspaceHeldChanges").WorkspaceHeldChanges;
   stopWorkspaceSync?(
@@ -1008,20 +1014,18 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       },
       checkRoom: (wireId) =>
         withAttachment(async (operation) => {
-          const current = activity.engineCaptureFor(workspace.workspaceId);
-          if (
-            !current ||
-            !dependencies.assertTrusted ||
-            (await current.listVersions()).activeVersionId !== "main"
-          )
+          if (!dependencies.canvasBuildCheck)
             throw new CliCommandError("Open the owning home on Main and ask again.");
-          const trusted = await dependencies.assertTrusted(operation.workspace);
+          const mayBuild = await dependencies
+            .canvasBuildCheck(operation.workspace, wireId)
+            .catch(refusedToAgent);
           return () => {
             publicationAttachment.throwIfAborted();
-            trusted();
-            const owner = findWorkspace(workspace.workspaceId);
-            if (!isLocalRoomHome(owner)) throw new CliCommandError("Choose a private local home.");
-            assertPrivateRoom(owner, wireId);
+            try {
+              mayBuild();
+            } catch (error) {
+              refusedToAgent(error);
+            }
           };
         }),
       writeFiles: (files, origin, requestId, guard) =>

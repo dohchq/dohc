@@ -7,6 +7,7 @@ import { type Layout, marker, print, widgetSource } from "../canvasLayout";
 import { isCanvasFolder } from "../canvasFolder";
 import { placeCards, widgetSize } from "../canvasPlacement";
 import { awaitingTitle, readRoomLayout } from "../workspaces/roomLayout";
+import { roomChannel, roomOf } from "../workspaces/room";
 import { HIDDEN_IN_NAMES } from "@dohc/workspace-contracts/names";
 import type { CliServerOptions, CliWorkspaceContext } from "./cliServer";
 import { CliCommandError } from "./socketAdmission";
@@ -54,13 +55,11 @@ async function withRoomLayout<T>(
     !context.checkRoom
   )
     throw new CliCommandError(roomRequired);
-  const { thread, channel } = await store.getThread({ workspaceId, threadId: active.threadId });
+  const channel = roomChannel(await store.getThread({ workspaceId, threadId: active.threadId }));
   if (
-    thread.lane !== "chat" ||
-    channel?.kind !== "channel" ||
-    channel.type !== "chat" ||
-    channel.folderPath !== room.folder ||
-    (await store.getChannelWireId({ workspaceId, channelId: channel.id })) !== room.wireId
+    channel?.folder !== room.folder ||
+    roomOf(channel, await store.getChannelWireId({ workspaceId, channelId: channel.channelId }))
+      ?.wireId !== room.wireId
   )
     throw new CliCommandError("This Room changed. Open the canvas and ask again.");
   for (let attempt = 0; attempt < 3; attempt++) {
