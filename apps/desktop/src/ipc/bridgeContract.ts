@@ -4468,6 +4468,9 @@ export const WorkspaceActivityEvent = z
   .object({
     workspaceId: z.string().min(1).optional(),
     paths: z.array(z.string()).max(MAX_ACTIVITY_EVENT_PATHS).optional(),
+    // When a batch also held activity without paths, `paths` is omitted and
+    // these name the files it did report.
+    namedPaths: z.array(z.string()).max(MAX_ACTIVITY_EVENT_PATHS).optional(),
     pathSetChanged: z.boolean().optional(),
     summaryChanged: z.literal(true).optional(),
     chatChanged: z.literal(true).optional(),

@@ -918,11 +918,13 @@ function Desk({
       if (!activityAffectsFiles(e)) return;
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));
-      if (paths?.length) {
+      // A sync notice in the same batch as a save leaves the save's paths in namedPaths.
+      const named = paths ?? e.namedPaths?.filter((p) => !markerId(p));
+      if (named?.length) {
         const shown = new Set<string>();
         for (const s of sources.current.values()) if (s.kind === "file") shown.add(s.path);
-        reread(paths.filter((p) => !shown.has(p)));
-        held.current.push(...paths.filter((p) => shown.has(p)));
+        reread(named.filter((p) => !shown.has(p)));
+        held.current.push(...named.filter((p) => shown.has(p)));
       }
       if (!paths || e.pathSetChanged || paths.length) listing.schedule();
       if (
