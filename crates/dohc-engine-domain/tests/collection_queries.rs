@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dohc_engine_domain::{
-    CollectionFilter, CollectionIndexedValueValidation, CollectionQuery, CollectionSchemaReasonCode,
-    CollectionSchemaStatus, CollectionSort, DeleteTextFile, DomainError, FieldDefinition,
-    MAX_COLLECTION_QUERY_LIMIT, NoFaults, TxnOutcome, VersionedTextStore, WriteText,
-    get_collection, get_collection_record, index_collection_frontmatter_apply_in_tx,
-    list_collections, query_collection_records, reconcile_collections_in_tx,
-    set_collection_adoption_state_in_tx,
+    CollectionFilter, CollectionIndexedValueValidation, CollectionQuery,
+    CollectionSchemaReasonCode, CollectionSchemaStatus, CollectionSort, DeleteTextFile,
+    DomainError, FieldDefinition, MAX_COLLECTION_QUERY_LIMIT, NoFaults, TxnOutcome,
+    VersionedTextStore, WriteText, get_collection, get_collection_record,
+    index_collection_frontmatter_apply_in_tx, list_collections, query_collection_records,
+    reconcile_collections_in_tx, set_collection_adoption_state_in_tx,
 };
 use dohc_engine_storage::{EngineStore, hex};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -224,8 +224,11 @@ fn view_cases_store() -> (ScratchDir, EngineStore, ViewCasesFixture) {
     for (index, record) in fixture.records.iter().enumerate() {
         let letter = char::from(b'a' + u8::try_from(index).expect("few records"));
         let id = format!("rec_{}", letter.to_string().repeat(26));
-        let markdown = record.markdown.replacen("---\n", &format!("---\nid: {id}\n"), 1);
-        write_text(&mut store, &record.path, &markdown, 3 + index as i64).expect("view case record");
+        let markdown = record
+            .markdown
+            .replacen("---\n", &format!("---\nid: {id}\n"), 1);
+        write_text(&mut store, &record.path, &markdown, 3 + index as i64)
+            .expect("view case record");
     }
     store
         .write_with(&NoFaults, |tx| {
@@ -236,7 +239,11 @@ fn view_cases_store() -> (ScratchDir, EngineStore, ViewCasesFixture) {
 }
 
 /// Every page of `query`, two records at a time, so each case crosses cursors.
-fn view_case_paths(store: &EngineStore, collection_path: &str, query: CollectionQuery) -> Vec<String> {
+fn view_case_paths(
+    store: &EngineStore,
+    collection_path: &str,
+    query: CollectionQuery,
+) -> Vec<String> {
     let mut paths = Vec::new();
     let mut cursor = None;
     loop {
@@ -290,7 +297,12 @@ fn shared_view_cases_index_their_values() {
         })
         .collect::<BTreeMap<_, _>>();
     for record in &fixture.records {
-        assert_eq!(indexed.get(&record.path), Some(&record.values), "{}", record.path);
+        assert_eq!(
+            indexed.get(&record.path),
+            Some(&record.values),
+            "{}",
+            record.path
+        );
     }
 }
 
