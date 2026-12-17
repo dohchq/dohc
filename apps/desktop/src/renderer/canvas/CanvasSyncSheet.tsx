@@ -46,9 +46,70 @@ export function CanvasSyncSheet(props: {
   onOpenMembership: (share: RelayShareReceivedRow) => void;
   onShare: (target: RelayShareTarget) => void;
   onOpenShare: (share: OpenedShare) => void;
-  onClose: () => void;
+  onClose?: () => void;
 }) {
   const { tab, onTabChange } = props;
+  const tabs = (
+    <div role="tablist" aria-label="Sync and sharing" className="ml-2 flex items-center gap-1">
+      {(["sync", "sharing"] as const).map((value) => (
+        <button
+          key={value}
+          type="button"
+          role="tab"
+          aria-selected={tab === value}
+          data-testid={`canvas-${value}-tab`}
+          onClick={() => onTabChange(value)}
+          className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
+            tab === value ? "bg-selected text-ink" : "text-muted hover:bg-hover hover:text-ink"
+          }`}
+        >
+          {value === "sync" ? "Sync" : "Sharing"}
+        </button>
+      ))}
+    </div>
+  );
+  const body = (
+    <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      {tab === "sync" ? (
+        <CloudSyncSettings
+          workspaceId={props.workspaceId}
+          cloud={props.cloud}
+          agents={props.agents}
+        />
+      ) : (
+        <SharingView
+          workspaceId={props.workspaceId}
+          shareView={false}
+          context={props.accessContext}
+          notices={props.aboutNotices}
+          conflictCount={props.conflictCount}
+          onReviewConflicts={props.onReviewConflicts}
+          proposals={props.proposals}
+          onReviewChanges={props.onReviewChanges}
+          mounts={props.mounts}
+          onMountsChanged={props.onMountsChanged}
+          onUnmount={props.onUnmount}
+          shareRemovals={props.shareRemovals}
+          sharesRevision={props.sharesRevision}
+          reportError={props.reportError}
+          focus={props.sharingFocus ?? null}
+          onFocused={props.onSharingFocused ?? (() => undefined)}
+          onOpenMembership={props.onOpenMembership}
+          onShowSharing={props.onShowSharing ?? (() => undefined)}
+          onOpenTaken={props.onSharingOpenTaken ?? (() => undefined)}
+          onShare={props.onShare}
+          onOpenShare={props.onOpenShare}
+        />
+      )}
+    </div>
+  );
+  if (!props.onClose)
+    return (
+      <div data-testid="canvas-sync-sheet" className="flex min-h-0 flex-1 flex-col">
+        {tabs}
+        {body}
+      </div>
+    );
   return (
     <Overlay
       onClose={props.onClose}
@@ -62,38 +123,7 @@ export function CanvasSyncSheet(props: {
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-5 py-3.5">
         <div className="flex items-center gap-2">
           <h2 className="m-0 text-base font-semibold text-ink">Sync and sharing</h2>
-          <div
-            role="tablist"
-            aria-label="Sync and sharing"
-            className="ml-2 flex items-center gap-1"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "sync"}
-              data-testid="canvas-sync-tab"
-              onClick={() => onTabChange("sync")}
-              className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                tab === "sync" ? "bg-selected text-ink" : "text-muted hover:bg-hover hover:text-ink"
-              }`}
-            >
-              Sync
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "sharing"}
-              data-testid="canvas-sharing-tab"
-              onClick={() => onTabChange("sharing")}
-              className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                tab === "sharing"
-                  ? "bg-selected text-ink"
-                  : "text-muted hover:bg-hover hover:text-ink"
-              }`}
-            >
-              Sharing
-            </button>
-          </div>
+          {tabs}
         </div>
         <button
           type="button"
@@ -104,39 +134,7 @@ export function CanvasSyncSheet(props: {
           <X size={16} aria-hidden />
         </button>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        {tab === "sync" ? (
-          <CloudSyncSettings
-            workspaceId={props.workspaceId}
-            cloud={props.cloud}
-            agents={props.agents}
-          />
-        ) : (
-          <SharingView
-            workspaceId={props.workspaceId}
-            shareView={false}
-            context={props.accessContext}
-            notices={props.aboutNotices}
-            conflictCount={props.conflictCount}
-            onReviewConflicts={props.onReviewConflicts}
-            proposals={props.proposals}
-            onReviewChanges={props.onReviewChanges}
-            mounts={props.mounts}
-            onMountsChanged={props.onMountsChanged}
-            onUnmount={props.onUnmount}
-            shareRemovals={props.shareRemovals}
-            sharesRevision={props.sharesRevision}
-            reportError={props.reportError}
-            focus={props.sharingFocus ?? null}
-            onFocused={props.onSharingFocused ?? (() => undefined)}
-            onOpenMembership={props.onOpenMembership}
-            onShowSharing={props.onShowSharing ?? (() => undefined)}
-            onOpenTaken={props.onSharingOpenTaken ?? (() => undefined)}
-            onShare={props.onShare}
-            onOpenShare={props.onOpenShare}
-          />
-        )}
-      </div>
+      {body}
     </Overlay>
   );
 }

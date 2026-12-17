@@ -337,6 +337,14 @@ export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
   return sheet;
 }
 
+export async function closeCanvasSyncSettings(page: Page): Promise<void> {
+  await page.keyboard.press("Escape");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(settings).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+}
+
 export async function openHomeFilesModal(page: Page): Promise<Locator> {
   const modal = page.getByTestId("canvas-home-files-modal");
   if (!(await modal.isVisible())) {
@@ -368,11 +376,20 @@ export async function openHomeFile(page: Page, path: string): Promise<Locator> {
   return fileModal;
 }
 
+export async function closeSettingsIfOpen(page: Page): Promise<void> {
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  if (await settings.isVisible()) {
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeHidden();
+  }
+}
+
 export async function closeHomeFile(page: Page): Promise<void> {
   const fileModal = page.getByTestId("canvas-file-modal");
   if ((await fileModal.count()) === 0) return;
   await fileModal.getByRole("button", { name: "Close", exact: true }).click();
   await expect(fileModal).toHaveCount(0);
+  await closeSettingsIfOpen(page);
 }
 
 export async function createHomeNote(page: Page, title: string, body: string): Promise<string> {

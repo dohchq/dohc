@@ -21,6 +21,7 @@ import {
 import {
   closeHomeFile,
   createTempWorkspace,
+  closeCanvasSyncSettings,
   openCanvasSyncSettings,
   openHomeFile,
   openWorkspaceFromFirstRun,
@@ -95,7 +96,7 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
         await expect(page.getByTestId("settings-row-account")).toContainText(ownerAccount.email);
         await page.getByRole("switch", { name: "Sync this workspace" }).click();
         await expect(page.getByTestId("cloud-sync-code")).toBeVisible();
-        await page.keyboard.press("Escape");
+        await closeCanvasSyncSettings(page);
         await waitForWorkspaceFile(page, opened.workspaceId, PATH);
         await waitForCliEndpoint(ownerTemp.homeDir);
         return opened;

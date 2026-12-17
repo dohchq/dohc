@@ -14,6 +14,8 @@ import {
 } from "./helpers/engineDb";
 import {
   cleanupDesktopWorkspace,
+  closeHomeFile,
+  closeSettingsIfOpen,
   createTempWorkspace,
   explorerRow,
   openHistoryView,
@@ -186,6 +188,7 @@ async function restoreRestartTyping(
   if (await historyModal.isVisible()) {
     await historyModal.getByRole("button", { name: "Close", exact: true }).click();
     await expect(historyModal).toHaveCount(0);
+    await closeSettingsIfOpen(page);
   }
   const toggle = page.getByTestId("notice-center-toggle");
   if (await toggle.isVisible()) {
@@ -507,6 +510,7 @@ test("@restart-durability-overlapping-typing overlapping typing on an externally
     ).toBeVisible();
     await filesModal.getByRole("button", { name: "Close", exact: true }).click();
     await expect(filesModal).toHaveCount(0);
+    await closeSettingsIfOpen(desktop.page);
     expect(momentTextsForPath(temp.rootPath, recovered!)).toEqual([copy]);
     await restoreRestartTyping(
       desktop,
@@ -584,10 +588,7 @@ test("@restart-durability-capture-before-reopen kept typing survives capture bef
       "# Rich",
       `Base paragraph.${human}`,
     ]);
-    await desktop.page
-      .getByTestId("canvas-file-modal")
-      .getByRole("button", { name: "Close", exact: true })
-      .click();
+    await closeHomeFile(desktop.page);
     await restoreRestartTyping(
       desktop,
       temp.rootPath,

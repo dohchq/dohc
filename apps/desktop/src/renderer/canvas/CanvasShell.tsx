@@ -16,6 +16,7 @@ import {
   Check,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   Cloud,
   Copy,
   Menu as MenuIcon,
@@ -66,6 +67,7 @@ import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts"
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { useDismiss } from "../ui/useDismiss";
 import { dialogPanel, Overlay } from "../Overlay";
+import { useFocusReturn } from "../ui/focusReturn";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import type { PageEditor } from "../MarkdownView";
 import { basenameOf } from "../path";
@@ -92,6 +94,7 @@ import { CanvasLive } from "./CanvasLive";
 import { CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { CanvasAgents } from "./CanvasAgents";
+import { ReportsPrivacyContent } from "../settings/ReportsPrivacyDialog";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile } from "./CanvasFile";
@@ -202,18 +205,34 @@ function Panel({
   close,
   children,
   wide = false,
+  back = false,
 }: {
   title: string;
   close: () => void;
   children: ReactNode;
   wide?: boolean;
+  back?: boolean;
 }) {
+  const panel = useRef<HTMLDivElement>(null);
+  useFocusReturn(back, panel);
   return (
     <Overlay
+      panelRef={panel}
       onClose={close}
       panelProps={{ ...dialogPanel(title), className: "cv-panel" + (wide ? " cv-wide" : "") }}
     >
       <header>
+        {back && (
+          <button
+            className="cv-btn cv-back"
+            aria-label="Back to Settings"
+            autoFocus
+            onClick={close}
+          >
+            <ChevronLeft size={16} />
+            Settings
+          </button>
+        )}
         <h2>{title}</h2>
         <button className="cv-icon" aria-label="Close" onClick={close}>
           <X size={17} />
@@ -459,6 +478,11 @@ function Desk({
     records.find((r) => !prefs.settled.includes(r.layout.id));
   const id = current?.layout.id;
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  // A remounted overlay takes focus. Wait for sign-in or review to close before restoring Sync.
+  if (!sheet && runtime.syncSettings && !runtime.syncSettings.covered) setSheet("settings");
+  const [settingsPage, setSettingsPage] = useState<
+    "agents" | "publish" | "earlier" | "privacy" | null
+  >(null);
   const [sheetOwner, setSheetOwner] = useState<string>();
   if (sheetOwner !== id && typeof sheet === "string" && sheet !== "settings" && sheet !== "earlier")
     setSheet(null);
@@ -686,6 +710,7 @@ function Desk({
     navigateOnCreate.current = false;
     setQuick(undefined);
     setPublishRoot(undefined);
+    backToSettings();
     setRecordsFor(undefined);
     setSheet(null);
     setMenu(false);
@@ -699,7 +724,7 @@ function Desk({
     if (!next || !live.current) return;
     void bridge()
       .openWorkspaceWindow({ workspaceId: next.workspaceId })
-      .then(close, (cause) => report("Couldn’t open this folder.", cause, () => openFolder(next)));
+      .catch((cause) => report("Couldn’t open this folder.", cause, () => openFolder(next)));
   }
   function browseFiles() {
     close();
@@ -1125,36 +1150,53 @@ function Desk({
     [allRecords],
   );
   const ctx = current && context(current);
-  const openChatTarget = useCallback(
-    (target: { channelId?: string | null; threadId?: string; messageId?: string }) => {
-      const { channelId, threadId, messageId } = target;
-      const roomCanvas = channelId
-        ? records.find((record) => record.channel.id === channelId)
-        : undefined;
-      const roomCard = roomCanvas?.layout.cards.find((card) => card.reference === "room");
-      if (roomCanvas && roomCard) {
-        select(roomCanvas.layout.id);
-        setActive(roomCard.id);
-        setRoomFocus(
-          messageId || threadId
-            ? {
-                canvasId: roomCanvas.layout.id,
-                ...(threadId ? { threadId } : {}),
-                ...(messageId ? { messageId } : {}),
-              }
-            : null,
-        );
-        return;
-      }
-      setEarlierTarget({
-        source: channelId ? `chat:${channelId}` : threadId ? `file:${threadId}` : "",
-        thread: channelId && threadId ? threadId : "",
-        ...(messageId ? { messageId } : {}),
-      });
-      setSheet("earlier");
-    },
-    [records],
-  );
+  const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
+  const showingAgents = section === "agents" || section === "add-agent";
+  function settingsTitle() {
+    if (showingAgents && ctx) return "Agents";
+    if (section === "publish" && delivery) return publishRoot ? "Publish app" : "Published apps";
+    if (section === "earlier") return "Earlier chats";
+    if (section === "sync") return "Sync and sharing";
+    if (section === "privacy") return "Privacy";
+    return null;
+  }
+  const sectionTitle = settingsTitle();
+  const inSettings = sheet === "settings" && sectionTitle !== null;
+  function backToSettings() {
+    deskCallbackRef.current.closeSync?.();
+    setSettingsPage(null);
+  }
+  function openChatTarget(target: {
+    channelId?: string | null;
+    threadId?: string;
+    messageId?: string;
+  }) {
+    const { channelId, threadId, messageId } = target;
+    const roomCanvas = channelId
+      ? records.find((record) => record.channel.id === channelId)
+      : undefined;
+    const roomCard = roomCanvas?.layout.cards.find((card) => card.reference === "room");
+    if (roomCanvas && roomCard) {
+      select(roomCanvas.layout.id);
+      setActive(roomCard.id);
+      setRoomFocus(
+        messageId || threadId
+          ? {
+              canvasId: roomCanvas.layout.id,
+              ...(threadId ? { threadId } : {}),
+              ...(messageId ? { messageId } : {}),
+            }
+          : null,
+      );
+      return;
+    }
+    show("earlier");
+    setEarlierTarget({
+      source: channelId ? `chat:${channelId}` : threadId ? `file:${threadId}` : "",
+      thread: channelId && threadId ? threadId : "",
+      ...(messageId ? { messageId } : {}),
+    });
+  }
   const listTitle =
     archive === "Settled" && !settledCount
       ? "Unavailable canvases"
@@ -1309,7 +1351,15 @@ function Desk({
     void refresh();
     void lookup.retry();
   }, [runtime.versionEpoch, refreshLayouts, refresh, lookup.retry]);
-  const deskCallbacks = { refresh, ctx, show, close, openChatTarget, retryDeletion };
+  const deskCallbacks = {
+    refresh,
+    ctx,
+    show,
+    close,
+    openChatTarget,
+    retryDeletion,
+    closeSync: runtime.syncSettings?.close,
+  };
   const deskCallbackRef = useRef(deskCallbacks);
   deskCallbackRef.current = deskCallbacks;
   const { registerDesk, openHomeFiles } = runtime;
@@ -1894,195 +1944,196 @@ function Desk({
               }}
             />
           )}
-          {sheet === "publish" && delivery && (
-            <Panel title={publishRoot ? "Publish app" : "Published apps"} close={close}>
-              <CanvasPublish
-                workspaceId={workspaceId}
-                appRoot={publishRoot}
-                receive={delivery.retry}
-              />
-            </Panel>
-          )}
-          {sheet === "settings" && (
-            <Panel title="Settings" close={close}>
-              <div className="cv-prefs">
-                {!id && (
-                  <>
-                    <button className="cv-row" onClick={browseFiles}>
-                      <Files size={16} />
-                      Files
-                    </button>
-                    <button className="cv-row" onClick={showAllChanges}>
-                      <History size={16} />
-                      History
-                    </button>
-                  </>
-                )}
-                <div className="cv-choice">
-                  <span>Appearance</span>
-                  {(["system", "light", "dark"] as const).map((themeMode, i) => {
-                    const Icon = [Monitor, Sun, Moon][i]!;
-                    return (
-                      <button
-                        className="cv-icon"
-                        key={themeMode}
-                        aria-label={themeMode}
-                        title={themeMode}
-                        aria-pressed={settings?.settings.appearance.themeMode === themeMode}
-                        onClick={() => {
-                          if (settings) {
-                            const base = settings.settings;
-                            void bridge()
-                              .setUserSettings({
-                                base,
-                                settings: {
-                                  ...base,
-                                  appearance: { ...base.appearance, themeMode },
-                                },
-                              })
-                              .catch((cause) => report("Couldn’t change appearance.", cause));
-                          }
-                        }}
-                      >
-                        <Icon size={16} />
+          {(sheet === "settings" || sectionTitle) && (
+            <Panel
+              title={sectionTitle ?? "Settings"}
+              back={inSettings}
+              wide={sectionTitle !== null && section !== "publish"}
+              close={inSettings ? backToSettings : close}
+            >
+              {sheet === "settings" && (
+                <div className="cv-prefs" hidden={inSettings}>
+                  {!id && (
+                    <>
+                      <button className="cv-row" onClick={() => runtime.openHomeFiles()}>
+                        <Files size={16} />
+                        Files
                       </button>
-                    );
-                  })}
-                </div>
-                <label className="cv-choice">
-                  <span>Scroll wheel zoom</span>
-                  <input
-                    type="checkbox"
-                    checked={prefs.wheelZoom ?? true}
-                    onChange={(event) => {
-                      const wheelZoom = event.currentTarget.checked;
-                      setPrefs((p) => ({ ...p, wheelZoom }));
-                    }}
-                  />
-                </label>
-                {ctx && (
-                  <button className="cv-row" onClick={() => show("agents")}>
-                    <Settings2 size={16} />
-                    Agents
-                  </button>
-                )}
-                {delivery && (
-                  <button className="cv-row" onClick={() => show("publish")}>
-                    <AppWindow size={16} />
-                    Published apps
-                    {delivery.value?.items.some((item) => item.problem) && (
-                      <small>Check delivery</small>
-                    )}
-                  </button>
-                )}
-                <button
-                  className="cv-row"
-                  data-testid="canvas-settings-sync"
-                  onClick={() => {
-                    close();
-                    runtime.openSyncSheet("sync");
-                  }}
-                >
-                  <Cloud size={16} />
-                  Sync and sharing
-                </button>
-                <button
-                  className="cv-row"
-                  data-testid="canvas-settings-privacy"
-                  onClick={() => {
-                    close();
-                    runtime.notices.openPrivacy();
-                  }}
-                >
-                  <Shield size={16} />
-                  Privacy
-                </button>
-                <button
-                  className="cv-row"
-                  data-testid="canvas-settings-manage"
-                  onClick={() => {
-                    close();
-                    runtime.manageWorkspaces();
-                  }}
-                >
-                  <LayoutGrid size={16} />
-                  Manage workspaces
-                </button>
-                <button className="cv-row" onClick={() => show("earlier")}>
-                  <History size={16} />
-                  Earlier chats
-                </button>
-                <button
-                  className="cv-row"
-                  onClick={() =>
-                    void openExistingFolder((cause) =>
-                      report("Couldn’t open this folder.", cause),
-                    ).then(openFolder)
-                  }
-                >
-                  <FolderOpen size={16} />
-                  Open folder
-                </button>
-                {workspaces
-                  .filter((w) => w.workspaceId !== workspaceId && !w.shareView)
-                  .map((w) => (
-                    <button
-                      key={w.workspaceId}
-                      className="cv-row"
-                      title={w.rootPath}
-                      onClick={() => openFolder(w)}
-                    >
-                      <FolderOpen size={16} />
-                      {basenameOf(w.rootPath)}
+                      <button className="cv-row" onClick={() => runtime.openHomeHistory()}>
+                        <History size={16} />
+                        History
+                      </button>
+                    </>
+                  )}
+                  <div className="cv-choice">
+                    <span>Appearance</span>
+                    {(["system", "light", "dark"] as const).map((themeMode, i) => {
+                      const Icon = [Monitor, Sun, Moon][i]!;
+                      return (
+                        <button
+                          className="cv-icon"
+                          key={themeMode}
+                          aria-label={themeMode}
+                          title={themeMode}
+                          aria-pressed={settings?.settings.appearance.themeMode === themeMode}
+                          onClick={() => {
+                            if (settings) {
+                              const base = settings.settings;
+                              void bridge()
+                                .setUserSettings({
+                                  base,
+                                  settings: {
+                                    ...base,
+                                    appearance: { ...base.appearance, themeMode },
+                                  },
+                                })
+                                .catch((cause) => report("Couldn’t change appearance.", cause));
+                            }
+                          }}
+                        >
+                          <Icon size={16} />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <label className="cv-choice">
+                    <span>Scroll wheel zoom</span>
+                    <input
+                      type="checkbox"
+                      checked={prefs.wheelZoom ?? true}
+                      onChange={(event) => {
+                        const wheelZoom = event.currentTarget.checked;
+                        setPrefs((p) => ({ ...p, wheelZoom }));
+                      }}
+                    />
+                  </label>
+                  {ctx && (
+                    <button className="cv-row" onClick={() => setSettingsPage("agents")}>
+                      <Settings2 size={16} />
+                      Agents
+                      <ChevronRight size={15} />
                     </button>
-                  ))}
-                {runtime.update.step ? (
+                  )}
+                  {delivery && (
+                    <button className="cv-row" onClick={() => setSettingsPage("publish")}>
+                      <AppWindow size={16} />
+                      Published apps
+                      {delivery.value?.items.some((item) => item.problem) && (
+                        <small>Check delivery</small>
+                      )}
+                      <ChevronRight size={15} />
+                    </button>
+                  )}
                   <button
                     className="cv-row"
-                    data-testid="canvas-settings-update"
-                    disabled={runtime.update.step.action === null}
-                    onClick={() => {
-                      const action = runtime.update.step?.action;
-                      if (action) void runtime.update.run(action);
-                    }}
+                    data-testid="canvas-settings-sync"
+                    onClick={runtime.openSyncSettings}
+                  >
+                    <Cloud size={16} />
+                    Sync and sharing
+                    <ChevronRight size={15} />
+                  </button>
+                  <button
+                    className="cv-row"
+                    data-testid="canvas-settings-privacy"
+                    onClick={() => setSettingsPage("privacy")}
+                  >
+                    <Shield size={16} />
+                    Privacy
+                    <ChevronRight size={15} />
+                  </button>
+                  <button
+                    className="cv-row"
+                    data-testid="canvas-settings-manage"
+                    onClick={runtime.manageWorkspaces}
+                  >
+                    <LayoutGrid size={16} />
+                    Manage workspaces
+                  </button>
+                  <button className="cv-row" onClick={() => setSettingsPage("earlier")}>
+                    <History size={16} />
+                    Earlier chats
+                    <ChevronRight size={15} />
+                  </button>
+                  <button
+                    className="cv-row"
+                    onClick={() =>
+                      void openExistingFolder((cause) =>
+                        report("Couldn’t open this folder.", cause),
+                      ).then(openFolder)
+                    }
+                  >
+                    <FolderOpen size={16} />
+                    Open folder
+                  </button>
+                  {workspaces
+                    .filter((w) => w.workspaceId !== workspaceId && !w.shareView)
+                    .map((w) => (
+                      <button
+                        key={w.workspaceId}
+                        className="cv-row"
+                        title={w.rootPath}
+                        onClick={() => openFolder(w)}
+                      >
+                        <FolderOpen size={16} />
+                        {basenameOf(w.rootPath)}
+                      </button>
+                    ))}
+                  {runtime.update.step ? (
+                    <button
+                      className="cv-row"
+                      data-testid="canvas-settings-update"
+                      disabled={runtime.update.step.action === null}
+                      onClick={() => {
+                        const action = runtime.update.step?.action;
+                        if (action) void runtime.update.run(action);
+                      }}
+                    >
+                      <ArrowUpRight size={16} />
+                      {runtime.update.step.label}
+                    </button>
+                  ) : null}
+                  <button
+                    className="cv-row"
+                    onClick={() =>
+                      void bridge()
+                        .openUserSettingsFile()
+                        .catch((cause) => report("Couldn’t open settings.", cause))
+                    }
                   >
                     <ArrowUpRight size={16} />
-                    {runtime.update.step.label}
+                    Open settings file
                   </button>
-                ) : null}
-                <button
-                  className="cv-row"
-                  onClick={() =>
-                    void bridge()
-                      .openUserSettingsFile()
-                      .catch((cause) => report("Couldn’t open settings.", cause))
-                  }
-                >
-                  <ArrowUpRight size={16} />
-                  Open settings file
-                </button>
-              </div>
-            </Panel>
-          )}
-          {(sheet === "agents" || sheet === "add-agent") && ctx && (
-            <Panel wide title="Agents" close={close}>
-              <CanvasAgents
-                ctx={ctx}
-                name={workspaceName(workspace)}
-                onCancelAdd={sheet === "add-agent" ? close : undefined}
-              />
-            </Panel>
-          )}
-          {sheet === "earlier" && (
-            <Panel wide title="Earlier chats" close={close}>
-              <EarlierChats
-                workspaceId={workspaceId}
-                report={report}
-                canvasTitles={canvasTitles}
-                initialSource={earlierTarget?.source}
-                initialThread={earlierTarget?.thread}
-                initialMessage={earlierTarget?.messageId}
-              />
+                </div>
+              )}
+              {section === "publish" && delivery && (
+                <CanvasPublish
+                  workspaceId={workspaceId}
+                  appRoot={publishRoot}
+                  receive={delivery.retry}
+                />
+              )}
+              {showingAgents && ctx && (
+                <CanvasAgents
+                  ctx={ctx}
+                  name={workspaceName(workspace)}
+                  onCancelAdd={sheet === "add-agent" ? close : undefined}
+                />
+              )}
+              {section === "sync" && runtime.syncSettings?.content}
+              {section === "privacy" && (
+                <ReportsPrivacyContent {...runtime.notices.privacySettings} />
+              )}
+              {section === "earlier" && (
+                <EarlierChats
+                  workspaceId={workspaceId}
+                  report={report}
+                  canvasTitles={canvasTitles}
+                  initialSource={earlierTarget?.source}
+                  initialThread={earlierTarget?.thread}
+                  initialMessage={earlierTarget?.messageId}
+                />
+              )}
             </Panel>
           )}
           {sheet === "limit" && waiting && (

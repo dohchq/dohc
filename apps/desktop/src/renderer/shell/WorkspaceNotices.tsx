@@ -23,7 +23,7 @@ import { serverHoldNoticesKey } from "../../notices/sentNoticePlace";
 import type { PrivacySettings } from "../../settings/userSettings";
 import { bridge } from "../bridge";
 import { loadLiveDraftRecovery, noteWorkspaceLabel, useAllOrphanedDrafts } from "../orphanedDrafts";
-import { ReportsPrivacyDialog } from "../settings/ReportsPrivacyDialog";
+import { ReportsPrivacyDialog, type ReportsPrivacyProps } from "../settings/ReportsPrivacyDialog";
 import { workspaceName } from "../Titlebar";
 import { useDesktopUpdate, useUpdateFailureNotices, type DesktopUpdate } from "../UpdateButton";
 import { isHistoryPaused } from "../workbench/EngineHistory";
@@ -105,6 +105,7 @@ export interface WorkspaceNoticesHandle {
   openNotices: () => void;
   // Opens Privacy settings (either the host's surface or the inline dialog).
   openPrivacy: () => void;
+  privacySettings: ReportsPrivacyProps;
   // Files in this workspace whose save failed.
   failedSaves: number;
   // Hand each workspace settings read here, so an ignored setting files its notice.
@@ -1101,6 +1102,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       syncFailureNotice,
       openNotices: requestOpen,
       openPrivacy,
+      privacySettings: { privacy, onChange: props.onChangePrivacy, onError: reportUsageRecordStop },
       failedSaves,
       onWorkspaceSettingsRead,
       retryHeldCapture,
@@ -1127,6 +1129,9 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       desktopUpdate,
       syncFailureNotice,
       openPrivacy,
+      privacy,
+      props.onChangePrivacy,
+      reportUsageRecordStop,
       failedSaves,
       onWorkspaceSettingsRead,
       retryHeldCapture,
@@ -1139,7 +1144,6 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     ],
   );
 
-  const changePrivacy = props.onChangePrivacy;
   const noticesNode = shown ? (
     <div
       data-testid="workspace-notices"
@@ -1193,9 +1197,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
           {props.workspaceStopped ? null : sentNoticeRetryDialog}
           {privacyOpen ? (
             <ReportsPrivacyDialog
-              privacy={privacy}
-              onChange={changePrivacy}
-              onError={reportUsageRecordStop}
+              {...handle.privacySettings}
               onClose={() => setPrivacyOpen(false)}
             />
           ) : null}

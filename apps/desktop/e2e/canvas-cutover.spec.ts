@@ -10,9 +10,12 @@ import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  closeCanvasSyncSettings,
   closeHomeFile,
+  closeSettingsIfOpen,
   createTempWorkspace,
   createCanvas,
+  openCanvasSyncSettings,
   openHomeFile,
   openHomeHistory,
   openWorkspaceFromFirstRun,
@@ -88,6 +91,72 @@ type Bridge = Pick<
   | "getWorkspaceRegistry"
   | "workspaceMembers"
 >;
+
+test("@canvas-cutover-home Settings returns to the selected row when a section closes", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page, app } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const dialog = page.getByRole("dialog");
+    await openWorkspaceFromFirstRun(page, workspace);
+    await button("Settings").click();
+    for (const name of ["Files", "History"]) {
+      const row = button(name);
+      await row.click();
+      await expect(page.getByRole("dialog", { name, exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveAccessibleName("Settings", { timeout: 3000 });
+      await expect(row).toBeFocused();
+    }
+    await page.keyboard.press("Escape");
+    await createCanvas(page);
+    await button("Workspace menu").click();
+    await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+    for (const name of [
+      "Agents",
+      "Published apps",
+      "Earlier chats",
+      "Sync and sharing",
+      "Privacy",
+    ]) {
+      const row = button(name);
+      await row.click();
+      await expect(dialog).toHaveAccessibleName(name);
+      if (name === "Agents") {
+        await page.getByTestId("agent-add").click();
+        await expect(page.getByTestId("agent-add-sheet")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(dialog).toHaveAccessibleName("Agents");
+        await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      } else if (name === "Published apps") await page.keyboard.press("Escape");
+      else if (name === "Earlier chats") await page.mouse.click(8, 80);
+      else {
+        if (name === "Privacy") {
+          await expect(dialog.getByRole("heading", { name: "Reports" })).toBeVisible();
+          await expect(dialog.getByRole("heading", { name: "Usage record" })).toBeVisible();
+        }
+        await expect(button("Back to Settings")).toBeVisible({ timeout: 3000 });
+        await button("Back to Settings").click();
+      }
+      await expect(dialog).toHaveAccessibleName("Settings", { timeout: 3000 });
+      await expect(row).toBeFocused();
+    }
+    const opening = app.waitForEvent("window");
+    await button("Manage workspaces").click();
+    const manager = await opening;
+    await expect(manager.getByTestId("workspace-manager")).toBeVisible();
+    const closed = manager.waitForEvent("close");
+    await (await app.browserWindow(manager)).evaluate((window) => window.close());
+    await closed;
+    await expect(dialog).toHaveAccessibleName("Settings");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
 
 test("@canvas-cutover-home @canvas-tab-actions handle a canvas changed or deleted elsewhere", async () => {
   const workspace = await createTempWorkspace();
@@ -299,6 +368,7 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
 
     await historyModal.getByRole("button", { name: "Close", exact: true }).click();
     await expect(historyModal).toHaveCount(0);
+    await closeSettingsIfOpen(reopened);
 
     // Create a canvas and verify Notices bell in the top toolbar never covers the floating Add button.
     await reopened.getByRole("button", { name: "New canvas", exact: true }).click();
@@ -574,6 +644,19 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
     });
     mounter = await launchDesktopApp({ workspace: mountHomeTemp });
     const mountWs = await openWorkspaceFromFirstRun(mounter.page, mountHomeTemp);
+    // This signed-in home has no sync yet. The setup link stays in Settings.
+    await openCanvasSyncSettings(mounter.page);
+    await mounter.page.getByRole("tab", { name: "Sharing", exact: true }).click();
+    await mounter.page
+      .getByTestId("sharing-granted")
+      .getByRole("button", { name: "Sync and sharing" })
+      .click();
+    await expect(mounter.page.getByRole("dialog")).toHaveCount(1);
+    await expect(mounter.page.getByRole("tab", { name: "Sync", exact: true })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await closeCanvasSyncSettings(mounter.page);
     const mounted = await mounter.page.evaluate(
       async ({ workspaceId, shareCode }) =>
         (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.mountShare({
@@ -726,8 +809,24 @@ test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas 
     // Main's canvas stage must have reconciled (Draft's file widget is gone).
     await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(0, { timeout: 15_000 });
 
-    // Open the document Collection in Draft, switch to Main, and create a new board record in Doing.
+    // Reloading the canvas must keep the selected Settings tab and its return path.
+    await openCanvasSyncSettings(page);
+    const sharing = page.getByRole("tab", { name: "Sharing", exact: true });
+    await sharing.click();
+    await page
+      .getByTestId("sharing-granted")
+      .getByRole("button", { name: "Connect server" })
+      .click();
+    const signIn = page.getByTestId("cloud-sync-panel");
+    await expect(signIn).toBeVisible();
     await runDohcCli(temp, ["version", "switch", "Draft"]);
+    await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(1, { timeout: 15_000 });
+    await page.keyboard.press("Escape");
+    await expect(signIn).toHaveCount(0);
+    await expect(sharing).toHaveAttribute("aria-selected", "true");
+    await closeCanvasSyncSettings(page);
+
+    // Open the document Collection in Draft, switch to Main, and create a new board record in Doing.
     await openHomeFile(page, "tasks/collection.yaml");
     await expect(page.getByTestId("collection-page")).toBeVisible({ timeout: 20_000 });
     await runDohcCli(temp, ["version", "switch", "Main"]);

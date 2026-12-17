@@ -40,6 +40,7 @@ export type ShellDialogPayloads = {
   liveDocuments: { reveal: string | null };
   settings: {
     section: SettingsSectionId;
+    fromCanvasSettings?: boolean;
     // The part a Customize… command opened Settings for, if one did.
     focus: CustomizePart | null;
     // The personal agent whose page Settings › Agents opens, or its Add agent sheet.
