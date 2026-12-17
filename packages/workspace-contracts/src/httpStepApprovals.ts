@@ -227,14 +227,7 @@ export function computeHttpStepApprovalDigest(input: {
   readonly collectionId: string;
   readonly collectionPath: string;
   readonly automationId: string;
-  readonly stepOrdinal?: number;
-  readonly step: Pick<AutomationHttpStep, "url" | "method" | "secretHeaders"> & {
-    readonly headers?: AutomationHttpStep["headers"];
-    readonly body?: AutomationHttpStep["body"];
-    readonly as?: AutomationHttpStep["as"];
-  };
-  readonly definitionDigest?: string;
-  readonly codeFileHashes?: ReadonlyArray<{ readonly file: string; readonly sha256: string }>;
+  readonly step: Pick<AutomationHttpStep, "url" | "method" | "secretHeaders" | "as">;
   readonly secretBindings: ReadonlyMap<string, string> | null;
 }): string | null {
   const { urlBinding, secretHeaderRefs } = stepUrlAndSecrets(input.step);
@@ -247,7 +240,7 @@ export function computeHttpStepApprovalDigest(input: {
       input.automationId,
       urlBinding,
       input.step.method,
-      (input.step.as ?? null) !== null,
+      input.step.as !== null,
       secretHeaderRefs,
     ],
     input.step,

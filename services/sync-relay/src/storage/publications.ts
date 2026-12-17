@@ -1134,25 +1134,36 @@ export function recordApproval(
   return facts;
 }
 
+function appSecretSummaries(
+  storage: StorageContext,
+  owner: PublicationOwner,
+  external: NonNullable<AppPublicationCandidate["external"]>,
+) {
+  return external.map(({ host, secret: { name } }) => {
+    const stored = readWorkspaceSecretForExecution(storage, owner.workspaceId, name);
+    if (
+      !stored ||
+      stored.summary.usage !== "http-header" ||
+      !stored.summary.allowedHosts.includes(host)
+    )
+      throw relayError(
+        "conflict",
+        `Add secret ${name} in Settings > Secrets as a header value allowed for ${host}, then share this app again.`,
+      );
+    return [name, stored.summary] as const;
+  });
+}
+
 function appSecretBindings(
   storage: StorageContext,
   owner: PublicationOwner,
   external: NonNullable<AppPublicationCandidate["external"]>,
 ): Record<string, string> {
   return Object.fromEntries(
-    external.map(({ host, secret: { name } }) => {
-      const stored = readWorkspaceSecretForExecution(storage, owner.workspaceId, name);
-      if (
-        !stored ||
-        stored.summary.usage !== "http-header" ||
-        !stored.summary.allowedHosts.includes(host)
-      )
-        throw relayError(
-          "conflict",
-          `Add secret ${name} in Settings > Secrets as a header value allowed for ${host}, then share this app again.`,
-        );
-      return [name, workspaceSecretApprovalBinding(stored.summary)];
-    }),
+    appSecretSummaries(storage, owner, external).map(([name, summary]) => [
+      name,
+      workspaceSecretApprovalBinding(summary),
+    ]),
   );
 }
 
@@ -1197,19 +1208,7 @@ function assertMovedSecretBindings(
     publicationId,
     Number(previous.authority_revision) - 1,
   );
-  const currentEntries = candidate.external.map(({ host, secret: { name } }) => {
-    const stored = readWorkspaceSecretForExecution(storage, owner.workspaceId, name);
-    if (
-      !stored ||
-      stored.summary.usage !== "http-header" ||
-      !stored.summary.allowedHosts.includes(host)
-    )
-      throw relayError(
-        "conflict",
-        `Add secret ${name} in Settings > Secrets as a header value allowed for ${host}, then share this app again.`,
-      );
-    return [name, stored.summary] as const;
-  });
+  const currentEntries = appSecretSummaries(storage, owner, candidate.external);
   const uniqueNames = new Set(currentEntries.map(([name]) => name));
   if (
     Object.keys(approved).length !== uniqueNames.size ||

@@ -53,6 +53,36 @@ export function initializeAutomationReachHandoverSchema(db: SqliteDb): void {
         REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
       reach_json TEXT CHECK (reach_json IS NULL OR (json_valid(reach_json) AND length(reach_json) <= 1048576))
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS sync_relay_workspace_editor_history (
+      workspace_id TEXT NOT NULL PRIMARY KEY
+        REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS trg_sync_relay_editor_history_insert
+      AFTER INSERT ON sync_relay_share_grants
+      WHEN NEW.access = 'edit'
+        OR (NEW.access = 'read-write' AND EXISTS (
+          SELECT 1 FROM sync_relay_shares s
+          WHERE s.share_id = NEW.share_id AND json_extract(s.selector_json, '$.kind') = 'group'
+        ))
+        OR EXISTS (
+          SELECT 1 FROM sync_relay_shares s
+          WHERE s.share_id = NEW.share_id AND json_extract(s.selector_json, '$.kind') = 'workspace'
+        )
+      BEGIN
+        INSERT OR IGNORE INTO sync_relay_workspace_editor_history (workspace_id)
+        SELECT workspace_id FROM sync_relay_shares WHERE share_id = NEW.share_id;
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_sync_relay_editor_history_update
+      AFTER UPDATE OF access ON sync_relay_share_grants
+      WHEN NEW.access = 'edit'
+        OR (NEW.access = 'read-write' AND EXISTS (
+          SELECT 1 FROM sync_relay_shares s
+          WHERE s.share_id = NEW.share_id AND json_extract(s.selector_json, '$.kind') = 'group'
+        ))
+      BEGIN
+        INSERT OR IGNORE INTO sync_relay_workspace_editor_history (workspace_id)
+        SELECT workspace_id FROM sync_relay_shares WHERE share_id = NEW.share_id;
+      END;
   `);
 }
 
@@ -912,19 +942,18 @@ export function releaseAutomationHost(
   });
 }
 
-// The relay's last release or take over, read at the current host's
-// generation: the generation it started, and the Group handover when a
-// release left it for the current host. It stays across a handover the owner
-// called off, until the next release or take over replaces it.
-/** Whether any share grant in this workspace ever carried Edit/workspace/retuned access or direct writes. */
+/** Whether any share grant in this workspace ever carried Edit, Group read-write, workspace, or direct-write access. */
 export function workspaceEverHadEditor(storage: StorageContext, workspaceId: string): boolean {
   const row = storage.db
     .prepare(
-      `SELECT 1 FROM sync_relay_shares s
+      `SELECT 1 FROM sync_relay_workspace_editor_history WHERE workspace_id = ?
+       UNION ALL
+       SELECT 1 FROM sync_relay_shares s
        JOIN sync_relay_share_grants g ON g.share_id = s.share_id
        WHERE s.workspace_id = ?
          AND (
            g.access = 'edit'
+           OR (g.access = 'read-write' AND json_extract(s.selector_json, '$.kind') = 'group')
            OR json_extract(s.selector_json, '$.kind') = 'workspace'
            OR g.generation > 1
          )
@@ -932,10 +961,14 @@ export function workspaceEverHadEditor(storage: StorageContext, workspaceId: str
        SELECT 1 FROM sync_relay_collection_writes WHERE workspace_id = ?
        LIMIT 1`,
     )
-    .get(workspaceId, workspaceId);
+    .get(workspaceId, workspaceId, workspaceId);
   return row !== undefined;
 }
 
+// The relay's last release or take over, read at the current host's
+// generation: the generation it started, and the Group handover when a
+// release left it for the current host. It stays across a handover the owner
+// called off, until the next release or take over replaces it.
 export function readAutomationGroupHandover(
   storage: StorageContext,
   input: AutomationGroupHandoverInput,

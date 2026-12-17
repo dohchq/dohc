@@ -3440,10 +3440,18 @@ export class CollectionAutomations {
           stepOrdinal: httpApproval.stepOrdinal,
         });
       }
+      const located = this.locate(input.automationId);
+      const automation = this.definitionFor(input.automationId);
+      const allowedCodeDigest =
+        located && automation
+          ? await this.codeDigestFor(located.collectionPath, automation)
+          : undefined;
+      const { wasAllowed: _wasAllowed, allowedCodeDigest: _oldDigest, ...baseStored } = stored;
       this.verdicts.set(key, {
-        ...stored,
+        ...baseStored,
         verdict: "allowed",
         stoppedFor: null,
+        ...(allowedCodeDigest !== undefined ? { allowedCodeDigest } : {}),
         seq: ++this.verdictSeq,
       });
       return true;
@@ -6886,10 +6894,10 @@ export class CollectionAutomations {
       this.reachTakenAt = generation;
       if (record.generation === this.hostRecord) return;
       // Generations only rise at one relay. A lower one comes from a relay
-      // restored from an earlier copy, which may have lost a take over.
+      // restored from an earlier copy, which may have lost a take over or edit history.
       if (record.generation < this.hostRecord) {
         this.hostRecord = record.generation;
-        if (record.everShared) this.holdUnproven();
+        this.holdUnproven();
         return;
       }
       this.hostRecord = record.generation;
@@ -6976,16 +6984,24 @@ export class CollectionAutomations {
     );
   }
 
-  /** Holds each allowed verdict `unproven` picks until a current editor confirms it. */
+  /** Holds each allowed verdict `unproven` picks and clears auto-resume proof on covered stopped verdicts. */
   private holdAllowed(unproven: (key: string, verdict: StoredReachVerdict) => boolean): void {
     for (const [key, verdict] of this.verdicts) {
-      if (verdict.verdict === "allowed" && unproven(key, verdict)) {
+      if (!unproven(key, verdict)) continue;
+      if (verdict.verdict === "allowed") {
+        const { wasAllowed: _w, allowedCodeDigest: _d, ...rest } = verdict;
         this.verdicts.set(key, {
-          ...verdict,
+          ...rest,
           verdict: "held",
           stoppedFor: null,
           seq: ++this.verdictSeq,
         });
+      } else if (
+        verdict.verdict === "stopped" &&
+        (verdict.wasAllowed !== undefined || verdict.allowedCodeDigest !== undefined)
+      ) {
+        const { wasAllowed: _w, allowedCodeDigest: _d, ...rest } = verdict;
+        this.verdicts.set(key, { ...rest, seq: ++this.verdictSeq });
       }
     }
   }
@@ -7126,6 +7142,19 @@ export class CollectionAutomations {
     return states;
   }
 
+  private async codeDigestFor(
+    collectionPath: string,
+    automation: Automation,
+  ): Promise<string | undefined> {
+    const files = await this.codeFileHashesFor(collectionPath, automation);
+    if (files === null) return undefined;
+    return files.length === 0
+      ? ""
+      : createHash("sha256")
+          .update(JSON.stringify(files.map((entry) => [entry.file, entry.sha256])))
+          .digest("hex");
+  }
+
   private async recordVerdicts(
     roster: Exclude<ReachRoster, { kind: "unknown" }>,
     automations?: readonly OwnedAutomation[],
@@ -7148,17 +7177,7 @@ export class CollectionAutomations {
     const httpApprovalStates = await this.httpApprovalStatesFor(owned, inventories);
     const codeDigests = new Map<string, string | undefined>();
     for (const { automationId, collectionPath, automation } of owned) {
-      const files = await this.codeFileHashesFor(collectionPath, automation);
-      codeDigests.set(
-        automationId,
-        files === null
-          ? undefined
-          : files.length === 0
-            ? ""
-            : createHash("sha256")
-                .update(JSON.stringify(files.map((entry) => [entry.file, entry.sha256])))
-                .digest("hex"),
-      );
+      codeDigests.set(automationId, await this.codeDigestFor(collectionPath, automation));
     }
     return await this.updateVerdicts(() => {
       // Without the saved verdicts every step waits.

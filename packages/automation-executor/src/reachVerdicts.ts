@@ -4,9 +4,10 @@ import type { StepReach } from "./automationReach";
 // The reach check (ADR 0012) answers for the editors a Collection has now.
 // When an editor leaves, a step they could not have run by hand can become
 // allowed without anyone changing it. Removing someone must never switch on
-// what they wrote, so the executor keeps each step's last verdict, and a
-// step that goes from stopped to allowed under the same definition is held
-// until a current editor confirms it.
+// what they wrote, so the executor keeps each step's last verdict (including
+// the code digest observed while allowed). A step that was already allowed at
+// the exact same definition and code files before narrowing resumes on its own;
+// any other stopped step is held until a current editor confirms it.
 //
 // A share can also narrow reach. A switched-on step that could run and now
 // cannot is marked narrowed, and a notice names it until someone dismisses it
@@ -176,17 +177,20 @@ export function nextReachVerdict(
       switchedOn &&
       (previous?.verdict === "allowed" ||
         (previous?.verdict === "stopped" && previous.narrowed === true));
-    const wasAllowed =
-      (previous?.verdict === "allowed" && codeDigest !== undefined) ||
-      (previous?.verdict === "stopped" && previous.wasAllowed === true);
-    const allowedCodeDigest =
-      previous?.verdict === "allowed" ? codeDigest : previous?.allowedCodeDigest;
+    // Carry ONLY the code digest observed while allowed — never the current
+    // codeDigest observed after an editor already gained Edit access.
+    const priorCodeDigest =
+      previous?.verdict === "allowed"
+        ? previous.allowedCodeDigest
+        : previous?.verdict === "stopped" && previous.wasAllowed === true
+          ? previous.allowedCodeDigest
+          : undefined;
     return {
       verdict: "stopped",
       stoppedFor: reach.person ?? null,
       ...(narrowed ? { narrowed: true } : {}),
-      ...(wasAllowed && allowedCodeDigest !== undefined
-        ? { wasAllowed: true, allowedCodeDigest }
+      ...(priorCodeDigest !== undefined
+        ? { wasAllowed: true, allowedCodeDigest: priorCodeDigest }
         : {}),
       ...kept,
     };
@@ -196,6 +200,7 @@ export function nextReachVerdict(
     ...new Set([...accounted, ...formerStops.map((stop) => stop.evidence)]),
   ].sort();
   const withLinks = accountedLinks.length === 0 ? {} : { accountedLinks };
+  const withCode = codeDigest === undefined ? {} : { allowedCodeDigest: codeDigest };
   const unaccounted = formerStops.find((stop) => !accounted.includes(stop.evidence));
   if (previous?.verdict === "held") {
     return { verdict: "held", stoppedFor: previous.stoppedFor, ...withLinks };
@@ -207,12 +212,12 @@ export function nextReachVerdict(
     codeDigest !== undefined &&
     previous.allowedCodeDigest === codeDigest
   ) {
-    return { verdict: "allowed", stoppedFor: null, ...withLinks };
+    return { verdict: "allowed", stoppedFor: null, ...withCode, ...withLinks };
   }
   if (previous?.verdict === "stopped") {
     return { verdict: "held", stoppedFor: previous.stoppedFor, ...withLinks };
   }
-  return { verdict: "allowed", stoppedFor: null, ...kept };
+  return { verdict: "allowed", stoppedFor: null, ...withCode, ...kept };
 }
 
 /** Whether two verdicts would be saved the same. */

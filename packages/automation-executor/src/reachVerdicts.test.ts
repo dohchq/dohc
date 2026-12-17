@@ -108,13 +108,16 @@ describe("reach verdicts", () => {
     ).toBeUndefined();
   });
 
-  it("auto-resumes a previously allowed step when an editor leaves and code files are unchanged, but holds if code changed", () => {
-    const narrowed = nextReachVerdict(
-      { verdict: "allowed", stoppedFor: null },
-      stoppedByBob,
-      true,
-      "code-hash-1",
-    );
+  it("auto-resumes a previously allowed step only when allowedCodeDigest was recorded while allowed and code files are unchanged", () => {
+    const allowedWithCode = nextReachVerdict(undefined, allowed, true, "code-hash-1");
+    expect(allowedWithCode).toEqual({
+      verdict: "allowed",
+      stoppedFor: null,
+      allowedCodeDigest: "code-hash-1",
+    });
+    // Even if an editor edited code to code-hash-2 before the first stopped check,
+    // the stopped verdict carries ONLY the digest observed while allowed (code-hash-1).
+    const narrowed = nextReachVerdict(allowedWithCode, stoppedByBob, true, "code-hash-2");
     expect(narrowed).toEqual({
       verdict: "stopped",
       stoppedFor: "bob@dohc.test",
@@ -122,14 +125,27 @@ describe("reach verdicts", () => {
       wasAllowed: true,
       allowedCodeDigest: "code-hash-1",
     });
-    // Still auto-resumes even after the narrowed notice was dismissed, as long as codeDigest matches.
+    // Removing the editor while code is still code-hash-2 MUST hold, never auto-resume!
+    expect(nextReachVerdict(narrowed, allowed, true, "code-hash-2")).toEqual({
+      verdict: "held",
+      stoppedFor: "bob@dohc.test",
+    });
+    // When code was unchanged (code-hash-1), auto-resumes even after the narrowed notice was dismissed.
     const dismissed = { ...narrowed, narrowed: undefined };
     expect(nextReachVerdict(dismissed, allowed, true, "code-hash-1")).toEqual({
       verdict: "allowed",
       stoppedFor: null,
+      allowedCodeDigest: "code-hash-1",
     });
-    // If a referenced code file changed while stopped, hold until confirmed.
-    expect(nextReachVerdict(narrowed, allowed, true, "code-hash-2")).toEqual({
+    // Missing prior allowedCodeDigest prevents auto-resume.
+    const noPriorProof = nextReachVerdict(
+      { verdict: "allowed", stoppedFor: null },
+      stoppedByBob,
+      true,
+      "code-hash-1",
+    );
+    expect(noPriorProof.wasAllowed).toBeUndefined();
+    expect(nextReachVerdict(noPriorProof, allowed, true, "code-hash-1")).toEqual({
       verdict: "held",
       stoppedFor: "bob@dohc.test",
     });

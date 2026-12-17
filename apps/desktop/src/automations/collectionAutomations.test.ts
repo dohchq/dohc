@@ -2654,6 +2654,42 @@ describe("Collection automations that a Group message starts", () => {
       await desk.settledClaim(claim);
       expect(claim.state).toBe("done");
     });
+
+    it("clears auto-resume proof on takeover without handover and holds unconditionally on relay rollback", async () => {
+      const { relay, desk, onDesk } = await laptopAndDesk(true);
+      // Desk first sees spend allowed, then Bob gains Edit so spend becomes stopped with wasAllowed proof.
+      desk.setRoster(withBob);
+      onDesk.executor.rosterChanged();
+      expect(await spendStep(onDesk.executor)).toMatchObject({ verdict: "stopped" });
+      // Takeover with no reach handover clears auto-resume proof even on stopped verdicts.
+      relay.kept = {
+        generation: 3,
+        forInstall: "desk",
+        groups: { floorMs: 0, automations: [] },
+        reach: null,
+      };
+      relay.row = { installId: "desk", generation: 3, handoverFrom: null, releasedThroughMs: null };
+      onDesk.hosts.learned("ws", relay.row);
+      await onDesk.executor.automationsIn("Tasks");
+      desk.setRoster(OWNER);
+      onDesk.executor.rosterChanged();
+      expect(await spendStep(onDesk.executor)).toMatchObject({ verdict: "held" });
+
+      // Confirm spend back to allowed, then simulate a relay backup rollback with everShared: false.
+      const held = await spendStep(onDesk.executor);
+      await onDesk.executor.confirmReach({
+        automationId: "collection:Tasks#spend",
+        definitionHash: held.definitionHash,
+        step: "0",
+        seq: held.seq,
+      });
+      expect(await spendStep(onDesk.executor)).toMatchObject({ verdict: "allowed" });
+      relay.everShared = false;
+      relay.kept = null;
+      relay.row = { installId: "desk", generation: 4, handoverFrom: null, releasedThroughMs: null };
+      onDesk.hosts.learned("ws", relay.row);
+      expect(await spendStep(onDesk.executor)).toMatchObject({ verdict: "held" });
+    });
   });
 });
 

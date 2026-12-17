@@ -241,30 +241,21 @@ automations:
       collectionId: "col-obj-1",
       collectionPath: "Tasks",
       automationId: "notify",
-      stepOrdinal: 0,
       step,
-      definitionDigest: "a".repeat(64),
       secretBindings: new Map([["HOOK_TOKEN", "binding"]]),
-      codeFileHashes: [
-        { file: "ä.js", sha256: "3".repeat(64) },
-        { file: "z.js", sha256: "2".repeat(64) },
-        { file: "a.js", sha256: "1".repeat(64) },
-      ],
     });
-    // Unrelated edits (step reordering, definition changes, non-secret headers, helper script tweaks) keep the approval.
+    // Non-secret headers and body tweaks do not change the approval digest.
+    const updatedStep: AutomationHttpStep = {
+      ...step,
+      headers: [{ name: "X-Other", value: { kind: "literal", value: "updated" } }],
+      body: { kind: "text", template: "Updated {record.Title}" },
+    };
     const unrelatedEdits = computeHttpStepApprovalDigest({
       collectionId: "col-obj-1",
       collectionPath: "Tasks",
       automationId: "notify",
-      stepOrdinal: 3,
-      step: {
-        ...step,
-        headers: [{ name: "X-Other", value: { kind: "literal", value: "updated" } }],
-        body: { kind: "text", template: "Updated {record.Title}" },
-      },
-      definitionDigest: "f".repeat(64),
+      step: updatedStep,
       secretBindings: new Map([["HOOK_TOKEN", "binding"]]),
-      codeFileHashes: [{ file: "a.js", sha256: "9".repeat(64) }],
     });
     expect(unrelatedEdits).toBe(base);
 

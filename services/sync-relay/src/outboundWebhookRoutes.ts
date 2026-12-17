@@ -130,14 +130,9 @@ function memberMayEdit(
   sourcePaths: readonly string[],
 ): boolean {
   if (!isShareAccessValue(grant.access)) return true;
-  const userId = grant.pendingMemberInvite
-    ? `pending:${grant.grantId}`
-    : grant.principalKind === "user"
-      ? grant.principalUserId
-      : null;
+  const userId = grant.principalKind === "user" ? grant.principalUserId : null;
   if (userId === null) return true;
-  if (!grant.pendingMemberInvite && storage.members.roleOf(workspaceId, userId)?.role !== "member")
-    return true;
+  if (storage.members.roleOf(workspaceId, userId)?.role !== "member") return true;
   const reach = storage.memberReach(workspaceId, userId, "member", grant.access);
   return sourcePaths.some((path) => reach.levelAt(path) === "edit");
 }
@@ -425,8 +420,9 @@ export async function executeRelayOutboundWebhook(
       step: httpStep,
       secretBindings,
     });
-    let legacyApprovalDigest: string | null = null;
-    const computeLegacy = (): string | null => {
+    let legacyComputed: string | null | undefined;
+    const legacyDigest = (): string | null => {
+      if (legacyComputed !== undefined) return legacyComputed;
       const uniqueCodeFiles = [
         ...new Set(
           stepsInOrder(automation).flatMap(({ step }) =>
@@ -442,13 +438,13 @@ export async function executeRelayOutboundWebhook(
           `${request.collectionPath}/${file}`,
           MAX_CODE_FILE_BYTES,
         );
-        if (codeText === null) return null;
+        if (codeText === null) return (legacyComputed = null);
         codeFileHashes.push({
           file,
           sha256: createHash("sha256").update(codeText).digest("hex"),
         });
       }
-      return computeLegacyHttpStepApprovalDigest({
+      return (legacyComputed = computeLegacyHttpStepApprovalDigest({
         collectionId: committedCollectionId,
         collectionPath: request.collectionPath,
         automationId: automation.id,
@@ -457,18 +453,12 @@ export async function executeRelayOutboundWebhook(
         definitionDigest: definitionDigest(automation),
         codeFileHashes,
         secretBindings: legacySecretBindings,
-      });
+      }));
     };
-    const matchesV3 = approvalDigest !== null && approvalDigest === request.approvalDigest;
-    if (!matchesV3) {
-      legacyApprovalDigest = computeLegacy();
-    }
-    const matchedDigest = matchesV3
-      ? approvalDigest
-      : legacyApprovalDigest !== null && legacyApprovalDigest === request.approvalDigest
-        ? legacyApprovalDigest
-        : null;
-    if (matchedDigest === null) {
+    const matchesRequest =
+      (approvalDigest !== null && approvalDigest === request.approvalDigest) ||
+      (legacyDigest() !== null && legacyDigest() === request.approvalDigest);
+    if (!matchesRequest) {
       return {
         ok: false as const,
         failure: beforeSendFailure(
@@ -481,21 +471,11 @@ export async function executeRelayOutboundWebhook(
         ),
       };
     }
-    const acceptedDigests = [
-      ...(approvalDigest !== null ? [approvalDigest] : []),
-      ...(legacyApprovalDigest !== null && legacyApprovalDigest !== approvalDigest
-        ? [legacyApprovalDigest]
-        : []),
-    ];
-    if (
-      acceptedDigests.length === 1 &&
-      !storage.hasWorkspaceHttpStepApproval(workspaceId, matchedDigest)
-    ) {
-      const fallbackLegacy = computeLegacy();
-      if (fallbackLegacy !== null && fallbackLegacy !== matchedDigest) {
-        acceptedDigests.push(fallbackLegacy);
-      }
-    }
+    const isApproved = () =>
+      (approvalDigest !== null &&
+        storage.hasWorkspaceHttpStepApproval(workspaceId, approvalDigest)) ||
+      (legacyDigest() !== null &&
+        storage.hasWorkspaceHttpStepApproval(workspaceId, legacyDigest()!));
     const sourcePaths = [
       `${request.collectionPath}/automations.yaml`,
       ...codeFilesOf(automation, request.collectionPath),
@@ -504,20 +484,17 @@ export async function executeRelayOutboundWebhook(
       ok: true as const,
       automation,
       httpStep,
-      approvalDigest: matchedDigest,
-      acceptedDigests,
+      isApproved,
       sourcePaths,
     };
   };
 
   const initialStep = verifyCommittedStep();
   if (!initialStep.ok) return initialStep.failure;
-  const { automation, httpStep, acceptedDigests, sourcePaths } = initialStep;
+  const { automation, httpStep, isApproved, sourcePaths } = initialStep;
   const readResponse = httpStep.as !== null;
   const maxResponseBytes = readResponse ? MAX_HTTP_RESPONSE_BYTES : OUTBOUND_MAX_RESPONSE_BYTES;
-  if (
-    !acceptedDigests.some((digest) => storage.hasWorkspaceHttpStepApproval(workspaceId, digest))
-  ) {
+  if (!isApproved()) {
     return beforeSendFailure(
       403,
       "approval_required",
@@ -901,11 +878,7 @@ export async function executeRelayOutboundWebhook(
       }
       const verified = verifyCommittedStep(secretsToScrub);
       if (!verified.ok) return verified.failure;
-      if (
-        !verified.acceptedDigests.some((digest) =>
-          storage.hasWorkspaceHttpStepApproval(workspaceId, digest),
-        )
-      ) {
+      if (!verified.isApproved()) {
         return beforeSendFailure(
           403,
           "approval_required",

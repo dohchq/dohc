@@ -9,7 +9,6 @@ import {
   computeHttpStepApprovalDigest,
   workspaceSecretApprovalBindings,
 } from "@dohc/workspace-contracts/http-step-approvals";
-import { definitionDigest } from "@dohc/automation-executor/automation-plan";
 import {
   SafeOutboundError,
   type SafeOutboundDestination,
@@ -30,7 +29,6 @@ import {
   LINK_KEY,
   putBlob,
   request,
-  sha256,
   storagePath,
   testHandler,
   testStorage,
@@ -172,10 +170,7 @@ function approvalFor(
     collectionId,
     collectionPath: COLLECTION,
     automationId: automation.id,
-    stepOrdinal,
     step: httpStep,
-    definitionDigest: definitionDigest(automation),
-    codeFileHashes: [{ file: "helper.js", sha256: sha256(helperText) }],
     secretBindings: storage ? secretBindingsIn(storage) : new Map(),
   })!;
 }
@@ -575,6 +570,95 @@ describe("outbound webhook relay routes (Model E1)", () => {
     expect(await afterShare.json()).toMatchObject({ ok: false, error: "reach_stopped" });
     expect(sent).toHaveLength(6);
 
+    // Narrowing an Edit link to View (generation stays 1) and Group read-write shares both preserve everShared.
+    const viewOnly = await setup();
+    await createShare(viewOnly.handler, OWNER, WORKSPACE, {
+      recipientUserId: "viewer",
+      paths: [COLLECTION],
+      access: "view",
+    });
+    expect(viewOnly.storage.automationWorkspaceInfo(WORKSPACE)?.everShared).toBe(false);
+    const narrowed = await setup();
+    expect(
+      narrowed.storage.createFileLinkShare({
+        share: {
+          shareId: "s-edit-link",
+          workspaceId: WORKSPACE,
+          granterUserId: OWNER,
+          selectorJson: JSON.stringify({
+            paths: [COLLECTION],
+            versionId: null,
+          }),
+          createdAtMs: 1,
+        },
+        grant: {
+          grantId: "g-edit-link",
+          shareId: "s-edit-link",
+          principalKind: "link",
+          principalUserId: null,
+          principalEmail: null,
+          access: "edit",
+          generation: 1,
+          status: "active",
+          createdAtMs: 1,
+          revokedAtMs: null,
+          parentGrantId: null,
+        },
+        credential: {
+          credentialId: "c-edit-link",
+          grantId: "g-edit-link",
+          generation: 1,
+          secretHash: createHash("sha256").update("edit-link-secret").digest("hex"),
+          secretSealed: null,
+          mintedAtMs: 1,
+          retiredAtMs: null,
+        },
+        guard: () => {},
+      }),
+    ).toBe(true);
+    expect(narrowed.storage.automationWorkspaceInfo(WORKSPACE)?.everShared).toBe(true);
+    const retuned = narrowed.storage.retuneShareGrant({
+      shareId: "s-edit-link",
+      grantId: "g-edit-link",
+      access: "view",
+      changedAtMs: 2,
+      expectedDependentGrantIds: [],
+      guard: () => {},
+    });
+    expect(retuned.ok).toBe(true);
+    expect(narrowed.storage.automationWorkspaceInfo(WORKSPACE)?.everShared).toBe(true);
+    const groupRw = await setup();
+    expect(
+      groupRw.storage.createShare({
+        share: {
+          shareId: "s-group-rw",
+          workspaceId: WORKSPACE,
+          granterUserId: OWNER,
+          selectorJson: JSON.stringify({
+            kind: "group",
+            channelWireId: "ch-1",
+            paths: ["Group"],
+            versionId: null,
+          }),
+          createdAtMs: 1,
+        },
+        grant: {
+          grantId: "g-group-rw",
+          shareId: "s-group-rw",
+          principalKind: "user",
+          principalUserId: "collab",
+          principalEmail: null,
+          access: "read-write",
+          generation: 1,
+          status: "active",
+          createdAtMs: 1,
+          revokedAtMs: null,
+          parentGrantId: null,
+        },
+      }),
+    ).toBe(true);
+    expect(groupRw.storage.automationWorkspaceInfo(WORKSPACE)?.everShared).toBe(true);
+
     // Account deletion cascade purges approvals and dispatches.
     const dbPath = storagePath(storage);
     expect(countRows(dbPath, "sync_relay_http_approvals")).toBe(2);
@@ -617,10 +701,7 @@ automations:
       collectionId: "obj-schema",
       collectionPath: COLLECTION,
       automationId: automation.id,
-      stepOrdinal: 0,
       step: automation.do[0] as AutomationHttpStep,
-      definitionDigest: definitionDigest(automation),
-      codeFileHashes: [],
       secretBindings: null,
     })!;
     await handler(
@@ -719,10 +800,7 @@ automations:
         collectionId: "obj-schema",
         collectionPath: COLLECTION,
         automationId: automation.id,
-        stepOrdinal: 0,
         step: automation.do[0] as AutomationHttpStep,
-        definitionDigest: definitionDigest(automation),
-        codeFileHashes: [],
         secretBindings: secretBindingsIn(store),
       })!;
     await handler(
@@ -1364,10 +1442,7 @@ automations:
       collectionId: "obj-schema",
       collectionPath: COLLECTION,
       automationId: automation.id,
-      stepOrdinal: 0,
       step: automation.do[0] as AutomationHttpStep,
-      definitionDigest: definitionDigest(automation),
-      codeFileHashes: [],
       secretBindings: secretBindingsIn(storage),
     })!;
     const approved = await handler(
