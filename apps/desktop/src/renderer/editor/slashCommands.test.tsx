@@ -306,6 +306,18 @@ describe("SlashCommandMenu — a scroll around the caret", () => {
     editor.destroy();
   });
 
+  it("from the gutter +, opens under the block's first line, even when the block is taller than the view", () => {
+    const { editor, menu } = mountMenu("<p>Notes</p><p>Next</p>");
+    // A 1200 px block whose first line, where the + sits, is at 100.
+    const block = editor.view.nodeDOM(0) as HTMLElement;
+    vi.spyOn(block, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 100, 600, 1200));
+    vi.spyOn(editor.view, "coordsAtPos").mockImplementation((pos) => at(pos < 7 ? 100 : 1310));
+    act(() => openGutterSlashCommand(editor.view, { blockPos: 0, reuseEmpty: false }));
+
+    expect(menu().style.top).toBe("122px");
+    editor.destroy();
+  });
+
   it("follows the caret when the canvas pans the note, and closes when it pans away", () => {
     const { mounted, editor, onDismiss, menu } = mountMenu();
     act(() => void editor.commands.insertContent(" /"));
