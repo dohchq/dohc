@@ -1,5 +1,4 @@
 import { expect, test, type Page } from "@playwright/test";
-import { desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
@@ -14,7 +13,8 @@ import {
   openChatsView,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
-  openSettings,
+  openCanvasSettings,
+  createCanvas,
 } from "./helpers/workspace";
 
 const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
@@ -104,7 +104,7 @@ test("archives a chat from its menu, keeps it archived when a message arrives, a
   }
 });
 
-test("asks before removing the agent automations wake, and manages archived agents in Settings", async ({}, testInfo) => {
+test("asks before removing the agent automations wake, and manages an archived agent in canvas Settings", async ({}, testInfo) => {
   test.setTimeout(180_000);
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -140,41 +140,52 @@ test("asks before removing the agent automations wake, and manages archived agen
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
     await page.emulateMedia({ reducedMotion: "reduce" });
+    // Canvas homes no longer archive chats, but a home may keep one archived
+    // from before; Settings still lists and removes it. Archive Scout's chat
+    // through the same operation the old chat menu used.
+    let scoutChat = "";
     await expect
       .poll(
-        () =>
-          page.evaluate(async () => {
+        async () => {
+          const found = await page.evaluate(async () => {
             const api = (
               window as unknown as {
                 dohcDesktop: {
                   getWorkspaceRegistry(): Promise<{ workspaces: { workspaceId: string }[] }>;
                   listChatChannels(payload: {
                     workspaceId: string;
-                  }): Promise<{ channels: { kind: string; agentId?: string }[] }>;
+                  }): Promise<{ channels: { id: string; kind: string; agentId?: string }[] }>;
                 };
               }
             ).dohcDesktop;
             const workspace = (await api.getWorkspaceRegistry()).workspaces[0];
-            if (!workspace) return [];
+            if (!workspace) return { agents: [] as string[], scout: "" };
             const { channels } = await api.listChatChannels({ workspaceId: workspace.workspaceId });
-            return channels
-              .flatMap((channel) =>
-                channel.kind === "agent" && channel.agentId ? [channel.agentId] : [],
-              )
-              .sort();
-          }),
+            const agentChats = channels.filter((channel) => channel.kind === "agent");
+            return {
+              agents: agentChats
+                .flatMap((channel) => (channel.agentId ? [channel.agentId] : []))
+                .sort(),
+              scout: agentChats.find((channel) => channel.agentId === "scout")?.id ?? "",
+            };
+          });
+          scoutChat = found.scout;
+          return found.agents;
+        },
         { timeout: 30_000 },
       )
       .toEqual(["nova", "scout"]);
-    const panel = await openChatsView(page);
-    const agents = panel.getByTestId("chats-my-agent");
-    await expect(agents).toHaveCount(2);
-    const menu = page.getByTestId("chat-row-menu");
-    const nova = agents.filter({ hasText: "Nova" });
-    const scout = agents.filter({ hasText: "Scout" });
 
-    await nova.click({ button: "right" });
-    await menu.getByRole("menuitem", { name: "Remove agent" }).click();
+    // Settings lists Agents once the home has a canvas.
+    await createCanvas(page);
+    const agents = page.getByRole("dialog", { name: "Agents", exact: true });
+    await (await openCanvasSettings(page)).getByRole("button", { name: "Agents" }).click();
+    await expect(agents.getByTestId("agents").getByTestId("agent-row")).toHaveText([
+      /Nova/u,
+      /Scout/u,
+    ]);
+    await agents.getByTestId("agents").getByTestId("agent-row").filter({ hasText: "Nova" }).click();
+    await agents.getByTestId("agent-remove").click();
     const confirm = page.getByTestId("remove-agent-dialog");
     await expect(confirm).toContainText("Remove Nova?");
     await expect(confirm).toContainText(
@@ -183,17 +194,32 @@ test("asks before removing the agent automations wake, and manages archived agen
     await shoot(page, testInfo.outputPath("remove-agent-dialog.png"));
     await confirm.getByRole("button", { name: "Cancel" }).click();
     await expect(confirm).toHaveCount(0);
-    await expect(nova).toHaveCount(1);
+    await expect(agents.getByTestId("agent-page")).toHaveAttribute("data-agent-id", "nova");
+    await agents.getByTestId("agent-back").click();
 
-    await scout.click({ button: "right" });
-    await menu.getByRole("menuitem", { name: "Archive" }).click();
-    await expect(scout).toHaveCount(0);
-    await openSettings(page);
-    await page.getByTestId(settingsNavPin("agents")).click();
-    const section = page.getByTestId(settingsSectionPin("agents"));
-    const archived = section.getByTestId("agents-archived");
+    await page.evaluate(async (channelId) => {
+      const api = (
+        window as unknown as {
+          dohcDesktop: {
+            getWorkspaceRegistry(): Promise<{ workspaces: { workspaceId: string }[] }>;
+            setChatArchived(payload: {
+              workspaceId: string;
+              channelId: string;
+              state: "archived";
+            }): Promise<unknown>;
+          };
+        }
+      ).dohcDesktop;
+      const workspace = (await api.getWorkspaceRegistry()).workspaces[0]!;
+      await api.setChatArchived({
+        workspaceId: workspace.workspaceId,
+        channelId,
+        state: "archived",
+      });
+    }, scoutChat);
+    const archived = agents.getByTestId("agents-archived");
     await expect(archived.getByTestId("agent-row-archived")).toHaveText(/Scout/u);
-    await expect(section.getByTestId("agents").getByTestId("agent-row")).toHaveText([/Nova/u]);
+    await expect(agents.getByTestId("agents").getByTestId("agent-row")).toHaveText([/Nova/u]);
     await shoot(page, testInfo.outputPath("settings-archived-agent.png"));
 
     await archived.getByRole("button", { name: "Remove Scout" }).click();
@@ -208,12 +234,7 @@ test("asks before removing the agent automations wake, and manages archived agen
       "Removed Scout's chat from the list.",
     );
     await expect(archived).toHaveCount(0);
-    await page
-      .getByTestId(desktopPins.settingsDialog)
-      .getByRole("button", { name: "Close settings" })
-      .click();
-    await expect(panel.getByTestId("chats-archived-toggle")).toHaveCount(0);
-    await expect(agents).toHaveCount(1);
+    await expect(agents.getByTestId("agents").getByTestId("agent-row")).toHaveText([/Nova/u]);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
